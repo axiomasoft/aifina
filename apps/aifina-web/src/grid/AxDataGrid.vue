@@ -12,19 +12,33 @@ import type {LookupOption,LookupProvider} from '../ui-schema/formLookupControlle
 import {
   apiTransport,
   buildRevisionConflicts,
+  canonicalFilters,
+  clearSharedEditorStore,
   extractErrorMeta,
+  filtersEqual,
+  getSharedEditorStore,
+  GridEditorStore,
   GridWindows,
+  isAccessDeniedError,
+  isSnapshotExpiredError,
   LEGACY_MAX_PASTE_ROWS,
+  rowRevisionOf,
+  sameGridScope,
+  sortGridRows,
   validatePasteRange,
   type ConflictChoice,
   type Edit,
   type Filters,
   type FormTransport,
   type GridRow,
+  type LocateRowResult,
   type PasteCellError,
   type PasteEdit,
+  type PendingGridOp,
   type Receipt,
   type RevisionConflict,
+  type RowAbsenceReason,
+  type SavedEditorState,
   type WindowPage,
 } from './gridTransport';
 import {decimal,EditFence,type Column,type Delta} from './gridEditing';
@@ -42,6 +56,14 @@ const props=defineProps<{
   schemaId?:string|undefined;
   lookup?:LookupProvider|undefined;
   maxPasteRows?:number|undefined;
+  sortField?:string|undefined;
+  sortDir?:'asc'|'desc'|undefined;
+  editorStore?:GridEditorStore|undefined;
+}>();
+const emit=defineEmits<{
+  'restore-filters':[filters:Filters];
+  'sort-change':[field:string,dir:'asc'|'desc'];
+  'refresh-snapshot':[epoch:number];
 }>();
 const vElement=inject(registryKey,null)?.bind ?? {};
 const scope=effectScope(true);
@@ -50,18 +72,40 @@ const viewport=shallowRef<HTMLElement>(), height=ref(props.rowHeightPx===28?28:4
 const errorPanelEl=shallowRef<HTMLElement>(), conflictPanelEl=shallowRef<HTMLElement>();
 const pivot=ref(false),collapsed=ref(new Set<string>());
 const denied=ref(false);
+const localEpochOffset=ref(0);
+const filterOverride=shallowRef<Filters|null>(null);
+const effectiveFilters=computed<Filters|undefined>(()=>filterOverride.value ?? props.filters);
+const sortableField=computed(()=>props.sortField ?? props.columns.find(c=>c.editable && c.fieldKind!=='ref')?.key ?? props.columns[0]?.key ?? '');
+const sortDirection=ref<'asc'|'desc'>(props.sortDir ?? 'asc');
+const sortApplied=ref(Boolean(props.sortDir));
+const baselineFilters=shallowRef<Filters|null>(props.filters ? canonicalFilters(props.filters) : null);
+const activeScopeKey=computed(()=>{
+  const f=effectiveFilters.value;
+  return [props.documentId??'',props.instanceId??'',props.gridSessionId??'',f?.accountId??'',f?.bookCode??'',f?.currency??''].join('::');
+});
+const localStore=new GridEditorStore();
+const store=computed<GridEditorStore>(()=>{
+  if(props.editorStore) return props.editorStore;
+  const identity=props.gridSessionId ?? (props.documentId && props.instanceId ? `${props.documentId}::${props.instanceId}` : '');
+  return identity ? getSharedEditorStore(identity) : localStore;
+});
 const rows=computed<GridRow[]>(()=>{
   if(denied.value)return [];
-  if(!page.value || !pivot.value)return page.value?.rows ?? props.rows ?? [];
-  return outline(page.value.rows,collapsed.value).map(row=>'label' in row
-    ? {key:{ulid:row.label,sortKey:row.label},cells:{heading:row.label,depth:row.depth}}
-    : row);
+  const base=!page.value || !pivot.value
+    ? (page.value?.rows ?? props.rows ?? [])
+    : outline(page.value.rows,collapsed.value).map(row=>'label' in row
+      ? {key:{ulid:row.label,sortKey:row.label},cells:{heading:row.label,depth:row.depth}}
+      : row);
+  if(sortApplied.value && sortableField.value && !pivot.value) {
+    return sortGridRows(base,sortableField.value,sortDirection.value);
+  }
+  return base;
 });
 function toggle(label:string) {
   if(!collapsed.value.delete(label))collapsed.value.add(label);
 }
-const currency=computed(()=>props.currency ?? props.filters?.currency);
-const currentRevision=computed(()=>String(props.revision ?? page.value?.pinnedWatermark ?? props.epoch ?? '0'));
+const currency=computed(()=>props.currency ?? effectiveFilters.value?.currency);
+const currentRevision=computed(()=>String(page.value?.pinnedWatermark ?? props.revision ?? props.epoch ?? '0'));
 const scaler=computed(()=>useVirtualScaler(rows.value.length,height.value,560));
 const physical=ref(0);
 const virtual=useVirtualizer<HTMLElement,HTMLElement>(computed(()=>({
@@ -93,6 +137,20 @@ const conflictList=computed(()=>Object.values(revisionConflicts.value));
 const canRetryPaste=computed(()=>Boolean(lastPasteCommand.value && conflictList.value.length===0 && !denied.value));
 const inFlightEdits=new Map<string,{seq:number; draft:string; clientOpId:string}>();
 const committedEdits=new Map<string,string>();
+const pendingOps=shallowRef<Record<string,PendingGridOp>>({});
+const recalcInFlight=new Set<string>();
+const savedEditor=shallowRef<SavedEditorState|null>(null);
+const rowStatus=shallowRef<{
+  reason:RowAbsenceReason;
+  rowId:string;
+  field:string;
+  draft:string;
+  message:string;
+  baseRevision:string;
+  currentRevision?:string|undefined;
+  resumeFromWindow?:number|undefined;
+  scannedWindows?:number|undefined;
+}|null>(null);
 const cellErrorAnnouncement=ref('');
 const activeLookup=shallowRef<{
   rowId:string; field:string; colTitle:string; query:string; loading:boolean; error:string;
@@ -101,6 +159,340 @@ const activeLookup=shallowRef<{
 const lookupSearchEl=shallowRef<HTMLInputElement|null>(null);
 let lookupAbort:AbortController|null=null;
 let lookupVersion=0;
+let activeWindows:GridWindows|null=null;
+let loadGen=0;
+let lastObservedFilters:Filters|null=props.filters ? canonicalFilters(props.filters) : null;
+let lastScopeKey=activeScopeKey.value;
+const isFilteredFromBaseline=computed(()=>Boolean(
+  effectiveFilters.value && baselineFilters.value && !filtersEqual(effectiveFilters.value,baselineFilters.value),
+));
+
+function persistEditorState() {
+  if(denied.value) return;
+  store.value.save({
+    scopeKey:activeScopeKey.value,
+    savedEditor:savedEditor.value,
+    drafts:drafts.value,
+    baselineFilters:baselineFilters.value,
+    pendingOps:pendingOps.value,
+    revisionConflicts:revisionConflicts.value,
+    rawPasteText:pasteRawText.value,
+  });
+}
+
+function hydrateEditorState(scopeKey:string) {
+  const snap=store.value.get(scopeKey);
+  if(!snap) return;
+  if(snap.baselineFilters && !baselineFilters.value) baselineFilters.value=snap.baselineFilters;
+  if(Object.keys(snap.drafts).length) drafts.value={...snap.drafts};
+  if(snap.savedEditor) savedEditor.value=snap.savedEditor;
+  if(Object.keys(snap.pendingOps).length) pendingOps.value={...snap.pendingOps};
+  if(Object.keys(snap.revisionConflicts).length) revisionConflicts.value={...snap.revisionConflicts};
+  if(snap.rawPasteText) pasteRawText.value=snap.rawPasteText;
+}
+
+function clearAllScopeData(wipeShared=false) {
+  activeWindows?.cancelPending();
+  loadGen++;
+  timers.forEach(t=>clearTimeout(t));
+  timers.clear();
+  lookupAbort?.abort();
+  activeLookup.value=null;
+  inFlightEdits.clear();
+  committedEdits.clear();
+  recalcInFlight.clear();
+  page.value=undefined;
+  drafts.value={};
+  patches.value={};
+  serverTotal.value=undefined;
+  pasteRawText.value='';
+  pasteErrors.value=[];
+  lastPasteCommand.value=null;
+  revisionConflicts.value={};
+  pendingOps.value={};
+  savedEditor.value=null;
+  rowStatus.value=null;
+  cellErrorAnnouncement.value='';
+  fence.focusAnchor=undefined;
+  store.value.clear(activeScopeKey.value);
+  if(wipeShared) {
+    const identity=props.gridSessionId ?? (props.documentId && props.instanceId ? `${props.documentId}::${props.instanceId}` : '');
+    if(identity) clearSharedEditorStore(identity);
+  }
+}
+
+function denyAccess(message:string) {
+  denied.value=true;
+  clearAllScopeData(true);
+  error.value=message;
+}
+
+function recordSavedEditor(rowId:string, field:string, draft:string, clientOpId?:string) {
+  const existingRow=rows.value.find(r=>r.key.ulid===rowId);
+  const baseRev=savedEditor.value?.rowId===rowId && savedEditor.value.field===field
+    ? savedEditor.value.baseRevision
+    : (existingRow ? rowRevisionOf(existingRow,currentRevision.value) : currentRevision.value);
+  savedEditor.value={
+    rowId,
+    field,
+    draft,
+    baseRevision:baseRev,
+    ...(clientOpId ? {clientOpId} : (savedEditor.value?.rowId===rowId && savedEditor.value.clientOpId ? {clientOpId:savedEditor.value.clientOpId} : {})),
+    ...(baselineFilters.value ? {baselineFilters:canonicalFilters(baselineFilters.value)} : {}),
+    sortDir:sortDirection.value,
+  };
+  persistEditorState();
+}
+
+function applyLocateOutcome(outcome:LocateRowResult, editor:SavedEditorState) {
+  const key=editor.rowId+':'+editor.field;
+  if(outcome.status==='cancelled') return;
+  if(outcome.status==='access_denied') {
+    denyAccess('Недостаточно прав для просмотра строк.');
+    return;
+  }
+  if(outcome.status==='snapshot_expired') {
+    rowStatus.value={
+      reason:'snapshot_expired',
+      rowId:editor.rowId,
+      field:editor.field,
+      draft:editor.draft,
+      baseRevision:editor.baseRevision,
+      message:'Снимок данных устарел. Ввод сохранён — обновите снимок и перечитайте строку.',
+    };
+    error.value=rowStatus.value.message;
+    persistEditorState();
+    return;
+  }
+  if(outcome.status==='search_exhausted') {
+    rowStatus.value={
+      reason:'search_exhausted',
+      rowId:editor.rowId,
+      field:editor.field,
+      draft:editor.draft,
+      baseRevision:editor.baseRevision,
+      currentRevision:outcome.revision,
+      resumeFromWindow:outcome.scannedWindows,
+      scannedWindows:outcome.scannedWindows,
+      message:`Строка ${editor.rowId} не найдена в первых ${outcome.scannedWindows} окнах. Обход не завершён — продолжите поиск.`,
+    };
+    error.value=rowStatus.value.message;
+    persistEditorState();
+    return;
+  }
+  if(outcome.status==='deleted') {
+    if(isFilteredFromBaseline.value) {
+      rowStatus.value={
+        reason:'hidden_by_filter',
+        rowId:editor.rowId,
+        field:editor.field,
+        draft:editor.draft,
+        baseRevision:editor.baseRevision,
+        currentRevision:outcome.revision,
+        message:`Строка ${editor.rowId} скрыта текущим фильтром. Ввод сохранён.`,
+      };
+      error.value=rowStatus.value.message;
+    } else {
+      rowStatus.value={
+        reason:'deleted',
+        rowId:editor.rowId,
+        field:editor.field,
+        draft:editor.draft,
+        baseRevision:editor.baseRevision,
+        currentRevision:outcome.revision,
+        message:`Строка ${editor.rowId} удалена на другом устройстве. Сравните значения — автоматическая запись в соседнюю строку заблокирована.`,
+      };
+      revisionConflicts.value={
+        ...revisionConflicts.value,
+        [key]:{
+          key,
+          rowId:editor.rowId,
+          field:editor.field,
+          enteredValue:editor.draft,
+          currentValue:'удалена',
+          expectedRevision:editor.baseRevision,
+          currentRevision:outcome.revision,
+          choice:'pending',
+          reason:`Строка удалена (ревизия ${editor.baseRevision} → ${outcome.revision}).`,
+          deleted:true,
+        },
+      };
+      error.value=rowStatus.value.message;
+    }
+    persistEditorState();
+    return;
+  }
+  // Found!
+  page.value=outcome.page;
+  index.value=outcome.windowIndex;
+  const serverCell=outcome.row.cells[editor.field];
+  const serverText=serverCell===undefined ? '' : display(serverCell,false);
+  if(outcome.versionChanged) {
+    rowStatus.value={
+      reason:'version_changed',
+      rowId:editor.rowId,
+      field:editor.field,
+      draft:editor.draft,
+      baseRevision:editor.baseRevision,
+      currentRevision:outcome.revision,
+      message:`Версия строки ${editor.rowId} изменилась (${editor.baseRevision} → ${outcome.revision}). Требуется новый расчёт.`,
+    };
+    const prev=revisionConflicts.value[key];
+    revisionConflicts.value={
+      ...revisionConflicts.value,
+      [key]:{
+        key,
+        rowId:editor.rowId,
+        field:editor.field,
+        enteredValue:drafts.value[key] ?? editor.draft,
+        currentValue:serverText,
+        expectedRevision:editor.baseRevision,
+        currentRevision:outcome.revision,
+        choice:prev?.choice ?? 'pending',
+        reason:`Ревизия изменилась (${editor.baseRevision} → ${outcome.revision}). Выберите версию значения.`,
+      },
+    };
+    error.value=rowStatus.value.message;
+  } else {
+    rowStatus.value=null;
+    error.value='';
+    const nextConflicts={...revisionConflicts.value};
+    delete nextConflicts[key];
+    revisionConflicts.value=nextConflicts;
+    if(drafts.value[key]===undefined && editor.draft) {
+      drafts.value={...drafts.value,[key]:editor.draft};
+    }
+    void nextTick(()=>{
+      const rIdx=rows.value.findIndex(r=>r.key.ulid===editor.rowId);
+      const cIdx=props.columns.findIndex(c=>c.key===editor.field);
+      if(rIdx>=0 && cIdx>=0) void focusCell(rIdx,cIdx);
+    });
+  }
+  persistEditorState();
+}
+
+function clearFilterAndRestore() {
+  if(denied.value || !baselineFilters.value) return;
+  const target=canonicalFilters(baselineFilters.value);
+  filterOverride.value=target;
+  activeWindows?.cancelPending();
+  loadGen++;
+  localEpochOffset.value++;
+  index.value=0;
+  rowStatus.value=null;
+  error.value='';
+  emit('restore-filters',target);
+}
+
+function refreshSnapshot() {
+  if(denied.value) return;
+  activeWindows?.cancelPending();
+  loadGen++;
+  localEpochOffset.value++;
+  index.value=0;
+  error.value='';
+  emit('refresh-snapshot',(props.epoch??0)+localEpochOffset.value);
+}
+
+async function continueRowSearch() {
+  if(denied.value || !activeWindows || !savedEditor.value || rowStatus.value?.reason!=='search_exhausted') return;
+  const editor=savedEditor.value;
+  const resume=rowStatus.value.resumeFromWindow ?? 0;
+  const gen=++loadGen;
+  const outcome=await activeWindows.locateRowByKey(editor.rowId,{
+    expectedRevision:editor.baseRevision,
+    resumeFromWindow:resume,
+    maxWindows:16,
+  });
+  if(gen!==loadGen) return;
+  if(outcome.status==='search_exhausted') {
+    applyLocateOutcome({...outcome,scannedWindows:resume+outcome.scannedWindows},editor);
+    return;
+  }
+  applyLocateOutcome(outcome,editor);
+}
+
+function toggleSortDirection() {
+  if(denied.value || !sortableField.value) return;
+  const nextDir:('asc'|'desc')=sortDirection.value==='asc'?'desc':'asc';
+  sortDirection.value=nextDir;
+  sortApplied.value=true;
+  if(savedEditor.value) {
+    savedEditor.value={...savedEditor.value,sortDir:nextDir};
+    persistEditorState();
+  }
+  emit('sort-change',sortableField.value,nextDir);
+  if(effectiveFilters.value) {
+    activeWindows?.cancelPending();
+    loadGen++;
+    localEpochOffset.value++;
+    index.value=0;
+  } else if(savedEditor.value) {
+    const editor=savedEditor.value;
+    void nextTick(()=>{
+      const rIdx=rows.value.findIndex(r=>r.key.ulid===editor.rowId);
+      const cIdx=props.columns.findIndex(c=>c.key===editor.field);
+      if(rIdx>=0 && cIdx>=0) void focusCell(rIdx,cIdx);
+    });
+  }
+}
+
+function dismissDeletedOrStatus(key?:string) {
+  const targetKey=key ?? (rowStatus.value ? `${rowStatus.value.rowId}:${rowStatus.value.field}` : '');
+  if(targetKey) {
+    const nextDrafts={...drafts.value};
+    delete nextDrafts[targetKey];
+    drafts.value=nextDrafts;
+    const nextConflicts={...revisionConflicts.value};
+    delete nextConflicts[targetKey];
+    revisionConflicts.value=nextConflicts;
+    const nextPending={...pendingOps.value};
+    delete nextPending[targetKey];
+    pendingOps.value=nextPending;
+    if(savedEditor.value && `${savedEditor.value.rowId}:${savedEditor.value.field}`===targetKey) {
+      savedEditor.value=null;
+    }
+  }
+  rowStatus.value=null;
+  error.value='';
+  persistEditorState();
+}
+
+hydrateEditorState(activeScopeKey.value);
+
+watch(()=>props.filters,(next)=>{
+  if(!next) return;
+  const canon=canonicalFilters(next);
+  // Clear override when parent pushes a new filter object distinct from last observed parent prop.
+  if(lastObservedFilters && !filtersEqual(canon,lastObservedFilters)) {
+    filterOverride.value=null;
+  }
+  lastObservedFilters=canon;
+  if(!baselineFilters.value) {
+    baselineFilters.value=canon;
+    persistEditorState();
+  } else if(!sameGridScope(canon,baselineFilters.value)) {
+    // Different account/book/currency -> hard scope isolation.
+    clearAllScopeData(false);
+    denied.value=false;
+    error.value='';
+    baselineFilters.value=canon;
+    lastScopeKey=activeScopeKey.value;
+    localEpochOffset.value++;
+    index.value=0;
+    hydrateEditorState(activeScopeKey.value);
+  }
+},{deep:true});
+
+watch(activeScopeKey,(nextKey)=>{
+  if(nextKey===lastScopeKey) return;
+  lastScopeKey=nextKey;
+  clearAllScopeData(false);
+  denied.value=false;
+  error.value='';
+  baselineFilters.value=effectiveFilters.value ? canonicalFilters(effectiveFilters.value) : null;
+  hydrateEditorState(nextKey);
+});
 const footer=computed(()=>{
   if(denied.value)return [];
   const replacement=patches.value['/pinnedFooterRows'];
@@ -117,27 +509,74 @@ const timers=new Map<string,ReturnType<typeof setTimeout>>();
 let closed=false;
 
 scope.run(()=>{
-  const source=computed(()=>props.filters && new GridWindows(props.transport ?? apiTransport,props.filters,props.epoch??0));
+  const source=computed(()=>{
+    const f=effectiveFilters.value;
+    if(!f) return null;
+    if(!baselineFilters.value) baselineFilters.value=canonicalFilters(f);
+    return new GridWindows(props.transport ?? apiTransport,f,(props.epoch??0)+localEpochOffset.value);
+  });
   watch([source,index],async ([windows,i])=>{
     if(!windows)return;
+    const isNewSource=activeWindows!==windows;
+    if(isNewSource) {
+      activeWindows?.cancelPending();
+      activeWindows=windows;
+    }
     const controller=new AbortController();
+    const gen=++loadGen;
+    const expectedEpoch=windows.currentEpoch;
     onWatcherCleanup(()=>controller.abort());
     page.value=undefined;
     error.value='';
     denied.value=false;
     try {
       const result=await windows.page(i,controller.signal);
-      if(!controller.signal.aborted) {
-        page.value=result;
-        if(viewport.value) viewport.value.scrollTop=0;
+      if(controller.signal.aborted || gen!==loadGen || windows.currentEpoch!==expectedEpoch)return;
+      page.value=result;
+      if(viewport.value) viewport.value.scrollTop=0;
+      const editor=savedEditor.value;
+      if(editor && isNewSource) {
+        const hitIdx=result.rows.findIndex(r=>r.key.ulid===editor.rowId);
+        if(hitIdx>=0) {
+          const hitRow=result.rows[hitIdx]!;
+          const hitRev=rowRevisionOf(hitRow,result.pinnedWatermark);
+          applyLocateOutcome({
+            status:'found',
+            windowIndex:i,
+            rowIndex:hitIdx,
+            row:hitRow,
+            revision:hitRev,
+            versionChanged:hitRev!==editor.baseRevision,
+            page:result,
+          },editor);
+        } else {
+          const outcome=await windows.locateRowByKey(editor.rowId,{
+            expectedRevision:editor.baseRevision,
+            signal:controller.signal,
+            maxWindows:16,
+          });
+          if(controller.signal.aborted || gen!==loadGen) return;
+          applyLocateOutcome(outcome,editor);
+        }
+      } else if(!editor && rowStatus.value?.reason==='snapshot_expired') {
+        rowStatus.value=null;
       }
     } catch(e) {
-      if(controller.signal.aborted)return;
-      const meta=extractErrorMeta(e);
-      if(meta.status===401 || meta.status===403) {
-        denied.value=true;
-        page.value=undefined;
-        error.value='Недостаточно прав для просмотра строк.';
+      if(controller.signal.aborted || gen!==loadGen)return;
+      if(isAccessDeniedError(e)) {
+        denyAccess('Недостаточно прав для просмотра строк.');
+      } else if(isSnapshotExpiredError(e)) {
+        const editor=savedEditor.value;
+        rowStatus.value={
+          reason:'snapshot_expired',
+          rowId:editor?.rowId ?? '',
+          field:editor?.field ?? '',
+          draft:editor?.draft ?? '',
+          baseRevision:editor?.baseRevision ?? currentRevision.value,
+          message:'Снимок данных устарел. Ввод сохранён — обновите снимок и перечитайте строку.',
+        };
+        error.value=rowStatus.value.message;
+        persistEditorState();
       } else {
         error.value='Не удалось загрузить строки';
       }
@@ -159,6 +598,7 @@ onBeforeUnmount(()=>{
   window.removeEventListener('pagehide',close);
   timers.forEach(t=>clearTimeout(t));
   lookupAbort?.abort();
+  activeWindows?.cancelPending();
   edits.abort();
   scope.stop();
   close();
@@ -205,22 +645,174 @@ function focusErrorElement(rowId?:string, field?:string) {
 function applyConflictChoice(key:string, choice:ConflictChoice) {
   const existing=revisionConflicts.value[key];
   if(!existing)return;
+  if(existing.deleted && choice!=='accept_current') {
+    // Deleted rows cannot keep an entered value as an auto-writable cell against a neighbor.
+    return;
+  }
   const updated:RevisionConflict={...existing,choice};
   revisionConflicts.value={...revisionConflicts.value,[key]:updated};
   if(choice==='accept_current') {
     const nextDrafts={...drafts.value};
     delete nextDrafts[key];
     drafts.value=nextDrafts;
+    const nextPending={...pendingOps.value};
+    delete nextPending[key];
+    pendingOps.value=nextPending;
+    if(existing.deleted) {
+      dismissDeletedOrStatus(key);
+      return;
+    }
     if(existing.currentValue) {
       patches.value={...patches.value,[key]:existing.currentValue};
     }
+    if(savedEditor.value && `${savedEditor.value.rowId}:${savedEditor.value.field}`===key) {
+      savedEditor.value=null;
+    }
+    if(rowStatus.value?.reason==='version_changed' && `${rowStatus.value.rowId}:${rowStatus.value.field}`===key) {
+      rowStatus.value=null;
+    }
+    error.value='';
   } else if(choice==='keep_entered') {
     drafts.value={...drafts.value,[key]:existing.enteredValue};
+  }
+  persistEditorState();
+}
+
+async function recalculateConflict(key:string) {
+  if(denied.value || recalcInFlight.has(key)) return;
+  const existing=revisionConflicts.value[key];
+  if(!existing || existing.deleted) return;
+  if(!currency.value) {
+    error.value=`Строка ${existing.rowId}, поле ${existing.field}: не указана валюта документа.`;
+    return;
+  }
+  let value:{minor:string; currency:string};
+  try {
+    value=decimal(existing.enteredValue,currency.value);
+  } catch(e) {
+    error.value=e instanceof Error ? e.message : 'Некорректная сумма';
+    return;
+  }
+  const existingPending=pendingOps.value[key];
+  const clientOpId=
+    existingPending && existingPending.draft===existing.enteredValue && existingPending.expectedRevision===existing.currentRevision
+      ? existingPending.clientOpId
+      : operationId();
+  const attemptScope=activeScopeKey.value;
+  const attemptGen=loadGen;
+  const attemptDraft=existing.enteredValue;
+  const attemptRev=existing.currentRevision;
+  const opSeq=fence.issue([key]);
+  recalcInFlight.add(key);
+  pendingOps.value={
+    ...pendingOps.value,
+    [key]:{
+      key,
+      rowId:existing.rowId,
+      field:existing.field,
+      draft:attemptDraft,
+      clientOpId,
+      expectedRevision:attemptRev,
+    },
+  };
+  persistEditorState();
+  const payload:Edit={
+    clientOpId,
+    rowId:existing.rowId,
+    field:existing.field,
+    value,
+    expectedRevision:attemptRev,
+    pinnedWatermark:attemptRev,
+    ...(props.documentId ? {documentId:props.documentId} : {}),
+    ...(props.instanceId ? {instanceId:props.instanceId} : {}),
+    ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+  };
+  try {
+    const result:Receipt=props.transport?.edit
+      ? await props.transport.edit(payload)
+      : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope) return;
+    if(result.ackClientOpId!==clientOpId) return;
+    // Clear stale focus anchor so the recalculated patch visibly updates the cell.
+    if(fence.focusAnchor?.rowId===existing.rowId && fence.focusAnchor.field===existing.field) {
+      fence.focusAnchor=undefined;
+    }
+    if(result.total!==undefined) serverTotal.value=result.total;
+    const isCurrentDraft=drafts.value[key]===attemptDraft || drafts.value[key]===undefined;
+    const isCurrentConflict=revisionConflicts.value[key]?.currentRevision===attemptRev;
+    const update={...patches.value};
+    const local={...drafts.value};
+    const patchList=result.patch.map(p=>({path:p.path ?? `/rows/${existing.rowId}/${existing.field}`,value:p.value}));
+    if(isCurrentDraft && attemptGen===loadGen) {
+      fence.accept(opSeq,patchList,(k,v)=>{
+        update[k]=v;
+        delete local[k];
+      });
+      patches.value=update;
+      drafts.value=local;
+    } else {
+      // Only apply non-conflicting server fields; never wipe a newer user draft.
+      for(const p of patchList) {
+        const m=/^\/rows\/([^/]+)\/(?:cells\/)?([^/]+)$/.exec(p.path);
+        const targetKey=m ? `${m[1]}:${m[2]}` : p.path;
+        if(targetKey!==key) update[targetKey]=p.value;
+      }
+      patches.value=update;
+    }
+    const nextPending={...pendingOps.value};
+    if(nextPending[key]?.clientOpId===clientOpId) delete nextPending[key];
+    pendingOps.value=nextPending;
+    if(isCurrentConflict && isCurrentDraft) {
+      const nextConflicts={...revisionConflicts.value};
+      delete nextConflicts[key];
+      revisionConflicts.value=nextConflicts;
+      if(savedEditor.value?.rowId===existing.rowId && savedEditor.value.field===existing.field && savedEditor.value.draft===attemptDraft) {
+        savedEditor.value=null;
+      }
+      if(rowStatus.value?.rowId===existing.rowId && rowStatus.value.field===existing.field && rowStatus.value.reason==='version_changed') {
+        rowStatus.value=null;
+      }
+      committedEdits.set(key,attemptDraft);
+      error.value='';
+    }
+    persistEditorState();
+  } catch(e) {
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope) return;
+    if(isAccessDeniedError(e)) {
+      denyAccess('Недостаточно прав для изменения строк.');
+      return;
+    }
+    const meta=extractErrorMeta(e);
+    if(meta.status===409 || meta.currentRevision!==undefined) {
+      const serverRev=meta.currentRevision ?? 'updated';
+      const list=buildRevisionConflicts({[key]:attemptDraft},meta.currentValues,attemptRev,serverRev,revisionConflicts.value);
+      const map:Record<string,RevisionConflict>={...revisionConflicts.value};
+      for(const c of list) map[c.key]=c;
+      revisionConflicts.value=map;
+      const nextPending={...pendingOps.value};
+      delete nextPending[key];
+      pendingOps.value=nextPending;
+      error.value=meta.message || `Конфликт версии строки (${attemptRev} → ${serverRev}). Выберите значение.`;
+      persistEditorState();
+      return;
+    }
+    // Keep clientOpId in pendingOps for idempotent retry after 503/unknown outcome.
+    error.value=meta.status===503
+      ? 'Сервис временно недоступен. Правка сохранена — повторите пересчёт.'
+      : 'Пересчёт не подтверждён. Ввод и ключ операции сохранены для повтора.';
+    persistEditorState();
+  } finally {
+    recalcInFlight.delete(key);
   }
 }
 function returnToConflictVersion() {
   void nextTick(()=>{
-    conflictPanelEl.value?.querySelector<HTMLElement>('[data-af-conflict-keep], [data-af-conflict-accept], button')?.focus();
+    const panel=conflictPanelEl.value;
+    if(!panel)return;
+    const target=panel.querySelector<HTMLElement>('[data-af-conflict-keep]')
+      ?? panel.querySelector<HTMLElement>('[data-af-conflict-accept]')
+      ?? panel.querySelector<HTMLElement>('button');
+    target?.focus();
   });
 }
 function clearPasteError() {
@@ -301,9 +893,7 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
       return;
     }
     if(meta.status===401 || meta.status===403) {
-      denied.value=true;
-      page.value=undefined;
-      error.value='Недостаточно прав для изменения строк.';
+      denyAccess('Недостаточно прав для изменения строк.');
       focusErrorElement();
       return;
     }
@@ -341,7 +931,14 @@ async function retryPaste() {
   await sendPaste(fence.issue(keys),{...payload,clientOpId:payload.clientOpId,expectedRevision:currentRevision.value});
 }
 async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'clientOpId'>) {
-  const clientOpId=operationId();
+  if(denied.value) return;
+  const existingPending=pendingOps.value[key];
+  const clientOpId=
+    existingPending && existingPending.draft===rawDraft && existingPending.expectedRevision===currentRevision.value
+      ? existingPending.clientOpId
+      : operationId();
+  const attemptScope=activeScopeKey.value;
+  const attemptRev=currentRevision.value;
   const payload:Edit={
     ...body,
     clientOpId,
@@ -350,35 +947,49 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
     ...(props.schemaId ? {schemaId:props.schemaId} : {}),
   };
   inFlightEdits.set(key,{seq,draft:rawDraft,clientOpId});
+  pendingOps.value={
+    ...pendingOps.value,
+    [key]:{key,rowId:body.rowId,field:body.field,draft:rawDraft,clientOpId,expectedRevision:attemptRev},
+  };
+  recordSavedEditor(body.rowId,body.field,rawDraft,clientOpId);
   try {
     const result:Receipt=props.transport?.edit
       ? await props.transport.edit(payload)
       : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
     if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
+    if(activeScopeKey.value!==attemptScope) return;
     if(result.ackClientOpId!==clientOpId) return;
-    if((fence.pendingFieldSeq.get(key)??0)>seq) return;
+    const nextPending={...pendingOps.value};
+    if(nextPending[key]?.clientOpId===clientOpId) delete nextPending[key];
+    pendingOps.value=nextPending;
+    if((fence.pendingFieldSeq.get(key)??0)>seq) {
+      persistEditorState();
+      return;
+    }
     if(result.total!==undefined) serverTotal.value=result.total;
     const update={...patches.value}, local={...drafts.value};
     const patchList=result.patch.map(p=>({path:p.path ?? `/rows/${body.rowId}/${body.field}`,value:p.value}));
     fence.accept(seq,patchList,(k,value)=>{
       update[k]=value;
-      delete local[k];
+      if(local[k]===rawDraft) delete local[k];
     });
     patches.value=update;
     drafts.value=local;
+    if(savedEditor.value?.rowId===body.rowId && savedEditor.value.field===body.field && savedEditor.value.draft===rawDraft) {
+      savedEditor.value=null;
+    }
     committedEdits.set(key,rawDraft);
     cellErrorAnnouncement.value='';
     error.value='';
+    persistEditorState();
   } catch(e) {
     if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
-    if(edits.signal.aborted)return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope)return;
     const pendingSeq=fence.pendingFieldSeq.get(key);
     if(pendingSeq!==undefined && pendingSeq!==seq)return;
     const meta=extractErrorMeta(e);
     if(meta.status===401 || meta.status===403) {
-      denied.value=true;
-      page.value=undefined;
-      error.value='Недостаточно прав для изменения строк.';
+      denyAccess('Недостаточно прав для изменения строк.');
       return;
     }
     if(meta.status===409 || meta.currentRevision!==undefined) {
@@ -387,13 +998,18 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
       const map:Record<string,RevisionConflict>={...revisionConflicts.value};
       for(const c of list) map[c.key]=c;
       revisionConflicts.value=map;
+      const nextPending={...pendingOps.value};
+      if(nextPending[key]?.clientOpId===clientOpId) delete nextPending[key];
+      pendingOps.value=nextPending;
       error.value=meta.message || `Конфликт версии строки (${currentRevision.value} → ${serverRev}). Выберите значение.`;
+      persistEditorState();
       return;
     }
     const colTitle=props.columns.find(c=>c.key===body.field)?.title ?? body.field;
     const msg=`Строка ${body.rowId}, поле ${colTitle}: правка не подтверждена. Проверьте ввод и повторите.`;
     cellErrorAnnouncement.value=msg;
     error.value=msg;
+    persistEditorState();
   }
 }
 function input(rowId:string,field:string,event:Event) {
@@ -401,6 +1017,7 @@ function input(rowId:string,field:string,event:Event) {
   const value=(event.target as HTMLInputElement).value;
   drafts.value={...drafts.value,[key]:value};
   committedEdits.delete(key);
+  recordSavedEditor(rowId,field,value);
   clearTimeout(timers.get(key));
   const seq=fence.issue([key]);
   if((event as InputEvent).isComposing) { timers.delete(key); return; }
@@ -626,9 +1243,32 @@ function keys(e:KeyboardEvent) {
 <template>
   <section @keydown="keys">
     <button type="button" :aria-pressed="height===28" @click="density">Плотность · {{height}} px</button>
+    <button v-if="sortableField" type="button" data-af-grid-sort-toggle :disabled="denied"
+      :aria-pressed="sortDirection==='desc'" @click="toggleSortDirection">
+      Сортировка · {{sortDirection==='asc'?'↑':'↓'}}
+    </button>
     <button v-if="filters && columns.some(c=>c.key==='date') && !columns.some(c=>c.editable)"
       :aria-pressed="pivot" @click="pivot=!pivot">Date pivot</button>
     <p v-if="error" role="alert" data-af-grid-error :data-af-cell-error="cellErrorAnnouncement ? 'true' : undefined">{{error}}</p>
+    <section v-if="rowStatus && !denied" role="status" aria-label="Состояние редактируемой строки"
+      data-af-row-status-panel :data-reason="rowStatus.reason" class="af-paste-panel">
+      <p>{{rowStatus.message}}</p>
+      <p v-if="rowStatus.rowId">
+        Ключ: <strong data-af-status-row-id>{{rowStatus.rowId}}</strong>
+        <template v-if="rowStatus.draft"> · Введено: <strong data-af-status-draft>{{rowStatus.draft}}</strong></template>
+        <template v-if="rowStatus.currentRevision"> · Версия: <strong>{{rowStatus.baseRevision}} → {{rowStatus.currentRevision}}</strong></template>
+      </p>
+      <div class="af-paste-actions">
+        <button v-if="rowStatus.reason==='hidden_by_filter' || (rowStatus.reason==='search_exhausted' && isFilteredFromBaseline)"
+          type="button" data-af-clear-filter @click="clearFilterAndRestore">Снять фильтр</button>
+        <button v-if="rowStatus.reason==='search_exhausted'"
+          type="button" data-af-continue-search @click="continueRowSearch">Продолжить поиск</button>
+        <button v-if="rowStatus.reason==='snapshot_expired'"
+          type="button" data-af-refresh-snapshot @click="refreshSnapshot">Обновить снимок</button>
+        <button v-if="rowStatus.reason==='deleted' || rowStatus.reason==='version_changed'"
+          type="button" data-af-dismiss-deleted @click="dismissDeletedOrStatus()">Отменить правку</button>
+      </div>
+    </section>
     <section v-if="pasteErrors.length || pasteRawText" ref="errorPanelEl" role="alert" aria-label="Ошибка вставки"
       data-af-paste-error-panel class="af-paste-panel">
       <ul v-if="pasteErrors.length" data-af-paste-errors>
@@ -650,16 +1290,18 @@ function keys(e:KeyboardEvent) {
         <button type="button" data-af-paste-dismiss @click="clearPasteError">Скрыть</button>
       </div>
     </section>
-    <section v-if="conflictList.length" ref="conflictPanelEl" role="alert" aria-label="Конфликт версии строки"
+    <section v-if="conflictList.length && !denied" ref="conflictPanelEl" role="alert" aria-label="Конфликт версии строки"
       data-af-conflict-panel class="af-paste-panel">
       <article v-for="item in conflictList" :key="item.key" :data-af-conflict-item="item.key" :data-choice="item.choice">
         <p>{{item.rowId}} · {{item.field}}: {{item.reason}}</p>
         <p>Введено: <strong data-af-conflict-entered>{{item.enteredValue}}</strong> · Текущее: <strong data-af-conflict-current>{{item.currentValue || '—'}}</strong></p>
         <div class="af-paste-actions">
-          <button type="button" data-af-conflict-keep :aria-pressed="item.choice==='keep_entered'"
+          <button v-if="!item.deleted" type="button" data-af-conflict-recalc
+            @click="recalculateConflict(item.key)">Пересчитать с вводом</button>
+          <button v-if="!item.deleted" type="button" data-af-conflict-keep :aria-pressed="item.choice==='keep_entered'"
             @click="applyConflictChoice(item.key,'keep_entered')">Оставить введённое</button>
           <button type="button" data-af-conflict-accept :aria-pressed="item.choice==='accept_current'"
-            @click="applyConflictChoice(item.key,'accept_current')">Принять текущее</button>
+            @click="applyConflictChoice(item.key,'accept_current')">{{item.deleted?'Отменить правку':'Принять текущее'}}</button>
         </div>
       </article>
     </section>

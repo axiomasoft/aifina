@@ -71,6 +71,22 @@ function apply(event:Event) {
   epoch.value=Number(sessionStorage.getItem(key)??'0')+1;
   sessionStorage.setItem(key,String(epoch.value));
 }
+function restoreFilters(next:Filters) {
+  filters.value=next;
+  selectedCurrency.value=next.currency;
+  const key='aifina.grid.epoch';
+  epoch.value=Number(sessionStorage.getItem(key)??'0')+1;
+  sessionStorage.setItem(key,String(epoch.value));
+  const form=rootEl.value?.querySelector('form');
+  if(form) {
+    const map:Record<string,string>={accountId:next.accountId,bookCode:next.bookCode,currency:next.currency,
+      start:next.period.start,end:next.period.end};
+    for(const [name,val] of Object.entries(map)) {
+      const input=form.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+      if(input) input.value=val;
+    }
+  }
+}
 const gridProps=computed(()=>{
   const {rows,filters:remote,currency,epoch:version,pinnedFooterRows,gridSessionId}=binding.value;
   return {rows,filters:filters.value??remote,currency,epoch:epoch.value||version,pinnedFooterRows,gridSessionId};
@@ -360,8 +376,8 @@ defineExpose({
         </label>
         <button>Apply filters</button>
       </form>
-      <AxDataGrid v-if="columns.length && (!account || gridProps.filters)" :key="gridProps.gridSessionId??gridProps.epoch??n.id"
-        :columns="columns" :row-height-px="rowHeightPx??44" v-bind="gridProps"/>
+      <AxDataGrid v-if="columns.length && (!account || gridProps.filters)" :key="gridProps.gridSessionId??n.id"
+        :columns="columns" :row-height-px="rowHeightPx??44" v-bind="gridProps" @restore-filters="restoreFilters"/>
     </section>
     <component :is="n.component==='AfForm'?'fieldset':'div'" v-if="n.children?.length">
       <legend v-if="n.component==='AfForm'">{{n.title}}</legend>

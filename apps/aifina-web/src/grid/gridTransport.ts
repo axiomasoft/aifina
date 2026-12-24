@@ -19,6 +19,7 @@ export type Edit = {
   instanceId?: string;
   schemaId?: string;
   expectedRevision?: string | number;
+  pinnedWatermark?: string;
 };
 export type PasteEdit = {
   clientOpId: string;
@@ -79,7 +80,196 @@ export type RevisionConflict = {
   currentRevision: string;
   choice: ConflictChoice;
   reason: string;
+  deleted?: boolean;
 };
+
+export type RowAbsenceReason =
+  | 'hidden_by_filter'
+  | 'deleted'
+  | 'snapshot_expired'
+  | 'search_exhausted'
+  | 'version_changed'
+  | 'access_denied';
+
+export type SavedEditorState = {
+  rowId: string;
+  field: string;
+  draft: string;
+  baseRevision: string;
+  clientOpId?: string | undefined;
+  baselineFilters?: Filters | undefined;
+  sortDir?: 'asc' | 'desc' | undefined;
+};
+
+export type PendingGridOp = {
+  key: string;
+  rowId: string;
+  field: string;
+  draft: string;
+  clientOpId: string;
+  expectedRevision: string;
+};
+
+export type GridEditorSnapshot = {
+  scopeKey: string;
+  savedEditor: SavedEditorState | null;
+  drafts: Record<string, string>;
+  baselineFilters: Filters | null;
+  pendingOps: Record<string, PendingGridOp>;
+  revisionConflicts: Record<string, RevisionConflict>;
+  rawPasteText: string;
+};
+
+export type LocateRowResult =
+  | {
+      status: 'found';
+      windowIndex: number;
+      rowIndex: number;
+      row: GridRow;
+      revision: string;
+      versionChanged: boolean;
+      page: WindowPage;
+    }
+  | { status: 'deleted'; revision: string; scannedWindows: number }
+  | { status: 'snapshot_expired'; previousRevision: string | null; reason: string }
+  | { status: 'search_exhausted'; revision: string; scannedWindows: number; nextCursor: Cursor }
+  | { status: 'cancelled' }
+  | { status: 'access_denied'; statusCode: number; message: string };
+
+/** Build a canonical GridFilters payload containing only the 4 keys allowed by Rust deny_unknown_fields. */
+export function canonicalFilters(filters: Filters): Filters {
+  return {
+    accountId: filters.accountId,
+    bookCode: filters.bookCode,
+    currency: filters.currency,
+    period: { start: filters.period.start, end: filters.period.end },
+  };
+}
+
+export function filtersEqual(a: Filters | null | undefined, b: Filters | null | undefined): boolean {
+  if (!a || !b) return false;
+  return (
+    a.accountId === b.accountId &&
+    a.bookCode === b.bookCode &&
+    a.currency === b.currency &&
+    a.period.start === b.period.start &&
+    a.period.end === b.period.end
+  );
+}
+
+export function sameGridScope(a: Filters | null | undefined, b: Filters | null | undefined): boolean {
+  if (!a || !b) return false;
+  return a.accountId === b.accountId && a.bookCode === b.bookCode && a.currency === b.currency;
+}
+
+export function rowRevisionOf(row: GridRow, fallbackRevision: string): string {
+  const raw = row as unknown as Record<string, unknown>;
+  if (typeof raw.revision === 'string' || typeof raw.revision === 'number') return String(raw.revision);
+  if (typeof raw.rowVersion === 'string' || typeof raw.rowVersion === 'number') return String(raw.rowVersion);
+  return fallbackRevision;
+}
+
+export function isAccessDeniedError(err: unknown): boolean {
+  const status = extractErrorMeta(err).status;
+  return status === 401 || status === 403;
+}
+
+export function isSnapshotExpiredError(err: unknown): boolean {
+  const meta = extractErrorMeta(err);
+  const text = `${meta.code} ${meta.message}`.toLowerCase();
+  if (
+    text.includes('snapshot changed') ||
+    text.includes('snapshot mismatch') ||
+    text.includes('snapshot expired') ||
+    text.includes('stale epoch')
+  ) {
+    return true;
+  }
+  return meta.status === 410;
+}
+
+function isEmptyCellValue(value: unknown): boolean {
+  if (value == null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  if (typeof value === 'object' && 'text' in value && typeof value.text === 'string') {
+    return value.text.trim() === '';
+  }
+  return false;
+}
+
+function compareCellValues(a: unknown, b: unknown): number {
+  if (typeof a === 'object' && a !== null && 'minor' in a && typeof b === 'object' && b !== null && 'minor' in b) {
+    const am = BigInt(String((a as { minor: unknown }).minor));
+    const bm = BigInt(String((b as { minor: unknown }).minor));
+    return am < bm ? -1 : am > bm ? 1 : 0;
+  }
+  const as = typeof a === 'object' && a !== null && 'text' in a ? String((a as { text: unknown }).text) : String(a);
+  const bs = typeof b === 'object' && b !== null && 'text' in b ? String((b as { text: unknown }).text) : String(b);
+  return as < bs ? -1 : as > bs ? 1 : 0;
+}
+
+/** Sort rows per window spec: empty values always last, tie-break always by ULID ascending. */
+export function sortGridRows(rows: readonly GridRow[], field: string, dir: 'asc' | 'desc'): GridRow[] {
+  return [...rows].sort((a, b) => {
+    const av = a.cells[field];
+    const bv = b.cells[field];
+    const aEmpty = isEmptyCellValue(av);
+    const bEmpty = isEmptyCellValue(bv);
+    if (aEmpty && bEmpty) return a.key.ulid < b.key.ulid ? -1 : a.key.ulid > b.key.ulid ? 1 : 0;
+    if (aEmpty) return 1;
+    if (bEmpty) return -1;
+    const cmp = compareCellValues(av, bv);
+    if (cmp !== 0) return dir === 'asc' ? cmp : -cmp;
+    return a.key.ulid < b.key.ulid ? -1 : a.key.ulid > b.key.ulid ? 1 : 0;
+  });
+}
+
+/** Externalizable editor state store surviving virtual row unmounts, filter changes, and remounts. */
+export class GridEditorStore {
+  private readonly scopes = new Map<string, GridEditorSnapshot>();
+
+  get(scopeKey: string): GridEditorSnapshot | null {
+    return this.scopes.get(scopeKey) ?? null;
+  }
+
+  save(snapshot: GridEditorSnapshot): void {
+    this.scopes.set(snapshot.scopeKey, {
+      scopeKey: snapshot.scopeKey,
+      savedEditor: snapshot.savedEditor
+        ? {
+            ...snapshot.savedEditor,
+            ...(snapshot.savedEditor.baselineFilters
+              ? { baselineFilters: canonicalFilters(snapshot.savedEditor.baselineFilters) }
+              : {}),
+          }
+        : null,
+      drafts: { ...snapshot.drafts },
+      baselineFilters: snapshot.baselineFilters ? canonicalFilters(snapshot.baselineFilters) : null,
+      pendingOps: { ...snapshot.pendingOps },
+      revisionConflicts: { ...snapshot.revisionConflicts },
+      rawPasteText: snapshot.rawPasteText,
+    });
+  }
+
+  clear(scopeKey: string): void {
+    this.scopes.delete(scopeKey);
+  }
+}
+
+const sharedEditorStores = new Map<string, GridEditorStore>();
+
+export function getSharedEditorStore(identityKey: string): GridEditorStore {
+  let store = sharedEditorStores.get(identityKey);
+  if (!store) {
+    store = new GridEditorStore();
+    sharedEditorStores.set(identityKey, store);
+  }
+  return store;
+}
+
+export function clearSharedEditorStore(identityKey: string): void {
+  sharedEditorStores.delete(identityKey);
+}
 
 /** Only locally authored messages may be displayed by the grid. */
 export class GridWindowError extends Error {
@@ -398,40 +588,233 @@ export function extractErrorMeta(err: unknown): {
 export class GridWindows {
   private readonly pages = new Map<number, WindowPage>();
   private readonly anchors: (Cursor | null)[] = [null];
+  private readonly wireFilters: Filters;
   private pin: string | null = null;
   private request = 0;
-  constructor(private transport: FormTransport, private filters: Filters, private epoch: number) {}
+  private cancelGen = 0;
+  private displayedIndex: number | null = null;
+  private activeAbort: AbortController | null = null;
+  private prefetchAbort: AbortController | null = null;
+
+  constructor(private transport: FormTransport, filters: Filters, private epoch: number) {
+    this.wireFilters = canonicalFilters(filters);
+  }
 
   get lastWindow() { return this.anchors.length - 1; }
   get residentWindows() { return this.pages.size; }
   get residentRows() {
     return [...this.pages.values()].reduce((total, page) => total + page.rows.length, 0);
   }
+  get snapshotWatermark(): string | null { return this.pin; }
+  get currentEpoch(): number { return this.epoch; }
+  get currentFilters(): Filters { return canonicalFilters(this.wireFilters); }
+
+  anchorAt(index: number): Cursor | null | undefined {
+    return this.anchors[index];
+  }
+
+  cancelPending(): void {
+    this.cancelGen++;
+    this.activeAbort?.abort();
+    this.activeAbort = null;
+    this.prefetchAbort?.abort();
+    this.prefetchAbort = null;
+  }
+
+  private evictOverflow(): void {
+    while (this.pages.size > 3) {
+      let victim: number | undefined;
+      for (const k of this.pages.keys()) {
+        if (k !== this.displayedIndex) {
+          victim = k;
+          break;
+        }
+      }
+      if (victim === undefined) victim = this.pages.keys().next().value;
+      if (victim === undefined) break;
+      this.pages.delete(victim);
+    }
+  }
+
+  private validatePage(page: WindowPage): void {
+    if (page.queryEpoch !== this.epoch || (this.pin !== null && this.pin !== page.pinnedWatermark)) {
+      throw new GridWindowError('Window snapshot changed', {
+        status: 422,
+        code: 'aifina.studio.invalid_session',
+      });
+    }
+    if (page.rows.length > 80) throw new GridWindowError('Oversized window');
+  }
 
   async page(index: number, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const issued = ++this.request;
+    const gen = this.cancelGen;
     const cached = this.pages.get(index);
     if (cached) {
       this.pages.delete(index);
       this.pages.set(index, cached);
+      this.displayedIndex = index;
       return cached;
     }
     const cursor = this.anchors[index];
     if (cursor === undefined) throw new GridWindowError('Unknown cursor');
-    const page = await this.transport.window({
-      cursor, filters: this.filters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
-    }, signal);
-    signal?.throwIfAborted();
-    if (page.queryEpoch !== this.epoch || (this.pin !== null && this.pin !== page.pinnedWatermark))
-      throw new GridWindowError('Window snapshot changed');
-    if (page.rows.length > 80) throw new GridWindowError('Oversized window');
-    // Late seeks must not evict the displayed window from the LRU.
-    if (issued !== this.request) return page;
-    this.pin = page.pinnedWatermark;
-    if (page.cursor) this.anchors[index + 1] = page.cursor;
-    this.pages.set(index, page);
-    if (this.pages.size > 3) this.pages.delete(this.pages.keys().next().value!);
-    return page;
+    const localAbort = signal ? null : new AbortController();
+    if (localAbort) this.activeAbort = localAbort;
+    const wireSignal = signal ?? localAbort!.signal;
+    try {
+      const page = await this.transport.window({
+        cursor, filters: this.wireFilters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
+      }, wireSignal);
+      signal?.throwIfAborted();
+      this.validatePage(page);
+      // Cancelled or superseded replies must not pin, advance anchors, or evict the displayed window.
+      if (gen !== this.cancelGen || issued !== this.request) return page;
+      this.pin = page.pinnedWatermark;
+      if (page.cursor) this.anchors[index + 1] = page.cursor;
+      this.displayedIndex = index;
+      this.pages.set(index, page);
+      this.evictOverflow();
+      return page;
+    } finally {
+      if (localAbort && this.activeAbort === localAbort) this.activeAbort = null;
+    }
+  }
+
+  /** Background prefetch never alters active position, never throws on stale/error replies, and never evicts the displayed window. */
+  async prefetch(index: number, signal?: AbortSignal): Promise<WindowPage | null> {
+    if (signal?.aborted) return null;
+    const cached = this.pages.get(index);
+    if (cached) return cached;
+    const cursor = this.anchors[index];
+    if (cursor === undefined) return null;
+    const gen = this.cancelGen;
+    const localAbort = new AbortController();
+    this.prefetchAbort?.abort();
+    this.prefetchAbort = localAbort;
+    const onExternalAbort = () => localAbort.abort(signal?.reason);
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
+    try {
+      const page = await this.transport.window({
+        cursor, filters: this.wireFilters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
+      }, localAbort.signal);
+      if (signal?.aborted || localAbort.signal.aborted || gen !== this.cancelGen) return null;
+      this.validatePage(page);
+      if (gen !== this.cancelGen) return null;
+      if (this.pin === null) this.pin = page.pinnedWatermark;
+      if (page.cursor && this.anchors[index + 1] === undefined) this.anchors[index + 1] = page.cursor;
+      this.pages.set(index, page);
+      this.evictOverflow();
+      return page;
+    } catch {
+      return null;
+    } finally {
+      signal?.removeEventListener('abort', onExternalAbort);
+      if (this.prefetchAbort === localAbort) this.prefetchAbort = null;
+    }
+  }
+
+  /**
+   * Walk exclusive cursor windows starting at `resumeFromWindow` to find `rowId`.
+   * Distinguishes end-of-dataset (`deleted`) from budget exhaustion (`search_exhausted`)
+   * so a live row past `maxWindows` is never falsely reported as deleted.
+   */
+  async locateRowByKey(
+    rowId: string,
+    options?: {
+      expectedRevision?: string | undefined;
+      maxWindows?: number | undefined;
+      resumeFromWindow?: number | undefined;
+      signal?: AbortSignal | undefined;
+    },
+  ): Promise<LocateRowResult> {
+    const signal = options?.signal;
+    const maxWindows = Math.max(1, options?.maxWindows ?? 16);
+    const startWindow = Math.max(0, options?.resumeFromWindow ?? 0);
+    const gen = this.cancelGen;
+    let scanned = 0;
+    let lastRevision = this.pin ?? '';
+    let lastCursor: Cursor | null = null;
+    const prevDisplayed = this.displayedIndex;
+
+    for (let offset = 0; offset < maxWindows; offset++) {
+      if (signal?.aborted || gen !== this.cancelGen) return { status: 'cancelled' };
+      const windowIndex = startWindow + offset;
+      const cursor = this.anchors[windowIndex];
+      if (cursor === undefined) {
+        return lastCursor
+          ? { status: 'search_exhausted', revision: lastRevision, scannedWindows: scanned, nextCursor: lastCursor }
+          : { status: 'deleted', revision: lastRevision, scannedWindows: scanned };
+      }
+      let page: WindowPage;
+      const cached = this.pages.get(windowIndex);
+      if (cached) {
+        page = cached;
+      } else {
+        try {
+          page = await this.transport.window({
+            cursor, filters: this.wireFilters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
+          }, signal);
+        } catch (err) {
+          if (signal?.aborted || gen !== this.cancelGen) return { status: 'cancelled' };
+          if (isAccessDeniedError(err)) {
+            const meta = extractErrorMeta(err);
+            return { status: 'access_denied', statusCode: meta.status, message: meta.message };
+          }
+          if (isSnapshotExpiredError(err)) {
+            return {
+              status: 'snapshot_expired',
+              previousRevision: this.pin,
+              reason: extractErrorMeta(err).message || 'Снимок данных изменился.',
+            };
+          }
+          throw err;
+        }
+        if (signal?.aborted || gen !== this.cancelGen) return { status: 'cancelled' };
+        try {
+          this.validatePage(page);
+        } catch (err) {
+          if (isSnapshotExpiredError(err)) {
+            return {
+              status: 'snapshot_expired',
+              previousRevision: this.pin,
+              reason: extractErrorMeta(err).message || 'Снимок данных изменился.',
+            };
+          }
+          throw err;
+        }
+        this.pin = page.pinnedWatermark;
+        if (page.cursor) this.anchors[windowIndex + 1] = page.cursor;
+        this.pages.set(windowIndex, page);
+        this.evictOverflow();
+      }
+      scanned++;
+      lastRevision = page.pinnedWatermark;
+      lastCursor = page.cursor;
+      const rowIndex = page.rows.findIndex((r) => r.key.ulid === rowId);
+      if (rowIndex >= 0) {
+        const row = page.rows[rowIndex]!;
+        const revision = rowRevisionOf(row, page.pinnedWatermark);
+        this.displayedIndex = windowIndex;
+        return {
+          status: 'found',
+          windowIndex,
+          rowIndex,
+          row,
+          revision,
+          versionChanged: options?.expectedRevision !== undefined && revision !== options.expectedRevision,
+          page,
+        };
+      }
+      if (!page.cursor) {
+        this.displayedIndex = prevDisplayed;
+        return { status: 'deleted', revision: lastRevision, scannedWindows: scanned };
+      }
+    }
+
+    this.displayedIndex = prevDisplayed;
+    return lastCursor
+      ? { status: 'search_exhausted', revision: lastRevision, scannedWindows: scanned, nextCursor: lastCursor }
+      : { status: 'deleted', revision: lastRevision, scannedWindows: scanned };
   }
 }
