@@ -419,6 +419,10 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
       input.dispatchEvent(new Event('input'));
       await nextTick();
       ([...preHost.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === OWNER.title) as HTMLButtonElement).click();
+      await nextTick();
+      const guard = preHost.querySelector<HTMLButtonElement>('[data-af-switch-keep-draft]');
+      expect(guard).toBeTruthy();
+      guard!.click();
       await vi.waitFor(() => expect(preHost.querySelector('[data-af-support-ref]')?.textContent).toContain('req-role-403'));
       expect(preHost.querySelector('[data-af-unsaved-draft]')).toBeNull();
       expect(preHost.querySelector('[data-af-create-receipt]')).toBeNull();

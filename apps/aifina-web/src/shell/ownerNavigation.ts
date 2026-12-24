@@ -29,6 +29,7 @@ export interface OwnerSearchEntry {
 export interface OwnerRouteState {
   readonly section: string;
   readonly filter: string;
+  readonly row: string;
 }
 
 /**
@@ -128,6 +129,9 @@ export const OWNER_FILTER_LABELS: Record<string, string> = {
   forecast_minimum: 'Причина минимума прогноза',
   pending_payments: 'Платежи к согласованию',
   due: 'Платежи по сроку',
+  urgent: 'Срочно',
+  review: 'На проверке',
+  correction: 'Исправления',
 };
 
 export const OWNER_SEARCH_ENTRIES: readonly OwnerSearchEntry[] = [
@@ -206,17 +210,19 @@ export function searchOwnerNav(query: string, allowedKeys: readonly string[]): O
 const SAFE_TOKEN_RE = /^[A-Za-z0-9._-]{1,80}$/;
 
 export function readOwnerRoute(search = window.location.search): OwnerRouteState {
-  if (typeof window === 'undefined') return {section: '', filter: ''};
+  if (typeof window === 'undefined') return {section: '', filter: '', row: ''};
   const params = new URLSearchParams(search);
   const rawSection = (params.get('section') ?? params.get('route') ?? '').trim();
   const rawFilter = (params.get('navFilter') ?? '').trim();
+  const rawRow = (params.get('row') ?? '').trim();
   return {
     section: SAFE_TOKEN_RE.test(rawSection) ? rawSection : '',
     filter: SAFE_TOKEN_RE.test(rawFilter) ? rawFilter : '',
+    row: SAFE_TOKEN_RE.test(rawRow) ? rawRow : '',
   };
 }
 
-export function writeOwnerRoute(next: {section?: string; filter?: string}, mode: 'push' | 'replace' = 'replace'): void {
+export function writeOwnerRoute(next: {section?: string; filter?: string; row?: string}, mode: 'push' | 'replace' = 'replace'): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
   let changed = false;
@@ -242,9 +248,18 @@ export function writeOwnerRoute(next: {section?: string; filter?: string}, mode:
       changed = true;
     }
   }
+  if ('row' in next) {
+    const val = next.row && SAFE_TOKEN_RE.test(next.row) ? next.row : '';
+    const prev = url.searchParams.get('row') ?? '';
+    if (val !== prev) {
+      if (val) url.searchParams.set('row', val);
+      else url.searchParams.delete('row');
+      changed = true;
+    }
+  }
   if (changed) {
     const target = `${url.pathname}${url.search}${url.hash}`;
-    if (mode === 'push') window.history.pushState({afOwnerSection: next.section ?? ''}, '', target);
+    if (mode === 'push') window.history.pushState({afOwnerSection: next.section ?? '', afOwnerFilter: next.filter ?? '', afOwnerRow: next.row ?? ''}, '', target);
     else window.history.replaceState(window.history.state, '', target);
   }
 }

@@ -108,7 +108,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   period?:string|undefined;
   initialFilter?:string|undefined;
   onFilterChange?:((filter:string)=>void)|undefined;
-}) => {
+}, {expose}) => {
   const registry=inject(registryKey,null);
   const initialAttempts = loadStoredAttempts(props.orgId??'');
   const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
@@ -544,6 +544,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(props.active && activeDoc && userSelectedDocRef.value)props.bookmark(activeDoc.id);
   });
   watchEffect(()=>{if(props.active)host.value?.focus();},{flush:"post"});
+  expose({
+    hasUnsaved: () => hasUnsavedContent(unsavedDraftRef.value),
+    discardUnsaved: () => {
+      setSupplierPickerOpen(false);
+      setUnsavedDraft(createEmptyReceiptDraft());
+      setUnsavedOpen(false);
+    },
+  });
   return () => {
     const queue = queueRef.value;
     const statuses = statusesRef.value;

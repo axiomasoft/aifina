@@ -166,16 +166,36 @@ const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),atte
 const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
 const ownerActiveKey=ref<OwnerRouteKey>('cockpit');
 const ownerFilter=ref('');
-const ownerBackStack=ref<Array<{section:OwnerRouteKey;filter:string}>>([]);
+const selectedOwnerRowBySection=ref<Partial<Record<OwnerRouteKey,string>>>({});
+const ownerRowMissingNotice=ref('');
+const ownerBackStack=ref<Array<{section:OwnerRouteKey;filter:string;row:string}>>([]);
 const ownerSearchQuery=ref('');
 const ownerNavNotice=ref('');
+const ownerSelectedRow=computed(()=>selectedOwnerRowBySection.value[ownerActiveKey.value]??'');
+const workbenchRef=ref<{hasUnsaved?:()=>boolean;discardUnsaved?:()=>void}|null>(null);
+const pendingRoleSwitch=shallowRef<{destination:Destination;activate:boolean;triggerEl:HTMLElement|null}|null>(null);
 const viewportWidth=ref(typeof window==='undefined'?WIDE_BREAKPOINT_PX:window.innerWidth);
 const wide=computed(()=>viewportWidth.value>=WIDE_BREAKPOINT_PX);
 const railCollapsed=ref(false),menuOpen=ref(false);
 const menuVisible=computed(()=>wide.value?!railCollapsed.value:menuOpen.value);
 const errorSupportRef=ref(''),errorIsAuth=ref(false),snapshotOffline=ref(false);
 const helpOpen=ref(false),reconcilingLastAction=ref(false);
-const lastAction=shallowRef<LastActionState|null>(null);
+const lastActionsByScope=ref<Record<string,LastActionState>>({});
+const currentActionScopeKey=computed(()=>`${activeOrg.value||'default'}::${active.value?.role||attemptedRole.value||'default'}`);
+const lastAction=computed<LastActionState|null>({
+  get:()=>mismatch.value||errorIsAuth.value?null:(lastActionsByScope.value[currentActionScopeKey.value]??null),
+  set:next=>{
+    const key=currentActionScopeKey.value;
+    if(next===null){
+      if(!(key in lastActionsByScope.value))return;
+      const copy={...lastActionsByScope.value};
+      delete copy[key];
+      lastActionsByScope.value=copy;
+      return;
+    }
+    lastActionsByScope.value={...lastActionsByScope.value,[key]:next};
+  },
+});
 const helpToggle=ref<HTMLButtonElement>(),errorHelpToggle=ref<HTMLButtonElement>();
 const lastActionStatusLabel=computed(()=>{
   const s=lastAction.value?.status;
@@ -473,6 +493,77 @@ const ownerPrimaryLabel=computed(()=>{
 });
 const ownerFilterLabel=computed(()=>OWNER_FILTER_LABELS[ownerFilter.value]??ownerFilter.value);
 const ownerApprovals=computed(()=>page.value?.approvals??[]);
+const ownerVisibleApprovals=computed(()=>{
+  const items=ownerApprovals.value;
+  const f=ownerFilter.value.trim().toLowerCase();
+  if(!f)return items;
+  if(f==='pending_payments'){
+    return items.filter(a=>a.requestState!=='completed');
+  }
+  if(f==='urgent'||f==='review'||f==='correction'){
+    return items.filter(a=>a.bucket===f);
+  }
+  return items.filter(a=>
+    a.proposal.targetId.toLowerCase().includes(f)
+    || a.requestState.toLowerCase().includes(f)
+    || a.bucket.toLowerCase().includes(f),
+  );
+});
+function ownerRowKeysForSection(key:OwnerRouteKey):string[]{
+  if(key==='approvals'){
+    return ownerVisibleApprovals.value.map(a=>a.proposal.targetId).filter(Boolean);
+  }
+  if(key==='cash'){
+    return ownerVisibleSignals.value.map(s=>s.key);
+  }
+  return ownerSignals.value.map(s=>s.key);
+}
+function hasDirtyApprovalDraft():boolean {
+  const prefix=currentApprovalPrefix.value;
+  const done=scopedApprovalDone.value;
+  for(const [k,val] of Object.entries(approvalDraftAccounts.value)){
+    if(!k.startsWith(prefix))continue;
+    const reqState=k.slice(prefix.length);
+    if(done.has(reqState))continue;
+    const item=page.value?.approvals?.find(a=>a.requestState===reqState);
+    if(item && val!==item.arguments.cost_account)return true;
+    if(!item && val.trim().length>0)return true;
+  }
+  return false;
+}
+function hasUnsavedRoleEdits():boolean {
+  if(active.value?.role==='chief_accountant' && workbenchRef.value?.hasUnsaved?.()){
+    return true;
+  }
+  return hasDirtyApprovalDraft();
+}
+function clearRoleDraftEdits(){
+  if(active.value?.role==='chief_accountant'){
+    workbenchRef.value?.discardUnsaved?.();
+  }
+  const prefix=currentApprovalPrefix.value;
+  const nextAccounts:Record<string,string>={};
+  for(const [k,v] of Object.entries(approvalDraftAccounts.value)){
+    if(!k.startsWith(prefix))nextAccounts[k]=v;
+  }
+  approvalDraftAccounts.value=nextAccounts;
+}
+function cancelPendingRoleSwitch(){
+  const pending=pendingRoleSwitch.value;
+  pendingRoleSwitch.value=null;
+  if(pending?.triggerEl){
+    void nextTick(()=>scrollAndFocus(pending.triggerEl));
+  }
+}
+async function confirmPendingRoleSwitch(mode:'keep'|'discard'){
+  const pending=pendingRoleSwitch.value;
+  pendingRoleSwitch.value=null;
+  if(!pending)return;
+  if(mode==='discard'){
+    clearRoleDraftEdits();
+  }
+  await select(pending.destination,pending.activate,true);
+}
 function formatApprovalMoney(raw:unknown):string {
   try{return formatMoneyMinor(raw as {minor:string;currency:string});}
   catch{return '';}
@@ -813,18 +904,21 @@ function reset(clearOrgState=false) {
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
     clearApprovalState(true);
+    lastActionsByScope.value={};
+    pendingRoleSwitch.value=null;
     helpOpen.value=false;
-    lastAction.value=null;
     lastDraft.value='';
     bookmarkOrg.value='';
     attemptedRole.value='';
     queueFilter.value='';
     ownerActiveKey.value='cockpit';
     ownerFilter.value='';
+    selectedOwnerRowBySection.value={};
+    ownerRowMissingNotice.value='';
     ownerBackStack.value=[];
     ownerSearchQuery.value='';
     writeDetailRoute({day:'',detail:''},'replace');
-    writeOwnerRoute({section:'',filter:''},'replace');
+    writeOwnerRoute({section:'',filter:'',row:''},'replace');
   }
 }
 function rejectOrgMismatch(){
@@ -842,10 +936,27 @@ function updateFilter(filter:string){
   queueFilter.value=filter;
   writeQueueRoute({filter});
 }
-async function select(d:Destination,activate=true) {
+async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
   const signal=session.value?.signal;
   if(!signal || signal.aborted || (activate && busy.value) || !roles.includes(d.role as PersonaId))return;
   if(unsupportedRoutes.value.has(d.screenKey))return;
+  if(
+    activate
+    && !bypassUnsavedGuard
+    && active.value
+    && active.value.role!==d.role
+    && !mismatch.value
+    && hasUnsavedRoleEdits()
+  ){
+    const triggerEl=document.activeElement instanceof HTMLElement && shellRoot.value?.contains(document.activeElement)
+      ? document.activeElement
+      : null;
+    pendingRoleSwitch.value={destination:d,activate,triggerEl};
+    void nextTick(()=>{
+      shellRoot.value?.querySelector<HTMLButtonElement>('[data-af-switch-stay]')?.focus();
+    });
+    return;
+  }
   const seq=++scopeSeq.value;
   const expectedOrg=activeOrg.value;
   const prevPage=page.value;
@@ -887,7 +998,10 @@ async function select(d:Destination,activate=true) {
     if(hadSnapshot){
       chat.value?.seal();
       epoch.value++;
-      panel.value=section.value=domain.value=entry.value=ownerNavNotice.value='';
+      panel.value=section.value=domain.value=entry.value=ownerNavNotice.value=ownerRowMissingNotice.value='';
+      selectedOwnerRowBySection.value={};
+      panelInitiator.value=null;
+      helpOpen.value=false;
       if(!requestedDoc || (result.drafts && result.drafts.some(item=>item.id===requestedDoc))){
         routeNotice.value='';
       }
@@ -1186,6 +1300,39 @@ function onResize(){
   viewportWidth.value=window.innerWidth;
   if(wide.value)menuOpen.value=false;
 }
+function setOwnerRowSelection(key:OwnerRouteKey,row:string){
+  const next={...selectedOwnerRowBySection.value};
+  if(row)next[key]=row;
+  else delete next[key];
+  selectedOwnerRowBySection.value=next;
+}
+function reconcileOwnerSelectedRow(key:OwnerRouteKey,requestedRow:string,focusRow=false){
+  if(!requestedRow){
+    ownerRowMissingNotice.value='';
+    return;
+  }
+  const available=ownerRowKeysForSection(key);
+  if(available.includes(requestedRow)){
+    setOwnerRowSelection(key,requestedRow);
+    ownerRowMissingNotice.value='';
+    if(focusRow){
+      void nextTick(()=>{
+        const el=shellRoot.value?.querySelector<HTMLElement>(`[data-af-owner-row-select="${CSS.escape(requestedRow)}"]`);
+        scrollAndFocus(el);
+      });
+    }
+    return;
+  }
+  // Never auto-substitute another row when the target row disappeared or was filtered out.
+  setOwnerRowSelection(key,'');
+  ownerRowMissingNotice.value=`Запись «${requestedRow}» больше не найдена в текущем списке${ownerFilter.value?` по фильтру «${ownerFilterLabel.value}»`:''}.`;
+}
+function selectOwnerRow(rowKey:string){
+  const key=ownerActiveKey.value;
+  setOwnerRowSelection(key,rowKey);
+  ownerRowMissingNotice.value='';
+  writeOwnerRoute({section:key,filter:ownerFilter.value,row:rowKey},'push');
+}
 function syncOwnerRouteFromUrl(mode:'push'|'replace'='replace'){
   const route=readOwnerRoute();
   const allowed=ownerAllowedKeys.value;
@@ -1197,22 +1344,26 @@ function syncOwnerRouteFromUrl(mode:'push'|'replace'='replace'){
       section.value=resolved.routeKey;
       ownerFilter.value=route.filter||resolved.filter;
       ownerNavNotice.value='';
+      reconcileOwnerSelectedRow(resolved.routeKey,route.row,false);
       if(route.section!==resolved.routeKey){
-        writeOwnerRoute({section:resolved.routeKey,filter:ownerFilter.value},mode);
+        writeOwnerRoute({section:resolved.routeKey,filter:ownerFilter.value,row:ownerSelectedRow.value},mode);
       }
       return;
     }
     const fallback=allowed.includes(ownerActiveKey.value)?ownerActiveKey.value:allowed[0]!;
     ownerActiveKey.value=fallback;
     section.value=fallback;
+    setOwnerRowSelection(fallback,'');
+    ownerRowMissingNotice.value='';
     ownerNavNotice.value=`Раздел «${route.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
     return;
   }
   const landing=allowed.includes(ownerActiveKey.value)?ownerActiveKey.value:allowed[0]!;
   ownerActiveKey.value=landing;
   ownerFilter.value=route.filter;
+  reconcileOwnerSelectedRow(landing,route.row,false);
 }
-function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true){
+function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,nextRow=''){
   if(!ownerAllowedKeys.value.includes(nextKey)){
     ownerNavNotice.value=`Раздел «${sectionLabel(nextKey)}» недоступен для текущей роли.`;
     return;
@@ -1220,18 +1371,29 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true){
   domain.value='';
   if(panel.value)closePanel(false);
   if(recordBack && (ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter)){
-    ownerBackStack.value=[...ownerBackStack.value,{section:ownerActiveKey.value,filter:ownerFilter.value}];
+    ownerBackStack.value=[...ownerBackStack.value,{
+      section:ownerActiveKey.value,
+      filter:ownerFilter.value,
+      row:ownerSelectedRow.value,
+    }];
   }
+  const rowForSection=nextRow || (selectedOwnerRowBySection.value[nextKey]??'');
   ownerActiveKey.value=nextKey;
   ownerFilter.value=nextFilter;
   section.value=nextKey;
   ownerNavNotice.value='';
+  ownerRowMissingNotice.value='';
+  if(nextRow)setOwnerRowSelection(nextKey,nextRow);
   if(!wide.value)menuOpen.value=false;
-  writeOwnerRoute({section:nextKey,filter:nextFilter},'push');
-  void nextTick(()=>{
-    const heading=document.querySelector<HTMLElement>('[data-af-owner-heading]');
-    (heading??contentEl.value)?.focus();
-  });
+  writeOwnerRoute({section:nextKey,filter:nextFilter,row:rowForSection},'push');
+  if(rowForSection){
+    reconcileOwnerSelectedRow(nextKey,rowForSection,true);
+  } else {
+    void nextTick(()=>{
+      const heading=shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-heading]');
+      scrollAndFocus(heading??contentEl.value);
+    });
+  }
 }
 function ownerGoBack(){
   const prev=ownerBackStack.value.at(-1);
@@ -1239,15 +1401,24 @@ function ownerGoBack(){
   ownerBackStack.value=ownerBackStack.value.slice(0,-1);
   domain.value='';
   if(panel.value)closePanel(false);
+  if(!ownerAllowedKeys.value.includes(prev.section)){
+    ownerNavNotice.value=`Раздел «${sectionLabel(prev.section)}» недоступен для текущей роли.`;
+    return;
+  }
   ownerActiveKey.value=prev.section;
   ownerFilter.value=prev.filter;
   section.value=prev.section;
   ownerNavNotice.value='';
-  writeOwnerRoute({section:prev.section,filter:prev.filter},'replace');
-  void nextTick(()=>{
-    const heading=document.querySelector<HTMLElement>('[data-af-owner-heading]');
-    (heading??contentEl.value)?.focus();
-  });
+  writeOwnerRoute({section:prev.section,filter:prev.filter,row:prev.row},'replace');
+  if(prev.row){
+    reconcileOwnerSelectedRow(prev.section,prev.row,true);
+  } else {
+    ownerRowMissingNotice.value='';
+    void nextTick(()=>{
+      const heading=shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-heading]');
+      scrollAndFocus(heading??contentEl.value);
+    });
+  }
 }
 function submitOwnerSearch(){
   const q=ownerSearchQuery.value.trim();
@@ -1265,7 +1436,8 @@ function selectOwnerSearch(entry:OwnerSearchEntry){
 }
 function clearOwnerFilter(){
   ownerFilter.value='';
-  writeOwnerRoute({section:ownerActiveKey.value,filter:''},'replace');
+  ownerRowMissingNotice.value='';
+  writeOwnerRoute({section:ownerActiveKey.value,filter:'',row:ownerSelectedRow.value},'replace');
 }
 function executeOwnerPrimary(){
   const item=ownerItem.value;
@@ -1299,11 +1471,25 @@ function onPopState(){
       ownerFilter.value=prev.filter||resolved.filter;
       section.value=resolved.routeKey;
       ownerNavNotice.value='';
-    } else if(!prev.section && ownerAllowedKeys.value.length){
+      reconcileOwnerSelectedRow(resolved.routeKey,prev.row,true);
+    } else if(prev.section){
+      // Revoked or unknown history target: close previous selection and refuse cleanly.
+      const fallback=ownerAllowedKeys.value.includes(ownerActiveKey.value)
+        ? ownerActiveKey.value
+        : (ownerAllowedKeys.value[0]??'cockpit');
+      if(panel.value)closePanel(false);
+      setOwnerRowSelection(fallback,'');
+      ownerActiveKey.value=fallback;
+      section.value=fallback;
+      ownerFilter.value='';
+      ownerRowMissingNotice.value='';
+      ownerNavNotice.value=`Раздел «${prev.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
+    } else if(ownerAllowedKeys.value.length){
       ownerActiveKey.value=ownerAllowedKeys.value[0]!;
       ownerFilter.value=prev.filter;
       section.value=ownerActiveKey.value;
       ownerNavNotice.value='';
+      reconcileOwnerSelectedRow(ownerActiveKey.value,prev.row,true);
     }
   }
   const route=readDetailRoute();
@@ -1416,6 +1602,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <option v-for="c in plugins" :key="c.extensionUlid" :value="c.extensionUlid">{{c.extensionSlug}}</option>
       </select>
     </nav>
+    <div v-if="pendingRoleSwitch" class="af-role-switch-guard" role="alertdialog" aria-label="Несохранённые изменения" data-af-role-switch-guard>
+      <p>Есть несохранённые изменения. Выберите действие перед переходом к роли «{{pendingRoleSwitch.destination.title}}».</p>
+      <div class="af-error-actions">
+        <button type="button" data-af-switch-stay @click="cancelPendingRoleSwitch">Остаться</button>
+        <button type="button" data-af-switch-keep-draft @click="confirmPendingRoleSwitch('keep')">Сохранить черновик и перейти</button>
+        <button type="button" data-af-switch-discard @click="confirmPendingRoleSwitch('discard')">Отбросить правки и перейти</button>
+      </div>
+    </div>
     <div v-if="error" class="af-error-banner" data-af-error-banner>
       <p role="alert">{{error}}<template v-if="errorSupportRef"> · <span data-af-support-ref>Код обращения: {{errorSupportRef}}</span></template></p>
       <p data-af-error-mode>{{errorModeText}}</p>
@@ -1528,6 +1722,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
               Вернуться к «{{ownerItem.label}}»
             </button>
           </div>
+          <div v-if="ownerRowMissingNotice" role="status" data-af-owner-row-missing>
+            <span>{{ownerRowMissingNotice}}</span>
+            <button v-if="ownerFilter" type="button" data-af-owner-row-reset-filter @click="clearOwnerFilter">Сбросить фильтр</button>
+          </div>
           <div class="owner-section-head">
             <button v-if="ownerBackStack.length" type="button" data-af-owner-back @click="ownerGoBack">Назад</button>
             <h2 tabindex="-1" data-af-owner-heading>{{ownerItem.label}}</h2>
@@ -1550,7 +1748,9 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
               Календарь платежей на основе подтверждённых источников. Справочные дни резерва требуют проверки календаря.
             </p>
             <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
-              <h3>{{sig.label}}</h3>
+              <button type="button" :data-af-owner-row-select="sig.key" :aria-pressed="ownerSelectedRow===sig.key" @click="selectOwnerRow(sig.key)">
+                {{sig.label}}
+              </button>
               <strong>{{sig.value || '—'}}</strong>
               <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
             </article>
@@ -1579,21 +1779,23 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
             <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </div>
           <div v-else-if="ownerActiveKey==='approvals'" class="owner-cards" data-af-owner-view="approvals">
-            <article v-for="(item, idx) in ownerApprovals" :key="item.proposal.targetId || idx" :data-af-approval="item.proposal.targetId">
-              <h3>{{item.proposal.targetId}}</h3>
+            <article v-for="(item, idx) in ownerVisibleApprovals" :key="item.proposal.targetId || idx" :data-af-approval="item.proposal.targetId">
+              <button type="button" :data-af-owner-row-select="item.proposal.targetId" :aria-pressed="ownerSelectedRow===item.proposal.targetId" @click="selectOwnerRow(item.proposal.targetId)">
+                {{item.proposal.targetId}}
+              </button>
               <p>Состояние: {{item.requestState}} · {{item.bucket}}</p>
               <p v-if="item.proposal.preview">
                 Было: {{formatApprovalMoney(item.proposal.preview.before)}} · Станет: {{formatApprovalMoney(item.proposal.preview.after)}}
               </p>
             </article>
-            <p v-if="!ownerApprovals.length" role="status">{{ownerItem.whenEmpty}}</p>
+            <p v-if="!ownerVisibleApprovals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </div>
         </section>
         <AfFormRenderer v-else-if="page && schema && active?.role!=='chief_accountant'" ref="form"
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="(cmd,id)=>emit('action',cmd,id)" @change="(field,v)=>emit('change',field,v)"/>
-        <DetailSplitDocWorkbench v-if="chief" :page="chief" :api="workbenchApi" :org-id="activeOrg"
+        <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :active="active?.role==='chief_accountant' && !report && !extension"
@@ -1633,7 +1835,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
 .af-shell-root {min-width:0; max-width:100%}
 .workspace-nav {display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100%}
 .workspace-nav button {max-width:100%; white-space:normal; overflow-wrap:anywhere}
-.af-error-banner,.af-local-help,.af-status-bar {padding:10px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
+.af-error-banner,.af-local-help,.af-status-bar,.af-role-switch-guard {padding:10px 12px; margin-bottom:8px; border:1px solid currentColor; border-radius:.4rem; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box}
 .af-status-bar article {display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px}
 .af-error-actions,.af-local-help-head,.af-premenu-help {display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:6px 0}
 .af-local-help ul {margin:6px 0 0; padding-left:1.25rem}
