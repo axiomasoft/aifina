@@ -58,7 +58,269 @@ type SessionOwner = (
 );
 
 pub(crate) type GridSessions = OwnerSessions<WindowSession>;
-pub(crate) type FormSessions = OwnerSessions<DraftState>;
+
+/// Per-router form session registry supporting both legacy owner-scoped drafts
+/// and isolated `(tenant, org, actor, session, documentId, instanceId)` instances.
+#[derive(Default)]
+pub(crate) struct FormSessions {
+    legacy: OwnerSessions<DraftState>,
+    scoped: std::sync::Mutex<ScopedFormRegistry>,
+}
+
+type ScopedInstanceKey = (SessionOwner, String, String);
+
+#[derive(Default)]
+struct ScopedFormRegistry {
+    instances: std::collections::BTreeMap<ScopedInstanceKey, ScopedDocumentForm>,
+    doc_owners: std::collections::BTreeMap<String, (aifina_core::TenantId, aifina_core::OrgId)>,
+    row_owners:
+        std::collections::BTreeMap<(aifina_core::TenantId, aifina_core::OrgId, String), String>,
+}
+
+struct ScopedDocumentForm {
+    schema_id: String,
+    currency: aifina_core::CurrencyCode,
+    sequence: u64,
+    latest_op: Option<aifina_core::PrefixedUlid>,
+    rows: std::collections::BTreeMap<String, i64>,
+}
+
+impl ScopedDocumentForm {
+    fn snapshot(
+        &self,
+        document_id: &str,
+        instance_id: &str,
+    ) -> Result<serde_json::Value, ProblemDetails> {
+        let mut total: i64 = 0;
+        let mut rows = serde_json::Map::new();
+        for (row_id, minor) in &self.rows {
+            total = total.checked_add(*minor).ok_or_else(|| {
+                ProblemDetails::from_code("aifina.studio.invalid_edit", "document total overflow")
+                    .with_status(422)
+            })?;
+            rows.insert(
+                row_id.clone(),
+                serde_json::json!({
+                    "minor": minor.to_string(),
+                    "currency": self.currency.as_str(),
+                }),
+            );
+        }
+        Ok(serde_json::json!({
+            "documentId": document_id,
+            "instanceId": instance_id,
+            "schemaId": self.schema_id,
+            "sequence": self.sequence,
+            "currency": self.currency.as_str(),
+            "rows": rows,
+            "total": {
+                "minor": total.to_string(),
+                "currency": self.currency.as_str(),
+            },
+        }))
+    }
+}
+
+impl FormSessions {
+    fn handle(
+        &self,
+        ctx: &aifina_core::TenantCtx,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, ProblemDetails> {
+        let has_doc = body.get("documentId").is_some();
+        let has_inst = body.get("instanceId").is_some();
+        if !has_doc && !has_inst {
+            // Preserve the legacy owner-scoped DraftState adapter unchanged.
+            let receipt = self.legacy.session(ctx)?.edit(body)?;
+            return serde_json::to_value(receipt).map_err(|e| {
+                ProblemDetails::from_code("aifina.studio.invalid_session", e.to_string())
+                    .with_status(500)
+            });
+        }
+        let invalid = |msg: &str| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", msg).with_status(422)
+        };
+        let document_id = body
+            .get("documentId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| invalid("missing or empty documentId"))?
+            .to_owned();
+        let instance_id = body
+            .get("instanceId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| invalid("missing or empty instanceId"))?
+            .to_owned();
+        let owner: SessionOwner = (
+            ctx.tenant_id.clone(),
+            ctx.org_id.clone(),
+            ctx.actor_id.clone(),
+            ctx.session_id.clone(),
+        );
+        let key = (owner, document_id.clone(), instance_id.clone());
+        let mut reg = self.scoped.lock().map_err(|_| {
+            ProblemDetails::from_code("aifina.studio.invalid_session", "form lock poisoned")
+                .with_status(500)
+        })?;
+        // Enforce tenant/org ownership of the document before reading or mutating any state.
+        if let Some((owner_tenant, owner_org)) = reg.doc_owners.get(&document_id)
+            && (owner_tenant != &ctx.tenant_id || owner_org != &ctx.org_id)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "document belongs to another organization or tenant",
+            )
+            .with_status(403));
+        }
+        if body.get("kind").and_then(serde_json::Value::as_str) == Some("ReadInstance") {
+            let form = reg.instances.get(&key).ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.studio.instance_not_found",
+                    "form instance not found",
+                )
+                .with_status(404)
+            })?;
+            return form.snapshot(&document_id, &instance_id);
+        }
+        let schema_id = body
+            .get("schemaId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("docs.goods_receipt")
+            .to_owned();
+        let row_id_str = body
+            .get("rowId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| invalid("missing or empty rowId"))?
+            .to_owned();
+        let row_id =
+            aifina_core::PrefixedUlid::parse(&row_id_str).map_err(|e| invalid(&e.to_string()))?;
+        let op_str = body
+            .get("clientOpId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| invalid("missing operation"))?;
+        let op = aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+        let field = body
+            .get("field")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+            .ok_or_else(|| invalid("invalid field binding"))?;
+        let money: aifina_core::Money = serde_json::from_value(
+            body.get("value")
+                .cloned()
+                .ok_or_else(|| invalid("missing money value"))?,
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
+        // Verify row ownership BEFORE calculation or advancing sequence/latest_op.
+        let row_owner_key = (
+            ctx.tenant_id.clone(),
+            ctx.org_id.clone(),
+            row_id.to_string(),
+        );
+        if let Some(owning_doc) = reg.row_owners.get(&row_owner_key)
+            && owning_doc != &document_id
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.foreign_row_key",
+                "row key belongs to another document",
+            )
+            .with_status(422)
+            .with_hint(
+                "Reload the target document instance from its latest revision and retry with a row owned by this document.",
+            ));
+        }
+        if let Some(existing) = reg.instances.get(&key) {
+            if existing.schema_id != schema_id {
+                return Err(ProblemDetails::from_code(
+                    "aifina.studio.schema_mismatch",
+                    "instance schema mismatch",
+                )
+                .with_status(422));
+            }
+            if existing.currency != money.currency {
+                return Err(ProblemDetails::from_code(
+                    "aifina.studio.currency_mismatch",
+                    "instance currency mismatch",
+                )
+                .with_status(422));
+            }
+            if existing
+                .latest_op
+                .as_ref()
+                .is_some_and(|last| last.prefix() != op.prefix() || last >= &op)
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.studio.stale_edit",
+                    "operation already superseded",
+                )
+                .with_status(409));
+            }
+        } else if reg.instances.len() >= 1024 {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.grid_busy",
+                "too many active form instances",
+            )
+            .with_status(503));
+        }
+        // Compute updated total before mutating state so overflow leaves the instance untouched.
+        let mut next_rows = reg
+            .instances
+            .get(&key)
+            .map(|f| f.rows.clone())
+            .unwrap_or_default();
+        next_rows.insert(row_id.to_string(), money.minor);
+        let mut total: i64 = 0;
+        for minor in next_rows.values() {
+            total = total.checked_add(*minor).ok_or_else(|| {
+                ProblemDetails::from_code("aifina.studio.invalid_edit", "document total overflow")
+                    .with_status(422)
+            })?;
+        }
+        reg.doc_owners
+            .entry(document_id.clone())
+            .or_insert_with(|| (ctx.tenant_id.clone(), ctx.org_id.clone()));
+        reg.row_owners.insert(row_owner_key, document_id.clone());
+        let form = reg
+            .instances
+            .entry(key)
+            .or_insert_with(|| ScopedDocumentForm {
+                schema_id: schema_id.clone(),
+                currency: money.currency,
+                sequence: 0,
+                latest_op: None,
+                rows: std::collections::BTreeMap::new(),
+            });
+        form.rows = next_rows;
+        form.sequence += 1;
+        form.latest_op = Some(op.clone());
+        Ok(serde_json::json!({
+            "ackClientOpId": op.to_string(),
+            "documentId": document_id,
+            "instanceId": instance_id,
+            "schemaId": form.schema_id,
+            "sequence": form.sequence,
+            "cascadeGen": form.sequence,
+            "patch": [{
+                "op": "replace",
+                "path": format!("/rows/{row_id}/{field}"),
+                "value": {
+                    "minor": money.minor.to_string(),
+                    "currency": money.currency.as_str(),
+                },
+            }],
+            "total": {
+                "minor": total.to_string(),
+                "currency": money.currency.as_str(),
+            },
+        }))
+    }
+}
 
 /// Per-router LRU. Never evict an owner while a request holds its session.
 #[derive(Default)]
@@ -137,10 +399,7 @@ pub(crate) async fn form_preview(
     Extension(c): Extension<PipelineRequestContext>,
     Extension(forms): Extension<Arc<FormSessions>>,
 ) -> Response {
-    let result = forms
-        .session(&c.tenant_ctx)
-        .and_then(|draft| draft.edit(c.parsed_body));
-    match result {
+    match forms.handle(&c.tenant_ctx, c.parsed_body) {
         Ok(receipt) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &receipt, &[]),
         Err(e) => jcs_problem_response(&e),
     }
@@ -430,6 +689,154 @@ mod tests {
             v["data"][0]["turnoverDr"],
             json!({"minor":"51","currency":"EUR"})
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoped_form_instances_isolate_documents_and_reject_foreign_row_keys()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, app) = report_router(false)?;
+        let post = async |path: &str,
+                          body: Value|
+               -> Result<
+            (axum::http::StatusCode, Value),
+            Box<dyn std::error::Error>,
+        > {
+            let req = Request::post(path)
+                .header("Authorization", "Bearer reader")
+                .header("Content-Type", "application/json")
+                .body(Body::from(canonicalize_jcs_bytes(&body)?))?;
+            let reply = app.clone().oneshot(req).await?;
+            let status = reply.status();
+            let bytes = reply.into_body().collect().await?.to_bytes();
+            let value: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(bytes.as_ref(), canonicalize_jcs_bytes(&value)?);
+            Ok((status, value))
+        };
+        let url = "/api/v1/ui/form-preview";
+        let op = |n: u64| format!("cmd_{n:026}");
+        let doc_a = "doc_01J0000000000000000000000A";
+        let doc_b = "doc_01J0000000000000000000000B";
+        let a1 = "row_01J000000000000000000000A1";
+        let a2 = "row_01J000000000000000000000A2";
+        let b1 = "row_01J000000000000000000000B1";
+        let b2 = "row_01J000000000000000000000B2";
+
+        // Seed A (a1=100.00, a2=240.00 RUB) and B (b1=7.00, b2=8.00 RUB) on the same schema.
+        let edit = |doc: &str, inst: &str, row: &str, n: u64, minor: &str| {
+            json!({
+                "documentId": doc,
+                "instanceId": inst,
+                "schemaId": "docs.goods_receipt",
+                "rowId": row,
+                "field": "amount",
+                "clientOpId": op(n),
+                "value": {"minor": minor, "currency": "RUB"},
+            })
+        };
+        assert_eq!(
+            post(url, edit(doc_a, "tab-a", a1, 1, "10000")).await?.0,
+            200
+        );
+        let (st, v) = post(url, edit(doc_a, "tab-a", a2, 2, "24000")).await?;
+        assert_eq!(st, 200);
+        assert_eq!(v["total"], json!({"minor": "34000", "currency": "RUB"}));
+        assert_eq!(post(url, edit(doc_b, "tab-b", b1, 1, "700")).await?.0, 200);
+        let (st, v) = post(url, edit(doc_b, "tab-b", b2, 2, "800")).await?;
+        assert_eq!(st, 200);
+        assert_eq!(v["total"], json!({"minor": "1500", "currency": "RUB"}));
+
+        // O7: Update a2 to 240.50 -> A=340.50; update b2 to 9.00 -> B=16.00.
+        let (st, v) = post(url, edit(doc_a, "tab-a", a2, 3, "24050")).await?;
+        assert_eq!(st, 200);
+        assert_eq!(v["total"], json!({"minor": "34050", "currency": "RUB"}));
+        let (st, v) = post(url, edit(doc_b, "tab-b", b2, 3, "900")).await?;
+        assert_eq!(st, 200);
+        assert_eq!(v["total"], json!({"minor": "1600", "currency": "RUB"}));
+
+        // Negative: substituting b2 into doc A is rejected BEFORE calculation without advancing seq.
+        let (st, err) = post(url, edit(doc_a, "tab-a", b2, 4, "99999")).await?;
+        assert_eq!(st, 422);
+        assert_eq!(err["code"], "aifina.studio.foreign_row_key");
+
+        // Re-read both tabs and confirm exact preserved state.
+        let (st, snap_a) = post(
+            url,
+            json!({"kind": "ReadInstance", "documentId": doc_a, "instanceId": "tab-a"}),
+        )
+        .await?;
+        assert_eq!(st, 200);
+        assert_eq!(snap_a["sequence"], 3);
+        assert_eq!(
+            snap_a["total"],
+            json!({"minor": "34050", "currency": "RUB"})
+        );
+        assert_eq!(snap_a["rows"][a2]["minor"], "24050");
+        assert!(snap_a["rows"].get(b2).is_none());
+
+        let (st, snap_b) = post(
+            url,
+            json!({"kind": "ReadInstance", "documentId": doc_b, "instanceId": "tab-b"}),
+        )
+        .await?;
+        assert_eq!(st, 200);
+        assert_eq!(snap_b["sequence"], 3);
+        assert_eq!(snap_b["total"], json!({"minor": "1600", "currency": "RUB"}));
+        assert_eq!(snap_b["rows"][b2]["minor"], "900");
+
+        // Retry with valid op(4) on doc A succeeds because rejected foreign row did not advance latest_op.
+        let (st, retried) = post(url, edit(doc_a, "tab-a", a2, 4, "24050")).await?;
+        assert_eq!(st, 200);
+        assert_eq!(retried["sequence"], 4);
+
+        // Compatibility/rollback check: legacy call without documentId/instanceId still works identically.
+        let legacy_row = "row_00000000000000000000000001";
+        let (st, legacy) = post(
+            url,
+            json!({
+                "rowId": legacy_row,
+                "field": "amount",
+                "clientOpId": op(1),
+                "value": {"minor": "17", "currency": "USD"},
+            }),
+        )
+        .await?;
+        assert_eq!(st, 200);
+        assert_eq!(legacy["sequence"], 1);
+        assert_eq!(
+            legacy["patch"][0]["value"],
+            json!({"minor": "17", "currency": "USD"})
+        );
+
+        // Cross-org/tenant isolation check on the FormSessions registry directly.
+        let forms = FormSessions::default();
+        let org1_ctx = aifina_core::TenantCtx {
+            org_id: OrgId::generate(),
+            tenant_id: TenantId::generate(),
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            correlation_id: aifina_core::CommandReceiptId::generate(),
+            active_role_id: "chief_accountant".into(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".into(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let mut org2_ctx = org1_ctx.clone();
+        org2_ctx.org_id = OrgId::generate();
+        assert!(
+            forms
+                .handle(&org1_ctx, edit(doc_a, "tab-1", a1, 1, "100"))
+                .is_ok()
+        );
+        let cross_org = forms
+            .handle(&org2_ctx, edit(doc_a, "tab-1", a1, 1, "200"))
+            .expect_err("cross-org access must be rejected");
+        assert_eq!(cross_org.status, 403);
+        assert_eq!(cross_org.code, "aifina.auth.permission_denied");
         Ok(())
     }
 }
