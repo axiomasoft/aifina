@@ -17,6 +17,15 @@ class _Thread {
   HttpClient? help;
 }
 
+enum ProposalState { active, stale, revoked, rejected, committed }
+
+final class _ProposalStatus {
+  const _ProposalStatus(this.state, {this.reason = '', this.currentRevision});
+  final ProposalState state;
+  final String reason;
+  final int? currentRevision;
+}
+
 class ChatSession extends ChangeNotifier {
   ChatSession(this.api, this.screen, this.org, this.foreground, this.focus);
   final PersonaTransport api;
@@ -26,9 +35,40 @@ class ChatSession extends ChangeNotifier {
   final void Function(String) focus;
   final registry = UiDirectiveRegistry();
   final _threads = [_Thread()];
+  final Map<AiChatEvent, _ProposalStatus> _proposalStates = <AiChatEvent, _ProposalStatus>{};
   int _index = 0, epoch = 0;
   int? _persona;
+  bool assistantDisabled = false;
+  String assistantDisabledReason = '';
   _Thread get _current => _threads[_index];
+
+  ProposalState proposalStateOf(AiChatEvent card) =>
+      _proposalStates[card]?.state ?? ProposalState.active;
+
+  String proposalReasonOf(AiChatEvent card) => _proposalStates[card]?.reason ?? '';
+
+  void disableAssistant([String reason = 'Помощник отключён. Задача доступна вручную из меню.']) {
+    assistantDisabled = true;
+    assistantDisabledReason = reason;
+    for (final t in _threads) {
+      if (t.state != 'committing') _cancel(t);
+    }
+    notifyListeners();
+  }
+
+  void openMenuFallback() {
+    focus(screen);
+  }
+
+  void rejectProposal(AiChatEvent card) {
+    if (proposalStateOf(card) != ProposalState.active) return;
+    _proposalStates[card] = const _ProposalStatus(
+      ProposalState.rejected,
+      reason: 'Предложение отклонено. Изменения не внесены.',
+    );
+    _current.messages.add(const AiChatEvent('done', 'Предложение отклонено. Изменения не внесены.'));
+    notifyListeners();
+  }
 
   void _select(int index) {
     if (index == _threads.length) _threads.add(_Thread());
@@ -64,12 +104,17 @@ class ChatSession extends ChangeNotifier {
       t.messages.clear();
       t.input = '';
     }
+    _proposalStates.clear();
     super.dispose();
   }
 
-  Future<void> _run(String label, Future<void> Function(_Thread, String, int) work) async {
+  Future<void> _run(
+    String label,
+    Future<void> Function(_Thread, String, int) work, {
+    void Function(Object error)? onError,
+  }) async {
     final t = _current;
-    if (t.run != null || t.state != 'open' || !foreground()) return;
+    if (assistantDisabled || t.run != null || t.state != 'open' || !foreground()) return;
     if (label.isNotEmpty) t.messages.add(AiChatEvent('user', label));
     final id = _id('tcl');
     t.run = id;
@@ -77,15 +122,22 @@ class ChatSession extends ChangeNotifier {
     try {
       await work(t, id, epoch);
     } catch (error) {
-      if (t.run == id)
-        t.messages.add(
-          AiChatEvent(
-            'error',
-            error is ProblemDetails && error.status == 403
-                ? 'Действие запрещено · ${error.code}'
-                : 'Запрос не выполнен. Проверьте данные.',
-          ),
-        );
+      if (t.run == id) {
+        if (onError != null) {
+          onError(error);
+        } else if (error is ProblemDetails && error.status == 503) {
+          disableAssistant('Помощник недоступен (503). Выполните задачу вручную из меню.');
+        } else {
+          t.messages.add(
+            AiChatEvent(
+              'error',
+              error is ProblemDetails && error.status == 403
+                  ? 'Действие запрещено · ${error.code}'
+                  : 'Запрос не выполнен. Проверьте данные.',
+            ),
+          );
+        }
+      }
     } finally {
       if (t.run == id) {
         t.run = null;
@@ -97,6 +149,84 @@ class ChatSession extends ChangeNotifier {
 
   bool _visible(_Thread t, int before) =>
       t == _current && foreground() && epoch == before && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  Future<void> _checkSourceRevision(AiChatEvent card) async {
+    final draft = card.draft;
+    if (draft == null || proposalStateOf(card) != ProposalState.active) return;
+    final docId = text(draft['docId']);
+    final expectedRev = draft['draftRevision'] as int;
+    final expectedTotal = draft['total'] as PersonaJson?;
+    await _run(
+      'Проверить редакцию источника',
+      (t, id, before) async {
+        final result = await api.chatRpc(id, 'tools/call', {
+          'name': 'ui__render_inline_table',
+          '_meta': {'catalog': catalog, 'surfaceId': t.surfaceId, 'functionCallId': id},
+          'arguments': callAgentFunction('ui.render_inline_table', docId, before),
+        });
+        if (t.run != id) return;
+        final meta = result['_meta'] as PersonaJson;
+        final d = meta['uiDirective'] as PersonaJson;
+        final payload = d['payload'] as PersonaJson;
+        final liveRev = payload['draftRevision'];
+        final liveStatus = payload['status'];
+        final liveTotal = payload['total'] as PersonaJson?;
+        final totalChanged = expectedTotal != null &&
+            liveTotal != null &&
+            (liveTotal['minor'] != expectedTotal['minor'] ||
+                liveTotal['currency'] != expectedTotal['currency']);
+        if (liveRev is int && liveRev != expectedRev) {
+          _proposalStates[card] = _ProposalStatus(
+            ProposalState.stale,
+            currentRevision: liveRev,
+            reason:
+                'Редакция источника устарела: было rev $expectedRev, стало rev $liveRev. Подтверждение снято.',
+          );
+          t.messages.add(
+            AiChatEvent(
+              'stale_pending',
+              'Источник изменён (rev $expectedRev → rev $liveRev). Откройте текущую редакцию.',
+            ),
+          );
+          return;
+        }
+        if ((liveStatus is String && liveStatus != 'DRAFT') || totalChanged) {
+          _proposalStates[card] = _ProposalStatus(
+            ProposalState.stale,
+            currentRevision: liveRev is int ? liveRev : null,
+            reason: 'Содержимое или статус источника изменились. Подтверждение снято.',
+          );
+          t.messages.add(
+            const AiChatEvent(
+              'stale_pending',
+              'Содержимое или статус источника изменились. Откройте текущую редакцию.',
+            ),
+          );
+          return;
+        }
+        t.messages.add(
+          AiChatEvent('done', 'Редакция источника актуальна (rev $expectedRev).'),
+        );
+      },
+      onError: (error) {
+        if (error is ProblemDetails && error.status == 403) {
+          _proposalStates[card] = const _ProposalStatus(
+            ProposalState.revoked,
+            reason: 'Доступ отозван. Действие убрано, задача доступна вручную из меню.',
+          );
+        } else if (error is ProblemDetails && error.status == 409) {
+          _proposalStates[card] = const _ProposalStatus(
+            ProposalState.stale,
+            reason: 'Редакция источника устарела (409). Откройте текущую редакцию.',
+          );
+        } else {
+          _current.messages.add(
+            const AiChatEvent('error', 'Не удалось проверить редакцию источника. Повторите попытку.'),
+          );
+        }
+      },
+    );
+  }
 
   Future<void> _tool(String name, String target, String label) => _run(label, (t, id, before) async {
     final result = await api.chatRpc(id, 'tools/call', {
@@ -166,21 +296,54 @@ class ChatSession extends ChangeNotifier {
     }
   });
 
-  Future<void> _approve(AiChatEvent card, String proof) => _run('', (t, id, before) async {
-    if (t.messages.last != card || proof.isEmpty || !_visible(t, before)) return;
-    final issued = await api.chatRpc(id, 'app/approve', {'draft': card.draft}, proof: proof);
-    if (t.run != id || !_visible(t, before)) return;
-    final token = text((issued['_meta'] as PersonaJson)['approval_token']);
-    t.state = 'committing';
-    notifyListeners();
-    final committed = await api.chatRpc(_id('tcl'), 'tools/call', {
-      'name': 'app__commit_approved',
-      'arguments': {'draft': card.draft, 'approval_token': token},
-    });
-    if (t.run != id) return;
-    final receipt = text((committed['structuredContent'] as PersonaJson)['receiptId']);
-    t.messages.add(AiChatEvent('done', 'Проведено · $receipt'));
-  });
+  Future<void> _approve(AiChatEvent card, String proof) => _run(
+    '',
+    (t, id, before) async {
+      if (t.messages.last != card ||
+          proof.isEmpty ||
+          !_visible(t, before) ||
+          proposalStateOf(card) != ProposalState.active) {
+        return;
+      }
+      final issued = await api.chatRpc(id, 'app/approve', {'draft': card.draft}, proof: proof);
+      if (t.run != id || !_visible(t, before)) return;
+      final token = text((issued['_meta'] as PersonaJson)['approval_token']);
+      t.state = 'committing';
+      notifyListeners();
+      final committed = await api.chatRpc(_id('tcl'), 'tools/call', {
+        'name': 'app__commit_approved',
+        'arguments': {'draft': card.draft, 'approval_token': token},
+      });
+      if (t.run != id) return;
+      final receipt = text((committed['structuredContent'] as PersonaJson)['receiptId']);
+      _proposalStates[card] = _ProposalStatus(
+        ProposalState.committed,
+        reason: 'Проведено · $receipt',
+      );
+      t.messages.add(AiChatEvent('done', 'Проведено · $receipt'));
+    },
+    onError: (error) {
+      if (error is ProblemDetails && error.status == 409) {
+        _proposalStates[card] = const _ProposalStatus(
+          ProposalState.stale,
+          reason:
+              'Редакция источника устарела (409). Подтверждение снято — откройте текущую редакцию.',
+        );
+      } else if (error is ProblemDetails && error.status == 403) {
+        _proposalStates[card] = const _ProposalStatus(
+          ProposalState.revoked,
+          reason:
+              'Предложение устарело или доступ отозван (403). Откройте текущую редакцию или выполните задачу из меню.',
+        );
+      } else if (error is ProblemDetails && error.status == 503) {
+        disableAssistant('Помощник недоступен (503). Выполните задачу вручную из меню.');
+      } else {
+        _current.messages.add(
+          const AiChatEvent('error', 'Запрос не выполнен. Проверьте данные.'),
+        );
+      }
+    },
+  );
 }
 
 class ChatDrawer extends StatelessWidget {
@@ -195,6 +358,32 @@ class ChatDrawer extends StatelessWidget {
       final busy = t.run != null;
       Widget button(String label, VoidCallback action) => AfButton(onPressed: busy ? null : action, child: Text(label));
       void table(String id) => chat._tool('ui.render_inline_table', id, 'Сумма документа');
+      if (chat.assistantDisabled) {
+        return Column(
+          key: ValueKey('assistant_disabled_${t.surfaceId}'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Помощник · Alt+A'),
+            AfCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    chat.assistantDisabledReason.isNotEmpty
+                        ? chat.assistantDisabledReason
+                        : 'Помощник отключён. Задача доступна вручную из меню.',
+                  ),
+                  AfButton(
+                    primary: true,
+                    onPressed: chat.openMenuFallback,
+                    child: const Text('Открыть раздел вручную'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      }
       return Column(
         key: ValueKey(t.surfaceId),
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -231,13 +420,50 @@ class ChatDrawer extends StatelessWidget {
                               ),
                           ],
                         ),
+                      if (rows.isNotEmpty)
+                        Wrap(
+                          children: [
+                            for (final row in rows) ...[
+                              button(
+                                'Открыть источник',
+                                () => chat._tool('ui.render_inline_table', row.id, 'Открыть источник'),
+                              ),
+                              button(
+                                'Предложить правку',
+                                () => chat._tool('doc.propose_commit', row.id, 'Предложить правку'),
+                              ),
+                            ],
+                          ],
+                        ),
                     ],
                     if (m.message.isNotEmpty) Text(m.message),
+                    if (m.draft case final PersonaJson cardDraft) ...[
+                      Text('Редакция источника: rev ${cardDraft['draftRevision']}'),
+                      if (chat.proposalStateOf(m) == ProposalState.active && m == t.messages.last)
+                        _Proof(card: m, chat: chat, busy: busy, key: ObjectKey(m))
+                      else if (chat.proposalStateOf(m) != ProposalState.active) ...[
+                        Text(chat.proposalReasonOf(m)),
+                        if (chat.proposalStateOf(m) == ProposalState.stale ||
+                            chat.proposalStateOf(m) == ProposalState.revoked)
+                          Wrap(
+                            children: [
+                              if (cardDraft['docId'] case final String docId)
+                                button(
+                                  'Открыть текущую редакцию',
+                                  () => chat._tool('doc.propose_commit', docId, 'Открыть текущую редакцию'),
+                                ),
+                              AfButton(
+                                onPressed: chat.openMenuFallback,
+                                child: const Text('Перейти к разделу'),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ],
                     if (m.kind == 'help' || m.kind == 'stale_pending')
                       button('Перейти к разделу', () => chat._tool('ui.navigate', chat.screen, 'Перейти к разделу')),
                     if (m.rows != null)
                       button('Открыть отчёт', () => chat._tool('ui.open_report', 'studio.journal', 'Открыть отчёт')),
-                    if (m.draft != null && m == t.messages.last) _Proof(card: m, chat: chat, busy: busy, key: ObjectKey(m)),
                   ],
                 ),
               ),
@@ -292,20 +518,38 @@ class _ProofState extends State<_Proof> {
 
   @override
   Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text('Платёж в банк не отправляется. Подтвердите проведение документа.'),
+      const Text('Предложение изменения отделено от действия. Платёж в банк не отправляется.'),
       Text(widget.card.challenge!),
       AfTextField(label: 'HumanActorProof', obscureText: true, controller: proof, enabled: !widget.busy),
-      AfButton(
-        primary: true,
-        onPressed: widget.busy
-            ? null
-            : () {
-                final factor = proof.text;
-                proof.clear();
-                if (factor.isNotEmpty) widget.chat._approve(widget.card, factor);
-              },
-        child: const Text('Подтвердить проведение'),
+      Wrap(
+        children: [
+          AfButton(
+            onPressed: widget.busy ? null : () => widget.chat._checkSourceRevision(widget.card),
+            child: const Text('Проверить редакцию'),
+          ),
+          AfButton(
+            primary: true,
+            onPressed: widget.busy
+                ? null
+                : () {
+                    final factor = proof.text;
+                    proof.clear();
+                    if (factor.isNotEmpty) widget.chat._approve(widget.card, factor);
+                  },
+            child: const Text('Подтвердить проведение'),
+          ),
+          AfButton(
+            onPressed: widget.busy
+                ? null
+                : () {
+                    proof.clear();
+                    widget.chat.rejectProposal(widget.card);
+                  },
+            child: const Text('Отклонить предложение'),
+          ),
+        ],
       ),
     ],
   );
