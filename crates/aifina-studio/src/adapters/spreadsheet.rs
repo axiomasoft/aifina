@@ -6,13 +6,51 @@ use crate::{
 };
 use aifina_core::{CurrencyCode, Money, QtyScaled11, RoundingMode, div_rounded};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const LEGACY_MAX_ROWS: usize = 80;
 /// Default row ceiling for extended atomic spreadsheet pastes (`>= 200`).
 pub const EXTENDED_MAX_ROWS: usize = 1000;
 const MAX_COLUMNS: usize = 128;
 const MAX_TSV_BYTES: usize = 1_048_576;
+const MAX_COMMITTED_OPS: usize = 256;
+const PASTE_FINGERPRINT_DOMAIN: &[u8] = b"aifina.studio.typed_paste.v1\0";
+
+/// Closed ISO 4217 decimal scale lookup matching `values.tsv` and rejecting disputed/unknown codes.
+///
+/// Explicitly blocks `CLF`, `UYW`, and `UYI` until client/SDK scales are reconciled instead of
+/// relying on the pinned SDK's fallback to two decimals.
+fn validated_currency_decimals(currency: CurrencyCode) -> Result<u8, ProblemDetails> {
+    match currency.as_bytes() {
+        b"BIF" | b"CLP" | b"DJF" | b"GNF" | b"ISK" | b"JPY" | b"KMF" | b"KRW" | b"PYG" | b"RWF"
+        | b"UGX" | b"VND" | b"VUV" | b"XAF" | b"XOF" | b"XPF" => Ok(0),
+        b"AED" | b"AFN" | b"ALL" | b"AMD" | b"AOA" | b"ARS" | b"AUD" | b"AWG" | b"AZN" | b"BAM"
+        | b"BBD" | b"BDT" | b"BMD" | b"BND" | b"BOB" | b"BOV" | b"BRL" | b"BSD" | b"BTN"
+        | b"BWP" | b"BYN" | b"BZD" | b"CAD" | b"CDF" | b"CHE" | b"CHF" | b"CHW" | b"CNY"
+        | b"COP" | b"COU" | b"CRC" | b"CUP" | b"CVE" | b"CZK" | b"DKK" | b"DOP" | b"DZD"
+        | b"EGP" | b"ERN" | b"ETB" | b"EUR" | b"FJD" | b"FKP" | b"GBP" | b"GEL" | b"GHS"
+        | b"GIP" | b"GMD" | b"GTQ" | b"GYD" | b"HKD" | b"HNL" | b"HTG" | b"HUF" | b"IDR"
+        | b"ILS" | b"INR" | b"IRR" | b"JMD" | b"KES" | b"KGS" | b"KHR" | b"KPW" | b"KYD"
+        | b"KZT" | b"LAK" | b"LBP" | b"LKR" | b"LRD" | b"LSL" | b"MAD" | b"MDL" | b"MGA"
+        | b"MKD" | b"MMK" | b"MNT" | b"MOP" | b"MRU" | b"MUR" | b"MVR" | b"MWK" | b"MXN"
+        | b"MXV" | b"MYR" | b"MZN" | b"NAD" | b"NGN" | b"NIO" | b"NOK" | b"NPR" | b"NZD"
+        | b"PAB" | b"PEN" | b"PGK" | b"PHP" | b"PKR" | b"PLN" | b"QAR" | b"RON" | b"RSD"
+        | b"RUB" | b"SAR" | b"SBD" | b"SCR" | b"SDG" | b"SEK" | b"SGD" | b"SHP" | b"SLE"
+        | b"SOS" | b"SRD" | b"SSP" | b"STN" | b"SVC" | b"SYP" | b"SZL" | b"THB" | b"TJS"
+        | b"TMT" | b"TOP" | b"TRY" | b"TTD" | b"TWD" | b"TZS" | b"UAH" | b"USD" | b"USN"
+        | b"UYU" | b"UZS" | b"VED" | b"VES" | b"WST" | b"XAD" | b"XCD" | b"XCG" | b"YER"
+        | b"ZAR" | b"ZMW" | b"ZWG" => Ok(2),
+        b"BHD" | b"IQD" | b"JOD" | b"KWD" | b"LYD" | b"OMR" | b"TND" => Ok(3),
+        _ => Err(ProblemDetails::from_code(
+            "aifina.studio.unsupported_currency",
+            format!(
+                "currency '{}' is blocked or unsupported for spreadsheet paste",
+                currency.as_str()
+            ),
+        )
+        .with_status(422)),
+    }
+}
 
 #[derive(Deserialize)]
 struct Rectangle {
@@ -61,13 +99,9 @@ pub(super) fn apply(
     for row in &r.rows {
         rows.entry(row.clone()).or_default();
     }
-    let mut grid = FormSession::new(
-        rows,
-        r.currency,
-        r.currency.scale().decimals(),
-        DirtyConeDag::default(),
-    )
-    .map_err(|_| bad())?;
+    let decimals = validated_currency_decimals(r.currency)?;
+    let mut grid =
+        FormSession::new(rows, r.currency, decimals, DirtyConeDag::default()).map_err(|_| bad())?;
     let columns: Vec<_> = r.columns.iter().map(String::as_str).collect();
     let receipt = paste_spreadsheet(
         &mut grid,
@@ -193,6 +227,65 @@ pub struct TypedPasteRequest<'a> {
     pub tsv: &'a str,
 }
 
+struct CommittedPasteRecord {
+    fingerprint: [u8; 32],
+    outcome: PasteOutcome,
+}
+
+fn hash_len_prefixed(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn request_fingerprint(expected_revision: Option<u32>, req: &TypedPasteRequest<'_>) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PASTE_FINGERPRINT_DOMAIN);
+    hash_len_prefixed(&mut hasher, req.document_id.to_string().as_bytes());
+    match expected_revision {
+        None => {
+            hasher.update(&[0u8]);
+        }
+        Some(rev) => {
+            hasher.update(&[1u8]);
+            hasher.update(&rev.to_le_bytes());
+        }
+    }
+    hash_len_prefixed(&mut hasher, req.currency.as_bytes());
+    match req.capability {
+        PasteCapability::Legacy => {
+            hasher.update(&[0u8]);
+            hasher.update(&(LEGACY_MAX_ROWS as u64).to_le_bytes());
+        }
+        PasteCapability::Extended { max_rows } => {
+            hasher.update(&[1u8]);
+            hasher.update(&(max_rows as u64).to_le_bytes());
+        }
+    }
+    hasher.update(&(req.rows.len() as u64).to_le_bytes());
+    for row_id in req.rows {
+        hash_len_prefixed(&mut hasher, row_id.to_string().as_bytes());
+    }
+    hasher.update(&(req.columns.len() as u64).to_le_bytes());
+    for col in req.columns {
+        hash_len_prefixed(&mut hasher, col.name.as_bytes());
+        let kind_tag = match col.kind {
+            PasteColumnType::Quantity => 0u8,
+            PasteColumnType::Money => 1u8,
+        };
+        hasher.update(&[kind_tag, u8::from(col.editable)]);
+    }
+    hash_len_prefixed(&mut hasher, req.tsv.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn value_matches_kind(value: TypedCellValue, expected: PasteColumnType) -> bool {
+    matches!(
+        (value, expected),
+        (TypedCellValue::Quantity(_), PasteColumnType::Quantity)
+            | (TypedCellValue::Money(_), PasteColumnType::Money)
+    )
+}
+
 /// Document-scoped table validating an entire typed paste rectangle before committing once.
 pub struct TypedPasteDocument {
     document_id: PrefixedUlid,
@@ -200,6 +293,11 @@ pub struct TypedPasteDocument {
     revision: u32,
     rows: BTreeMap<PrefixedUlid, BTreeMap<String, TypedCellValue>>,
     latest_op: Option<PrefixedUlid>,
+    schema: Option<BTreeMap<String, PasteColumnSpec>>,
+    allowed_rows: Option<BTreeSet<PrefixedUlid>>,
+    max_rows_limit: usize,
+    committed_ops: BTreeMap<PrefixedUlid, CommittedPasteRecord>,
+    committed_order: VecDeque<PrefixedUlid>,
 }
 
 impl TypedPasteDocument {
@@ -211,7 +309,30 @@ impl TypedPasteDocument {
             revision: 0,
             rows: BTreeMap::new(),
             latest_op: None,
+            schema: None,
+            allowed_rows: None,
+            max_rows_limit: EXTENDED_MAX_ROWS,
+            committed_ops: BTreeMap::new(),
+            committed_order: VecDeque::new(),
         }
+    }
+
+    /// Bind an authoritative column schema enforced independently from request flags.
+    pub fn with_schema(mut self, columns: Vec<PasteColumnSpec>) -> Self {
+        self.schema = Some(columns.into_iter().map(|c| (c.name.clone(), c)).collect());
+        self
+    }
+
+    /// Bind the authoritative set of row keys owned by this document.
+    pub fn with_allowed_rows(mut self, rows: impl IntoIterator<Item = PrefixedUlid>) -> Self {
+        self.allowed_rows = Some(rows.into_iter().collect());
+        self
+    }
+
+    /// Override the authoritative row ceiling enforced regardless of request capability claims.
+    pub fn with_max_rows(mut self, max_rows: usize) -> Self {
+        self.max_rows_limit = max_rows;
+        self
     }
 
     /// Current working revision.
@@ -229,22 +350,49 @@ impl TypedPasteDocument {
         self.rows.get(row_id)?.get(column).copied()
     }
 
+    /// Reconcile a previously committed operation by its client operation ID.
+    pub fn lookup_attempt(&self, client_op_id: &PrefixedUlid) -> Option<&PasteOutcome> {
+        self.committed_ops.get(client_op_id).map(|r| &r.outcome)
+    }
+
+    /// Validate capability, schema, expected base revision, rectangle, and every cell atomically.
+    ///
+    /// Replays of an already-committed attempt with the exact same binding return the original
+    /// [`PasteOutcome`] without adding rows or incrementing revision. Reusing the key with a
+    /// modified payload, rectangle, or base revision returns `409 aifina.studio.idempotency_conflict`.
+    pub fn apply_paste_versioned(
+        &mut self,
+        expected_revision: u32,
+        req: TypedPasteRequest<'_>,
+    ) -> Result<PasteOutcome, PasteRejection> {
+        self.apply_paste_inner(Some(expected_revision), req)
+    }
+
     /// Validate capability, column specs, rectangular shape, and every cell before mutating state.
     /// On any error, zero rows are applied and the original TSV is returned with the failing coordinate.
     pub fn apply_paste(
         &mut self,
         req: TypedPasteRequest<'_>,
     ) -> Result<PasteOutcome, PasteRejection> {
+        self.apply_paste_inner(None, req)
+    }
+
+    fn apply_paste_inner(
+        &mut self,
+        expected_revision: Option<u32>,
+        req: TypedPasteRequest<'_>,
+    ) -> Result<PasteOutcome, PasteRejection> {
         let rev = self.revision;
-        let reject = |code: &str,
-                      msg: String,
-                      row_index: Option<usize>,
-                      row_id: Option<PrefixedUlid>,
-                      column_index: Option<usize>,
-                      column: Option<String>,
-                      raw_cell: Option<String>| {
+        let reject_status = |status: u16,
+                             code: &str,
+                             msg: String,
+                             row_index: Option<usize>,
+                             row_id: Option<PrefixedUlid>,
+                             column_index: Option<usize>,
+                             column: Option<String>,
+                             raw_cell: Option<String>| {
             PasteRejection {
-                problem: ProblemDetails::from_code(code, msg).with_status(422),
+                problem: ProblemDetails::from_code(code, msg).with_status(status),
                 row_index,
                 row_id,
                 column_index,
@@ -256,11 +404,77 @@ impl TypedPasteDocument {
                 client_op_id: req.client_op_id.clone(),
             }
         };
+        let reject = |code: &str,
+                      msg: String,
+                      row_index: Option<usize>,
+                      row_id: Option<PrefixedUlid>,
+                      column_index: Option<usize>,
+                      column: Option<String>,
+                      raw_cell: Option<String>| {
+            reject_status(
+                422,
+                code,
+                msg,
+                row_index,
+                row_id,
+                column_index,
+                column,
+                raw_cell,
+            )
+        };
 
         if req.document_id != &self.document_id {
             return Err(reject(
                 "aifina.studio.document_mismatch",
                 "paste targets a different document".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ));
+        }
+        // Check prior committed outcome BEFORE revision/stale checks or re-applying.
+        if let Some(record) = self.committed_ops.get(&req.client_op_id) {
+            let incoming_fp = request_fingerprint(expected_revision, &req);
+            if record.fingerprint == incoming_fp {
+                return Ok(record.outcome.clone());
+            }
+            return Err(reject_status(
+                409,
+                "aifina.studio.idempotency_conflict",
+                "client operation id was already committed with a different payload, rectangle, or revision".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ));
+        }
+        if let Some(expected) = expected_revision
+            && expected != self.revision
+        {
+            return Err(reject_status(
+                409,
+                "aifina.studio.revision_conflict",
+                format!(
+                    "expected working revision {expected}, actual revision is {}",
+                    self.revision
+                ),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ));
+        }
+        if let Some(last) = &self.latest_op
+            && (last.prefix() != req.client_op_id.prefix() || last >= &req.client_op_id)
+        {
+            return Err(reject_status(
+                409,
+                "aifina.studio.stale_edit",
+                "operation already superseded".into(),
                 None,
                 None,
                 None,
@@ -279,7 +493,11 @@ impl TypedPasteDocument {
                 None,
             ));
         }
-        let max_rows = req.capability.max_rows();
+        let scale = usize::from(
+            validated_currency_decimals(self.currency)
+                .map_err(|p| reject(p.code.as_str(), p.detail, None, None, None, None, None))?,
+        );
+        let max_rows = req.capability.max_rows().min(self.max_rows_limit);
         if req.rows.len() > max_rows {
             return Err(reject(
                 "aifina.studio.paste_limit_exceeded",
@@ -329,26 +547,6 @@ impl TypedPasteDocument {
                 None,
             ));
         }
-        if let Some(last) = &self.latest_op
-            && (last.prefix() != req.client_op_id.prefix() || last >= &req.client_op_id)
-        {
-            return Err(PasteRejection {
-                problem: ProblemDetails::from_code(
-                    "aifina.studio.stale_edit",
-                    "operation already superseded",
-                )
-                .with_status(409),
-                row_index: None,
-                row_id: None,
-                column_index: None,
-                column: None,
-                raw_cell: None,
-                raw_tsv: req.tsv.to_owned(),
-                applied_rows: 0,
-                revision: rev,
-                client_op_id: req.client_op_id,
-            });
-        }
 
         let mut seen_cols = BTreeSet::new();
         for (ci, col) in req.columns.iter().enumerate() {
@@ -369,6 +567,41 @@ impl TypedPasteDocument {
                     Some(col.name.clone()),
                     None,
                 ));
+            }
+            if let Some(schema) = &self.schema {
+                let spec = schema.get(&col.name).ok_or_else(|| {
+                    reject(
+                        "aifina.studio.invalid_range",
+                        format!("column '{}' is not in document schema", col.name),
+                        None,
+                        None,
+                        Some(ci + 1),
+                        Some(col.name.clone()),
+                        None,
+                    )
+                })?;
+                if spec.kind != col.kind {
+                    return Err(reject(
+                        "aifina.studio.unsupported_column_type",
+                        format!("column '{}' type does not match document schema", col.name),
+                        None,
+                        None,
+                        Some(ci + 1),
+                        Some(col.name.clone()),
+                        None,
+                    ));
+                }
+                if !spec.editable {
+                    return Err(reject(
+                        "aifina.studio.readonly_column",
+                        format!("column '{}' is read-only", col.name),
+                        None,
+                        None,
+                        Some(ci + 1),
+                        Some(col.name.clone()),
+                        None,
+                    ));
+                }
             }
             if !col.editable {
                 return Err(reject(
@@ -396,10 +629,22 @@ impl TypedPasteDocument {
                     None,
                 ));
             }
+            if let Some(allowed) = &self.allowed_rows
+                && !allowed.contains(row_id)
+            {
+                return Err(reject(
+                    "aifina.studio.foreign_row_key",
+                    format!("row key '{row_id}' does not belong to document"),
+                    Some(ri + 1),
+                    Some(row_id.clone()),
+                    None,
+                    None,
+                    None,
+                ));
+            }
         }
 
         // Parse and stage the entire rectangle before mutating `self.rows` or `self.revision`.
-        let scale = usize::from(self.currency.scale().decimals());
         let mut staged: Vec<(PrefixedUlid, BTreeMap<String, TypedCellValue>)> =
             Vec::with_capacity(req.rows.len());
         let mut lines = req.tsv.lines();
@@ -429,6 +674,22 @@ impl TypedPasteDocument {
                         None,
                     )
                 })?;
+                if let Some(existing) = self.rows.get(row_id).and_then(|r| r.get(&col.name))
+                    && !value_matches_kind(*existing, col.kind)
+                {
+                    return Err(reject(
+                        "aifina.studio.unsupported_column_type",
+                        format!(
+                            "column '{}' type conflicts with existing cell type",
+                            col.name
+                        ),
+                        Some(ri + 1),
+                        Some(row_id.clone()),
+                        Some(ci + 1),
+                        Some(col.name.clone()),
+                        Some(raw.to_owned()),
+                    ));
+                }
                 let val = match col.kind {
                     PasteColumnType::Quantity => parse_scaled_decimal(raw, 11)
                         .map(|v| TypedCellValue::Quantity(QtyScaled11(v)))
@@ -517,16 +778,31 @@ impl TypedPasteDocument {
                 None,
             )
         })?;
-        self.rows = next_rows;
-        self.revision = next_rev;
-        self.latest_op = Some(req.client_op_id.clone());
-        Ok(PasteOutcome {
+        let fingerprint = request_fingerprint(expected_revision, &req);
+        let outcome = PasteOutcome {
             document_id: self.document_id.clone(),
-            client_op_id: req.client_op_id,
+            client_op_id: req.client_op_id.clone(),
             applied_rows,
             revision: next_rev,
             total_amount,
-        })
+        };
+        self.rows = next_rows;
+        self.revision = next_rev;
+        self.latest_op = Some(req.client_op_id.clone());
+        if self.committed_ops.len() >= MAX_COMMITTED_OPS
+            && let Some(oldest) = self.committed_order.pop_front()
+        {
+            self.committed_ops.remove(&oldest);
+        }
+        self.committed_order.push_back(req.client_op_id.clone());
+        self.committed_ops.insert(
+            req.client_op_id,
+            CommittedPasteRecord {
+                fingerprint,
+                outcome: outcome.clone(),
+            },
+        );
+        Ok(outcome)
     }
 
     /// Re-read the document's grand total (`sum(qty * price)` or `sum(amount)`).
@@ -629,8 +905,17 @@ fn compute_document_total(
         for (col, val) in row {
             match (col.as_str(), val) {
                 ("qty" | "quantity", TypedCellValue::Quantity(q)) => qty = Some(*q),
+                ("qty" | "quantity", _) => {
+                    return Err(format!("column '{col}' must hold quantity"));
+                }
                 ("price", TypedCellValue::Money(m)) => price = Some(*m),
+                ("price", _) => {
+                    return Err("column 'price' must hold money".to_owned());
+                }
                 ("amount", TypedCellValue::Money(m)) => amount = Some(*m),
+                ("amount", _) => {
+                    return Err("column 'amount' must hold money".to_owned());
+                }
                 _ => {}
             }
         }
@@ -821,6 +1106,12 @@ mod tests {
         )
         .map_err(|e| e.detail)?;
         assert_eq!(legacy.sequence, 1);
+        let legacy_minor = draft
+            .grid
+            .as_ref()
+            .and_then(|(_, grid)| grid.rows().get(&row)?.get("amount"))
+            .map(|m| m.minor);
+        assert_eq!(legacy_minor, Some(12_345));
 
         let doc_id = ulid("doc", 1)?;
         let mut typed = TypedPasteDocument::new(doc_id.clone(), CurrencyCode::RUB);
@@ -840,7 +1131,13 @@ mod tests {
                 tsv: "123,45",
             })
             .map_err(|e| e.problem.detail)?;
-        assert_eq!(out.total_amount.map(|m| m.minor), Some(12_345));
+        assert_eq!(out.total_amount.map(|m| m.minor), legacy_minor);
+        assert_eq!(
+            typed.cell(&row, "amount"),
+            Some(TypedCellValue::Money(
+                Money::new(12_345, CurrencyCode::RUB).map_err(|e| e.to_string())?
+            ))
+        );
 
         // Duplicate row key and read-only column must reject with 0 applied rows.
         let dup = typed
@@ -882,6 +1179,627 @@ mod tests {
         assert_eq!(ro.problem.code, "aifina.studio.readonly_column");
         assert_eq!(ro.applied_rows, 0);
         assert_eq!(typed.total_amount()?.map(|m| m.minor), Some(12_345));
+        Ok(())
+    }
+
+    #[test]
+    fn paste_idempotency_reconciles_lost_ack_and_rejects_modified_retry() -> Result<(), String> {
+        let doc_a_id = ulid("doc", 10)?;
+        let doc_b_id = ulid("doc", 20)?;
+        let rows_a: Vec<_> = (1..=200)
+            .map(|i| ulid("row", 1000 + i))
+            .collect::<Result<_, _>>()?;
+        let rows_b = vec![ulid("row", 5001)?, ulid("row", 5002)?];
+        let cols = cols_qty_price();
+
+        let mut doc_a = TypedPasteDocument::new(doc_a_id.clone(), CurrencyCode::RUB)
+            .with_schema(cols.clone())
+            .with_allowed_rows(rows_a.clone());
+        let mut doc_b = TypedPasteDocument::new(doc_b_id.clone(), CurrencyCode::RUB)
+            .with_schema(cols.clone())
+            .with_allowed_rows(rows_b.clone());
+
+        // Populate doc B independently and record its exact rows by identifier.
+        let b_op = ulid("cmd", 1)?;
+        let b_out = doc_b
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_b_id,
+                    client_op_id: b_op.clone(),
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_b,
+                    columns: &cols,
+                    tsv: "1\t7,00\n1\t8,00",
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(b_out.total_amount.map(|m| m.minor), Some(1_500));
+
+        // Commit 200 rows into doc A, then simulate a lost acknowledgement.
+        let op_a1 = ulid("cmd", 10)?;
+        let tsv_200 = build_tsv(200, None);
+        let first = doc_a
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: op_a1.clone(),
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a,
+                    columns: &cols,
+                    tsv: &tsv_200,
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(first.applied_rows, 200);
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.total_amount.map(|m| m.minor), Some(2_000_000));
+        assert_eq!(doc_a.lookup_attempt(&op_a1), Some(&first));
+
+        // Retry with the exact same key, base revision (0), rectangle, and full TSV -> idempotent 200.
+        let replay = doc_a
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: op_a1.clone(),
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a,
+                    columns: &cols,
+                    tsv: &tsv_200,
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(replay, first);
+        assert_eq!(doc_a.row_count(), 200);
+        assert_eq!(doc_a.revision(), 1);
+        assert_eq!(doc_a.total_amount()?.map(|m| m.minor), Some(2_000_000));
+
+        // Same key with changed TSV content -> 409 idempotency_conflict, never returns prior outcome.
+        let mut modified_tsv = tsv_200.clone();
+        modified_tsv.replace_range(0..1, "2");
+        let conflict_content = doc_a
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: op_a1.clone(),
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a,
+                    columns: &cols,
+                    tsv: &modified_tsv,
+                },
+            )
+            .err()
+            .ok_or("modified TSV reused committed key without conflict")?;
+        assert_eq!(conflict_content.problem.status, 409);
+        assert_eq!(
+            conflict_content.problem.code,
+            "aifina.studio.idempotency_conflict"
+        );
+        assert_eq!(conflict_content.applied_rows, 0);
+        assert_eq!(conflict_content.revision, 1);
+        assert_eq!(conflict_content.raw_tsv, modified_tsv);
+
+        // Same key with different rectangle (subset of rows) -> 409 idempotency_conflict.
+        let conflict_rect = doc_a
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: op_a1.clone(),
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a[..1],
+                    columns: &cols,
+                    tsv: "1\t100,00",
+                },
+            )
+            .err()
+            .ok_or("modified rectangle reused committed key without conflict")?;
+        assert_eq!(conflict_rect.problem.status, 409);
+        assert_eq!(
+            conflict_rect.problem.code,
+            "aifina.studio.idempotency_conflict"
+        );
+
+        // Same key with different expected base revision (1 vs 0) -> 409 idempotency_conflict.
+        let conflict_rev = doc_a
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: op_a1.clone(),
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a,
+                    columns: &cols,
+                    tsv: &tsv_200,
+                },
+            )
+            .err()
+            .ok_or("modified expected revision reused committed key without conflict")?;
+        assert_eq!(conflict_rev.problem.status, 409);
+        assert_eq!(
+            conflict_rev.problem.code,
+            "aifina.studio.idempotency_conflict"
+        );
+
+        // Presenting doc A's key to doc B must not leak doc A's outcome.
+        let foreign_doc = doc_b
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: op_a1,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a,
+                    columns: &cols,
+                    tsv: &tsv_200,
+                },
+            )
+            .err()
+            .ok_or("foreign document returned doc A's outcome")?;
+        assert_eq!(foreign_doc.problem.code, "aifina.studio.document_mismatch");
+        assert_eq!(foreign_doc.applied_rows, 0);
+
+        // Brand-new op with stale base revision (0 when doc A is at 1) -> 409 revision_conflict.
+        let stale_rev = doc_a
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_a_id,
+                    client_op_id: ulid("cmd", 11)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &rows_a[..1],
+                    columns: &cols,
+                    tsv: "2\t100,00",
+                },
+            )
+            .err()
+            .ok_or("new op accepted stale expected revision")?;
+        assert_eq!(stale_rev.problem.status, 409);
+        assert_eq!(stale_rev.problem.code, "aifina.studio.revision_conflict");
+        assert_eq!(stale_rev.applied_rows, 0);
+
+        // Re-read both documents by row identifier: doc A kept 200 rows @ 100 RUB, doc B kept 2 rows @ 7 and 8 RUB.
+        for row_id in &rows_a {
+            assert_eq!(
+                doc_a.cell(row_id, "qty"),
+                Some(TypedCellValue::Quantity(QtyScaled11(100_000_000_000)))
+            );
+            assert_eq!(
+                doc_a.cell(row_id, "price"),
+                Some(TypedCellValue::Money(
+                    Money::new(10_000, CurrencyCode::RUB).map_err(|e| e.to_string())?
+                ))
+            );
+        }
+        assert_eq!(
+            doc_b.cell(&rows_b[0], "price"),
+            Some(TypedCellValue::Money(
+                Money::new(700, CurrencyCode::RUB).map_err(|e| e.to_string())?
+            ))
+        );
+        assert_eq!(
+            doc_b.cell(&rows_b[1], "price"),
+            Some(TypedCellValue::Money(
+                Money::new(800, CurrencyCode::RUB).map_err(|e| e.to_string())?
+            ))
+        );
+        assert_eq!(doc_b.lookup_attempt(&b_op), Some(&b_out));
+        Ok(())
+    }
+
+    #[test]
+    fn paste_rejects_duplicate_ragged_readonly_byte_overflow_spoofs_and_disputed_currencies()
+    -> Result<(), String> {
+        let doc_id = ulid("doc", 30)?;
+        let r1 = ulid("row", 1)?;
+        let r2 = ulid("row", 2)?;
+        let foreign_r = ulid("row", 99)?;
+        let schema = vec![
+            PasteColumnSpec {
+                name: "qty".into(),
+                kind: PasteColumnType::Quantity,
+                editable: true,
+            },
+            PasteColumnSpec {
+                name: "price".into(),
+                kind: PasteColumnType::Money,
+                editable: true,
+            },
+            PasteColumnSpec {
+                name: "code".into(),
+                kind: PasteColumnType::Money,
+                editable: false,
+            },
+        ];
+        let mut doc = TypedPasteDocument::new(doc_id.clone(), CurrencyCode::RUB)
+            .with_schema(schema)
+            .with_allowed_rows([r1.clone(), r2.clone()])
+            .with_max_rows(EXTENDED_MAX_ROWS);
+        let editable_cols = cols_qty_price();
+
+        // Seed initial state: 2 rows, total = 1*100,00 + 2*50,00 = 200,00 RUB.
+        let seed = doc
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 1)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &[r1.clone(), r2.clone()],
+                    columns: &editable_cols,
+                    tsv: "1\t100,00\n2\t50,00",
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(seed.total_amount.map(|m| m.minor), Some(20_000));
+
+        // 1. Duplicate row key.
+        let dup = doc
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 2)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &[r1.clone(), r1.clone()],
+                    columns: &editable_cols,
+                    tsv: "9\t9,00\n8\t8,00",
+                },
+            )
+            .err()
+            .ok_or("duplicate row accepted")?;
+        assert_eq!(dup.problem.code, "aifina.studio.duplicate_row_key");
+        assert_eq!(dup.row_index, Some(2));
+        assert_eq!(dup.raw_tsv, "9\t9,00\n8\t8,00");
+        assert_eq!(dup.applied_rows, 0);
+
+        // 2. Ragged ranges (missing cell, extra cell, extra line, missing line, trailing tab).
+        for (idx, bad_tsv) in [
+            "3\t10,00\n4",
+            "3\t10,00\n4\t20,00\t99",
+            "3\t10,00\n4\t20,00\n5\t30,00",
+            "3\t10,00",
+            "3\t10,00\n4\t20,00\t",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rej = doc
+                .apply_paste_versioned(
+                    1,
+                    TypedPasteRequest {
+                        document_id: &doc_id,
+                        client_op_id: ulid("cmd", 10 + idx as u64)?,
+                        currency: CurrencyCode::RUB,
+                        capability: PasteCapability::Extended {
+                            max_rows: EXTENDED_MAX_ROWS,
+                        },
+                        rows: &[r1.clone(), r2.clone()],
+                        columns: &editable_cols,
+                        tsv: bad_tsv,
+                    },
+                )
+                .err()
+                .ok_or_else(|| format!("ragged range accepted: {bad_tsv:?}"))?;
+            assert_eq!(rej.problem.code, "aifina.studio.invalid_range");
+            assert_eq!(rej.raw_tsv, bad_tsv);
+            assert_eq!(rej.applied_rows, 0);
+        }
+
+        // 3. Closed column — even if caller spoofs editable: true.
+        let spoof_ro = [PasteColumnSpec {
+            name: "code".into(),
+            kind: PasteColumnType::Money,
+            editable: true,
+        }];
+        let ro = doc
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 20)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &spoof_ro,
+                    tsv: "1,00",
+                },
+            )
+            .err()
+            .ok_or("spoofed editable=true bypassed closed column")?;
+        assert_eq!(ro.problem.code, "aifina.studio.readonly_column");
+        assert_eq!(ro.applied_rows, 0);
+
+        // 4. Byte limit exceeded by exactly 1 byte (MAX_TSV_BYTES + 1).
+        let base = "1\t100,00";
+        let pad_len = (MAX_TSV_BYTES + 1) - base.len();
+        let over_byte = format!("{}{base}", " ".repeat(pad_len));
+        assert_eq!(over_byte.len(), MAX_TSV_BYTES + 1);
+        let over = doc
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 21)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &editable_cols,
+                    tsv: &over_byte,
+                },
+            )
+            .err()
+            .ok_or("MAX_TSV_BYTES + 1 accepted")?;
+        assert_eq!(over.problem.code, "aifina.studio.paste_limit_exceeded");
+        assert_eq!(over.raw_tsv.len(), MAX_TSV_BYTES + 1);
+        assert_eq!(over.applied_rows, 0);
+
+        // Exact MAX_TSV_BYTES boundary must pass the byte-size check.
+        let exact_bytes = format!("{}{base}", " ".repeat(MAX_TSV_BYTES - base.len()));
+        assert_eq!(exact_bytes.len(), MAX_TSV_BYTES);
+        let mut exact_doc = TypedPasteDocument::new(doc_id.clone(), CurrencyCode::RUB);
+        let exact_ok = exact_doc
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 21)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &editable_cols,
+                    tsv: &exact_bytes,
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(exact_ok.applied_rows, 1);
+        assert_eq!(exact_ok.total_amount.map(|m| m.minor), Some(10_000));
+
+        // 5. Foreign row key rejected.
+        let foreign = doc
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 22)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &[foreign_r],
+                    columns: &editable_cols,
+                    tsv: "1\t100,00",
+                },
+            )
+            .err()
+            .ok_or("foreign row key accepted")?;
+        assert_eq!(foreign.problem.code, "aifina.studio.foreign_row_key");
+        assert_eq!(foreign.applied_rows, 0);
+
+        // 6. Column type spoof rejected (both schema-bound and schemaless existing-cell guard).
+        let spoof_price_qty = [PasteColumnSpec {
+            name: "price".into(),
+            kind: PasteColumnType::Quantity,
+            editable: true,
+        }];
+        let bad_kind = doc
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 23)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &spoof_price_qty,
+                    tsv: "5",
+                },
+            )
+            .err()
+            .ok_or("spoofed column kind accepted")?;
+        assert_eq!(
+            bad_kind.problem.code,
+            "aifina.studio.unsupported_column_type"
+        );
+
+        let mut schemaless = TypedPasteDocument::new(doc_id.clone(), CurrencyCode::RUB);
+        schemaless
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 24)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &editable_cols,
+                    tsv: "1\t100,00",
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        let schemaless_spoof = schemaless
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 25)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &spoof_price_qty,
+                    tsv: "5",
+                },
+            )
+            .err()
+            .ok_or("schemaless column kind overwrite accepted")?;
+        assert_eq!(
+            schemaless_spoof.problem.code,
+            "aifina.studio.unsupported_column_type"
+        );
+        assert_eq!(schemaless.total_amount()?.map(|m| m.minor), Some(10_000));
+
+        // 7. Caller spoofing Extended { max_rows > authoritative max_rows_limit } is capped.
+        let capped = TypedPasteDocument::new(doc_id.clone(), CurrencyCode::RUB).with_max_rows(2);
+        let mut capped = capped;
+        let over_cap = capped
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 26)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended { max_rows: 1000 },
+                    rows: &[r1.clone(), r2.clone(), ulid("row", 3)?],
+                    columns: &editable_cols,
+                    tsv: "1\t1,00\n1\t1,00\n1\t1,00",
+                },
+            )
+            .err()
+            .ok_or("request max_rows bypassed document cap")?;
+        assert_eq!(over_cap.problem.code, "aifina.studio.paste_limit_exceeded");
+
+        // 8. Disputed currencies CLF, UYW, UYI are blocked; JPY(0) and KWD(3) succeed.
+        for code in ["CLF", "UYW", "UYI"] {
+            let cur = CurrencyCode::parse(code).map_err(|e| e.to_string())?;
+            let mut blocked_doc = TypedPasteDocument::new(doc_id.clone(), cur);
+            let rej = blocked_doc
+                .apply_paste_versioned(
+                    0,
+                    TypedPasteRequest {
+                        document_id: &doc_id,
+                        client_op_id: ulid("cmd", 30)?,
+                        currency: cur,
+                        capability: PasteCapability::Extended {
+                            max_rows: EXTENDED_MAX_ROWS,
+                        },
+                        rows: std::slice::from_ref(&r1),
+                        columns: &editable_cols,
+                        tsv: "1\t12345",
+                    },
+                )
+                .err()
+                .ok_or_else(|| format!("disputed currency {code} accepted"))?;
+            assert_eq!(rej.problem.code, "aifina.studio.unsupported_currency");
+        }
+        let mut jpy_doc = TypedPasteDocument::new(doc_id.clone(), CurrencyCode::JPY);
+        let jpy_ok = jpy_doc
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 31)?,
+                    currency: CurrencyCode::JPY,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &editable_cols,
+                    tsv: "1\t100",
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(jpy_ok.total_amount.map(|m| m.minor), Some(100));
+        let kwd = CurrencyCode::parse("KWD").map_err(|e| e.to_string())?;
+        let mut kwd_doc = TypedPasteDocument::new(doc_id.clone(), kwd);
+        let kwd_ok = kwd_doc
+            .apply_paste_versioned(
+                0,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 32)?,
+                    currency: kwd,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: std::slice::from_ref(&r1),
+                    columns: &editable_cols,
+                    tsv: "1\t1,234",
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(kwd_ok.total_amount.map(|m| m.minor), Some(1_234));
+
+        // After all rejections, original document values & revision are untouched.
+        assert_eq!(doc.revision(), 1);
+        assert_eq!(doc.total_amount()?.map(|m| m.minor), Some(20_000));
+        assert_eq!(
+            doc.cell(&r1, "price"),
+            Some(TypedCellValue::Money(
+                Money::new(10_000, CurrencyCode::RUB).map_err(|e| e.to_string())?
+            ))
+        );
+        assert_eq!(
+            doc.cell(&r2, "price"),
+            Some(TypedCellValue::Money(
+                Money::new(5_000, CurrencyCode::RUB).map_err(|e| e.to_string())?
+            ))
+        );
+
+        // Retry after correction succeeds cleanly with revision 2.
+        let fixed = doc
+            .apply_paste_versioned(
+                1,
+                TypedPasteRequest {
+                    document_id: &doc_id,
+                    client_op_id: ulid("cmd", 40)?,
+                    currency: CurrencyCode::RUB,
+                    capability: PasteCapability::Extended {
+                        max_rows: EXTENDED_MAX_ROWS,
+                    },
+                    rows: &[r1.clone(), r2.clone()],
+                    columns: &editable_cols,
+                    tsv: "3\t100,00\n1\t50,00",
+                },
+            )
+            .map_err(|e| e.problem.detail)?;
+        assert_eq!(fixed.revision, 2);
+        assert_eq!(fixed.applied_rows, 2);
+        assert_eq!(fixed.total_amount.map(|m| m.minor), Some(35_000));
         Ok(())
     }
 }
