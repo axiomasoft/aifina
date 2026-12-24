@@ -81,6 +81,8 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.period = '',
     this.initialFilter = '',
     this.onFilterChange,
+    this.knownSentIds = const <String>{},
+    this.onSentIdAdded,
   });
 
   final PersonaJson page;
@@ -93,6 +95,8 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final String period;
   final String initialFilter;
   final ValueChanged<String>? onFilterChange;
+  final Set<String> knownSentIds;
+  final ValueChanged<String>? onSentIdAdded;
 
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
@@ -265,6 +269,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   @override
   void initState() {
     super.initState();
+    sent.addAll(widget.knownSentIds);
     filter = widget.initialFilter;
     _filterController.text = filter;
     queue = <PersonaJson>[];
@@ -969,6 +974,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     if (d == null || !canPost) return;
     final id = d['id'] as String;
     if (!sent.add(id)) return;
+    widget.onSentIdAdded?.call(id);
     final attemptKey = draftAttemptKey(d);
     final last = queue.last['id'] as String;
     final org = widget.orgId;

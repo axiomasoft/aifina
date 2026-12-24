@@ -148,7 +148,7 @@ extension MigrationWizardTransport on PersonaTransport {
     if(owner is HttpPersonaTransport && op['key']=='ledger.red_storno'){
       final receipt=await owner.host.dispatchCommand(CommandEnvelope(cmdId:cmdId,idempotencyKey:cmdId,
         orgId:orgId,commandType:'ledger.red_storno',payloadJcs:_formJson(input)));
-      return {'aggregateId':receipt.aggregateId};
+      return {'aggregateId':receipt.aggregateId,'cmdReceiptId':receipt.cmdReceiptId};
     }
     if(owner is HttpPersonaTransport) {
       return owner.request(op['path'] as String,body:input,key:op['write']==true?cmdId:null);
