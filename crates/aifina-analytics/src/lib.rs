@@ -27,6 +27,8 @@ pub mod turnover;
 pub mod cfo_whatif;
 /// Multi-entity consolidation planning over management and elimination books.
 pub mod consolidation;
+/// Snapshot-pinned multi-currency consolidation reconciliation and cursor guards.
+pub mod consolidation_snapshot;
 pub mod drilldown;
 pub mod month_close;
 pub mod reports;
