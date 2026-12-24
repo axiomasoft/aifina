@@ -198,22 +198,62 @@ class _FormState extends State<AfFormRenderer> {
       );
     }
     if (n['fieldKind'] == 'money' && widget.edit != null) {
+      final rawCurrency = n['currency'] ?? widget.initialFilters?['currency'] ?? widget.preview?.currency;
+      final currency = rawCurrency is String ? rawCurrency : '';
+      final rawBind = n['bind'] as String? ?? '';
+      final fieldKey = rawBind.startsWith('/') ? rawBind.substring(1) : rawBind;
+      final rowId = (n['rowId'] as String?) ??
+          (widget.initialFilters?['rowId'] as String?) ??
+          widget.schema.revisionId.replaceFirst(RegExp('^[^_]+_'), 'row_');
+      final targetPath = '/rows/$rowId/$fieldKey';
+      final fieldLabel = n['label'] as String? ?? fieldKey;
+      final isRequired = n['required'] == true;
       return _MoneyField(
-        key: ValueKey(n['id']),
-        label: n['label'] as String,
-        submit: (minor) async {
+        key: ValueKey('${n['id']}|$rowId|$fieldKey'),
+        label: fieldLabel,
+        rowId: rowId,
+        requiredField: isRequired,
+        submit: (rawInput) async {
+          if (!RegExp(r'^[A-Z]{3}$').hasMatch(currency)) {
+            throw const FormatException('Не задана валюта поля');
+          }
+          final minor = rawInput.trim().replaceAll('\u2212', '-');
+          if (minor.isEmpty) {
+            throw const FormatException('Введите значение');
+          }
           final id = operationId();
           final receipt = await widget.edit!({
             'clientOpId': id,
             'value': {
               'minor': minor,
-              'currency': widget.initialFilters?['currency'] ?? widget.preview?.currency ?? 'EUR',
+              'currency': currency,
             },
-            'field': (n['bind'] as String).substring(1),
-            'rowId': widget.schema.revisionId.replaceFirst(RegExp('^[^_]+_'), 'row_'),
+            'field': fieldKey,
+            'rowId': rowId,
           });
-          if (receipt['ackClientOpId'] != id) throw const FormatException('Unexpected acknowledgement');
-          return MoneyDto.fromJson(((receipt['patch'] as List<Object?>).first as Json)['value'] as Json).minorString;
+          if (receipt['ackClientOpId'] != id) {
+            throw const FormatException('Unexpected acknowledgement');
+          }
+          final patches = (receipt['patch'] as List<Object?>? ?? const []).cast<Json>();
+          if (patches.isEmpty) {
+            throw const FormatException('Пустой ответ сервера');
+          }
+          Json? matched;
+          final hasPaths = patches.any((p) => p['path'] is String);
+          if (hasPaths) {
+            for (final patch in patches) {
+              if (patch['path'] == targetPath) {
+                matched = patch;
+                break;
+              }
+            }
+            if (matched == null) {
+              throw FormatException('Ответ не содержит поле $targetPath');
+            }
+          } else {
+            matched = patches.first;
+          }
+          return MoneyDto.fromJson(matched['value'] as Json).minorString;
         },
       );
     }
@@ -294,8 +334,16 @@ class _FormState extends State<AfFormRenderer> {
 }
 
 class _MoneyField extends StatefulWidget {
-  const _MoneyField({super.key, required this.label, required this.submit});
+  const _MoneyField({
+    super.key,
+    required this.label,
+    required this.submit,
+    this.rowId,
+    this.requiredField = false,
+  });
   final String label;
+  final String? rowId;
+  final bool requiredField;
   final Future<String> Function(String) submit;
   @override
   State<_MoneyField> createState() => _MoneyState();
@@ -305,6 +353,9 @@ class _MoneyState extends State<_MoneyField> {
   final controller = TextEditingController();
   final focus = FocusNode();
   int revision = 0;
+  int _lastSubmittedRevision = -1;
+  bool _inFlight = false;
+  String? _inFlightText;
   String confirmed = '';
   String? error;
   @override
@@ -321,14 +372,40 @@ class _MoneyState extends State<_MoneyField> {
   }
 
   void blur() {
-    if (!focus.hasFocus && controller.text != confirmed) submit();
+    if (focus.hasFocus) return;
+    final text = controller.text;
+    if (text == confirmed) return;
+    if (_inFlight && _inFlightText == text) return;
+    if (_lastSubmittedRevision == revision) return;
+    if (text.trim().isEmpty && !widget.requiredField) return;
+    submit();
+  }
+
+  String _formatFieldError(Object err) {
+    final prefix = widget.rowId != null && widget.rowId!.isNotEmpty
+        ? 'Строка ${widget.rowId}, поле «${widget.label}»'
+        : 'Поле «${widget.label}»';
+    final detail = err is FormatException ? err.message : 'Проверьте значение и повторите';
+    return '$prefix: $detail';
   }
 
   Future<void> submit() async {
     if (isComposing) return;
+    final text = controller.text;
+    if (_inFlight && _inFlightText == text) return;
+    if (text == confirmed && error == null) return;
+    if (text.trim().isEmpty && widget.requiredField) {
+      if (mounted) {
+        setState(() => error = _formatFieldError(const FormatException('обязательное значение')));
+      }
+      return;
+    }
     final issued = ++revision;
+    _lastSubmittedRevision = issued;
+    _inFlight = true;
+    _inFlightText = text;
     try {
-      final minor = await widget.submit(controller.text);
+      final minor = await widget.submit(text);
       if (!mounted || revision != issued) return;
       confirmed = minor;
       final sel = controller.selection;
@@ -341,7 +418,14 @@ class _MoneyState extends State<_MoneyField> {
       );
       setState(() => error = null);
     } catch (e) {
-      if (mounted && revision == issued) setState(() => error = 'Проверьте значение и повторите');
+      if (mounted && revision == issued) {
+        setState(() => error = _formatFieldError(e));
+      }
+    } finally {
+      if (_inFlightText == text) {
+        _inFlight = false;
+        _inFlightText = null;
+      }
     }
   }
 
@@ -356,19 +440,36 @@ class _MoneyState extends State<_MoneyField> {
 
   @override
   Widget build(BuildContext context) => Focus(
-    onKeyEvent: (_,event) {
-        if(isComposing||event is! KeyDownEvent||event.physicalKey!=PhysicalKeyboardKey.escape)return KeyEventResult.ignored;
+    onKeyEvent: (_, event) {
+      if (isComposing || event is! KeyDownEvent) return KeyEventResult.ignored;
+      if (event.physicalKey == PhysicalKeyboardKey.escape) {
         revision++;
-        controller.value = TextEditingValue(text: confirmed);
+        _lastSubmittedRevision = -1;
+        _inFlight = false;
+        _inFlightText = null;
+        controller.value = TextEditingValue(
+          text: confirmed,
+          selection: TextSelection.collapsed(offset: confirmed.length),
+        );
         setState(() => error = null);
         return KeyEventResult.handled;
+      }
+      if (event.physicalKey == PhysicalKeyboardKey.f2 && !focus.hasFocus) {
+        focus.requestFocus();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
     },
-    child: AfTextField(
-      controller: controller,
-      focusNode: focus,
-      label: widget.label, error: error,
-      onChanged: (_) => revision++,
-      onEditingComplete: submit,
+    child: Semantics(
+      liveRegion: error != null,
+      child: AfTextField(
+        controller: controller,
+        focusNode: focus,
+        label: widget.label,
+        error: error,
+        onChanged: (_) => revision++,
+        onEditingComplete: submit,
+      ),
     ),
   );
 }

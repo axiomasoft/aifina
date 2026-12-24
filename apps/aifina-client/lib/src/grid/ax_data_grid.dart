@@ -48,8 +48,22 @@ class _GridState extends State<AxDataGrid> {
   late GridEditSession edits = widget.session ?? GridEditSession();
   final FocusNode correctionFocus = FocusNode(debugLabel: 'GridCorrection');
   final FocusNode retryFocus = FocusNode(debugLabel: 'GridRetry');
+  final FocusNode _editorFocus = FocusNode(debugLabel: 'GridCellEditor');
+  final FocusNode _pickerCloseFocus = FocusNode(debugLabel: 'GridPickerClose');
+  final FocusNode _pickerFirstOptionFocus = FocusNode(debugLabel: 'GridPickerOption0');
   final Map<String, FocusNode> _conflictFocusNodes = {};
   String? editor;
+  String? _editorRowId;
+  String? _editorColKey;
+  bool _editorDirty = false;
+  int _editorToken = 0;
+  int _editorCommittedToken = -1;
+  String? _pickerPath;
+  String? _pickerRowId;
+  String? _pickerColKey;
+  int _pickerRow = 0;
+  int _pickerCol = 0;
+  List<Object> _latestRows = const <Object>[];
   String draft = '', warning = '';
   bool _forbidden = false;
   final directives = UiDirectiveRegistry();
@@ -111,13 +125,202 @@ class _GridState extends State<AxDataGrid> {
   String? rowId(Object entry) => entry is Json ? ((entry['key'] as Json?)?['ulid'] ?? entry['rowId']) as String? : null;
   String? path(Object entry,int c)=>rowId(entry)==null?null:'/rows/${rowId(entry)}/${widget.columns[c]["key"]}';
   bool writable(int c)=>widget.edit!=null&&widget.columns[c]['editable']==true;
+  String _columnLabel(int c) => (widget.columns[c]['title'] as String?) ?? (widget.columns[c]['key'] as String);
+  bool _columnRequired(int c) => widget.columns[c]['required'] == true;
+  bool _columnIsLookupOrText(int c) =>
+      widget.columns[c]['kind'] == 'text' || widget.columns[c]['options'] is List;
+
+  List<({String label, String value})> _columnOptions(int c) {
+    final raw = widget.columns[c]['options'];
+    if (raw is! List<Object?>) return const [];
+    final out = <({String label, String value})>[];
+    for (final item in raw) {
+      if (item is String && item.isNotEmpty) {
+        out.add((label: item, value: item));
+      } else if (item is Json) {
+        final value = (item['value'] ?? item['id'] ?? item['label']) as String?;
+        final label = (item['label'] ?? item['title'] ?? value) as String?;
+        if (value != null && label != null) {
+          out.add((label: label, value: value));
+        }
+      }
+    }
+    return out;
+  }
+
+  ({int row, int col})? _findCellByKey(List<Object> rows, String? targetRowId, String? targetColKey) {
+    if (targetRowId == null || targetColKey == null) return null;
+    final colIdx = widget.columns.indexWhere((c) => c['key'] == targetColKey);
+    if (colIdx < 0) return null;
+    for (final (r, entry) in rows.indexed) {
+      if (rowId(entry) == targetRowId) return (row: r, col: colIdx);
+    }
+    return null;
+  }
+
+  void _openPicker(List<Object> rows, int r, int c) {
+    final entry = rows[r];
+    final target = path(entry, c);
+    final id = rowId(entry);
+    final colKey = widget.columns[c]['key'] as String?;
+    if (target == null || id == null || colKey == null) return;
+    final hasOptions = _columnOptions(c).isNotEmpty;
+    setState(() {
+      row = r;
+      col = c;
+      _pickerPath = target;
+      _pickerRowId = id;
+      _pickerColKey = colKey;
+      _pickerRow = r;
+      _pickerCol = c;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pickerPath != target) return;
+      if (hasOptions) {
+        _pickerFirstOptionFocus.requestFocus();
+      } else {
+        _pickerCloseFocus.requestFocus();
+      }
+    });
+  }
+
+  void _closePicker({bool restoreEditor = true}) {
+    final returnToEditor = restoreEditor && editor != null;
+    setState(() {
+      _pickerPath = null;
+      _pickerRowId = null;
+      _pickerColKey = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (returnToEditor && _editorFocus.canRequestFocus) {
+        _editorFocus.requestFocus();
+      } else {
+        focus.requestFocus();
+      }
+    });
+  }
+
+  void _selectPickerOption(List<Object> rows, String optionValue) {
+    final located = _findCellByKey(rows, _pickerRowId, _pickerColKey);
+    final targetCol = located?.col ?? _pickerCol;
+    final targetRow = located?.row ?? _pickerRow;
+    final targetRowId = _pickerRowId;
+    setState(() {
+      _pickerPath = null;
+      _pickerRowId = null;
+      _pickerColKey = null;
+    });
+    if (located == null) {
+      setState(() => warning = 'Строка ${targetRowId ?? '—'} не найдена. Перечитайте таблицу.');
+      focus.requestFocus();
+      return;
+    }
+    if (!writable(targetCol)) {
+      focus.requestFocus();
+      return;
+    }
+    if (editor != null) {
+      draft = optionValue;
+      _editorDirty = true;
+      _commitActiveEditor(rows);
+    } else {
+      row = targetRow;
+      col = targetCol;
+      unawaited(paste(rows, targetRow, targetCol, optionValue));
+      focus.requestFocus();
+    }
+  }
+
+  void _cancelActiveEditor({bool moveFocus = true}) {
+    if (editor == null) return;
+    _editorCommittedToken = _editorToken;
+    setState(() {
+      editor = null;
+      _editorRowId = null;
+      _editorColKey = null;
+      _editorDirty = false;
+      draft = '';
+      edits.focusAnchor = null;
+    });
+    if (moveFocus) focus.requestFocus();
+  }
+
+  void _commitActiveEditor(List<Object> rows, {bool advanceCol = false, bool shift = false}) {
+    if (editor == null || _editorCommittedToken == _editorToken) return;
+    _editorCommittedToken = _editorToken;
+    final targetRowId = _editorRowId;
+    final targetColKey = _editorColKey;
+    final wasDirty = _editorDirty;
+    final rawDraft = draft.replaceAll('\u2212', '-');
+    editor = null;
+    _editorRowId = null;
+    _editorColKey = null;
+    _editorDirty = false;
+    edits.focusAnchor = null;
+    focus.requestFocus();
+    final located = _findCellByKey(rows, targetRowId, targetColKey);
+    if (located == null) {
+      warning = 'Строка ${targetRowId ?? '—'} не найдена. Перечитайте ячейку по ключу.';
+      setState(() {});
+      return;
+    }
+    final tr = located.row;
+    final tc = located.col;
+    if (wasDirty) {
+      if (rawDraft.trim().isEmpty && _columnRequired(tc)) {
+        warning = 'Строка ${tr + 1} (${targetRowId ?? '—'}), поле «${_columnLabel(tc)}»: обязательное значение';
+      } else if (rawDraft.trim().isNotEmpty) {
+        unawaited(paste(rows, tr, tc, rawDraft));
+      }
+    }
+    if (advanceCol) {
+      final last = widget.columns.length - 1;
+      var nr = tr;
+      var nc = tc;
+      if (shift && nc == 0) {
+        if (nr > 0) {
+          nr--;
+          nc = last;
+        }
+      } else if (!shift && nc == last) {
+        if (nr < rows.length - 1) {
+          nr++;
+          nc = 0;
+        }
+      } else {
+        nc += shift ? -1 : 1;
+      }
+      row = nr.clamp(0, rows.length - 1);
+      col = nc.clamp(0, last);
+      reveal();
+    }
+    setState(() {});
+  }
+
+  void _onEditorFocusChange() {
+    if (_editorFocus.hasFocus || !mounted) return;
+    if (editor == null || _pickerPath != null) return;
+    if (_editorCommittedToken == _editorToken) return;
+    if (_editorDirty) {
+      _commitActiveEditor(_latestRows);
+    } else {
+      _cancelActiveEditor(moveFocus: false);
+    }
+  }
 
   Future<void> paste(List<Object> rows, int r, int c, [String? input]) async {
     final session = edits;
+    final activeRowId = (r >= 0 && r < rows.length) ? rowId(rows[r]) : null;
+    final colName = (c >= 0 && c < widget.columns.length) ? _columnLabel(c) : '';
+    final contextLabel = 'Строка ${r + 1}${activeRowId != null ? ' ($activeRowId)' : ''}, поле «$colName»';
     try {
       final raw = input ?? (await Clipboard.getData(Clipboard.kTextPlain))?.text;
       if (raw == null || !mounted || session != edits) return;
-      final text = raw.replaceAll('\r\n', '\n').replaceFirst(RegExp(r'\n$'), '');
+      final text = raw
+          .replaceAll('\r\n', '\n')
+          .replaceAll('\u2212', '-')
+          .replaceFirst(RegExp(r'\n$'), '');
       final lines = text.split('\n'), width = lines.first.split('\t').length;
       if (r + lines.length > rows.length || c + width > widget.columns.length) {
         throw const FormatException('Диапазон выходит за редактируемую область');
@@ -130,13 +333,22 @@ class _GridState extends State<AxDataGrid> {
           if (writable(i)) widget.columns[i]['key'] as String,
       ];
       if (cols.length != width) throw const FormatException('Недоступна для правки');
+      final rawCurrency = source.filters['currency'];
+      if (rawCurrency is! String || !RegExp(r'^[A-Z]{3}$').hasMatch(rawCurrency)) {
+        if (mounted && edits == session) {
+          setState(() => warning = '$contextLabel: не указана корректная валюта документа. Выберите валюту.');
+          focus.requestFocus();
+        }
+        return;
+      }
+      final validateNumeric = !(width == 1 && lines.length == 1 && _columnIsLookupOrText(c));
       final outcome = await session.paste(
         widget.edit!,
         ids,
         cols,
-        source.filters['currency'] as String,
+        rawCurrency,
         text,
-        validate: true,
+        validate: validateNumeric,
         startRow: r,
         startCol: c,
       );
@@ -146,7 +358,9 @@ class _GridState extends State<AxDataGrid> {
           warning = '';
           _forbidden = false;
         });
-        focus.requestFocus();
+        if (editor == null && _pickerPath == null) {
+          focus.requestFocus();
+        }
       } else {
         setState(() {
           _forbidden = outcome == GridPasteOutcomeStatus.forbidden;
@@ -154,10 +368,15 @@ class _GridState extends State<AxDataGrid> {
         });
         _focusPendingRecovery(rows);
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted && edits == session) {
-        setState(() => warning = 'Проверьте диапазон и числа');
-        correctionFocus.requestFocus();
+        final detail = error is FormatException ? error.message : 'Проверьте диапазон и числа';
+        setState(() => warning = '$contextLabel: $detail');
+        if (edits.pendingPaste != null) {
+          correctionFocus.requestFocus();
+        } else {
+          focus.requestFocus();
+        }
       }
     }
   }
@@ -185,11 +404,26 @@ class _GridState extends State<AxDataGrid> {
   }
 
   void begin(List<Object> rows,int r,int c,[String seed='']){
-    final target=path(rows[r],c);
-    if(!writable(c)||target==null)return;
+    final entry = rows[r];
+    final target=path(entry,c);
+    final id = rowId(entry);
+    final colKey = widget.columns[c]['key'] as String?;
+    if(!writable(c)||target==null||id==null||colKey==null)return;
+    _editorToken++;
+    _editorCommittedToken = -1;
     setState(() {
-      row=r;col=c;editor=target;edits.focusAnchor=target;draft=seed;
+      row=r;col=c;editor=target;
+      _editorRowId = id;
+      _editorColKey = colKey;
+      _editorDirty = seed.isNotEmpty;
+      _pickerPath = null;
+      edits.focusAnchor=target;
+      draft=seed.replaceAll('\u2212', '-');
       if(seed.isNotEmpty)edits.typing(target);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || editor != target) return;
+      if (_editorFocus.canRequestFocus) _editorFocus.requestFocus();
     });
   }
   bool pivot = false,showFilters=false;
@@ -198,12 +432,17 @@ class _GridState extends State<AxDataGrid> {
   @override
   void initState() {
     super.initState();
+    _editorFocus.addListener(_onEditorFocusChange);
     final initial = widget.initialFilters;
     if (initial != null) reset(initial);
   }
 
   @override
   void dispose() {
+    _editorFocus.removeListener(_onEditorFocusChange);
+    _editorFocus.dispose();
+    _pickerCloseFocus.dispose();
+    _pickerFirstOptionFocus.dispose();
     focus.dispose();
     correctionFocus.dispose();
     retryFocus.dispose();
@@ -272,6 +511,12 @@ class _GridState extends State<AxDataGrid> {
       edits.clearForContextChange();
     }
     editor = null;
+    _editorRowId = null;
+    _editorColKey = null;
+    _editorDirty = false;
+    _pickerPath = null;
+    _pickerRowId = null;
+    _pickerColKey = null;
     warning = '';
     _forbidden = false;
     source.reset(filter);
@@ -365,11 +610,38 @@ class _GridState extends State<AxDataGrid> {
     var r = row;
     var c = col;
     final entry = rows[row];
-    if(editor!=null){
-      if(![PhysicalKeyboardKey.tab,PhysicalKeyboardKey.enter,PhysicalKeyboardKey.escape].contains(event.physicalKey))return KeyEventResult.ignored;
-      editor=null;edits.focusAnchor=null;focus.requestFocus();
-      if(event.physicalKey!=PhysicalKeyboardKey.escape&&draft.isNotEmpty)unawaited(paste(rows,r,c,draft));
-      setState((){});
+    if (_pickerPath != null) {
+      if (event.physicalKey == PhysicalKeyboardKey.escape) {
+        _closePicker();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (editor != null) {
+      switch (event.physicalKey) {
+        case PhysicalKeyboardKey.f4:
+          _openPicker(rows, r, c);
+          return KeyEventResult.handled;
+        case PhysicalKeyboardKey.escape:
+          _cancelActiveEditor();
+          return KeyEventResult.handled;
+        case PhysicalKeyboardKey.enter:
+          _commitActiveEditor(rows);
+          return KeyEventResult.handled;
+        case PhysicalKeyboardKey.tab:
+          if (shift && c == 0 && r == 0) {
+            _commitActiveEditor(rows);
+            return KeyEventResult.ignored;
+          }
+          if (!shift && c == last && r == rows.length - 1) {
+            _commitActiveEditor(rows);
+            return KeyEventResult.ignored;
+          }
+          _commitActiveEditor(rows, advanceCol: true, shift: shift);
+          return KeyEventResult.handled;
+        default:
+          return KeyEventResult.ignored;
+      }
     }
     switch (event.physicalKey) {
       case PhysicalKeyboardKey.keyD when keys.isAltPressed:
@@ -378,6 +650,8 @@ class _GridState extends State<AxDataGrid> {
         unawaited(paste(rows,r,c));return KeyEventResult.handled;
       case PhysicalKeyboardKey.f2:
         begin(rows,r,c);return KeyEventResult.handled;
+      case PhysicalKeyboardKey.f4:
+        _openPicker(rows,r,c);return KeyEventResult.handled;
       case PhysicalKeyboardKey.pageUp:
         if (index > 0) move(index - 1);
       case PhysicalKeyboardKey.pageDown:
@@ -420,7 +694,7 @@ class _GridState extends State<AxDataGrid> {
         unawaited(Clipboard.setData(ClipboardData(text: value(entry, col))));
       default:
         final typed=event.character;
-        if(!command&&!keys.isAltPressed&&typed!=null&&RegExp(r'^[0-9-]$').hasMatch(typed)&&writable(c)&&entry is Json){
+        if(!command&&!keys.isAltPressed&&typed!=null&&RegExp(r'^[0-9-\u2212]$').hasMatch(typed)&&writable(c)&&entry is Json){
           begin(rows,r,c,typed);
           return KeyEventResult.handled;
         }
@@ -463,7 +737,7 @@ class _GridState extends State<AxDataGrid> {
             color: selected ? afColor(context, 'focus').withValues(alpha: .18) : null,
             padding: EdgeInsets.only(left: (heading?.depth ?? 0) * 14),
             child: editor!=null&&editor==path(entry,c)?FittedBox(child:SizedBox(width:280,child:AfTextField(
-              key:ValueKey(editor),initialValue:draft,autofocus:true,label:'',onChanged:(v){draft=v;edits.typing(path(entry,c)!);}))):heading == null
+              key:ValueKey('$editor#$_editorToken'),initialValue:draft,focusNode:_editorFocus,autofocus:true,label:'',onChanged:(v){draft=v;_editorDirty=true;edits.typing(path(entry,c)!);}))):heading == null
                 ? label(value(entry, c))
                 : Row(
                     children: [
@@ -566,9 +840,61 @@ class _GridState extends State<AxDataGrid> {
                 window != null &&
                 window['queryEpoch'] == source.epoch;
             final rows = ready ? outline((window['rows'] as List<Object?>).cast<Json>()) : const <Object>[];
+            _latestRows = rows;
             final pending = edits.pendingPaste;
+            final pickerOptions = _pickerPath != null && _pickerCol < widget.columns.length
+                ? _columnOptions(_pickerCol)
+                : const <({String label, String value})>[];
             return Column(
               children: [
+                if (_pickerPath != null)
+                  Focus(
+                    onKeyEvent: (_, event) {
+                      if (event is KeyDownEvent && event.physicalKey == PhysicalKeyboardKey.escape) {
+                        _closePicker();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: Semantics(
+                      liveRegion: true,
+                      container: true,
+                      label: 'Подбор значения для поля ${_pickerCol < widget.columns.length ? _columnLabel(_pickerCol) : ''}',
+                      child: Container(
+                        key: const ValueKey('grid-picker-panel'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: afColor(context, 'focus')),
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              'Подбор: ${_pickerCol < widget.columns.length ? _columnLabel(_pickerCol) : ''}',
+                            ),
+                            if (pickerOptions.isEmpty)
+                              const Text('Подбор значений для этого поля не настроен'),
+                            for (final (i, opt) in pickerOptions.indexed)
+                              AfButton(
+                                key: ValueKey('grid-picker-option-${opt.value}'),
+                                focusNode: i == 0 ? _pickerFirstOptionFocus : null,
+                                onPressed: () => _selectPickerOption(rows, opt.value),
+                                child: Text(opt.label),
+                              ),
+                            AfButton(
+                              key: const ValueKey('grid-picker-close'),
+                              focusNode: _pickerCloseFocus,
+                              onPressed: () => _closePicker(),
+                              child: const Text('Вернуться к ячейке'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 if (pending != null)
                   GridConflictPanel(
                     batch: pending,
@@ -595,7 +921,11 @@ class _GridState extends State<AxDataGrid> {
                     onFocusError: () => _focusPendingRecovery(rows),
                   )
                 else if (warning.isNotEmpty)
-                  Text(warning),
+                  Semantics(
+                    liveRegion: true,
+                    container: true,
+                    child: Text(warning, key: const ValueKey('grid-warning')),
+                  ),
                 SelectionContainer.disabled(child:Focus(
                   focusNode: focus,
                   onKeyEvent: (_, event) => ready ? navigate(event, rows) : KeyEventResult.ignored,
