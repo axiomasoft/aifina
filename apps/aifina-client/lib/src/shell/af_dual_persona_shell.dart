@@ -15,6 +15,7 @@ import '../workbench/queue_helpers.dart';
 import '../transport/aifina_transport.dart';
 import 'extension_command_registry.dart';
 import 'global_palette_search.dart';
+import 'org_admin_plugins_view.dart';
 import 'owner_navigation.dart';
 
 const _kSectionLabels = <String, String>{
@@ -29,6 +30,10 @@ const _kSectionLabels = <String, String>{
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
+  'roles': 'Назначения',
+  'plugins': 'Расширения',
+  'studio': 'Разработка',
+  'org_settings': 'Компания',
 };
 
 String _sectionLabel(String key) => _kSectionLabels[key] ?? key;
@@ -339,6 +344,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.moduleEpoch = '',
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
+    this.orgPluginsSource,
     this.clock,
   });
   final String? orgId;
@@ -347,6 +353,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final String moduleEpoch;
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
+  final OrgAdminPluginsDataSource? orgPluginsSource;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -367,7 +374,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final _paletteQueryFocus = FocusNode(debugLabel: 'global_palette_query');
   final _globalSearchToggleFocus = FocusNode(debugLabel: 'global_search_toggle');
   final Map<String, FocusNode> _paletteRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _orgPluginRowFocusNodes = <String, FocusNode>{};
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
+  final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -587,6 +596,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ownerSearchController.dispose();
     _paletteQueryController.dispose();
     _paletteQueryFocus.dispose();
+    for (final node in _orgPluginRowFocusNodes.values) {
+      node.dispose();
+    }
+    _orgPluginRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1330,6 +1343,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _openedFromPaletteKey = '';
     _palettePreferredDocId = '';
     _clearExtensionState();
+    _orgPluginsController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
     _roleFilters.clear();
@@ -2778,6 +2795,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 if (closeOnSelect) menuOpen = false;
               }
             });
+            if (active == 'org_admin' && name == 'plugins') {
+              _loadOrgPlugins();
+            }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (!mounted) return;
@@ -3164,6 +3184,59 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ),
   };
 
+  FocusNode _orgPluginRowFocus(String key) =>
+      _orgPluginRowFocusNodes.putIfAbsent(key, () => FocusNode(debugLabel: 'org_plugin_$key'));
+
+  void _loadOrgPlugins({bool loadMore = false}) {
+    if (active != 'org_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _orgPluginsController.load(
+        widget.orgPluginsSource,
+        orgId: widget.orgId ?? '',
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _orgAdminView() => OrgAdminPluginsView(
+    controller: _orgPluginsController,
+    section: section.isEmpty ? 'roles' : section,
+    rowFocusFor: _orgPluginRowFocus,
+    onReload: () => _loadOrgPlugins(),
+    onLoadMore: () => _loadOrgPlugins(loadMore: true),
+    onOpenCatalog: () => _loadOrgPlugins(),
+    onReviewModule: (item) {
+      final rowNode = _orgPluginRowFocusNodes[item.identityKey];
+      unawaited(
+        _orgPluginsController
+            .reviewModule(
+              widget.orgPluginsSource,
+              orgId: widget.orgId ?? '',
+              permissionsVersion: _permissionsVersion,
+              item: item,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            )
+            .then((_) {
+              if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+            }),
+      );
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    onOpenPluginsSection: () {
+      setState(() {
+        section = 'plugins';
+        chat?.epoch++;
+      });
+      _loadOrgPlugins();
+    },
+  );
+
   Widget _contentStack({required bool wrapOwnerScroll}) {
     if (!account && _isProtectedViewClosed) {
       return const SizedBox.shrink();
@@ -3215,7 +3288,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         )
       else
         const SizedBox(),
-      if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
+      if (active == 'org_admin')
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _orgAdminView())
+            : _orgAdminView()
+      else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
             ((pages[active]!['screen'] as PersonaJson)['document'] as PersonaJson)['schemaJson'] as PersonaJson,
