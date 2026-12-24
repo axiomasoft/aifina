@@ -172,6 +172,19 @@ impl SiblingAdmission for ApiState {
         } else {
             return Err(unavailable("missing sibling replay store"));
         }
+        // Re-verify live staff and policy epochs after async replay claim so no stale TenantCtx escapes.
+        if self.current_staff_epoch(&actor) != staff_epoch {
+            return Err(denied());
+        }
+        let post_policy_epoch = self.current_policy_epoch(&scope.org_id);
+        launch.check_epoch(post_policy_epoch)?;
+        if post_policy_epoch != policy_epoch {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "policy epoch changed during sibling admission",
+            )
+            .with_status(409));
+        }
         tracing::info!(%correlation_id, sibling_policy_epoch=c.sibling_policy_epoch, policy_epoch, org_id=%scope.org_id, actor_id=%actor,"Sibling launch admitted");
         Ok((
             TenantCtx {

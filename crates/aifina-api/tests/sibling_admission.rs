@@ -390,5 +390,92 @@ async fn signed_direction_cannot_expand_local_visibility() -> Result<(), Error> 
     f.counts(2).await
 }
 
+#[tokio::test]
+async fn ambiguous_external_system_pair_and_cross_account_or_role_selection_fail_closed()
+-> Result<(), Error> {
+    // 1. Same (account_id, company_id) registered under a different external_system is rejected at config time.
+    let mut state = ApiState::new(Default::default(), Default::default());
+    let (_dir, host) = sibling_host::configure(&mut state).await?;
+    let mut placements: Vec<Placement> =
+        serde_json::from_str(include_str!("fixtures/sibling/placements.json"))?;
+    let mut duplicate_source = placements[0].clone();
+    duplicate_source.external_system = "EXT_OTHER".into();
+    placements.push(duplicate_source);
+    let err = state
+        .configure_sibling_sqlite(host, placements)
+        .await
+        .expect_err("duplicate (account_id, company_id) across external systems must fail");
+    assert_eq!(err.status, 503);
+
+    // 2. Two distinct accounts (U vs V) with the same company_id: U matches only U's placement; V is denied.
+    let f = Fixture::new(|_| {}).await?;
+    let mut cross_account = claims("cross-account-v", NOW);
+    cross_account["account_id"] = json!("01963a80-7c10-7000-8000-999999999999");
+    f.check(Current, &sign("new", 8, &cross_account)?, DENIED)
+        .await?;
+    f.counts(0).await?;
+
+    // 3. Same actor with two distinct roles: matching explicit role succeeds, unassigned role denied, no cross-contamination.
+    let f_roles = Fixture::new(|placements| {
+        let mut second_role = placements[0].principals[0].clone();
+        second_role.role = "role_auditor".into();
+        second_role.persona = "auditor".into();
+        placements[0].principals.push(second_role);
+    })
+    .await?;
+    let mut wrong_role = claims("role-missing", NOW);
+    wrong_role["active_role_id"] = json!("role_unknown");
+    f_roles
+        .check(Current, &sign("new", 8, &wrong_role)?, DENIED)
+        .await?;
+    let explicit_ok = claims("role-explicit", NOW);
+    f_roles
+        .check(Current, &sign("new", 8, &explicit_ok)?, OK)
+        .await?;
+    f_roles.counts(1).await
+}
+
+#[tokio::test]
+async fn aborted_admission_and_subsequent_org_b_stay_clean() -> Result<(), Error> {
+    let f = Fixture::new(|_| {}).await?;
+    let org_b = OrgId::parse("org_01J0000000000000000000000B")?;
+    f.state.set_policy_epoch(&org_b, 42);
+    f.state.authz.grant_role(
+        UserRoleAssignment {
+            id: "sibling-org-b".into(),
+            org_id: org_b,
+            user_id: USER.into(),
+            role_id: "builtin.chief_accountant".into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "owner".into(),
+            grant_reason: "sibling".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
+
+    // Stale policy epoch on A is rejected before JTI claim (0 effects).
+    let mut stale_a = claims("stale-a", NOW);
+    stale_a["aifina_policy_epoch"] = json!(41);
+    f.check(Invoices, &sign("new", 8, &stale_a)?, STALE).await?;
+    f.counts(0).await?;
+
+    // Fresh request for A with valid epoch succeeds and consumes exactly 1 JTI.
+    let ok_a = claims("fresh-a", NOW);
+    f.check(Current, &sign("new", 8, &ok_a)?, OK).await?;
+    f.counts(1).await?;
+
+    // Replay of A's token after admission fails with 401 and leaves no extra side effects.
+    f.check(Current, &sign("new", 8, &ok_a)?, REPLAY).await?;
+    f.counts(1).await?;
+
+    // Unlinked company B fails closed cleanly without leaking A's context.
+    let mut unlinked_b = claims("unlinked-b", NOW);
+    unlinked_b["company_id"] = json!("01963a80-7c10-7000-8000-000000000001");
+    f.check(Current, &sign("new", 8, &unlinked_b)?, DENIED)
+        .await?;
+    f.counts(1).await
+}
+
 #[path = "sibling_admission/history.rs"]
 mod history;
