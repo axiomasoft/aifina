@@ -6,12 +6,14 @@ import 'package:flutter/services.dart';
 
 import '../ai_chat/chat_drawer.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
+import '../extensions/af_webview_sep1865_slot.dart';
 import '../grid/grid_edit_session.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
 import '../workbench/detail_split_doc_workbench.dart';
 import '../workbench/queue_helpers.dart';
 import '../transport/aifina_transport.dart';
+import 'extension_command_registry.dart';
 import 'global_palette_search.dart';
 import 'owner_navigation.dart';
 
@@ -335,12 +337,16 @@ class AfDualPersonaShell extends StatefulWidget {
     this.initialOwnerRoute,
     this.correctionSource,
     this.moduleEpoch = '',
+    this.extensionCommands = const <ExtensionCommandEntry>[],
+    this.extensionSlotController,
     this.clock,
   });
   final String? orgId;
   final String? initialOwnerRoute;
   final CorrectionSourceContext? correctionSource;
   final String moduleEpoch;
+  final List<ExtensionCommandEntry> extensionCommands;
+  final AfWebViewSlotController? extensionSlotController;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -364,6 +370,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
+  ExtensionCommandRecipient? _activeExtensionRecipient;
+  int _extensionInvocationEpoch = 0;
+  bool _extensionLoading = false;
+  String _extensionResultText = '';
+  String _extensionErrorText = '';
   final Map<String, FocusNode> _signalFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _ownerRowFocusNodes = <String, FocusNode>{};
   final Map<String, String> _roleFilters = <String, String>{};
@@ -633,6 +644,155 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _paletteRowFocusNodes.clear();
   }
 
+  List<ExtensionCommandEntry> _activeExtensionCommands() {
+    if (_isProtectedViewClosed || active.isEmpty) return const <ExtensionCommandEntry>[];
+    return widget.extensionCommands
+        .where((c) => c.isActiveFor(activeRole: active, allowedSections: rail))
+        .toList(growable: false);
+  }
+
+  ExtensionCommandEntry? _matchingExtensionEntry(GlobalPaletteItem item) {
+    if (!item.isExtensionBound) return null;
+    for (final entry in _activeExtensionCommands()) {
+      if (entry.matchesPaletteItem(item)) return entry;
+    }
+    return null;
+  }
+
+  bool _isPaletteItemAllowed(GlobalPaletteItem item) {
+    if (item.isExtensionBound) return _matchingExtensionEntry(item) != null;
+    return item.isAllowedFor(activeRole: active, allowedSections: rail);
+  }
+
+  void _clearExtensionState({bool bumpEpoch = true}) {
+    if (bumpEpoch) _extensionInvocationEpoch++;
+    _activeExtensionRecipient = null;
+    _extensionLoading = false;
+    _extensionResultText = '';
+    _extensionErrorText = '';
+  }
+
+  void _reconcileExtensionCommands({
+    required bool moduleEpochChanged,
+    required bool commandsChanged,
+  }) {
+    if (!moduleEpochChanged && !commandsChanged) return;
+    _extensionInvocationEpoch++;
+    final activeEntries = _activeExtensionCommands();
+    final recipient = _activeExtensionRecipient;
+    final recipientStillActive = recipient != null &&
+        activeEntries.any((entry) => entry.matchesRecipient(recipient));
+
+    var revokedActiveRecipient = false;
+    if (recipient != null && (moduleEpochChanged || !recipientStillActive)) {
+      revokedActiveRecipient = true;
+      _activeExtensionRecipient = null;
+      _extensionLoading = false;
+      _extensionResultText = '';
+      _extensionErrorText = '';
+      if (panel == 'extension') {
+        panel = '';
+        _panelReturnTo = '';
+        _panelOriginFocus = null;
+      }
+      if (_panelReturnTo == 'extension') {
+        _panelReturnTo = '';
+      }
+    }
+
+    final palettePruned = _paletteSession.pruneStaleExtensionCommands(
+      (item) => activeEntries.any((entry) => entry.matchesPaletteItem(item)),
+      notice: 'Команда отключённого или обновлённого модуля снята. Доступен путь к помощи.',
+    );
+    if (_openedFromPaletteKey.isNotEmpty) {
+      final stillValid = activeEntries.any((e) => e.identityKey == _openedFromPaletteKey) ||
+          _paletteSession.items.any((i) => i.key == _openedFromPaletteKey);
+      if (!stillValid && (moduleEpochChanged || palettePruned || revokedActiveRecipient)) {
+        _openedFromPaletteKey = '';
+      }
+    }
+
+    if (moduleEpochChanged || revokedActiveRecipient || palettePruned) {
+      final slot = widget.extensionSlotController;
+      if (slot != null) {
+        unawaited(slot.teardownOnKillSwitch(securityRevoked: true));
+      }
+      _transientNotice =
+          'Команда отключённого или обновлённого модуля снята. Данные модуля сохранены; доступна помощь.';
+    }
+  }
+
+  Future<void> _invokeExtensionCommand(
+    ExtensionCommandEntry entry, {
+    FocusNode? origin,
+  }) async {
+    if (_isProtectedViewClosed || active.isEmpty) {
+      _restoreFocusNode(contentFocus);
+      return;
+    }
+    if (!entry.isActiveFor(activeRole: active, allowedSections: rail)) {
+      setState(() {
+        _transientNotice = 'Команда модуля недоступна для текущего назначения. Доступна помощь.';
+      });
+      _restoreFocusNode(contentFocus);
+      return;
+    }
+    final nextEpoch = ++_extensionInvocationEpoch;
+    final reqContextEpoch = _contextEpoch;
+    final reqOrg = widget.orgId ?? '';
+    final reqRole = active;
+    final reqMod = widget.moduleEpoch;
+    final recipient = ExtensionCommandRecipient.fromEntry(entry, invocationEpoch: nextEpoch);
+    setState(() {
+      _activeExtensionRecipient = recipient;
+      _extensionLoading = entry.onInvoke != null;
+      _extensionResultText = '';
+      _extensionErrorText = '';
+      _setPanel('extension', origin: origin);
+    });
+    final handler = entry.onInvoke;
+    if (handler == null) return;
+    try {
+      final text = await handler(
+        ExtensionCommandInvocation(
+          moduleId: entry.moduleId,
+          moduleVersion: entry.moduleVersion,
+          extensionId: entry.extensionId,
+          commandId: entry.commandId,
+          epoch: nextEpoch,
+        ),
+      );
+      if (!mounted ||
+          nextEpoch != _extensionInvocationEpoch ||
+          reqContextEpoch != _contextEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole ||
+          widget.moduleEpoch != reqMod ||
+          _isProtectedViewClosed ||
+          !_activeExtensionCommands().any((c) => c.matchesRecipient(recipient))) {
+        return;
+      }
+      setState(() {
+        _extensionLoading = false;
+        _extensionResultText = text ?? 'Готово';
+      });
+    } catch (e) {
+      if (!mounted ||
+          nextEpoch != _extensionInvocationEpoch ||
+          reqContextEpoch != _contextEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole ||
+          widget.moduleEpoch != reqMod ||
+          _isProtectedViewClosed) {
+        return;
+      }
+      setState(() {
+        _extensionLoading = false;
+        _extensionErrorText = _message(e);
+      });
+    }
+  }
+
   void _syncPaletteContext() {
     final org = widget.orgId ?? '';
     final mod = widget.moduleEpoch;
@@ -736,7 +896,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _isProtectedViewClosed) {
         return;
       }
-      final page = GlobalPalettePage.parse(raw, activeRole: reqRole);
+      final parsedPage = GlobalPalettePage.parse(raw, activeRole: reqRole);
+      final activeExt = _activeExtensionCommands();
+      final filteredItems = parsedPage.items
+          .where((item) => !item.isExtensionBound || activeExt.any((e) => e.matchesPaletteItem(item)))
+          .toList(growable: false);
+      final page = parsedPage.items.length == filteredItems.length
+          ? parsedPage
+          : GlobalPalettePage(
+              isLegacy: parsedPage.isLegacy,
+              status: filteredItems.isEmpty && parsedPage.status == 'ok' ? 'empty' : parsedPage.status,
+              items: filteredItems,
+              nextCursor: parsedPage.nextCursor,
+              scope: parsedPage.scope,
+              errorDetail: parsedPage.errorDetail,
+            );
       if (!page.isLegacy && page.scope != null && page.scope!.orgId != reqOrg && reqOrg.isNotEmpty) {
         // Cross-org payload is dropped immediately without mutating state.
         return;
@@ -795,10 +969,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _restoreFocusNode(contentFocus);
       return;
     }
-    if (!item.isAllowedFor(activeRole: active, allowedSections: rail)) {
+    if (!_isPaletteItemAllowed(item)) {
       setState(() {
+        _paletteSession.pruneStaleExtensionCommands(
+          (candidate) => _isPaletteItemAllowed(candidate),
+          notice: 'Команда отключённого или обновлённого модуля недоступна. Список перечитан.',
+        );
         _paletteSession.markOpenRejected(
-          'Действие недоступно для текущей роли или не зарегистрировано в меню.',
+          item.isExtensionBound
+              ? 'Команда модуля отключена или принадлежит другой версии. Доступна помощь.'
+              : 'Действие недоступно для текущей роли или не зарегистрировано в меню.',
         );
       });
       _restoreFocusNode(_paletteQueryFocus);
@@ -806,6 +986,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
 
     if (item.kind == GlobalPaletteItemKind.command) {
+      if (item.isExtensionBound) {
+        final extEntry = _matchingExtensionEntry(item);
+        if (extEntry == null) {
+          setState(() {
+            _paletteSession.markOpenRejected(
+              'Команда модуля отключена или принадлежит другой версии. Доступна помощь.',
+            );
+          });
+          _restoreFocusNode(_paletteQueryFocus);
+          return;
+        }
+        _paletteSession.selectItem(item);
+        _openedFromPaletteKey = item.key;
+        await _invokeExtensionCommand(extEntry, origin: _paletteRowFocus(item.key));
+        return;
+      }
       _paletteSession.selectItem(item);
       _openedFromPaletteKey = item.key;
       setState(() {
@@ -1133,6 +1329,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _paletteQueryController.clear();
     _openedFromPaletteKey = '';
     _palettePreferredDocId = '';
+    _clearExtensionState();
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
     _roleFilters.clear();
@@ -1283,10 +1480,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         case PhysicalKeyboardKey.keyA:
           toggle('assistant');
         default:
-          return KeyEventResult.ignored;
+          final extMatch = _activeExtensionCommands()
+              .where((c) => c.shortcut != null && c.shortcut!.matches(event, keys))
+              .firstOrNull;
+          if (extMatch == null) return KeyEventResult.ignored;
+          unawaited(_invokeExtensionCommand(extMatch));
+          return KeyEventResult.handled;
       }
     } else {
-      return KeyEventResult.ignored;
+      final extMatch = _activeExtensionCommands()
+          .where((c) => c.shortcut != null && c.shortcut!.matches(event, keys))
+          .firstOrNull;
+      if (extMatch == null) return KeyEventResult.ignored;
+      unawaited(_invokeExtensionCommand(extMatch));
+      return KeyEventResult.handled;
     }
     return KeyEventResult.handled;
   }
@@ -1307,11 +1514,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       busy = true;
       unawaited(open(notifyStart: false));
-    } else if (widget.moduleEpoch != oldWidget.moduleEpoch) {
+    } else if (widget.moduleEpoch != oldWidget.moduleEpoch ||
+        widget.extensionCommands != oldWidget.extensionCommands) {
+      final moduleEpochChanged = widget.moduleEpoch != oldWidget.moduleEpoch;
+      final commandsChanged = widget.extensionCommands != oldWidget.extensionCommands;
       setState(() {
-        _paletteSession.updateModuleEpoch(widget.moduleEpoch);
-        _openedFromPaletteKey = '';
-        _palettePreferredDocId = '';
+        if (moduleEpochChanged) {
+          _paletteSession.updateModuleEpoch(widget.moduleEpoch);
+          _openedFromPaletteKey = '';
+          _palettePreferredDocId = '';
+        }
+        _reconcileExtensionCommands(
+          moduleEpochChanged: moduleEpochChanged,
+          commandsChanged: commandsChanged,
+        );
       });
     } else if (widget.initialOwnerRoute != oldWidget.initialOwnerRoute &&
         widget.initialOwnerRoute != null &&
@@ -2581,6 +2797,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           ),
         ),
       ),
+    for (final cmd in _activeExtensionCommands())
+      Semantics(
+        label: '${cmd.label} (v${cmd.moduleVersion})',
+        child: AfButton(
+          key: ValueKey('shell_ext_menu_${cmd.moduleId}_v${cmd.moduleVersion}_${cmd.commandId}'),
+          onPressed: () {
+            if (closeOnSelect) setState(() => menuOpen = false);
+            unawaited(_invokeExtensionCommand(cmd));
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: Text('${cmd.label} (v${cmd.moduleVersion})', softWrap: true),
+            ),
+          ),
+        ),
+      ),
   ];
 
   Widget _errorBanner() {
@@ -2782,6 +3016,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       queryFocus: _paletteQueryFocus,
       rowFocusFor: _paletteRowFocus,
       allowedSections: rail,
+      isItemAllowed: _isPaletteItemAllowed,
+      extraSection: AllFunctionsDirectoryCard(
+        commands: _activeExtensionCommands(),
+        onInvoke: (cmd) => unawaited(_invokeExtensionCommand(cmd)),
+      ),
       onQueryChanged: (v) {
         setState(() => _paletteSession.setQueryDraft(v));
       },
@@ -2791,6 +3030,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       onOpenItem: (item) => unawaited(_openGlobalPaletteItem(item)),
       onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
     ),
+    'extension' => _activeExtensionRecipient == null
+        ? const SizedBox.shrink()
+        : ExtensionCommandPanel(
+            recipient: _activeExtensionRecipient!,
+            loading: _extensionLoading,
+            resultText: _extensionResultText,
+            errorText: _extensionErrorText,
+            onClose: () {
+              setState(() {
+                _clearExtensionState();
+                _setPanel('');
+              });
+            },
+            onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+          ),
     'assistant' => chat == null ? const SizedBox() : ChatDrawer(chat!, _activeLastDraft),
     'correction' => CorrectionPanel(
       widget.api,

@@ -68,6 +68,9 @@ final class GlobalPaletteItem {
     required this.routeKey,
     this.screenId = '',
     this.actionId = '',
+    this.moduleId = '',
+    this.moduleVersion = 0,
+    this.shortcutLabel = '',
     this.isLegacy = false,
   });
 
@@ -79,7 +82,12 @@ final class GlobalPaletteItem {
   final String routeKey;
   final String screenId;
   final String actionId;
+  final String moduleId;
+  final int moduleVersion;
+  final String shortcutLabel;
   final bool isLegacy;
+
+  bool get isExtensionBound => moduleId.trim().isNotEmpty || moduleVersion > 0;
 
   String get identityKey => '${kind.name}:$key';
 
@@ -235,6 +243,10 @@ final class GlobalPalettePage {
       final routeKey = (entry['routeKey'] is String ? entry['routeKey'] as String : '').trim();
       final screenId = (entry['screenId'] is String ? entry['screenId'] as String : '').trim();
       final actionId = (entry['actionId'] is String ? entry['actionId'] as String : '').trim();
+      final moduleId = (entry['moduleId'] is String ? entry['moduleId'] as String : '').trim();
+      final rawModVer = entry['moduleVersion'];
+      final moduleVersion = rawModVer is int && rawModVer > 0 ? rawModVer : 0;
+      final shortcutLabel = (entry['shortcutLabel'] is String ? entry['shortcutLabel'] as String : '').trim();
       if (key.isEmpty || label.isEmpty || role.isEmpty) continue;
       parsed.add(
         GlobalPaletteItem(
@@ -246,6 +258,9 @@ final class GlobalPalettePage {
           routeKey: routeKey,
           screenId: screenId,
           actionId: actionId,
+          moduleId: moduleId,
+          moduleVersion: moduleVersion,
+          shortcutLabel: shortcutLabel,
         ),
       );
     }
@@ -359,6 +374,32 @@ final class GlobalPaletteSession {
     _errorMessage = '';
     _supportRef = '';
     _notice = 'Активный модуль изменился. Повторите поиск.';
+  }
+
+  /// Drops stale extension commands when registry entries change or are revoked,
+  /// fencing in-flight replies while keeping unrelated items and query intact.
+  bool pruneStaleExtensionCommands(
+    bool Function(GlobalPaletteItem item) isExtensionItemActive, {
+    String? notice,
+  }) {
+    final before = _items.length;
+    final filtered = <GlobalPaletteItem>[];
+    var removedSelected = false;
+    for (final item in _items) {
+      if (item.isExtensionBound && !isExtensionItemActive(item)) {
+        if (_selectedKey == item.key) removedSelected = true;
+        continue;
+      }
+      filtered.add(item);
+    }
+    if (filtered.length == before) return false;
+    _contextEpoch++;
+    _requestSeq++;
+    _items = filtered;
+    _nextCursor = null;
+    if (removedSelected) _selectedKey = '';
+    if (notice != null && notice.isNotEmpty) _notice = notice;
+    return true;
   }
 
   /// Clear all query text, results, cursors, and selection on revocation (`p8`), expiry `T`, or pause.
@@ -552,6 +593,8 @@ class GlobalPalettePanel extends StatelessWidget {
     required this.onRestart,
     required this.onOpenItem,
     required this.onOpenHelp,
+    this.isItemAllowed,
+    this.extraSection,
   });
 
   final GlobalPaletteSession session;
@@ -565,6 +608,8 @@ class GlobalPalettePanel extends StatelessWidget {
   final VoidCallback onRestart;
   final ValueChanged<GlobalPaletteItem> onOpenItem;
   final VoidCallback onOpenHelp;
+  final bool Function(GlobalPaletteItem item)? isItemAllowed;
+  final Widget? extraSection;
 
   @override
   Widget build(BuildContext context) {
@@ -710,16 +755,19 @@ class GlobalPalettePanel extends StatelessWidget {
               onPressed: onLoadMore,
               child: const Text('Показать ещё'),
             ),
+          if (extraSection != null) extraSection!,
         ],
       ),
     );
   }
 
   Widget _buildRow(GlobalPaletteItem item) {
-    final allowed = item.isAllowedFor(
-      activeRole: session.activeRole,
-      allowedSections: allowedSections,
-    );
+    final allowed = isItemAllowed != null
+        ? isItemAllowed!(item)
+        : item.isAllowedFor(
+            activeRole: session.activeRole,
+            allowedSections: allowedSections,
+          );
     final selected = session.selectedKey == item.key;
     final actionText = allowed ? item.allowedActionLabel : 'Недоступно';
     return AfButton(
@@ -734,9 +782,14 @@ class GlobalPalettePanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${item.kindLabel} · ${item.label}',
+              '${item.kindLabel} · ${item.label}${item.isExtensionBound ? ' (v${item.moduleVersion})' : ''}',
               softWrap: true,
             ),
+            if (item.isExtensionBound && item.shortcutLabel.isNotEmpty)
+              Text(
+                'Клавиша · ${item.shortcutLabel}',
+                softWrap: true,
+              ),
             Text(
               'Действие · $actionText',
               softWrap: true,
