@@ -1,5 +1,6 @@
 //! Persist a calculated organization-wide snapshot and serve its immutable wire projection.
 pub mod cockpit;
+pub mod completeness;
 mod inputs;
 mod terms;
 

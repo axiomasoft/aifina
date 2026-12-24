@@ -32,11 +32,20 @@ WITH owner AS (
     WHERE t.status='PENDING_HOLD' AND NOT t.is_credit AND t.booking_date<=$4 AND t.currency_code=$3
     GROUP BY t.account_id
 ), balances AS (
-    SELECT a.id, gl.code, b.closing_minor, h.held, COALESCE((SELECT MIN(p.local_contract_id) FROM procurement_contract p
+    SELECT a.id, a.currency_code, gl.code, b.balance_date, b.closing_minor, h.held, COALESCE((SELECT MIN(p.local_contract_id) FROM procurement_contract p
         WHERE p.org_id=a.org_id AND p.tenant_id=$2 AND p.account_id=a.id AND p.effective_on<=$4),c.igk_contract_id) AS igk_contract_id, b.status,
         (SELECT MAX(f.maturity_day) FROM trs_financial_contract f WHERE f.org_id=a.org_id
          AND f.account_id=a.id AND f.contract_kind='DEPOSIT_IRREVOCABLE'
-         AND f.start_day<=$4 AND f.maturity_day>$4) AS maturity
+         AND f.start_day<=$4 AND f.maturity_day>$4) AS maturity,
+        (SELECT MAX(b2.balance_date) FROM bnk_daily_balance b2 WHERE b2.org_id=a.org_id
+         AND b2.account_id=a.id AND b2.currency_code=a.currency_code AND b2.balance_date<=$4) AS latest_balance_date,
+        (SELECT MAX(imp.period_end) FROM bnk_statement_import imp WHERE imp.org_id=a.org_id
+         AND imp.account_id=a.id AND imp.period_start<=$4) AS latest_import_end,
+        CASE WHEN EXISTS (SELECT 1 FROM bnk_sync_job j WHERE j.org_id=a.org_id
+         AND j.connection_id=a.connection_id AND j.job_kind='STATEMENT'
+         AND j.state IN ('QUEUED','DISPATCHING')) THEN 1 ELSE 0 END AS sync_pending,
+        CASE WHEN c.refresh_pending=1 OR (c.expires_at_ms>0 AND c.expires_at_ms<$7) THEN 1 ELSE 0 END AS conn_unavailable,
+        c.id AS connection_id
     FROM bnk_account a JOIN owner o ON o.id=a.org_id
     JOIN bnk_connection c ON c.org_id=a.org_id AND c.id=a.connection_id
     LEFT JOIN fin_account gl ON gl.org_id=a.org_id AND gl.id=/* mapped ledger account */
@@ -47,7 +56,66 @@ WITH owner AS (
     WHERE a.currency_code=$3
 )
 SELECT 'cash' AS kind,id,code AS tag,CAST(closing_minor AS TEXT) AS amount,
-       CAST(COALESCE(held,0) AS TEXT) AS held,igk_contract_id,maturity,status,t.value_json AS terms FROM balances b LEFT JOIN dated_terms t ON t.resource_id=b.id
+       CAST(COALESCE(held,0) AS TEXT) AS held,igk_contract_id,CAST(maturity AS TEXT) AS maturity,status,t.value_json AS terms FROM balances b LEFT JOIN dated_terms t ON t.resource_id=b.id
+UNION ALL
+SELECT 'source_status',b.id,CAST(COALESCE(b.balance_date,b.latest_balance_date,b.latest_import_end) AS TEXT),NULL,'bank_account',
+       CASE
+           WHEN b.code IS NULL THEN 'OUTSIDE_COVERAGE'
+           WHEN b.status='RECONCILED' AND t.value_json IS NOT NULL THEN 'COVERED'
+           WHEN b.status='RECONCILED' AND t.value_json IS NULL THEN 'PARTIAL'
+           ELSE 'MISSING'
+       END,
+       CAST(b.latest_import_end AS TEXT),
+       CASE
+           WHEN b.code IS NULL THEN 'OUTSIDE_COVERAGE'
+           WHEN b.status='RECONCILED' AND t.value_json IS NULL THEN 'MISSING_TERMS'
+           WHEN b.status='RECONCILED' AND b.closing_minor=0 THEN 'CONFIRMED_ZERO'
+           WHEN b.status='RECONCILED' THEN 'CONFIRMED'
+           WHEN b.status='GAP_DETECTED' THEN 'UNRECONCILED'
+           WHEN b.sync_pending=1 THEN 'LOADING'
+           WHEN b.conn_unavailable=1 THEN 'DISCONNECTED'
+           WHEN b.latest_balance_date IS NOT NULL AND b.latest_balance_date<$4 THEN 'STALE'
+           WHEN b.latest_import_end IS NOT NULL AND b.latest_import_end<$4 THEN 'INCOMPLETE_PERIOD'
+           ELSE 'MISSING_STATEMENT'
+       END,
+       NULL
+FROM balances b LEFT JOIN dated_terms t ON t.resource_id=b.id
+UNION ALL
+SELECT 'source_status',c.id,NULL,NULL,'bank_connection',
+       CASE
+           WHEN c.refresh_pending=1 OR (c.expires_at_ms>0 AND c.expires_at_ms<$7) THEN 'MISSING'
+           WHEN EXISTS (SELECT 1 FROM bnk_sync_job j WHERE j.org_id=c.org_id
+               AND j.connection_id=c.id AND j.job_kind='STATEMENT' AND j.state IN ('QUEUED','DISPATCHING')) THEN 'PARTIAL'
+           ELSE 'COVERED'
+       END,
+       NULL,
+       CASE
+           WHEN EXISTS (SELECT 1 FROM bnk_sync_job j WHERE j.org_id=c.org_id
+               AND j.connection_id=c.id AND j.job_kind='STATEMENT' AND j.state IN ('QUEUED','DISPATCHING')) THEN 'LOADING'
+           WHEN c.refresh_pending=1 OR (c.expires_at_ms>0 AND c.expires_at_ms<$7) THEN 'DISCONNECTED'
+           ELSE 'CONFIRMED'
+       END,
+       NULL
+FROM bnk_connection c JOIN owner o ON o.id=c.org_id
+UNION ALL
+SELECT 'source_status',o.id,NULL,NULL,'bank_coverage','MISSING',NULL,'NO_ACCOUNTS',NULL
+FROM owner o
+WHERE NOT EXISTS (SELECT 1 FROM bnk_account a WHERE a.org_id=o.id AND a.currency_code=$3)
+UNION ALL
+SELECT 'source_status',a.id,a.currency_code,NULL,'currency_account','OUTSIDE_COVERAGE',NULL,'OUTSIDE_COVERAGE',NULL
+FROM bnk_account a JOIN owner o ON o.id=a.org_id
+WHERE a.currency_code<>$3
+UNION ALL
+SELECT 'source_status',p.id,CAST(p.planned_day AS TEXT),NULL,'payment_request','PARTIAL',NULL,
+       CASE WHEN p.state='BEC_HOLD' THEN 'HOLD_EXCLUDED' ELSE 'AWAITING_APPROVAL' END,NULL
+FROM trs_payment_request p JOIN owner o ON o.id=p.org_id
+WHERE p.currency_code=$3 AND p.planned_day<=$5 AND p.state IN ('BEC_HOLD','ESCALATED_CFO')
+UNION ALL
+SELECT 'source_status',i.id,NULL,NULL,'invoice_terms','PARTIAL',NULL,'MISSING_TERMS',NULL
+FROM fin_open_item i JOIN owner o ON o.id=i.org_id LEFT JOIN dated_terms t ON t.resource_id=i.id
+LEFT JOIN settlements s ON s.open_item_id=i.id
+WHERE i.book_code='RSBU' AND i.item_kind='AR_INVOICE' AND i.economic_date<=$4 AND i.currency=$3
+  AND i.orig_amount_minor+COALESCE(s.delta,0)>0 AND t.value_json IS NULL
 UNION ALL
 SELECT 'jurisdiction',o.id,NULL,NULL,NULL,NULL,NULL,
        CASE WHEN o.country_jurisdiction_id=$8 OR EXISTS (

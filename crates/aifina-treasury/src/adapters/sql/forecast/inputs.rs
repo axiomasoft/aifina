@@ -1,5 +1,5 @@
-use super::super::helpers::{field, invalid, query_text_rows};
-use super::{ForecastTaxRules, number};
+use super::super::helpers::{Row, field, invalid, query_text_rows};
+use super::{ForecastTaxRules, completeness, number};
 use crate::{
     forecast::{
         CashGapForecastQuery, ForecastInputs,
@@ -12,6 +12,7 @@ use crate::{
 };
 use aifina_core::{Money, ProblemDetails, TenantCtx};
 use aifina_ports::DualDbSqlTx;
+use std::collections::BTreeMap;
 
 pub(crate) async fn load(
     db: &mut impl DualDbSqlTx,
@@ -20,37 +21,19 @@ pub(crate) async fn load(
     bank_ledger_account: &str,
     rules: &dyn ForecastTaxRules,
 ) -> Result<ForecastInputs, ProblemDetails> {
-    let end = q
-        .as_of_day
-        .checked_add_days(q.horizon_days.into())
-        .map_err(invalid)?;
-    let first = q.as_of_day.checked_add_days(1).map_err(invalid)?;
-    let history = q.as_of_day.checked_add_days(-55).map_err(invalid)?;
-    let sql =
-        include_str!("inputs.sql").replace("/* mapped ledger account */", bank_ledger_account);
-    let facts = query_text_rows(
-        db,
-        &sql,
-        vec![
-            ctx.org_id.as_str().into(),
-            ctx.tenant_id.as_str().into(),
-            q.currency.as_str().into(),
-            q.as_of_day.to_string().into(),
-            end.to_string().into(),
-            history.to_string().into(),
-            first.to_utc_midnight_ms().map_err(invalid)?.into(),
-            rules.jurisdiction().into(),
-        ],
-    )
-    .await?;
-    if !facts.iter().any(|r| {
-        r.get("kind").is_some_and(|k| k == "jurisdiction")
-            && r.get("status").is_some_and(|s| s == rules.jurisdiction())
-    }) {
-        return Err(invalid(format!(
-            "Expected an organization in the installed {} treasury jurisdiction",
-            rules.jurisdiction()
-        )));
+    let facts = fetch_fact_rows(db, ctx, q, bank_ledger_account, rules).await?;
+    let mut source_states: BTreeMap<String, completeness::SourceCompletenessEntry> =
+        BTreeMap::new();
+    let mut deferred_rows: Vec<Row> = Vec::with_capacity(facts.len());
+    for row in facts {
+        if row.get("kind").map(String::as_str) == Some("source_status") {
+            let entry = completeness::parse_source_status_row(&row)?;
+            if entry.kind == completeness::SourceKind::BankAccount {
+                source_states.insert(entry.source_id.clone(), entry);
+            }
+        } else {
+            deferred_rows.push(row);
+        }
     }
     let mut inputs = ForecastInputs {
         org_id: ctx.org_id.clone(),
@@ -64,7 +47,7 @@ pub(crate) async fn load(
         cover_options: Vec::new(),
     };
     let mut injury_payments = Vec::new();
-    for row in facts {
+    for row in deferred_rows {
         let kind = field(&row, "kind")?;
         let amount = || Money::new(number(&row, "amount")?, q.currency).map_err(invalid);
         let id = || field(&row, "id")?.parse().map_err(invalid);
@@ -79,9 +62,8 @@ pub(crate) async fn load(
             }),
             "cash" => {
                 if row.get("status").map(String::as_str) != Some("RECONCILED") {
-                    return Err(invalid(
-                        "Missing reconciled closing bank balance for asOfDay",
-                    ));
+                    let entry = row.get("id").and_then(|acct_id| source_states.get(acct_id));
+                    return Err(completeness::account_error(entry));
                 }
                 let code = field(&row, "tag")?;
                 let operating = ["51", "52", "55.09"].iter().any(|root| {
@@ -168,15 +150,64 @@ pub(crate) async fn load(
     }
     for row in &inputs.outflows {
         if row.kind == OutflowKind::EnsTax {
-            rules.verify_due(&inputs.calendar, first, end, row)?;
+            rules.verify_due(&inputs.calendar, first_day(q)?, horizon_end(q)?, row)?;
         }
     }
     for mut payment in injury_payments {
-        rules.verify_due(&inputs.calendar, first, end, &payment)?;
+        rules.verify_due(&inputs.calendar, first_day(q)?, horizon_end(q)?, &payment)?;
         payment.due_day = inputs
             .calendar
-            .payment_workday(first.max(payment.due_day))?;
+            .payment_workday(first_day(q)?.max(payment.due_day))?;
         inputs.outflows.push(payment);
     }
     Ok(inputs)
+}
+
+fn first_day(q: &CashGapForecastQuery) -> Result<aifina_core::BusinessDate, ProblemDetails> {
+    q.as_of_day.checked_add_days(1).map_err(invalid)
+}
+
+fn horizon_end(q: &CashGapForecastQuery) -> Result<aifina_core::BusinessDate, ProblemDetails> {
+    q.as_of_day
+        .checked_add_days(q.horizon_days.into())
+        .map_err(invalid)
+}
+
+pub(super) async fn fetch_fact_rows(
+    db: &mut impl DualDbSqlTx,
+    ctx: &TenantCtx,
+    q: &CashGapForecastQuery,
+    bank_ledger_account: &str,
+    rules: &dyn ForecastTaxRules,
+) -> Result<Vec<Row>, ProblemDetails> {
+    let end = horizon_end(q)?;
+    let first = first_day(q)?;
+    let history = q.as_of_day.checked_add_days(-55).map_err(invalid)?;
+    let sql =
+        include_str!("inputs.sql").replace("/* mapped ledger account */", bank_ledger_account);
+    let facts = query_text_rows(
+        db,
+        &sql,
+        vec![
+            ctx.org_id.as_str().into(),
+            ctx.tenant_id.as_str().into(),
+            q.currency.as_str().into(),
+            q.as_of_day.to_string().into(),
+            end.to_string().into(),
+            history.to_string().into(),
+            first.to_utc_midnight_ms().map_err(invalid)?.into(),
+            rules.jurisdiction().into(),
+        ],
+    )
+    .await?;
+    if !facts.iter().any(|r| {
+        r.get("kind").is_some_and(|k| k == "jurisdiction")
+            && r.get("status").is_some_and(|s| s == rules.jurisdiction())
+    }) {
+        return Err(invalid(format!(
+            "Expected an organization in the installed {} treasury jurisdiction",
+            rules.jurisdiction()
+        )));
+    }
+    Ok(facts)
 }
