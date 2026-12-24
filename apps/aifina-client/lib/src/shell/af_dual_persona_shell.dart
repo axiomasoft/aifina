@@ -2127,6 +2127,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             period: period,
             knownSentIds: _chiefSentIds,
             onSentIdAdded: (id) => _chiefSentIds.add(id),
+            onSentIdRemoved: (id) => _chiefSentIds.remove(id),
             bookmark: (id) {
               if (active != 'chief_accountant' || account) return;
               if (id.isEmpty) {

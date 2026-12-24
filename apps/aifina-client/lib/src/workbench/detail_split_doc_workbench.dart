@@ -83,6 +83,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.onFilterChange,
     this.knownSentIds = const <String>{},
     this.onSentIdAdded,
+    this.onSentIdRemoved,
   });
 
   final PersonaJson page;
@@ -97,6 +98,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final ValueChanged<String>? onFilterChange;
   final Set<String> knownSentIds;
   final ValueChanged<String>? onSentIdAdded;
+  final ValueChanged<String>? onSentIdRemoved;
 
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
@@ -244,10 +246,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   }) async {
     if (!_refreshingAttempt.add(docId)) return false;
     final org = widget.orgId;
+    final expectedRev = draft['revision'];
+    final startEpoch = queueEpoch;
     final retired = _retiredKeysByDoc[docId] ?? const <String>{};
     try {
       final data = await widget.api.load('studio.chief_workbench', '=$docId');
-      if (!mounted || widget.orgId != org) return false;
+      if (!mounted || widget.orgId != org || queueEpoch != startEpoch) return false;
       if (!matchesExpectedOrg(data, org)) {
         ++queueEpoch;
         ++searchEpoch;
@@ -259,7 +263,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         return false;
       }
       final fresh = extractQueueDrafts(data)
-          .where((item) => item['id'] == docId && item['revision'] == draft['revision'])
+          .where((item) => item['id'] == docId && item['revision'] == expectedRev)
           .firstOrNull;
       if (fresh == null) return false;
       final newCmd = ((fresh['cmdId'] as String?) ?? '').trim();
@@ -268,18 +272,26 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       if (newCmd.isEmpty || candidateKey.isEmpty || retired.contains(candidateKey)) {
         return false;
       }
+      if (!mounted || widget.orgId != org || queueEpoch != startEpoch) return false;
+      final idx = queue.indexWhere((item) => item['id'] == docId && item['revision'] == expectedRev);
+      if (idx < 0) return false;
       setState(() {
-        final idx = queue.indexWhere((item) => item['id'] == docId);
-        if (idx >= 0) {
-          queue[idx] = {...queue[idx], 'cmdId': newCmd, 'idempotencyKey': candidateKey};
-        } else {
-          draft['cmdId'] = newCmd;
-          draft['idempotencyKey'] = candidateKey;
-        }
+        queue[idx] = {...queue[idx], 'cmdId': newCmd, 'idempotencyKey': candidateKey};
         _needsFreshAttempt.remove(docId);
       });
       return true;
-    } catch (_) {
+    } catch (e) {
+      if (!mounted || widget.orgId != org || queueEpoch != startEpoch) return false;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        ++queueEpoch;
+        ++searchEpoch;
+        setState(() {
+          _clearScopedData(clearUnsaved: true);
+          errorKind = QueueErrorKind.auth;
+          errorSupportRef = safeQueueSupportRef(e);
+          error = describeQueueError(e);
+        });
+      }
       return false;
     } finally {
       _refreshingAttempt.remove(docId);
@@ -1277,15 +1289,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     if (attempts.containsKey(id)) return;
     final currentKey = draftAttemptKey(d);
     final retired = _retiredKeysByDoc[id] ?? const <String>{};
+    final expectedRev = d['revision'];
     if (_needsFreshAttempt.contains(id) || currentKey.isEmpty || retired.contains(currentKey)) {
       final refreshed = await _refreshAttemptIdentity(id, draft: d);
       if (!mounted) return;
       d = _currentDraft;
-      if (!refreshed || d == null || d['id'] != id) {
-        setState(() {
-          error = 'Не удалось получить новый ключ операции. Повтор старого ключа заблокирован.';
-          errorKind = QueueErrorKind.other;
-        });
+      if (!refreshed || d == null || d['id'] != id || d['revision'] != expectedRev) {
+        if (errorKind != QueueErrorKind.auth) {
+          setState(() {
+            error = 'Не удалось получить новый ключ операции. Повтор старого ключа заблокирован.';
+            errorKind = QueueErrorKind.other;
+          });
+        }
         return;
       }
     }
@@ -1379,6 +1394,22 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         return;
       }
       final definitive = _isDefinitiveFieldRejection(e);
+      if (!definitive) {
+        setState(() {
+          errorKind = QueueErrorKind.other;
+          errorSupportRef = safeQueueSupportRef(e);
+          error = 'Неподтверждённый отказ — исходная попытка и ключ сохранены до сверки.';
+          statuses[id] = 'Проверяем результат';
+          attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Ответ не является подтверждённым адресным отказом. Повторная отправка заблокирована до сверки.',
+          );
+        });
+        return;
+      }
       final fieldErrs = _extractLineFieldErrors(e);
       final rotatedDraft = <String, Object?>{
         ...snapshot,
@@ -1393,6 +1424,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         errorKind = QueueErrorKind.other;
         if (statuses[id] == 'PENDING_SERVER_ACK') {
           sent.remove(id);
+          widget.onSentIdRemoved?.call(id);
           attempts.remove(id);
           _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
           _needsFreshAttempt.add(id);
@@ -1419,9 +1451,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
       });
       _syncTsvControllerForActiveDraft();
-      if (definitive || _needsFreshAttempt.contains(id)) {
-        unawaited(_refreshAttemptIdentity(id, draft: rotatedDraft));
-      }
+      unawaited(_refreshAttemptIdentity(id, draft: rotatedDraft));
     }
   }
 

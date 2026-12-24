@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -32,13 +33,14 @@ PersonaJson _twoLineDraft({
   String line2 = _line2,
   String cmdId = _cmdId,
   String orgId = _orgA,
+  int revision = 1,
   String number = 'УПД-340',
   Map<String, Object?>? resources,
   bool includeOcrLineIds = true,
 }) => {
   'id': docId,
   'orgId': orgId,
-  'revision': 1,
+  'revision': revision,
   'docKind': 'Поступление',
   'number': number,
   'date': '2026-12-24',
@@ -450,9 +452,197 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('F03a-04: screen rollback restores edited draft and committed outcome without duplicate write', (t) async {
+  testWidgets('F03a-02c: unconfirmed 422 without fieldErrors preserves original attempt and does not refresh key', (t) async {
     var postCalls = 0;
-    final savedDraft = _twoLineDraft(
+    var keyRefreshCalls = 0;
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.chief_workbench' && term == '=$_docId') {
+          keyRefreshCalls++;
+        }
+        return _page();
+      },
+      onPost: (draft) async {
+        postCalls++;
+        throw const ProblemDetails(
+          type: 'urn:axioma:problem:validation:invalid-payload',
+          status: 422,
+          code: 'aifina.validation.invalid_payload',
+          title: 'Unconfirmed validation error',
+          detail: 'ambiguous rejection without field pointers',
+          traceId: 'trace-422-unconfirmed',
+        );
+      },
+    );
+    await _pumpWorkbench(t, page: _page(draft: _twoLineDraft()), api: api);
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+
+    expect(postCalls, 1);
+    expect(keyRefreshCalls, 0);
+    expect(find.byKey(const ValueKey('chief_attempt_uncertain_$_docId')), findsOneWidget);
+    expect(find.textContaining('post-$_cmdId'), findsOneWidget);
+    expect(find.text('Post document'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-02d: late key refresh response does not overwrite replaced revision', (t) async {
+    final staleRefresh = Completer<PersonaJson>();
+    var postCalls = 0;
+    var rev2Loaded = false;
+    const rev2Cmd = 'cmd_01J00000000000000000000202';
+    final rev1Draft = _twoLineDraft(
+      revision: 1,
+      cmdId: _cmdId,
+      resources: {
+        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
+        _line2: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_bad', 'itemVariantId': 'sku_two'},
+      },
+    );
+    final rev2Draft = _twoLineDraft(
+      revision: 2,
+      cmdId: rev2Cmd,
+      resources: {
+        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
+        _line2: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_second', 'itemVariantId': 'sku_two'},
+      },
+    );
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.chief_workbench' && term == '=$_docId' && !rev2Loaded) {
+          return staleRefresh.future;
+        }
+        if (screen == 'studio.journal') {
+          return {'journalEntryId': 'jrn_01J00000000000000000000002'};
+        }
+        return _page(drafts: [rev2Draft]);
+      },
+      onPost: (draft) async {
+        postCalls++;
+        if (postCalls == 1) {
+          throw const ProblemDetails(
+            type: 'urn:axioma:problem:validation:invalid-payload',
+            status: 422,
+            code: 'aifina.validation.invalid_payload',
+            title: 'Invalid dimension',
+            detail: 'bad warehouse on rev 1',
+            traceId: 'trace-422-rev1',
+            fieldErrors: [
+              FieldViolationDto(
+                fieldPointer: '/resources/$_line2',
+                code: 'invalid_dimension',
+                message: 'Склад не найден',
+              ),
+            ],
+          );
+        }
+        return {'aggregateId': draft['id'], 'cmdReceiptId': rev2Cmd};
+      },
+    );
+    await _pumpWorkbench(t, page: _page(drafts: [rev1Draft]), api: api);
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+
+    // Refresh queue to revision 2 while the rev 1 key refresh is still in flight.
+    rev2Loaded = true;
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+
+    // Complete the late rev 1 response carrying _cmdId2; it must NOT touch rev 2!
+    staleRefresh.complete(_page(drafts: [_twoLineDraft(revision: 1, cmdId: _cmdId2)]));
+    await t.pumpAndSettle();
+
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(postCalls, 2);
+    expect(api.postedPayloads[1]['revision'], 2);
+    expect(api.postedPayloads[1]['cmdId'], rev2Cmd);
+    expect(api.postedPayloads[1]['idempotencyKey'], 'post-$rev2Cmd');
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-03b: 403 during post-422 key refresh closes scope and clears editor state until re-admitted', (t) async {
+    var forbid = true;
+    final draft = _twoLineDraft(
+      resources: {
+        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
+        _line2: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_bad', 'itemVariantId': 'sku_two'},
+      },
+    );
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (forbid) {
+          throw const ProblemDetails(
+            type: 'urn:axioma:problem:auth:forbidden',
+            status: 403,
+            code: 'aifina.auth.forbidden',
+            title: 'Forbidden',
+            detail: 'revoked during key refresh',
+            traceId: 'trace-403-refresh-key',
+          );
+        }
+        return _page(drafts: [draft]);
+      },
+      onPost: (d) async {
+        throw const ProblemDetails(
+          type: 'urn:axioma:problem:validation:invalid-payload',
+          status: 422,
+          code: 'aifina.validation.invalid_payload',
+          title: 'Invalid dimension',
+          detail: 'bad warehouse',
+          traceId: 'trace-422-to-403',
+          fieldErrors: [
+            FieldViolationDto(
+              fieldPointer: '/resources/$_line2',
+              code: 'invalid_dimension',
+              message: 'Склад второй строки не найден',
+            ),
+          ],
+        );
+      },
+    );
+    await _pumpWorkbench(t, page: _page(drafts: [draft]), api: api);
+
+    // Open TSV editor before sending.
+    await t.tap(find.byKey(const ValueKey('chief_tsv_toggle_btn')));
+    await t.pumpAndSettle();
+    final tsvField = find.descendant(
+      of: find.byKey(const ValueKey('chief_tsv_input')),
+      matching: find.byType(EditableText),
+    );
+    await t.enterText(tsvField, '$_line2\twhs_second\tsku_two');
+    await t.pumpAndSettle();
+
+    // Send -> targeted 422 -> automatic key refresh -> 403 must wipe draft, TSV, and detail view!
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_error_banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsNothing);
+    expect(find.byKey(const ValueKey('chief_tsv_panel')), findsNothing);
+    expect(find.textContaining('340,50'), findsNothing);
+
+    // After re-admission, clean read restores queue; opening doc shows closed/empty TSV panel.
+    forbid = false;
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_error_banner')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('chief_queue_row_$_docId')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_tsv_panel')), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-04: definitive 422 clears parent sent set for recovery, then POSTED blocks duplicate write', (t) async {
+    var postCalls = 0;
+    var allowFreshKey = false;
+    final initialDraft = _twoLineDraft(
+      resources: {
+        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
+      },
+    );
+    final editedDraft = _twoLineDraft(
+      cmdId: _cmdId2,
       resources: {
         _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
         _line2: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_second', 'itemVariantId': 'sku_two'},
@@ -463,15 +653,32 @@ void main() {
         if (screen == 'studio.journal') {
           return {'journalEntryId': 'jrn_01J00000000000000000000077'};
         }
-        return _page(drafts: [savedDraft]);
+        return _page(drafts: [allowFreshKey ? editedDraft : initialDraft]);
       },
       onPost: (draft) async {
         postCalls++;
-        return {'aggregateId': draft['id'], 'cmdReceiptId': _cmdId};
+        if (postCalls == 1) {
+          throw const ProblemDetails(
+            type: 'urn:axioma:problem:validation:invalid-payload',
+            status: 422,
+            code: 'aifina.validation.invalid_payload',
+            title: 'Invalid dimension',
+            detail: 'second warehouse rejected',
+            traceId: 'trace-422-recovery',
+            fieldErrors: [
+              FieldViolationDto(
+                fieldPointer: '/resources/$_line2',
+                code: 'invalid_dimension',
+                message: 'Склад второй строки не принят',
+              ),
+            ],
+          );
+        }
+        return {'aggregateId': draft['id'], 'cmdReceiptId': _cmdId2};
       },
     );
 
-    // Session 1: verify both warehouses & 340,50 total, then post once.
+    // Session 1: edit line 2 via F4, send, receive targeted 422 -> parent sentIds MUST remove _docId.
     final sentIds = <String>{};
     await t.binding.setSurfaceSize(const Size(1366, 768));
     addTearDown(() => t.binding.setSurfaceSize(null));
@@ -480,38 +687,75 @@ void main() {
         home: AfPage(
           body: DetailSplitDocWorkbench(
             key: const ValueKey('wb_session_1'),
-            page: _page(drafts: [savedDraft]),
+            page: _page(drafts: [initialDraft]),
             api: api,
             orgId: _orgA,
             active: true,
             knownSentIds: sentIds,
             onSentIdAdded: sentIds.add,
+            onSentIdRemoved: sentIds.remove,
             bookmark: (_) {},
           ),
         ),
       ),
     );
     await t.pumpAndSettle();
-    expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line1'))).data, 'Selected whs_main / sku_one');
-    expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line2'))).data, 'Selected whs_second / sku_two');
+    await t.sendKeyDownEvent(LogicalKeyboardKey.f4);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.f4);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('chief_dim_pick_${_line2}_whs_second_sku_two')));
+    await t.pumpAndSettle();
+    expect(t.widget<Text>(find.byKey(const ValueKey('chief_detail_total'))).data, 'Итого: 340,50 RUB');
+
     await t.tap(find.text('Post document'));
     await t.pumpAndSettle();
     expect(postCalls, 1);
-    expect(sentIds, contains(_docId));
+    expect(sentIds, isNot(contains(_docId)));
 
-    // Session 2 (rollback / screen recreation under the same role & org):
-    // must NOT re-show the committed doc as writable or trigger a second post.
+    // Session 2 (recreate screen under same role & org after definitive 422):
+    // document MUST still be accessible with both lines/warehouses, and send succeeds with new key.
+    allowFreshKey = true;
     await t.pumpWidget(
       AfAppRoot(
         home: AfPage(
           body: DetailSplitDocWorkbench(
             key: const ValueKey('wb_session_2'),
-            page: _page(drafts: [savedDraft]),
+            page: _page(drafts: [editedDraft]),
             api: api,
             orgId: _orgA,
             active: true,
             knownSentIds: sentIds,
             onSentIdAdded: sentIds.add,
+            onSentIdRemoved: sentIds.remove,
+            bookmark: (_) {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsOneWidget);
+    expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line1'))).data, 'Selected whs_main / sku_one');
+    expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line2'))).data, 'Selected whs_second / sku_two');
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(postCalls, 2);
+    expect(api.postedPayloads[0]['idempotencyKey'], 'post-$_cmdId');
+    expect(api.postedPayloads[1]['idempotencyKey'], 'post-$_cmdId2');
+    expect(sentIds, contains(_docId));
+
+    // Session 3 (rollback / recreate after POSTED): must NOT show as writable or re-post.
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfPage(
+          body: DetailSplitDocWorkbench(
+            key: const ValueKey('wb_session_3'),
+            page: _page(drafts: [editedDraft]),
+            api: api,
+            orgId: _orgA,
+            active: true,
+            knownSentIds: sentIds,
+            onSentIdAdded: sentIds.add,
+            onSentIdRemoved: sentIds.remove,
             bookmark: (_) {},
           ),
         ),
@@ -519,7 +763,7 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.text('Post document'), findsNothing);
-    expect(postCalls, 1);
+    expect(postCalls, 2);
     expect(t.takeException(), isNull);
   });
 
