@@ -49,7 +49,10 @@ pub async fn command<T: PrimaryTransaction>(
         let (doc, mode) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
         let h = &doc.header;
         match mode {
-            storage::SaveMode::Update { expected_revision } => {
+            storage::SaveMode::Update {
+                expected_revision,
+                resources,
+            } => {
                 let (date, currency) = match storage::lock(tx, &h.id, expected_revision).await {
                     Ok(v) => v,
                     Err(err) if err.code == "aifina.ledger.draft_revision_conflict" => {
@@ -66,7 +69,8 @@ pub async fn command<T: PrimaryTransaction>(
                 if date != h.economic_date || currency != h.totals.net.currency {
                     return Err(invalid("ledger date or currency mismatch"));
                 }
-                storage::replace(&mut tx.data(), ctx, &doc, T::POSTGRES).await?;
+                storage::replace(&mut tx.data(), ctx, &doc, T::POSTGRES, resources.as_ref())
+                    .await?;
                 tx.finish_patch(&h.id, expected_revision, h.totals.gross, h.totals.vat)
                     .await?;
                 return canonicalize_jcs_string(&json!({
@@ -130,6 +134,38 @@ impl crate::ports::PrimaryDocumentRepository for CqrsRepository<'_> {
                 command_key: crate::commands::SAVE.into(),
                 idempotency_key: key.into(),
                 payload: serde_json::to_value(document).map_err(invalid)?,
+            };
+            self.commands.dispatch(ctx, cmd).await
+        })
+    }
+    fn save_revision<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        key: &'a str,
+        expected_draft_revision: i64,
+        document: PrimaryDocument,
+        resources: Option<
+            std::collections::BTreeMap<
+                aifina_core::PrefixedUlid,
+                aifina_ledger::domain::balance::Resource,
+            >,
+        >,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        Box::pin(async move {
+            let mut payload = json!({
+                "expectedDraftRevision": expected_draft_revision,
+                "document": document,
+            });
+            if let (Some(map), Some(obj)) = (resources, payload.as_object_mut()) {
+                obj.insert(
+                    "resources".into(),
+                    serde_json::to_value(map).map_err(invalid)?,
+                );
+            }
+            let cmd = CommandEnvelope {
+                command_key: crate::commands::SAVE.into(),
+                idempotency_key: key.into(),
+                payload,
             };
             self.commands.dispatch(ctx, cmd).await
         })

@@ -487,9 +487,33 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
         );
 
         // Confirm F06-03 defect live: replacing line key LINE_2 -> LINE_2_NEW leaves stale ext.resources.
-        let save_r3_new_key = json!({
+        // F06-03 fix verification: replacing LINE_2 -> LINE_2_NEW without updated resources
+        // is rejected with 422 before writing, so ext.resources can never drift from doc lines.
+        let save_r3_stale_res = json!({
             "expectedDraftRevision": 2,
             "document": primary_doc(DOC_TARGET, LINE_1, LINE_2_NEW, 23_550)
+        });
+        let mut ctx_r3_reject = ctx.clone();
+        ctx_r3_reject.correlation_id = CommandReceiptId::generate();
+        let reject_err = tax::command(
+            tx.conn()?,
+            &ctx_r3_reject,
+            "docs.save_primary",
+            &save_r3_stale_res,
+            "diag-save-r3-reject-orphan",
+            NOW_MS,
+        )
+        .expect_err("line key replacement without updated resources must fail with 422");
+        assert_eq!(reject_err.status, 422);
+
+        // Supplying the matching resources map updates doc lines and ext.resources atomically.
+        let save_r3_new_key = json!({
+            "expectedDraftRevision": 2,
+            "document": primary_doc(DOC_TARGET, LINE_1, LINE_2_NEW, 23_550),
+            "resources": {
+                (LINE_1): {"scopeKind": "STOCK_SKU", "warehouseId": WH_1, "itemVariantId": SKU_1},
+                (LINE_2_NEW): {"scopeKind": "STOCK_SKU", "warehouseId": WH_2, "itemVariantId": SKU_2}
+            }
         });
         let mut ctx_r3 = ctx.clone();
         ctx_r3.correlation_id = CommandReceiptId::generate();
@@ -520,41 +544,14 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
             .filter_map(|v| v["id"].as_str())
             .collect();
         assert_eq!(line_ids, vec![LINE_1, LINE_2_NEW]);
-        // Stale ext.resources still references LINE_2 instead of LINE_2_NEW!
-        assert!(d3["items"][0]["resources"].get(LINE_2).is_some());
-        assert!(d3["items"][0]["resources"].get(LINE_2_NEW).is_none());
+        assert!(d3["items"][0]["resources"].get(LINE_2).is_none());
+        assert!(d3["items"][0]["resources"].get(LINE_2_NEW).is_some());
 
-        // Posting using those stale resources returned by workbench.drafts fails with 422!
-        let stale_post = json!({
-            "docId": DOC_TARGET,
-            "expectedDraftRevision": 3,
-            "resources": d3["items"][0]["resources"]
-        });
-        let mut ctx_stale = ctx.clone();
-        ctx_stale.correlation_id = CommandReceiptId::generate();
-        let stale_err = tax::command(
-            tx.conn()?,
-            &ctx_stale,
-            "docs.post_primary",
-            &stale_post,
-            "diag-post-stale-ext",
-            NOW_MS,
-        )
-        .expect_err("stale ext.resources after line key replacement fails posting");
-        assert_eq!(stale_err.status, 422);
-        assert_eq!(
-            stale_err.violations[0].field,
-            format!("/resources/{LINE_2_NEW}")
-        );
-
-        // Posting DOC_TARGET with the matching new line key succeeds, then disappears from search/drafts.
+        // Posting DOC_TARGET with the aligned resources returned by workbench.drafts succeeds.
         let fixed_post = json!({
             "docId": DOC_TARGET,
             "expectedDraftRevision": 3,
-            "resources": {
-                (LINE_1): {"scopeKind": "STOCK_SKU", "warehouseId": WH_1, "itemVariantId": SKU_1},
-                (LINE_2_NEW): {"scopeKind": "STOCK_SKU", "warehouseId": WH_2, "itemVariantId": SKU_2}
-            }
+            "resources": d3["items"][0]["resources"]
         });
         let mut ctx_ok = ctx.clone();
         ctx_ok.correlation_id = CommandReceiptId::generate();
@@ -629,7 +626,7 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
 
     eprintln!(
         "DIAG_OK: K5_restart_found=true fresh_cmd_id_on_reload=true limit3_truncation_reproduced=true \
-         k8_revoked_post=403 k8_closed_period=409 f06_stale_ext_resources_422_reproduced=true posted_absent_from_search=true"
+         k8_revoked_post=403 k8_closed_period=409 f06_orphan_resources_rejected_422=true f06_resources_synced_on_replace=true posted_absent_from_search=true"
     );
     Ok(())
 }

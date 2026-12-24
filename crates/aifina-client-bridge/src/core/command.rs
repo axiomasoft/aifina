@@ -55,6 +55,21 @@ impl CommandBus for SqliteLocalCommandBus {
             })?;
             let revision = studio_revision::admit_local(ctx, studio_key, &payload_jcs, sandbox)?;
             let expected_version = command_envelope::stored_version(version)?;
+            if cmd.command_key == aifina_docs::commands::SAVE
+                && let (Some(env_v), Some(body_v)) = (
+                    expected_version,
+                    payload.get("expectedDraftRevision").and_then(Value::as_i64),
+                )
+                && env_v != body_v
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    format!(
+                        "expectedVersion {env_v} conflicts with expectedDraftRevision {body_v}"
+                    ),
+                )
+                .with_status(400));
+            }
             scan_json_strict(payload_jcs.as_bytes()).map_err(|e| {
                 ProblemDetails::from_code("aifina.core.invalid_payload", e.to_string())
                     .with_status(400)
@@ -219,7 +234,13 @@ impl CommandBus for SqliteLocalCommandBus {
                 (id, None)
             };
 
-            let new_version = expected_version.unwrap_or(0) + 1;
+            let new_version = result_jcs
+                .as_deref()
+                .filter(|_| cmd.command_key == aifina_docs::commands::SAVE)
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("draftRevision").and_then(Value::as_i64))
+                .filter(|v| *v > 0)
+                .unwrap_or_else(|| expected_version.unwrap_or(0) + 1);
             conn.execute(
                 "INSERT INTO local_cmd_receipt
                  (org_id, idempotency_key, cmd_receipt_id, aggregate_id, expected_version, new_version, command_type, payload_jcs, committed_at_utc_ms, result_jcs)

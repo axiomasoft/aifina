@@ -1,9 +1,10 @@
 //! Normalized primary graph on the caller's admitted data-plane transaction.
 mod cash;
+mod revisions;
 use crate::{commands::SAVE, invalid, model::*, scaled_qty_price::validate_document};
 use aifina_core::{
-    BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, ProblemViolation,
-    RationalRate, TenantCtx,
+    BusinessDate, CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, RationalRate,
+    TenantCtx,
 };
 use aifina_ledger::{
     domain::{
@@ -20,6 +21,7 @@ use aifina_tax::{
     ports::{Param, TaxStorePort},
 };
 use batch::value_batches;
+pub(crate) use revisions::draft_conflict;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -77,6 +79,8 @@ struct Create {
 struct SaveDraft {
     expected_draft_revision: i64,
     document: PrimaryDocument,
+    #[serde(default)]
+    resources: Option<BTreeMap<PrefixedUlid, Resource>>,
 }
 
 pub(crate) struct NewDraft {
@@ -88,7 +92,10 @@ pub(crate) struct NewDraft {
 pub(crate) enum SaveMode {
     Create(NewDraft),
     LegacyInsert,
-    Update { expected_revision: i64 },
+    Update {
+        expected_revision: i64,
+        resources: Option<BTreeMap<PrefixedUlid, Resource>>,
+    },
 }
 
 /// Resolve the ledger draft and validate its visibility before persisting children.
@@ -110,6 +117,7 @@ pub(crate) async fn prepare(
                 patch.document,
                 SaveMode::Update {
                     expected_revision: patch.expected_draft_revision,
+                    resources: patch.resources,
                 },
             ));
         }
@@ -195,12 +203,13 @@ pub(crate) async fn save(
     save_children(db, ctx, d, pg, agreement).await
 }
 
-/// Replace an existing locked draft graph atomically while preserving `doc_header.ext`.
+/// Replace an existing locked draft graph atomically, keeping `doc_header.ext.resources` consistent.
 pub(crate) async fn replace(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     d: &PrimaryDocument,
     pg: bool,
+    resources: Option<&BTreeMap<PrefixedUlid, Resource>>,
 ) -> Result<(), ProblemDetails> {
     validate_document(d)?;
     let h = &d.header;
@@ -216,6 +225,7 @@ pub(crate) async fn replace(
     if currency_ok.is_empty() {
         return Err(invalid("currency catalog exponent mismatch"));
     }
+    revisions::sync_resources_for_replace(db, ctx, d, resources).await?;
     let accepted = h
         .buyer_accept_code
         .map(tag)
@@ -266,101 +276,6 @@ pub(crate) async fn replace(
     )
     .await?;
     save_children(db, ctx, d, pg, None).await
-}
-
-/// Build a scoped revision conflict with line-level diffs so the losing author can compare.
-pub(crate) async fn draft_conflict(
-    db: &mut impl TaxStorePort,
-    ctx: &TenantCtx,
-    submitted: &PrimaryDocument,
-    expected_revision: i64,
-) -> ProblemDetails {
-    let rows = match db
-        .rows(
-            "SELECT status,CAST(draft_revision AS TEXT) AS revision,direction_id FROM doc_header WHERE org_id=$1 AND id=$2",
-            vec![ctx.org_id.as_str().into(), submitted.header.id.as_str().into()],
-        )
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return revision_conflict(),
-    };
-    let Some(row) = rows.first() else {
-        return revision_conflict();
-    };
-    if !visible(ctx, row.get("direction_id").map_or("", String::as_str)) {
-        return revision_conflict();
-    }
-    let status = row.get("status").map_or("", String::as_str);
-    if status != "DRAFT" {
-        return revision_conflict().with_hint("Document is no longer editable as a draft.");
-    }
-    let Ok(actual_rev) = field(row, "revision").and_then(|s| s.parse::<i64>().map_err(invalid))
-    else {
-        return revision_conflict();
-    };
-    let Ok(current) = load(db, ctx, &submitted.header.id).await else {
-        return revision_conflict();
-    };
-    let mut violations = Vec::new();
-    let cur_g = current.header.totals.gross;
-    let sub_g = submitted.header.totals.gross;
-    if cur_g != sub_g {
-        violations.push(ProblemViolation {
-            field: "/header/totals/gross/minor".into(),
-            code: "revision_conflict".into(),
-            message: format!(
-                "current={} {} submitted={} {}",
-                cur_g.minor, cur_g.currency, sub_g.minor, sub_g.currency
-            ),
-        });
-    }
-    let cur_lines: BTreeMap<_, _> = current.lines.iter().map(|l| (&l.id, l)).collect();
-    let sub_lines: BTreeMap<_, _> = submitted.lines.iter().map(|l| (&l.id, l)).collect();
-    let cur_c = current.header.totals.gross.currency;
-    let sub_c = submitted.header.totals.gross.currency;
-    for (id, cur_line) in &cur_lines {
-        match sub_lines.get(id) {
-            None => violations.push(ProblemViolation {
-                field: format!("/lines/{id}"),
-                code: "revision_conflict".into(),
-                message: format!(
-                    "current={} {} submitted=absent",
-                    cur_line.totals.gross.minor, cur_c
-                ),
-            }),
-            Some(sub_line) if *sub_line != *cur_line => violations.push(ProblemViolation {
-                field: format!("/lines/{id}/totals/gross/minor"),
-                code: "revision_conflict".into(),
-                message: format!(
-                    "current={} {} submitted={} {}",
-                    cur_line.totals.gross.minor, cur_c, sub_line.totals.gross.minor, sub_c
-                ),
-            }),
-            Some(_) => {}
-        }
-    }
-    for (id, sub_line) in &sub_lines {
-        if !cur_lines.contains_key(id) {
-            violations.push(ProblemViolation {
-                field: format!("/lines/{id}"),
-                code: "revision_conflict".into(),
-                message: format!(
-                    "current=absent submitted={} {}",
-                    sub_line.totals.gross.minor, sub_c
-                ),
-            });
-        }
-    }
-    ProblemDetails::from_code(
-        "aifina.ledger.draft_revision_conflict",
-        format!("Draft revision conflict: expected {expected_revision}, actual {actual_rev}"),
-    )
-    .with_status(409)
-    .with_violations(violations)
-    .with_hint(format!(
-        "Compare with revision {actual_rev} and resubmit with expectedDraftRevision={actual_rev}"
-    ))
 }
 
 async fn save_children(
