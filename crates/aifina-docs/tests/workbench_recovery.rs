@@ -226,7 +226,39 @@ fn frozen_intent_blocks_tampering_and_old_key_reuse_for_new_sum()
         (409, "aifina.idempotency.payload_mismatch")
     );
 
-    // Legacy checkpoint without intentDigest remains readable.
+    // Combined F04-03: legacy checkpoint without intentDigest AND tampered amount (24050 -> 23550)
+    // loads compatibly but MUST block replay until reconciled against the record owner.
+    let mut legacy_tampered: serde_json::Value = serde_json::from_str(&disk)?;
+    legacy_tampered[A]
+        .as_object_mut()
+        .ok_or("entry")?
+        .remove("intentDigest");
+    legacy_tampered[A]["edit"]["draft"]["lines"][1]["amount"]["minor"] = json!("23550");
+    let mut resumed_tampered =
+        PendingPosts::resume(&org, &serde_json::to_string(&legacy_tampered)?)?;
+    assert!(resumed_tampered.needs_reconciliation(&a));
+    let blocked = resumed_tampered
+        .command(&a)
+        .err()
+        .ok_or("unreconciled legacy replay must fail")?;
+    assert_eq!(
+        (blocked.status, blocked.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+    let owner_draft = two_line_receipt_edit(ORG, A, old_cmd, "24050", 1)
+        .draft()
+        .clone();
+    let mismatch = resumed_tampered
+        .reconcile_legacy(&a, &owner_draft)
+        .err()
+        .ok_or("tampered legacy must fail owner reconciliation")?;
+    assert_eq!(
+        (mismatch.status, mismatch.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+    assert!(resumed_tampered.needs_reconciliation(&a));
+
+    // Genuine legacy checkpoint without intentDigest unlocks only after exact owner reconciliation.
     let mut legacy_val: serde_json::Value = serde_json::from_str(&disk)?;
     legacy_val[A]
         .as_object_mut()
@@ -234,6 +266,10 @@ fn frozen_intent_blocks_tampering_and_old_key_reuse_for_new_sum()
         .remove("intentDigest");
     let legacy_raw = serde_json::to_string(&legacy_val)?;
     let mut resumed = PendingPosts::resume(&org, &legacy_raw)?;
+    assert!(resumed.needs_reconciliation(&a));
+    assert_eq!(resumed.command(&a).err().ok_or("blocked")?.status, 409);
+    resumed.reconcile_legacy(&a, &owner_draft)?;
+    assert!(!resumed.needs_reconciliation(&a));
     assert_eq!(resumed.command(&a)?.idempotency_key, old_key);
 
     // While pending, a changed sum (335.50) cannot replace or steal the frozen attempt.
@@ -320,7 +356,7 @@ fn frozen_intent_blocks_tampering_and_old_key_reuse_for_new_sum()
         .to_owned();
     let fresh_disk = restored.checkpoint()?;
     let fresh_val: serde_json::Value = serde_json::from_str(&fresh_disk)?;
-    let fresh_digest = fresh_val[A]["binding"]["requestDigest"]
+    let fresh_digest = fresh_val["pending"][A]["binding"]["requestDigest"]
         .as_str()
         .ok_or("fresh digest")?;
     let ack = receipt(A, fresh_digest);
@@ -335,6 +371,256 @@ fn frozen_intent_blocks_tampering_and_old_key_reuse_for_new_sum()
     assert_eq!(
         (posted_reuse.status, posted_reuse.code.as_str()),
         (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // F04-02: after acknowledge -> checkpoint -> resume, neither the rejected old key
+    // nor the acknowledged key can be reused for a new sum.
+    let post_ack_disk = restored.checkpoint()?;
+    let mut post_ack_resumed = PendingPosts::resume(&org, &post_ack_disk)?;
+    for retired in [old_cmd, new_cmd_id.as_str()] {
+        let err = post_ack_resumed
+            .submit(two_line_receipt_edit(ORG, A, retired, "23550", 1))
+            .err()
+            .ok_or("retired key reused after resume")?;
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (409, "aifina.idempotency.payload_mismatch")
+        );
+    }
+    Ok(())
+}
+
+fn two_line_create_payload(doc_id: &str, second_minor: i64) -> serde_json::Value {
+    let first_minor: i64 = 10_000;
+    let total = first_minor + second_minor;
+    let money = |m: i64| json!({"minor": m.to_string(), "currency": "RUB"});
+    let amounts = |m: i64| json!({"net": money(m), "vat": money(0), "gross": money(m)});
+    let line = |id: &str, m: i64| {
+        json!({
+            "id": id,
+            "qty_scaled_11": "100000000000",
+            "price_scaled_11": (m * 1_000_000_000).to_string(),
+            "accepted_qty_scaled_11": null,
+            "vat_rate": {"num": 0, "den": 1},
+            "rounding": "HALF_UP",
+            "totals": amounts(m),
+            "traces": []
+        })
+    };
+    json!({
+        "directionId": "dir_00000000000000000000000006",
+        "document": {
+            "header": {
+                "id": doc_id,
+                "kind": "UPD_503",
+                "economic_date": "2026-04-15",
+                "doc_signed_on": "2026-04-15",
+                "edo_received_on": null,
+                "accepted_on": null,
+                "buyer_accept_code": null,
+                "minor_exponent": 2,
+                "totals": amounts(total)
+            },
+            "lines": [
+                line("lin_00000000000000000000000001", first_minor),
+                line("lin_00000000000000000000000002", second_minor)
+            ],
+            "advance_invoices": []
+        },
+        "renderData": {
+            "sellerTitle": {"number": "UPD-340"},
+            "resources": {
+                "lin_00000000000000000000000001": {
+                    "scopeKind": "STOCK_SKU",
+                    "warehouseId": "whs_00000000000000000000000001",
+                    "itemVariantId": "sku_00000000000000000000000001"
+                },
+                "lin_00000000000000000000000002": {
+                    "scopeKind": "STOCK_SKU",
+                    "warehouseId": "whs_00000000000000000000000002",
+                    "itemVariantId": "sku_00000000000000000000000002"
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn rejected_key_stays_retired_across_checkpoint_and_resume()
+-> Result<(), Box<dyn std::error::Error>> {
+    let org = OrgId::parse(ORG)?;
+    let a = DocumentId::parse(A)?;
+    let old_cmd = "cmd_00000000000000000000000021";
+    let mut pending = PendingPosts::new(&org);
+    assert!(pending.submit(two_line_receipt_edit(ORG, A, old_cmd, "24050", 1))?);
+    let cp1: serde_json::Value = serde_json::from_str(&pending.checkpoint()?)?;
+    let digest = cp1[A]["binding"]["requestDigest"]
+        .as_str()
+        .ok_or("digest")?;
+    let problem = ProblemDetails::from_code("aifina.validation.invalid_payload", "Bad warehouse")
+        .with_status(422)
+        .with_retryable(false)
+        .with_instance(format!("urn:sha256:{digest}"))
+        .with_violations(vec![ProblemViolation {
+            field: "/resources/lin_00000000000000000000000002".into(),
+            code: "invalid_dimension".into(),
+            message: "Bad warehouse".into(),
+        }]);
+    let released = pending.reject(&a, &problem).ok_or("reject must release")?;
+    let rotated_key = released.draft()["idempotencyKey"]
+        .as_str()
+        .ok_or("rotated key")?
+        .to_owned();
+    assert_ne!(rotated_key, format!("post-{old_cmd}"));
+
+    // Persist AFTER reject, restart queue, and attempt to submit 335.50 RUB with the old key.
+    let disk = pending.checkpoint()?;
+    drop(pending);
+    let mut restarted = PendingPosts::resume(&org, &disk)?;
+    let err = restarted
+        .submit(two_line_receipt_edit(ORG, A, old_cmd, "23550", 1))
+        .err()
+        .ok_or("old key must remain retired after reject->checkpoint->resume")?;
+    assert_eq!(
+        (err.status, err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+    assert_eq!(restarted.pending().count(), 0);
+    // The rotated key for the corrected intent is accepted.
+    assert!(restarted.submit(released)?);
+    assert_eq!(restarted.command(&a)?.idempotency_key, rotated_key);
+    Ok(())
+}
+
+#[test]
+fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
+-> Result<(), Box<dyn std::error::Error>> {
+    use aifina_docs::workbench::{IntentScope, create_field_error};
+    let org = OrgId::parse(ORG)?;
+    let a = DocumentId::parse(A)?;
+    let scope = IntentScope::new(
+        "desktop-sqlite",
+        "db-primary-01",
+        org.clone(),
+        "usr_chief_1",
+    )?;
+    let mut q = PendingPosts::new_scoped(scope.clone())?;
+
+    let body_340 = two_line_create_payload(A, 24_050);
+    assert!(q.submit_create("create-34050-k5", &body_340, Some(1), [0, 5])?);
+    // Duplicate identical click is a no-op; changed amount on same key conflicts.
+    assert!(!q.submit_create("create-34050-k5", &body_340, Some(1), [0, 5])?);
+    let body_335 = two_line_create_payload(A, 23_550);
+    let conflict = q
+        .submit_create("create-34050-k5", &body_335, Some(1), [0, 5])
+        .err()
+        .ok_or("changed create payload on same key must conflict")?;
+    assert_eq!(
+        (conflict.status, conflict.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    let disk = q.checkpoint()?;
+    let saved_digest = q
+        .create_intent(&a)
+        .ok_or("create intent")?
+        .request_digest()
+        .to_owned();
+    drop(q);
+
+    // Unscoped resume refuses scoped checkpoints.
+    let unscoped_err = PendingPosts::resume(&org, &disk)
+        .err()
+        .ok_or("unscoped resume must refuse scoped checkpoint")?;
+    assert_eq!(unscoped_err.status, 403);
+
+    // Foreign actor, database, profile (within same org) and foreign org fail closed without leaking draft.
+    for foreign in [
+        IntentScope::new("desktop-sqlite", "db-primary-01", org.clone(), "usr_other")?,
+        IntentScope::new("desktop-sqlite", "db-other-02", org.clone(), "usr_chief_1")?,
+        IntentScope::new("cloud-pg", "db-primary-01", org.clone(), "usr_chief_1")?,
+        IntentScope::new(
+            "desktop-sqlite",
+            "db-primary-01",
+            OrgId::generate(),
+            "usr_chief_1",
+        )?,
+    ] {
+        let err = PendingPosts::resume_scoped(&foreign, &disk)
+            .err()
+            .ok_or("foreign scope must be denied")?;
+        assert_eq!(err.status, 403);
+        assert!(!err.detail.contains("UPD-340"));
+        assert!(!err.detail.contains("24050"));
+    }
+
+    // Tampered create checkpoint is rejected on resume.
+    let tampered = disk.replace("24050", "23550");
+    assert_ne!(tampered, disk);
+    let tamper_err = PendingPosts::resume_scoped(&scope, &tampered)
+        .err()
+        .ok_or("tampered create checkpoint must fail")?;
+    assert_eq!(
+        (tamper_err.status, tamper_err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // Valid scoped resume restores exact create command and key.
+    let mut resumed = PendingPosts::resume_scoped(&scope, &disk)?;
+    assert_eq!(resumed.pending_creates().count(), 1);
+    let cmd = resumed.create_command(&a)?;
+    assert_eq!(cmd.command_key, "docs.create_primary");
+    assert_eq!(cmd.idempotency_key, "create-34050-k5");
+    assert_eq!(
+        cmd.payload["document"]["header"]["totals"]["gross"]["minor"],
+        "34050"
+    );
+
+    // Foreign create receipt cannot acknowledge.
+    assert!(!resumed.acknowledge_create(&a, &receipt(B, &saved_digest)));
+    assert_eq!(resumed.pending_creates().count(), 1);
+
+    // Definitive 422 retires the create key across checkpoint/resume.
+    let rej = create_field_error(&saved_digest, "/resources/lin_02", "Missing warehouse");
+    let returned = resumed.reject_create(&a, &rej).ok_or("reject create")?;
+    assert_eq!(returned.selection(), [0, 5]);
+    assert_eq!(returned.ocr_index(), Some(1));
+    let post_rej = resumed.checkpoint()?;
+    let mut restarted = PendingPosts::resume_scoped(&scope, &post_rej)?;
+    let reuse_err = restarted
+        .submit_create("create-34050-k5", &body_335, Some(1), [0, 5])
+        .err()
+        .ok_or("retired create key must fail after restart")?;
+    assert_eq!(
+        (reuse_err.status, reuse_err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // Legacy create intent without intentDigest blocks replay until owner reconciliation.
+    let mut legacy_val: serde_json::Value = serde_json::from_str(&disk)?;
+    legacy_val["createIntents"][A]
+        .as_object_mut()
+        .ok_or("ci")?
+        .remove("intentDigest");
+    let mut legacy_q = PendingPosts::resume_scoped(&scope, &serde_json::to_string(&legacy_val)?)?;
+    assert!(legacy_q.create_needs_reconciliation(&a));
+    assert_eq!(
+        legacy_q.create_command(&a).err().ok_or("blocked")?.status,
+        409
+    );
+    assert_eq!(
+        legacy_q
+            .reconcile_legacy_create(&a, &body_335)
+            .err()
+            .ok_or("mismatch")?
+            .status,
+        409
+    );
+    legacy_q.reconcile_legacy_create(&a, &body_340)?;
+    assert!(!legacy_q.create_needs_reconciliation(&a));
+    assert_eq!(
+        legacy_q.create_command(&a)?.idempotency_key,
+        "create-34050-k5"
     );
     Ok(())
 }

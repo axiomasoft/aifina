@@ -1,4 +1,7 @@
 //! Visible primary drafts and receipt reconciliation for the chief workbench.
+mod intent;
+use self::intent::{CheckpointEnvelope, parse_checkpoint, verify_legacy_post_against_owner};
+pub use self::intent::{CreateIntent, IntentScope, create_field_error};
 use crate::invalid;
 use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx,
@@ -159,7 +162,7 @@ pub(crate) fn dimension_error(line: &PrefixedUlid, message: &str) -> ProblemDeta
 
 // Both hosts persist this result inside the posting transaction. Never echo the
 // idempotency key or infer the command from the currently focused document.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PostBinding {
     aggregate_id: DocumentId,
@@ -225,12 +228,12 @@ pub fn verify_post_replay(
 
 /// The page item as the server rendered it. It stays untyped JSON because the client edits
 /// arbitrary item fields, but it is crate-private so no public signature exposes the Value.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent)]
 struct Item(Value);
 
 /// Frozen editor state, including the OCR boxes and the selected line dimensions.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edit {
     draft: Item,
@@ -287,15 +290,18 @@ impl Edit {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pending {
     binding: PostBinding,
     edit: Edit,
     /// Optional tamper-detection digest over the frozen draft and cursor state.
-    /// Absent in legacy checkpoints, which still pass binding and scope verification.
+    /// Absent in legacy checkpoints, which load compatibly but require owner
+    /// reconciliation before replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     intent_digest: Option<String>,
+    #[serde(skip)]
+    needs_reconciliation: bool,
 }
 
 fn intent_digest(
@@ -315,12 +321,17 @@ fn key_conflict(detail: &'static str) -> ProblemDetails {
 #[derive(Debug)]
 pub struct PendingPosts {
     org: OrgId,
+    scope: Option<IntentScope>,
     pending: BTreeMap<DocumentId, Pending>,
+    create_intents: BTreeMap<DocumentId, CreateIntent>,
     // Completed drafts disappear from the server page on reload. Retain their
-    // receipt IDs only for this session, to suppress clicks from stale page loads.
+    // receipt IDs to suppress clicks from stale page loads.
     posted: BTreeMap<DocumentId, CommandReceiptId>,
-    // Active, acknowledged, and rejected keys seen in this session so a changed
-    // amount or another document never reuses a previous idempotency key.
+    created: BTreeMap<DocumentId, CommandReceiptId>,
+    // Persisted map of retired (rejected or acknowledged) idempotency keys ->
+    // request digests so a changed amount never reuses an old key across restarts.
+    retired_keys: BTreeMap<String, String>,
+    // Active, acknowledged, and rejected keys seen across both create and post intents.
     used_keys: BTreeSet<String>,
 }
 
@@ -329,16 +340,48 @@ impl PendingPosts {
     pub fn new(org: &OrgId) -> Self {
         Self {
             org: org.clone(),
+            scope: None,
             pending: BTreeMap::new(),
+            create_intents: BTreeMap::new(),
             posted: BTreeMap::new(),
+            created: BTreeMap::new(),
+            retired_keys: BTreeMap::new(),
             used_keys: BTreeSet::new(),
         }
+    }
+
+    /// Construct a queue isolated by profile, database, organization, and actor.
+    pub fn new_scoped(scope: IntentScope) -> Result<Self, ProblemDetails> {
+        scope.validate()?;
+        Ok(Self {
+            org: scope.org_id.clone(),
+            scope: Some(scope),
+            pending: BTreeMap::new(),
+            create_intents: BTreeMap::new(),
+            posted: BTreeMap::new(),
+            created: BTreeMap::new(),
+            retired_keys: BTreeMap::new(),
+            used_keys: BTreeSet::new(),
+        })
+    }
+
+    /// Execution scope attached to this queue, if any.
+    pub fn scope(&self) -> Option<&IntentScope> {
+        self.scope.as_ref()
     }
 
     /// Only a new submission advances the ring. Retry and duplicate clicks never advance it.
     pub fn submit(&mut self, edit: Edit) -> Result<bool, ProblemDetails> {
         let (binding, env) = edit.request(&self.org)?;
+        let digest = intent_digest(&self.org, &binding, &edit)?;
         if self.posted.contains_key(&binding.aggregate_id) {
+            if let Some(bound_digest) = self.retired_keys.get(&env.idempotency_key)
+                && *bound_digest != digest
+            {
+                return Err(key_conflict(
+                    "Idempotency key is already bound to another attempt",
+                ));
+            }
             return Ok(false);
         }
         let std::collections::btree_map::Entry::Vacant(slot) =
@@ -351,45 +394,177 @@ impl PendingPosts {
                 "Idempotency key is already bound to another attempt",
             ));
         }
-        let digest = intent_digest(&self.org, &binding, &edit)?;
         self.used_keys.insert(env.idempotency_key);
         slot.insert(Pending {
             binding,
             edit,
             intent_digest: Some(digest),
+            needs_reconciliation: false,
         });
         Ok(true)
     }
 
-    /// Serialize outstanding attempts including the untouched draft and cursor.
+    /// Freeze a first-save (`docs.create_primary`) intent with exact payload and key.
+    pub fn submit_create(
+        &mut self,
+        idempotency_key: &str,
+        payload: &Value,
+        ocr_index: Option<u32>,
+        selection: [u32; 2],
+    ) -> Result<bool, ProblemDetails> {
+        let intent =
+            CreateIntent::capture(&self.org, idempotency_key, payload, ocr_index, selection)?;
+        if self.created.contains_key(&intent.aggregate_id) {
+            if let Some(bound_digest) = self.retired_keys.get(&intent.idempotency_key)
+                && *bound_digest != intent.request_digest
+            {
+                return Err(key_conflict(
+                    "Idempotency key is already bound to a different create payload",
+                ));
+            }
+            return Ok(false);
+        }
+        if let Some(existing) = self.create_intents.get(&intent.aggregate_id) {
+            if existing.idempotency_key == intent.idempotency_key
+                && existing.request_digest != intent.request_digest
+            {
+                return Err(key_conflict(
+                    "Idempotency key is already bound to a different create payload",
+                ));
+            }
+            return Ok(false);
+        }
+        if self.used_keys.contains(&intent.idempotency_key) {
+            return Err(key_conflict(
+                "Idempotency key is already bound to another attempt",
+            ));
+        }
+        self.used_keys.insert(intent.idempotency_key.clone());
+        self.create_intents
+            .insert(intent.aggregate_id.clone(), intent);
+        Ok(true)
+    }
+
+    /// Serialize outstanding attempts, scope, create intents, and retired keys.
+    /// Emits the legacy top-level map when no v2-only state is present.
     pub fn checkpoint(&self) -> Result<String, ProblemDetails> {
-        canonicalize_jcs_string(&self.pending).map_err(invalid)
+        if self.scope.is_none()
+            && self.retired_keys.is_empty()
+            && self.create_intents.is_empty()
+            && self.posted.is_empty()
+            && self.created.is_empty()
+        {
+            return canonicalize_jcs_string(&self.pending).map_err(invalid);
+        }
+        canonicalize_jcs_string(&CheckpointEnvelope {
+            version: 2,
+            scope: self.scope.clone(),
+            pending: self.pending.clone(),
+            retired_keys: self.retired_keys.clone(),
+            create_intents: self.create_intents.clone(),
+            posted: self.posted.clone(),
+            created: self.created.clone(),
+        })
+        .map_err(invalid)
     }
 
     /// Reject mismatched scope, revision, request or document before offering a replay.
+    /// Refuses scoped checkpoints unless called via [`Self::resume_scoped`].
     pub fn resume(org: &OrgId, raw: &str) -> Result<Self, ProblemDetails> {
         scan_json_strict(raw.as_bytes()).map_err(invalid)?;
-        let mut posts = Self {
-            pending: serde_json::from_str(raw).map_err(invalid)?,
-            ..Self::new(org)
-        };
-        for (id, p) in &posts.pending {
-            let (check, env) = p.edit.request(org)?;
+        let env = parse_checkpoint(raw)?;
+        if env.scope.is_some() {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.scope_mismatch",
+                "Scoped checkpoint requires full scope verification",
+            )
+            .with_status(403));
+        }
+        Self::finish_resume(org, None, env)
+    }
+
+    /// Resume a checkpoint strictly inside the matching profile, database, org, and actor.
+    pub fn resume_scoped(scope: &IntentScope, raw: &str) -> Result<Self, ProblemDetails> {
+        scope.validate()?;
+        scan_json_strict(raw.as_bytes()).map_err(invalid)?;
+        let env = parse_checkpoint(raw)?;
+        if let Some(stored) = &env.scope {
+            scope.check_match(stored)?;
+        }
+        Self::finish_resume(&scope.org_id, Some(scope.clone()), env)
+    }
+
+    fn finish_resume(
+        org: &OrgId,
+        scope: Option<IntentScope>,
+        mut env: CheckpointEnvelope,
+    ) -> Result<Self, ProblemDetails> {
+        let mut used_keys: BTreeSet<String> = env.retired_keys.keys().cloned().collect();
+        for (id, p) in &mut env.pending {
+            let (check, cmd_env) = p.edit.request(org)?;
             if check != p.binding || id != &check.aggregate_id {
                 return Err(invalid("invalid pending post"));
             }
-            if let Some(expected) = &p.intent_digest
-                && intent_digest(org, &p.binding, &p.edit)? != *expected
-            {
-                return Err(key_conflict("Stored pending intent does not match digest"));
+            match &p.intent_digest {
+                Some(expected) => {
+                    if intent_digest(org, &p.binding, &p.edit)? != *expected {
+                        return Err(key_conflict("Stored pending intent does not match digest"));
+                    }
+                    p.needs_reconciliation = false;
+                }
+                None => {
+                    p.needs_reconciliation = true;
+                }
             }
-            if !posts.used_keys.insert(env.idempotency_key) {
+            if !used_keys.insert(cmd_env.idempotency_key) {
                 return Err(key_conflict(
-                    "Duplicate idempotency key in pending checkpoint",
+                    "Duplicate or retired idempotency key in pending checkpoint",
                 ));
             }
         }
-        Ok(posts)
+        for (id, ci) in &mut env.create_intents {
+            ci.verify(id, org)?;
+            if !used_keys.insert(ci.idempotency_key.clone()) {
+                return Err(key_conflict(
+                    "Duplicate or retired idempotency key in create intent checkpoint",
+                ));
+            }
+        }
+        Ok(Self {
+            org: org.clone(),
+            scope,
+            pending: env.pending,
+            create_intents: env.create_intents,
+            posted: env.posted,
+            created: env.created,
+            retired_keys: env.retired_keys,
+            used_keys,
+        })
+    }
+
+    /// True when a legacy pending post lacks `intentDigest` and must be reconciled.
+    pub fn needs_reconciliation(&self, id: &DocumentId) -> bool {
+        self.pending.get(id).is_some_and(|p| p.needs_reconciliation)
+    }
+
+    /// Reconcile a legacy pending post against the record owner's authoritative snapshot.
+    /// Seals `intentDigest` only when org, doc, revision, lines, and resources match exactly.
+    pub fn reconcile_legacy(
+        &mut self,
+        id: &DocumentId,
+        owner_draft: &Value,
+    ) -> Result<(), ProblemDetails> {
+        let p = self
+            .pending
+            .get_mut(id)
+            .ok_or_else(|| invalid("no pending post"))?;
+        if !p.needs_reconciliation {
+            return Ok(());
+        }
+        verify_legacy_post_against_owner(&self.org, id, &p.edit, owner_draft)?;
+        p.intent_digest = Some(intent_digest(&self.org, &p.binding, &p.edit)?);
+        p.needs_reconciliation = false;
+        Ok(())
     }
 
     /// Every outstanding document stays read-only until reconciliation.
@@ -397,9 +572,24 @@ impl PendingPosts {
         self.pending.keys()
     }
 
+    /// Outstanding first-save (`docs.create_primary`) intents waiting for confirmation.
+    pub fn pending_creates(&self) -> impl Iterator<Item = &DocumentId> {
+        self.create_intents.keys()
+    }
+
+    /// Read a frozen first-save intent without mutating it.
+    pub fn create_intent(&self, id: &DocumentId) -> Option<&CreateIntent> {
+        self.create_intents.get(id)
+    }
+
     /// Only a matching receipt makes POSTED visible for this document.
     pub fn posted(&self, id: &DocumentId) -> Option<&CommandReceiptId> {
         self.posted.get(id)
+    }
+
+    /// Only a matching create receipt marks this first save confirmed.
+    pub fn created(&self, id: &DocumentId) -> Option<&CommandReceiptId> {
+        self.created.get(id)
     }
 
     /// Initial send and all retries use the same immutable snapshot.
@@ -408,7 +598,52 @@ impl PendingPosts {
             .pending
             .get(id)
             .ok_or_else(|| invalid("no pending post"))?;
+        if p.needs_reconciliation {
+            return Err(key_conflict(
+                "Legacy pending intent without intentDigest requires owner reconciliation before replay",
+            ));
+        }
         Ok(p.edit.request(&self.org)?.1)
+    }
+
+    /// Initial send and retries for a frozen `docs.create_primary` intent.
+    pub fn create_command(&self, id: &DocumentId) -> Result<CommandEnvelope, ProblemDetails> {
+        let ci = self
+            .create_intents
+            .get(id)
+            .ok_or_else(|| invalid("no pending create intent"))?;
+        ci.envelope()
+    }
+
+    /// True when a legacy create intent lacks `intentDigest` and requires owner reconciliation.
+    pub fn create_needs_reconciliation(&self, id: &DocumentId) -> bool {
+        self.create_intents
+            .get(id)
+            .is_some_and(|ci| ci.needs_reconciliation)
+    }
+
+    /// Reconcile a legacy create intent against the record owner's canonical JCS body.
+    pub fn reconcile_legacy_create(
+        &mut self,
+        id: &DocumentId,
+        owner_payload: &Value,
+    ) -> Result<(), ProblemDetails> {
+        let ci = self
+            .create_intents
+            .get_mut(id)
+            .ok_or_else(|| invalid("no pending create intent"))?;
+        if !ci.needs_reconciliation {
+            return Ok(());
+        }
+        let owner_jcs = canonicalize_jcs_string(owner_payload).map_err(invalid)?;
+        if ci.body_jcs != owner_jcs {
+            return Err(key_conflict(
+                "Legacy create intent does not match the record owner snapshot; replay blocked",
+            ));
+        }
+        ci.intent_digest = Some(ci.compute_digest(&self.org)?);
+        ci.needs_reconciliation = false;
+        Ok(())
     }
 
     /// A valid transport response alone cannot confirm a different command.
@@ -422,8 +657,36 @@ impl PendingPosts {
         if !p.binding.matches(receipt) {
             return false;
         }
-        self.pending.remove(id);
+        let Some(p) = self.pending.remove(id) else {
+            return false;
+        };
+        if let Ok((_, env)) = p.edit.request(&self.org) {
+            let retired_digest = p
+                .intent_digest
+                .or_else(|| intent_digest(&self.org, &p.binding, &p.edit).ok())
+                .unwrap_or(p.binding.request_digest);
+            self.retired_keys
+                .insert(env.idempotency_key, retired_digest);
+        }
         self.posted
+            .insert(id.clone(), receipt.cmd_receipt_id.clone());
+        true
+    }
+
+    /// Acknowledge a frozen first-save (`docs.create_primary`) intent only on a matching receipt.
+    pub fn acknowledge_create(&mut self, id: &DocumentId, receipt: &CommandReceipt) -> bool {
+        let Some(ci) = self.create_intents.get(id) else {
+            return false;
+        };
+        if !ci.matches_receipt(receipt) {
+            return false;
+        }
+        let Some(ci) = self.create_intents.remove(id) else {
+            return false;
+        };
+        self.retired_keys
+            .insert(ci.idempotency_key, ci.request_digest);
+        self.created
             .insert(id.clone(), receipt.cmd_receipt_id.clone());
         true
     }
@@ -441,10 +704,35 @@ impl PendingPosts {
         {
             return None;
         }
-        let mut edit = self.pending.remove(id)?.edit;
+        let p = self.pending.remove(id)?;
+        if let Ok((_, env)) = p.edit.request(&self.org) {
+            let retired_digest = p
+                .intent_digest
+                .or_else(|| intent_digest(&self.org, &p.binding, &p.edit).ok())
+                .unwrap_or(p.binding.request_digest);
+            self.retired_keys
+                .insert(env.idempotency_key, retired_digest);
+        }
+        let mut edit = p.edit;
         let cmd = CommandReceiptId::generate();
         edit.draft.0["cmdId"] = json!(cmd);
         edit.draft.0["idempotencyKey"] = json!(format!("post-{cmd}"));
         Some(edit)
+    }
+
+    /// Retire a rejected first-save (`docs.create_primary`) intent and return its frozen content.
+    pub fn reject_create(
+        &mut self,
+        id: &DocumentId,
+        problem: &ProblemDetails,
+    ) -> Option<CreateIntent> {
+        let ci = self.create_intents.get(id)?;
+        if !ci.matches_rejection(problem) {
+            return None;
+        }
+        let ci = self.create_intents.remove(id)?;
+        self.retired_keys
+            .insert(ci.idempotency_key.clone(), ci.request_digest.clone());
+        Some(ci)
     }
 }
