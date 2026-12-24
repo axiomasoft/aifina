@@ -2,6 +2,7 @@
 pub mod attempt_binding;
 mod docling;
 pub use docling::Docling;
+pub mod pair_resolution;
 pub mod storage;
 pub mod verified_fields;
 
