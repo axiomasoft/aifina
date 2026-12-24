@@ -3,6 +3,7 @@ pub mod attempt_binding;
 mod docling;
 pub use docling::Docling;
 pub mod storage;
+pub mod verified_fields;
 
 use aifina_authz::bank_memo::UntrustedData;
 use aifina_core::{DocumentId, Money, PartyId, ProblemDetails, TenantCtx};
