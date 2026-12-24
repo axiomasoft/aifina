@@ -1,1 +1,297 @@
-{"workspace":["Alt+P — сменить роль","Alt+I — подробности","Alt+A — помощник","Alt+D — плотность таблицы","Shift+R — исправить документ"]}
+{
+  "workspace": [
+    "Alt+P — сменить роль",
+    "Alt+I — подробности",
+    "Alt+A — помощник",
+    "Alt+D — плотность таблицы",
+    "Shift+R — исправить документ"
+  ],
+  "schemaVersion": "aifina.help/v1",
+  "helpVersion": 1,
+  "locale": "ru",
+  "requiresNetwork": false,
+  "requiresModel": false,
+  "dataInterpolation": false,
+  "fallback": {
+    "id": "fallback.general",
+    "title": "Локальная помощь",
+    "purpose": "Показать безопасную справку без сети и ИИ при входе до меню, неизвестной роли или неизвестной версии пакета подсказок.",
+    "consequence": "Данные организации и документов не загружаются и не изменяются.",
+    "requiredRight": null,
+    "text": "Сочетания клавиш (в том числе Shift+R / «К») не срабатывают внутри полей поиска, имени и причины. Локальная база доступна без сети; в сетевом режиме при наличии снимка видны его дата и ограничение. Не повторяйте прерванную запись вручную — сначала проверьте статус.",
+    "lines": [
+      "Ввод текста: сочетания клавиш (в том числе Shift+R / «К») не срабатывают внутри полей поиска, имени и причины.",
+      "Исправление записи: используйте видимую кнопку «Исправление» или Shift+R вне текстового поля.",
+      "Потеря связи: локальная база доступна без сети; в сетевом режиме при наличии разрешённого снимка видны его дата и ограничение.",
+      "Прерванное действие: не повторяйте отправку вручную — нажмите «Узнать результат» и сверьте квитанцию по ключу операции.",
+      "Поддержка: сообщайте только код обращения. Не передавайте документы, текст переписки и реквизиты."
+    ],
+    "contact": {
+      "channel": "support_desk",
+      "label": "Обратитесь к администратору организации или в службу поддержки (контакт и хранение согласует владелец поддержки до отправки).",
+      "approvedBySupportOwner": false,
+      "autoSend": false
+    },
+    "command": null,
+    "missingRouteReason": "До подтверждения роли и маршрута команды недоступны.",
+    "returnTo": {
+      "screenId": "app.launch_gate",
+      "routeKey": "app.launch_gate",
+      "targetField": null,
+      "restoreFocus": true
+    }
+  },
+  "supportRequest": {
+    "previewBeforeCopy": true,
+    "autoSend": false,
+    "supportOwnerApprovalRequired": true,
+    "allowedFields": [
+      "code",
+      "phase",
+      "version",
+      "errorClass"
+    ],
+    "forbiddenFields": [
+      "queryText",
+      "requisites",
+      "amounts",
+      "documents",
+      "names",
+      "correspondence",
+      "tokens",
+      "parameterizedUrls"
+    ]
+  },
+  "entries": [
+    {
+      "id": "pre_menu.general",
+      "locale": "ru",
+      "screenId": "app.launch_gate",
+      "role": "*",
+      "state": "pre_menu",
+      "field": null,
+      "confirmedFailureOnly": false,
+      "title": "Помощь до загрузки меню",
+      "purpose": "Помочь войти в разрешённую организацию или открыть локальную базу без сети и ИИ.",
+      "consequence": "Переходы и предметные записи недоступны до подтверждения сеанса.",
+      "requiredRight": null,
+      "text": "Меню ещё не загружено. Без сети доступна только собственная локальная база; для сетевого входа дождитесь связи. Если вход прервался, скопируйте только код обращения после просмотра и передайте его поддержке.",
+      "command": null,
+      "missingRouteReason": "До завершения входа маршруты разделов и команд недоступны.",
+      "returnTo": {
+        "screenId": "app.launch_gate",
+        "routeKey": "app.launch_gate",
+        "targetField": null,
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "empty.owner.statement",
+      "locale": "ru",
+      "screenId": "studio.owner_cockpit",
+      "role": "owner",
+      "state": "empty",
+      "field": null,
+      "confirmedFailureOnly": false,
+      "title": "Выписка пуста",
+      "purpose": "Пояснить отсутствие строк выписки без показа нулевого остатка и без автоматической смены роли.",
+      "consequence": "Финансовые данные и записи не создаются; чек-лист остаётся без изменений.",
+      "requiredRight": "bank.statement.read",
+      "text": "Для выбранного периода строки выписки отсутствуют. У роли владельца нет права импорта выписки (bank.statement.import_match): обратитесь к бухгалтеру или в поддержку с кодом обращения. Автоматическое переключение роли не выполняется.",
+      "command": null,
+      "missingRouteReason": "У роли owner отсутствует право bank.statement.import_match; маршрут импорта намеренно отсутствует.",
+      "contactRef": "fallback.general.contact",
+      "returnTo": {
+        "screenId": "studio.owner_cockpit",
+        "routeKey": "studio.owner_cockpit",
+        "targetField": null,
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "empty.chief_accountant.statement",
+      "locale": "ru",
+      "screenId": "studio.chief_workbench",
+      "role": "chief_accountant",
+      "state": "empty",
+      "field": null,
+      "confirmedFailureOnly": false,
+      "title": "Очередь или выписка пуста",
+      "purpose": "Пояснить пустой разрешённый список и сохранить переход к вводу или повторному чтению.",
+      "consequence": "Записи не создаются, проводки не формируются, чек-лист не меняется.",
+      "requiredRight": "doc.primary.read",
+      "text": "По выбранному фильтру документов нет. Сбросьте фильтр или обновите список после загрузки данных; импорт выписки доступен при наличии права bank.statement.import_match.",
+      "command": {
+        "screenId": "studio.chief_workbench",
+        "actionId": "view.refresh",
+        "label": "Обновить список",
+        "readOnly": true,
+        "requiresConfirmation": false,
+        "availability": "host_local"
+      },
+      "missingRouteReason": null,
+      "returnTo": {
+        "screenId": "studio.chief_workbench",
+        "routeKey": "studio.chief_workbench",
+        "targetField": null,
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "field_error.chief_accountant.line2_warehouse",
+      "locale": "ru",
+      "screenId": "studio.chief_workbench",
+      "role": "chief_accountant",
+      "state": "field_error",
+      "field": "lines[1].warehouseId",
+      "confirmedFailureOnly": true,
+      "title": "Не указан склад во второй строке",
+      "purpose": "Указать конкретное поле второй строки, вызвавшее достоверный отказ проведения.",
+      "consequence": "Проведение не выполнено. Документ остался черновиком, складских движений и проводок нет.",
+      "requiredRight": "doc.primary.post",
+      "text": "Выберите склад для второй строки. Проведение не выполнено.",
+      "command": {
+        "screenId": "studio.chief_workbench",
+        "actionId": "field.focus",
+        "label": "Перейти к складу во второй строке",
+        "readOnly": true,
+        "requiresConfirmation": false,
+        "availability": "host_local"
+      },
+      "missingRouteReason": null,
+      "returnTo": {
+        "screenId": "studio.chief_workbench",
+        "routeKey": "studio.chief_workbench",
+        "targetField": "lines[1].warehouseId",
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "field_error.primary_accountant.line2_warehouse",
+      "locale": "ru",
+      "screenId": "studio.chief_workbench",
+      "role": "primary_accountant",
+      "state": "field_error",
+      "field": "lines[1].warehouseId",
+      "confirmedFailureOnly": true,
+      "title": "Не указан склад во второй строке",
+      "purpose": "Указать конкретное поле второй строки, вызвавшее достоверный отказ проведения.",
+      "consequence": "Проведение не выполнено. Документ остался черновиком, складских движений и проводок нет.",
+      "requiredRight": "doc.primary.post",
+      "text": "Выберите склад для второй строки. Проведение не выполнено.",
+      "command": {
+        "screenId": "studio.chief_workbench",
+        "actionId": "field.focus",
+        "label": "Перейти к складу во второй строке",
+        "readOnly": true,
+        "requiresConfirmation": false,
+        "availability": "host_local"
+      },
+      "missingRouteReason": null,
+      "returnTo": {
+        "screenId": "studio.chief_workbench",
+        "routeKey": "studio.chief_workbench",
+        "targetField": "lines[1].warehouseId",
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "field_error.generic",
+      "locale": "ru",
+      "screenId": "*",
+      "role": "*",
+      "state": "field_error",
+      "field": null,
+      "confirmedFailureOnly": true,
+      "title": "Ошибка заполнения поля",
+      "purpose": "Вернуть пользователя к ошибочному полю без потери черновика.",
+      "consequence": "Изменение не зафиксировано до исправления поля и повторного подтверждения.",
+      "requiredRight": null,
+      "text": "Проверьте отмеченное поле и повторите подтверждение только после достоверного отказа. Ввод текста в поле не запускает сочетания клавиш и сторно.",
+      "command": null,
+      "missingRouteReason": "Конкретный обработчик перехода к полю зависит от активного экрана.",
+      "returnTo": {
+        "screenId": "*",
+        "routeKey": null,
+        "targetField": null,
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "ready.chief_accountant.correction_preview",
+      "locale": "ru",
+      "screenId": "studio.journal",
+      "role": "chief_accountant",
+      "state": "ready",
+      "field": null,
+      "confirmedFailureOnly": false,
+      "title": "Сравнение исправления записи",
+      "purpose": "Открыть сравнение исправления допустимой записи мышью или кнопкой без записи в книгу.",
+      "consequence": "Открывается только сравнение (предпросмотр); проводки и сторно не выполняются до отдельного подтверждения.",
+      "requiredRight": "ledger.entry.reverse",
+      "text": "Нажмите видимую кнопку «Исправление» или используйте Shift+R вне текстовых полей поиска, имени и причины. Ввод символа «К» внутри поля ввода не вызывает сторно.",
+      "command": {
+        "screenId": "studio.journal",
+        "actionId": "correction.preview",
+        "label": "Открыть сравнение исправления",
+        "readOnly": true,
+        "requiresConfirmation": false,
+        "availability": "host_local"
+      },
+      "missingRouteReason": null,
+      "returnTo": {
+        "screenId": "studio.journal",
+        "routeKey": "studio.journal",
+        "targetField": null,
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "unknown_outcome.any",
+      "locale": "ru",
+      "screenId": "*",
+      "role": "*",
+      "state": "unknown_outcome",
+      "field": null,
+      "confirmedFailureOnly": false,
+      "title": "Узнать результат",
+      "purpose": "Исключить повторную отправку операции при потере ответа и предложить проверку статуса по прежнему ключу попытки.",
+      "consequence": "Исход операции неизвестен: запись могла уже зафиксироваться. Новая попытка с другим ключом заблокирована до сверки квитанции.",
+      "requiredRight": null,
+      "text": "Не повторяйте действие вручную. Нажмите «Узнать результат» после восстановления связи или обратитесь в поддержку, передав только код обращения, фазу, версию и класс ошибки.",
+      "command": null,
+      "missingRouteReason": "Выделенный контракт чтения квитанции cmd_receipt по ключу идемпотентности отсутствует (studio.journal принимает только DocumentId); автоматическая сверка помечена как открытый пробел поставщика.",
+      "statusLabel": "Узнать результат",
+      "contactRef": "fallback.general.contact",
+      "returnTo": {
+        "screenId": "*",
+        "routeKey": null,
+        "targetField": null,
+        "restoreFocus": true
+      }
+    },
+    {
+      "id": "forbidden.any",
+      "locale": "ru",
+      "screenId": "*",
+      "role": "*",
+      "state": "forbidden",
+      "field": null,
+      "confirmedFailureOnly": false,
+      "title": "Доступ ограничен",
+      "purpose": "Сообщить об отсутствии допуска без раскрытия сведений о компании, документах, суммах и скрытых полях.",
+      "consequence": "Действие не выполнено. Закрытые данные скрыты; прежние подсказки и предпросмотр недоступны.",
+      "requiredRight": null,
+      "text": "Недостаточно прав для просмотра или действия. Используйте разрешённое меню или обратитесь к администратору организации. В обращении передайте только безопасный код ошибки и версию.",
+      "command": null,
+      "missingRouteReason": "При запрете команда недоступна и не подставляется альтернативной формой.",
+      "contactRef": "fallback.general.contact",
+      "returnTo": {
+        "screenId": "app.launch_gate",
+        "routeKey": "app.launch_gate",
+        "targetField": null,
+        "restoreFocus": true
+      }
+    }
+  ]
+}
