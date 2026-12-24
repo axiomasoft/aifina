@@ -94,6 +94,7 @@ final class OwnerNavBackEntry {
     required this.filter,
     this.originSignalId = '',
     this.selectedDay = '',
+    this.selectedRowId = '',
     this.dayTarget,
   });
 
@@ -101,6 +102,7 @@ final class OwnerNavBackEntry {
   final String filter;
   final String originSignalId;
   final String selectedDay;
+  final String selectedRowId;
   final OwnerDayDrilldownTarget? dayTarget;
 }
 
@@ -438,6 +440,9 @@ class AfOwnerSectionView extends StatelessWidget {
     this.originPeriod = '',
     this.signalFocusNodes,
     this.highlightedSignalId = '',
+    this.selectedRowId = '',
+    this.onSelectRow,
+    this.rowFocusNodes,
     this.onRefreshDay,
     this.onRefreshAll,
     this.onBackToSignal,
@@ -478,6 +483,9 @@ class AfOwnerSectionView extends StatelessWidget {
   final String originPeriod;
   final Map<String, FocusNode>? signalFocusNodes;
   final String highlightedSignalId;
+  final String selectedRowId;
+  final ValueChanged<String>? onSelectRow;
+  final Map<String, FocusNode>? rowFocusNodes;
   final VoidCallback? onRefreshDay;
   final VoidCallback? onRefreshAll;
   final VoidCallback? onBackToSignal;
@@ -489,42 +497,57 @@ class AfOwnerSectionView extends StatelessWidget {
     return item.primary.label;
   }
 
-  Widget _signalCard(_BoundSignal sig) => Semantics(
-    label: sig.intent,
-    child: AfCard(
-      key: ValueKey('owner_signal_${sig.key}'),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final title = Text(sig.label, softWrap: true);
-          final value = Text(sig.value.isNotEmpty ? sig.value : '—', softWrap: true);
-          final subtitle = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (sig.comparison.isNotEmpty)
-                Text('База сравнения: ${sig.comparison}', softWrap: true),
-              if (activeKey == OwnerRouteKey.taxes && sig.scheduledDays.isNotEmpty)
-                Text(
-                  'Справочные дни: ${sig.scheduledDays.join(' / ')} '
-                  '(подтверждённый календарь компании не подключён).',
-                  key: const ValueKey('owner_tax_days'),
-                  softWrap: true,
-                ),
-            ],
-          );
-          final stacked =
-              constraints.maxWidth < 400 || MediaQuery.textScalerOf(context).scale(14) > 18;
-          if (stacked) {
-            return Column(
+  Widget _signalCard(_BoundSignal sig) {
+    final isSelected = selectedRowId.isNotEmpty && selectedRowId == sig.key;
+    final focusNode = rowFocusNodes?[sig.key];
+    return Semantics(
+      selected: isSelected,
+      label: isSelected ? '${sig.intent} · Выбрано' : sig.intent,
+      child: AfCard(
+        key: ValueKey('owner_signal_${sig.key}'),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final title = Text(sig.label, softWrap: true);
+            final value = Text(sig.value.isNotEmpty ? sig.value : '—', softWrap: true);
+            final subtitle = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: 4,
-              children: [title, value, subtitle],
+              children: [
+                if (isSelected)
+                  Text('Выбранная строка: ${sig.label}', key: ValueKey('owner_selected_badge_${sig.key}'), softWrap: true),
+                if (sig.comparison.isNotEmpty)
+                  Text('База сравнения: ${sig.comparison}', softWrap: true),
+                if (activeKey == OwnerRouteKey.taxes && sig.scheduledDays.isNotEmpty)
+                  Text(
+                    'Справочные дни: ${sig.scheduledDays.join(' / ')} '
+                    '(подтверждённый календарь компании не подключён).',
+                    key: const ValueKey('owner_tax_days'),
+                    softWrap: true,
+                  ),
+                if (onSelectRow != null)
+                  AfButton(
+                    key: ValueKey('owner_select_row_${sig.key}'),
+                    focusNode: focusNode,
+                    selected: isSelected,
+                    onPressed: () => onSelectRow!(sig.key),
+                    child: Text(isSelected ? 'Выбрано' : 'Выбрать строку', softWrap: true),
+                  ),
+              ],
             );
-          }
-          return AfListTile(title: title, subtitle: subtitle, trailing: value);
-        },
+            final stacked =
+                constraints.maxWidth < 400 || MediaQuery.textScalerOf(context).scale(14) > 18;
+            if (stacked) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [title, value, subtitle],
+              );
+            }
+            return AfListTile(title: title, subtitle: subtitle, trailing: value);
+          },
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _approvalCard(PersonaJson item, int idx) {
     final proposal = item['proposal'] as PersonaJson? ?? const <String, Object?>{};
@@ -534,19 +557,48 @@ class AfOwnerSectionView extends StatelessWidget {
     final preview = proposal['preview'] as PersonaJson?;
     final before = preview == null ? '' : _formatMoneySafe(preview['before']);
     final after = preview == null ? '' : _formatMoneySafe(preview['after']);
-    return AfCard(
-      key: ValueKey('owner_approval_$targetId'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 4,
-        children: [
-          Text(targetId, softWrap: true),
-          Text(bucket.isEmpty ? 'Состояние: $state' : 'Состояние: $state · $bucket', softWrap: true),
-          if (before.isNotEmpty || after.isNotEmpty)
-            Text('Было: $before · Станет: $after', softWrap: true),
-        ],
+    final isSelected = selectedRowId.isNotEmpty && selectedRowId == targetId;
+    final focusNode = rowFocusNodes?[targetId];
+    return Semantics(
+      selected: isSelected,
+      child: AfCard(
+        key: ValueKey('owner_approval_$targetId'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 4,
+          children: [
+            Text(targetId, softWrap: true),
+            if (isSelected)
+              Text('Выбранная строка: $targetId', key: ValueKey('owner_selected_badge_$targetId'), softWrap: true),
+            Text(bucket.isEmpty ? 'Состояние: $state' : 'Состояние: $state · $bucket', softWrap: true),
+            if (before.isNotEmpty || after.isNotEmpty)
+              Text('Было: $before · Станет: $after', softWrap: true),
+            if (onSelectRow != null)
+              AfButton(
+                key: ValueKey('owner_select_row_$targetId'),
+                focusNode: focusNode,
+                selected: isSelected,
+                onPressed: () => onSelectRow!(targetId),
+                child: Text(isSelected ? 'Выбрано' : 'Выбрать заявку', softWrap: true),
+              ),
+          ],
+        ),
       ),
     );
+  }
+
+  bool _isSelectedRowVisible(List<_BoundSignal> visibleSignals) {
+    if (selectedRowId.isEmpty) return true;
+    if (activeKey == OwnerRouteKey.cockpit) return true;
+    if (activeKey == OwnerRouteKey.approvals) {
+      for (var i = 0; i < approvals.length; i++) {
+        final proposal = approvals[i]['proposal'] as PersonaJson? ?? const <String, Object?>{};
+        final targetId = proposal['targetId']?.toString() ?? 'approval_$i';
+        if (targetId == selectedRowId) return true;
+      }
+      return false;
+    }
+    return visibleSignals.any((s) => s.key == selectedRowId);
   }
 
   @override
@@ -681,6 +733,25 @@ class AfOwnerSectionView extends StatelessWidget {
               ],
             ),
           ),
+          if (selectedRowId.isNotEmpty && !_isSelectedRowVisible(visibleSignals))
+            AfCard(
+              key: const ValueKey('owner_missing_row_notice'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  Text(
+                    'Выбранная строка «$selectedRowId» больше не отображается. Автоподмена не выполнялась.',
+                    softWrap: true,
+                  ),
+                  AfButton(
+                    key: const ValueKey('owner_missing_row_reset_filter'),
+                    onPressed: onClearFilter,
+                    child: const Text('Сбросить фильтр', softWrap: true),
+                  ),
+                ],
+              ),
+            ),
           if (activeKey == OwnerRouteKey.cockpit) ...[
             AfOwnerCockpitView(
               screen: screen,

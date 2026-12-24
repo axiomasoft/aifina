@@ -152,6 +152,11 @@ class _Shell extends State<AfDualPersonaShell> {
   final menuScopeFocus = FocusScopeNode(debugLabel: 'shell_menu_scope');
   final ownerSearchController = TextEditingController();
   final Map<String, FocusNode> _signalFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _ownerRowFocusNodes = <String, FocusNode>{};
+  final Map<String, String> _roleFilters = <String, String>{};
+  final Map<String, String> _roleSelectedRows = <String, String>{};
+  final Map<String, OwnerRouteKey> _roleSections = <String, OwnerRouteKey>{};
+  PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
   int _contextEpoch = 0;
@@ -159,6 +164,21 @@ class _Shell extends State<AfDualPersonaShell> {
 
   FocusNode _signalFocusNode(String id) =>
       _signalFocusNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'owner_signal_$id'));
+
+  FocusNode _ownerRowFocusNode(String id) =>
+      _ownerRowFocusNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'owner_row_$id'));
+
+  bool get _hasUnsavedCorrectionDraft {
+    final hasText =
+        _correctionEntry.trim().isNotEmpty ||
+        _correctionDate.trim().isNotEmpty ||
+        _correctionReason.trim().isNotEmpty;
+    if (!hasText) return false;
+    final st = _lastAction?.status;
+    return st != _ActionStatus.pending &&
+        st != _ActionStatus.uncertain &&
+        st != _ActionStatus.committed;
+  }
 
   void focusTarget(String target) {
     if (target == 'doc.primary.post') {
@@ -192,6 +212,10 @@ class _Shell extends State<AfDualPersonaShell> {
       node.dispose();
     }
     _signalFocusNodes.clear();
+    for (final node in _ownerRowFocusNodes.values) {
+      node.dispose();
+    }
+    _ownerRowFocusNodes.clear();
     super.dispose();
   }
 
@@ -211,7 +235,7 @@ class _Shell extends State<AfDualPersonaShell> {
   List<String> rail = [], help = [];
   List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
   OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
-  String ownerFilter = '', ownerSearchQuery = '', ownerNavNotice = '';
+  String ownerFilter = '', ownerSearchQuery = '', ownerNavNotice = '', _ownerSelectedRowId = '';
   List<OwnerNavBackEntry> ownerBackStack = <OwnerNavBackEntry>[];
   List<PersonaJson> ownerApprovals = <PersonaJson>[];
   bool busy = true, account = false, railCollapsed = false, menuOpen = false, contextMismatch = false;
@@ -369,6 +393,11 @@ class _Shell extends State<AfDualPersonaShell> {
     ownerSearchQuery = '';
     ownerSearchController.clear();
     ownerNavNotice = '';
+    _ownerSelectedRowId = '';
+    _roleFilters.clear();
+    _roleSelectedRows.clear();
+    _roleSections.clear();
+    _pendingRoleSwitch = null;
     ownerBackStack = <OwnerNavBackEntry>[];
     ownerApprovals = <PersonaJson>[];
     account = false;
@@ -535,6 +564,41 @@ class _Shell extends State<AfDualPersonaShell> {
         'Раздел «${parsed.section}» недоступен для текущей роли. Показан последний разрешённый раздел.';
   }
 
+  void _requestRoleSwitch(PersonaJson destination) {
+    if (busy) return;
+    final targetRole = destination['role'] as String?;
+    if (targetRole == null || targetRole == active) return;
+    if (_hasUnsavedCorrectionDraft) {
+      setState(() => _pendingRoleSwitch = destination);
+      return;
+    }
+    unawaited(select(destination, true));
+  }
+
+  void _confirmRoleSwitch({required bool discard}) {
+    final target = _pendingRoleSwitch;
+    if (target == null) return;
+    if (!discard) {
+      setState(() => _pendingRoleSwitch = null);
+      return;
+    }
+    if (active.isNotEmpty) {
+      _roleFilters[active] = ownerFilter;
+      _roleSelectedRows[active] = _ownerSelectedRowId;
+      _roleSections[active] = ownerActiveKey;
+    }
+    setState(() {
+      _pendingRoleSwitch = null;
+      _correctionEntry = '';
+      _correctionDate = '';
+      _correctionReason = '';
+      panel = '';
+      _panelReturnTo = '';
+      _panelOriginFocus = null;
+    });
+    unawaited(select(target, true));
+  }
+
   void _goToOwnerSection(
     OwnerRouteKey nextKey, {
     String filter = '',
@@ -558,12 +622,17 @@ class _Shell extends State<AfDualPersonaShell> {
           filter: ownerFilter,
           originSignalId: _originSignalId,
           selectedDay: selectedDay,
+          selectedRowId: _ownerSelectedRowId,
           dayTarget: _activeDayTarget,
         ),
       ];
     }
     ownerActiveKey = nextKey;
     ownerFilter = filter;
+    if (active.isNotEmpty) {
+      _roleFilters[active] = filter;
+      _roleSections[active] = nextKey;
+    }
     section = nextKey.key;
     ownerNavNotice = '';
     chat?.epoch++;
@@ -574,16 +643,23 @@ class _Shell extends State<AfDualPersonaShell> {
     if (ownerBackStack.isEmpty) return;
     final prev = ownerBackStack.last;
     final returnSignal = prev.originSignalId.isNotEmpty ? prev.originSignalId : _originSignalId;
+    final returnRowId = prev.selectedRowId;
     setState(() {
       ++_dayRequestEpoch;
       ownerBackStack = ownerBackStack.sublist(0, ownerBackStack.length - 1);
       if (panel.isNotEmpty) {
-      panel = '';
-      _panelReturnTo = '';
-      _panelOriginFocus = null;
-    }
+        panel = '';
+        _panelReturnTo = '';
+        _panelOriginFocus = null;
+      }
       ownerActiveKey = prev.section;
       ownerFilter = prev.filter;
+      _ownerSelectedRowId = returnRowId;
+      if (active.isNotEmpty) {
+        _roleFilters[active] = prev.filter;
+        _roleSelectedRows[active] = returnRowId;
+        _roleSections[active] = prev.section;
+      }
       section = prev.section.key;
       if (prev.selectedDay.isNotEmpty) selectedDay = prev.selectedDay;
       _activeDayTarget = prev.dayTarget;
@@ -601,6 +677,14 @@ class _Shell extends State<AfDualPersonaShell> {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (returnRowId.isNotEmpty) {
+        final rowNode = _ownerRowFocusNodes[returnRowId];
+        if (rowNode != null && rowNode.canRequestFocus && rowNode.context != null && rowNode.context!.mounted) {
+          rowNode.requestFocus();
+          Scrollable.ensureVisible(rowNode.context!);
+          return;
+        }
+      }
       if (prev.section == OwnerRouteKey.cockpit && returnSignal.isNotEmpty) {
         final node = _signalFocusNodes[returnSignal];
         if (node != null && node.context != null) {
@@ -1076,20 +1160,26 @@ class _Shell extends State<AfDualPersonaShell> {
       if (rail.isNotEmpty) section = rail.first;
       if (active == 'owner') {
         ownerAllowedKeys = resolveAllowedOwnerKeys(rawNavSections?.cast<String>());
-        ownerActiveKey = ownerAllowedKeys.first;
-        ownerFilter = '';
+        final savedSection = _roleSections[active];
+        ownerActiveKey = savedSection != null && ownerAllowedKeys.contains(savedSection)
+            ? savedSection
+            : ownerAllowedKeys.first;
+        ownerFilter = _roleFilters[active] ?? '';
+        _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
         ownerBackStack = <OwnerNavBackEntry>[];
         ownerNavNotice = '';
         final rawApprovals = page['approvals'];
         ownerApprovals = rawApprovals is List<Object?>
             ? rawApprovals.whereType<PersonaJson>().toList(growable: false)
             : const <PersonaJson>[];
-        if (rail.isEmpty) section = ownerActiveKey.key;
+        section = ownerActiveKey.key;
         final initialRoute = widget.initialOwnerRoute ??
             _readContextString(page, const ['initialSection', 'section', 'route']);
         if (initialRoute != null && initialRoute.isNotEmpty) {
           _applyOwnerRouteInput(initialRoute, recordBack: false);
         }
+      } else {
+        _ownerSelectedRowId = '';
       }
     } catch (e) {
       if (mounted && epoch == _contextEpoch) {
@@ -1120,6 +1210,11 @@ class _Shell extends State<AfDualPersonaShell> {
             _correctionDate = '';
             _correctionReason = '';
             _transientNotice = '';
+            _ownerSelectedRowId = '';
+            _roleFilters.clear();
+            _roleSelectedRows.clear();
+            _roleSections.clear();
+            _pendingRoleSwitch = null;
           }
         }
         error = _message(e);
@@ -1215,7 +1310,7 @@ class _Shell extends State<AfDualPersonaShell> {
       if (!account)
         for (final d in choices)
           AfButton(
-            onPressed: busy ? null : () => select(d, true),
+            onPressed: busy ? null : () => _requestRoleSwitch(d),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Text(d['title'] as String, softWrap: true),
@@ -1324,6 +1419,36 @@ class _Shell extends State<AfDualPersonaShell> {
           const Text(
             'Не передавайте в обращение содержимое документов, текст переписки и реквизиты.',
             softWrap: true,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pendingRoleSwitchBar() {
+    final target = _pendingRoleSwitch;
+    if (target == null) return const SizedBox.shrink();
+    final targetTitle = target['title'] is String ? target['title'] as String : (target['role']?.toString() ?? '');
+    return AfCard(
+      key: const ValueKey('shell_switch_role_confirm'),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            'Есть несохранённая правка. Переключиться на роль «$targetTitle» без сохранения?',
+            softWrap: true,
+          ),
+          AfButton(
+            key: const ValueKey('shell_switch_stay_btn'),
+            onPressed: () => _confirmRoleSwitch(discard: false),
+            child: const Text('Остаться'),
+          ),
+          AfButton(
+            key: const ValueKey('shell_switch_discard_btn'),
+            onPressed: () => _confirmRoleSwitch(discard: true),
+            child: const Text('Перейти без сохранения'),
           ),
         ],
       ),
@@ -1532,7 +1657,12 @@ class _Shell extends State<AfDualPersonaShell> {
     onSearchSubmit: _submitOwnerSearch,
     onSelectSearch: _selectOwnerSearch,
     onBack: _ownerGoBack,
-    onClearFilter: () => setState(() => ownerFilter = ''),
+    onClearFilter: () => setState(() {
+      ownerFilter = '';
+      if (active.isNotEmpty) _roleFilters[active] = '';
+      _ownerSelectedRowId = '';
+      if (active.isNotEmpty) _roleSelectedRows[active] = '';
+    }),
     onPrimary: _executeOwnerPrimary,
     onRecover: () => setState(() => ownerNavNotice = ''),
     snapshotId: _snapshotId,
@@ -1552,6 +1682,18 @@ class _Shell extends State<AfDualPersonaShell> {
     originPeriod: period,
     signalFocusNodes: _currentSignalFocusNodes(),
     highlightedSignalId: _originSignalId,
+    selectedRowId: _ownerSelectedRowId,
+    rowFocusNodes: {
+      for (final key in const <String>['free_cash', 'tax_reserve', 'profit_mtd', 'forecast_minimum', 'overdue_receivables'])
+        key: _ownerRowFocusNode(key),
+      for (final item in ownerApprovals)
+        if ((item['proposal'] as PersonaJson?)?['targetId'] case final String id)
+          id: _ownerRowFocusNode(id),
+    },
+    onSelectRow: (id) => setState(() {
+      _ownerSelectedRowId = id;
+      if (active.isNotEmpty) _roleSelectedRows[active] = id;
+    }),
     onRefreshDay: _refreshActiveDay,
     onRefreshAll: _refreshAllOwner,
     onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
@@ -1576,6 +1718,7 @@ class _Shell extends State<AfDualPersonaShell> {
                         children: [
                           _contextBar(),
                           _actionBar(true),
+                          if (!account) _pendingRoleSwitchBar(),
                           if (!account) _pendingAttemptBar(),
                           if (!account) _transientNoticeBar(),
                           if (error.isNotEmpty && !account) _errorBanner(),
@@ -1643,6 +1786,7 @@ class _Shell extends State<AfDualPersonaShell> {
                           children: [
                             _contextBar(),
                             _actionBar(false),
+                            if (!account) _pendingRoleSwitchBar(),
                             if (!account) _pendingAttemptBar(),
                             if (!account) _transientNoticeBar(),
                             if (error.isNotEmpty && !account) _errorBanner(),
