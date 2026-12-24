@@ -56,6 +56,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
         crate::regcloud_tables::append_foreign_keys(t.name, out);
         crate::ru_tks_tables::append_foreign_keys(t.name, out);
         crate::bank_tables::append_constraints(t.name, out, true);
+        crate::budget_version_tables::append_constraints(t.name, out);
         out.push_str(crate::ru_vat_tables::foreign_keys(t.name));
         out.push_str(&crate::ru_usn_tables::constraints(t.name));
         out.push_str(&crate::ru_regimes_tables::constraints(t.name));
@@ -95,6 +96,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
         crate::regcloud_tables::append_foreign_keys(t.name, out);
         crate::ru_tks_tables::append_foreign_keys(t.name, out);
         crate::bank_tables::append_constraints(t.name, out, false);
+        crate::budget_version_tables::append_constraints(t.name, out);
         out.push_str(crate::ru_vat_tables::foreign_keys(t.name));
         out.push_str(&crate::ru_usn_tables::constraints(t.name));
         out.push_str(&crate::ru_regimes_tables::constraints(t.name));

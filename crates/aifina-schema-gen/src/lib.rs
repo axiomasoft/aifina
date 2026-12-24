@@ -55,6 +55,7 @@ pub use rls_manifest::ai_chat_tables;
 mod assistant_metering_tables;
 pub mod bank_statement_tables;
 pub mod bank_tables;
+pub mod budget_version_tables;
 pub mod catering_tables;
 mod coa_dimensions_tables;
 pub mod construction_tables;
