@@ -8,8 +8,22 @@ import {request} from '../shell/personaTransport';
 import {formatMoneyMinor} from '../money/wireMoney';
 import {parseMoneyDto} from '../transport/apiClient';
 import {operationId,registryKey} from '../ui-schema/UiDirectiveRegistry';
-import {apiTransport,GridWindows,type Filters,type GridRow,type WindowPage} from './gridTransport';
-import {decimal,EditFence,pasteTsvRange,type Column,type Delta} from './gridEditing';
+import {
+  apiTransport,
+  buildRevisionConflicts,
+  extractErrorMeta,
+  GridWindows,
+  validatePasteRange,
+  type ConflictChoice,
+  type Filters,
+  type FormTransport,
+  type GridRow,
+  type PasteCellError,
+  type PasteEdit,
+  type RevisionConflict,
+  type WindowPage,
+} from './gridTransport';
+import {decimal,EditFence,type Column,type Delta} from './gridEditing';
 import {outline} from './AfDataGrid';
 import {useVirtualScaler} from './useVirtualScaler';
 
@@ -17,13 +31,18 @@ const props=defineProps<{
   columns:readonly Column[]; rows?:GridRow[]|undefined; filters?:Filters|undefined; epoch?:number|undefined;
   currency?:string|undefined; rowHeightPx?:number; gridSessionId?:string|undefined;
   pinnedFooterRows?:Record<string,unknown>[]|undefined;
+  transport?:FormTransport|undefined;
+  revision?:string|number|undefined;
 }>();
 const vElement=inject(registryKey,null)?.bind ?? {};
 const scope=effectScope(true);
 const error=ref(''), page=shallowRef<WindowPage>(), index=ref(0);
 const viewport=shallowRef<HTMLElement>(), height=ref(props.rowHeightPx===28?28:44);
+const errorPanelEl=shallowRef<HTMLElement>(), conflictPanelEl=shallowRef<HTMLElement>();
 const pivot=ref(false),collapsed=ref(new Set<string>());
+const denied=ref(false);
 const rows=computed<GridRow[]>(()=>{
+  if(denied.value)return [];
   if(!page.value || !pivot.value)return page.value?.rows ?? props.rows ?? [];
   return outline(page.value.rows,collapsed.value).map(row=>'label' in row
     ? {key:{ulid:row.label,sortKey:row.label},cells:{heading:row.label,depth:row.depth}}
@@ -33,6 +52,7 @@ function toggle(label:string) {
   if(!collapsed.value.delete(label))collapsed.value.add(label);
 }
 const currency=computed(()=>props.currency ?? props.filters?.currency);
+const currentRevision=computed(()=>String(props.revision ?? page.value?.pinnedWatermark ?? props.epoch ?? '0'));
 const scaler=computed(()=>useVirtualScaler(rows.value.length,height.value,560));
 const physical=ref(0);
 const virtual=useVirtualizer<HTMLElement,HTMLElement>(computed(()=>({
@@ -52,9 +72,17 @@ const table=useTable<typeof features,GridRow>({features,data:visible,
 const displayed=computed(()=>table.getRowsInDisplayOrder());
 const shift=computed(()=>physical.value-scaler.value.logical(physical.value));
 const fence=new EditFence();
+// Keep drafts, patches, paste errors, and conflict choices outside destroyed virtual rows.
 const drafts=shallowRef<Record<string,string>>({});
 const patches=shallowRef<Record<string,unknown>>({});
+const pasteRawText=ref('');
+const pasteErrors=shallowRef<PasteCellError[]>([]);
+const lastPasteCommand=shallowRef<{command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}|null>(null);
+const revisionConflicts=ref<Record<string,RevisionConflict>>({});
+const conflictList=computed(()=>Object.values(revisionConflicts.value));
+const canRetryPaste=computed(()=>Boolean(lastPasteCommand.value && conflictList.value.length===0 && !denied.value));
 const footer=computed(()=>{
+  if(denied.value)return [];
   const replacement=patches.value['/pinnedFooterRows'];
   if(Array.isArray(replacement))return replacement as Record<string,unknown>[];
   return page.value?.pinnedFooterRows ?? props.pinnedFooterRows ?? [];
@@ -64,20 +92,31 @@ const timers=new Map<string,ReturnType<typeof setTimeout>>();
 let closed=false;
 
 scope.run(()=>{
-  const source=computed(()=>props.filters && new GridWindows(apiTransport,props.filters,props.epoch??0));
+  const source=computed(()=>props.filters && new GridWindows(props.transport ?? apiTransport,props.filters,props.epoch??0));
   watch([source,index],async ([windows,i])=>{
     if(!windows)return;
     const controller=new AbortController();
     onWatcherCleanup(()=>controller.abort());
     page.value=undefined;
     error.value='';
+    denied.value=false;
     try {
       const result=await windows.page(i,controller.signal);
       if(!controller.signal.aborted) {
         page.value=result;
         if(viewport.value) viewport.value.scrollTop=0;
       }
-    } catch { if(!controller.signal.aborted) error.value='Не удалось загрузить строки'; }
+    } catch(e) {
+      if(controller.signal.aborted)return;
+      const meta=extractErrorMeta(e);
+      if(meta.status===401 || meta.status===403) {
+        denied.value=true;
+        page.value=undefined;
+        error.value='Недостаточно прав для просмотра строк.';
+      } else {
+        error.value='Не удалось загрузить строки';
+      }
+    }
   },{immediate:true});
 });
 function close(event?:PageTransitionEvent) {
@@ -118,6 +157,136 @@ function cell(row:GridRow,col:Column) {
   const key=row.key.ulid+':'+col.key;
   return drafts.value[key] ?? display(patches.value[key] ?? row.cells[col.key],col.editable);
 }
+function focusErrorElement(rowId?:string, field?:string) {
+  void nextTick(()=>{
+    if(rowId && field) {
+      const idx=rows.value.findIndex(r=>r.key.ulid===rowId);
+      const col=props.columns.findIndex(c=>c.key===field);
+      if(idx>=0 && col>=0) {
+        void focusCell(idx,col);
+        return;
+      }
+    }
+    if(conflictPanelEl.value) {
+      conflictPanelEl.value.querySelector<HTMLElement>('button,input,textarea')?.focus();
+      return;
+    }
+    if(errorPanelEl.value) {
+      errorPanelEl.value.querySelector<HTMLElement>('button,textarea')?.focus();
+    }
+  });
+}
+function applyConflictChoice(key:string, choice:ConflictChoice) {
+  const existing=revisionConflicts.value[key];
+  if(!existing)return;
+  const updated:RevisionConflict={...existing,choice};
+  revisionConflicts.value={...revisionConflicts.value,[key]:updated};
+  if(choice==='accept_current') {
+    const nextDrafts={...drafts.value};
+    delete nextDrafts[key];
+    drafts.value=nextDrafts;
+    if(existing.currentValue) {
+      patches.value={...patches.value,[key]:existing.currentValue};
+    }
+  } else if(choice==='keep_entered') {
+    drafts.value={...drafts.value,[key]:existing.enteredValue};
+  }
+}
+function returnToConflictVersion() {
+  void nextTick(()=>{
+    conflictPanelEl.value?.querySelector<HTMLElement>('[data-af-conflict-keep], [data-af-conflict-accept], button')?.focus();
+  });
+}
+function clearPasteError() {
+  pasteErrors.value=[];
+  pasteRawText.value='';
+  lastPasteCommand.value=null;
+  error.value='';
+}
+async function sendPaste(seq:number, payload:{command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}) {
+  const clientOpId=operationId();
+  const body:PasteEdit={...payload.command,clientOpId};
+  const keys=Object.keys(payload.normalizedCells);
+  lastPasteCommand.value=payload;
+  try {
+    const result=props.transport?.paste
+      ? await props.transport.paste(body)
+      : await request<Delta>('ui/form-preview',body,undefined,edits.signal);
+    if(result.ackClientOpId!==clientOpId) throw Error('ack_mismatch');
+    const serverRev=
+      'currentRevision' in result && result.currentRevision!==undefined
+        ? String(result.currentRevision)
+        : 'revision' in result && result.revision!==undefined
+          ? String(result.revision)
+          : undefined;
+    if(serverRev!==undefined && serverRev!==payload.expectedRevision) {
+      const serverValues:Record<string,unknown>={};
+      for(const p of result.patch) {
+        if('path' in p && typeof p.path==='string') {
+          const m=/^\/rows\/([^/]+)\/(?:cells\/)?([^/]+)$/.exec(p.path);
+          if(m) serverValues[`${m[1]}:${m[2]}`]=p.value;
+        }
+      }
+      const list=buildRevisionConflicts(payload.normalizedCells,serverValues,payload.expectedRevision,serverRev,revisionConflicts.value);
+      const map:Record<string,RevisionConflict>={...revisionConflicts.value};
+      for(const c of list) map[c.key]=c;
+      revisionConflicts.value=map;
+      error.value=`Конфликт версии строки (${payload.expectedRevision} → ${serverRev}). Выберите значение.`;
+      focusErrorElement();
+      return;
+    }
+    const update={...patches.value}, local={...drafts.value};
+    const patchList=result.patch.map((p,i)=>({
+      path:'path' in p && typeof p.path==='string' ? p.path : (keys[i] ?? ''),
+      value:p.value,
+    }));
+    fence.accept(seq,patchList,(key,value)=>{
+      update[key]=value;
+      delete local[key];
+    });
+    patches.value=update;
+    drafts.value=local;
+    const nextConflicts={...revisionConflicts.value};
+    for(const k of keys) delete nextConflicts[k];
+    revisionConflicts.value=nextConflicts;
+    pasteErrors.value=[];
+    pasteRawText.value='';
+    lastPasteCommand.value=null;
+    error.value='';
+  } catch(e) {
+    if(edits.signal.aborted)return;
+    const meta=extractErrorMeta(e);
+    if(meta.status===409 || meta.currentRevision!==undefined) {
+      const serverRev=meta.currentRevision ?? 'updated';
+      const list=buildRevisionConflicts(payload.normalizedCells,meta.currentValues,payload.expectedRevision,serverRev,revisionConflicts.value);
+      const map:Record<string,RevisionConflict>={...revisionConflicts.value};
+      for(const c of list) map[c.key]=c;
+      revisionConflicts.value=map;
+      error.value=meta.message || `Конфликт версии строки (${payload.expectedRevision} → ${serverRev}). Выберите значение.`;
+      focusErrorElement();
+      return;
+    }
+    if(meta.status===401 || meta.status===403) {
+      denied.value=true;
+      page.value=undefined;
+      error.value='Недостаточно прав для изменения строк.';
+      focusErrorElement();
+      return;
+    }
+    // Preserve raw pasted text and drafts on 503/network failure so retry never loses work.
+    pasteRawText.value=payload.rawTsv;
+    error.value=meta.status===503
+      ? 'Сервис временно недоступен. Вставка сохранена — повторите попытку.'
+      : 'Правка не подтверждена. Исходный текст вставки сохранён.';
+    focusErrorElement();
+  }
+}
+async function retryPaste() {
+  const payload=lastPasteCommand.value;
+  if(!payload)return;
+  const keys=Object.keys(payload.normalizedCells);
+  await sendPaste(fence.issue(keys),{...payload,expectedRevision:currentRevision.value});
+}
 async function send(seq:number,body:object) {
   const clientOpId=operationId();
   try {
@@ -157,15 +326,37 @@ function flush(rowId:string,field:string,seq?:number) {
 }
 function paste(e:ClipboardEvent,row:number,col:number) {
   if(!currency.value || !e.clipboardData)return;
-  try {
-    const command=pasteTsvRange(e.clipboardData.getData('text/plain'),
-      rows.value.slice(row,row+80).map(r=>r.key.ulid),props.columns.slice(col),currency.value);
-    const keys=command.rows.flatMap(id=>command.columns.map(c=>id+':'+c));
-    for(const key of keys) { clearTimeout(timers.get(key)); timers.delete(key); }
-    error.value='';
-    fence.focusAnchor=undefined;
-    void send(fence.issue(keys),command);
-  } catch {error.value='Проверьте диапазон и формат сумм';}
+  const raw=e.clipboardData.getData('text/plain');
+  const result=validatePasteRange(
+    raw,
+    rows.value.slice(row,row+80).map(r=>r.key.ulid),
+    props.columns.slice(col),
+    currency.value,
+  );
+  if(!result.ok) {
+    // Reject the entire paste atomically: apply zero cells, keep raw text, focus the error.
+    pasteRawText.value=result.rawTsv;
+    pasteErrors.value=result.errors;
+    lastPasteCommand.value=null;
+    error.value=result.summary;
+    const first=result.errors[0];
+    focusErrorElement(first?.rowId,first?.column);
+    return;
+  }
+  const keys=Object.keys(result.normalizedCells);
+  for(const key of keys) { clearTimeout(timers.get(key)); timers.delete(key); }
+  // Store entered drafts outside virtualized row DOM so scroll/remount never drops them.
+  drafts.value={...drafts.value,...result.normalizedCells};
+  pasteErrors.value=[];
+  pasteRawText.value=result.rawTsv;
+  error.value='';
+  fence.focusAnchor=undefined;
+  void sendPaste(fence.issue(keys),{
+    command:result.command,
+    normalizedCells:result.normalizedCells,
+    expectedRevision:currentRevision.value,
+    rawTsv:result.rawTsv,
+  });
 }
 async function focusCell(row:number,col:number) {
   const view=viewport.value;
@@ -222,7 +413,41 @@ function keys(e:KeyboardEvent) {
     <button type="button" :aria-pressed="height===28" @click="density">Плотность · {{height}} px</button>
     <button v-if="filters && columns.some(c=>c.key==='date') && !columns.some(c=>c.editable)"
       :aria-pressed="pivot" @click="pivot=!pivot">Date pivot</button>
-    <p v-if="error" role="alert">{{error}}</p>
+    <p v-if="error" role="alert" data-af-grid-error>{{error}}</p>
+    <section v-if="pasteErrors.length || pasteRawText" ref="errorPanelEl" role="alert" aria-label="Ошибка вставки"
+      data-af-paste-error-panel class="af-paste-panel">
+      <ul v-if="pasteErrors.length" data-af-paste-errors>
+        <li v-for="err in pasteErrors" :key="`${err.rowId}:${err.column}`" :data-af-paste-error-cell="`${err.rowId}:${err.column}`">
+          Строка {{err.rowIndex + 1}}, колонка {{err.column}}: «{{err.rawValue}}» — {{err.reason}}
+          <button type="button" :data-af-paste-jump="`${err.rowId}:${err.column}`" @click="focusErrorElement(err.rowId,err.column)">
+            Перейти к ячейке
+          </button>
+        </li>
+      </ul>
+      <label v-if="pasteRawText">Исходный текст вставки
+        <textarea readonly data-af-paste-raw :value="pasteRawText"/>
+      </label>
+      <div class="af-paste-actions">
+        <button v-if="canRetryPaste" type="button" data-af-paste-retry @click="retryPaste">Повторить вставку</button>
+        <button v-if="conflictList.length" type="button" data-af-conflict-return @click="returnToConflictVersion">
+          Вернуться к выбору версии
+        </button>
+        <button type="button" data-af-paste-dismiss @click="clearPasteError">Скрыть</button>
+      </div>
+    </section>
+    <section v-if="conflictList.length" ref="conflictPanelEl" role="alert" aria-label="Конфликт версии строки"
+      data-af-conflict-panel class="af-paste-panel">
+      <article v-for="item in conflictList" :key="item.key" :data-af-conflict-item="item.key" :data-choice="item.choice">
+        <p>{{item.rowId}} · {{item.field}}: {{item.reason}}</p>
+        <p>Введено: <strong data-af-conflict-entered>{{item.enteredValue}}</strong> · Текущее: <strong data-af-conflict-current>{{item.currentValue || '—'}}</strong></p>
+        <div class="af-paste-actions">
+          <button type="button" data-af-conflict-keep :aria-pressed="item.choice==='keep_entered'"
+            @click="applyConflictChoice(item.key,'keep_entered')">Оставить введённое</button>
+          <button type="button" data-af-conflict-accept :aria-pressed="item.choice==='accept_current'"
+            @click="applyConflictChoice(item.key,'accept_current')">Принять текущее</button>
+        </div>
+      </article>
+    </section>
     <div role="grid" :aria-rowcount="rows.length+1" tabindex="0">
       <div role="row"><strong v-for="c in columns" :key="c.key" role="columnheader">{{c.title}}</strong></div>
       <div ref="viewport" class="viewport">
@@ -263,4 +488,7 @@ function keys(e:KeyboardEvent) {
 [role=row] {display:flex; width:100%; align-items:center; border-bottom:1px solid color-mix(in srgb,currentColor 16%,transparent); font-variant-numeric:tabular-nums}
 [role=row]>* {flex:1; min-width:0; padding-inline:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 input {height:24px; width:100%; padding:0 6px; margin:0}
+.af-paste-panel {border:1px solid currentColor; border-radius:6px; padding:8px 12px; margin:6px 0}
+.af-paste-panel textarea {width:100%; min-height:48px; box-sizing:border-box}
+.af-paste-actions {display:flex; flex-wrap:wrap; gap:6px; margin-top:6px}
 </style>
