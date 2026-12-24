@@ -41,7 +41,7 @@ export type Ack = {
   revision?:number;
 };
 export type ReconcileResult =
-  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null }
+  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null; readonly draft?:Draft }
   | { readonly outcome:'draft'; readonly revision?:number; readonly draft?:Draft }
   | { readonly outcome:'unknown'; readonly reason:string };
 export type Item = {id:string; label:string};

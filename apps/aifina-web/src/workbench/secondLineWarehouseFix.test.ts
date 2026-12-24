@@ -361,38 +361,64 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
     expect(matchOcrBoxForLine(legacyAndForeign, 'line_2')?.box.label).toBe('Legacy L2');
   });
 
-  it('F03b-03: recovers edited lines and sent attempt after 503 outage, and clears storage on session-expired before re-login', async () => {
+  it('F03b-03: recovers posted outcome, receipt and both lines after session expiry before reconcile, isolating other users', async () => {
     const draft = makeTwoLineDraft({
       resources: {
         line_1: {scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_1'},
         line_2: {scopeKind: 'STOCK_SKU', warehouseId: 'wh_2', itemVariantId: 'sku_2'},
       },
     });
+    const committedSnapshot: Draft = structuredClone(draft);
     let serverPosted = false;
     let offline503 = false;
+    let activeSessionOrg = ORG_A;
+    let sessionForbidden = false;
     const post = vi.fn(async (): Promise<Ack> => {
       serverPosted = true;
       throw await problem(503, 'aifina.infra.upstream_unavailable', [], true);
     });
+    const reconcilePost = vi.fn(async (docId: string, _rev: number, key: string) => {
+      if (offline503) throw await problem(503, 'aifina.infra.upstream_unavailable', [], true);
+      if (sessionForbidden) throw await problem(403, 'aifina.auth.permission_denied', [], false);
+      expect(docId).toBe(DOC_1);
+      if (key) expect(key).toBe(draft.idempotencyKey);
+      if (activeSessionOrg !== ORG_A) {
+        return {
+          outcome: 'posted' as const,
+          cmdReceiptId: CMD_1,
+          journalEntryId: JRN_1,
+          draft: committedSnapshot,
+        };
+      }
+      return serverPosted
+        ? {
+            outcome: 'posted' as const,
+            cmdReceiptId: CMD_1,
+            journalEntryId: JRN_1,
+            draft: committedSnapshot,
+          }
+        : {outcome: 'draft' as const, revision: 1, draft: committedSnapshot};
+    });
+    const makeEmptyScreen = () => ({
+      ...makePage(draft),
+      drafts: [],
+      queueCount: 0,
+      queueEmptyConfirmed: true,
+      queueComplete: true,
+    });
     const api: PersonaTransport = {
-      shell: async () => ({active: null, destinations: [], orgId: ORG_A}),
+      shell: async () => ({active: null, destinations: [], orgId: activeSessionOrg}),
       activate: async () => {},
       screen: async () => {
         if (offline503) throw await problem(503, 'aifina.infra.upstream_unavailable', [], true);
-        return makePage(draft);
+        return serverPosted ? makeEmptyScreen() : makePage(draft);
       },
       search: async () => [],
       post,
-      reconcilePost: async (docId, _rev, key) => {
-        if (offline503) throw await problem(503, 'aifina.infra.upstream_unavailable', [], true);
-        expect(docId).toBe(DOC_1);
-        expect(key).toBe(draft.idempotencyKey);
-        return serverPosted
-          ? {outcome: 'posted', cmdReceiptId: CMD_1, journalEntryId: JRN_1}
-          : {outcome: 'draft', revision: 1, draft};
-      },
+      reconcilePost,
     };
 
+    window.history.replaceState(null, '', `/docs/primary/${DOC_1}`);
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(DetailSplitDocWorkbench, {
@@ -409,57 +435,87 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
     Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Post document')!.click();
     await vi.waitFor(() => expect(host.querySelector('[data-af-attempt-state="uncertain"]')).not.toBeNull());
     expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toContain(draft.idempotencyKey);
+    expect(reconcilePost).not.toHaveBeenCalled();
 
     // Refresh while still 503 keeps stored attempt intact.
     offline503 = true;
     host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
     await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="server"]')).not.toBeNull());
     expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toContain(draft.idempotencyKey);
+
+    // Session expires BEFORE reconciling the uncertain attempt -> clears sensitive client state.
+    offline503 = false;
+    window.dispatchEvent(new Event('aifina:session-expired'));
+    await flush();
+    expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toBeNull();
+    expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+    expect(host.querySelector('[data-af-attempt-doc]')).toBeNull();
+    expect(host.querySelector('[data-af-post-result]')).toBeNull();
+    expect(reconcilePost).not.toHaveBeenCalled();
     app.unmount();
 
-    // Remount after availability returns -> restores uncertain attempt and reconciles to posted with same key.
-    offline503 = false;
-    const host2 = document.createElement('div');
-    document.body.append(host2);
-    const app2 = createApp(DetailSplitDocWorkbench, {
-      page: makePage(draft),
+    // Negative check 1: another organization MUST NOT see ORG_A's receipt or lines.
+    activeSessionOrg = ORG_B;
+    const hostOtherOrg = document.createElement('div');
+    document.body.append(hostOtherOrg);
+    const appOtherOrg = createApp(DetailSplitDocWorkbench, {
+      page: {...makeEmptyScreen(), orgId: ORG_B},
+      api,
+      active: true,
+      orgId: ORG_B,
+      bookmark: () => {},
+    });
+    appOtherOrg.mount(hostOtherOrg);
+    await vi.waitFor(() => expect(hostOtherOrg.querySelector('[data-af-workbench-error="auth"]')).not.toBeNull());
+    expect(hostOtherOrg.querySelector('[data-af-post-result]')).toBeNull();
+    expect(hostOtherOrg.textContent).not.toContain(CMD_1);
+    expect(hostOtherOrg.textContent).not.toContain(JRN_1);
+    expect(hostOtherOrg.textContent).not.toContain('wh_2 / sku_2');
+    appOtherOrg.unmount();
+
+    // Negative check 2: unauthorized user in same org gets 403 -> zero leak.
+    activeSessionOrg = ORG_A;
+    sessionForbidden = true;
+    const hostForbidden = document.createElement('div');
+    document.body.append(hostForbidden);
+    const appForbidden = createApp(DetailSplitDocWorkbench, {
+      page: makeEmptyScreen(),
       api,
       active: true,
       orgId: ORG_A,
       bookmark: () => {},
     });
-    app2.mount(host2);
-    await flush();
-    expect(host2.querySelector('[data-af-attempt-state="uncertain"]')).not.toBeNull();
-    Array.from(host2.querySelectorAll('button')).find(b => b.textContent === 'Проверить результат')!.click();
-    await vi.waitFor(() => expect(host2.querySelector('[data-af-attempt-state="posted"]')).not.toBeNull());
-    expect(host2.textContent).toContain(CMD_1);
-    expect(host2.textContent).toContain(JRN_1);
-    expect(post).toHaveBeenCalledTimes(1);
+    appForbidden.mount(hostForbidden);
+    await vi.waitFor(() => expect(hostForbidden.querySelector('[data-af-workbench-error="auth"]')).not.toBeNull());
+    expect(hostForbidden.querySelector('[data-af-post-result]')).toBeNull();
+    expect(hostForbidden.textContent).not.toContain(CMD_1);
+    expect(hostForbidden.textContent).not.toContain('wh_2 / sku_2');
+    appForbidden.unmount();
 
-    // Session expiry clears client sessionStorage (no cross-user leak).
-    window.dispatchEvent(new Event('aifina:session-expired'));
-    await flush();
-    expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toBeNull();
-    expect(host2.querySelector('[data-af-detail-pane]')).toBeNull();
-    app2.unmount();
-
-    // Re-login into the same authorized org restores both lines from server without duplicate post.
+    // Re-login as the authorized user in ORG_A: server queue is EMPTY (already posted).
+    // Workbench reconciles route docId from server, shows receipt, journal, and both lines without re-posting.
+    sessionForbidden = false;
     const host3 = document.createElement('div');
     document.body.append(host3);
     const app3 = createApp(DetailSplitDocWorkbench, {
-      page: makePage(draft),
+      page: makeEmptyScreen(),
       api,
       active: true,
       orgId: ORG_A,
       bookmark: () => {},
     });
     app3.mount(host3);
-    await flush();
-    expect(host3.querySelector('[data-af-line-id="line_1"]')?.textContent).toContain('wh_1 / sku_1');
-    expect(host3.querySelector('[data-af-line-id="line_2"]')?.textContent).toContain('wh_2 / sku_2');
-    expect(host3.querySelector('[data-af-detail-total]')?.textContent).toContain('340,50 RUB');
+    await vi.waitFor(() => expect(host3.querySelector('[data-af-attempt-state="posted"]')).not.toBeNull());
+    expect(host3.querySelector('[data-af-doc-missing]')).toBeNull();
+    const resultEl = host3.querySelector(`[data-af-post-result="${DOC_1}"]`);
+    expect(resultEl).not.toBeNull();
+    expect(resultEl?.textContent).toContain(CMD_1);
+    expect(resultEl?.textContent).toContain(JRN_1);
+    expect(resultEl?.querySelector('[data-af-posted-line-id="line_1"]')?.textContent).toContain('wh_1 / sku_1');
+    expect(resultEl?.querySelector('[data-af-posted-line-id="line_2"]')?.textContent).toContain('wh_2 / sku_2');
+    expect(resultEl?.querySelector('[data-af-posted-total]')?.textContent).toContain('340,50 RUB');
     expect(post).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toBeNull();
     app3.unmount();
   });
 

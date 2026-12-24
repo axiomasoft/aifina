@@ -131,6 +131,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [inDetailViewRef,setInDetailView]=state<boolean>(initialDrafts.length>0);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [attemptsRef,setAttempts]=state<Record<string,PostAttempt>>(initialAttempts);
+  const [postedDraftsRef,setPostedDrafts]=state<Record<string,Draft>>({});
   const [reconcilingRef,setReconciling]=state<Record<string,boolean>>({});
   const [selectedResultRef,setSelectedResult]=state<string>('');
   const [paletteRef,setPalette]=state(false),[itemsRef,setItems]=state<Item[]>([]);
@@ -227,6 +228,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       ++supplierEpoch.value;
       setLineErrors({});
       setDirtyDraftIds({});
+      setPostedDrafts({});
       rejectedPostKeys.clear();
       setUnsavedOpen(false);
       setUnsavedDraft(createEmptyReceiptDraft());
@@ -350,6 +352,57 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       const found=incoming.find(d=>d.id===docId);
       if(!found){
+        // Before reporting disappearance, check if this document was already posted
+        // (e.g. session expired before reconciling an uncertain post attempt).
+        if(props.api.reconcilePost){
+          try{
+            const rec=await props.api.reconcilePost(docId, 0, '');
+            if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
+            if(rec.outcome==='posted'){
+              const recDraft=rec.draft;
+              if(org && recDraft?.orgId && recDraft.orgId!==org){
+                clearScopedData(true);
+                setErrorKind('auth');
+                setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+                return;
+              }
+              const journalEntryId=rec.journalEntryId ?? null;
+              const cmdReceiptId=rec.cmdReceiptId ?? '';
+              setAttempts(prev=>({
+                ...prev,
+                [docId]:{
+                  docId,
+                  orgId:recDraft?.orgId ?? org ?? '',
+                  revision:recDraft?.revision ?? 0,
+                  idempotencyKey:recDraft?.idempotencyKey ?? '',
+                  cmdId:recDraft?.cmdId ?? '',
+                  state:'posted',
+                  cmdReceiptId,
+                  journalEntryId,
+                  reason:'',
+                  requestId:'',
+                },
+              }));
+              if(recDraft){
+                setPostedDrafts(prev=>({...prev, [docId]:recDraft}));
+              }
+              setStatuses(s=>({...s, [docId]:['POSTED', journalEntryId].filter(Boolean).join(' ')}));
+              setSelectedResult(docId);
+              setMissingNotice('');
+              setPalette(false);
+              setLookup(false);
+              return;
+            }
+          }catch(recErr){
+            if(isAbortError(recErr)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
+            if(isAccessOrSchemaError(recErr)){
+              clearScopedData(true);
+              setErrorKind(isAuthProblem(recErr)?'auth':'schema');
+              setError(describeReadError(recErr));
+              return;
+            }
+          }
+        }
         // Document disappeared: do NOT auto-substitute another document and do NOT treat
         // a positional `after='=docId'` slice as proof of global queue emptiness.
         userSelectedDocRef.value=false;
@@ -515,6 +568,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   window.addEventListener('aifina:session-expired', onSessionExpired);
   window.addEventListener('pagehide', onReleaseEvent);
   window.addEventListener('popstate', onPopState);
+  const initialRouteDoc = readQueueRoute().docId;
+  if(
+    props.active
+    && initialRouteDoc
+    && !initialDrafts.some(d=>d.id===initialRouteDoc)
+    && !initialAttempts[initialRouteDoc]
+    && props.api.reconcilePost
+  ){
+    void openDraftById(initialRouteDoc, initialRouteDoc, false);
+  }
   onBeforeUnmount(() => {
     disposed=true;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
@@ -644,6 +707,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const blockingAttemptCount = countBlockingAttempts(attempts);
   const currentBlockedByAttempt = Boolean(current && attempts[current.id]);
   const selectedResult = !isAuthError && selectedResultId ? attempts[selectedResultId] : undefined;
+  const selectedPostedDraft = selectedResult && selectedResult.state==='posted'
+    ? postedDraftsRef.value[selectedResult.docId]
+    : undefined;
+  const selectedPostedTotal = selectedPostedDraft ? sumLineAmounts(selectedPostedDraft.lines) : null;
   const trimmedFilter = filter.trim();
   const hasFilter = trimmedFilter.length > 0;
   const emptyConfirmed = isQueueEmptyConfirmed(
@@ -1287,9 +1354,19 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       const result = await defaultReconcile(attempt);
       if(disposed || props.orgId!==org)return;
       if(result.outcome==='posted'){
+        if(org && result.draft?.orgId && result.draft.orgId!==org){
+          clearScopedData(true);
+          setErrorKind('auth');
+          setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+          return;
+        }
         const journalEntryId = result.journalEntryId ?? attempt.journalEntryId ?? null;
         const cmdReceiptId = result.cmdReceiptId ?? attempt.cmdReceiptId;
+        const restoredDraft = result.draft ?? attemptDrafts.get(docId);
         attemptDrafts.delete(docId);
+        if(restoredDraft){
+          setPostedDrafts(prev=>({...prev, [docId]:restoredDraft}));
+        }
         updateAttempts(prev=>({
           ...prev,
           [docId]:{
@@ -1649,6 +1726,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         <p>Документ: {selectedResult.docId}</p>
         {selectedResult.cmdReceiptId&&<p>Квитанция: {selectedResult.cmdReceiptId}</p>}
         <p>{selectedResult.journalEntryId?`Проводка: ${selectedResult.journalEntryId}`:'Проводки обновляются'}</p>
+        {selectedPostedDraft&&<div data-af-posted-lines={selectedResult.docId}>
+          {selectedPostedDraft.lines.map(l=>{
+            const res = safeResourcesOf(selectedPostedDraft)[l.id];
+            return <p key={l.id} data-af-posted-line-id={l.id}>
+              <span>{l.id} {formatMoneyDto(parseMoneyDto(l.amount))}{l.description?` · ${l.description}`:''}</span>
+              <span> · {res?.warehouseId ? `${res.warehouseId} / ${res.itemVariantId}` : 'без склада'}</span>
+            </p>;
+          })}
+          {selectedPostedTotal&&<strong data-af-posted-total={selectedPostedTotal.minor}>Итого: {formatMoneyDto(selectedPostedTotal)}</strong>}
+        </div>}
       </aside>}
     </section>}
     {isAuthError&&attemptEntries.length>0&&<p role="status" data-af-attempts-hidden="1">Сведения об отправленных операциях скрыты до подтверждения доступа.</p>}
