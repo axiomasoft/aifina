@@ -8,7 +8,7 @@ use aifina_ports::{CommandEnvelope, CommandReceipt, QueryPage};
 use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const DRAFTS: &str = "docs.workbench.drafts";
 pub(crate) const SEARCH: &str = "docs.workbench.search";
@@ -271,7 +271,10 @@ impl Edit {
         }
         let payload = json!({"docId":d["id"], "expectedDraftRevision":d["revision"],"resources":d["resources"]});
         let body = canonicalize_jcs_string(&payload).map_err(invalid)?;
-        let post = serde_json::from_str(&body).map_err(invalid)?;
+        let post: crate::storage::Post = serde_json::from_str(&body).map_err(invalid)?;
+        if post.expected_draft_revision < 0 {
+            return Err(invalid("negative draft revision"));
+        }
         let binding = PostBinding::new(org, &key, &body, &post)?;
         Ok((
             binding,
@@ -285,9 +288,26 @@ impl Edit {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Pending {
     binding: PostBinding,
     edit: Edit,
+    /// Optional tamper-detection digest over the frozen draft and cursor state.
+    /// Absent in legacy checkpoints, which still pass binding and scope verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    intent_digest: Option<String>,
+}
+
+fn intent_digest(
+    org: &OrgId,
+    binding: &PostBinding,
+    edit: &Edit,
+) -> Result<String, ProblemDetails> {
+    jcs_sha256_hex(&(crate::storage::POST, org, &binding.request_digest, edit)).map_err(invalid)
+}
+
+fn key_conflict(detail: &'static str) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.idempotency.payload_mismatch", detail).with_status(409)
 }
 
 /// Pending work is independent of page eviction, focus and delivery order.
@@ -299,6 +319,9 @@ pub struct PendingPosts {
     // Completed drafts disappear from the server page on reload. Retain their
     // receipt IDs only for this session, to suppress clicks from stale page loads.
     posted: BTreeMap<DocumentId, CommandReceiptId>,
+    // Active, acknowledged, and rejected keys seen in this session so a changed
+    // amount or another document never reuses a previous idempotency key.
+    used_keys: BTreeSet<String>,
 }
 
 impl PendingPosts {
@@ -308,12 +331,13 @@ impl PendingPosts {
             org: org.clone(),
             pending: BTreeMap::new(),
             posted: BTreeMap::new(),
+            used_keys: BTreeSet::new(),
         }
     }
 
     /// Only a new submission advances the ring. Retry and duplicate clicks never advance it.
     pub fn submit(&mut self, edit: Edit) -> Result<bool, ProblemDetails> {
-        let (binding, _) = edit.request(&self.org)?;
+        let (binding, env) = edit.request(&self.org)?;
         if self.posted.contains_key(&binding.aggregate_id) {
             return Ok(false);
         }
@@ -322,7 +346,18 @@ impl PendingPosts {
         else {
             return Ok(false);
         };
-        slot.insert(Pending { binding, edit });
+        if self.used_keys.contains(&env.idempotency_key) {
+            return Err(key_conflict(
+                "Idempotency key is already bound to another attempt",
+            ));
+        }
+        let digest = intent_digest(&self.org, &binding, &edit)?;
+        self.used_keys.insert(env.idempotency_key);
+        slot.insert(Pending {
+            binding,
+            edit,
+            intent_digest: Some(digest),
+        });
         Ok(true)
     }
 
@@ -334,14 +369,24 @@ impl PendingPosts {
     /// Reject mismatched scope, revision, request or document before offering a replay.
     pub fn resume(org: &OrgId, raw: &str) -> Result<Self, ProblemDetails> {
         scan_json_strict(raw.as_bytes()).map_err(invalid)?;
-        let posts = Self {
+        let mut posts = Self {
             pending: serde_json::from_str(raw).map_err(invalid)?,
             ..Self::new(org)
         };
         for (id, p) in &posts.pending {
-            let (check, _) = p.edit.request(org)?;
+            let (check, env) = p.edit.request(org)?;
             if check != p.binding || id != &check.aggregate_id {
                 return Err(invalid("invalid pending post"));
+            }
+            if let Some(expected) = &p.intent_digest
+                && intent_digest(org, &p.binding, &p.edit)? != *expected
+            {
+                return Err(key_conflict("Stored pending intent does not match digest"));
+            }
+            if !posts.used_keys.insert(env.idempotency_key) {
+                return Err(key_conflict(
+                    "Duplicate idempotency key in pending checkpoint",
+                ));
             }
         }
         Ok(posts)

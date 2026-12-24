@@ -144,3 +144,197 @@ fn native_replay_cannot_project_an_unrelated_receipt() -> Result<(), Box<dyn std
     }
     Ok(())
 }
+
+fn two_line_receipt_edit(
+    org: &str,
+    doc_id: &str,
+    cmd_id: &str,
+    second_minor: &str,
+    revision: i64,
+) -> Edit {
+    Edit::capture(
+        json!({
+            "id": doc_id,
+            "orgId": org,
+            "cmdId": cmd_id,
+            "idempotencyKey": format!("post-{cmd_id}"),
+            "ocrBoxes": [{"field": "doc_number", "bounds": [4, 8, 90, 30]}],
+            "number": "UPD-340",
+            "revision": revision,
+            "lines": [
+                {"id": "lin_00000000000000000000000001", "amount": {"minor": "10000", "currency": "RUB"}},
+                {"id": "lin_00000000000000000000000002", "amount": {"minor": second_minor, "currency": "RUB"}}
+            ],
+            "resources": {
+                "lin_00000000000000000000000001": {
+                    "scopeKind": "STOCK_SKU",
+                    "warehouseId": "whs_00000000000000000000000001",
+                    "itemVariantId": "sku_00000000000000000000000001"
+                },
+                "lin_00000000000000000000000002": {
+                    "scopeKind": "STOCK_SKU",
+                    "warehouseId": "whs_00000000000000000000000002",
+                    "itemVariantId": "sku_00000000000000000000000002"
+                }
+            }
+        }),
+        Some(0),
+        [0, 3],
+    )
+}
+
+#[test]
+fn frozen_intent_blocks_tampering_and_old_key_reuse_for_new_sum()
+-> Result<(), Box<dyn std::error::Error>> {
+    let org = OrgId::parse(ORG)?;
+    let a = DocumentId::parse(A)?;
+    let old_cmd = "cmd_00000000000000000000000011";
+    let old_key = format!("post-{old_cmd}");
+    let mut pending = PendingPosts::new(&org);
+
+    // Negative draft revision is rejected before freezing.
+    let neg = two_line_receipt_edit(ORG, A, old_cmd, "24050", -1);
+    let neg_err = pending.submit(neg).err().ok_or("negative rev")?;
+    assert_eq!(
+        (neg_err.status, neg_err.code.as_str()),
+        (400, "aifina.validation.invalid_payload")
+    );
+
+    // Freeze two lines (100.00 + 240.50 = 340.50 RUB) with two distinct warehouses.
+    let original = two_line_receipt_edit(ORG, A, old_cmd, "24050", 1);
+    assert!(pending.submit(original)?);
+    let disk = pending.checkpoint()?;
+    let frozen_cmd = pending.command(&a)?;
+    assert_eq!(frozen_cmd.idempotency_key, old_key);
+    assert_eq!(
+        frozen_cmd.payload["resources"]["lin_00000000000000000000000001"]["warehouseId"],
+        "whs_00000000000000000000000001"
+    );
+    assert_eq!(
+        frozen_cmd.payload["resources"]["lin_00000000000000000000000002"]["warehouseId"],
+        "whs_00000000000000000000000002"
+    );
+
+    // Tampered draft amount (240.50 -> 235.50 = 335.50 RUB) inside checkpoint is rejected.
+    let tampered = disk.replace("\"24050\"", "\"23550\"");
+    assert_ne!(tampered, disk);
+    let err = PendingPosts::resume(&org, &tampered)
+        .err()
+        .ok_or("tampered amount")?;
+    assert_eq!(
+        (err.status, err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // Legacy checkpoint without intentDigest remains readable.
+    let mut legacy_val: serde_json::Value = serde_json::from_str(&disk)?;
+    legacy_val[A]
+        .as_object_mut()
+        .ok_or("entry")?
+        .remove("intentDigest");
+    let legacy_raw = serde_json::to_string(&legacy_val)?;
+    let mut resumed = PendingPosts::resume(&org, &legacy_raw)?;
+    assert_eq!(resumed.command(&a)?.idempotency_key, old_key);
+
+    // While pending, a changed sum (335.50) cannot replace or steal the frozen attempt.
+    assert!(!resumed.submit(two_line_receipt_edit(ORG, A, old_cmd, "23550", 1))?);
+    assert_eq!(resumed.command(&a)?.idempotency_key, old_key);
+
+    // Another document cannot reuse an active pending key.
+    let reused_err = resumed
+        .submit(two_line_receipt_edit(ORG, B, old_cmd, "23550", 1))
+        .err()
+        .ok_or("reused pending key")?;
+    assert_eq!(
+        (reused_err.status, reused_err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // Duplicate idempotency keys across two validly-bound checkpoint entries fail closed.
+    let mut dup_val: serde_json::Value = serde_json::from_str(&disk)?;
+    let mut second_entry = dup_val[A].clone();
+    let payload_b = json!({
+        "docId": B,
+        "expectedDraftRevision": 1,
+        "resources": second_entry["edit"]["draft"]["resources"]
+    });
+    let body_b = aifina_core::canonicalize_jcs_string(&payload_b)?;
+    let digest_b = aifina_core::jcs_sha256_hex(&("docs.post_primary", ORG, &old_key, &body_b))?;
+    second_entry["binding"]["aggregateId"] = json!(B);
+    second_entry["binding"]["requestDigest"] = json!(digest_b);
+    second_entry["edit"]["draft"]["id"] = json!(B);
+    second_entry
+        .as_object_mut()
+        .ok_or("dup")?
+        .remove("intentDigest");
+    dup_val[B] = second_entry;
+    let dup_err = PendingPosts::resume(&org, &serde_json::to_string(&dup_val)?)
+        .err()
+        .ok_or("dup key")?;
+    assert_eq!(
+        (dup_err.status, dup_err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // Reconstruct the binding digest to emit a matching definitive 422 rejection.
+    let mut restored = PendingPosts::resume(&org, &disk)?;
+    let digest = legacy_val[A]["binding"]["requestDigest"]
+        .as_str()
+        .ok_or("digest")?;
+    let problem =
+        ProblemDetails::from_code("aifina.validation.invalid_payload", "Missing warehouse")
+            .with_status(422)
+            .with_retryable(false)
+            .with_instance(format!("urn:sha256:{digest}"))
+            .with_violations(vec![ProblemViolation {
+                field: "/resources/lin_00000000000000000000000002".into(),
+                code: "invalid_dimension".into(),
+                message: "Warehouse required".into(),
+            }]);
+    let after_reject = restored
+        .reject(&a, &problem)
+        .ok_or("reject should release")?;
+    let new_key = after_reject.draft()["idempotencyKey"]
+        .as_str()
+        .ok_or("new key")?
+        .to_owned();
+    assert_ne!(new_key, old_key);
+
+    // New sum (335.50) attempting to reuse the retired key is blocked with 409.
+    let retired_err = restored
+        .submit(two_line_receipt_edit(ORG, A, old_cmd, "23550", 1))
+        .err()
+        .ok_or("retired key reused")?;
+    assert_eq!(
+        (retired_err.status, retired_err.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+
+    // Freshly rotated key succeeds and blocks reuse by another document after acknowledge.
+    assert!(restored.submit(after_reject)?);
+    let new_cmd = restored.command(&a)?;
+    let new_cmd_id = new_cmd
+        .idempotency_key
+        .strip_prefix("post-")
+        .ok_or("prefix")?
+        .to_owned();
+    let fresh_disk = restored.checkpoint()?;
+    let fresh_val: serde_json::Value = serde_json::from_str(&fresh_disk)?;
+    let fresh_digest = fresh_val[A]["binding"]["requestDigest"]
+        .as_str()
+        .ok_or("fresh digest")?;
+    let ack = receipt(A, fresh_digest);
+    // Foreign receipt (wrong doc B) cannot acknowledge A.
+    assert!(!restored.acknowledge(&a, &receipt(B, fresh_digest)));
+    assert!(restored.acknowledge(&a, &ack));
+    assert_eq!(restored.posted(&a), Some(&ack.cmd_receipt_id));
+    let posted_reuse = restored
+        .submit(two_line_receipt_edit(ORG, B, &new_cmd_id, "23550", 1))
+        .err()
+        .ok_or("posted key reused")?;
+    assert_eq!(
+        (posted_reuse.status, posted_reuse.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+    Ok(())
+}
