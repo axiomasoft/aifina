@@ -9,7 +9,8 @@ mod journal_host;
 include!("support/primary_sqlite.rs");
 use aifina_core::CommandReceiptId;
 use aifina_docs::workbench::{IntentScope, PendingPosts};
-use aifina_ports::{CommandReceipt, QueryRequest, SemanticQuery};
+use aifina_ports::{CommandEnvelope, QueryRequest, SemanticQuery};
+use std::io::Write;
 
 const R_DOC: &str = "doc_00000000000000000000000041";
 const R_LINE_1: &str = "lin_00000000000000000000000041";
@@ -184,6 +185,141 @@ async fn assert_empty_doc(h: &Native) -> Res {
     Ok(())
 }
 
+fn write_durable_file(path: &std::path::Path, bytes: &[u8]) -> Res {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Separate OS process recovery helper for K5 (invoked by the parent test with zero shared memory).
+#[tokio::test]
+async fn k5_child_process_recovery_helper() -> Res {
+    let Ok(state_dir) = std::env::var("AIFINA_K5_RECOVERY_DIR") else {
+        return Ok(());
+    };
+    let state_path = std::path::Path::new(&state_dir);
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(state_path.join("recovery_meta.json"))?)?;
+    let dir = meta["dir"].as_str().ok_or("missing dir")?.to_owned();
+    let org_str = meta["org"].as_str().ok_or("missing org")?.to_owned();
+    let seal = meta["seal"].as_str().ok_or("missing seal")?.to_owned();
+    let org = OrgId::parse(&org_str)?;
+    let doc_id = DocumentId::parse(R_DOC)?;
+    let disk_checkpoint = std::fs::read_to_string(state_path.join("intent.checkpoint.json"))?;
+
+    let scope = IntentScope::new("desktop-sqlite", &dir, org.clone(), "accountant-1")?;
+    let foreign_scope = IntentScope::new("desktop-sqlite", &dir, org.clone(), "accountant-2")?;
+    assert_eq!(
+        PendingPosts::resume_scoped(&foreign_scope, &disk_checkpoint)
+            .err()
+            .ok_or("foreign scope must be rejected in child process")?
+            .status,
+        403
+    );
+    assert_eq!(
+        PendingPosts::resume(&org, &disk_checkpoint)
+            .err()
+            .ok_or("unscoped resume must be rejected in child process")?
+            .status,
+        403
+    );
+
+    let mut resumed = PendingPosts::resume_scoped(&scope, &disk_checkpoint)?;
+    let replay_cmd = resumed.create_command(&doc_id)?;
+    assert_eq!(replay_cmd.command_key, "docs.create_primary");
+    assert_eq!(replay_cmd.idempotency_key, CREATE_KEY);
+
+    let mut h = Native {
+        org: org.clone(),
+        core: Some(
+            open_local_core(
+                dir,
+                org.to_string(),
+                "in_memory_empty_test".into(),
+                KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+                seal,
+            )
+            .await?,
+        ),
+        dir: meta["dir"].as_str().unwrap_or_default().to_owned(),
+        seal: meta["seal"].as_str().unwrap_or_default().to_owned(),
+    };
+    let (_, commands, reads, ctx) = h.handle().settlement_ports();
+    let owner = ctx?;
+    // Replay directly through CommandBus so acknowledge_create validates the real CommandReceipt.
+    let real_receipt = commands
+        .dispatch(
+            &owner,
+            CommandEnvelope {
+                command_key: replay_cmd.command_key,
+                idempotency_key: format!("metadata-contract-{}", replay_cmd.idempotency_key),
+                payload: replay_cmd.payload,
+            },
+        )
+        .await
+        .map_err(|e| format!("child replay failed: {e:?}"))?;
+    assert!(real_receipt.idempotency_replayed);
+    assert_eq!(real_receipt.data["aggregateId"].as_str(), Some(R_DOC));
+    assert!(
+        resumed.acknowledge_create(&doc_id, &real_receipt),
+        "real CommandReceipt from CommandBus must satisfy acknowledge_create"
+    );
+    assert_eq!(
+        resumed.created(&doc_id).map(CommandReceiptId::as_str),
+        Some(real_receipt.cmd_receipt_id.as_str())
+    );
+
+    let draft_page = reads
+        .execute(
+            &owner,
+            QueryRequest {
+                view_key: "docs.workbench.drafts".into(),
+                filters: json!({"id": format!("={R_DOC}")}),
+                cursor: None,
+                limit: 3,
+            },
+        )
+        .await?
+        .data;
+    assert_eq!(draft_page["items"][0]["id"], R_DOC);
+    assert_eq!(draft_page["items"][0]["revision"], 1);
+    assert_eq!(
+        draft_page["items"][0]["resources"],
+        two_line_resources(WH_2)
+    );
+    assert_eq!(
+        draft_page["items"][0]["lines"],
+        json!([
+            {"id": R_LINE_1, "amount": {"minor": "10000", "currency": "RUB"}},
+            {"id": R_LINE_2, "amount": {"minor": "24050", "currency": "RUB"}}
+        ])
+    );
+    let doc_data = reads
+        .execute(
+            &owner,
+            QueryRequest {
+                view_key: "docs.primary".into(),
+                filters: json!({"id": R_DOC}),
+                cursor: None,
+                limit: 1,
+            },
+        )
+        .await?
+        .data;
+    assert_eq!(doc_data["header"]["totals"]["gross"]["minor"], "34050");
+    assert_eq!(doc_data["lines"].as_array().map(Vec::len), Some(2));
+    drop(reads);
+
+    assert_eq!(count_doc_effects(&h).await?, (1, 1, 2, 1, 0));
+    write_durable_file(
+        &state_path.join("recovered_receipt.txt"),
+        real_receipt.cmd_receipt_id.as_str().as_bytes(),
+    )?;
+    h.close().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let (root, mut h) = start_two_line().await?;
@@ -191,19 +327,29 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let scope = IntentScope::new("desktop-sqlite", &h.dir, h.org.clone(), "accountant-1")?;
     let foreign_scope = IntentScope::new("desktop-sqlite", &h.dir, h.org.clone(), "accountant-2")?;
 
-    // 0. Freeze F04 create intent and persist checkpoint BEFORE transmission.
+    // 0. Freeze F04 create intent and persist checkpoint DURABLY TO DISK BEFORE transmission.
     let mut recovery = PendingPosts::new_scoped(scope.clone())?;
     assert!(recovery.submit_create(CREATE_KEY, &two_line_create_body(24_050), Some(0), [0, 0])?);
     let checkpoint = recovery.checkpoint()?;
+    let checkpoint_path = root.path().join("intent.checkpoint.json");
+    write_durable_file(&checkpoint_path, checkpoint.as_bytes())?;
+    let meta_path = root.path().join("recovery_meta.json");
+    write_durable_file(
+        &meta_path,
+        serde_json::to_vec(&json!({"dir": h.dir, "org": h.org, "seal": h.seal}))?.as_slice(),
+    )?;
     let frozen_cmd = recovery.create_command(&doc_id)?;
     assert_eq!(frozen_cmd.idempotency_key, CREATE_KEY);
+    // Drop in-memory recovery object so subsequent recovery MUST read from disk.
+    drop(recovery);
+    let disk_checkpoint = std::fs::read_to_string(&checkpoint_path)?;
     // Foreign actor cannot resume the scoped checkpoint.
-    let foreign_err = PendingPosts::resume_scoped(&foreign_scope, &checkpoint)
+    let foreign_err = PendingPosts::resume_scoped(&foreign_scope, &disk_checkpoint)
         .err()
         .ok_or("foreign scope must be rejected")?;
     assert_eq!(foreign_err.status, 403);
     // Unscoped resume is also refused for a scoped checkpoint.
-    let unscoped_err = PendingPosts::resume(&h.org, &checkpoint)
+    let unscoped_err = PendingPosts::resume(&h.org, &disk_checkpoint)
         .err()
         .ok_or("unscoped resume must be rejected")?;
     assert_eq!(unscoped_err.status, 403);
@@ -233,21 +379,11 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     assert_empty_doc(&h).await?;
     assert_eq!(count_doc_effects(&h).await?, (0, 0, 0, 0, 0));
 
-    // Rollback boundary A (before commit): snapshot copy stays completely clean with 0 effects.
+    // Rollback boundary A (before commit): snapshot copy stays completely clean under query_only fence.
     let pre_commit_dir = root.path().join("rollback_pre_commit");
     h.close().await?;
     copy_store_dir(&h.dir, &pre_commit_dir)?;
-    h.core = Some(
-        open_local_core(
-            h.dir.clone(),
-            h.org.to_string(),
-            "in_memory_empty_test".into(),
-            KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-            h.seal.clone(),
-        )
-        .await?,
-    );
-    let mut pre_copy = Native {
+    let pre_copy = Native {
         org: h.org.clone(),
         core: Some(
             open_local_core(
@@ -262,11 +398,43 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         dir: pre_commit_dir.to_string_lossy().into_owned(),
         seal: h.seal.clone(),
     };
-    assert_eq!(count_doc_effects(&pre_copy).await?, (0, 0, 0, 0, 0));
-    pre_copy.close().await?;
+    {
+        let (pre_host, _, _, _) = pre_copy.handle().settlement_ports();
+        let tx = pre_host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        conn.execute_batch("PRAGMA query_only = ON;")?;
+        assert!(
+            conn.execute(
+                "INSERT INTO doc_header(org_id,id) VALUES (?1,?2)",
+                [h.org.as_str(), R_DOC],
+            )
+            .is_err(),
+            "query_only pre-commit rollback copy must reject writes"
+        );
+        let cnt: i64 = conn.query_row(
+            "SELECT count(*) FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), R_DOC],
+            |r| r.get(0),
+        )?;
+        assert_eq!(cnt, 0);
+    }
+    // Drop read-only handle without toggling query_only OFF (WAL checkpoint is a write).
+    drop(pre_copy);
 
-    // 2. K5: Dispatch frozen F04 intent, DROP the response after commit, CLOSE host, then REOPEN.
-    let resumed_before_drop = PendingPosts::resume_scoped(&scope, &checkpoint)?;
+    // Reopen primary store for step 2.
+    h.core = Some(
+        open_local_core(
+            h.dir.clone(),
+            h.org.to_string(),
+            "in_memory_empty_test".into(),
+            KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+            h.seal.clone(),
+        )
+        .await?,
+    );
+
+    // 2. K5: Dispatch frozen F04 intent read from disk, DROP the response after commit, CLOSE host.
+    let resumed_before_drop = PendingPosts::resume_scoped(&scope, &disk_checkpoint)?;
     let attempt_cmd = resumed_before_drop.create_command(&doc_id)?;
     assert_eq!(attempt_cmd.command_key, "docs.create_primary");
     let (dropped_receipt, dropped_replayed, dropped_id) = h
@@ -279,7 +447,7 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         .map_err(|e| format!("{e:?}"))?;
     assert!(!dropped_replayed);
     assert_eq!(dropped_id, R_DOC);
-    // Simulate client losing the response before acknowledging and closing the process/host.
+    // Simulate client losing the response before acknowledging and terminating the OS process.
     let lost_receipt_id = dropped_receipt;
     h.close().await?;
 
@@ -287,7 +455,22 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let post_commit_dir = root.path().join("rollback_post_commit");
     copy_store_dir(&h.dir, &post_commit_dir)?;
 
-    // Reopen host and resume F04 checkpoint WITHOUT knowing the lost receipt.
+    // Spawn a brand-new OS process with zero prior memory to recover strictly from disk checkpoint.
+    let child_out = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "k5_child_process_recovery_helper", "--nocapture"])
+        .env("AIFINA_K5_RECOVERY_DIR", root.path())
+        .output()?;
+    assert!(
+        child_out.status.success(),
+        "child process recovery failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&child_out.stdout),
+        String::from_utf8_lossy(&child_out.stderr)
+    );
+    let create_receipt = std::fs::read_to_string(root.path().join("recovered_receipt.txt"))?;
+    CommandReceiptId::parse(&create_receipt)?;
+    assert_eq!(create_receipt, lost_receipt_id);
+
+    // Reopen primary host after child process finished for concurrency, rollback transfer, and K6 checks.
     h.core = Some(
         open_local_core(
             h.dir.clone(),
@@ -297,40 +480,6 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
             h.seal.clone(),
         )
         .await?,
-    );
-    let mut resumed_after_restart = PendingPosts::resume_scoped(&scope, &checkpoint)?;
-    let replay_cmd = resumed_after_restart.create_command(&doc_id)?;
-    assert_eq!(replay_cmd.idempotency_key, CREATE_KEY);
-    assert_eq!(replay_cmd.payload, attempt_cmd.payload);
-
-    // Replay recovered F04 command after restart -> exact same receipt, replayed=true, 1 DRAFT.
-    assert_eq!(replay_cmd.command_key, "docs.create_primary");
-    let (create_receipt, replayed_after_close, created_id) = h
-        .send(Call::new(
-            "docs.create_primary",
-            &replay_cmd.idempotency_key,
-            replay_cmd.payload.clone(),
-        ))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    CommandReceiptId::parse(&create_receipt)?;
-    assert!(replayed_after_close);
-    assert_eq!(create_receipt, lost_receipt_id);
-    assert_eq!(created_id, R_DOC);
-    assert!(resumed_after_restart.acknowledge_create(
-        &doc_id,
-        &CommandReceipt {
-            cmd_receipt_id: CommandReceiptId::parse(&create_receipt)?,
-            status_code: 200,
-            data: json!({"aggregateId": created_id, "orgId": h.org}),
-            idempotency_replayed: replayed_after_close,
-        },
-    ));
-    assert_eq!(
-        resumed_after_restart
-            .created(&doc_id)
-            .map(CommandReceiptId::as_str),
-        Some(create_receipt.as_str())
     );
 
     // Verify concurrent duplicate delivery with same key still yields only 1 receipt & 1 DRAFT.
@@ -349,8 +498,9 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     );
     assert_eq!((ida.as_str(), idb.as_str()), (R_DOC, R_DOC));
 
-    // Verify rollback copy B preserves accepted DRAFT|1|34050, 2 lines, 1 receipt, 0 movements under query_only fence.
-    let mut post_copy = Native {
+    // Verify rollback copy B with query_only kept ON throughout ALL reconciliation reads (never turned OFF),
+    // then transfer accepted state into a reconciled rollback copy and re-read via docs.primary + workbench.
+    let post_copy = Native {
         org: h.org.clone(),
         core: Some(
             open_local_core(
@@ -365,10 +515,8 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         dir: post_commit_dir.to_string_lossy().into_owned(),
         seal: h.seal.clone(),
     };
-    assert_eq!(count_doc_effects(&post_copy).await?, (1, 1, 2, 1, 0));
     {
-        let (copy_host, _, copy_reads, copy_ctx) = post_copy.handle().settlement_ports();
-        let copy_owner = copy_ctx?;
+        let (copy_host, _, _, _) = post_copy.handle().settlement_ports();
         let tx = copy_host.begin_immediate_write().await?;
         let conn = tx.conn()?;
         conn.execute_batch("PRAGMA query_only = ON;")?;
@@ -386,12 +534,68 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
             |r| r.get(0),
         )?;
         assert_eq!(state, "DRAFT|1|34050");
-        conn.execute_batch("PRAGMA query_only = OFF;")?;
-        drop(tx);
-        // Predecessor single-document reader still reads the accepted DRAFT cleanly.
-        let doc_json = copy_reads
+        let ext_raw: String = conn.query_row(
+            "SELECT CAST(ext AS TEXT) FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), R_DOC],
+            |r| r.get(0),
+        )?;
+        let ext_val: Value = serde_json::from_str(&ext_raw)?;
+        assert_eq!(ext_val["resources"], two_line_resources(WH_2));
+        let receipt_row: String = conn.query_row(
+            "SELECT cmd_receipt_id||'|'||idempotency_key FROM local_cmd_receipt WHERE org_id=?1 AND command_type='docs.create_primary'",
+            [h.org.as_str()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            receipt_row,
+            format!("{create_receipt}|metadata-contract-{CREATE_KEY}")
+        );
+        let line_rows: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT line_no||'|'||id||'|'||gross_minor FROM doc_primary_line WHERE org_id=?1 AND document_id='{R_DOC}' ORDER BY line_no"
+            ))?
+            .query_map([h.org.as_str()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(
+            line_rows,
+            [format!("1|{R_LINE_1}|10000"), format!("2|{R_LINE_2}|24050"),]
+        );
+        let moves_cnt: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM accum_generic_movement WHERE org_id=?1 AND recorder_doc_id='{R_DOC}'"),
+            [h.org.as_str()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(moves_cnt, 0);
+        // NOTE: PRAGMA query_only stays ON; tx is dropped without committing or flipping query_only OFF.
+    }
+    // Drop read-only handle without toggling query_only OFF (WAL checkpoint is a write).
+    drop(post_copy);
+
+    // Reconciled rollback target: copy frozen state after halting new ops and verify via standard readers.
+    let reconciled_dir = root.path().join("rollback_reconciled");
+    copy_store_dir(&post_commit_dir.to_string_lossy(), &reconciled_dir)?;
+    let mut reconciled = Native {
+        org: h.org.clone(),
+        core: Some(
+            open_local_core(
+                reconciled_dir.to_string_lossy().into_owned(),
+                h.org.to_string(),
+                "in_memory_empty_test".into(),
+                KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+                h.seal.clone(),
+            )
+            .await?,
+        ),
+        dir: reconciled_dir.to_string_lossy().into_owned(),
+        seal: h.seal.clone(),
+    };
+    assert_eq!(count_doc_effects(&reconciled).await?, (1, 1, 2, 1, 0));
+    {
+        let (_, _, rec_reads, rec_ctx) = reconciled.handle().settlement_ports();
+        let rec_owner = rec_ctx?;
+        let doc_json = rec_reads
             .execute(
-                &copy_owner,
+                &rec_owner,
                 QueryRequest {
                     view_key: "docs.primary".into(),
                     filters: json!({"id": R_DOC}),
@@ -403,8 +607,21 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
             .data;
         assert_eq!(doc_json["header"]["totals"]["gross"]["minor"], "34050");
         assert_eq!(doc_json["lines"].as_array().map(Vec::len), Some(2));
+        let wb_json = rec_reads
+            .execute(
+                &rec_owner,
+                QueryRequest {
+                    view_key: "docs.workbench.drafts".into(),
+                    filters: json!({"id": format!("={R_DOC}")}),
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .await?
+            .data;
+        assert_eq!(wb_json["items"][0]["resources"], two_line_resources(WH_2));
     }
-    post_copy.close().await?;
+    reconciled.close().await?;
 
     // 3. Find by number, verify 1 DRAFT at 34050, 2 lines, 2 warehouses, 0 movements.
     let (_, _, reads, ctx) = h.handle().settlement_ports();
