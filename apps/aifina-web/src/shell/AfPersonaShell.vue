@@ -297,7 +297,8 @@ let paletteRequestSeq=0;
 let paletteContextEpoch=0;
 let paletteAbort:AbortController|null=null;
 function isModuleEpochActive(moduleId:string,expectedVersion?:number):boolean {
-  return registry.value.isModuleActive(moduleId,expectedVersion);
+  const reg=registry.value as unknown as {isModuleActive?:(id:string,ver?:number)=>boolean};
+  return typeof reg.isModuleActive==='function'?reg.isModuleActive(moduleId,expectedVersion):true;
 }
 function openGlobalPalette(){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!page.value)return;
@@ -424,6 +425,33 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
   paletteSelectedKey.value=item.key;
   paletteFocusTargetKey.value=item.key;
   if(item.kind==='command'){
+    if(item.moduleId){
+      if(!isModuleEpochActive(item.moduleId,item.moduleVersion)){
+        extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+        paletteStatus.value='error';
+        paletteError.value=EXTENSION_DISABLED_MESSAGE;
+        paletteFocusTargetKey.value='';
+        void runGlobalSearch(paletteQuery.value,undefined,true);
+        return;
+      }
+      const matchedPlugin=plugins.value.find(
+        c=>c.moduleId===item.moduleId
+          && (item.moduleVersion===undefined || c.generation===item.moduleVersion)
+          && registry.value.active(c),
+      );
+      if(matchedPlugin){
+        for(const [chord,prev] of shortcutBindings.entries()){
+          if(prev.moduleId===matchedPlugin.moduleId && prev.generation!==matchedPlugin.generation){
+            shortcutBindings.delete(chord);
+          }
+        }
+        domain.value=matchedPlugin.extensionUlid;
+        bindActiveExtension(matchedPlugin);
+        paletteOpen.value=false;
+        paletteReturnActive.value=true;
+        return;
+      }
+    }
     if(item.routeKey==='reports' && allowedSections.includes('reports')){
       paletteOpen.value=false;
       paletteReturnActive.value=true;
@@ -1407,6 +1435,63 @@ watch(page,async current=>{
   }
 });
 const extension=computed(()=>plugins.value.find(c=>c.extensionUlid===domain.value));
+const activeExtensionBinding=shallowRef<{moduleId:string;generation:number;extensionUlid:string}|null>(null);
+const shortcutBindings=new Map<string,{moduleId:string;generation:number;extensionUlid:string}>();
+const extensionNotice=ref('');
+function bindActiveExtension(c:Contribution){
+  activeExtensionBinding.value={moduleId:c.moduleId,generation:c.generation,extensionUlid:c.extensionUlid};
+  extensionNotice.value='';
+}
+function clearExtensionPanelIfStale(){
+  const activeBinding=activeExtensionBinding.value;
+  if(activeBinding){
+    const stillMatches=plugins.value.some(
+      c=>c.moduleId===activeBinding.moduleId
+        && c.generation===activeBinding.generation
+        && c.extensionUlid===activeBinding.extensionUlid
+        && registry.value.active(c),
+    );
+    if(!stillMatches){
+      domain.value='';
+      activeExtensionBinding.value=null;
+      extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+      if(actionResult.value?.receiver==='extension')actionResult.value=null;
+    }
+  } else if(domain.value && !plugins.value.some(c=>c.extensionUlid===domain.value && registry.value.active(c))){
+    domain.value='';
+    extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+    if(actionResult.value?.receiver==='extension')actionResult.value=null;
+  }
+  if(selected.value && !registry.value.active(selected.value)){
+    selected.value=undefined;
+    extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+    if(actionResult.value?.receiver==='extension')actionResult.value=null;
+  }
+  if(paletteItems.value.some(i=>i.moduleId && !isModuleEpochActive(i.moduleId,i.moduleVersion))){
+    paletteAbort?.abort();
+    paletteRequestSeq++;
+    paletteContextEpoch++;
+    paletteItems.value=paletteItems.value.filter(i=>!i.moduleId || isModuleEpochActive(i.moduleId,i.moduleVersion));
+    paletteNextCursor.value=null;
+    if(paletteStatus.value==='ok' && paletteItems.value.length===0)paletteStatus.value='empty';
+  }
+}
+watch([plugins,toolbar,extra],()=>{clearExtensionPanelIfStale();});
+watch(domain,next=>{
+  if(!next){
+    activeExtensionBinding.value=null;
+    return;
+  }
+  const found=plugins.value.find(c=>c.extensionUlid===next && registry.value.active(c));
+  if(found){
+    for(const [chord,prev] of shortcutBindings.entries()){
+      if(prev.moduleId===found.moduleId && prev.generation!==found.generation){
+        shortcutBindings.delete(chord);
+      }
+    }
+    bindActiveExtension(found);
+  }
+});
 const intent=computed(()=>page.value?.signingIntent);
 const chat=ref<InstanceType<typeof ChatDrawer>>();
 const targets=new UiDirectiveRegistry('workspace');
@@ -2177,6 +2262,9 @@ function reset(clearOrgState=false) {
   menuOpen.value=false;
   pushedDetailRoute=false;
   selected.value=undefined;
+  activeExtensionBinding.value=null;
+  shortcutBindings.clear();
+  extensionNotice.value='';
   localRegistry.value=new ContributionRegistry();
   dialog.value?.close();
   if(errorIsAuth.value){
@@ -3207,8 +3295,18 @@ function keys(e:KeyboardEvent) {
   else if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyI' && !mismatch.value)open('inspector');
   else if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyA' && !mismatch.value)open('chat');
   else if(e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code==='KeyR' && page.value && !mismatch.value && entry.value)open('reverse');
-  else if(e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-8]$/.test(e.code) && !mismatch.value && plugins.value.length)
-    domain.value=plugins.value[Number(e.code.slice(-1))-1]?.extensionUlid??'';
+  else if(e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-8]$/.test(e.code) && !mismatch.value && plugins.value.length){
+    const target=plugins.value[Number(e.code.slice(-1))-1];
+    if(!target || !registry.value.active(target))return;
+    const prev=shortcutBindings.get(e.code);
+    if(prev && prev.moduleId===target.moduleId && prev.generation!==target.generation){
+      extensionNotice.value='Версия модуля изменилась. Выберите новую команду вручную из меню или поиска.';
+      return;
+    }
+    shortcutBindings.set(e.code,{moduleId:target.moduleId,generation:target.generation,extensionUlid:target.extensionUlid});
+    bindActiveExtension(target);
+    domain.value=target.extensionUlid;
+  }
   else return;
   e.preventDefault();
 }
@@ -3393,8 +3491,23 @@ function approvePendingActionConfirm() {
   void executeFormAction({...pending.request,confirmed:true},pending.triggerEl);
 }
 async function pluginAction(c:Contribution,cmd:string,id:string){
+  if(protectedViewLocked.value || errorIsAuth.value || mismatch.value || !registry.value.active(c)){
+    clearExtensionPanelIfStale();
+    extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+    actionResult.value={
+      status:'error',
+      receiver:'extension',
+      message:EXTENSION_DISABLED_MESSAGE,
+    };
+    return;
+  }
+  const boundMod=c.moduleId;
+  const boundGen=c.generation;
   try {
     await registry.value.invoke(c,async()=>{
+      if(protectedViewLocked.value || errorIsAuth.value || mismatch.value || !registry.value.active(c) || (boundMod && !isModuleEpochActive(boundMod,boundGen))){
+        throw new Error(EXTENSION_DISABLED_MESSAGE);
+      }
       actionResult.value={
         status:'ok',
         receiver:'extension',
@@ -3404,7 +3517,9 @@ async function pluginAction(c:Contribution,cmd:string,id:string){
     });
   }
   catch {
+    clearExtensionPanelIfStale();
     error.value=EXTENSION_DISABLED_MESSAGE;
+    extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
     actionResult.value={
       status:'error',
       receiver:'extension',
@@ -3414,12 +3529,21 @@ async function pluginAction(c:Contribution,cmd:string,id:string){
 }
 defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
   registry.value.applyModuleEpoch(id,epoch);
+  if(activeExtensionBinding.value?.moduleId===id && (epoch.state!=='ACTIVE' || activeExtensionBinding.value.generation!==epoch.generation)){
+    domain.value='';
+    activeExtensionBinding.value=null;
+    extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+    if(actionResult.value?.receiver==='extension')actionResult.value=null;
+  }
   if(selected.value?.moduleId===id && !registry.value.active(selected.value)){
     selected.value=undefined;
+    extensionNotice.value=EXTENSION_DISABLED_MESSAGE;
+    if(actionResult.value?.receiver==='extension')actionResult.value=null;
   }
   if(domain.value && !plugins.value.some(c=>c.extensionUlid===domain.value)){
     domain.value='';
   }
+  clearExtensionPanelIfStale();
   if(paletteItems.value.some(i=>i.moduleId===id)){
     resetGlobalPalette(false);
   } else {
@@ -3439,9 +3563,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         :data-af-unsupported-route="unsupportedRoutes.has(d.screenKey) ? 'true' : undefined"
         :aria-pressed="active?.role===d.role"
         @click="select(d)">{{d.title}}</button>
-      <select v-if="plugins.length" v-model="domain" aria-label="Домены">
+      <select v-if="plugins.length" v-model="domain" aria-label="Домены" data-af-domains-select>
         <option value="">Основной</option>
-        <option v-for="c in plugins" :key="c.extensionUlid" :value="c.extensionUlid">{{c.extensionSlug}}</option>
+        <option v-for="c in plugins" :key="c.extensionUlid + ':' + c.generation" :value="c.extensionUlid"
+          :data-af-ext-module="c.moduleId" :data-af-ext-version="c.generation">{{c.extensionSlug}}</option>
       </select>
     </nav>
     <div v-if="pendingRoleSwitch" class="af-role-switch-guard" role="alertdialog" aria-label="Несохранённые изменения" data-af-role-switch-guard>
@@ -3517,6 +3642,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       </ul>
     </section>
     <p v-if="routeNotice" role="status">{{routeNotice}}</p>
+    <p v-if="extensionNotice" role="status" data-af-extension-notice class="af-status-bar">{{extensionNotice}}</p>
     <div v-if="pendingActionConfirm" role="alertdialog" aria-label="Подтверждение команды"
       data-af-action-confirm class="af-role-switch-guard">
       <p>{{pendingActionConfirm.prompt}}</p>
@@ -3592,18 +3718,21 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           <button @click="dialog?.close()">Отмена</button>
         </dialog>
         <span v-if="signed" role="status">Тестовая подпись создана</span>
-        <button v-for="item in toolbar.inline" :key="item.extensionUlid"
+        <button v-for="item in toolbar.inline" :key="item.extensionUlid + ':' + item.generation"
+          :data-af-ext-module="item.moduleId" :data-af-ext-version="item.generation"
           @click="selected=item">{{item.schema.title}}</button>
         <details v-if="toolbar.overflow.length"><summary>Ещё ⋯</summary>
-          <button v-for="item in toolbar.overflow" :key="item.schema.schemaId"
+          <button v-for="item in toolbar.overflow" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
+            :data-af-ext-module="item.moduleId" :data-af-ext-version="item.generation"
             @click="selected=item">{{item.schema.title}}</button>
         </details>
-        <section v-if="tool">
+        <section v-if="tool" :data-af-ext-module="tool.moduleId" :data-af-ext-version="tool.generation">
           <button @click="selected=undefined">Закрыть расширение</button>
-          <AfFormRenderer :key="tool.schema.schemaId" :schema="tool.schema" :form-session="tool.extensionUlid"
+          <AfFormRenderer :key="tool.extensionUlid + ':' + tool.generation + ':' + tool.schema.schemaId" :schema="tool.schema" :form-session="tool.extensionUlid"
             @action="(cmd,id)=>tool && pluginAction(tool,cmd,id)"/>
         </section>
-        <AfFormRenderer v-if="extension" :key="extension.extensionUlid" :schema="extension.schema"
+        <AfFormRenderer v-if="extension" :key="extension.extensionUlid + ':' + extension.generation" :schema="extension.schema"
+          :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
         <div v-else-if="report" v-target="'studio.journal'"><TrialBalance/></div>
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
@@ -3740,7 +3869,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             surface="inspector" :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
             :on-back-to-signal="backToOriginSignal"/>
           <slot name="inspector"/>
-          <AfFormRenderer v-for="item in extra" :key="item.extensionUlid+item.schema.schemaId"
+          <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
         <AfHitlApprovalDrawer v-else-if="panel==='review'"
           :queue="page.approvals??[]"
