@@ -35,6 +35,15 @@ import {
   type ApprovalAttempt,
   type ApprovalStatusCheckResult,
 } from './approvalAttempts';
+import {
+  ACTION_CANCELLED_MESSAGE,
+  EXTENSION_DISABLED_MESSAGE,
+  MISSING_FORM_HANDLER_MESSAGE,
+  classifyActionError,
+  type FormActionHandler,
+  type FormActionOutcome,
+  type FormActionRequest,
+} from './formActionRouter';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -43,9 +52,13 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;formAction?:FormActionHandler|undefined}>();
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
+const actionResult=shallowRef<FormActionOutcome|null>(null);
+const pendingActionConfirm=shallowRef<{request:FormActionRequest;prompt:string;triggerEl:HTMLElement|null}|null>(null);
+const actionBusy=ref(false);
+let actionInitiatorEl:HTMLElement|null=null;
 const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''),error=ref('');
 const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
 const WIDE_BREAKPOINT_PX=1366;
@@ -889,6 +902,8 @@ function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
+  actionResult.value=null;
+  pendingActionConfirm.value=null;
   errorIsAuth.value=snapshotOffline.value=false;
   signed.value=reversed.value=mismatch.value=false;
   menuOpen.value=false;
@@ -1582,9 +1597,129 @@ async function sign(){
   } catch {error.value='Подпись отклонена. Проверьте код и срок запроса.';dialog.value?.close();}
   finally {signing.value=false;}
 }
+function restoreActionFocus(el:HTMLElement|null) {
+  if(el && el.isConnected) void nextTick(()=>el.focus());
+}
+async function rereadCurrentScreenAfterAction(seq:number,org:string,role:string,screenKey:string):Promise<boolean> {
+  try {
+    const signal=session.value?.signal;
+    if(!signal || signal.aborted)return false;
+    const fresh=await props.api.screen(screenKey,'',signal);
+    if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return false;
+    if(!matchesExpectedOrg(org,fresh))return false;
+    page.value=fresh;
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function executeFormAction(req:FormActionRequest,triggerEl:HTMLElement|null) {
+  if(actionBusy.value)return;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  if(!props.formAction) {
+    actionResult.value={
+      status:'missing_handler',
+      receiver:'form',
+      message:MISSING_FORM_HANDLER_MESSAGE,
+    };
+    emit('action',req.command,req.actionId);
+    restoreActionFocus(triggerEl);
+    return;
+  }
+  actionBusy.value=true;
+  try {
+    const outcome=await props.formAction(req,session.value?.signal);
+    if(seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return;
+    if(outcome.status==='needs_confirmation') {
+      pendingActionConfirm.value={
+        request:req,
+        prompt:outcome.confirmPrompt ?? `Подтвердить выполнение «${req.command}»?`,
+        triggerEl,
+      };
+      actionResult.value={...outcome,receiver:'form'};
+      void nextTick(()=>shellRoot.value?.querySelector<HTMLButtonElement>('[data-af-action-confirm-cancel]')?.focus());
+      return;
+    }
+    let rereadVerified=outcome.rereadVerified;
+    if(outcome.status==='ok' && req.confirmed) {
+      rereadVerified=await rereadCurrentScreenAfterAction(seq,org,role,req.screenKey);
+    }
+    actionResult.value={
+      ...outcome,
+      receiver:'form',
+      ...(rereadVerified!==undefined?{rereadVerified}:{}),
+    };
+    if(outcome.status==='missing_target') {
+      if(canReconcileLastAction.value) void reconcileLastAction();
+      restoreActionFocus(triggerEl);
+    } else if(outcome.status==='denied' || outcome.status==='error' || outcome.status==='cancelled') {
+      restoreActionFocus(triggerEl);
+    }
+  } catch(e) {
+    if(seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return;
+    const classified=classifyActionError(e,'form');
+    actionResult.value=classified;
+    if(classified.status==='missing_target' && canReconcileLastAction.value) {
+      void reconcileLastAction();
+    }
+    restoreActionFocus(triggerEl);
+  } finally {
+    actionBusy.value=false;
+  }
+}
+function handleFormAction(cmd:string,id:string) {
+  const triggerEl=document.activeElement instanceof HTMLElement && shellRoot.value?.contains(document.activeElement)
+    ? document.activeElement
+    : null;
+  actionInitiatorEl=triggerEl;
+  const req:FormActionRequest={
+    command:cmd,
+    actionId:id,
+    receiver:'form',
+    role:active.value?.role??'',
+    orgId:activeOrg.value,
+    screenKey:active.value?.screenKey??'',
+    formSession:page.value?.formSession??schema.value?.revisionId??schema.value?.schemaId??'',
+  };
+  void executeFormAction(req,triggerEl);
+}
+function cancelPendingActionConfirm() {
+  const pending=pendingActionConfirm.value;
+  pendingActionConfirm.value=null;
+  actionResult.value={
+    status:'cancelled',
+    receiver:'form',
+    message:ACTION_CANCELLED_MESSAGE,
+  };
+  restoreActionFocus(pending?.triggerEl ?? actionInitiatorEl);
+}
+function approvePendingActionConfirm() {
+  const pending=pendingActionConfirm.value;
+  pendingActionConfirm.value=null;
+  if(!pending)return;
+  void executeFormAction({...pending.request,confirmed:true},pending.triggerEl);
+}
 async function pluginAction(c:Contribution,cmd:string,id:string){
-  try {await registry.value.invoke(c,async()=>emit('action',cmd,id));}
-  catch {error.value='Расширение отключено';}
+  try {
+    await registry.value.invoke(c,async()=>{
+      actionResult.value={
+        status:'ok',
+        receiver:'extension',
+        message:`Расширение «${c.extensionSlug}» выполнило команду «${cmd}».`,
+      };
+      emit('action',cmd,id);
+    });
+  }
+  catch {
+    error.value=EXTENSION_DISABLED_MESSAGE;
+    actionResult.value={
+      status:'error',
+      receiver:'extension',
+      message:EXTENSION_DISABLED_MESSAGE,
+    };
+  }
 }
 defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.applyModuleEpoch(id,epoch)});
 </script>
@@ -1651,6 +1786,26 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
       </ul>
     </section>
     <p v-if="routeNotice" role="status">{{routeNotice}}</p>
+    <div v-if="pendingActionConfirm" role="alertdialog" aria-label="Подтверждение команды"
+      data-af-action-confirm class="af-role-switch-guard">
+      <p>{{pendingActionConfirm.prompt}}</p>
+      <div class="af-error-actions">
+        <button type="button" data-af-action-confirm-approve :disabled="actionBusy" @click="approvePendingActionConfirm">Подтвердить</button>
+        <button type="button" data-af-action-confirm-cancel @click="cancelPendingActionConfirm">Отмена</button>
+      </div>
+    </div>
+    <div v-if="actionResult" :role="actionResult.status==='ok'||actionResult.status==='cancelled'?'status':'alert'"
+      data-af-form-action-result :data-af-action-receiver="actionResult.receiver" :data-af-action-status="actionResult.status"
+      class="af-status-bar">
+      <span>
+        {{actionResult.receiver==='extension'?'Расширение':'Основная форма'}} · {{actionResult.message}}
+        <template v-if="actionResult.receiptRef"> · {{actionResult.receiptRef}}</template>
+        <template v-if="actionResult.rereadVerified"> · Повторное чтение подтверждено</template>
+      </span>
+      <button v-if="actionResult.status==='missing_target'" type="button" data-af-action-return-list @click="backToQueue">
+        Вернуться в список
+      </button>
+    </div>
     <div v-if="page && !mismatch" class="context-bar" role="region" aria-label="Контекст рабочего пространства" data-af-context-bar>
       <span data-af-context-company>Компания · {{companyLabel}}</span>
       <span data-af-context-role>Роль · {{roleLabel}}</span>
@@ -1794,7 +1949,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         <AfFormRenderer v-else-if="page && schema && active?.role!=='chief_accountant'" ref="form"
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
-          @action="(cmd,id)=>emit('action',cmd,id)" @change="(field,v)=>emit('change',field,v)"/>
+          @action="handleFormAction" @change="(field,v)=>emit('change',field,v)"/>
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"

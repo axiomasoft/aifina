@@ -3,6 +3,12 @@ import {defineComponent, ref} from 'vue';
 import {MigrationWizardSlot} from './routes/MigrationWizardSlot';
 import AfPersonaShell from './shell/AfPersonaShell.vue';
 import {personaTransport,type PersonaTransport} from './shell/personaTransport';
+import {
+  MISSING_FORM_HANDLER_MESSAGE,
+  classifyActionError,
+  type FormActionHandler,
+  type FormActionRequest,
+} from './shell/formActionRouter';
 import { applyBrandTokens, resetBrandTokens } from './theme/applyBrandTokens';
 import {
   parsePrefixedUlid,
@@ -33,9 +39,38 @@ export const App = defineComponent((props: {
   orgTitle?:string|undefined;
   onScopeChange?:((scope:{orgId:string;orgTitle:string;role:string})=>void)|undefined;
   onReturnToCompanies?:(()=>void)|undefined;
+  onFormAction?:FormActionHandler|undefined;
 }) => {
   const migration=ref(false), approval=ref(false);
   const workspace=ref(!props.schema && !props.transport);
+  const activePersonaApi = () => props.personaApi ?? personaTransport;
+  const hostFormAction: FormActionHandler = async (req: FormActionRequest, signal?: AbortSignal) => {
+    if (req.receiver !== 'form') {
+      return { status: 'missing_handler', receiver: req.receiver, message: MISSING_FORM_HANDLER_MESSAGE };
+    }
+    if (props.onFormAction) {
+      return props.onFormAction(req, signal);
+    }
+    // Default host path executes read-only screen refreshes separately from extensions.
+    if (req.command.startsWith('reports.') || req.command === 'screen.refresh') {
+      try {
+        await activePersonaApi().screen(req.screenKey, '', signal);
+        return {
+          status: 'ok',
+          receiver: 'form',
+          message: `Чтение «${req.command}» выполнено основной формой.`,
+          rereadVerified: true,
+        };
+      } catch (err) {
+        return classifyActionError(err, 'form');
+      }
+    }
+    return {
+      status: 'missing_handler',
+      receiver: 'form',
+      message: MISSING_FORM_HANDLER_MESSAGE,
+    };
+  };
   return () => {
 
   const ctx = props.brandContext;
@@ -57,6 +92,7 @@ export const App = defineComponent((props: {
       {migration.value?<MigrationWizardSlot key={effectiveOrgId}/>:<><button onClick={()=>workspace.value=!workspace.value}>{workspace.value?'Account card':'Workspace'}</button>
       {workspace.value?<AfPersonaShell key={effectiveOrgId} api={props.personaApi??personaTransport}
         orgId={effectiveOrgId} orgTitle={props.orgTitle}
+        formAction={hostFormAction}
         {...(props.onScopeChange ? {onScopeChange: props.onScopeChange} : {})}
         {...(props.onReturnToCompanies ? {onReturnToCompanies: props.onReturnToCompanies} : {})}/>:<>
       {!props.transport && !props.schema && !props.initialFilters
@@ -66,4 +102,4 @@ export const App = defineComponent((props: {
     </main>
   );
 };
-}, {props:['personaApi','brandContext','schema','transport','initialFilters','orgId','orgTitle','onScopeChange','onReturnToCompanies']});
+}, {props:['personaApi','brandContext','schema','transport','initialFilters','orgId','orgTitle','onScopeChange','onReturnToCompanies','onFormAction']});
