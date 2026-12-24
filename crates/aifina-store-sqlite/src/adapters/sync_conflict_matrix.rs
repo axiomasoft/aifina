@@ -582,6 +582,254 @@ pub fn resolve_lot_conflict(
     }
 }
 
+/// Single counterparty field comparison used when resolving
+/// [`SyncConflictClass::FiscalFieldsMismatch`] (`K24`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiscalFieldDiff {
+    /// Canonical field name (e.g. tax id, bank account, tax regime, or contact note).
+    pub field_name: String,
+    /// Common ancestor value before offline divergence.
+    pub base_value: String,
+    /// Value submitted by the local device.
+    pub local_value: String,
+    /// Current value persisted on the server.
+    pub server_value: String,
+    /// `true` for accounting/fiscal fields that require re-verification and recalculation.
+    pub affects_accounting: bool,
+}
+
+/// Input payload for checking concurrent counterparty edits (`K24`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiscalReconciliationCheck {
+    /// Counterparty identifier whose card must not be overwritten in place.
+    pub counterparty_id: String,
+    /// Field-level differences detected between local and server edits.
+    pub field_diffs: Vec<FiscalFieldDiff>,
+}
+
+/// Outcome of [`resolve_fiscal_fields_conflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiscalReconciliationOutcome {
+    /// Standard matrix resolution (`preserve_original` is always `true`).
+    pub resolution: SyncConflictResolution,
+    /// Accounting-relevant field names that diverged between local and server.
+    pub changed_fiscal_fields: Vec<String>,
+    /// `true` when dependent documents must be recalculated after explicit resolution.
+    pub requires_recalculation: bool,
+}
+
+/// Re-verifies accounting-relevant counterparty fields without overwriting the
+/// disputed card in place (`K24`).
+#[must_use]
+pub fn resolve_fiscal_fields_conflict(
+    ctx: &SyncConflictContext,
+    check: &FiscalReconciliationCheck,
+) -> FiscalReconciliationOutcome {
+    if ctx.class != SyncConflictClass::FiscalFieldsMismatch {
+        return FiscalReconciliationOutcome {
+            resolution: resolve_sync_conflict(ctx),
+            changed_fiscal_fields: Vec::new(),
+            requires_recalculation: false,
+        };
+    }
+
+    if check.counterparty_id.trim().is_empty() || check.field_diffs.is_empty() {
+        return FiscalReconciliationOutcome {
+            resolution: SyncConflictResolution {
+                class: ctx.class,
+                disposition: ConflictDisposition::ManualReview,
+                preserve_original: true,
+                requires_separate_command: true,
+                storno_command: None,
+                available_actions: vec![ConflictAction::EscalateToAdmin],
+                discrepancy_summary: format!(
+                    "{} (missing counterparty id or field diff; held without overwrite)",
+                    ctx.discrepancy_summary
+                ),
+            },
+            changed_fiscal_fields: Vec::new(),
+            requires_recalculation: true,
+        };
+    }
+
+    let mut changed_fiscal_fields: Vec<String> = check
+        .field_diffs
+        .iter()
+        .filter(|d| d.affects_accounting && d.local_value != d.server_value)
+        .map(|d| d.field_name.clone())
+        .collect();
+    changed_fiscal_fields.sort();
+    changed_fiscal_fields.dedup();
+
+    if !changed_fiscal_fields.is_empty() {
+        let mut resolution = resolve_sync_conflict(ctx);
+        resolution.discrepancy_summary = format!(
+            "{} (accounting fields diverged: {}; card preserved pending review)",
+            ctx.discrepancy_summary,
+            changed_fiscal_fields.join(", ")
+        );
+        return FiscalReconciliationOutcome {
+            resolution,
+            changed_fiscal_fields,
+            requires_recalculation: true,
+        };
+    }
+
+    FiscalReconciliationOutcome {
+        resolution: SyncConflictResolution {
+            class: ctx.class,
+            disposition: ConflictDisposition::ManualReview,
+            preserve_original: true,
+            requires_separate_command: true,
+            storno_command: None,
+            available_actions: vec![ConflictAction::AcceptAutoMerge],
+            discrepancy_summary: format!(
+                "{} (no accounting-relevant field divergence; confirm before updating card)",
+                ctx.discrepancy_summary
+            ),
+        },
+        changed_fiscal_fields,
+        requires_recalculation: false,
+    }
+}
+
+/// Input payload for checking duplicate-by-basis before allocating a free document number (`K24`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateNumberCheck {
+    /// Document numbering series.
+    pub series: String,
+    /// Number claimed by the incoming local document.
+    pub requested_number: String,
+    /// Canonical basis digest identifying the incoming document's payload.
+    pub basis_digest: String,
+    /// Existing document already holding `(series, requested_number)`, if any.
+    pub existing_document_id: Option<String>,
+    /// Canonical basis digest of the existing document, if available.
+    pub existing_basis_digest: Option<String>,
+    /// Candidate free number in the same series (never issued for a matched duplicate).
+    pub suggested_free_number: Option<String>,
+}
+
+/// Explicit decision produced by [`resolve_duplicate_number_conflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DuplicateNumberDecision {
+    /// Same basis already exists; link to it instead of issuing a new number or movement.
+    LinkExistingDuplicate {
+        /// Identifier of the already persisted matching document.
+        existing_document_id: String,
+    },
+    /// Different basis collided on the occupied number; require explicit renumber.
+    AssignFreeNumber {
+        /// Distinct free number proposed in the same series.
+        free_number: String,
+    },
+    /// Cannot safely link or renumber automatically; hold for manual review.
+    HoldForManualReview,
+}
+
+/// Outcome of [`resolve_duplicate_number_conflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateNumberOutcome {
+    /// Standard matrix resolution (`RejectDuplicate`, `preserve_original == true`).
+    pub resolution: SyncConflictResolution,
+    /// Basis-aware duplicate or renumber decision.
+    pub decision: DuplicateNumberDecision,
+    /// Always `true`: no duplicate accounting movement may be emitted automatically.
+    pub duplicate_movement_blocked: bool,
+}
+
+/// Checks for a duplicate document by basis before offering a free number (`K24`).
+///
+/// Guarantees:
+/// - A matching basis always links to the existing document without consuming a new number.
+/// - A missing existing basis digest fails closed into [`DuplicateNumberDecision::HoldForManualReview`].
+/// - No automatic duplicate accounting movement is ever emitted.
+#[must_use]
+pub fn resolve_duplicate_number_conflict(
+    ctx: &SyncConflictContext,
+    check: &DuplicateNumberCheck,
+) -> DuplicateNumberOutcome {
+    if ctx.class != SyncConflictClass::DuplicateDocumentNumber {
+        return DuplicateNumberOutcome {
+            resolution: resolve_sync_conflict(ctx),
+            decision: DuplicateNumberDecision::HoldForManualReview,
+            duplicate_movement_blocked: true,
+        };
+    }
+
+    let make = |decision, detail: &str| {
+        let mut resolution = resolve_sync_conflict(ctx);
+        resolution.discrepancy_summary = format!("{} ({detail})", ctx.discrepancy_summary);
+        DuplicateNumberOutcome {
+            resolution,
+            decision,
+            duplicate_movement_blocked: true,
+        }
+    };
+
+    if check.series.trim().is_empty()
+        || check.requested_number.trim().is_empty()
+        || check.basis_digest.trim().is_empty()
+    {
+        return make(
+            DuplicateNumberDecision::HoldForManualReview,
+            "missing series, requested number, or basis digest; held without renumbering",
+        );
+    }
+
+    let Some(existing_id) = check
+        .existing_document_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return make(
+            DuplicateNumberDecision::HoldForManualReview,
+            "no existing document holder provided; verify series registry manually",
+        );
+    };
+
+    let Some(existing_digest) = check
+        .existing_basis_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return make(
+            DuplicateNumberDecision::HoldForManualReview,
+            "existing document basis digest missing; cannot verify duplicate before renumber",
+        );
+    };
+
+    if existing_digest == check.basis_digest.trim() {
+        return make(
+            DuplicateNumberDecision::LinkExistingDuplicate {
+                existing_document_id: existing_id.to_owned(),
+            },
+            "basis matches existing document; link duplicate without new number or movement",
+        );
+    }
+
+    if let Some(free) = check
+        .suggested_free_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != check.requested_number.trim())
+    {
+        return make(
+            DuplicateNumberDecision::AssignFreeNumber {
+                free_number: free.to_owned(),
+            },
+            "distinct basis collided on occupied number; confirm free number explicitly",
+        );
+    }
+
+    make(
+        DuplicateNumberDecision::HoldForManualReview,
+        "distinct basis collided on occupied number and no valid free number is available",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,5 +1188,160 @@ mod tests {
             ConflictDisposition::BlockPendingResolution
         );
         assert!(no_history.revaluation_basis.is_none());
+    }
+
+    #[test]
+    fn fiscal_fields_and_duplicate_number_preserve_card_and_dedup_by_basis() {
+        let fiscal_ctx = ctx(
+            SyncConflictClass::FiscalFieldsMismatch,
+            "K24 concurrent supplier fiscal edit",
+        );
+        let fiscal_check = FiscalReconciliationCheck {
+            counterparty_id: "pty_01J00000000000000000000001".to_owned(),
+            field_diffs: vec![
+                FiscalFieldDiff {
+                    field_name: "tax_id".to_owned(),
+                    base_value: "7700000001".to_owned(),
+                    local_value: "7700000002".to_owned(),
+                    server_value: "7700000003".to_owned(),
+                    affects_accounting: true,
+                },
+                FiscalFieldDiff {
+                    field_name: "contact_phone".to_owned(),
+                    base_value: "+70000000001".to_owned(),
+                    local_value: "+70000000002".to_owned(),
+                    server_value: "+70000000003".to_owned(),
+                    affects_accounting: false,
+                },
+            ],
+        };
+        let fiscal = resolve_fiscal_fields_conflict(&fiscal_ctx, &fiscal_check);
+        assert_eq!(
+            fiscal.resolution.disposition,
+            ConflictDisposition::ManualReview
+        );
+        assert!(fiscal.resolution.preserve_original);
+        assert!(fiscal.resolution.requires_separate_command);
+        assert!(fiscal.resolution.storno_command.is_some());
+        assert_eq!(fiscal.changed_fiscal_fields, vec!["tax_id"]);
+        assert!(fiscal.requires_recalculation);
+        // Repeat evaluation is deterministic; legacy adapter agrees on disposition.
+        assert_eq!(
+            resolve_fiscal_fields_conflict(&fiscal_ctx, &fiscal_check),
+            fiscal
+        );
+        assert_eq!(
+            resolve_sync_conflict(&fiscal_ctx).disposition,
+            fiscal.resolution.disposition
+        );
+
+        // Non-accounting difference only: card still preserved, no recalculation flagged.
+        let descriptive_only = resolve_fiscal_fields_conflict(
+            &fiscal_ctx,
+            &FiscalReconciliationCheck {
+                counterparty_id: "pty_01J00000000000000000000001".to_owned(),
+                field_diffs: vec![FiscalFieldDiff {
+                    field_name: "contact_phone".to_owned(),
+                    base_value: "+70000000001".to_owned(),
+                    local_value: "+70000000002".to_owned(),
+                    server_value: "+70000000003".to_owned(),
+                    affects_accounting: false,
+                }],
+            },
+        );
+        assert!(descriptive_only.resolution.preserve_original);
+        assert!(descriptive_only.changed_fiscal_fields.is_empty());
+        assert!(!descriptive_only.requires_recalculation);
+        assert!(descriptive_only.resolution.storno_command.is_none());
+
+        // Missing counterparty id fails closed without overwrite or storno.
+        let missing_party = resolve_fiscal_fields_conflict(
+            &fiscal_ctx,
+            &FiscalReconciliationCheck {
+                counterparty_id: "  ".to_owned(),
+                field_diffs: fiscal_check.field_diffs,
+            },
+        );
+        assert_eq!(
+            missing_party.resolution.disposition,
+            ConflictDisposition::ManualReview
+        );
+        assert!(missing_party.resolution.storno_command.is_none());
+        assert!(missing_party.requires_recalculation);
+
+        // DuplicateDocumentNumber: matching basis links existing doc even if a free number is offered.
+        let num_ctx = ctx(
+            SyncConflictClass::DuplicateDocumentNumber,
+            "K24 occupied document number",
+        );
+        let dup_check = DuplicateNumberCheck {
+            series: "INV-2026".to_owned(),
+            requested_number: "000105".to_owned(),
+            basis_digest: "sha256:aaa111".to_owned(),
+            existing_document_id: Some("doc_01J00000000000000000000900".to_owned()),
+            existing_basis_digest: Some("sha256:aaa111".to_owned()),
+            suggested_free_number: Some("000106".to_owned()),
+        };
+        let dup = resolve_duplicate_number_conflict(&num_ctx, &dup_check);
+        assert_eq!(
+            dup.resolution.disposition,
+            ConflictDisposition::RejectDuplicate
+        );
+        assert!(dup.resolution.preserve_original);
+        assert!(dup.duplicate_movement_blocked);
+        assert_eq!(
+            dup.decision,
+            DuplicateNumberDecision::LinkExistingDuplicate {
+                existing_document_id: "doc_01J00000000000000000000900".to_owned(),
+            }
+        );
+        assert_eq!(resolve_duplicate_number_conflict(&num_ctx, &dup_check), dup);
+        assert_eq!(
+            resolve_sync_conflict(&num_ctx).disposition,
+            dup.resolution.disposition
+        );
+
+        // Distinct basis colliding on occupied number proposes the distinct free number.
+        let renumber = resolve_duplicate_number_conflict(
+            &num_ctx,
+            &DuplicateNumberCheck {
+                existing_basis_digest: Some("sha256:bbb222".to_owned()),
+                ..dup_check.clone()
+            },
+        );
+        assert!(renumber.duplicate_movement_blocked);
+        assert_eq!(
+            renumber.decision,
+            DuplicateNumberDecision::AssignFreeNumber {
+                free_number: "000106".to_owned(),
+            }
+        );
+
+        // Same free number as requested number or missing existing basis digest fails closed.
+        let same_free = resolve_duplicate_number_conflict(
+            &num_ctx,
+            &DuplicateNumberCheck {
+                existing_basis_digest: Some("sha256:bbb222".to_owned()),
+                suggested_free_number: Some("000105".to_owned()),
+                ..dup_check.clone()
+            },
+        );
+        assert_eq!(
+            same_free.decision,
+            DuplicateNumberDecision::HoldForManualReview
+        );
+
+        let missing_digest = resolve_duplicate_number_conflict(
+            &num_ctx,
+            &DuplicateNumberCheck {
+                existing_basis_digest: None,
+                ..dup_check
+            },
+        );
+        assert_eq!(
+            missing_digest.decision,
+            DuplicateNumberDecision::HoldForManualReview
+        );
+        assert!(missing_digest.duplicate_movement_blocked);
     }
 }
