@@ -290,4 +290,652 @@ impl WindowSession {
     }
 }
 
+/// Editable field change tracked by [`OrderedEditQueue`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrderedEditChange {
+    /// Primary-document quantity at scale `10^11`.
+    Quantity(aifina_core::QtyScaled11),
+    /// Unit price in the row's document currency.
+    Price(aifina_core::Money),
+}
+
+/// Outbound edit envelope with separated attempt key, expected working revision, and recalc generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderedDispatch {
+    /// Idempotency key of this single attempt (distinct from revision and generation).
+    pub attempt_key: PrefixedUlid,
+    /// Working document revision this edit is based on.
+    pub expected_revision: u32,
+    /// Monotonic generation fencing delayed recalculation responses.
+    pub recalc_gen: u32,
+    /// Requested field change.
+    pub change: OrderedEditChange,
+}
+
+/// Result of submitting a user edit to [`OrderedEditQueue`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubmitStatus {
+    /// Dispatched immediately as the sole in-flight operation.
+    Dispatched(OrderedDispatch),
+    /// Held in FIFO order until the in-flight operation is confirmed or reconciled.
+    Queued {
+        /// 1-based position in the pending queue.
+        position: usize,
+        /// In-flight attempt that must settle first.
+        waiting_for: PrefixedUlid,
+    },
+}
+
+/// Authoritative acknowledgement for an applied ordered edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderedEditAck {
+    /// Originating attempt key.
+    pub attempt_key: PrefixedUlid,
+    /// Working revision expected before applying this edit.
+    pub base_revision: u32,
+    /// Working revision published after applying this edit.
+    pub applied_revision: u32,
+    /// Recalculation generation owned by this edit.
+    pub recalc_gen: u32,
+    /// Applied field change.
+    pub change: OrderedEditChange,
+}
+
+/// Foreign concurrent price change detected before sending a queued edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditConflictSnapshot {
+    /// Document owning the conflict.
+    pub document_id: PrefixedUlid,
+    /// Row owning the conflict.
+    pub row_id: PrefixedUlid,
+    /// Local price known before the remote update.
+    pub local_price: aifina_core::Money,
+    /// Remote price observed on the server.
+    pub remote_price: aifina_core::Money,
+    /// Remote working revision carrying the foreign edit.
+    pub remote_revision: u32,
+    /// Queued user edit value, retained for explicit review.
+    pub queued_change: Option<OrderedEditChange>,
+    /// Confirms that any prior approval/consent on the old sum has been revoked.
+    pub prior_consent_cleared: bool,
+}
+
+/// Single-line snapshot read back independently from [`OrderedEditQueue`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderedRowSnapshot {
+    /// Owning document identifier.
+    pub document_id: PrefixedUlid,
+    /// Owning row identifier.
+    pub row_id: PrefixedUlid,
+    /// Last persisted storage revision (distinct from working draft revision).
+    pub saved_revision: u32,
+    /// Current working draft revision.
+    pub working_revision: u32,
+    /// Latest accepted recalculation generation.
+    pub recalc_gen: u32,
+    /// Current line quantity (`10^11`).
+    pub qty: aifina_core::QtyScaled11,
+    /// Current unit price.
+    pub price: aifina_core::Money,
+    /// Exact line total (`qty * price`, HalfUp).
+    pub line_total: aifina_core::Money,
+    /// Approved sum, cleared whenever a foreign conflict invalidates it.
+    pub consent_amount: Option<aifina_core::Money>,
+    /// Whether an in-flight edit currently has an unknown outcome.
+    pub unknown_outcome_pending: bool,
+}
+
+#[derive(Clone, Debug)]
+struct InFlightEdit {
+    dispatch: OrderedDispatch,
+    unknown_outcome: bool,
+}
+
+/// Per-document ordered edit queue separating attempt keys, working/saved revisions,
+/// and recalculation generations. Enforces one in-flight edit and blocks queued edits
+/// on unknown outcomes or unresolved foreign conflicts.
+pub struct OrderedEditQueue {
+    document_id: PrefixedUlid,
+    row_id: PrefixedUlid,
+    currency: aifina_core::CurrencyCode,
+    saved_revision: u32,
+    working_revision: u32,
+    recalc_gen: u32,
+    qty: aifina_core::QtyScaled11,
+    price: aifina_core::Money,
+    line_total: aifina_core::Money,
+    consent_amount: Option<aifina_core::Money>,
+    in_flight: Option<InFlightEdit>,
+    queued: std::collections::VecDeque<(PrefixedUlid, OrderedEditChange)>,
+    committed: std::collections::BTreeMap<PrefixedUlid, OrderedEditAck>,
+    conflict: Option<EditConflictSnapshot>,
+}
+
+impl OrderedEditQueue {
+    /// Create a queue bound to one document and row at explicit saved and working revisions.
+    pub fn new(
+        document_id: PrefixedUlid,
+        row_id: PrefixedUlid,
+        saved_revision: u32,
+        working_revision: u32,
+        qty: aifina_core::QtyScaled11,
+        price: aifina_core::Money,
+    ) -> Result<Self, ProblemDetails> {
+        let line_total = compute_line_total(qty, price)?;
+        Ok(Self {
+            document_id,
+            row_id,
+            currency: price.currency,
+            saved_revision,
+            working_revision,
+            recalc_gen: 0,
+            qty,
+            price,
+            line_total,
+            consent_amount: None,
+            in_flight: None,
+            queued: std::collections::VecDeque::new(),
+            committed: std::collections::BTreeMap::new(),
+            conflict: None,
+        })
+    }
+
+    /// Record explicit user approval of the current computed sum.
+    pub fn approve_current_sum(&mut self) {
+        self.consent_amount = Some(self.line_total);
+    }
+
+    /// Read current authoritative row state.
+    pub fn snapshot(&self) -> OrderedRowSnapshot {
+        OrderedRowSnapshot {
+            document_id: self.document_id.clone(),
+            row_id: self.row_id.clone(),
+            saved_revision: self.saved_revision,
+            working_revision: self.working_revision,
+            recalc_gen: self.recalc_gen,
+            qty: self.qty,
+            price: self.price,
+            line_total: self.line_total,
+            consent_amount: self.consent_amount,
+            unknown_outcome_pending: self.in_flight.as_ref().is_some_and(|p| p.unknown_outcome),
+        }
+    }
+
+    /// Pending foreign conflict snapshot, if any.
+    pub fn conflict(&self) -> Option<&EditConflictSnapshot> {
+        self.conflict.as_ref()
+    }
+
+    /// Submit an edit; queues behind an active in-flight operation rather than racing.
+    pub fn submit(
+        &mut self,
+        attempt_key: PrefixedUlid,
+        change: OrderedEditChange,
+    ) -> Result<SubmitStatus, ProblemDetails> {
+        if let OrderedEditChange::Price(p) = change
+            && p.currency != self.currency
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.currency_mismatch",
+                "edit currency does not match document currency",
+            )
+            .with_status(422));
+        }
+        if self.conflict.is_some() {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.edit_conflict",
+                "resolve foreign change before submitting another edit",
+            )
+            .with_status(409));
+        }
+        if let Some(active) = &self.in_flight {
+            self.queued.push_back((attempt_key, change));
+            return Ok(SubmitStatus::Queued {
+                position: self.queued.len(),
+                waiting_for: active.dispatch.attempt_key.clone(),
+            });
+        }
+        Ok(SubmitStatus::Dispatched(
+            self.dispatch(attempt_key, change)?,
+        ))
+    }
+
+    /// Mark the in-flight operation as having lost its response; blocks subsequent dispatch.
+    pub fn mark_unknown_outcome(
+        &mut self,
+        attempt_key: &PrefixedUlid,
+    ) -> Result<(), ProblemDetails> {
+        let active = self.in_flight.as_mut().ok_or_else(|| {
+            ProblemDetails::from_code("aifina.studio.invalid_session", "no in-flight edit")
+                .with_status(409)
+        })?;
+        if active.dispatch.attempt_key != *attempt_key {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.stale_edit",
+                "attempt key does not match in-flight edit",
+            )
+            .with_status(409));
+        }
+        active.unknown_outcome = true;
+        Ok(())
+    }
+
+    /// Confirm or reconcile the in-flight operation. Replays of an already-committed
+    /// `attempt_key` are idempotent no-ops and never advance the working revision twice.
+    pub fn confirm_in_flight(
+        &mut self,
+        ack: OrderedEditAck,
+    ) -> Result<Option<OrderedDispatch>, ProblemDetails> {
+        if let Some(prev) = self.committed.get(&ack.attempt_key) {
+            return if prev == &ack {
+                Ok(None)
+            } else {
+                Err(ProblemDetails::from_code(
+                    "aifina.studio.stale_edit",
+                    "attempt key already committed with different acknowledgement",
+                )
+                .with_status(409))
+            };
+        }
+        let active = self.in_flight.as_ref().ok_or_else(|| {
+            ProblemDetails::from_code("aifina.studio.stale_edit", "no matching in-flight edit")
+                .with_status(409)
+        })?;
+        if active.dispatch.attempt_key != ack.attempt_key
+            || active.dispatch.expected_revision != ack.base_revision
+            || active.dispatch.recalc_gen != ack.recalc_gen
+            || ack.applied_revision != ack.base_revision.saturating_add(1)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.stale_edit",
+                "acknowledgement does not match in-flight revision or generation",
+            )
+            .with_status(409));
+        }
+        let (next_qty, next_price) = match ack.change {
+            OrderedEditChange::Quantity(q) => (q, self.price),
+            OrderedEditChange::Price(p) => (self.qty, p),
+        };
+        let next_total = compute_line_total(next_qty, next_price)?;
+        self.qty = next_qty;
+        self.price = next_price;
+        self.line_total = next_total;
+        self.working_revision = ack.applied_revision;
+        self.recalc_gen = ack.recalc_gen;
+        self.committed.insert(ack.attempt_key.clone(), ack);
+        self.in_flight = None;
+        self.try_dispatch_next()
+    }
+
+    /// Record a foreign price change before a queued edit dispatches. Clears prior consent
+    /// and holds back automatic advancement to the next revision.
+    pub fn record_foreign_price_change(
+        &mut self,
+        remote_revision: u32,
+        remote_price: aifina_core::Money,
+    ) -> Result<EditConflictSnapshot, ProblemDetails> {
+        if remote_price.currency != self.currency {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.currency_mismatch",
+                "remote currency mismatch",
+            )
+            .with_status(422));
+        }
+        self.consent_amount = None;
+        let snapshot = EditConflictSnapshot {
+            document_id: self.document_id.clone(),
+            row_id: self.row_id.clone(),
+            local_price: self.price,
+            remote_price,
+            remote_revision,
+            queued_change: self.queued.front().map(|(_, change)| change.clone()),
+            prior_consent_cleared: true,
+        };
+        self.conflict = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Attempt to dispatch the head of the queue, refusing on unknown outcome or conflict.
+    pub fn try_dispatch_next(&mut self) -> Result<Option<OrderedDispatch>, ProblemDetails> {
+        if let Some(active) = &self.in_flight {
+            return if active.unknown_outcome {
+                Err(ProblemDetails::from_code(
+                    "aifina.studio.unknown_outcome_pending",
+                    "reconcile unknown first operation before sending the next edit",
+                )
+                .with_status(409))
+            } else {
+                Ok(None)
+            };
+        }
+        if self.conflict.is_some() {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.edit_conflict",
+                "foreign change detected; automatic next revision is halted",
+            )
+            .with_status(409));
+        }
+        let Some((attempt_key, change)) = self.queued.pop_front() else {
+            return Ok(None);
+        };
+        Ok(Some(self.dispatch(attempt_key, change)?))
+    }
+
+    /// Reject any delayed recalculation belonging to an earlier generation or revision.
+    pub fn apply_delayed_recalc(
+        &mut self,
+        recalc_gen: u32,
+        base_revision: u32,
+        computed_total: aifina_core::Money,
+    ) -> Result<(), ProblemDetails> {
+        if recalc_gen < self.recalc_gen || base_revision != self.working_revision {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.stale_recalc",
+                "late recalculation result superseded by newer revision or generation",
+            )
+            .with_status(409));
+        }
+        if computed_total.currency != self.currency {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.currency_mismatch",
+                "recalculated currency mismatch",
+            )
+            .with_status(422));
+        }
+        self.line_total = computed_total;
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        attempt_key: PrefixedUlid,
+        change: OrderedEditChange,
+    ) -> Result<OrderedDispatch, ProblemDetails> {
+        let next_gen = self.recalc_gen.checked_add(1).ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.studio.invalid_session",
+                "recalc generation overflow",
+            )
+            .with_status(500)
+        })?;
+        let dispatch = OrderedDispatch {
+            attempt_key,
+            expected_revision: self.working_revision,
+            recalc_gen: next_gen,
+            change,
+        };
+        self.in_flight = Some(InFlightEdit {
+            dispatch: dispatch.clone(),
+            unknown_outcome: false,
+        });
+        Ok(dispatch)
+    }
+}
+
+fn compute_line_total(
+    qty: aifina_core::QtyScaled11,
+    price: aifina_core::Money,
+) -> Result<aifina_core::Money, ProblemDetails> {
+    let raw = aifina_core::div_rounded(
+        qty.0.checked_mul(i128::from(price.minor)).ok_or_else(|| {
+            ProblemDetails::from_code("aifina.studio.invalid_edit", "line total overflow")
+                .with_status(422)
+        })?,
+        aifina_core::QtyScaled11::SCALE,
+        aifina_core::RoundingMode::HalfUp,
+    )
+    .map_err(|e| {
+        ProblemDetails::from_code("aifina.studio.invalid_edit", e.to_string()).with_status(422)
+    })?;
+    let minor = i64::try_from(raw).map_err(|_| {
+        ProblemDetails::from_code("aifina.studio.invalid_edit", "line total overflow")
+            .with_status(422)
+    })?;
+    aifina_core::Money::new(minor, price.currency).map_err(|e| {
+        ProblemDetails::from_code("aifina.studio.invalid_edit", e.to_string()).with_status(422)
+    })
+}
+
 mod spreadsheet;
+
+#[cfg(test)]
+mod ordered_edit_tests {
+    use super::*;
+    use aifina_core::{CurrencyCode, Money, QtyScaled11};
+
+    fn ulid(prefix: &str, n: u64) -> Result<PrefixedUlid, String> {
+        PrefixedUlid::from_parts(prefix, 0, 0, n).map_err(|e| e.to_string())
+    }
+
+    fn rub(minor: i64) -> Result<Money, String> {
+        Money::new(minor, CurrencyCode::RUB).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn o9_queues_second_edit_on_rev_8_and_rejects_late_first_recalc() -> Result<(), String> {
+        let doc_a = ulid("doc", 1)?;
+        let doc_b = ulid("doc", 2)?;
+        let row_a = ulid("row", 11)?;
+        let row_b = ulid("row", 21)?;
+        let mut queue_a = OrderedEditQueue::new(
+            doc_a,
+            row_a.clone(),
+            4,
+            7,
+            QtyScaled11(100_000_000_000),
+            rub(10_000)?,
+        )
+        .map_err(|e| e.detail)?;
+        let queue_b = OrderedEditQueue::new(
+            doc_b,
+            row_b.clone(),
+            2,
+            3,
+            QtyScaled11(200_000_000_000),
+            rub(500)?,
+        )
+        .map_err(|e| e.detail)?;
+
+        let op1 = ulid("cmd", 1)?;
+        let op2 = ulid("cmd", 2)?;
+        let qty = QtyScaled11(1_250_000_000_000); // 12,5
+        let price = rub(50_000)?; // 500,00 RUB
+
+        let d1 = match queue_a
+            .submit(op1.clone(), OrderedEditChange::Quantity(qty))
+            .map_err(|e| e.detail)?
+        {
+            SubmitStatus::Dispatched(d) => d,
+            other => return Err(format!("expected dispatched, got {other:?}")),
+        };
+        assert_eq!((d1.expected_revision, d1.recalc_gen), (7, 1));
+
+        // Second edit arrives before first response — must be queued.
+        let s2 = queue_a
+            .submit(op2.clone(), OrderedEditChange::Price(price))
+            .map_err(|e| e.detail)?;
+        assert_eq!(
+            s2,
+            SubmitStatus::Queued {
+                position: 1,
+                waiting_for: op1.clone(),
+            }
+        );
+
+        // Confirm op1 on rev 7 -> 8; op2 must dispatch based on rev 8, recalc_gen 2.
+        let d2 = queue_a
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op1,
+                base_revision: 7,
+                applied_revision: 8,
+                recalc_gen: 1,
+                change: OrderedEditChange::Quantity(qty),
+            })
+            .map_err(|e| e.detail)?
+            .ok_or("queued second edit did not dispatch")?;
+        assert_eq!(d2.attempt_key, op2);
+        assert_eq!((d2.expected_revision, d2.recalc_gen), (8, 2));
+
+        // Confirm op2 on rev 8 -> 9; line total must be 12,5 * 500,00 = 6250,00 RUB.
+        let none = queue_a
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op2,
+                base_revision: 8,
+                applied_revision: 9,
+                recalc_gen: 2,
+                change: OrderedEditChange::Price(price),
+            })
+            .map_err(|e| e.detail)?;
+        assert!(none.is_none());
+        let snap_a = queue_a.snapshot();
+        assert_eq!(
+            (
+                snap_a.row_id,
+                snap_a.saved_revision,
+                snap_a.working_revision,
+                snap_a.recalc_gen,
+                snap_a.price,
+                snap_a.line_total,
+            ),
+            (row_a, 4, 9, 2, price, rub(625_000)?)
+        );
+
+        // Delayed result from first calculation (gen 1, rev 8) must be rejected without overwriting price.
+        let stale = queue_a
+            .apply_delayed_recalc(1, 8, rub(125_000)?)
+            .err()
+            .ok_or("late recalc was accepted")?;
+        assert_eq!(stale.code, "aifina.studio.stale_recalc");
+        assert_eq!(stale.status, 409);
+        assert_eq!(queue_a.snapshot().price, price);
+        assert_eq!(queue_a.snapshot().line_total, rub(625_000)?);
+
+        // Document B remains completely untouched.
+        let snap_b = queue_b.snapshot();
+        assert_eq!(
+            (snap_b.row_id, snap_b.working_revision, snap_b.line_total),
+            (row_b, 3, rub(1_000)?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn o10_recovers_unknown_outcome_once_and_blocks_foreign_price_conflict() -> Result<(), String> {
+        let doc_a = ulid("doc", 1)?;
+        let row_a = ulid("row", 11)?;
+        let mut queue = OrderedEditQueue::new(
+            doc_a.clone(),
+            row_a.clone(),
+            4,
+            7,
+            QtyScaled11(100_000_000_000),
+            rub(10_000)?,
+        )
+        .map_err(|e| e.detail)?;
+        queue.approve_current_sum();
+
+        // 10a: Lost response on op1 blocks op2 until reconciled; replay advances 7 -> 8 once.
+        let op1 = ulid("cmd", 1)?;
+        let op2 = ulid("cmd", 2)?;
+        let qty = QtyScaled11(1_250_000_000_000);
+        let ack1 = OrderedEditAck {
+            attempt_key: op1.clone(),
+            base_revision: 7,
+            applied_revision: 8,
+            recalc_gen: 1,
+            change: OrderedEditChange::Quantity(qty),
+        };
+        queue
+            .submit(op1.clone(), OrderedEditChange::Quantity(qty))
+            .map_err(|e| e.detail)?;
+        queue
+            .submit(op2.clone(), OrderedEditChange::Price(rub(50_000)?))
+            .map_err(|e| e.detail)?;
+        queue.mark_unknown_outcome(&op1).map_err(|e| e.detail)?;
+        let blocked = queue
+            .try_dispatch_next()
+            .err()
+            .ok_or("unknown outcome did not block next edit")?;
+        assert_eq!(blocked.code, "aifina.studio.unknown_outcome_pending");
+        assert_eq!(blocked.status, 409);
+
+        let d2 = queue
+            .confirm_in_flight(ack1.clone())
+            .map_err(|e| e.detail)?
+            .ok_or("op2 did not dispatch after reconciling op1")?;
+        assert_eq!((d2.attempt_key, d2.expected_revision), (op2, 8));
+        // Duplicate confirmation of op1 is an idempotent no-op.
+        assert!(
+            queue
+                .confirm_in_flight(ack1)
+                .map_err(|e| e.detail)?
+                .is_none()
+        );
+        assert_eq!(queue.snapshot().working_revision, 8);
+
+        // 10b: Foreign price change before sending op4 halts automatic rev 9 and revokes consent.
+        let mut queue_c =
+            OrderedEditQueue::new(doc_a, row_a, 4, 7, qty, rub(10_000)?).map_err(|e| e.detail)?;
+        queue_c.approve_current_sum();
+        assert!(queue_c.snapshot().consent_amount.is_some());
+        let op3 = ulid("cmd", 3)?;
+        let op4 = ulid("cmd", 4)?;
+        queue_c
+            .submit(op3.clone(), OrderedEditChange::Quantity(qty))
+            .map_err(|e| e.detail)?;
+        queue_c
+            .submit(op4, OrderedEditChange::Price(rub(50_000)?))
+            .map_err(|e| e.detail)?;
+        let conflict = queue_c
+            .record_foreign_price_change(8, rub(60_000)?)
+            .map_err(|e| e.detail)?;
+        assert_eq!(conflict.local_price, rub(10_000)?);
+        assert_eq!(conflict.remote_price, rub(60_000)?);
+        assert!(conflict.prior_consent_cleared);
+        assert!(queue_c.snapshot().consent_amount.is_none());
+        let err = queue_c
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op3,
+                base_revision: 7,
+                applied_revision: 8,
+                recalc_gen: 1,
+                change: OrderedEditChange::Quantity(qty),
+            })
+            .err()
+            .ok_or("conflict did not halt automatic advancement")?;
+        assert_eq!(err.code, "aifina.studio.edit_conflict");
+        assert_eq!(err.status, 409);
+        assert_eq!(queue_c.snapshot().working_revision, 8);
+        assert!(queue_c.snapshot().consent_amount.is_none());
+        assert!(queue_c.conflict().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_keeps_legacy_draft_state_compatible() -> Result<(), String> {
+        let draft = DraftState::default();
+        let row = ulid("row", 1)?;
+        let op = ulid("cmd", 1)?;
+        let receipt = draft
+            .edit(serde_json::json!({
+                "rowId": row.to_string(),
+                "field": "amount",
+                "value": { "currency": "RUB", "minor": "10000" },
+                "clientOpId": op.to_string(),
+            }))
+            .map_err(|e| e.detail)?;
+        assert_eq!(receipt.sequence, 1);
+        assert_eq!(receipt.ack_client_op_id, op);
+        let stale = draft
+            .edit(serde_json::json!({
+                "rowId": row.to_string(),
+                "field": "amount",
+                "value": { "currency": "RUB", "minor": "10000" },
+                "clientOpId": op.to_string(),
+            }))
+            .err()
+            .ok_or("legacy DraftState accepted duplicate op")?;
+        assert_eq!(stale.status, 409);
+        Ok(())
+    }
+}
