@@ -10,7 +10,16 @@ type Cells = Record<string, unknown>;
 export type GridRow = {key: Cursor; cells: Cells};
 export type WindowPage = {gridSessionId?: string; rows: GridRow[]; pinnedFooterRows: Cells[]; queryEpoch: number; pinnedWatermark: string; cursor: Cursor | null};
 export type WindowInput = {pinnedWatermark:string|null; cursor: Cursor | null; filters: Filters; limit: number; queryEpoch: number};
-export type Edit = {clientOpId: string; value:{currency:string; minor:string}; field: string; rowId: string};
+export type Edit = {
+  clientOpId: string;
+  value:{currency:string; minor:string};
+  field: string;
+  rowId: string;
+  documentId?: string;
+  instanceId?: string;
+  schemaId?: string;
+  expectedRevision?: string | number;
+};
 export type PasteEdit = {
   clientOpId: string;
   kind: 'PasteTsvRange';
@@ -18,10 +27,16 @@ export type PasteEdit = {
   tsv: string;
   rows: string[];
   columns: string[];
+  documentId?: string;
+  instanceId?: string;
+  schemaId?: string;
+  expectedRevision?: string | number;
 };
 export type Receipt = {
   ackClientOpId: string;
   patch: {path?: string; value: unknown}[];
+  total?: unknown;
+  sequence?: number;
   revision?: string | number;
   currentRevision?: string | number;
 };

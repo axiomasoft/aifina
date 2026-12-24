@@ -1,18 +1,34 @@
 import {iso4217MinorDigits,parseMoneyDto} from '../transport/apiClient';
 import type {WireMoney} from '../money/wireMoney';
 
-export type Column = {key:string; title:string; editable?:boolean};
+export type Column = {
+  key:string;
+  title:string;
+  editable?:boolean;
+  required?:boolean;
+  fieldKind?:'money'|'text'|'ref'|'qty_scaled_11'|'qty_micro';
+};
 export type FocusAnchor = {rowId:string; field:string};
 export type Patch = {path:string; value:unknown};
-export type Delta = {ackClientOpId:string; patch:Patch[]};
+export type Delta = {ackClientOpId:string; patch:Patch[]; total?:unknown; sequence?:number; revision?:string|number; currentRevision?:string|number};
 
 export function decimal(text:string,currency:string):WireMoney {
   if(text.length>64)throw Error('Слишком длинная сумма');
-  const scale = iso4217MinorDigits(parseMoneyDto({minor:'0',currency}).currency);
-  const match = /^([+-]?)(\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)(?:[,.](\d+))?$/.exec(text);
+  const trimmed=text.trim();
+  if(!trimmed)throw Error('Обязательное поле не заполнено');
+  const code=parseMoneyDto({minor:'0',currency}).currency;
+  const scale = iso4217MinorDigits(code);
+  const suffixMatch=/^(.+?)[ \u00a0\u2009\u202f]+([A-Z]{3})$/.exec(trimmed);
+  let numeric=trimmed;
+  if(suffixMatch) {
+    if(suffixMatch[2]!==code) throw Error('Валюта не совпадает с документом');
+    numeric=suffixMatch[1]!.trim();
+  }
+  const match = /^([+\-\u2212]?)(\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)(?:[,.](\d+))?$/.exec(numeric);
   if(!match || (match[3]?.length ?? 0)>scale) throw Error('Некорректная сумма');
   const raw = match[2]!.replace(/\s/g,'') + (match[3] ?? '').padEnd(scale,'0');
-  return parseMoneyDto({currency,minor:String(BigInt((match[1]==='-'?'-':'')+raw))});
+  const sign = match[1]==='-' || match[1]==='\u2212' ? '-' : '';
+  return parseMoneyDto({currency:code,minor:String(BigInt(sign+raw))});
 }
 
 export function pasteTsvRange(raw:string, available:string[], fields:readonly Column[], currency:string) {

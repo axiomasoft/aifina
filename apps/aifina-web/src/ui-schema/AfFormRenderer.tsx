@@ -9,11 +9,14 @@ import {type Filters, type FormTransport} from '../grid/gridTransport';
 
 export const MoneyInput = defineComponent((props: {
   node:UiNodeBase; currency:string; rowId:string; transport:FormTransport; nextId:()=>string;
+  required?:boolean;
 }) => {
   const [draftRef,setDraft]=state('');
   const [errorRef,setError]=state('');
+  const [noticeRef,setNotice]=state('');
   const confirmed=shallowRef('');
   const latest=shallowRef('');
+  const inFlight=shallowRef<{id:string; draft:string}|null>(null);
   const composing=shallowRef(false);
   const input=shallowRef<HTMLInputElement|null>(null);
   const caret=shallowRef<[number,number] | null>(null);
@@ -22,32 +25,89 @@ export const MoneyInput = defineComponent((props: {
       input.value?.setSelectionRange(...caret.value);
     caret.value=null;
   },{flush:"post"});
+  const findFieldPatch=(ack:{patch:readonly {path?:string; value:unknown}[]}, rowId:string, field:string)=>{
+    const exact=ack.patch.find(p=>p.path===`/rows/${rowId}/${field}` || p.path===`/rows/${rowId}/cells/${field}`);
+    if(exact) return exact.value;
+    if(ack.patch.every(p=>p.path===undefined)) return ack.patch[0]?.value;
+    return undefined;
+  };
   return () => {
     const draft = draftRef.value;
     const error = errorRef.value;
-  const {node,currency,rowId,transport,nextId}=props;
-  const submit=async () => {
-    if(composing.value) return;
-    const id=nextId(); latest.value=id;
-    try {
-      const ack=await transport.edit({rowId,field:node.bind?.slice(1) ?? node.id,
-        value:{currency,minor:draft},clientOpId:id});
-      if(latest.value!==id || ack.ackClientOpId!==id) return;
-      const value=parseMoneyDto(ack.patch[0]?.value);
-      if(input.value && value.minor!==input.value.value) caret.value=[input.value.selectionStart ?? 0,input.value.selectionEnd ?? 0];
-      confirmed.value=value.minor; setDraft(value.minor); setError('');
-    } catch(e) {if(latest.value===id) setError(String(e));}
+    const notice = noticeRef.value;
+    const {node,currency,rowId,transport,nextId,required}=props;
+    const field=node.bind?.slice(1) ?? node.id;
+    const errId=`af-money-err-${node.id}`;
+    const hintId=`af-money-hint-${node.id}`;
+    const submit=async (trigger:'enter'|'blur') => {
+      if(composing.value) return;
+      const currentDraft=draftRef.value;
+      const trimmed=currentDraft.trim();
+      if(!trimmed) {
+        if(required) {
+          setError(`${node.label ?? field}: обязательное поле не заполнено. Введите значение в минимальных единицах.`);
+        }
+        return;
+      }
+      if(currentDraft===confirmed.value) return;
+      // Coalesce Enter + blur for the exact same unacknowledged draft into one request.
+      if(inFlight.value && inFlight.value.draft===trimmed && trigger==='blur') return;
+      if(inFlight.value && inFlight.value.draft===trimmed && latest.value===inFlight.value.id) return;
+      if(!/^(?:0|-?[1-9][0-9]{0,18})$/.test(trimmed)) {
+        setError(`${node.label ?? field}: ожидается целое число минимальных единиц (100 = 1 ${currency}).`);
+        return;
+      }
+      const id=nextId();
+      latest.value=id;
+      inFlight.value={id, draft:trimmed};
+      setNotice('');
+      try {
+        const ack=await transport.edit({rowId,field,
+          value:{currency,minor:trimmed},clientOpId:id});
+        if(inFlight.value?.id===id) inFlight.value=null;
+        if(latest.value!==id || ack.ackClientOpId!==id) return;
+        const rawPatch=findFieldPatch(ack,rowId,field);
+        if(rawPatch===undefined) {
+          setError(`${node.label ?? field}: ответ не содержит подтверждённого значения для ${rowId}.${field}. Проверьте операцию.`);
+          return;
+        }
+        const value=parseMoneyDto(rawPatch);
+        if(input.value && value.minor!==input.value.value)
+          caret.value=[input.value.selectionStart ?? 0,input.value.selectionEnd ?? 0];
+        confirmed.value=value.minor; setDraft(value.minor); setError('');
+      } catch(e) {
+        if(inFlight.value?.id===id) inFlight.value=null;
+        if(latest.value===id) setError(e instanceof Error ? e.message : String(e));
+      }
+    };
+    return <label>{node.label}{' '}
+      <input ref={input} value={draft} aria-invalid={error ? 'true' : undefined}
+        aria-describedby={`${hintId}${error ? ` ${errId}` : ''}`}
+        onInput={e=>{
+          latest.value='';
+          if(errorRef.value) setError('');
+          setDraft((e.target as HTMLInputElement).value);
+        }}
+        onCompositionstart={()=>{composing.value=true;latest.value='';}}
+        onCompositionend={()=>{composing.value=false;}}
+        onKeydown={e=>{
+          if(composing.value || e.isComposing)return;
+          if(e.key==='Enter'){e.preventDefault();void submit('enter');}
+          if(e.key==='Escape'){
+            e.preventDefault();
+            if(inFlight.value) {
+              setNotice(`Запрос ${inFlight.value.id} уже отправлен — проверьте исход операции.`);
+            }
+            latest.value='';setDraft(confirmed.value);setError('');
+          }
+        }}
+        onBlur={()=>{if(draftRef.value!==confirmed.value)void submit('blur');}}/>
+      <small id={hintId} data-af-minor-hint="true">мин. ед. ({currency})</small>
+      {notice && <span role="status" data-af-money-notice="true">{notice}</span>}
+      {error && <span id={errId} role="alert">{error}</span>}
+    </label>;
   };
-  return <label>{node.label} <input ref={input} value={draft} onInput={e=>{
-    latest.value='';setDraft((e.target as HTMLInputElement).value);
-  }} onCompositionstart={()=>{composing.value=true;latest.value='';}}
-    onCompositionend={()=>{composing.value=false;}} onKeydown={e=>{
-    if(composing.value || e.isComposing)return;
-    if(e.key==='Enter'){e.preventDefault();void submit();}
-    if(e.key==='Escape'){latest.value='';setDraft(confirmed.value);setError('');}
-  }} onBlur={()=>{if(draft!==confirmed.value)void submit();}}/>{error && <span role="alert">{error}</span>}</label>;
-  };
-}, {props:['node','currency','rowId','transport','nextId']});
+}, {props:['node','currency','rowId','transport','nextId','required']});
 
 export const AfFormRenderer = defineComponent((props:{
   route?:string; schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;

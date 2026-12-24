@@ -8,6 +8,7 @@ import {request} from '../shell/personaTransport';
 import {formatMoneyMinor} from '../money/wireMoney';
 import {parseMoneyDto} from '../transport/apiClient';
 import {operationId,registryKey} from '../ui-schema/UiDirectiveRegistry';
+import type {LookupOption,LookupProvider} from '../ui-schema/formLookupController';
 import {
   apiTransport,
   buildRevisionConflicts,
@@ -15,11 +16,13 @@ import {
   GridWindows,
   validatePasteRange,
   type ConflictChoice,
+  type Edit,
   type Filters,
   type FormTransport,
   type GridRow,
   type PasteCellError,
   type PasteEdit,
+  type Receipt,
   type RevisionConflict,
   type WindowPage,
 } from './gridTransport';
@@ -33,6 +36,10 @@ const props=defineProps<{
   pinnedFooterRows?:Record<string,unknown>[]|undefined;
   transport?:FormTransport|undefined;
   revision?:string|number|undefined;
+  documentId?:string|undefined;
+  instanceId?:string|undefined;
+  schemaId?:string|undefined;
+  lookup?:LookupProvider|undefined;
 }>();
 const vElement=inject(registryKey,null)?.bind ?? {};
 const scope=effectScope(true);
@@ -72,20 +79,36 @@ const table=useTable<typeof features,GridRow>({features,data:visible,
 const displayed=computed(()=>table.getRowsInDisplayOrder());
 const shift=computed(()=>physical.value-scaler.value.logical(physical.value));
 const fence=new EditFence();
-// Keep drafts, patches, paste errors, and conflict choices outside destroyed virtual rows.
+// Keep drafts, patches, paste errors, lookup state, and conflict choices outside destroyed virtual rows.
 const drafts=shallowRef<Record<string,string>>({});
 const patches=shallowRef<Record<string,unknown>>({});
+const serverTotal=shallowRef<unknown>(undefined);
 const pasteRawText=ref('');
 const pasteErrors=shallowRef<PasteCellError[]>([]);
 const lastPasteCommand=shallowRef<{command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}|null>(null);
 const revisionConflicts=ref<Record<string,RevisionConflict>>({});
 const conflictList=computed(()=>Object.values(revisionConflicts.value));
 const canRetryPaste=computed(()=>Boolean(lastPasteCommand.value && conflictList.value.length===0 && !denied.value));
+const inFlightEdits=new Map<string,{seq:number; draft:string; clientOpId:string}>();
+const committedEdits=new Map<string,string>();
+const cellErrorAnnouncement=ref('');
+const activeLookup=shallowRef<{
+  rowId:string; field:string; colTitle:string; query:string; loading:boolean; error:string;
+  options:readonly LookupOption[]; triggerEl:HTMLElement|null; version:number;
+}|null>(null);
+const lookupSearchEl=shallowRef<HTMLInputElement|null>(null);
+let lookupAbort:AbortController|null=null;
+let lookupVersion=0;
 const footer=computed(()=>{
   if(denied.value)return [];
   const replacement=patches.value['/pinnedFooterRows'];
   if(Array.isArray(replacement))return replacement as Record<string,unknown>[];
-  return page.value?.pinnedFooterRows ?? props.pinnedFooterRows ?? [];
+  const base=page.value?.pinnedFooterRows ?? props.pinnedFooterRows ?? [];
+  if(serverTotal.value!==undefined) {
+    const moneyCol=props.columns.find(c=>c.editable && c.fieldKind!=='ref')?.key ?? props.columns[props.columns.length-1]?.key;
+    if(moneyCol) return [{...(base[0] ?? {}),[moneyCol]:serverTotal.value}];
+  }
+  return base;
 });
 const edits=new AbortController();
 const timers=new Map<string,ReturnType<typeof setTimeout>>();
@@ -133,6 +156,7 @@ window.addEventListener('pagehide',close);
 onBeforeUnmount(()=>{
   window.removeEventListener('pagehide',close);
   timers.forEach(t=>clearTimeout(t));
+  lookupAbort?.abort();
   edits.abort();
   scope.stop();
   close();
@@ -205,7 +229,13 @@ function clearPasteError() {
 }
 async function sendPaste(seq:number, payload:{command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}) {
   const clientOpId=operationId();
-  const body:PasteEdit={...payload.command,clientOpId};
+  const body:PasteEdit={
+    ...payload.command,
+    clientOpId,
+    ...(props.documentId ? {documentId:props.documentId} : {}),
+    ...(props.instanceId ? {instanceId:props.instanceId} : {}),
+    ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+  };
   const keys=Object.keys(payload.normalizedCells);
   lastPasteCommand.value=payload;
   try {
@@ -287,42 +317,154 @@ async function retryPaste() {
   const keys=Object.keys(payload.normalizedCells);
   await sendPaste(fence.issue(keys),{...payload,expectedRevision:currentRevision.value});
 }
-async function send(seq:number,body:object) {
+async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'clientOpId'>) {
   const clientOpId=operationId();
+  const payload:Edit={
+    ...body,
+    clientOpId,
+    ...(props.documentId ? {documentId:props.documentId} : {}),
+    ...(props.instanceId ? {instanceId:props.instanceId} : {}),
+    ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+  };
+  inFlightEdits.set(key,{seq,draft:rawDraft,clientOpId});
   try {
-    const result=await request<Delta>('ui/form-preview',{...body,clientOpId},undefined,edits.signal);
-    if(result.ackClientOpId!==clientOpId) throw Error();
+    const result:Receipt=props.transport?.edit
+      ? await props.transport.edit(payload)
+      : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
+    if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
+    if(result.ackClientOpId!==clientOpId) return;
+    if((fence.pendingFieldSeq.get(key)??0)>seq) return;
+    if(result.total!==undefined) serverTotal.value=result.total;
     const update={...patches.value}, local={...drafts.value};
-    fence.accept(seq,result.patch,(key,value)=>{
-      update[key]=value;
-      delete local[key];
+    const patchList=result.patch.map(p=>({path:p.path ?? `/rows/${body.rowId}/${body.field}`,value:p.value}));
+    fence.accept(seq,patchList,(k,value)=>{
+      update[k]=value;
+      delete local[k];
     });
     patches.value=update;
     drafts.value=local;
-  } catch {
-    if(!edits.signal.aborted && [...fence.pendingFieldSeq.values()].includes(seq))
-      error.value='Правка не подтверждена. Проверьте ввод.';
+    committedEdits.set(key,rawDraft);
+    cellErrorAnnouncement.value='';
+    error.value='';
+  } catch(e) {
+    if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
+    if(edits.signal.aborted)return;
+    const pendingSeq=fence.pendingFieldSeq.get(key);
+    if(pendingSeq!==undefined && pendingSeq!==seq)return;
+    const meta=extractErrorMeta(e);
+    if(meta.status===401 || meta.status===403) {
+      denied.value=true;
+      page.value=undefined;
+      error.value='Недостаточно прав для изменения строк.';
+      return;
+    }
+    if(meta.status===409 || meta.currentRevision!==undefined) {
+      const serverRev=meta.currentRevision ?? 'updated';
+      const list=buildRevisionConflicts({[key]:rawDraft},meta.currentValues,currentRevision.value,serverRev,revisionConflicts.value);
+      const map:Record<string,RevisionConflict>={...revisionConflicts.value};
+      for(const c of list) map[c.key]=c;
+      revisionConflicts.value=map;
+      error.value=meta.message || `Конфликт версии строки (${currentRevision.value} → ${serverRev}). Выберите значение.`;
+      return;
+    }
+    const colTitle=props.columns.find(c=>c.key===body.field)?.title ?? body.field;
+    const msg=`Строка ${body.rowId}, поле ${colTitle}: правка не подтверждена. Проверьте ввод и повторите.`;
+    cellErrorAnnouncement.value=msg;
+    error.value=msg;
   }
 }
 function input(rowId:string,field:string,event:Event) {
   const key=rowId+':'+field;
   const value=(event.target as HTMLInputElement).value;
   drafts.value={...drafts.value,[key]:value};
+  committedEdits.delete(key);
   clearTimeout(timers.get(key));
   const seq=fence.issue([key]);
   if((event as InputEvent).isComposing) { timers.delete(key); return; }
-  timers.set(key,setTimeout(()=>flush(rowId,field,seq),50));
+  const col=props.columns.find(c=>c.key===field);
+  if(col?.fieldKind==='ref') { timers.delete(key); return; }
+  timers.set(key,setTimeout(()=>flush(rowId,field,seq,'debounce'),50));
 }
-function flush(rowId:string,field:string,seq?:number) {
+function flush(rowId:string,field:string,seq?:number,reason:'enter'|'blur'|'debounce'='blur') {
   const key=rowId+':'+field;
-  if(!timers.has(key) || !currency.value)return;
-  clearTimeout(timers.get(key));
-  timers.delete(key);
+  const hadTimer=timers.has(key);
+  if(hadTimer) { clearTimeout(timers.get(key)); timers.delete(key); }
+  const col=props.columns.find(c=>c.key===field);
+  if(col?.fieldKind==='ref') return;
+  if(!(key in drafts.value)) return;
+  const rawDraft=drafts.value[key]!;
+  if(reason==='debounce' && !hadTimer) return;
+  // Coalesce Enter + blur for the exact same unacknowledged or already committed draft into one op.
+  const inflight=inFlightEdits.get(key);
+  if(reason!=='debounce' && inflight && inflight.draft===rawDraft) return;
+  if(reason!=='debounce' && committedEdits.get(key)===rawDraft) return;
+  if(!rawDraft.trim()) {
+    if(col?.required) {
+      const msg=`Строка ${rowId}, поле ${col.title}: обязательное поле не заполнено.`;
+      cellErrorAnnouncement.value=msg;
+      error.value=msg;
+      focusErrorElement(rowId,field);
+    }
+    return;
+  }
+  if(!currency.value) {
+    const msg=`Строка ${rowId}, поле ${col?.title ?? field}: не указана валюта документа.`;
+    cellErrorAnnouncement.value=msg;
+    error.value=msg;
+    return;
+  }
   try {
-    const value=decimal(drafts.value[key]!,currency.value);
+    const value=decimal(rawDraft,currency.value);
+    cellErrorAnnouncement.value='';
     error.value='';
-    void send(seq??fence.pendingFieldSeq.get(key)!,{rowId,field,value});
-  } catch {error.value='Проверьте сумму';}
+    const opSeq=seq ?? fence.pendingFieldSeq.get(key) ?? fence.issue([key]);
+    void send(opSeq,key,rawDraft,{rowId,field,value});
+  } catch(e) {
+    const reasonText=e instanceof Error ? e.message : 'Некорректная сумма';
+    const msg=`Строка ${rowId}, поле ${col?.title ?? field}: ${reasonText}.`;
+    cellErrorAnnouncement.value=msg;
+    error.value=msg;
+  }
+}
+async function runGridLookup(query:string) {
+  const cur=activeLookup.value;
+  if(!cur || !props.lookup) return;
+  lookupAbort?.abort();
+  const controller=new AbortController();
+  lookupAbort=controller;
+  const ver=++lookupVersion;
+  activeLookup.value={...cur,query,loading:true,error:'',version:ver};
+  try {
+    const options=await props.lookup({fieldId:cur.field,basisValue:cur.rowId,query,version:ver,signal:controller.signal});
+    if(controller.signal.aborted || lookupVersion!==ver || !activeLookup.value) return;
+    activeLookup.value={...activeLookup.value,loading:false,options,error:''};
+  } catch {
+    if(controller.signal.aborted || lookupVersion!==ver || !activeLookup.value) return;
+    activeLookup.value={...activeLookup.value,loading:false,options:[],error:'Не удалось загрузить список выбора. Повторите попытку.'};
+  }
+}
+function openGridLookup(rowId:string, col:Column, triggerEl:HTMLElement|null) {
+  if(!props.lookup) return;
+  const key=rowId+':'+col.key;
+  const query=drafts.value[key] ?? '';
+  activeLookup.value={rowId,field:col.key,colTitle:col.title,query,loading:false,error:'',options:[],triggerEl,version:lookupVersion};
+  void nextTick(()=>lookupSearchEl.value?.focus());
+  void runGridLookup(query);
+}
+function closeGridLookup() {
+  const trigger=activeLookup.value?.triggerEl ?? null;
+  lookupAbort?.abort();
+  lookupVersion++;
+  activeLookup.value=null;
+  void nextTick(()=>trigger?.focus());
+}
+function pickGridLookupOption(option:LookupOption) {
+  const cur=activeLookup.value;
+  if(!cur) return;
+  const key=cur.rowId+':'+cur.field;
+  drafts.value={...drafts.value,[key]:option.label};
+  patches.value={...patches.value,[key]:option.label};
+  closeGridLookup();
 }
 function paste(e:ClipboardEvent,row:number,col:number) {
   if(!currency.value || !e.clipboardData)return;
@@ -378,12 +520,50 @@ async function focusCell(row:number,col:number) {
 function keys(e:KeyboardEvent) {
   if(e.isComposing)return;
   if(e.altKey && e.code==='KeyD'){e.preventDefault();void density();return;}
-  if(e.code==='Enter' && e.target instanceof HTMLInputElement) {
+  if(e.key==='Escape' && activeLookup.value) {
     e.preventDefault();
-    e.target.closest<HTMLElement>('[role=gridcell]')?.focus();
+    e.stopPropagation();
+    closeGridLookup();
     return;
   }
-  if(!(e.target instanceof HTMLElement) || e.target instanceof HTMLInputElement ||
+  if(e.target instanceof HTMLInputElement) {
+    const cell=e.target.closest<HTMLElement>('[role=gridcell]');
+    const elId=cell?.getAttribute('data-ui-element-id') ?? '';
+    const sep=elId.indexOf(':');
+    const rowId=sep>=0 ? elId.slice(0,sep) : '';
+    const field=sep>=0 ? elId.slice(sep+1) : '';
+    if(e.key==='F4' && props.lookup && rowId && field) {
+      const col=props.columns.find(c=>c.key===field);
+      if(col) { e.preventDefault(); openGridLookup(rowId,col,e.target); }
+      return;
+    }
+    if(e.code==='Enter') {
+      e.preventDefault();
+      if(rowId && field) flush(rowId,field,undefined,'enter');
+      cell?.focus();
+      return;
+    }
+    if(e.key==='Escape' && rowId && field) {
+      e.preventDefault();
+      const key=rowId+':'+field;
+      clearTimeout(timers.get(key));
+      timers.delete(key);
+      if(inFlightEdits.has(key)) {
+        cellErrorAnnouncement.value=`Строка ${rowId}, поле ${field}: запрос уже отправлен — проверьте исход операции.`;
+        error.value=cellErrorAnnouncement.value;
+      } else {
+        const nextDrafts={...drafts.value};
+        delete nextDrafts[key];
+        drafts.value=nextDrafts;
+        cellErrorAnnouncement.value='';
+        error.value='';
+      }
+      cell?.focus();
+      return;
+    }
+    return;
+  }
+  if(!(e.target instanceof HTMLElement) ||
      !e.target.matches('[role=gridcell],[role=grid]'))return;
   const cell=e.target.closest<HTMLElement>('[role=gridcell]');
   const row=Number(cell?.parentElement?.getAttribute('aria-rowindex')??2)-2;
@@ -398,6 +578,14 @@ function keys(e:KeyboardEvent) {
     case 'PageDown': if(page.value?.cursor)index.value++;else void focusCell(row+Math.floor(560/height.value),col);break;
     case 'PageUp': if(index.value)index.value--;else void focusCell(row-Math.floor(560/height.value),col);break;
     case 'Enter': case 'F2': cell?.querySelector('input')?.focus();break;
+    case 'F4': {
+      const targetCol=props.columns[col];
+      const targetRow=rows.value[row];
+      if(props.lookup && targetCol && targetRow) {
+        openGridLookup(targetRow.key.ulid,targetCol,cell);
+      }
+      break;
+    }
     case 'KeyC':
       if(!(e.ctrlKey||e.metaKey)||!cell)return;
       void navigator.clipboard.writeText(cell.querySelector('input')?.value??cell.innerText);
@@ -413,7 +601,7 @@ function keys(e:KeyboardEvent) {
     <button type="button" :aria-pressed="height===28" @click="density">Плотность · {{height}} px</button>
     <button v-if="filters && columns.some(c=>c.key==='date') && !columns.some(c=>c.editable)"
       :aria-pressed="pivot" @click="pivot=!pivot">Date pivot</button>
-    <p v-if="error" role="alert" data-af-grid-error>{{error}}</p>
+    <p v-if="error" role="alert" data-af-grid-error :data-af-cell-error="cellErrorAnnouncement ? 'true' : undefined">{{error}}</p>
     <section v-if="pasteErrors.length || pasteRawText" ref="errorPanelEl" role="alert" aria-label="Ошибка вставки"
       data-af-paste-error-panel class="af-paste-panel">
       <ul v-if="pasteErrors.length" data-af-paste-errors>
@@ -448,6 +636,26 @@ function keys(e:KeyboardEvent) {
         </div>
       </article>
     </section>
+    <section v-if="activeLookup" role="dialog" :aria-label="`Выбор: ${activeLookup.colTitle}`"
+      data-af-grid-lookup-dialog class="af-paste-panel" @keydown.esc.stop.prevent="closeGridLookup">
+      <label>Поиск: {{activeLookup.colTitle}}
+        <input ref="lookupSearchEl" type="search" data-af-grid-lookup-search :value="activeLookup.query"
+          @input="runGridLookup(($event.target as HTMLInputElement).value)">
+      </label>
+      <p v-if="activeLookup.loading" role="status">Загрузка…</p>
+      <div v-else-if="activeLookup.error" role="alert">
+        <span>{{activeLookup.error}}</span>
+        <button type="button" data-af-grid-lookup-retry @click="runGridLookup(activeLookup.query)">Повторить</button>
+      </div>
+      <ul v-else-if="activeLookup.options.length" role="listbox" :aria-label="`Варианты: ${activeLookup.colTitle}`">
+        <li v-for="opt in activeLookup.options" :key="opt.value" role="presentation">
+          <button type="button" role="option" :data-af-grid-lookup-option="opt.value"
+            @click="pickGridLookupOption(opt)">{{opt.label}}</button>
+        </li>
+      </ul>
+      <p v-else role="status">Ничего не найдено</p>
+      <button type="button" data-af-grid-lookup-cancel @click="closeGridLookup">Отмена</button>
+    </section>
     <div role="grid" :aria-rowcount="rows.length+1" tabindex="0">
       <div role="row"><strong v-for="c in columns" :key="c.key" role="columnheader">{{c.title}}</strong></div>
       <div ref="viewport" class="viewport">
@@ -460,10 +668,18 @@ function keys(e:KeyboardEvent) {
               <button v-if="j===0 && row.original.cells.heading===row.id"
                 :aria-expanded="!collapsed.has(row.id)" :style="{marginInlineStart:String(row.original.cells.depth)+'em',padding:0}"
                 @click="toggle(row.id)">{{row.id}}</button>
+              <span v-else-if="col.editable && col.fieldKind==='ref'" class="af-ref-cell">
+                <input :aria-label="col.title" role="combobox" :aria-expanded="activeLookup?.rowId===row.id && activeLookup?.field===col.key"
+                  :value="cell(row.original,col)" @input="input(row.id,col.key,$event)"
+                  @focus="fence.focusAnchor={rowId:row.id,field:col.key}"
+                  @blur="fence.focusAnchor=undefined">
+                <button v-if="props.lookup" type="button" :data-af-grid-ref-open="row.id+':'+col.key"
+                  @click="openGridLookup(row.id,col,$event.currentTarget as HTMLElement)">Выбрать</button>
+              </span>
               <input v-else-if="col.editable && currency" :aria-label="col.title" inputmode="decimal"
                 :value="cell(row.original,col)" @input="input(row.id,col.key,$event)"
                 @focus="fence.focusAnchor={rowId:row.id,field:col.key}"
-                @blur="fence.focusAnchor=undefined;flush(row.id,col.key)"
+                @blur="fence.focusAnchor=undefined;flush(row.id,col.key,undefined,'blur')"
                 @paste.prevent="paste($event,items[i]!.index,j)">
               <template v-else>{{cell(row.original,col)}}</template>
             </div>
@@ -491,4 +707,6 @@ input {height:24px; width:100%; padding:0 6px; margin:0}
 .af-paste-panel {border:1px solid currentColor; border-radius:6px; padding:8px 12px; margin:6px 0}
 .af-paste-panel textarea {width:100%; min-height:48px; box-sizing:border-box}
 .af-paste-actions {display:flex; flex-wrap:wrap; gap:6px; margin-top:6px}
+.af-ref-cell {display:inline-flex; gap:4px; align-items:center; width:100%}
+.af-ref-cell input {flex:1; min-width:0}
 </style>
