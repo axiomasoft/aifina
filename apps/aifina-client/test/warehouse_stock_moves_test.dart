@@ -482,6 +482,7 @@ void main() {
     await _setWidth(t, 1366);
     var shellStatus = 200;
     var activeServerOrgId = _orgA;
+    Completer<({int statusCode, Map<String, Object?> body})>? resumeGate;
     final api = _makeTransport(({
       required method,
       required uri,
@@ -490,6 +491,7 @@ void main() {
     }) async {
       final orgId = activeServerOrgId;
       if (uri.path == '/api/v1/ui/shell') {
+        if (resumeGate != null) return resumeGate.future;
         if (shellStatus == 403) {
           return (
             statusCode: 403,
@@ -663,10 +665,20 @@ void main() {
     expect(find.text('Раздел · Движения'), findsOneWidget);
     expect(find.byKey(const ValueKey('warehouse_section_movements')), findsOneWidget);
 
-    // Collapse clears protected view.
+    // Collapse clears protected view on the very first wake frame before re-verification.
+    resumeGate = Completer<({int statusCode, Map<String, Object?> body})>();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(find.byKey(const ValueKey('warehouse_stock_view')), findsNothing);
     expect(find.byKey(const ValueKey('warehouse_stock_items')), findsNothing);
+    resumeGate.complete((statusCode: 200, body: _warehouseShell(_orgB)));
+    resumeGate = null;
+    await t.pumpAndSettle();
   });
 
   test('WarehouseStockController unit exact integer sums (no double/num)', () {
