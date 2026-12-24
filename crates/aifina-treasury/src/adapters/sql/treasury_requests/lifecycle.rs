@@ -127,20 +127,37 @@ pub(super) async fn apply(
             .load_statement_row(ctx, &tx)
             .await?
             .ok_or_else(inaccessible)?;
-        let order = optional_row(
+        let order_row = optional_row(
             db,
-            "SELECT order_jcs FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2",
+            "SELECT order_jcs,state,external_draft_id,account_id,payee_party_id,payee_account,currency_code,CAST(amount_minor AS TEXT) AS amount_minor FROM bnk_payment_order_58n WHERE org_id=$1 AND id=$2",
             vec![org.into(), id.as_str().into()],
         )
         .await?
         .map(|r| r.to_text_map())
         .ok_or_else(inaccessible)?;
         let order = db.validate_payment_order(
-            &serde_json::from_str(field(&order, "order_jcs")?).map_err(invalid)?,
+            &serde_json::from_str(field(&order_row, "order_jcs")?).map_err(invalid)?,
         )?;
+        let external_ref = movement.entry.external_entry_id.as_str();
+        let matches_order_ref = !movement.entry.provider_tx_id_mutable
+            && !external_ref.is_empty()
+            && (external_ref == id.as_str()
+                || order_row
+                    .get("external_draft_id")
+                    .map(String::as_str)
+                    .is_some_and(|ext| !ext.is_empty() && external_ref == ext));
+        let matches_terms = field(&order_row, "state")? == "EXPORTED_FOR_HUMAN_SIGN_IN_BANK"
+            && field(&order_row, "account_id")? == req.draft().payer_account_id.as_str()
+            && field(&order_row, "payee_party_id")? == req.draft().payee_id.as_str()
+            && field(&order_row, "payee_account")? == req.draft().payee_account
+            && field(&order_row, "currency_code")? == req.draft().amount.currency.as_str()
+            && parsed::<i64>(&order_row, "amount_minor")? == req.draft().amount.minor
+            && movement.entry.booking_date >= order.document_date;
         if movement.expired
             || movement.entry.status != BankStatementEntryStatus::PostedSettled
             || movement.entry.counterparty_inn != order.payee_inn
+            || !matches_order_ref
+            || !matches_terms
         {
             return Err(invalid(
                 "Expected a settled debit to the approved beneficiary",
