@@ -245,8 +245,54 @@ final class CorrectionDraftState {
 }
 
 final _kCanonicalMinorRe = RegExp(r'^(?:0|-?[1-9][0-9]{0,18})$');
+final _kEpochIntRe = RegExp(r'^(?:0|[1-9][0-9]{0,15})$');
 final _kIsoCurrencyRe = RegExp(r'^[A-Z]{3}$');
 final _kMinorInputRe = RegExp(r'^([0-9]+)(?:[,.]([0-9]+))?$');
+
+int? _parseUtcMillis(Object? raw) {
+  if (raw is int && raw >= 0) {
+    return raw > 100000000000 ? raw : raw * 1000;
+  }
+  if (raw is String) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (_kEpochIntRe.hasMatch(trimmed)) {
+      final parsed = int.tryParse(trimmed);
+      if (parsed == null) return null;
+      return parsed > 100000000000 ? parsed : parsed * 1000;
+    }
+    final dt = DateTime.tryParse(trimmed);
+    if (dt != null) return dt.toUtc().millisecondsSinceEpoch;
+  }
+  return null;
+}
+
+int? _readUtcMillis(PersonaJson? map, List<String> keys) {
+  if (map == null) return null;
+  for (final k in keys) {
+    final parsed = _parseUtcMillis(map[k]);
+    if (parsed != null) return parsed;
+  }
+  return null;
+}
+
+const List<String> _kExpiryKeys = <String>[
+  'validToSecs',
+  'expiresAtSecs',
+  'expiresAtEpochSecs',
+  'expiresAt',
+  'validUntil',
+  'validTo',
+];
+
+const List<String> _kServerTimeKeys = <String>[
+  'serverTimeSecs',
+  'serverNowSecs',
+  'serverTime',
+  'serverNow',
+];
+
+const Duration _kMaxExpiryTimerSpan = Duration(days: 7);
 
 BigInt? _parseCanonicalMinor(String? raw) {
   if (raw == null || !_kCanonicalMinorRe.hasMatch(raw)) return null;
@@ -286,12 +332,14 @@ class AfDualPersonaShell extends StatefulWidget {
     this.orgId,
     this.initialOwnerRoute,
     this.correctionSource,
+    this.clock,
   });
   final String? orgId;
   final String? initialOwnerRoute;
   final CorrectionSourceContext? correctionSource;
   final PersonaTransport api;
   final Widget account;
+  final DateTime Function()? clock;
   @override
   State<AfDualPersonaShell> createState() => _Shell();
 }
@@ -325,9 +373,147 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   bool _switchSaving = false;
   bool _switchReconciling = false;
   bool _appPaused = false;
+  bool _resumeVerificationPending = false;
+  bool _protectedViewLocked = false;
+  int? _assignmentExpiresAtUtcMs;
+  int _serverClockOffsetMs = 0;
+  Timer? _expiryTimer;
+  String _suspendedPendingSwitchRole = '';
+  String _suspendedPendingEntryId = '';
+  String _suspendedPendingSourceRole = '';
   String _lastDraftOrgId = '';
   String _lastDraftRole = '';
   String _correctionAttemptKey = '';
+
+  int _nowUtcMs() => (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+
+  int _effectiveNowUtcMs() => _nowUtcMs() + _serverClockOffsetMs;
+
+  bool _isAssignmentExpired([int? candidateExpiryMs]) {
+    final expiry = candidateExpiryMs ?? _assignmentExpiresAtUtcMs;
+    if (expiry == null) return false;
+    return _effectiveNowUtcMs() >= expiry;
+  }
+
+  void _cancelExpiryTimer() {
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+  }
+
+  void _scheduleExpiryTimer() {
+    _cancelExpiryTimer();
+    final expiry = _assignmentExpiresAtUtcMs;
+    if (expiry == null || _appPaused || !mounted) return;
+    final remainingMs = expiry - _effectiveNowUtcMs();
+    if (remainingMs <= 0) {
+      _handleAssignmentExpiry();
+      return;
+    }
+    final wait = remainingMs > _kMaxExpiryTimerSpan.inMilliseconds
+        ? _kMaxExpiryTimerSpan
+        : Duration(milliseconds: remainingMs);
+    _expiryTimer = Timer(wait, () {
+      if (!mounted) return;
+      if (_isAssignmentExpired()) {
+        _handleAssignmentExpiry();
+      } else {
+        _scheduleExpiryTimer();
+      }
+    });
+  }
+
+  void _applyClockAndExpiry(PersonaJson? source) {
+    if (source == null) return;
+    final serverMs = _readUtcMillis(source, _kServerTimeKeys);
+    if (serverMs != null) {
+      _serverClockOffsetMs = serverMs - _nowUtcMs();
+    }
+    final opCtx = source['operationContext'] as PersonaJson?;
+    final expiryMs = _readUtcMillis(source, _kExpiryKeys) ?? _readUtcMillis(opCtx, _kExpiryKeys);
+    if (expiryMs != null) {
+      _assignmentExpiresAtUtcMs = _assignmentExpiresAtUtcMs == null
+          ? expiryMs
+          : (_assignmentExpiresAtUtcMs! < expiryMs ? _assignmentExpiresAtUtcMs! : expiryMs);
+    }
+  }
+
+  List<PersonaJson> _filterActiveDestinations(List<Object?> rawDestinations) {
+    final nowMs = _effectiveNowUtcMs();
+    final filtered = <PersonaJson>[];
+    for (final item in rawDestinations) {
+      if (item is! PersonaJson) continue;
+      final expiryMs = _readUtcMillis(item, _kExpiryKeys);
+      if (expiryMs != null && nowMs >= expiryMs) continue;
+      filtered.add(item);
+    }
+    return filtered;
+  }
+
+  void _clearSuspendedReconcile() {
+    _suspendedPendingSwitchRole = '';
+    _suspendedPendingEntryId = '';
+    _suspendedPendingSourceRole = '';
+  }
+
+  void _captureSuspendedReconcileIfUncertain() {
+    final status = _lastAction?.status;
+    if ((status == _ActionStatus.pending || status == _ActionStatus.uncertain) &&
+        _pendingRoleSwitch != null &&
+        active.isNotEmpty) {
+      final role = _pendingRoleSwitch!['role'];
+      if (role is String && role.isNotEmpty) {
+        _suspendedPendingSwitchRole = role;
+        _suspendedPendingEntryId = _correctionEntry.trim();
+        _suspendedPendingSourceRole = active;
+      }
+    }
+  }
+
+  void _restoreSuspendedReconcileIfEligible() {
+    if (_suspendedPendingSwitchRole.isEmpty) return;
+    final status = _lastAction?.status;
+    if (status != _ActionStatus.pending && status != _ActionStatus.uncertain) {
+      _clearSuspendedReconcile();
+      return;
+    }
+    if (active != _suspendedPendingSourceRole) {
+      _clearSuspendedReconcile();
+      return;
+    }
+    final matchingTarget = choices
+        .where((d) => d['role'] == _suspendedPendingSwitchRole)
+        .firstOrNull;
+    if (matchingTarget == null) {
+      _clearSuspendedReconcile();
+      return;
+    }
+    _pendingRoleSwitch = matchingTarget;
+    if (_suspendedPendingEntryId.isNotEmpty) {
+      _correctionEntry = _suspendedPendingEntryId;
+    }
+    _clearSuspendedReconcile();
+  }
+
+  void _handleAssignmentExpiry() {
+    if (!mounted) return;
+    ++_contextEpoch;
+    _cancelExpiryTimer();
+    _clearSuspendedReconcile();
+    final hadReceipt = _lastAction != null;
+    setState(() {
+      _clearContext(preserveReceipt: hadReceipt);
+      _protectedViewLocked = true;
+      _resumeVerificationPending = false;
+      _showAllowedWorkspaces = true;
+      busy = false;
+      error = 'Срок назначения истёк. Запросите допуск заново.';
+      errorSupportRef = '';
+    });
+    _restoreFocusNode(contentFocus);
+  }
+
+  bool get _isProtectedViewClosed =>
+      active.isEmpty || _protectedViewLocked || _appPaused || _isAssignmentExpired();
 
   FocusNode _signalFocusNode(String id) =>
       _signalFocusNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'owner_signal_$id'));
@@ -367,6 +553,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     ++_contextEpoch;
+    _cancelExpiryTimer();
     WidgetsBinding.instance.removeObserver(this);
     chat?.dispose();
     postTarget.dispose();
@@ -528,19 +715,34 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      ++_contextEpoch;
+      _cancelExpiryTimer();
       _appPaused = true;
-      // Never retain stale cached pages while backgrounded during a role switch or load.
-      if (active.isEmpty && pages.isNotEmpty) {
-        pages.clear();
+      _resumeVerificationPending = true;
+      _captureSuspendedReconcileIfUncertain();
+      if (!mounted) {
+        _clearContext(preserveReceipt: _lastAction != null);
+        _protectedViewLocked = true;
+        return;
       }
+      setState(() {
+        _clearContext(preserveReceipt: _lastAction != null);
+        _protectedViewLocked = true;
+        _showAllowedWorkspaces = false;
+        busy = false;
+        error = 'Рабочее место закрыто до повторной проверки допуска.';
+        errorSupportRef = '';
+      });
       return;
     }
-    if (state == AppLifecycleState.resumed && _appPaused) {
+    if (state == AppLifecycleState.resumed && (_appPaused || _resumeVerificationPending)) {
       _appPaused = false;
-      if (active.isEmpty && pages.isNotEmpty) {
-        setState(() => pages.clear());
-      }
+      if (!mounted) return;
+      _restoreFocusNode(contentFocus);
+      unawaited(open(notifyStart: true));
     }
   }
 
@@ -579,7 +781,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
-  void _clearContext() {
+  void _clearContext({bool preserveReceipt = false}) {
+    _cancelExpiryTimer();
     chat?.dispose();
     chat = null;
     choices = [];
@@ -597,7 +800,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionEntry = '';
     _correctionDate = '';
     _correctionReason = '';
-    _correctionAttemptKey = '';
+    if (!preserveReceipt) {
+      _correctionAttemptKey = '';
+    }
     _correctionDraftState = const CorrectionDraftState();
     _transientNotice = '';
     section = '';
@@ -610,6 +815,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _currency = '';
     _permissionsVersion = '';
     _horizonDays = 30;
+    _assignmentExpiresAtUtcMs = null;
+    _serverClockOffsetMs = 0;
     _clearDayDrilldown(clearOrigin: true);
     rail = [];
     help = [];
@@ -639,7 +846,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     menuOpen = false;
     contextMismatch = false;
     snapshotOffline = false;
-    _lastAction = null;
+    if (!preserveReceipt) {
+      _lastAction = null;
+      _clearSuspendedReconcile();
+    }
   }
 
   void _clearDayDrilldown({bool clearOrigin = false}) {
@@ -694,24 +904,40 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
-  bool _matchesExpectedOrg(PersonaJson source) {
+  bool _matchesExpectedOrg(PersonaJson source, {String? expectedRole, String? expectedPermissionsVersion}) {
     final expected = widget.orgId ?? '';
-    if (expected.isEmpty) return true;
-    final actual = source['orgId'];
-    if (actual is String && actual.isNotEmpty && actual != expected) return false;
-    if (source['drafts'] case final List<Object?> drafts) {
-      for (final item in drafts) {
-        if (item is PersonaJson) {
-          final draftOrg = item['orgId'];
-          if (draftOrg is String && draftOrg.isNotEmpty && draftOrg != expected) return false;
+    if (expected.isNotEmpty) {
+      final actual = source['orgId'];
+      if (actual is String && actual.isNotEmpty && actual != expected) return false;
+      if (source['drafts'] case final List<Object?> drafts) {
+        for (final item in drafts) {
+          if (item is PersonaJson) {
+            final draftOrg = item['orgId'];
+            if (draftOrg is String && draftOrg.isNotEmpty && draftOrg != expected) return false;
+          }
         }
+      }
+    }
+    if (expectedRole != null && expectedRole.isNotEmpty) {
+      final actualRole = source['role'];
+      if (actualRole is String && actualRole.isNotEmpty && actualRole != expectedRole) {
+        return false;
+      }
+    }
+    if (expectedPermissionsVersion != null && expectedPermissionsVersion.isNotEmpty) {
+      final opCtx = source['operationContext'] as PersonaJson?;
+      final actualVer = _readContextString(source, const ['permissionsVersion']) ??
+          _readContextString(opCtx, const ['permissionsVersion']);
+      if (actualVer != null && actualVer != expectedPermissionsVersion) {
+        return false;
       }
     }
     return true;
   }
 
   void _rejectOrgMismatch() {
-    _clearContext();
+    _clearContext(preserveReceipt: false);
+    _protectedViewLocked = true;
     contextMismatch = true;
     error = 'Контекст компании не совпадает с выбранной областью';
   }
@@ -730,7 +956,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       return KeyEventResult.handled;
     }
-    if (inTextInput) return KeyEventResult.ignored;
+    if (inTextInput || _isProtectedViewClosed) return KeyEventResult.ignored;
     if (keys.isShiftPressed &&
         !keys.isControlPressed &&
         !keys.isMetaPressed &&
@@ -766,7 +992,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void didUpdateWidget(AfDualPersonaShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.api != oldWidget.api || widget.orgId != oldWidget.orgId) {
-      _clearContext();
+      _clearContext(preserveReceipt: false);
+      _protectedViewLocked = true;
+      _resumeVerificationPending = false;
       busy = true;
       unawaited(open(notifyStart: false));
     } else if (widget.initialOwnerRoute != oldWidget.initialOwnerRoute &&
@@ -1491,15 +1719,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   Future<void> _handleRevocation(int epoch, Object failure) async {
     if (!mounted || epoch != _contextEpoch) return;
     final nextEpoch = ++_contextEpoch;
+    _clearSuspendedReconcile();
     final msg = _message(failure);
     final ref = _safeSupportRef(failure);
     setState(() {
-      _clearContext();
+      _clearContext(preserveReceipt: _lastAction != null);
+      _protectedViewLocked = true;
+      _resumeVerificationPending = false;
       _showAllowedWorkspaces = true;
       error = msg;
       errorSupportRef = ref;
       busy = true;
     });
+    _restoreFocusNode(contentFocus);
     try {
       final nav = await widget.api.load('studio.shell');
       if (!mounted || nextEpoch != _contextEpoch) return;
@@ -1510,9 +1742,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         });
         return;
       }
+      _applyClockAndExpiry(nav);
       final rawDestinations = nav['destinations'] as List<Object?>? ?? const <Object?>[];
       setState(() {
-        choices = rawDestinations.whereType<PersonaJson>().toList(growable: false);
+        choices = _filterActiveDestinations(rawDestinations);
         _showAllowedWorkspaces = true;
       });
     } catch (_) {
@@ -1529,10 +1762,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   Future<void> open({bool notifyStart = true}) async {
     final epoch = ++_contextEpoch;
     final keepHelp = panel == 'help';
-    final hasSnapshot = active.isNotEmpty && pages[active] != null && !contextMismatch;
+    final mustReverify = _resumeVerificationPending || _protectedViewLocked || _isAssignmentExpired();
+    final hasSnapshot =
+        !mustReverify && active.isNotEmpty && pages[active] != null && !contextMismatch;
     if (notifyStart && !hasSnapshot) {
       setState(() {
-        _clearContext();
+        _clearContext(preserveReceipt: _lastAction != null);
         if (keepHelp) _setPanel('help');
         busy = true;
       });
@@ -1550,6 +1785,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         setState(_rejectOrgMismatch);
         return;
       }
+      _assignmentExpiresAtUtcMs = null;
+      _serverClockOffsetMs = 0;
+      _applyClockAndExpiry(nav);
+      final activeDest = nav['active'] is PersonaJson ? nav['active'] as PersonaJson : null;
+      _applyClockAndExpiry(activeDest);
+      if (_isAssignmentExpired()) {
+        _handleAssignmentExpiry();
+        return;
+      }
       snapshotOffline = false;
       _applyContextMeta(nav);
       if (widget.api is NativePersonaTransport) {
@@ -1562,14 +1806,27 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           help = [];
         }
       }
-      choices = (nav['destinations'] as List<Object?>? ?? const <Object?>[])
-          .whereType<PersonaJson>()
-          .toList(growable: false);
-      if (nav['active'] case final PersonaJson d) {
+      choices = _filterActiveDestinations(
+        nav['destinations'] as List<Object?>? ?? const <Object?>[],
+      );
+      if (activeDest != null) {
+        final activeExpiry = _readUtcMillis(activeDest, _kExpiryKeys);
+        if (activeExpiry != null && _isAssignmentExpired(activeExpiry)) {
+          _handleAssignmentExpiry();
+          return;
+        }
         _showAllowedWorkspaces = false;
-        await _selectWithEpoch(d, false, epoch, notifyStart: false);
+        _resumeVerificationPending = false;
+        _protectedViewLocked = false;
+        await _selectWithEpoch(activeDest, false, epoch, notifyStart: false);
       } else {
+        _clearContext(preserveReceipt: _lastAction != null);
+        _resumeVerificationPending = false;
+        _protectedViewLocked = true;
         _showAllowedWorkspaces = true;
+        choices = _filterActiveDestinations(
+          nav['destinations'] as List<Object?>? ?? const <Object?>[],
+        );
       }
     } catch (e) {
       if (mounted && epoch == _contextEpoch) {
@@ -1577,11 +1834,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           await _handleRevocation(epoch, e);
           return;
         }
-        if (hasSnapshot && _isNetworkFailure(e)) {
+        if (hasSnapshot && !_resumeVerificationPending && !_isAssignmentExpired() && _isNetworkFailure(e)) {
           snapshotOffline = true;
         } else {
           final wasHelp = panel == 'help';
-          _clearContext();
+          _clearSuspendedReconcile();
+          _clearContext(preserveReceipt: _lastAction != null);
+          _protectedViewLocked = true;
+          _showAllowedWorkspaces = true;
           if (wasHelp) _setPanel('help');
         }
         error = _message(e);
@@ -1674,20 +1934,34 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         scopedLastDraft.isNotEmpty ? '=$scopedLastDraft' : '',
       );
       if (!mounted || epoch != _contextEpoch) return;
-      if (!_matchesExpectedOrg(page)) {
+      if (!_matchesExpectedOrg(
+        page,
+        expectedRole: targetRole,
+        expectedPermissionsVersion: switchRole ? null : _permissionsVersion,
+      )) {
         setState(_rejectOrgMismatch);
         return;
       }
       final screen = page['screen'] as PersonaJson;
+      _applyClockAndExpiry(page);
+      _applyClockAndExpiry(screen);
+      if (_isAssignmentExpired()) {
+        _handleAssignmentExpiry();
+        return;
+      }
       UiSchemaV2.fromValidatedJson((screen['document'] as PersonaJson)['schemaJson'] as PersonaJson);
       final serverPeriod = _readContextString(page, const ['period', 'periodLabel']) ??
           _readContextString(screen, const ['period', 'periodLabel']);
       _applyContextMeta(page);
       _applyContextMeta(screen);
       snapshotOffline = false;
+      _protectedViewLocked = false;
+      _resumeVerificationPending = false;
       _showAllowedWorkspaces = false;
       active = targetRole;
       pages[active] = page;
+      _restoreSuspendedReconcileIfEligible();
+      _scheduleExpiryTimer();
       chat = ChatSession(
         widget.api,
         d['screenKey'] as String,
@@ -1786,7 +2060,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           await _handleRevocation(epoch, e);
           return;
         }
-        if (hadSnapshot && !activated && _isNetworkFailure(e)) {
+        if (hadSnapshot && !activated && !_resumeVerificationPending && !_isAssignmentExpired() && _isNetworkFailure(e)) {
           active = prevActive;
           pages[prevActive] = prevPage;
           rail = prevRail;
@@ -1828,6 +2102,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   String _companyLabel() {
+    if (_isProtectedViewClosed && active.isEmpty) return 'не указана';
     if (orgTitle.isNotEmpty) return orgTitle;
     if (widget.orgId case final String id when id.isNotEmpty) return id;
     return 'не указана';
@@ -1901,15 +2176,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           ),
         ),
       AfButton(onPressed: () => toggle('checklist'), child: const Text('Первые шаги')),
-      if (active.isNotEmpty && !account)
+      if (active.isNotEmpty && !account && !_isProtectedViewClosed)
         AfButton(
           key: const ValueKey('shell_correction_toggle'),
           onPressed: () => toggle('correction'),
           child: const Text('Исправление'),
         ),
       AfButton(key: const ValueKey('shell_help_toggle'), onPressed: () => toggle('help'), child: const Text('?')),
-      if (chat != null) AfButton(onPressed: () => toggle('assistant'), child: const Text('AI Chat')),
-      if (!account && !(_showAllowedWorkspaces && active.isEmpty))
+      if (chat != null && !_isProtectedViewClosed) AfButton(onPressed: () => toggle('assistant'), child: const Text('AI Chat')),
+      if (!account && !(_showAllowedWorkspaces && active.isEmpty) && !_isProtectedViewClosed)
         for (final d in choices)
           AfButton(
             onPressed: busy ? null : () => _requestRoleSwitch(d),
@@ -2287,7 +2562,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ),
   };
 
-  Widget _contentStack({required bool wrapOwnerScroll}) => IndexedStack(
+  Widget _contentStack({required bool wrapOwnerScroll}) {
+    if (!account && _isProtectedViewClosed) {
+      return const SizedBox.shrink();
+    }
+    return IndexedStack(
     index: account
         ? 0
         : active == 'owner'
@@ -2317,7 +2596,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             onSentIdAdded: (id) => _chiefSentIds.add(id),
             onSentIdRemoved: (id) => _chiefSentIds.remove(id),
             bookmark: (id) {
-              if (active != 'chief_accountant' || account) return;
+              if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
               if (id.isEmpty) {
                 lastDraft = '';
                 _lastDraftOrgId = '';
@@ -2343,6 +2622,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         const SizedBox(),
     ],
   );
+  }
 
   Widget _ownerSectionView() => AfOwnerSectionView(
     screen: pages[active]!['screen'] as PersonaJson,
@@ -2404,6 +2684,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (active.isNotEmpty && _isAssignmentExpired()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isAssignmentExpired()) _handleAssignmentExpiry();
+      });
+    }
     return AfAppRoot(
       home: AfPage(
         body: SafeArea(
