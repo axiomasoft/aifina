@@ -299,7 +299,9 @@ fn openapi_finbridge_wakeup() {}
         PostManualMemoDto,
         WsTicketResponseDto,
         ExportXlsxRequestDto,
-        PushPaymentDraftDto
+        PushPaymentDraftDto,
+        crate::routes::ui_schema::UiDestinationDto,
+        crate::routes::ui_schema::UiShellResponseDto
     ))
 )]
 pub struct AifinaOpenApi;

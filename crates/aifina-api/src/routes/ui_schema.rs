@@ -13,9 +13,46 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use utoipa::ToSchema;
+
+/// A built-in navigation destination returned by `GET /api/v1/ui/shell`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UiDestinationDto {
+    /// Granted persona role key.
+    pub role: String,
+    /// Target managed-form screen key.
+    pub screen_key: String,
+    /// Human-readable workspace title.
+    pub title: String,
+    /// Ordered navigation sections enabled for the role.
+    pub nav_sections: Vec<String>,
+    /// Default grid density row height in pixels.
+    pub row_height_px: u16,
+}
+
+/// Typed response payload for `GET /api/v1/ui/shell`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UiShellResponseDto {
+    /// Active persona destination, or `null` when the active role has no UI destination.
+    pub active: Option<UiDestinationDto>,
+    /// All persona destinations currently permitted for the authenticated actor.
+    pub destinations: Vec<UiDestinationDto>,
+}
+
+fn destination_dto(role: &str) -> Result<Option<UiDestinationDto>, ProblemDetails> {
+    let Some(dest) = destination(role) else {
+        return Ok(None);
+    };
+    let val = serde_json::to_value(&dest)
+        .map_err(|e| ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string()))?;
+    serde_json::from_value(val)
+        .map(Some)
+        .map_err(|e| ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string()))
+}
 
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
@@ -29,16 +66,38 @@ fn response<T: serde::Serialize>(result: Result<T, ProblemDetails>) -> Response 
         Err(e) => jcs_problem_response(&e),
     }
 }
-#[utoipa::path(get,path="/api/v1/ui/shell",tag="studio",responses((status=200,description="Assigned workspace destinations")))]
+#[utoipa::path(
+    get,
+    path = "/api/v1/ui/shell",
+    tag = "studio",
+    responses(
+        (status = 200, description = "Assigned workspace destinations", body = UiShellResponseDto),
+        (status = 401, description = "Authentication required", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json"),
+        (status = 403, description = "Permission denied", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json"),
+        (status = 503, description = "Service unavailable", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json")
+    )
+)]
 pub(crate) async fn shell(
     State(state): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
     let ctx = &c.tenant_ctx;
     let now = current_epoch_secs(&state);
-    response(state.authz.with_lock(|s|{
-        let roles=s.registry.allowed_personas(&ctx.org_id,ctx.actor_id.as_str(),now);
-        Ok(json!({"active":destination(&ctx.active_role_id),"destinations":roles.iter().filter_map(|r|destination(r.as_str())).collect::<Vec<_>>()}))
+    response(state.authz.with_lock(|s| {
+        let roles = s
+            .registry
+            .allowed_personas(&ctx.org_id, ctx.actor_id.as_str(), now);
+        let active = destination_dto(&ctx.active_role_id)?;
+        let mut destinations = Vec::new();
+        for role in roles {
+            if let Some(dto) = destination_dto(role.as_str())? {
+                destinations.push(dto);
+            }
+        }
+        Ok(UiShellResponseDto {
+            active,
+            destinations,
+        })
     }))
 }
 #[derive(Default, Deserialize)]
@@ -96,4 +155,120 @@ async fn load(s: &ApiState, c: &PipelineRequestContext, key: &str, term: &str) -
         }
         .await,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openapi::build_canonical_openapi_document;
+    use axum::body::to_bytes;
+    use axum::http::header::CONTENT_TYPE;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn openapi_declares_typed_ui_shell_success_and_error_responses() {
+        let doc = build_canonical_openapi_document();
+        let op = &doc["paths"]["/api/v1/ui/shell"]["get"];
+        assert_eq!(
+            op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            json!("#/components/schemas/UiShellResponseDto")
+        );
+        for status in ["401", "403", "503"] {
+            assert_eq!(
+                op["responses"][status]["content"]["application/problem+json"]["schema"]["$ref"],
+                json!("#/components/schemas/ProblemDetailsDto"),
+                "missing typed problem+json error schema for HTTP {status}"
+            );
+        }
+        let dest_schema = &doc["components"]["schemas"]["UiDestinationDto"];
+        let required = dest_schema["required"].as_array().expect("required array");
+        for field in ["role", "screenKey", "title", "navSections", "rowHeightPx"] {
+            assert!(
+                required.iter().any(|v| v == field),
+                "UiDestinationDto missing required field {field}"
+            );
+        }
+        assert_eq!(
+            doc["components"]["schemas"]["UiShellResponseDto"]["additionalProperties"],
+            json!(false)
+        );
+        assert_eq!(dest_schema["additionalProperties"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn ui_shell_dto_matches_live_destination_and_rejects_unknown_fields() {
+        let active = destination_dto("owner")
+            .expect("convert owner")
+            .expect("owner destination");
+        let chief = destination_dto("chief_accountant")
+            .expect("convert chief")
+            .expect("chief destination");
+        let payload = UiShellResponseDto {
+            active: Some(active.clone()),
+            destinations: vec![active, chief],
+        };
+
+        // Parity with legacy serde_json::to_value(destination(...)) wire shape.
+        let legacy_active =
+            serde_json::to_value(destination("owner").expect("owner")).expect("val");
+        let dto_active = serde_json::to_value(&payload.active).expect("dto val");
+        assert_eq!(dto_active, legacy_active);
+
+        let resp = response(Ok(payload.clone()));
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json; charset=utf-8")
+        );
+        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.expect("body");
+        let roundtrip: UiShellResponseDto =
+            serde_json::from_slice(&bytes).expect("roundtrip UiShellResponseDto");
+        assert_eq!(roundtrip, payload);
+
+        // Negative: unknown field must be rejected rather than silently accepted.
+        let mut unknown = serde_json::to_value(&payload).expect("value");
+        unknown
+            .as_object_mut()
+            .expect("object")
+            .insert("unexpectedField".to_owned(), json!("boom"));
+        assert!(serde_json::from_value::<UiShellResponseDto>(unknown).is_err());
+
+        // Negative: error responses emit problem+json with required ProblemDetailsDto fields.
+        for (status, code) in [
+            (401, "aifina.auth.unauthenticated"),
+            (403, "aifina.auth.permission_denied"),
+            (503, "aifina.infra.upstream_unavailable"),
+        ] {
+            let err = ProblemDetails::from_code(code, "denied").with_status(status);
+            let eresp = response::<UiShellResponseDto>(Err(err));
+            assert_eq!(eresp.status().as_u16(), status);
+            assert_eq!(
+                eresp
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/problem+json; charset=utf-8")
+            );
+            let ebytes = to_bytes(eresp.into_body(), 64 * 1024)
+                .await
+                .expect("err body");
+            let ejson: Value = serde_json::from_slice(&ebytes).expect("err json");
+            for field in [
+                "type",
+                "title",
+                "status",
+                "detail",
+                "code",
+                "category",
+                "retryable",
+            ] {
+                assert!(
+                    ejson.get(field).is_some(),
+                    "missing {field} in {status} error"
+                );
+            }
+        }
+    }
 }
