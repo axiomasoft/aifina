@@ -82,6 +82,7 @@ struct Filters {
     plan: Option<Money>,
     units: Option<String>,
     layer: Option<String>,
+    page_version: Option<String>,
     #[serde(rename = "minWalLsn")]
     _lsn: Option<String>,
 }
@@ -142,6 +143,16 @@ impl Report {
         if !registered(&q.view_key) || f.book_code == BookScope::Shared {
             return Err(invalid("unknown report or book"));
         }
+        match f.page_version.as_deref() {
+            None | Some("v1") => {}
+            Some("v2") if q.view_key == "reports.osv" => {}
+            Some("v2") => return Err(invalid("pageVersion v2 is supported for reports.osv")),
+            Some(_) => {
+                return Err(invalid(
+                    "unsupported pageVersion; expected \"v1\" or \"v2\"",
+                ));
+            }
+        }
         if copilot::ability(&q.view_key).is_some() {
             let close = q.view_key == copilot::CLOSE;
             if f.book_code
@@ -201,6 +212,10 @@ impl Report {
             pin,
             token,
         })
+    }
+    /// Whether `reports.osv` uses cursor-paged snapshot reads (`pageVersion: "v2"`).
+    pub(super) fn osv_paged(&self) -> bool {
+        self.request.view_key == "reports.osv" && self.f.page_version.as_deref() == Some("v2")
     }
     /// Bound SQL book.
     pub fn book(&self) -> &str {

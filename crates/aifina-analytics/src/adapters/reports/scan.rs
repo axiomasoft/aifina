@@ -96,8 +96,10 @@ impl JournalScan {
                 }
                 break;
             }
-            if p.after.is_some() {
-                return Err(invalid("cursor supported for account cards"));
+            if p.after.is_some() && !p.osv_paged() {
+                return Err(invalid(
+                    "cursor supported for account cards or reports.osv with pageVersion \"v2\"",
+                ));
             }
             for (source, id, pair) in [(LINES, "l.id", false), (PAIRS, "p.id", true)] {
                 if pair && !p.needs_pairs()
