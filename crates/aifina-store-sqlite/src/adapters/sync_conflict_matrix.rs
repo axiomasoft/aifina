@@ -830,6 +830,171 @@ pub fn resolve_duplicate_number_conflict(
     )
 }
 
+/// Distinguishes the two archive conflict cases handled in reconciliation (`K25`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveConflictKind {
+    /// Referenced master-data entity (e.g. warehouse) was archived; explicit active
+    /// replacement is allowed with mandatory re-verification before posting.
+    ArchivedReference {
+        /// Entity kind (for example `"warehouse"`).
+        entity_kind: String,
+        /// Archived entity identifier currently referenced by the document.
+        archived_id: String,
+        /// Optional candidate replacement identifier selected by the user.
+        replacement_id: Option<String>,
+        /// `true` iff the candidate replacement is currently active (not archived).
+        replacement_is_active: bool,
+    },
+    /// Linked archive source reference or digest changed; dependent actions must be
+    /// suspended and the altered source must never be substituted as the new original.
+    SourceReferenceMismatch {
+        /// Archive source identifier.
+        source_id: String,
+        /// Expected digest recorded on the original document.
+        expected_hash: String,
+        /// Observed digest of the incoming/changed archive source.
+        actual_hash: String,
+    },
+}
+
+/// Explicit decision produced by [`resolve_archive_conflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveResolutionDecision {
+    /// Explicit active replacement accepted for review; posting still requires re-verification.
+    AllowExplicitReplacement {
+        /// Active replacement entity identifier distinct from the archived entity.
+        replacement_id: String,
+    },
+    /// Archived entity has no valid active replacement yet; keep draft without posting.
+    HoldPendingRestoreOrReplacement,
+    /// Archive source mismatch or invalid verification metadata; suspend dependent actions.
+    SuspendDependentAction,
+}
+
+/// Outcome of [`resolve_archive_conflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveConflictOutcome {
+    /// Standard matrix resolution (`preserve_original` is always `true`).
+    pub resolution: SyncConflictResolution,
+    /// Specific handling decision distinguishing archived reference vs source mismatch.
+    pub decision: ArchiveResolutionDecision,
+    /// Always `false`: an altered archive source is never substituted as the new original.
+    pub allow_source_substitution: bool,
+    /// Always `true` until explicit re-verification completes.
+    pub dependent_action_blocked: bool,
+    /// Always `true`: posting/dependent actions require explicit re-verification.
+    pub requires_reverification: bool,
+}
+
+/// Resolves both archive conflict cases (`K25`) while keeping `resolve_sync_conflict` unchanged.
+///
+/// Guarantees:
+/// - Archived reference (e.g. warehouse) may be replaced only with a distinct, active entity
+///   and still requires re-verification before posting.
+/// - Changed archive source never substitutes as the new original and suspends dependent actions
+///   in [`ConflictDisposition::QuarantineForVerification`].
+#[must_use]
+pub fn resolve_archive_conflict(
+    ctx: &SyncConflictContext,
+    kind: &ArchiveConflictKind,
+) -> ArchiveConflictOutcome {
+    if ctx.class != SyncConflictClass::ArchiveReferenceMismatch {
+        return ArchiveConflictOutcome {
+            resolution: resolve_sync_conflict(ctx),
+            decision: ArchiveResolutionDecision::SuspendDependentAction,
+            allow_source_substitution: false,
+            dependent_action_blocked: true,
+            requires_reverification: true,
+        };
+    }
+
+    match kind {
+        ArchiveConflictKind::ArchivedReference {
+            entity_kind,
+            archived_id,
+            replacement_id,
+            replacement_is_active,
+        } => {
+            let valid_target = !entity_kind.trim().is_empty() && !archived_id.trim().is_empty();
+            let valid_replacement = if valid_target && *replacement_is_active {
+                replacement_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != archived_id.trim())
+            } else {
+                None
+            };
+
+            if let Some(rep) = valid_replacement {
+                ArchiveConflictOutcome {
+                    resolution: SyncConflictResolution {
+                        class: ctx.class,
+                        disposition: ConflictDisposition::ManualReview,
+                        preserve_original: true,
+                        requires_separate_command: true,
+                        storno_command: None,
+                        available_actions: vec![
+                            ConflictAction::VerifyArchiveReference,
+                            ConflictAction::EscalateToAdmin,
+                        ],
+                        discrepancy_summary: format!(
+                            "{} (archived {} {}; explicit active replacement {} requires re-verification)",
+                            ctx.discrepancy_summary,
+                            entity_kind.trim(),
+                            archived_id.trim(),
+                            rep
+                        ),
+                    },
+                    decision: ArchiveResolutionDecision::AllowExplicitReplacement {
+                        replacement_id: rep.to_owned(),
+                    },
+                    allow_source_substitution: false,
+                    dependent_action_blocked: true,
+                    requires_reverification: true,
+                }
+            } else {
+                let mut resolution = resolve_sync_conflict(ctx);
+                resolution.discrepancy_summary = format!(
+                    "{} (archived reference lacks valid active distinct replacement; held without posting)",
+                    ctx.discrepancy_summary
+                );
+                ArchiveConflictOutcome {
+                    resolution,
+                    decision: ArchiveResolutionDecision::HoldPendingRestoreOrReplacement,
+                    allow_source_substitution: false,
+                    dependent_action_blocked: true,
+                    requires_reverification: true,
+                }
+            }
+        }
+        ArchiveConflictKind::SourceReferenceMismatch {
+            source_id,
+            expected_hash,
+            actual_hash,
+        } => {
+            let mut resolution = resolve_sync_conflict(ctx);
+            let detail = if source_id.trim().is_empty()
+                || expected_hash.trim().is_empty()
+                || actual_hash.trim().is_empty()
+            {
+                "missing archive source id or digest; dependent action suspended"
+            } else if expected_hash.trim() != actual_hash.trim() {
+                "archive source digest mismatch; altered source rejected as new original"
+            } else {
+                "archive source digest matches expected; reopen explicitly after verification"
+            };
+            resolution.discrepancy_summary = format!("{} ({detail})", ctx.discrepancy_summary);
+            ArchiveConflictOutcome {
+                resolution,
+                decision: ArchiveResolutionDecision::SuspendDependentAction,
+                allow_source_substitution: false,
+                dependent_action_blocked: true,
+                requires_reverification: true,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,5 +1508,120 @@ mod tests {
             DuplicateNumberDecision::HoldForManualReview
         );
         assert!(missing_digest.duplicate_movement_blocked);
+    }
+
+    #[test]
+    fn archive_conflict_distinguishes_archived_warehouse_vs_source_mismatch() {
+        let arch_ctx = ctx(
+            SyncConflictClass::ArchiveReferenceMismatch,
+            "K25 archive conflict",
+        );
+
+        // Archived warehouse with valid active replacement: replacement allowed pending re-verification.
+        let replace_kind = ArchiveConflictKind::ArchivedReference {
+            entity_kind: "warehouse".to_owned(),
+            archived_id: "whs_01J00000000000000000000001".to_owned(),
+            replacement_id: Some("whs_01J00000000000000000000002".to_owned()),
+            replacement_is_active: true,
+        };
+        let replaced = resolve_archive_conflict(&arch_ctx, &replace_kind);
+        assert_eq!(
+            replaced.resolution.disposition,
+            ConflictDisposition::ManualReview
+        );
+        assert!(replaced.resolution.preserve_original);
+        assert!(replaced.resolution.requires_separate_command);
+        assert!(replaced.resolution.storno_command.is_none());
+        assert!(!replaced.allow_source_substitution);
+        assert!(replaced.dependent_action_blocked);
+        assert!(replaced.requires_reverification);
+        assert_eq!(
+            replaced.decision,
+            ArchiveResolutionDecision::AllowExplicitReplacement {
+                replacement_id: "whs_01J00000000000000000000002".to_owned(),
+            }
+        );
+        assert_eq!(resolve_archive_conflict(&arch_ctx, &replace_kind), replaced);
+
+        // Archived warehouse with inactive replacement or same id fails closed.
+        let inactive = resolve_archive_conflict(
+            &arch_ctx,
+            &ArchiveConflictKind::ArchivedReference {
+                entity_kind: "warehouse".to_owned(),
+                archived_id: "whs_01J00000000000000000000001".to_owned(),
+                replacement_id: Some("whs_01J00000000000000000000002".to_owned()),
+                replacement_is_active: false,
+            },
+        );
+        assert_eq!(
+            inactive.resolution.disposition,
+            ConflictDisposition::QuarantineForVerification
+        );
+        assert_eq!(
+            inactive.decision,
+            ArchiveResolutionDecision::HoldPendingRestoreOrReplacement
+        );
+        assert!(inactive.dependent_action_blocked);
+
+        let same_id = resolve_archive_conflict(
+            &arch_ctx,
+            &ArchiveConflictKind::ArchivedReference {
+                entity_kind: "warehouse".to_owned(),
+                archived_id: "whs_01J00000000000000000000001".to_owned(),
+                replacement_id: Some("whs_01J00000000000000000000001".to_owned()),
+                replacement_is_active: true,
+            },
+        );
+        assert_eq!(
+            same_id.decision,
+            ArchiveResolutionDecision::HoldPendingRestoreOrReplacement
+        );
+
+        // Changed archive source reference: quarantined, never substituted as new original.
+        let mismatch_kind = ArchiveConflictKind::SourceReferenceMismatch {
+            source_id: "arc_01J00000000000000000000010".to_owned(),
+            expected_hash: "sha256:111aaa".to_owned(),
+            actual_hash: "sha256:999zzz".to_owned(),
+        };
+        let mismatch = resolve_archive_conflict(&arch_ctx, &mismatch_kind);
+        assert_eq!(
+            mismatch.resolution.disposition,
+            ConflictDisposition::QuarantineForVerification
+        );
+        assert!(mismatch.resolution.preserve_original);
+        assert!(mismatch.resolution.requires_separate_command);
+        assert!(mismatch.resolution.storno_command.is_none());
+        assert!(!mismatch.allow_source_substitution);
+        assert!(mismatch.dependent_action_blocked);
+        assert!(mismatch.requires_reverification);
+        assert_eq!(
+            mismatch.decision,
+            ArchiveResolutionDecision::SuspendDependentAction
+        );
+        // Compatible pre-change adapter agrees identically on QuarantineForVerification.
+        assert_eq!(
+            resolve_sync_conflict(&arch_ctx).disposition,
+            mismatch.resolution.disposition
+        );
+        assert_eq!(
+            resolve_archive_conflict(&arch_ctx, &mismatch_kind),
+            mismatch
+        );
+
+        // Missing digest also fails closed without substituting source.
+        let missing_hash = resolve_archive_conflict(
+            &arch_ctx,
+            &ArchiveConflictKind::SourceReferenceMismatch {
+                source_id: "arc_01J00000000000000000000010".to_owned(),
+                expected_hash: "sha256:111aaa".to_owned(),
+                actual_hash: "   ".to_owned(),
+            },
+        );
+        assert_eq!(
+            missing_hash.resolution.disposition,
+            ConflictDisposition::QuarantineForVerification
+        );
+        assert!(!missing_hash.allow_source_substitution);
+        assert!(missing_hash.dependent_action_blocked);
     }
 }
