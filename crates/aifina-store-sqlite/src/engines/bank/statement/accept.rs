@@ -43,6 +43,8 @@ pub(crate) struct AcceptSelectionRequest {
     pub(crate) selected_indices: Vec<u32>,
     #[serde(default)]
     pub(crate) line_reasons: BTreeMap<u32, String>,
+    #[serde(default)]
+    pub(crate) unknown_accounts: Vec<String>,
     pub(crate) requested_coverage: CoverageStatus,
     pub(crate) accepted_at_ms: i64,
     pub(crate) accept_enabled: bool,
@@ -69,6 +71,10 @@ pub(crate) struct AcceptanceReceipt {
     pub(crate) added_ids: Vec<PrefixedUlid>,
     pub(crate) duplicate_ids: Vec<PrefixedUlid>,
     pub(crate) report: BatchDispositionReport,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) totals_by_currency: BTreeMap<String, super::history::SourceCurrencyTotals>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unknown_accounts: Vec<String>,
     pub(crate) replayed: bool,
 }
 
@@ -82,7 +88,7 @@ struct SourceState {
     import_id: Option<PaymentId>,
 }
 
-fn accept_key(intent_key: &str) -> String {
+pub(super) fn accept_key(intent_key: &str) -> String {
     format!("{ACCEPT_PREFIX}{intent_key}")
 }
 
@@ -90,7 +96,7 @@ fn src_state_key(account_id: &PrefixedUlid, source_sha256: &str) -> String {
     format!("{SRC_STATE_PREFIX}{account_id}:{source_sha256}")
 }
 
-fn load_receipt_raw(raw: &str) -> Result<AcceptanceReceipt, ProblemDetails> {
+pub(super) fn load_receipt_raw(raw: &str) -> Result<AcceptanceReceipt, ProblemDetails> {
     let rec: AcceptanceReceipt = serde_json::from_str(raw).map_err(invalid)?;
     if rec.record_kind != RECEIPT_KIND {
         return Err(invalid("unexpected acceptance receipt kind"));
@@ -414,6 +420,7 @@ pub(crate) async fn accept_selection_with_hook(
     }
 
     let report = summarize_batch(&line_summaries, req.requested_coverage);
+    let totals_by_currency = super::history::compute_source_totals(&req.entries, &line_summaries);
 
     // Ensure one durable bnk_statement_import record per (account_id, source_sha256).
     let existing_import = prev_state.as_ref().and_then(|s| s.import_id.clone());
@@ -509,6 +516,8 @@ pub(crate) async fn accept_selection_with_hook(
         added_ids,
         duplicate_ids,
         report,
+        totals_by_currency,
+        unknown_accounts: req.unknown_accounts.clone(),
         replayed: false,
     };
     let rec_json = encode(&receipt)?;

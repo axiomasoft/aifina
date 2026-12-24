@@ -3,6 +3,7 @@ pub(crate) mod accept;
 mod balance;
 pub(crate) mod dispute;
 mod draft;
+pub(crate) mod history;
 pub(crate) mod intent;
 pub mod model;
 pub(super) mod resolution;

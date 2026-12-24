@@ -424,6 +424,14 @@ pub async fn query(
             scope(db, ctx).await?;
             statement::accept::read_receipt_query(db, ctx, filters).await
         }
+        aifina_treasury::statement_import::READ_ATTEMPT_QUERY => {
+            scope(db, ctx).await?;
+            statement::history::read_attempt_query(db, ctx, filters).await
+        }
+        aifina_treasury::statement_import::UNPROCESSED_REPORT_QUERY => {
+            scope(db, ctx).await?;
+            statement::history::unprocessed_report_query(db, ctx, filters).await
+        }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;
             statement::model::preview(db, ctx, filters).await
