@@ -200,6 +200,39 @@ fn conflict() -> ProblemDetails {
     .with_status(409)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Structured comparison payload requires both document identities and sources"
+)]
+fn conflict_with_review(
+    existing_doc_id: &DocumentId,
+    candidate_doc_id: &DocumentId,
+    existing_source: &str,
+    incoming_source: &str,
+    existing: &DealIdentity<'_>,
+    incoming: &DealIdentity<'_>,
+    line_count: usize,
+    attempt_key: &str,
+    existing_envelope_id: Option<&str>,
+) -> Result<ProblemDetails, ProblemDetails> {
+    let instance = jcs(&json!({
+        "reason": "POSSIBLE_DUPLICATE_HARD_BLOCK",
+        "reviewPath": format!("/documents/compare?existing={existing_doc_id}&candidate={candidate_doc_id}"),
+        "attemptKey": attempt_key,
+        "existingDocumentId": existing_doc_id,
+        "candidateDocumentId": candidate_doc_id,
+        "existingEnvelopeId": existing_envelope_id,
+        "existingSource": existing_source,
+        "incomingSource": incoming_source,
+        "existingDate": existing.date.to_string(),
+        "incomingDate": incoming.date.to_string(),
+        "existingTotal": existing.total,
+        "incomingTotal": incoming.total,
+        "lineCount": line_count,
+    }))?;
+    Ok(conflict().with_instance(instance))
+}
+
 fn missing() -> ProblemDetails {
     ProblemDetails::from_code("aifina.resource.not_found", "primary document unavailable")
         .with_status(404)
@@ -367,6 +400,7 @@ pub(in crate::engines) async fn identify(
         total: Money::new(row["gross"].parse().map_err(invalid)?, currency).map_err(invalid)?,
     };
     let lines: i64 = row["lines"].parse().map_err(invalid)?;
+    let n_lines = usize::try_from(lines).map_err(invalid)?;
     let (source, tag) = if let Some(f) = scan {
         if f.supplier_party_id.as_ref() != Some(&supplier) {
             return Err(invalid("scan differs from confirmed primary"));
@@ -379,17 +413,33 @@ pub(in crate::engines) async fn identify(
     db.lock(org, &jcs(&json!(["primary", supplier, number, currency]))?)
         .await?;
     // A linked mailbox original may predate the deal index.
-    if scan.is_some() && !db.rows(
-        "SELECT e.id FROM doc_edo_envelope e JOIN doc_edo_artifact a ON a.org_id=e.org_id AND a.id=e.id
-         WHERE e.org_id=$1 AND e.document_id=$2 AND a.edo_state <> 'QUARANTINED_BY_OPERATOR' LIMIT 1",
-        vec![org.into(),doc.as_str().into()]).await?.is_empty() {
-        return Err(conflict());
+    if scan.is_some()
+        && let Some(env_row) = db
+            .rows(
+                "SELECT e.id FROM doc_edo_envelope e JOIN doc_edo_artifact a ON a.org_id=e.org_id AND a.id=e.id
+                 WHERE e.org_id=$1 AND e.document_id=$2 AND a.edo_state <> 'QUARANTINED_BY_OPERATOR' LIMIT 1",
+                vec![org.into(), doc.as_str().into()],
+            )
+            .await?
+            .into_iter()
+            .next()
+    {
+        return Err(conflict_with_review(
+            doc,
+            doc,
+            "EDO",
+            "SCAN",
+            &deal,
+            &deal,
+            n_lines,
+            ctx.correlation_id.as_str(),
+            Some(&env_row["id"]),
+        )?);
     }
     let hash = deal.deal_fingerprint_sha256().map_err(invalid)?;
     let candidates = db.rows("SELECT id,document_date,CAST(gross_minor AS TEXT) AS gross,original_source
         FROM doc_primary_dedup_idx WHERE org_id=$1 AND supplier_party_id=$2 AND document_number=$3 AND currency_code=$4",
         vec![org.into(),party.into(),number.into(),currency.as_str().into()]).await?;
-    let n_lines = usize::try_from(lines).map_err(invalid)?;
     let mut target = None;
     for r in candidates {
         let existing = DealIdentity {
@@ -417,7 +467,29 @@ pub(in crate::engines) async fn identify(
             {
                 target = Some(id)
             }
-            _ => return Err(conflict()),
+            _ => {
+                let existing_src = if prior == OriginalSource::Scan {
+                    "SCAN"
+                } else {
+                    "EDO"
+                };
+                let incoming_src = if source == OriginalSource::Scan {
+                    "SCAN"
+                } else {
+                    "EDO"
+                };
+                return Err(conflict_with_review(
+                    &id,
+                    doc,
+                    existing_src,
+                    incoming_src,
+                    &existing,
+                    &deal,
+                    n_lines,
+                    ctx.correlation_id.as_str(),
+                    None,
+                )?);
+            }
         }
     }
     if let Some(id) = target {
@@ -459,3 +531,7 @@ pub(crate) async fn rejection(
     }
     jcs(&json!({"aggregateId":id}))
 }
+
+#[cfg(test)]
+#[path = "dedup_tests.rs"]
+mod dedup_tests;
