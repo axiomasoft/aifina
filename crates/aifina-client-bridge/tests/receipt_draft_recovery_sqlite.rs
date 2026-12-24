@@ -8,7 +8,8 @@
 mod journal_host;
 include!("support/primary_sqlite.rs");
 use aifina_core::CommandReceiptId;
-use aifina_ports::{QueryRequest, SemanticQuery};
+use aifina_docs::workbench::{IntentScope, PendingPosts};
+use aifina_ports::{CommandReceipt, QueryRequest, SemanticQuery};
 
 const R_DOC: &str = "doc_00000000000000000000000041";
 const R_LINE_1: &str = "lin_00000000000000000000000041";
@@ -28,7 +29,7 @@ fn two_line_resources(second_wh: &str) -> Value {
     })
 }
 
-fn two_line_create(second_minor: i64, idempotency: &str) -> Call {
+fn two_line_create_body(second_minor: i64) -> Value {
     let first_minor: i64 = 10_000;
     let total = first_minor + second_minor;
     let money = |m: i64| json!({"minor": m.to_string(), "currency": "RUB"});
@@ -45,36 +46,83 @@ fn two_line_create(second_minor: i64, idempotency: &str) -> Call {
             "traces": []
         })
     };
+    json!({
+        "directionId": R_DIR,
+        "document": {
+            "header": {
+                "id": R_DOC,
+                "kind": "UPD_503",
+                "economic_date": "2026-04-15",
+                "doc_signed_on": "2026-04-15",
+                "edo_received_on": null,
+                "accepted_on": null,
+                "buyer_accept_code": null,
+                "minor_exponent": 2,
+                "totals": amounts(total)
+            },
+            "lines": [line(R_LINE_1, first_minor), line(R_LINE_2, second_minor)],
+            "advance_invoices": []
+        },
+        "renderData": {
+            "sellerTitle": {"number": "PT-340"},
+            "ocr_bbox_json": [
+                {"field": R_LINE_2, "lineId": R_LINE_2, "label": "Line 2", "bounds": [10, 40, 90, 60]},
+                {"field": R_LINE_1, "lineId": R_LINE_1, "label": "Line 1", "bounds": [10, 10, 90, 30]}
+            ],
+            "resources": two_line_resources(WH_2)
+        }
+    })
+}
+
+fn two_line_create(second_minor: i64, idempotency: &str) -> Call {
     Call::new(
         "docs.create_primary",
         idempotency,
-        json!({
-            "directionId": R_DIR,
-            "document": {
-                "header": {
-                    "id": R_DOC,
-                    "kind": "UPD_503",
-                    "economic_date": "2026-04-15",
-                    "doc_signed_on": "2026-04-15",
-                    "edo_received_on": null,
-                    "accepted_on": null,
-                    "buyer_accept_code": null,
-                    "minor_exponent": 2,
-                    "totals": amounts(total)
-                },
-                "lines": [line(R_LINE_1, first_minor), line(R_LINE_2, second_minor)],
-                "advance_invoices": []
-            },
-            "renderData": {
-                "sellerTitle": {"number": "PT-340"},
-                "ocr_bbox_json": [
-                    {"field": R_LINE_2, "lineId": R_LINE_2, "label": "Line 2", "bounds": [10, 40, 90, 60]},
-                    {"field": R_LINE_1, "lineId": R_LINE_1, "label": "Line 1", "bounds": [10, 10, 90, 30]}
-                ],
-                "resources": two_line_resources(WH_2)
-            }
-        }),
+        two_line_create_body(second_minor),
     )
+}
+
+fn copy_store_dir(src: &str, dst: &std::path::Path) -> Res {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+async fn count_doc_effects(h: &Native) -> Res<(usize, usize, usize, usize, usize)> {
+    let hdr = h
+        .rows(&format!(
+            "SELECT id FROM doc_header WHERE org_id=$1 AND id='{R_DOC}'"
+        ))
+        .await?
+        .len();
+    let phdr = h
+        .rows(&format!(
+            "SELECT id FROM doc_primary_header WHERE org_id=$1 AND id='{R_DOC}'"
+        ))
+        .await?
+        .len();
+    let lines = h
+        .rows(&format!(
+            "SELECT id FROM doc_primary_line WHERE org_id=$1 AND document_id='{R_DOC}'"
+        ))
+        .await?
+        .len();
+    let receipts = h
+        .rows("SELECT cmd_receipt_id FROM local_cmd_receipt WHERE org_id=$1 AND command_type='docs.create_primary'")
+        .await?
+        .len();
+    let moves = h
+        .rows(&format!(
+            "SELECT recorder_doc_id FROM accum_generic_movement WHERE org_id=$1 AND recorder_doc_id='{R_DOC}'"
+        ))
+        .await?
+        .len();
+    Ok((hdr, phdr, lines, receipts, moves))
 }
 
 async fn start_two_line() -> Res<(tempfile::TempDir, Native)> {
@@ -138,7 +186,27 @@ async fn assert_empty_doc(h: &Native) -> Res {
 
 #[tokio::test]
 async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
-    let (_root, mut h) = start_two_line().await?;
+    let (root, mut h) = start_two_line().await?;
+    let doc_id = DocumentId::parse(R_DOC)?;
+    let scope = IntentScope::new("desktop-sqlite", &h.dir, h.org.clone(), "accountant-1")?;
+    let foreign_scope = IntentScope::new("desktop-sqlite", &h.dir, h.org.clone(), "accountant-2")?;
+
+    // 0. Freeze F04 create intent and persist checkpoint BEFORE transmission.
+    let mut recovery = PendingPosts::new_scoped(scope.clone())?;
+    assert!(recovery.submit_create(CREATE_KEY, &two_line_create_body(24_050), Some(0), [0, 0])?);
+    let checkpoint = recovery.checkpoint()?;
+    let frozen_cmd = recovery.create_command(&doc_id)?;
+    assert_eq!(frozen_cmd.idempotency_key, CREATE_KEY);
+    // Foreign actor cannot resume the scoped checkpoint.
+    let foreign_err = PendingPosts::resume_scoped(&foreign_scope, &checkpoint)
+        .err()
+        .ok_or("foreign scope must be rejected")?;
+    assert_eq!(foreign_err.status, 403);
+    // Unscoped resume is also refused for a scoped checkpoint.
+    let unscoped_err = PendingPosts::resume(&h.org, &checkpoint)
+        .err()
+        .ok_or("unscoped resume must be rejected")?;
+    assert_eq!(unscoped_err.status, 403);
 
     // 1. Interrupt BEFORE commit on docs.create_primary -> atomic rollback (0 rows everywhere).
     h.batch(
@@ -146,10 +214,16 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
          WHEN NEW.command_type='docs.create_primary' BEGIN SELECT RAISE(ABORT,'before_commit'); END;",
     )
     .await?;
+    assert_eq!(frozen_cmd.command_key, "docs.create_primary");
     let (status, code, detail) = h
-        .send(two_line_create(24_050, CREATE_KEY))
+        .send(Call::new(
+            "docs.create_primary",
+            &frozen_cmd.idempotency_key,
+            frozen_cmd.payload.clone(),
+        ))
         .await
-        .expect_err("interrupted create must fail");
+        .err()
+        .ok_or("interrupted create must fail")?;
     assert_eq!(
         (status, code.as_str()),
         (500, "aifina.infra.sqlite_write_failed"),
@@ -157,29 +231,182 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     );
     h.reopen().await?;
     assert_empty_doc(&h).await?;
+    assert_eq!(count_doc_effects(&h).await?, (0, 0, 0, 0, 0));
 
-    // 2. Commit succeeds with 100.00 + 240.50 = 340.50 RUB (concurrent duplicate delivery -> 1 receipt, 1 DRAFT).
+    // Rollback boundary A (before commit): snapshot copy stays completely clean with 0 effects.
+    let pre_commit_dir = root.path().join("rollback_pre_commit");
+    h.close().await?;
+    copy_store_dir(&h.dir, &pre_commit_dir)?;
+    h.core = Some(
+        open_local_core(
+            h.dir.clone(),
+            h.org.to_string(),
+            "in_memory_empty_test".into(),
+            KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+            h.seal.clone(),
+        )
+        .await?,
+    );
+    let mut pre_copy = Native {
+        org: h.org.clone(),
+        core: Some(
+            open_local_core(
+                pre_commit_dir.to_string_lossy().into_owned(),
+                h.org.to_string(),
+                "in_memory_empty_test".into(),
+                KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+                h.seal.clone(),
+            )
+            .await?,
+        ),
+        dir: pre_commit_dir.to_string_lossy().into_owned(),
+        seal: h.seal.clone(),
+    };
+    assert_eq!(count_doc_effects(&pre_copy).await?, (0, 0, 0, 0, 0));
+    pre_copy.close().await?;
+
+    // 2. K5: Dispatch frozen F04 intent, DROP the response after commit, CLOSE host, then REOPEN.
+    let resumed_before_drop = PendingPosts::resume_scoped(&scope, &checkpoint)?;
+    let attempt_cmd = resumed_before_drop.create_command(&doc_id)?;
+    assert_eq!(attempt_cmd.command_key, "docs.create_primary");
+    let (dropped_receipt, dropped_replayed, dropped_id) = h
+        .send(Call::new(
+            "docs.create_primary",
+            &attempt_cmd.idempotency_key,
+            attempt_cmd.payload.clone(),
+        ))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!dropped_replayed);
+    assert_eq!(dropped_id, R_DOC);
+    // Simulate client losing the response before acknowledging and closing the process/host.
+    let lost_receipt_id = dropped_receipt;
+    h.close().await?;
+
+    // Rollback boundary B (after commit): capture a writable copy after commit before any posting.
+    let post_commit_dir = root.path().join("rollback_post_commit");
+    copy_store_dir(&h.dir, &post_commit_dir)?;
+
+    // Reopen host and resume F04 checkpoint WITHOUT knowing the lost receipt.
+    h.core = Some(
+        open_local_core(
+            h.dir.clone(),
+            h.org.to_string(),
+            "in_memory_empty_test".into(),
+            KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+            h.seal.clone(),
+        )
+        .await?,
+    );
+    let mut resumed_after_restart = PendingPosts::resume_scoped(&scope, &checkpoint)?;
+    let replay_cmd = resumed_after_restart.create_command(&doc_id)?;
+    assert_eq!(replay_cmd.idempotency_key, CREATE_KEY);
+    assert_eq!(replay_cmd.payload, attempt_cmd.payload);
+
+    // Replay recovered F04 command after restart -> exact same receipt, replayed=true, 1 DRAFT.
+    assert_eq!(replay_cmd.command_key, "docs.create_primary");
+    let (create_receipt, replayed_after_close, created_id) = h
+        .send(Call::new(
+            "docs.create_primary",
+            &replay_cmd.idempotency_key,
+            replay_cmd.payload.clone(),
+        ))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    CommandReceiptId::parse(&create_receipt)?;
+    assert!(replayed_after_close);
+    assert_eq!(create_receipt, lost_receipt_id);
+    assert_eq!(created_id, R_DOC);
+    assert!(resumed_after_restart.acknowledge_create(
+        &doc_id,
+        &CommandReceipt {
+            cmd_receipt_id: CommandReceiptId::parse(&create_receipt)?,
+            status_code: 200,
+            data: json!({"aggregateId": created_id, "orgId": h.org}),
+            idempotency_replayed: replayed_after_close,
+        },
+    ));
+    assert_eq!(
+        resumed_after_restart
+            .created(&doc_id)
+            .map(CommandReceiptId::as_str),
+        Some(create_receipt.as_str())
+    );
+
+    // Verify concurrent duplicate delivery with same key still yields only 1 receipt & 1 DRAFT.
     let (a, b) = h
         .race(
             two_line_create(24_050, CREATE_KEY),
             two_line_create(24_050, CREATE_KEY),
         )
         .await?;
-    let (winner, dup) = if matches!(a, Ok((_, false, _))) {
-        (a, b)
-    } else {
-        (b, a)
-    };
-    let (create_receipt, replayed_w, created_id) = winner.map_err(|e| format!("{e:?}"))?;
-    let (dup_receipt, replayed_d, dup_id) = dup.map_err(|e| format!("{e:?}"))?;
-    CommandReceiptId::parse(&create_receipt)?;
-    assert!(!replayed_w);
-    assert!(replayed_d);
-    assert_eq!(dup_receipt, create_receipt);
-    assert_eq!((created_id.as_str(), dup_id.as_str()), (R_DOC, R_DOC));
+    let (ra, fa, ida) = a.map_err(|e| format!("{e:?}"))?;
+    let (rb, fb, idb) = b.map_err(|e| format!("{e:?}"))?;
+    assert!(fa && fb);
+    assert_eq!(
+        (ra.as_str(), rb.as_str()),
+        (create_receipt.as_str(), create_receipt.as_str())
+    );
+    assert_eq!((ida.as_str(), idb.as_str()), (R_DOC, R_DOC));
 
-    // 3. Reopen (simulating dropped response), find by number, verify 1 DRAFT at 34050, 2 lines, 2 warehouses, 0 movements.
-    h.reopen().await?;
+    // Verify rollback copy B preserves accepted DRAFT|1|34050, 2 lines, 1 receipt, 0 movements under query_only fence.
+    let mut post_copy = Native {
+        org: h.org.clone(),
+        core: Some(
+            open_local_core(
+                post_commit_dir.to_string_lossy().into_owned(),
+                h.org.to_string(),
+                "in_memory_empty_test".into(),
+                KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
+                h.seal.clone(),
+            )
+            .await?,
+        ),
+        dir: post_commit_dir.to_string_lossy().into_owned(),
+        seal: h.seal.clone(),
+    };
+    assert_eq!(count_doc_effects(&post_copy).await?, (1, 1, 2, 1, 0));
+    {
+        let (copy_host, _, copy_reads, copy_ctx) = post_copy.handle().settlement_ports();
+        let copy_owner = copy_ctx?;
+        let tx = copy_host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        conn.execute_batch("PRAGMA query_only = ON;")?;
+        let blocked = conn.execute(
+            "UPDATE doc_header SET draft_revision = 99 WHERE org_id = ?1 AND id = ?2",
+            [h.org.as_str(), R_DOC],
+        );
+        assert!(
+            blocked.is_err(),
+            "query_only rollback copy must block writes"
+        );
+        let state: String = conn.query_row(
+            "SELECT status||'|'||draft_revision||'|'||total_minor FROM doc_header WHERE org_id=?1 AND id=?2",
+            [h.org.as_str(), R_DOC],
+            |r| r.get(0),
+        )?;
+        assert_eq!(state, "DRAFT|1|34050");
+        conn.execute_batch("PRAGMA query_only = OFF;")?;
+        drop(tx);
+        // Predecessor single-document reader still reads the accepted DRAFT cleanly.
+        let doc_json = copy_reads
+            .execute(
+                &copy_owner,
+                QueryRequest {
+                    view_key: "docs.primary".into(),
+                    filters: json!({"id": R_DOC}),
+                    cursor: None,
+                    limit: 1,
+                },
+            )
+            .await?
+            .data;
+        assert_eq!(doc_json["header"]["totals"]["gross"]["minor"], "34050");
+        assert_eq!(doc_json["lines"].as_array().map(Vec::len), Some(2));
+    }
+    post_copy.close().await?;
+
+    // 3. Find by number, verify 1 DRAFT at 34050, 2 lines, 2 warehouses, 0 movements.
     let (_, _, reads, ctx) = h.handle().settlement_ports();
     let owner = ctx?;
     let search = reads
@@ -282,7 +509,8 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let (conflict_status, conflict_code, _) = h
         .send(two_line_create(23_550, CREATE_KEY))
         .await
-        .expect_err("changed body on same create key must conflict");
+        .err()
+        .ok_or("changed body on same create key must conflict")?;
     assert_eq!(
         (conflict_status, conflict_code.as_str()),
         (409, "aifina.idempotency.payload_mismatch")
@@ -326,7 +554,8 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let (bad_status, bad_code, _) = h
         .send(amount_injected)
         .await
-        .expect_err("posting must not accept direct amount");
+        .err()
+        .ok_or("posting must not accept direct amount")?;
     assert_eq!(
         (bad_status, bad_code.as_str()),
         (400, "aifina.validation.invalid_payload")
@@ -358,7 +587,8 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let (post_c_status, post_c_code, _) = h
         .send(changed_resources)
         .await
-        .expect_err("changed resources on same post key must conflict");
+        .err()
+        .ok_or("changed resources on same post key must conflict")?;
     assert_eq!(
         (post_c_status, post_c_code.as_str()),
         (409, "aifina.idempotency.payload_mismatch")

@@ -212,3 +212,11 @@ required-features = ["test-hooks"]
 [[test]]
 name = "analytics_visibility_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "receipt_draft_recovery_sqlite"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "draft_version_conflict_sqlite"
+required-features = ["test-hooks"]

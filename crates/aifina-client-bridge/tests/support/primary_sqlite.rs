@@ -24,7 +24,23 @@ struct Native {
 }
 impl Native {
     fn handle(&self) -> &Handle {
-        self.core.as_ref().expect("active core")
+        match self.core.as_ref() {
+            Some(core) => core,
+            None => unreachable!("active core"),
+        }
+    }
+    async fn send_dto(&self, c: Call) -> Result<CommandReceiptDto, ProblemDetailsDto> {
+        let env = envelope(&self.org, c).map_err(|detail| {
+            ProblemDetailsDto::from_parts(
+                400,
+                "urn:aifina:problem:validation:invalid_payload",
+                "aifina.validation.invalid_payload",
+                "Invalid fixture envelope",
+                detail,
+                None,
+            )
+        })?;
+        dispatch_command(self.handle(), env).await
     }
     async fn batch(&self, sql: &str) -> Res {
         let tx = self
@@ -50,7 +66,7 @@ impl Host for Native {
     const RECEIPTS:&str="SELECT cmd_receipt_id||'|'||idempotency_key FROM local_cmd_receipt WHERE org_id=$1 AND command_type LIKE 'docs.%'
         UNION ALL SELECT 'effect|'||id||'|'||idempotency_key||'|'||payload FROM sync_outbox WHERE org_id=$1 AND item_type LIKE 'docs.%' ORDER BY 1";
     async fn send(&self, c: Call) -> Reply {
-        dispatch_command(self.handle(), envelope(&self.org, c).expect("fixture JCS"))
+        self.send_dto(c)
             .await
             .map(|r| (r.cmd_receipt_id, r.idempotency_replayed, r.aggregate_id))
             .map_err(|p| (p.status, p.code, p.detail))
@@ -100,7 +116,7 @@ impl Host for Native {
     async fn interrupt(&self, c: Call) -> Res {
         self.batch("CREATE TEMP TRIGGER stop_receipt AFTER INSERT ON local_cmd_receipt
            WHEN NEW.command_type='docs.post_primary' BEGIN SELECT RAISE(ABORT,'before_commit'); END;").await?;
-        let (status, code, detail) = self.send(c).await.expect_err("interrupted");
+        let (status, code, detail) = self.send(c).await.err().ok_or("interrupted")?;
         assert_eq!(
             (status, code.as_str()),
             (500, "aifina.infra.sqlite_write_failed"),
@@ -140,6 +156,7 @@ fn organization(db: &Connection, org: &OrgId, tenant: &TenantId) -> Res {
     VALUES(?1,1,'Company','ZZ','RUB','LEGAL_ENTITY',?2,1,'ACTIVE','{}') ON CONFLICT(id) DO NOTHING",[org.as_str(),tenant.as_str()])?;
     Ok(())
 }
+#[allow(dead_code)]
 fn catalog(db: &Connection) -> Res<Vec<String>> {
     let tables = "('doc_primary_header','doc_primary_line','doc_primary_cash','doc_advance_invoice_link','doc_line_marking_trace')";
     let keys=db.prepare(&format!("SELECT t.name||':'||group_concat(f.[from],',' ORDER BY seq)||'>'||f.[table]||':'||group_concat(f.[to],',' ORDER BY seq)
@@ -164,6 +181,7 @@ fn catalog(db: &Connection) -> Res<Vec<String>> {
        .query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
+#[allow(dead_code)]
 async fn upgrade(fresh: Vec<String>) -> Res {
     let dir = tempfile::tempdir()?;
     let key = zeroize::Zeroizing::new([53; 32]);
