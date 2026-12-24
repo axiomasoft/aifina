@@ -160,19 +160,28 @@ impl Source {
             let form = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
             treasury_shield::order(db, ctx, bank, &o["payee_party_id"], &form, Some(entry)).await?;
         }
-        let prior = optional_row(
-            db,
-            "SELECT id,proposed_fields FROM doc_draft_entry
-             WHERE org_id=$1 AND source='BANK_STATEMENT' AND deal_fingerprint=$2",
-            vec![org.into(), tx.into()],
-        )
-        .await?
-        .map(|r| {
-            serde_json::from_str::<Value>(&r["proposed_fields"])
-                .map(|draft| json!({"aggregateId":r["id"],"draft":draft}))
-        })
-        .transpose()
-        .map_err(invalid)?;
+        let prior_rows = db
+            .rows(
+                "SELECT id,proposed_fields FROM doc_draft_entry
+                 WHERE org_id=$1 AND source='BANK_STATEMENT' AND deal_fingerprint=$2",
+                vec![org.into(), tx.into()],
+            )
+            .await?;
+        let prior = match prior_rows.as_slice() {
+            [] => None,
+            [r] => Some(
+                serde_json::from_str::<Value>(&r["proposed_fields"])
+                    .map(|draft| json!({"aggregateId":r["id"],"draft":draft}))
+                    .map_err(invalid)?,
+            ),
+            _ => {
+                return Err(ProblemDetails::from_code(
+                    "aifina.bank.ambiguous_draft_link",
+                    "Multiple accounting drafts exist for this statement row",
+                )
+                .with_status(409));
+            }
+        };
         let evidence = db.rows("SELECT id,CAST(value_json AS TEXT) AS facts FROM info_register_version
             WHERE org_id=$1 AND resource_id=$2 AND valid_from<=$3 AND (valid_to IS NULL OR valid_to>$3)
             AND superseded_at IS NULL",vec![org.into(),tx.into(),date.as_str().into()]).await?;
@@ -332,3 +341,7 @@ pub(crate) async fn preview(
         Decision::Model(prompt) => encode_value(&json!({"binding":source.binding,"prompt":prompt})),
     }
 }
+
+#[cfg(test)]
+#[path = "draft_tests.rs"]
+mod tests;
