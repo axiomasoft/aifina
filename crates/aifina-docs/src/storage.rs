@@ -50,7 +50,11 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     }
     matches!(
         key,
-        crate::commands::GET | PRINT | crate::workbench::DRAFTS | crate::workbench::SEARCH
+        crate::commands::GET
+            | PRINT
+            | crate::workbench::DRAFTS
+            | crate::workbench::SEARCH
+            | crate::workbench::TARGETS
     )
     .then_some("doc.primary.read")
 }
@@ -453,6 +457,14 @@ pub async fn query(
     key: &str,
     filter_id: Option<&str>,
 ) -> Result<QueryPage, ProblemDetails> {
+    if key == crate::workbench::TARGETS {
+        return crate::workbench::target_search::targets_page(
+            db,
+            ctx,
+            filter_id.unwrap_or_default(),
+        )
+        .await;
+    }
     if matches!(key, crate::workbench::DRAFTS | crate::workbench::SEARCH) {
         return crate::workbench::page(db, ctx, key, filter_id.unwrap_or_default()).await;
     }

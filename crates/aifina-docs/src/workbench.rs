@@ -1,10 +1,15 @@
 //! Visible primary drafts and receipt reconciliation for the chief workbench.
 mod intent;
+pub mod target_search;
 pub(crate) use self::intent::create_binding;
 use self::intent::{
     CheckpointEnvelope, compute_scope_digest, parse_checkpoint, verify_legacy_post_against_owner,
 };
 pub use self::intent::{CreateIntent, IntentScope, create_field_error};
+pub use self::target_search::{
+    SEARCH_SCHEMA_V1, TARGETS, TargetField, TargetItem, TargetKind, TargetSearchRequest,
+    TargetSearchResponse, TargetSearchScope, TargetStatus, search_targets,
+};
 use crate::invalid;
 use aifina_core::{
     CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx,
