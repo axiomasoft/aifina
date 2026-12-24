@@ -16,7 +16,14 @@ final class _PostAttempt {
   const _PostAttempt({
     required this.status,
     required this.attemptKey,
+    this.cmdReceiptId = '',
     this.journalEntryId = '',
+    this.postingGroupId = '',
+    this.journalEntries = const <JournalLinkEntry>[],
+    this.selectedBook = '',
+    this.journalOutcome,
+    this.journalLoading = false,
+    this.groupOpened = false,
     this.supportRef = '',
     this.errorCode = '',
     this.note = '',
@@ -25,15 +32,55 @@ final class _PostAttempt {
 
   final _PostAttemptStatus status;
   final String attemptKey;
+  final String cmdReceiptId;
   final String journalEntryId;
+  final String postingGroupId;
+  final List<JournalLinkEntry> journalEntries;
+  final String selectedBook;
+  final JournalLookupOutcome? journalOutcome;
+  final bool journalLoading;
+  final bool groupOpened;
   final String supportRef;
   final String errorCode;
   final String note;
   final bool reconciling;
 
+  List<String> get books {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final entry in journalEntries) {
+      if (entry.bookCode.isNotEmpty && seen.add(entry.bookCode)) {
+        out.add(entry.bookCode);
+      }
+    }
+    return out;
+  }
+
+  JournalLinkEntry? get selectedEntry {
+    if (selectedBook.isNotEmpty) {
+      for (final entry in journalEntries) {
+        if (entry.bookCode == selectedBook) return entry;
+      }
+    }
+    if (journalEntryId.isNotEmpty) {
+      for (final entry in journalEntries) {
+        if (entry.entryId == journalEntryId) return entry;
+      }
+    }
+    return journalEntries.isEmpty ? null : journalEntries.first;
+  }
+
   _PostAttempt copyWith({
     _PostAttemptStatus? status,
+    String? cmdReceiptId,
     String? journalEntryId,
+    String? postingGroupId,
+    List<JournalLinkEntry>? journalEntries,
+    String? selectedBook,
+    JournalLookupOutcome? journalOutcome,
+    bool clearJournalOutcome = false,
+    bool? journalLoading,
+    bool? groupOpened,
     String? supportRef,
     String? errorCode,
     String? note,
@@ -41,7 +88,14 @@ final class _PostAttempt {
   }) => _PostAttempt(
     status: status ?? this.status,
     attemptKey: attemptKey,
+    cmdReceiptId: cmdReceiptId ?? this.cmdReceiptId,
     journalEntryId: journalEntryId ?? this.journalEntryId,
+    postingGroupId: postingGroupId ?? this.postingGroupId,
+    journalEntries: journalEntries ?? this.journalEntries,
+    selectedBook: selectedBook ?? this.selectedBook,
+    journalOutcome: clearJournalOutcome ? null : (journalOutcome ?? this.journalOutcome),
+    journalLoading: journalLoading ?? this.journalLoading,
+    groupOpened: groupOpened ?? this.groupOpened,
     supportRef: supportRef ?? this.supportRef,
     errorCode: errorCode ?? this.errorCode,
     note: note ?? this.note,
@@ -113,6 +167,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   final filterFocus = FocusNode(), detailPaneFocus = FocusNode();
   final _rowFocusNodes = <String, FocusNode>{};
   final _lineFocusById = <String, FocusNode>{};
+  final _groupOriginFocusByDoc = <String, FocusNode>{};
   final _filterController = TextEditingController();
   final _tsvController = TextEditingController();
   final _unsavedNumber = TextEditingController();
@@ -149,7 +204,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
   final historyBack = <QueueRouteState>[];
   final historyForward = <QueueRouteState>[];
-  int searchEpoch = 0, queueEpoch = 0;
+  int searchEpoch = 0, queueEpoch = 0, _orgEpoch = 0;
 
   PersonaJson get screen => widget.page['screen'] as PersonaJson;
   PersonaJson get schema => (screen['document'] as PersonaJson)['schemaJson'] as PersonaJson;
@@ -169,6 +224,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   FocusNode _rowFocus(String id) => _rowFocusNodes.putIfAbsent(id, FocusNode.new);
   FocusNode _lineFocusNode(String lineId, int lineNo) =>
       _lineFocusById.putIfAbsent(lineId.isNotEmpty ? lineId : '#$lineNo', FocusNode.new);
+  FocusNode _groupOriginFocus(String docId) =>
+      _groupOriginFocusByDoc.putIfAbsent(docId, FocusNode.new);
 
   PersonaJson _mutableResourcesOf(PersonaJson d) {
     final existing = d['resources'];
@@ -480,12 +537,16 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       .where((a) => a.status == _PostAttemptStatus.pending || a.status == _PostAttemptStatus.uncertain)
       .length;
 
-  void _requestAccess() {
-    final ref = errorSupportRef.isNotEmpty ? ' · Код обращения · $errorSupportRef' : '';
+  void _requestAccess({
+    String? supportRef,
+    String ability = 'doc.primary.draft / doc.primary.read',
+  }) {
+    final effectiveRef = (supportRef ?? errorSupportRef).trim();
+    final ref = effectiveRef.isNotEmpty ? ' · Код обращения · $effectiveRef' : '';
     setState(() {
       accessRequestNotice =
           'Запрос на доступ зафиксирован локально без смены роли$ref. '
-          'Обратитесь к администратору для выдачи права doc.primary.draft / doc.primary.read.';
+          'Обратитесь к администратору для выдачи права $ability.';
     });
   }
 
@@ -590,6 +651,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   void didUpdateWidget(DetailSplitDocWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.orgId != oldWidget.orgId) {
+      ++_orgEpoch;
       ++queueEpoch;
       ++searchEpoch;
       sent.clear();
@@ -629,6 +691,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   @override
   void dispose() {
+    ++_orgEpoch;
     ++queueEpoch;
     ++searchEpoch;
     ++supplierEpoch;
@@ -641,6 +704,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       n.dispose();
     }
     for (final n in _lineFocusById.values) {
+      n.dispose();
+    }
+    for (final n in _groupOriginFocusByDoc.values) {
       n.dispose();
     }
     _filterController.dispose();
@@ -1309,6 +1375,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final attemptKey = draftAttemptKey(d);
     final last = queue.last['id'] as String;
     final org = widget.orgId;
+    final startOrgEpoch = _orgEpoch;
     final snapshot = d;
     setState(() {
       queue.removeWhere((item) => item['id'] == id);
@@ -1329,26 +1396,48 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     unawaited(fetch(last, false));
     try {
       final ack = await widget.api.postDraft(snapshot);
-      if (!mounted || widget.orgId != org || !isValidQueuePostReceipt(ack, id)) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      final ackOrg = ack['orgId'];
+      final foreignOrg = ackOrg is String &&
+          ackOrg.isNotEmpty &&
+          org != null &&
+          org.isNotEmpty &&
+          ackOrg != org;
+      if (foreignOrg || !isValidQueuePostReceipt(ack, id)) {
+        setState(() {
+          errorKind = QueueErrorKind.other;
+          error = foreignOrg
+              ? 'Квитанция принадлежит другой компании — повторная отправка заблокирована до сверки.'
+              : 'Получена квитанция другой операции — повторная отправка заблокирована до сверки.';
+          statuses[id] = 'Проверяем результат';
+          attempts[id] = attempts[id]!.copyWith(
+            status: _PostAttemptStatus.uncertain,
+            journalOutcome: foreignOrg
+                ? JournalLookupOutcome.orgMismatch
+                : JournalLookupOutcome.foreignReceipt,
+            note: foreignOrg
+                ? 'Ответ проведения относится к другой компании. Сверьте исход без повтора.'
+                : 'Получена квитанция другого документа или неверный формат. Повтор не выполнялся.',
+          );
+        });
+        return;
+      }
+      final cmdReceiptId = ack['cmdReceiptId'] as String;
       setState(() {
         statuses[id] = 'POSTED';
         _dirtyDraftIds.remove(id);
         _lineErrors.remove(id);
         _needsFreshAttempt.remove(id);
         _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
-        attempts[id] = attempts[id]!.copyWith(status: _PostAttemptStatus.posted);
+        attempts[id] = attempts[id]!.copyWith(
+          status: _PostAttemptStatus.posted,
+          cmdReceiptId: cmdReceiptId,
+          journalLoading: false,
+          note: 'Проведение подтверждено квитанцией.',
+        );
       });
-      final linked = await widget.api.load('studio.journal', id);
-      if (!mounted || widget.orgId != org) return;
-      final j = linked['journalEntryId'];
-      if (j is String && j.isNotEmpty) {
-        setState(() {
-          statuses[id] = 'POSTED $j';
-          attempts[id] = attempts[id]!.copyWith(journalEntryId: j);
-        });
-      }
     } catch (e) {
-      if (!mounted || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       final kind = classifyQueueError(e);
       if (kind == QueueErrorKind.auth) {
         setState(() {
@@ -1452,51 +1541,366 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       });
       _syncTsvControllerForActiveDraft();
       unawaited(_refreshAttemptIdentity(id, draft: rotatedDraft));
+      return;
     }
+    // Journal lookup runs separately so a read error never overwrites the confirmed POSTED receipt.
+    await _lookupJournalForAttempt(id);
   }
 
-  Future<void> reconcileAttempt(String docId) async {
+  Future<void> _lookupJournalForAttempt(String docId) async {
     final attempt = attempts[docId];
-    if (attempt == null || attempt.status != _PostAttemptStatus.uncertain || attempt.reconciling) return;
+    if (attempt == null || attempt.journalLoading || attempt.reconciling) return;
+    final isPosted = attempt.status == _PostAttemptStatus.posted;
     final org = widget.orgId;
-    setState(() => attempts[docId] = attempt.copyWith(reconciling: true));
+    final startOrgEpoch = _orgEpoch;
+    setState(() {
+      attempts[docId] = attempt.copyWith(
+        journalLoading: isPosted,
+        reconciling: !isPosted,
+      );
+    });
     try {
       final response = await widget.api.load('studio.journal', docId);
-      if (!mounted || widget.orgId != org) return;
-      final matched = matchJournalReconcileRef(response, attemptKey: attempt.attemptKey);
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      final current = attempts[docId];
+      if (current == null) return;
+      final parsed = parseJournalLookupResponse(
+        response,
+        expectedOrgId: org ?? '',
+        attemptKey: current.attemptKey,
+        expectedCmdReceiptId: current.cmdReceiptId,
+      );
       setState(() {
-        if (matched != null) {
-          attempts[docId] = attempt.copyWith(
-            status: _PostAttemptStatus.posted,
-            journalEntryId: matched,
-            reconciling: false,
-            note: 'Квитанция подтверждена чтением журнала.',
-          );
-          statuses[docId] = 'POSTED $matched';
-          if (errorKind == QueueErrorKind.network ||
-              errorKind == QueueErrorKind.delayed ||
-              errorKind == QueueErrorKind.server) {
-            error = '';
-            errorSupportRef = '';
-            errorKind = QueueErrorKind.none;
-          }
-        } else {
-          attempts[docId] = attempt.copyWith(
-            reconciling: false,
-            note: 'Связь восстановлена, но квитанция ещё не найдена — повтор не выполнялся.',
-          );
+        switch (parsed.outcome) {
+          case JournalLookupOutcome.found:
+            final keptBook = current.selectedBook.isNotEmpty &&
+                    parsed.books.contains(current.selectedBook)
+                ? current.selectedBook
+                : (parsed.books.isNotEmpty ? parsed.books.first : '');
+            final chosen = parsed.entryForBook(keptBook) ?? parsed.entries.first;
+            final resolvedGroup = chosen.postingGroupId.isNotEmpty
+                ? chosen.postingGroupId
+                : parsed.postingGroupId;
+            attempts[docId] = current.copyWith(
+              status: _PostAttemptStatus.posted,
+              cmdReceiptId: current.cmdReceiptId.isNotEmpty
+                  ? current.cmdReceiptId
+                  : parsed.cmdReceiptId,
+              journalEntryId: chosen.entryId,
+              postingGroupId: resolvedGroup,
+              journalEntries: parsed.entries,
+              selectedBook: keptBook,
+              journalOutcome: JournalLookupOutcome.found,
+              journalLoading: false,
+              reconciling: false,
+              errorCode: '',
+              supportRef: '',
+              note: isPosted
+                  ? 'Ссылки на проводки и группу получены.'
+                  : 'Квитанция подтверждена чтением журнала.',
+            );
+            statuses[docId] = 'POSTED ${chosen.entryId}';
+            if (!isPosted &&
+                (errorKind == QueueErrorKind.network ||
+                    errorKind == QueueErrorKind.delayed ||
+                    errorKind == QueueErrorKind.server)) {
+              error = '';
+              errorSupportRef = '';
+              errorKind = QueueErrorKind.none;
+            }
+          case JournalLookupOutcome.missing:
+            final receiptConfirmed = !isPosted && parsed.cmdReceiptId.isNotEmpty;
+            attempts[docId] = current.copyWith(
+              status: receiptConfirmed ? _PostAttemptStatus.posted : current.status,
+              cmdReceiptId: current.cmdReceiptId.isNotEmpty
+                  ? current.cmdReceiptId
+                  : parsed.cmdReceiptId,
+              journalOutcome: JournalLookupOutcome.missing,
+              journalLoading: false,
+              reconciling: false,
+              errorCode: '',
+              supportRef: '',
+              note: receiptConfirmed
+                  ? 'Квитанция подтверждена, но запись журнала пока не найдена — повторите только чтение.'
+                  : parsed.message,
+            );
+            if (receiptConfirmed) {
+              statuses[docId] = 'POSTED';
+            }
+          case JournalLookupOutcome.forbidden:
+            attempts[docId] = current.copyWith(
+              journalOutcome: JournalLookupOutcome.forbidden,
+              journalLoading: false,
+              reconciling: false,
+              errorCode: parsed.errorCode,
+              supportRef: parsed.supportRef.isNotEmpty ? parsed.supportRef : current.supportRef,
+              note: parsed.message,
+            );
+          case JournalLookupOutcome.foreignReceipt:
+          case JournalLookupOutcome.orgMismatch:
+            attempts[docId] = current.copyWith(
+              journalOutcome: parsed.outcome,
+              journalLoading: false,
+              reconciling: false,
+              note: parsed.message,
+            );
+          case JournalLookupOutcome.failed:
+            attempts[docId] = current.copyWith(
+              journalOutcome: JournalLookupOutcome.failed,
+              journalLoading: false,
+              reconciling: false,
+              errorCode: parsed.errorCode,
+              supportRef: parsed.supportRef.isNotEmpty ? parsed.supportRef : current.supportRef,
+              note: parsed.message,
+            );
         }
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      final current = attempts[docId];
+      if (current == null) return;
+      final classified = classifyJournalReadError(e);
       setState(() {
-        attempts[docId] = attempt.copyWith(
+        attempts[docId] = current.copyWith(
+          journalOutcome: classified.outcome,
+          journalLoading: false,
           reconciling: false,
-          supportRef: safeQueueSupportRef(e).isNotEmpty ? safeQueueSupportRef(e) : attempt.supportRef,
-          note: 'Сверка не завершена — повтор не выполнялся.',
+          errorCode: classified.errorCode,
+          supportRef: classified.supportRef.isNotEmpty ? classified.supportRef : current.supportRef,
+          note: classified.message,
         );
       });
     }
+  }
+
+  Future<void> reconcileAttempt(String docId) => _lookupJournalForAttempt(docId);
+
+  void _selectJournalBook(String docId, String bookCode) {
+    final current = attempts[docId];
+    if (current == null) return;
+    JournalLinkEntry? matched;
+    for (final entry in current.journalEntries) {
+      if (entry.bookCode == bookCode) {
+        matched = entry;
+        break;
+      }
+    }
+    if (matched == null) return;
+    final selected = matched;
+    final resolvedGroup = selected.postingGroupId.isNotEmpty
+        ? selected.postingGroupId
+        : current.postingGroupId;
+    setState(() {
+      attempts[docId] = current.copyWith(
+        selectedBook: bookCode,
+        journalEntryId: selected.entryId,
+        postingGroupId: resolvedGroup,
+      );
+      statuses[docId] = 'POSTED ${selected.entryId}';
+    });
+    if (current.groupOpened) {
+      final target = resolvedGroup.isNotEmpty ? resolvedGroup : selected.entryId;
+      widget.bookmark(target);
+    }
+  }
+
+  void _openPostingGroup(String docId) {
+    final current = attempts[docId];
+    if (current == null) return;
+    final entry = current.selectedEntry;
+    final target = (entry != null && entry.postingGroupId.isNotEmpty)
+        ? entry.postingGroupId
+        : (current.postingGroupId.isNotEmpty
+            ? current.postingGroupId
+            : (entry?.entryId ?? current.journalEntryId));
+    setState(() {
+      attempts[docId] = current.copyWith(groupOpened: true);
+    });
+    if (target.isNotEmpty) {
+      widget.bookmark(target);
+    }
+  }
+
+  void _closePostingGroup(String docId) {
+    final current = attempts[docId];
+    if (current == null) return;
+    setState(() {
+      attempts[docId] = current.copyWith(groupOpened: false);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final origin = _groupOriginFocusByDoc[docId];
+      if (origin != null && origin.canRequestFocus && origin.context != null && origin.context!.mounted) {
+        origin.requestFocus();
+      }
+    });
+  }
+
+  Widget _journalOutcomeBanner(String docId, _PostAttempt attempt) {
+    final outcome = attempt.journalOutcome;
+    if (outcome == null) return const SizedBox.shrink();
+    return switch (outcome) {
+      JournalLookupOutcome.forbidden => Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            AfBadge(
+              'Доступ к журналу запрещён',
+              key: ValueKey('chief_journal_forbidden_$docId'),
+              role: 'tax.urgent',
+            ),
+            AfButton(
+              key: ValueKey('chief_journal_request_access_$docId'),
+              onPressed: () => _requestAccess(
+                supportRef: attempt.supportRef,
+                ability: 'ledger.entry.read',
+              ),
+              child: const Text('Запросить доступ'),
+            ),
+          ],
+        ),
+      JournalLookupOutcome.missing => AfBadge(
+          'Запись в журнале не найдена',
+          key: ValueKey('chief_journal_missing_$docId'),
+          role: 'ink',
+        ),
+      JournalLookupOutcome.foreignReceipt => AfBadge(
+          'Чужая квитанция отклонена',
+          key: ValueKey('chief_journal_foreign_$docId'),
+          role: 'tax.urgent',
+        ),
+      JournalLookupOutcome.orgMismatch => AfBadge(
+          'Чужая компания отклонена',
+          key: ValueKey('chief_journal_org_mismatch_$docId'),
+          role: 'tax.urgent',
+        ),
+      JournalLookupOutcome.failed => AfBadge(
+          'Ошибка чтения журнала',
+          key: ValueKey('chief_journal_error_$docId'),
+          role: 'tax.urgent',
+        ),
+      JournalLookupOutcome.found => const SizedBox.shrink(),
+    };
+  }
+
+  Widget _attemptCard(String docId, _PostAttempt attempt) {
+    final isUncertain = attempt.status == _PostAttemptStatus.uncertain;
+    final isPosted = attempt.status == _PostAttemptStatus.posted;
+    if (!isUncertain && !isPosted) return const SizedBox.shrink();
+    final books = attempt.books;
+    final selected = attempt.selectedEntry;
+    final activeGroupId = (selected != null && selected.postingGroupId.isNotEmpty)
+        ? selected.postingGroupId
+        : attempt.postingGroupId;
+    final busyRead = attempt.reconciling || attempt.journalLoading;
+    return AfCard(
+      key: ValueKey(
+        isUncertain ? 'chief_attempt_uncertain_$docId' : 'chief_attempt_posted_$docId',
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (isUncertain)
+            Text('Проверяем результат · $docId', softWrap: true)
+          else
+            Text(
+              selected != null ? '$docId POSTED ${selected.entryId}' : '$docId POSTED',
+              key: ValueKey('chief_attempt_entry_$docId'),
+              softWrap: true,
+            ),
+          Text('Ключ операции · ${attempt.attemptKey}', softWrap: true),
+          if (attempt.cmdReceiptId.isNotEmpty)
+            Text(
+              'Квитанция · ${attempt.cmdReceiptId}',
+              key: ValueKey('chief_attempt_receipt_$docId'),
+              softWrap: true,
+            ),
+          if (attempt.errorCode.isNotEmpty)
+            Text('Код · ${attempt.errorCode}', softWrap: true),
+          if (attempt.supportRef.isNotEmpty)
+            Text('Код обращения · ${attempt.supportRef}', softWrap: true),
+          _journalOutcomeBanner(docId, attempt),
+          if (attempt.note.isNotEmpty) Text(attempt.note, softWrap: true),
+          if (isPosted && attempt.journalOutcome == JournalLookupOutcome.found) ...[
+            if (activeGroupId.isNotEmpty)
+              Text(
+                'Группа проводок · $activeGroupId',
+                key: ValueKey('chief_attempt_group_$docId'),
+                softWrap: true,
+              ),
+            if (selected != null && selected.bookCode.isNotEmpty)
+              Text(
+                'Книга · ${selected.bookCode}',
+                key: ValueKey('chief_attempt_book_$docId'),
+                softWrap: true,
+              ),
+            if (books.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final book in books)
+                    Semantics(
+                      selected: attempt.selectedBook == book,
+                      child: AfButton(
+                        key: ValueKey('chief_book_select_${docId}_$book'),
+                        primary: attempt.selectedBook == book,
+                        onPressed: () => _selectJournalBook(docId, book),
+                        child: Text(book),
+                      ),
+                    ),
+                ],
+              ),
+            Focus(
+              focusNode: _groupOriginFocus(docId),
+              child: AfButton(
+                key: ValueKey('chief_open_group_btn_$docId'),
+                onPressed: () => _openPostingGroup(docId),
+                child: const Text('Открыть группу проводок'),
+              ),
+            ),
+            if (attempt.groupOpened)
+              AfCard(
+                key: ValueKey('chief_group_view_$docId'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Группа проводок${activeGroupId.isNotEmpty ? ' · $activeGroupId' : ''}'
+                      '${attempt.selectedBook.isNotEmpty ? ' · ${attempt.selectedBook}' : ''}',
+                      softWrap: true,
+                    ),
+                    for (final item in attempt.journalEntries)
+                      Text(
+                        '${item.bookCode.isNotEmpty ? '${item.bookCode}: ' : ''}'
+                        '${item.entryId}'
+                        '${item.postingGroupId.isNotEmpty ? ' (группа ${item.postingGroupId})' : ''}'
+                        '${item.label.isNotEmpty ? ' · ${item.label}' : ''}',
+                        key: ValueKey('chief_group_entry_${docId}_${item.entryId}'),
+                        softWrap: true,
+                      ),
+                    AfButton(
+                      key: ValueKey('chief_group_close_btn_$docId'),
+                      onPressed: () => _closePostingGroup(docId),
+                      child: const Text('Скрыть группу'),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          AfButton(
+            key: ValueKey(
+              isUncertain ? 'chief_reconcile_btn_$docId' : 'chief_journal_retry_btn_$docId',
+            ),
+            onPressed: busyRead ? null : () => unawaited(_lookupJournalForAttempt(docId)),
+            child: Text(
+              isUncertain ? 'Проверить результат' : 'Повторить чтение журнала',
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   bool _isTypingInMutableInput() {
@@ -2221,28 +2625,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             if (inDetailView && activeDraft != null && !isAuthError) document(activeDraft),
             if (section.isNotEmpty && !isAuthError) Text(section),
             if (!isAuthError)
-              for (final entry in statuses.entries) Text('${entry.key} ${entry.value}', softWrap: true),
+              for (final entry in statuses.entries)
+                if (!attempts.containsKey(entry.key) ||
+                    attempts[entry.key]!.status == _PostAttemptStatus.pending)
+                  Text('${entry.key} ${entry.value}', softWrap: true),
             if (!isAuthError)
-              for (final entry in attempts.entries)
-                if (entry.value.status == _PostAttemptStatus.uncertain)
-                AfCard(
-                  key: ValueKey('chief_attempt_uncertain_${entry.key}'),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Проверяем результат · ${entry.key}', softWrap: true),
-                      Text('Ключ операции · ${entry.value.attemptKey}', softWrap: true),
-                      if (entry.value.supportRef.isNotEmpty)
-                        Text('Код обращения · ${entry.value.supportRef}', softWrap: true),
-                      if (entry.value.note.isNotEmpty) Text(entry.value.note, softWrap: true),
-                      AfButton(
-                        key: ValueKey('chief_reconcile_btn_${entry.key}'),
-                        onPressed: entry.value.reconciling ? null : () => unawaited(reconcileAttempt(entry.key)),
-                        child: const Text('Проверить результат'),
-                      ),
-                    ],
-                  ),
-                ),
+              for (final entry in attempts.entries) _attemptCard(entry.key, entry.value),
           ],
         ),
       ),

@@ -400,24 +400,230 @@ bool isValidQueuePostReceipt(PersonaJson ack, String expectedDocId) {
   return receipt is String && _kCmdReceiptRe.hasMatch(receipt);
 }
 
+enum JournalLookupOutcome {
+  found,
+  missing,
+  forbidden,
+  foreignReceipt,
+  orgMismatch,
+  failed,
+}
+
+final class JournalLinkEntry {
+  const JournalLinkEntry({
+    required this.entryId,
+    this.bookCode = '',
+    this.postingGroupId = '',
+    this.label = '',
+  });
+
+  final String entryId;
+  final String bookCode;
+  final String postingGroupId;
+  final String label;
+}
+
+final class JournalLookupResult {
+  const JournalLookupResult({
+    required this.outcome,
+    this.entries = const <JournalLinkEntry>[],
+    this.postingGroupId = '',
+    this.cmdReceiptId = '',
+    this.supportRef = '',
+    this.errorCode = '',
+    this.message = '',
+  });
+
+  final JournalLookupOutcome outcome;
+  final List<JournalLinkEntry> entries;
+  final String postingGroupId;
+  final String cmdReceiptId;
+  final String supportRef;
+  final String errorCode;
+  final String message;
+
+  List<String> get books {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final entry in entries) {
+      if (entry.bookCode.isNotEmpty && seen.add(entry.bookCode)) {
+        out.add(entry.bookCode);
+      }
+    }
+    return out;
+  }
+
+  JournalLinkEntry? entryForBook(String bookCode) {
+    if (bookCode.isNotEmpty) {
+      for (final entry in entries) {
+        if (entry.bookCode == bookCode) return entry;
+      }
+    }
+    return entries.isEmpty ? null : entries.first;
+  }
+}
+
+JournalLookupResult classifyJournalReadError(Object failure) {
+  final kind = classifyQueueError(failure);
+  final code = safeQueueCode(failure);
+  final ref = safeQueueSupportRef(failure);
+  if (kind == QueueErrorKind.auth) {
+    return JournalLookupResult(
+      outcome: JournalLookupOutcome.forbidden,
+      errorCode: code,
+      supportRef: ref,
+      message: failure is ProblemDetails && failure.status == 401
+          ? 'Сессия не подтверждена для чтения журнала. Выполните вход и повторите чтение без нового проведения.'
+          : 'Доступ к чтению журнала запрещён. Запросите доступ без нового проведения.',
+    );
+  }
+  if (failure is ProblemDetails && failure.status == 404) {
+    return JournalLookupResult(
+      outcome: JournalLookupOutcome.missing,
+      errorCode: code,
+      supportRef: ref,
+      message: 'Запись в журнале не найдена. Статус команды сохранён — повторите только чтение.',
+    );
+  }
+  final detail = switch (kind) {
+    QueueErrorKind.delayed => 'Задержка ответа при чтении журнала. Статус команды сохранён — повторите только чтение.',
+    QueueErrorKind.network => 'Нет связи при чтении журнала. Статус команды сохранён — повторите только чтение.',
+    QueueErrorKind.server => 'Сервер временно недоступен при чтении журнала. Статус команды сохранён — повторите только чтение.',
+    _ => 'Не удалось прочитать журнал. Статус команды сохранён — повторите только чтение.',
+  };
+  return JournalLookupResult(
+    outcome: JournalLookupOutcome.failed,
+    errorCode: code,
+    supportRef: ref,
+    message: detail,
+  );
+}
+
+JournalLookupResult parseJournalLookupResponse(
+  PersonaJson response, {
+  required String expectedOrgId,
+  required String attemptKey,
+  String expectedCmdReceiptId = '',
+}) {
+  if (!matchesExpectedOrg(response, expectedOrgId)) {
+    return const JournalLookupResult(
+      outcome: JournalLookupOutcome.orgMismatch,
+      message: 'Ответ журнала принадлежит другой компании — переход заблокирован.',
+    );
+  }
+  final rawReceipt = response['cmdReceiptId'];
+  final rawIdemp = response['idempotencyKey'];
+  final hasReceipt = rawReceipt != null && (rawReceipt is! String || rawReceipt.trim().isNotEmpty);
+  final hasIdemp = rawIdemp != null && (rawIdemp is! String || rawIdemp.trim().isNotEmpty);
+  var verifiedReceiptId = '';
+  if (hasReceipt || hasIdemp) {
+    final receiptOk = !hasReceipt ||
+        (rawReceipt is String &&
+            ((expectedCmdReceiptId.isNotEmpty && rawReceipt == expectedCmdReceiptId) ||
+                (expectedCmdReceiptId.isEmpty && attemptKey.isNotEmpty && rawReceipt == attemptKey)));
+    final idempOk = !hasIdemp ||
+        (rawIdemp is String && attemptKey.isNotEmpty && rawIdemp == attemptKey);
+    final atLeastOneMatched = (hasReceipt && receiptOk) || (hasIdemp && idempOk);
+    if (!receiptOk || !idempOk || !atLeastOneMatched) {
+      return const JournalLookupResult(
+        outcome: JournalLookupOutcome.foreignReceipt,
+        message: 'Получена квитанция другой операции — переход к группе заблокирован.',
+      );
+    }
+    if (rawReceipt is String) verifiedReceiptId = safeQueueRef(rawReceipt);
+  }
+  if (response['forbidden'] == true || response['accessDenied'] == true) {
+    final rawCode = response['errorCode'];
+    final rawRef = response['supportRef'];
+    return JournalLookupResult(
+      outcome: JournalLookupOutcome.forbidden,
+      errorCode: rawCode is String && _kSafeCodeRe.hasMatch(rawCode) ? rawCode : '',
+      supportRef: rawRef is String ? safeQueueRef(rawRef) : '',
+      message: 'Доступ к чтению журнала запрещён. Запросите доступ без нового проведения.',
+    );
+  }
+  final topGroup = response['postingGroupId'] is String
+      ? safeQueueRef(response['postingGroupId'] as String)
+      : '';
+  final entries = <JournalLinkEntry>[];
+  final rawEntries = response['entries'];
+  if (rawEntries is List<Object?>) {
+    for (final item in rawEntries) {
+      if (item is! PersonaJson) continue;
+      final itemOrg = item['orgId'];
+      if (expectedOrgId.isNotEmpty && itemOrg is String && itemOrg.isNotEmpty && itemOrg != expectedOrgId) {
+        return const JournalLookupResult(
+          outcome: JournalLookupOutcome.orgMismatch,
+          message: 'Одна из записей журнала принадлежит другой компании — переход заблокирован.',
+        );
+      }
+      final rawId = item['entryId'] ?? item['journalEntryId'] ?? item['id'];
+      final entryId = rawId is String ? safeQueueRef(rawId) : '';
+      if (entryId.isEmpty) continue;
+      final rawBook = item['bookCode'] ?? item['book'];
+      final bookCode = rawBook is String ? safeQueueRef(rawBook) : '';
+      final rawGroup = item['postingGroupId'];
+      final groupId = rawGroup is String && safeQueueRef(rawGroup).isNotEmpty
+          ? safeQueueRef(rawGroup)
+          : topGroup;
+      final rawLabel = item['label'];
+      final label = rawLabel is String ? rawLabel.trim() : '';
+      entries.add(
+        JournalLinkEntry(
+          entryId: entryId,
+          bookCode: bookCode,
+          postingGroupId: groupId,
+          label: label,
+        ),
+      );
+    }
+  }
+  if (entries.isEmpty) {
+    final rawJournal = response['journalEntryId'];
+    final journalId = rawJournal is String ? safeQueueRef(rawJournal) : '';
+    final rawBook = response['bookCode'];
+    final bookCode = rawBook is String ? safeQueueRef(rawBook) : '';
+    if (journalId.isNotEmpty) {
+      entries.add(
+        JournalLinkEntry(
+          entryId: journalId,
+          bookCode: bookCode,
+          postingGroupId: topGroup,
+        ),
+      );
+    }
+  }
+  if (entries.isEmpty) {
+    return JournalLookupResult(
+      outcome: JournalLookupOutcome.missing,
+      postingGroupId: topGroup,
+      cmdReceiptId: verifiedReceiptId,
+      message: 'Запись в журнале не найдена — повтор отправки не выполнялся.',
+    );
+  }
+  final resolvedGroup = topGroup.isNotEmpty ? topGroup : entries.first.postingGroupId;
+  return JournalLookupResult(
+    outcome: JournalLookupOutcome.found,
+    entries: entries,
+    postingGroupId: resolvedGroup,
+    cmdReceiptId: verifiedReceiptId,
+  );
+}
+
 String? matchJournalReconcileRef(
   PersonaJson response, {
   required String attemptKey,
 }) {
-  final rawJournal = response['journalEntryId'];
-  final rawReceipt = response['cmdReceiptId'];
-  final rawIdemp = response['idempotencyKey'];
-  final keyMatches = attemptKey.isNotEmpty &&
-      (rawReceipt == attemptKey || rawIdemp == attemptKey);
-  if (keyMatches && rawJournal is String && safeQueueRef(rawJournal).isNotEmpty) {
-    return safeQueueRef(rawJournal);
+  final parsed = parseJournalLookupResponse(
+    response,
+    expectedOrgId: '',
+    attemptKey: attemptKey,
+  );
+  if (parsed.outcome == JournalLookupOutcome.found) {
+    return parsed.entries.first.entryId;
   }
-  if (keyMatches && rawReceipt is String && safeQueueRef(rawReceipt).isNotEmpty) {
-    return safeQueueRef(rawReceipt);
-  }
-  if (rawJournal is String && safeQueueRef(rawJournal).isNotEmpty &&
-      rawReceipt == null && rawIdemp == null) {
-    return safeQueueRef(rawJournal);
+  if (parsed.outcome == JournalLookupOutcome.missing && parsed.cmdReceiptId.isNotEmpty) {
+    return parsed.cmdReceiptId;
   }
   return null;
 }
