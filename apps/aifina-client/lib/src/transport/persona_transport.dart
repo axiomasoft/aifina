@@ -165,3 +165,47 @@ extension MigrationWizardTransport on PersonaTransport {
     throw StateError('Migration transport unavailable');
   }
 }
+
+/// Versioned (`aifina.search/v1`) global palette search extension keeping legacy
+/// `PersonaTransport` fakes compiling without breaking changes.
+extension GlobalPaletteSearchTransport on PersonaTransport {
+  Future<PersonaJson> searchPaletteV1({
+    required String query,
+    int limit = 3,
+    String? cursor,
+    List<String>? kinds,
+  }) async {
+    final self = this;
+    if (self is HttpPersonaTransport) {
+      return self.request(
+        'ui/command-palette/search',
+        body: <String, Object?>{
+          'schemaVersion': 'aifina.search/v1',
+          'query': query,
+          'limit': limit,
+          if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+          if (kinds != null && kinds.isNotEmpty) 'kinds': kinds,
+        },
+      );
+    }
+    if (self is NativePersonaTransport) {
+      // Strictly percent-encode (`%20`, `%3F`, Cyrillic UTF-8); never `+` for space,
+      // matching `percent_decode_utf8` in `aifina-client-bridge`.
+      final params = <String>[
+        'schemaVersion=${Uri.encodeComponent('aifina.search/v1')}',
+        'query=${Uri.encodeComponent(query)}',
+        'limit=$limit',
+        if (cursor != null && cursor.isNotEmpty)
+          'cursor=${Uri.encodeComponent(cursor)}',
+        if (kinds != null && kinds.isNotEmpty)
+          'kinds=${Uri.encodeComponent(kinds.join(','))}',
+      ];
+      return self.host._invoke(
+        () => self.host._invoker.fetchUiSchemaV2(
+          'studio.palette.v1?${params.join('&')}',
+        ),
+      );
+    }
+    return load('studio.palette', query);
+  }
+}

@@ -10,7 +10,9 @@ import '../grid/grid_edit_session.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
 import '../workbench/detail_split_doc_workbench.dart';
+import '../workbench/queue_helpers.dart';
 import '../transport/aifina_transport.dart';
+import 'global_palette_search.dart';
 import 'owner_navigation.dart';
 
 const _kSectionLabels = <String, String>{
@@ -332,11 +334,13 @@ class AfDualPersonaShell extends StatefulWidget {
     this.orgId,
     this.initialOwnerRoute,
     this.correctionSource,
+    this.moduleEpoch = '',
     this.clock,
   });
   final String? orgId;
   final String? initialOwnerRoute;
   final CorrectionSourceContext? correctionSource;
+  final String moduleEpoch;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -353,6 +357,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final panelScopeFocus = FocusScopeNode(debugLabel: 'shell_panel_scope');
   final menuScopeFocus = FocusScopeNode(debugLabel: 'shell_menu_scope');
   final ownerSearchController = TextEditingController();
+  final _paletteQueryController = TextEditingController();
+  final _paletteQueryFocus = FocusNode(debugLabel: 'global_palette_query');
+  final _globalSearchToggleFocus = FocusNode(debugLabel: 'global_search_toggle');
+  final Map<String, FocusNode> _paletteRowFocusNodes = <String, FocusNode>{};
+  final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
+  String _openedFromPaletteKey = '';
+  String _palettePreferredDocId = '';
   final Map<String, FocusNode> _signalFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _ownerRowFocusNodes = <String, FocusNode>{};
   final Map<String, String> _roleFilters = <String, String>{};
@@ -563,6 +574,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     panelScopeFocus.dispose();
     menuScopeFocus.dispose();
     ownerSearchController.dispose();
+    _paletteQueryController.dispose();
+    _paletteQueryFocus.dispose();
+    _globalSearchToggleFocus.dispose();
+    _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
       node.dispose();
     }
@@ -605,7 +620,296 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       panel == 'help' ||
       panel == 'review' ||
       panel == 'assistant' ||
-      panel == 'checklist';
+      panel == 'checklist' ||
+      panel == 'palette';
+
+  FocusNode _paletteRowFocus(String itemKey) =>
+      _paletteRowFocusNodes.putIfAbsent(itemKey, () => FocusNode(debugLabel: 'palette_row_$itemKey'));
+
+  void _clearPaletteRowFocusNodes() {
+    for (final node in _paletteRowFocusNodes.values) {
+      node.dispose();
+    }
+    _paletteRowFocusNodes.clear();
+  }
+
+  void _syncPaletteContext() {
+    final org = widget.orgId ?? '';
+    final mod = widget.moduleEpoch;
+    if (_paletteSession.activeOrgId != org ||
+        _paletteSession.activeRole != active ||
+        _paletteSession.activePermissionsVersion != _permissionsVersion ||
+        _paletteSession.activeModuleEpoch != mod) {
+      _paletteSession.switchContext(
+        orgId: org,
+        role: active,
+        permissionsVersion: _permissionsVersion,
+        moduleEpoch: mod,
+      );
+      _paletteQueryController.clear();
+      _openedFromPaletteKey = '';
+      _palettePreferredDocId = '';
+    }
+  }
+
+  void _openGlobalPalette() {
+    if (_isProtectedViewClosed || account) return;
+    _syncPaletteContext();
+    setState(() {
+      _setPanel('palette', origin: _globalSearchToggleFocus);
+    });
+    _restoreFocusNode(_paletteQueryFocus);
+  }
+
+  void _returnToGlobalPalette() {
+    if (_isProtectedViewClosed || account) return;
+    final targetKey = _openedFromPaletteKey.isNotEmpty
+        ? _openedFromPaletteKey
+        : _paletteSession.selectedKey;
+    setState(() {
+      _setPanel('palette', origin: _globalSearchToggleFocus);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || panel != 'palette' || _isProtectedViewClosed) return;
+      final rowNode = targetKey.isNotEmpty ? _paletteRowFocusNodes[targetKey] : null;
+      if (rowNode != null &&
+          rowNode.canRequestFocus &&
+          rowNode.context != null &&
+          rowNode.context!.mounted) {
+        rowNode.requestFocus();
+        Scrollable.ensureVisible(rowNode.context!);
+        return;
+      }
+      if (_paletteQueryFocus.canRequestFocus &&
+          _paletteQueryFocus.context != null &&
+          _paletteQueryFocus.context!.mounted) {
+        _paletteQueryFocus.requestFocus();
+      }
+    });
+  }
+
+  bool _isCursorMismatchFailure(Object failure) =>
+      failure is ProblemDetails &&
+      (failure.status == 409 || failure.code.contains('cursor_scope_mismatch'));
+
+  Future<void> _runGlobalPaletteSearch(
+    String rawQuery, {
+    bool continuation = false,
+    bool focusQueryAfter = false,
+    String? keepOpenError,
+  }) async {
+    if (_isProtectedViewClosed || active.isEmpty) {
+      setState(() {
+        _paletteSession.clearOnRevocationOrPause(newPermissionsVersion: _permissionsVersion);
+        _paletteQueryController.clear();
+        _openedFromPaletteKey = '';
+      });
+      return;
+    }
+    _syncPaletteContext();
+    final ticket = continuation
+        ? _paletteSession.beginLoadMore()
+        : _paletteSession.beginSearch(rawQuery);
+    if (ticket == null) return;
+    final reqEpoch = _contextEpoch;
+    final reqOrg = widget.orgId ?? '';
+    final reqRole = active;
+    final reqPerm = _permissionsVersion;
+    final reqMod = widget.moduleEpoch;
+    setState(() {
+      if (keepOpenError != null && keepOpenError.isNotEmpty) {
+        _paletteSession.markOpenRejected(keepOpenError);
+      }
+    });
+    try {
+      final raw = await widget.api.searchPaletteV1(
+        query: ticket.query,
+        limit: kGlobalPalettePageSize,
+        cursor: ticket.cursorUsed,
+      );
+      if (!mounted ||
+          reqEpoch != _contextEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole ||
+          _permissionsVersion != reqPerm ||
+          widget.moduleEpoch != reqMod ||
+          _isProtectedViewClosed) {
+        return;
+      }
+      final page = GlobalPalettePage.parse(raw, activeRole: reqRole);
+      if (!page.isLegacy && page.scope != null && page.scope!.orgId != reqOrg && reqOrg.isNotEmpty) {
+        // Cross-org payload is dropped immediately without mutating state.
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        final accepted = _paletteSession.acceptResponse(
+          ticket,
+          page,
+          expectedOrgId: reqOrg,
+          expectedRole: reqRole,
+          expectedPermissionsVersion: reqPerm,
+        );
+        if (accepted && keepOpenError != null && keepOpenError.isNotEmpty) {
+          _paletteSession.markOpenRejected(keepOpenError);
+        }
+      });
+      if (focusQueryAfter) {
+        _restoreFocusNode(_paletteQueryFocus);
+      }
+    } catch (e) {
+      if (!mounted ||
+          reqEpoch != _contextEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole ||
+          widget.moduleEpoch != reqMod) {
+        return;
+      }
+      if (_isAuthFailure(e)) {
+        _paletteSession.clearOnRevocationOrPause();
+        _paletteQueryController.clear();
+        _openedFromPaletteKey = '';
+        await _handleRevocation(reqEpoch, e);
+        return;
+      }
+      final cursorMismatch = _isCursorMismatchFailure(e);
+      setState(() {
+        _paletteSession.handleFailure(
+          ticket,
+          isAuth: false,
+          isCursorMismatch: cursorMismatch,
+          message: cursorMismatch
+              ? 'Курсор устарел или принадлежит другой области. Начните поиск заново.'
+              : _message(e),
+          supportRef: _safeSupportRef(e),
+        );
+      });
+      if (focusQueryAfter) {
+        _restoreFocusNode(_paletteQueryFocus);
+      }
+    }
+  }
+
+  Future<void> _openGlobalPaletteItem(GlobalPaletteItem item) async {
+    if (_isProtectedViewClosed || active.isEmpty) {
+      _restoreFocusNode(contentFocus);
+      return;
+    }
+    if (!item.isAllowedFor(activeRole: active, allowedSections: rail)) {
+      setState(() {
+        _paletteSession.markOpenRejected(
+          'Действие недоступно для текущей роли или не зарегистрировано в меню.',
+        );
+      });
+      _restoreFocusNode(_paletteQueryFocus);
+      return;
+    }
+
+    if (item.kind == GlobalPaletteItemKind.command) {
+      _paletteSession.selectItem(item);
+      _openedFromPaletteKey = item.key;
+      setState(() {
+        if (active == 'owner') {
+          final resolved = resolveOwnerRoute(item.routeKey);
+          if (resolved != null && ownerAllowedKeys.contains(resolved.routeKey)) {
+            _goToOwnerSection(resolved.routeKey, filter: resolved.filter, recordBack: true);
+          } else {
+            _paletteSession.markOpenRejected('Раздел команды недоступен для текущей роли.');
+            return;
+          }
+        } else {
+          section = item.routeKey;
+          chat?.epoch++;
+        }
+        panel = '';
+        _panelReturnTo = '';
+        _panelOriginFocus = null;
+        _transientNotice = 'Открыт раздел «${_sectionLabel(item.routeKey)}» без выполнения команды.';
+      });
+      _restoreFocusNode(contentFocus);
+      return;
+    }
+
+    // Document / legacyDraft: always open by stable key (`=<key>`), NEVER substitute `lastDraft`.
+    final dest = choices.where((c) => c['role'] == active).firstOrNull;
+    final screenKey = (dest?['screenKey'] as String?) ??
+        (active == 'chief_accountant' ? 'studio.chief_workbench' : '');
+    if (screenKey.isEmpty) {
+      setState(() {
+        _paletteSession.markOpenRejected('Маршрут документа недоступен для текущей роли.');
+      });
+      _restoreFocusNode(_paletteQueryFocus);
+      return;
+    }
+
+    final reqEpoch = _contextEpoch;
+    final reqOrg = widget.orgId ?? '';
+    final reqRole = active;
+    final reqPerm = _permissionsVersion;
+    try {
+      final page = await widget.api.load(screenKey, '=${item.key}');
+      if (!mounted ||
+          reqEpoch != _contextEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole ||
+          _permissionsVersion != reqPerm ||
+          _isProtectedViewClosed) {
+        return;
+      }
+      if (!_matchesExpectedOrg(
+        page,
+        expectedRole: reqRole,
+        expectedPermissionsVersion: reqPerm,
+      )) {
+        _paletteSession.clearOnRevocationOrPause();
+        _paletteQueryController.clear();
+        setState(_rejectOrgMismatch);
+        return;
+      }
+      final docs = extractQueueDrafts(page);
+      final found = docs.where((d) => d['id'] == item.key).firstOrNull;
+      if (found == null) {
+        // Target disappeared or is hidden: re-read available targets and return focus to search.
+        await _runGlobalPaletteSearch(
+          _paletteSession.query,
+          focusQueryAfter: true,
+          keepOpenError: 'Выбранный документ больше недоступен. Список перечитан.',
+        );
+        return;
+      }
+      _paletteSession.selectItem(item);
+      setState(() {
+        lastDraft = '';
+        _lastDraftOrgId = '';
+        _lastDraftRole = '';
+        _palettePreferredDocId = item.key;
+        _openedFromPaletteKey = item.key;
+        pages[active] = page;
+        section = item.routeKey.isNotEmpty && rail.contains(item.routeKey)
+            ? item.routeKey
+            : section;
+        panel = '';
+        _panelReturnTo = '';
+        _panelOriginFocus = null;
+      });
+      _restoreFocusNode(contentFocus);
+    } catch (e) {
+      if (!mounted || reqEpoch != _contextEpoch || (widget.orgId ?? '') != reqOrg) return;
+      if (_isAuthFailure(e)) {
+        _paletteSession.clearOnRevocationOrPause();
+        _paletteQueryController.clear();
+        _openedFromPaletteKey = '';
+        await _handleRevocation(reqEpoch, e);
+        return;
+      }
+      // On refusal/network failure when opening a found row, re-read targets and restore focus to search.
+      await _runGlobalPaletteSearch(
+        _paletteSession.query,
+        focusQueryAfter: true,
+        keepOpenError: 'Не удалось открыть выбранный документ (${_message(e)}). Список перечитан.',
+      );
+    }
+  }
 
   void _restoreFocusNode(FocusNode? target, {FocusNode? fallback}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -825,6 +1129,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ownerFilter = '';
     ownerSearchQuery = '';
     ownerSearchController.clear();
+    _paletteSession.clearOnRevocationOrPause();
+    _paletteQueryController.clear();
+    _openedFromPaletteKey = '';
+    _palettePreferredDocId = '';
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
     _roleFilters.clear();
@@ -951,6 +1259,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _closeMenu();
       } else if (panel.isNotEmpty) {
         _closeTopPanel();
+      } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
+        _returnToGlobalPalette();
       } else {
         return KeyEventResult.ignored;
       }
@@ -997,6 +1307,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       busy = true;
       unawaited(open(notifyStart: false));
+    } else if (widget.moduleEpoch != oldWidget.moduleEpoch) {
+      setState(() {
+        _paletteSession.updateModuleEpoch(widget.moduleEpoch);
+        _openedFromPaletteKey = '';
+        _palettePreferredDocId = '';
+      });
     } else if (widget.initialOwnerRoute != oldWidget.initialOwnerRoute &&
         widget.initialOwnerRoute != null &&
         active == 'owner') {
@@ -1960,6 +2276,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _showAllowedWorkspaces = false;
       active = targetRole;
       pages[active] = page;
+      _syncPaletteContext();
       _restoreSuspendedReconcileIfEligible();
       _scheduleExpiryTimer();
       chat = ChatSession(
@@ -2176,6 +2493,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           ),
         ),
       AfButton(onPressed: () => toggle('checklist'), child: const Text('Первые шаги')),
+      if (active.isNotEmpty && !account && !_isProtectedViewClosed)
+        AfButton(
+          key: const ValueKey('shell_global_search_toggle'),
+          focusNode: _globalSearchToggleFocus,
+          onPressed: _openGlobalPalette,
+          child: const Text('Найти раздел, документ или команду', softWrap: true),
+        ),
+      if (_openedFromPaletteKey.isNotEmpty &&
+          panel.isEmpty &&
+          !account &&
+          !_isProtectedViewClosed)
+        AfButton(
+          key: const ValueKey('shell_back_to_search_btn'),
+          onPressed: _returnToGlobalPalette,
+          child: const Text('Назад к поиску', softWrap: true),
+        ),
       if (active.isNotEmpty && !account && !_isProtectedViewClosed)
         AfButton(
           key: const ValueKey('shell_correction_toggle'),
@@ -2443,6 +2776,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       lastAction: _lastAction,
     ),
     'checklist' => OnboardingChecklist(active, account, _activeLastDraft.isNotEmpty),
+    'palette' => GlobalPalettePanel(
+      session: _paletteSession,
+      queryController: _paletteQueryController,
+      queryFocus: _paletteQueryFocus,
+      rowFocusFor: _paletteRowFocus,
+      allowedSections: rail,
+      onQueryChanged: (v) {
+        setState(() => _paletteSession.setQueryDraft(v));
+      },
+      onSubmit: () => unawaited(_runGlobalPaletteSearch(_paletteQueryController.text)),
+      onLoadMore: () => unawaited(_runGlobalPaletteSearch(_paletteSession.query, continuation: true)),
+      onRestart: () => unawaited(_runGlobalPaletteSearch(_paletteQueryController.text)),
+      onOpenItem: (item) => unawaited(_openGlobalPaletteItem(item)),
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    ),
     'assistant' => chat == null ? const SizedBox() : ChatDrawer(chat!, _activeLastDraft),
     'correction' => CorrectionPanel(
       widget.api,
@@ -2592,6 +2940,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             orgId: widget.orgId,
             orgTitle: orgTitle,
             period: period,
+            preferredDocId: _palettePreferredDocId.isNotEmpty ? _palettePreferredDocId : null,
             knownSentIds: _chiefSentIds,
             onSentIdAdded: (id) => _chiefSentIds.add(id),
             onSentIdRemoved: (id) => _chiefSentIds.remove(id),
@@ -2689,9 +3038,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         if (mounted && _isAssignmentExpired()) _handleAssignmentExpiry();
       });
     }
+    final canHandleBack = menuOpen ||
+        panel.isNotEmpty ||
+        (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
     return AfAppRoot(
       home: AfPage(
-        body: SafeArea(
+        body: PopScope(
+          canPop: !canHandleBack,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (menuOpen) {
+              _closeMenu();
+            } else if (panel.isNotEmpty) {
+              _closeTopPanel();
+            } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
+              _returnToGlobalPalette();
+            }
+          },
+          child: SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final width = constraints.maxWidth.isFinite ? constraints.maxWidth : MediaQuery.sizeOf(context).width;
@@ -2843,6 +3207,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               );
             },
           ),
+        ),
         ),
       ),
     );

@@ -134,6 +134,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.orgTitle = '',
     this.period = '',
     this.initialFilter = '',
+    this.preferredDocId,
     this.onFilterChange,
     this.knownSentIds = const <String>{},
     this.onSentIdAdded,
@@ -149,6 +150,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final String orgTitle;
   final String period;
   final String initialFilter;
+  final String? preferredDocId;
   final ValueChanged<String>? onFilterChange;
   final Set<String> knownSentIds;
   final ValueChanged<String>? onSentIdAdded;
@@ -625,11 +627,25 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       return mergeDraftResources(d, saved);
     }).toList();
     if (queue.isNotEmpty) {
-      final keep = queue.where((d) => d['id'] == selectedId).firstOrNull;
-      selectedId = (keep ?? queue.first)['id'] as String;
-      if (highlightedId.isEmpty) highlightedId = selectedId;
-      inDetailView = true;
-      unsavedOpen = false;
+      final preferred = widget.preferredDocId?.trim() ?? '';
+      if (preferred.isNotEmpty) {
+        final target = queue.where((d) => d['id'] == preferred).firstOrNull;
+        if (target != null) {
+          selectedId = target['id'] as String;
+          highlightedId = selectedId;
+          inDetailView = true;
+          unsavedOpen = false;
+        } else {
+          selectedId = '';
+          inDetailView = false;
+        }
+      } else {
+        final keep = queue.where((d) => d['id'] == selectedId).firstOrNull;
+        selectedId = (keep ?? queue.first)['id'] as String;
+        if (highlightedId.isEmpty) highlightedId = selectedId;
+        inDetailView = true;
+        unsavedOpen = false;
+      }
     } else {
       selectedId = '';
       inDetailView = false;
@@ -675,7 +691,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       filter = widget.initialFilter;
       _filterController.text = filter;
     }
-    if (widget.page == oldWidget.page) return;
+    if (widget.page == oldWidget.page && widget.preferredDocId == oldWidget.preferredDocId) return;
     ++queueEpoch;
     final previous = queue;
     error = '';
@@ -2531,13 +2547,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 onChanged: (v) => unawaited(search(v)),
               ),
               for (final i in results)
-                AfButton(
-                  onPressed: () {
-                    setState(() => palette = false);
-                    unawaited(openDraftById(i['id'] as String, label: (i['label'] as String?) ?? ''));
-                  },
-                  child: Text(i['label'] as String),
-                ),
+                if ((i['key'] ?? i['id']) case final String targetId when targetId.isNotEmpty)
+                  AfButton(
+                    onPressed: () {
+                      setState(() => palette = false);
+                      unawaited(openDraftById(targetId, label: (i['label'] as String?) ?? ''));
+                    },
+                    child: Text((i['label'] as String?) ?? targetId),
+                  ),
             ],
             if (error.isNotEmpty)
               AfCard(
