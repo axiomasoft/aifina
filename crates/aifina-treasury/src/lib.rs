@@ -20,6 +20,7 @@ pub mod payments;
 pub mod reconciler;
 pub mod review_digest;
 pub mod statement_import;
+pub mod statement_valuation;
 pub mod sync_worker;
 pub mod treasury_commands;
 
