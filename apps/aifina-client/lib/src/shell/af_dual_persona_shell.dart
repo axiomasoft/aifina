@@ -20,6 +20,7 @@ import 'instance_admin_plugins_view.dart';
 import 'org_admin_plugins_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
+import 'warehouse_stock_view.dart';
 
 const _kSectionLabels = <String, String>{
   'cockpit': 'Обзор',
@@ -42,6 +43,10 @@ const _kSectionLabels = <String, String>{
   'studio': 'Разработка',
   'system': 'Состояние системы',
   'org_settings': 'Компания',
+  'stock': 'Остатки',
+  'movements': 'Движения',
+  'stocktakes': 'Инвентаризация',
+  'sellers': 'Площадки',
 };
 
 String _sectionLabel(String key, {String role = ''}) {
@@ -363,6 +368,9 @@ class AfDualPersonaShell extends StatefulWidget {
     this.instanceId,
     this.instancePluginsSource,
     this.auditorOsvSource,
+    this.warehouseStockSource,
+    this.directionId = '',
+    this.warehouseId = '',
     this.clock,
   });
   final String? orgId;
@@ -376,6 +384,9 @@ class AfDualPersonaShell extends StatefulWidget {
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
+  final WarehouseStockDataSource? warehouseStockSource;
+  final String directionId;
+  final String warehouseId;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -400,12 +411,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _orgStudioRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   final InstanceAdminPluginsController _instancePluginsController =
       InstanceAdminPluginsController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
+  final WarehouseStockController _warehouseStockController = WarehouseStockController();
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -641,6 +654,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _auditorOsvRowFocusNodes.clear();
+    for (final node in _warehouseStockRowFocusNodes.values) {
+      node.dispose();
+    }
+    _warehouseStockRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1403,6 +1420,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
       expiresAtUtcMs: null,
     );
+    _warehouseStockController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      directionId: widget.directionId,
+      warehouseId: widget.warehouseId,
+      permissionsVersion: '',
+    );
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
     _roleFilters.clear();
@@ -1589,6 +1612,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       busy = true;
       unawaited(open(notifyStart: false));
+    } else if (widget.directionId != oldWidget.directionId ||
+        widget.warehouseId != oldWidget.warehouseId) {
+      setState(() {
+        _warehouseStockController.clearOnContextChange(
+          orgId: widget.orgId ?? '',
+          directionId: widget.directionId,
+          warehouseId: widget.warehouseId,
+          permissionsVersion: _permissionsVersion,
+        );
+      });
+      if (active == 'warehouse_marketplace' && section == 'stock') {
+        _loadWarehouseStock();
+      }
     } else if (widget.moduleEpoch != oldWidget.moduleEpoch ||
         widget.extensionCommands != oldWidget.extensionCommands) {
       final moduleEpochChanged = widget.moduleEpoch != oldWidget.moduleEpoch;
@@ -2867,6 +2903,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadInstancePlugins();
             } else if (active == 'external_auditor' && name == 'trial_balance') {
               _loadAuditorOsv();
+            } else if (active == 'warehouse_marketplace' && name == 'stock') {
+              _loadWarehouseStock();
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3372,6 +3410,90 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  FocusNode _warehouseStockRowFocus(String lotId) =>
+      _warehouseStockRowFocusNodes.putIfAbsent(
+        lotId,
+        () => FocusNode(debugLabel: 'warehouse_stock_$lotId'),
+      );
+
+  void _loadWarehouseStock({bool loadMore = false, String? warehouseId}) {
+    if (active != 'warehouse_marketplace' || _isProtectedViewClosed) return;
+    final targetWarehouse = warehouseId ?? widget.warehouseId;
+    unawaited(
+      _warehouseStockController.loadBalances(
+        widget.warehouseStockSource,
+        orgId: widget.orgId ?? '',
+        directionId: widget.directionId,
+        warehouseId: targetWarehouse,
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeWarehouseMoves() {
+    final lotId = _warehouseStockController.selectedLotId;
+    final rowNode = lotId.isNotEmpty ? _warehouseStockRowFocusNodes[lotId] : null;
+    setState(() => _warehouseStockController.closeMoves());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+    });
+  }
+
+  Widget _warehouseStockView() => WarehouseStockView(
+    controller: _warehouseStockController,
+    section: section.isEmpty ? 'stock' : section,
+    rowFocusFor: _warehouseStockRowFocus,
+    onReload: () => _loadWarehouseStock(),
+    onLoadMoreBalances: () => _loadWarehouseStock(loadMore: true),
+    onCheckWarehouse: () => _loadWarehouseStock(),
+    onShowMoves: (item) {
+      unawaited(
+        _warehouseStockController.loadLotMoves(
+          widget.warehouseStockSource,
+          orgId: widget.orgId ?? '',
+          directionId: widget.directionId,
+          warehouseId: item.warehouseId,
+          lotId: item.lotId,
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onLoadMoreMoves: () {
+      final lotId = _warehouseStockController.selectedLotId;
+      if (lotId.isEmpty) return;
+      unawaited(
+        _warehouseStockController.loadLotMoves(
+          widget.warehouseStockSource,
+          orgId: widget.orgId ?? '',
+          directionId: widget.directionId,
+          warehouseId: _warehouseStockController.activeWarehouseId,
+          lotId: lotId,
+          permissionsVersion: _permissionsVersion,
+          loadMore: true,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onCloseMoves: _closeWarehouseMoves,
+    onOpenStockSection: () {
+      setState(() {
+        section = 'stock';
+        chat?.epoch++;
+      });
+      _loadWarehouseStock();
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _auditorView() {
     final nowMs = _serverNowUtcMs();
     _auditorOsvController.enforceExpiry(nowMs);
@@ -3530,6 +3652,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _auditorView())
             : _auditorView()
+      else if (active == 'warehouse_marketplace')
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _warehouseStockView())
+            : _warehouseStockView()
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
@@ -3609,6 +3735,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     final canHandleBack = menuOpen ||
         panel.isNotEmpty ||
+        (active == 'warehouse_marketplace' &&
+            _warehouseStockController.hasMovesOpen &&
+            !_isProtectedViewClosed) ||
         (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
     return AfAppRoot(
       home: AfPage(
@@ -3620,6 +3749,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _closeMenu();
             } else if (panel.isNotEmpty) {
               _closeTopPanel();
+            } else if (active == 'warehouse_marketplace' &&
+                _warehouseStockController.hasMovesOpen &&
+                !_isProtectedViewClosed) {
+              _closeWarehouseMoves();
             } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
               _returnToGlobalPalette();
             }
