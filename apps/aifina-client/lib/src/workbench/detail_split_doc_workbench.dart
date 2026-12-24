@@ -110,8 +110,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   final host = FocusNode(), date = FocusNode(), number = FocusNode();
   final filterFocus = FocusNode(), detailPaneFocus = FocusNode();
   final _rowFocusNodes = <String, FocusNode>{};
-  final _lineFocusNodes = <int, FocusNode>{};
+  final _lineFocusById = <String, FocusNode>{};
   final _filterController = TextEditingController();
+  final _tsvController = TextEditingController();
   final _unsavedNumber = TextEditingController();
   final _unsavedDate = TextEditingController();
   final _unsavedCounterparty = TextEditingController();
@@ -122,8 +123,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   List<PersonaJson> results = [];
   String? searchedFilter;
-  String selectedId = '', highlightedId = '';
-  bool inDetailView = false, palette = false, lookup = false, chord = false;
+  String selectedId = '', highlightedId = '', _focusedLineId = '';
+  bool inDetailView = false, palette = false, lookup = false, chord = false, _tsvOpen = false;
+  final _dirtyDraftIds = <String>{};
+  final _lineErrors = <String, Map<String, String>>{};
   bool loading = false, unsavedOpen = false, hasDraftsArray = false;
   bool supplierPickerOpen = false;
   SupplierAttemptState supplierAttempt = const SupplierAttemptState();
@@ -156,7 +159,173 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   }
 
   FocusNode _rowFocus(String id) => _rowFocusNodes.putIfAbsent(id, FocusNode.new);
-  FocusNode _lineFocus(int lineNo) => _lineFocusNodes.putIfAbsent(lineNo, FocusNode.new);
+  FocusNode _lineFocusNode(String lineId, int lineNo) =>
+      _lineFocusById.putIfAbsent(lineId.isNotEmpty ? lineId : '#$lineNo', FocusNode.new);
+
+  PersonaJson _mutableResourcesOf(PersonaJson d) {
+    final existing = d['resources'];
+    if (existing is PersonaJson) return existing;
+    final created = <String, Object?>{};
+    d['resources'] = created;
+    return created;
+  }
+
+  MoneyDto? _sumLineAmounts(List<PersonaJson> lines) {
+    if (lines.isEmpty) return null;
+    BigInt sum = BigInt.zero;
+    String? currency;
+    for (final line in lines) {
+      final raw = line['amount'];
+      if (raw is! PersonaJson) return null;
+      final dto = MoneyDto.fromJson(raw);
+      if (currency == null) {
+        currency = dto.currency;
+      } else if (currency != dto.currency) {
+        return null;
+      }
+      final parsed = BigInt.tryParse(dto.minorString);
+      if (parsed == null) return null;
+      sum += parsed;
+    }
+    if (currency == null) return null;
+    try {
+      return MoneyDto.fromJson({'minor': sum.toString(), 'currency': currency});
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Map<String, String> _extractLineFieldErrors(Object failure) {
+    final out = <String, String>{};
+    if (failure is! ProblemDetails) return out;
+    for (final v in failure.fieldErrors) {
+      final ptr = v.fieldPointer.trim();
+      if (ptr.startsWith('/resources/')) {
+        final lineId = ptr.substring('/resources/'.length);
+        if (lineId.isNotEmpty && !lineId.contains('/')) {
+          out[lineId] = v.message.trim().isNotEmpty ? v.message.trim() : 'Ошибка склада';
+        }
+      }
+    }
+    return out;
+  }
+
+  String _warehouseErrorForLine(
+    String docId,
+    PersonaJson line,
+    PersonaJson resources,
+    bool anyLineHasWarehouse,
+  ) {
+    final lineId = (line['id'] as String?) ?? '';
+    final serverErr = _lineErrors[docId]?[lineId];
+    if (serverErr != null && serverErr.isNotEmpty) return serverErr;
+    final entry = resources[lineId];
+    if (entry is PersonaJson) {
+      final wh = entry['warehouseId'];
+      if (wh is! String || wh.trim().isEmpty) return 'Не указан склад';
+      final sku = entry['itemVariantId'];
+      if (sku is! String || sku.trim().isEmpty) return 'Не указан товар';
+      return '';
+    }
+    if (anyLineHasWarehouse) return 'Не указан склад';
+    return '';
+  }
+
+  void _applyDimensionTsv(PersonaJson d) {
+    final docId = d['id'] as String;
+    final lines = draftLinesOf(d);
+    final byId = <String, (int, PersonaJson)>{
+      for (var i = 0; i < lines.length; i++)
+        if (lines[i]['id'] case final String lid) lid: (lineNumberOf(lines[i], i), lines[i]),
+    };
+    final raw = _tsvController.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        error = 'Вставьте строки TSV в формате lineId\\twarehouseId\\titemVariantId.';
+        errorKind = QueueErrorKind.other;
+      });
+      return;
+    }
+    final updates = <String, PersonaJson>{};
+    final rowErrors = <String, String>{};
+    String? focusLineId;
+    int focusLineNo = 0;
+    for (final rawLine in raw.split(RegExp(r'\r?\n'))) {
+      final trimmed = rawLine.trim();
+      if (trimmed.isEmpty) continue;
+      final cols = rawLine.split('\t');
+      if (cols.length < 3) {
+        final maybeId = cols.first.trim();
+        if (byId.containsKey(maybeId)) {
+          rowErrors[maybeId] = 'Ожидаются 3 колонки TSV: строка, склад, товар';
+          focusLineId ??= maybeId;
+          focusLineNo = byId[maybeId]!.$1;
+        } else {
+          setState(() {
+            error = 'Неверный формат TSV: ожидаются 3 колонки (lineId\\twarehouseId\\titemVariantId).';
+            errorKind = QueueErrorKind.other;
+          });
+          return;
+        }
+        continue;
+      }
+      final lineId = cols[0].trim();
+      final warehouseId = cols[1].trim();
+      final itemVariantId = cols[2].trim();
+      final matched = byId[lineId];
+      if (matched == null) {
+        setState(() {
+          error = 'Неизвестный ключ строки в TSV: $lineId';
+          errorKind = QueueErrorKind.other;
+        });
+        return;
+      }
+      if (warehouseId.isEmpty) {
+        rowErrors[lineId] = 'Не указан склад';
+        focusLineId ??= lineId;
+        focusLineNo = matched.$1;
+        continue;
+      }
+      if (itemVariantId.isEmpty) {
+        rowErrors[lineId] = 'Не указан товар';
+        focusLineId ??= lineId;
+        focusLineNo = matched.$1;
+        continue;
+      }
+      updates[lineId] = {
+        'scopeKind': 'STOCK_SKU',
+        'warehouseId': warehouseId,
+        'itemVariantId': itemVariantId,
+      };
+    }
+    setState(() {
+      final res = _mutableResourcesOf(d);
+      for (final entry in updates.entries) {
+        res[entry.key] = entry.value;
+        _lineErrors[docId]?.remove(entry.key);
+      }
+      if (updates.isNotEmpty) _dirtyDraftIds.add(docId);
+      if (rowErrors.isNotEmpty) {
+        final map = _lineErrors.putIfAbsent(docId, () => <String, String>{});
+        map.addAll(rowErrors);
+        error = 'Исправьте ошибки склада в указанных строках TSV.';
+        errorKind = QueueErrorKind.other;
+        _focusedLineId = focusLineId ?? '';
+      } else {
+        if (_lineErrors[docId]?.isEmpty ?? false) _lineErrors.remove(docId);
+        if (errorKind == QueueErrorKind.other) error = '';
+        errorKind = QueueErrorKind.none;
+      }
+    });
+    if (focusLineId != null) {
+      final targetId = focusLineId;
+      final targetNo = focusLineNo;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !inDetailView || selectedId != docId) return;
+        _lineFocusNode(targetId, targetNo).requestFocus();
+      });
+    }
+  }
 
   void _syncMeta(PersonaJson payload) {
     hasDraftsArray = payload['drafts'] is List<Object?>;
@@ -285,6 +454,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       sent.clear();
       statuses.clear();
       attempts.clear();
+      _dirtyDraftIds.clear();
+      _lineErrors.clear();
+      _focusedLineId = '';
+      _tsvOpen = false;
+      _tsvController.clear();
       historyBack.clear();
       historyForward.clear();
       filter = widget.initialFilter;
@@ -330,10 +504,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     for (final n in _rowFocusNodes.values) {
       n.dispose();
     }
-    for (final n in _lineFocusNodes.values) {
+    for (final n in _lineFocusById.values) {
       n.dispose();
     }
     _filterController.dispose();
+    _tsvController.dispose();
     _unsavedNumber.dispose();
     _unsavedDate.dispose();
     _unsavedCounterparty.dispose();
@@ -764,7 +939,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       widget.bookmark(merged['id'] as String);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !inDetailView || selectedId != merged['id']) return;
-        final target = issue != null ? _lineFocus(issue.lineNo) : detailPaneFocus;
+        final target = issue != null ? _lineFocusNode(issue.lineId, issue.lineNo) : detailPaneFocus;
         target.requestFocus();
       });
     } catch (e) {
@@ -999,6 +1174,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       if (!mounted || widget.orgId != org || !isValidQueuePostReceipt(ack, id)) return;
       setState(() {
         statuses[id] = 'POSTED';
+        _dirtyDraftIds.remove(id);
+        _lineErrors.remove(id);
         attempts[id] = attempts[id]!.copyWith(status: _PostAttemptStatus.posted);
       });
       final linked = await widget.api.load('studio.journal', id);
@@ -1044,6 +1221,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             note: 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
           );
         } else {
+          final fieldErrs = _extractLineFieldErrors(e);
+          if (fieldErrs.isNotEmpty) {
+            _lineErrors[id] = fieldErrs;
+          }
           error = e.toString();
           errorKind = QueueErrorKind.other;
           if (statuses[id] == 'PENDING_SERVER_ACK') {
@@ -1053,6 +1234,22 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             queue = [d, ...queue].take(3).toList();
             selectedId = id;
             inDetailView = true;
+            if (fieldErrs.isNotEmpty) {
+              final firstId = fieldErrs.keys.first;
+              _focusedLineId = firstId;
+              final lines = draftLinesOf(d);
+              var targetNo = 0;
+              for (var i = 0; i < lines.length; i++) {
+                if (lines[i]['id'] == firstId) {
+                  targetNo = lineNumberOf(lines[i], i);
+                  break;
+                }
+              }
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted || !inDetailView || selectedId != id) return;
+                _lineFocusNode(firstId, targetNo).requestFocus();
+              });
+            }
           }
         }
       });
@@ -1404,8 +1601,20 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final docId = d['id'] as String;
     final attention = getDraftAttentionLine(d);
     final lines = draftLinesOf(d);
+    final lineById = <String, (int, PersonaJson)>{
+      for (var i = 0; i < lines.length; i++)
+        if (lines[i]['id'] case final String lid) lid: (lineNumberOf(lines[i], i), lines[i]),
+    };
     final boxes = (d['ocrBoxes'] as List<Object?>? ?? const <Object?>[]).whereType<PersonaJson>();
-    final resources = d['resources'] is PersonaJson ? d['resources'] as PersonaJson : <String, Object?>{};
+    final resources = d['resources'] is PersonaJson ? d['resources'] as PersonaJson : const <String, Object?>{};
+    final anyLineHasWarehouse = lines.any((line) {
+      final entry = resources[line['id']];
+      final wh = entry is PersonaJson ? entry['warehouseId'] : null;
+      return wh is String && wh.trim().isNotEmpty;
+    });
+    final totalMoney = _sumLineAmounts(lines);
+    final isPosted = (statuses[docId] ?? '').startsWith('POSTED');
+    final isUnsaved = !isPosted || _dirtyDraftIds.contains(docId);
     return Focus(
       focusNode: detailPaneFocus,
       child: Column(
@@ -1429,12 +1638,49 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 key: const ValueKey('chief_detail_title'),
                 softWrap: true,
               ),
+              if (isUnsaved)
+                const AfBadge(
+                  'Не сохранено',
+                  key: ValueKey('chief_detail_draft_status'),
+                  role: 'tax.urgent',
+                ),
+              if (totalMoney != null)
+                Text(
+                  'Итого: ${totalMoney.formatDisplay()}',
+                  key: const ValueKey('chief_detail_total'),
+                  softWrap: true,
+                ),
+              AfButton(
+                key: const ValueKey('chief_tsv_toggle_btn'),
+                onPressed: () => setState(() => _tsvOpen = !_tsvOpen),
+                child: const Text('Вставить TSV'),
+              ),
             ],
           ),
           if (hasDraftAttention(d))
             AfCard(
               key: const ValueKey('chief_detail_attention_banner'),
               child: Text(formatAttentionSummary(d), softWrap: true),
+            ),
+          if (_tsvOpen)
+            AfCard(
+              key: const ValueKey('chief_tsv_panel'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AfTextField(
+                    key: const ValueKey('chief_tsv_input'),
+                    controller: _tsvController,
+                    maxLines: 4,
+                    label: 'TSV складов (lineId\\twarehouseId\\titemVariantId)',
+                  ),
+                  AfButton(
+                    key: const ValueKey('chief_tsv_apply_btn'),
+                    onPressed: () => _applyDimensionTsv(d),
+                    child: const Text('Применить TSV'),
+                  ),
+                ],
+              ),
             ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1449,6 +1695,21 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                         AfButton(
                           onPressed: () => fields[box['field']]?.requestFocus(),
                           child: Text(box['label'] as String),
+                        )
+                      else if (lineById[box['lineId'] is String && (box['lineId'] as String).isNotEmpty
+                          ? box['lineId'] as String
+                          : (box['field'] is String ? box['field'] as String : '')]
+                          case final matched?)
+                        AfButton(
+                          key: ValueKey(
+                            'chief_ocr_line_${matched.$2['id'] as String}',
+                          ),
+                          onPressed: () {
+                            final lid = matched.$2['id'] as String;
+                            setState(() => _focusedLineId = lid);
+                            _lineFocusNode(lid, matched.$1).requestFocus();
+                          },
+                          child: Text((box['label'] as String?) ?? (matched.$2['id'] as String)),
                         ),
                   ],
                 ),
@@ -1470,17 +1731,30 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                       Builder(
                         builder: (_) {
                           final line = lines[i];
+                          final lineId = (line['id'] as String?) ?? '';
                           final lineNo = lineNumberOf(line, i);
                           final lineIssueRaw = line['issueReason'];
+                          final whIssue = _warehouseErrorForLine(
+                            docId,
+                            line,
+                            resources,
+                            anyLineHasWarehouse,
+                          );
                           final lineIssue = lineIssueRaw is String && lineIssueRaw.trim().isNotEmpty
                               ? lineIssueRaw.trim()
-                              : (attention != null && attention.lineNo == lineNo ? attention.reason : '');
+                              : (whIssue.isNotEmpty
+                                  ? whIssue
+                                  : (attention != null && attention.lineNo == lineNo ? attention.reason : ''));
                           final isIssue = lineIssue.isNotEmpty;
                           final amountText = MoneyDto.fromJson(line['amount'] as PersonaJson).formatDisplay();
-                          final lineText = '${line['id']} $amountText';
+                          final lineText = '$lineId $amountText';
+                          final selectedRes = resources[lineId];
                           return Focus(
                             key: ValueKey('chief_line_${docId}_$lineNo'),
-                            focusNode: _lineFocus(lineNo),
+                            focusNode: _lineFocusNode(lineId, lineNo),
+                            onFocusChange: (hasFocus) {
+                              if (hasFocus && lineId.isNotEmpty) _focusedLineId = lineId;
+                            },
                             child: isIssue
                                 ? AfCard(
                                     child: Wrap(
@@ -1496,29 +1770,58 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                                           key: ValueKey('chief_line_issue_$lineNo'),
                                           softWrap: true,
                                         ),
+                                        if (whIssue.isNotEmpty && lineId.isNotEmpty)
+                                          Text(
+                                            whIssue,
+                                            key: ValueKey('chief_line_warehouse_error_$lineId'),
+                                            softWrap: true,
+                                          ),
+                                        if (selectedRes is PersonaJson)
+                                          Text(
+                                            "Selected ${selectedRes['warehouseId']} / ${selectedRes['itemVariantId']}",
+                                            key: ValueKey('chief_line_selected_$lineId'),
+                                            softWrap: true,
+                                          ),
                                       ],
                                     ),
                                   )
-                                : Text(lineText, softWrap: true),
+                                : Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    children: [
+                                      Text(lineText, softWrap: true),
+                                      if (selectedRes is PersonaJson)
+                                        Text(
+                                          "Selected ${selectedRes['warehouseId']} / ${selectedRes['itemVariantId']}",
+                                          key: ValueKey('chief_line_selected_$lineId'),
+                                          softWrap: true,
+                                        ),
+                                    ],
+                                  ),
                           );
                         },
                       ),
-                      if (lookup) ...[
+                      if (lookup && (_focusedLineId.isEmpty || _focusedLineId == lines[i]['id'])) ...[
                         const Text('Line dimensions'),
                         for (final r in (widget.page['dimensions'] as List<Object?>? ?? const <Object?>[])
                             .whereType<PersonaJson>())
                           AfButton(
+                            key: ValueKey(
+                              "chief_dim_pick_${lines[i]['id']}_${r['warehouse']}_${r['variant']}",
+                            ),
                             onPressed: () => setState(() {
-                              resources[lines[i]['id'] as String] = {
+                              final lid = lines[i]['id'] as String;
+                              _mutableResourcesOf(d)[lid] = {
                                 'scopeKind': 'STOCK_SKU',
                                 'warehouseId': r['warehouse'],
                                 'itemVariantId': r['variant'],
                               };
+                              _lineErrors[docId]?.remove(lid);
+                              if (_lineErrors[docId]?.isEmpty ?? false) _lineErrors.remove(docId);
+                              _dirtyDraftIds.add(docId);
                             }),
                             child: Text("${r['warehouse']} / ${r['variant']}"),
                           ),
-                        if (resources[lines[i]['id']] case final PersonaJson r)
-                          Text("Selected ${r['warehouseId']} / ${r['itemVariantId']}"),
                       ],
                     ],
                     for (final n in nodes.where(
