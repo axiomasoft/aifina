@@ -14,6 +14,7 @@ import {
   buildRevisionConflicts,
   extractErrorMeta,
   GridWindows,
+  LEGACY_MAX_PASTE_ROWS,
   validatePasteRange,
   type ConflictChoice,
   type Edit,
@@ -40,6 +41,7 @@ const props=defineProps<{
   instanceId?:string|undefined;
   schemaId?:string|undefined;
   lookup?:LookupProvider|undefined;
+  maxPasteRows?:number|undefined;
 }>();
 const vElement=inject(registryKey,null)?.bind ?? {};
 const scope=effectScope(true);
@@ -85,7 +87,7 @@ const patches=shallowRef<Record<string,unknown>>({});
 const serverTotal=shallowRef<unknown>(undefined);
 const pasteRawText=ref('');
 const pasteErrors=shallowRef<PasteCellError[]>([]);
-const lastPasteCommand=shallowRef<{command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}|null>(null);
+const lastPasteCommand=shallowRef<{clientOpId:string; command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}|null>(null);
 const revisionConflicts=ref<Record<string,RevisionConflict>>({});
 const conflictList=computed(()=>Object.values(revisionConflicts.value));
 const canRetryPaste=computed(()=>Boolean(lastPasteCommand.value && conflictList.value.length===0 && !denied.value));
@@ -227,17 +229,18 @@ function clearPasteError() {
   lastPasteCommand.value=null;
   error.value='';
 }
-async function sendPaste(seq:number, payload:{command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}) {
-  const clientOpId=operationId();
+async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}) {
+  const clientOpId=payload.clientOpId ?? operationId();
   const body:PasteEdit={
     ...payload.command,
     clientOpId,
     ...(props.documentId ? {documentId:props.documentId} : {}),
     ...(props.instanceId ? {instanceId:props.instanceId} : {}),
     ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+    expectedRevision:payload.expectedRevision,
   };
   const keys=Object.keys(payload.normalizedCells);
-  lastPasteCommand.value=payload;
+  lastPasteCommand.value={...payload,clientOpId};
   try {
     const result=props.transport?.paste
       ? await props.transport.paste(body)
@@ -266,6 +269,7 @@ async function sendPaste(seq:number, payload:{command:Omit<PasteEdit,'clientOpId
       return;
     }
     const update={...patches.value}, local={...drafts.value};
+    if(result.total!==undefined) serverTotal.value=result.total;
     const patchList=result.patch.map((p,i)=>({
       path:'path' in p && typeof p.path==='string' ? p.path : (keys[i] ?? ''),
       value:p.value,
@@ -303,6 +307,24 @@ async function sendPaste(seq:number, payload:{command:Omit<PasteEdit,'clientOpId
       focusErrorElement();
       return;
     }
+    if(meta.status===422 && e instanceof Error && 'rowIndex' in e && typeof (e as {rowIndex?:unknown}).rowIndex==='number') {
+      const rej=e as {rowIndex:number; rowId?:string; column?:string; rawCell?:string; rawTsv?:string};
+      const rowId=rej.rowId ?? payload.command.rows[rej.rowIndex-1] ?? '';
+      const column=rej.column ?? payload.command.columns[0] ?? '';
+      pasteRawText.value=rej.rawTsv ?? payload.rawTsv;
+      pasteErrors.value=[{
+        rowIndex:Math.max(0,rej.rowIndex-1),
+        colIndex:Math.max(0,payload.command.columns.indexOf(column)),
+        rowId,
+        column,
+        rawValue:rej.rawCell ?? '',
+        reason:meta.message || 'Ошибка проверки вставки',
+      }];
+      lastPasteCommand.value=null;
+      error.value=meta.message || `Вставка отменена: строка ${rej.rowIndex}, колонка ${column}. Применено 0 строк.`;
+      focusErrorElement(rowId,column);
+      return;
+    }
     // Preserve raw pasted text and drafts on 503/network failure so retry never loses work.
     pasteRawText.value=payload.rawTsv;
     error.value=meta.status===503
@@ -315,7 +337,8 @@ async function retryPaste() {
   const payload=lastPasteCommand.value;
   if(!payload)return;
   const keys=Object.keys(payload.normalizedCells);
-  await sendPaste(fence.issue(keys),{...payload,expectedRevision:currentRevision.value});
+  // Reuse the same clientOpId for idempotent retry after 503/unknown outcome.
+  await sendPaste(fence.issue(keys),{...payload,clientOpId:payload.clientOpId,expectedRevision:currentRevision.value});
 }
 async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'clientOpId'>) {
   const clientOpId=operationId();
@@ -469,11 +492,13 @@ function pickGridLookupOption(option:LookupOption) {
 function paste(e:ClipboardEvent,row:number,col:number) {
   if(!currency.value || !e.clipboardData)return;
   const raw=e.clipboardData.getData('text/plain');
+  const maxRows=props.maxPasteRows ?? LEGACY_MAX_PASTE_ROWS;
   const result=validatePasteRange(
     raw,
-    rows.value.slice(row,row+80).map(r=>r.key.ulid),
+    rows.value.slice(row,row+maxRows).map(r=>r.key.ulid),
     props.columns.slice(col),
     currency.value,
+    maxRows,
   );
   if(!result.ok) {
     // Reject the entire paste atomically: apply zero cells, keep raw text, focus the error.
@@ -493,7 +518,9 @@ function paste(e:ClipboardEvent,row:number,col:number) {
   pasteRawText.value=result.rawTsv;
   error.value='';
   fence.focusAnchor=undefined;
+  // Fresh paste attempt always receives a new clientOpId (retries go through retryPaste).
   void sendPaste(fence.issue(keys),{
+    clientOpId:operationId(),
     command:result.command,
     normalizedCells:result.normalizedCells,
     expectedRevision:currentRevision.value,

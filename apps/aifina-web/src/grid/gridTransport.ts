@@ -87,6 +87,11 @@ export class GridWindowError extends Error {
   readonly code: string;
   readonly currentRevision: string | undefined;
   readonly currentValues: Record<string, unknown> | undefined;
+  readonly rowIndex: number | undefined;
+  readonly rowId: string | undefined;
+  readonly column: string | undefined;
+  readonly rawCell: string | undefined;
+  readonly rawTsv: string | undefined;
 
   constructor(
     message: string,
@@ -95,6 +100,11 @@ export class GridWindowError extends Error {
       code?: string;
       currentRevision?: string | undefined;
       currentValues?: Record<string, unknown> | undefined;
+      rowIndex?: number | undefined;
+      rowId?: string | undefined;
+      column?: string | undefined;
+      rawCell?: string | undefined;
+      rawTsv?: string | undefined;
     },
   ) {
     super(message);
@@ -103,6 +113,11 @@ export class GridWindowError extends Error {
     this.code = options?.code ?? '';
     this.currentRevision = options?.currentRevision;
     this.currentValues = options?.currentValues;
+    this.rowIndex = options?.rowIndex;
+    this.rowId = options?.rowId;
+    this.column = options?.column;
+    this.rawCell = options?.rawCell;
+    this.rawTsv = options?.rawTsv;
   }
 }
 
@@ -117,16 +132,29 @@ function problemFromResponse(status: number, rawText: string): GridWindowError {
   let detail = '';
   let currentRevision: string | undefined;
   let currentValues: Record<string, unknown> | undefined;
+  let rowIndex: number | undefined;
+  let rowId: string | undefined;
+  let column: string | undefined;
+  let rawCell: string | undefined;
+  let rawTsv: string | undefined;
   try {
     const parsed = parseWireJson(rawText) as Record<string, unknown>;
-    if (typeof parsed.code === 'string') code = parsed.code;
-    if (typeof parsed.detail === 'string') detail = parsed.detail;
+    const problem = (parsed.problem && typeof parsed.problem === 'object' ? parsed.problem : parsed) as Record<string, unknown>;
+    if (typeof problem.code === 'string') code = problem.code;
+    if (typeof problem.detail === 'string') detail = problem.detail;
     if (typeof parsed.currentRevision === 'string' || typeof parsed.currentRevision === 'number') {
       currentRevision = String(parsed.currentRevision);
+    } else if (typeof parsed.revision === 'string' || typeof parsed.revision === 'number') {
+      currentRevision = String(parsed.revision);
     }
     if (parsed.currentValues && typeof parsed.currentValues === 'object' && !Array.isArray(parsed.currentValues)) {
       currentValues = parsed.currentValues as Record<string, unknown>;
     }
+    if (typeof parsed.rowIndex === 'number') rowIndex = parsed.rowIndex;
+    if (typeof parsed.rowId === 'string') rowId = parsed.rowId;
+    if (typeof parsed.column === 'string') column = parsed.column;
+    if (typeof parsed.rawCell === 'string') rawCell = parsed.rawCell;
+    if (typeof parsed.rawTsv === 'string') rawTsv = parsed.rawTsv;
   } catch {
     // Keep generic message when body is not valid wire JSON.
   }
@@ -138,7 +166,7 @@ function problemFromResponse(status: number, rawText: string): GridWindowError {
         : status === 503
           ? 'Сервис временно недоступен. Правка сохранена — повторите попытку.'
           : detail || `Ошибка запроса (HTTP ${status}).`;
-  return new GridWindowError(message, { status, code, currentRevision, currentValues });
+  return new GridWindowError(message, { status, code, currentRevision, currentValues, rowIndex, rowId, column, rawCell, rawTsv });
 }
 
 async function post<T>(path: string, input: WindowInput | Edit | PasteEdit, signal?: AbortSignal): Promise<T> {
@@ -175,6 +203,21 @@ export function cellText(value: unknown): string {
   return amount.minor+' '+amount.currency;
 }
 
+export const LEGACY_MAX_PASTE_ROWS = 80;
+export const EXTENDED_MAX_PASTE_ROWS = 1000;
+
+export function parseQty(text: string, scale: 6 | 11 = 11): string {
+  const cleaned = text.trim();
+  if (!cleaned) throw Error('Пустое количество');
+  if (cleaned.length > 64) throw Error('Слишком длинное количество');
+  const match = /^([+\-\u2212]?)(\d{1,3}(?:[ \u00a0\u2009\u202f]\d{3})+|\d+)(?:[,.](\d+))?$/.exec(cleaned);
+  if (!match || (match[3]?.length ?? 0) > scale) throw Error('Некорректное количество');
+  const whole = match[2]!.replace(/\s/g, '');
+  const frac = match[3] ?? '';
+  const sign = match[1] === '-' || match[1] === '\u2212' ? '-' : '';
+  return sign + (frac ? `${whole}.${frac}` : whole);
+}
+
 /**
  * Validates every cell in a pasted TSV rectangle before any edit is emitted or applied.
  * Preserves the original raw text and reports exact row/column coordinates for all bad cells.
@@ -184,6 +227,7 @@ export function validatePasteRange(
   available: readonly string[],
   fields: readonly Column[],
   currency: string,
+  maxRows: number = LEGACY_MAX_PASTE_ROWS,
 ): PasteValidationResult {
   if (new TextEncoder().encode(raw).length > 1_048_576) {
     return {
@@ -196,12 +240,12 @@ export function validatePasteRange(
   const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
   const cells = lines.map((line) => line.split('\t'));
   const width = cells[0]?.length ?? 0;
-  if (!lines.length || !width || lines.length > 80 || width > 128 || cells.some((row) => row.length !== width)) {
+  if (!lines.length || !width || lines.length > maxRows || width > 128 || cells.some((row) => row.length !== width)) {
     return {
       ok: false,
       rawTsv: raw,
       errors: [],
-      summary: 'Ожидается прямоугольник до 80 × 128. Вставка не применена.',
+      summary: `Ожидается прямоугольник до ${maxRows} × 128 (получено ${lines.length} × ${width}). Вставка не применена.`,
     };
   }
   if (lines.length > available.length || width > fields.length || fields.slice(0, width).some((c) => !c.editable)) {
@@ -223,11 +267,17 @@ export function validatePasteRange(
     const row = cells[r]!;
     const normRow: string[] = [];
     for (let c = 0; c < row.length; c++) {
+      const col = fields[c]!;
       const rawCell = row[c]!;
       const cleaned = rawCell.trim().replace(/^"([^"]*)"$/, '$1');
       try {
-        decimal(cleaned, currency);
-        const norm = cleaned.replace(/\s/g, '').replace(',', '.');
+        let norm: string;
+        if (col.fieldKind === 'qty_scaled_11' || col.fieldKind === 'qty_micro') {
+          norm = parseQty(cleaned, col.fieldKind === 'qty_micro' ? 6 : 11);
+        } else {
+          decimal(cleaned, currency);
+          norm = cleaned.replace(/\s/g, '').replace(',', '.');
+        }
         normRow.push(norm);
         normalizedCells[`${targetRows[r]!}:${targetCols[c]!}`] = norm;
       } catch (err) {
@@ -237,7 +287,7 @@ export function validatePasteRange(
           rowId: targetRows[r]!,
           column: targetCols[c]!,
           rawValue: rawCell,
-          reason: err instanceof Error ? err.message : 'Некорректная сумма',
+          reason: err instanceof Error ? err.message : 'Некорректное значение',
         });
       }
     }
@@ -246,11 +296,12 @@ export function validatePasteRange(
 
   if (errors.length > 0) {
     const first = errors[0]!;
+    const firstColTitle = fields[first.colIndex]?.title ?? first.column;
     return {
       ok: false,
       rawTsv: raw,
       errors,
-      summary: `Вставка отменена целиком: ошибка в строке ${first.rowIndex + 1}, колонка ${first.column} («${first.rawValue}»). Частичные изменения не применены.`,
+      summary: `Вставка отменена целиком: ошибка в строке ${first.rowIndex + 1}, колонка ${firstColTitle} (${first.column}): «${first.rawValue}». Применено 0 строк.`,
     };
   }
 
