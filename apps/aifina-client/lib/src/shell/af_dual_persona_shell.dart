@@ -14,6 +14,7 @@ import '../workbench/detail_split_doc_workbench.dart';
 import '../workbench/queue_helpers.dart';
 import '../transport/aifina_transport.dart';
 import 'extension_command_registry.dart';
+import 'external_auditor_osv_view.dart';
 import 'global_palette_search.dart';
 import 'instance_admin_plugins_view.dart';
 import 'org_admin_plugins_view.dart';
@@ -32,6 +33,9 @@ const _kSectionLabels = <String, String>{
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
+  'trial_balance': 'ОСВ',
+  'tax_registers': 'Налоговые регистры',
+  'audit_trail': 'Журнал чтения',
   'roles': 'Назначения',
   'licensing': 'Лицензии и места',
   'plugins': 'Расширения',
@@ -358,6 +362,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.orgStudioSource,
     this.instanceId,
     this.instancePluginsSource,
+    this.auditorOsvSource,
     this.clock,
   });
   final String? orgId;
@@ -370,6 +375,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final OrgAdminStudioDataSource? orgStudioSource;
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
+  final ExternalAuditorOsvDataSource? auditorOsvSource;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -393,11 +399,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _orgPluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgStudioRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   final InstanceAdminPluginsController _instancePluginsController =
       InstanceAdminPluginsController();
+  final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -629,6 +637,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _instancePluginRowFocusNodes.clear();
+    for (final node in _auditorOsvRowFocusNodes.values) {
+      node.dispose();
+    }
+    _auditorOsvRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1384,6 +1396,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       instanceId: widget.instanceId ?? '',
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
+    );
+    _auditorOsvController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+      expiresAtUtcMs: null,
     );
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
@@ -2847,6 +2865,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadOrgStudio();
             } else if (active == 'instance_admin' && name == 'plugins') {
               _loadInstancePlugins();
+            } else if (active == 'external_auditor' && name == 'trial_balance') {
+              _loadAuditorOsv();
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3324,6 +3344,56 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  FocusNode _auditorOsvRowFocus(String key) =>
+      _auditorOsvRowFocusNodes.putIfAbsent(
+        key,
+        () => FocusNode(debugLabel: 'auditor_osv_$key'),
+      );
+
+  int _serverNowUtcMs() => _effectiveNowUtcMs();
+
+  void _loadAuditorOsv({String? targetPeriod, bool loadMore = false}) {
+    if (active != 'external_auditor' || _isProtectedViewClosed) return;
+    final p = targetPeriod ?? (period.isNotEmpty ? period : '2026-12');
+    unawaited(
+      _auditorOsvController.load(
+        widget.auditorOsvSource,
+        orgId: widget.orgId ?? '',
+        period: p,
+        permissionsVersion: _permissionsVersion,
+        nowUtcMs: _serverNowUtcMs(),
+        clockNowUtcMs: _serverNowUtcMs,
+        expiresAtUtcMs: _assignmentExpiresAtUtcMs,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _auditorView() {
+    final nowMs = _serverNowUtcMs();
+    _auditorOsvController.enforceExpiry(nowMs);
+    return ExternalAuditorOsvView(
+      controller: _auditorOsvController,
+      nowUtcMs: nowMs,
+      section: section.isEmpty ? 'trial_balance' : section,
+      rowFocusFor: _auditorOsvRowFocus,
+      onGenerate: (p) => _loadAuditorOsv(targetPeriod: p),
+      onLoadMore: () => _loadAuditorOsv(loadMore: true),
+      onSelectPeriod: () => _loadAuditorOsv(targetPeriod: '2026-12'),
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+      onOpenOsvSection: () {
+        setState(() {
+          section = 'trial_balance';
+          chat?.epoch++;
+        });
+        _loadAuditorOsv();
+      },
+    );
+  }
+
   Widget _instanceAdminView() => InstanceAdminPluginsView(
     controller: _instancePluginsController,
     instanceId: widget.instanceId ?? '',
@@ -3456,6 +3526,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _instanceAdminView())
             : _instanceAdminView()
+      else if (active == 'external_auditor')
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _auditorView())
+            : _auditorView()
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(

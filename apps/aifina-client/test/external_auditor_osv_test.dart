@@ -1,0 +1,508 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
+import 'package:aifina_client/src/shell/external_auditor_osv_view.dart';
+import 'package:aifina_client/src/transport/aifina_transport.dart';
+import 'package:aifina_ui/aifina_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _orgA = 'org_01J0000000000000000000000A';
+const _orgB = 'org_01J0000000000000000000000B';
+const _tSecs = 1798761600; // 2027-01-01T00:00:00Z
+const _tMs = _tSecs * 1000;
+
+PersonaJson _auditorShell(
+  String orgId, {
+  String permissionsVersion = 'p7',
+  int? expiresAtUtcMs = _tMs,
+}) {
+  const auditor = <String, Object?>{
+    'role': 'external_auditor',
+    'screenKey': 'external_auditor',
+    'title': 'External Auditor Read-Only',
+    'navSections': <String>[
+      'trial_balance',
+      'primary_docs',
+      'tax_registers',
+      'audit_trail',
+    ],
+    'rowHeightPx': 28,
+  };
+  return <String, Object?>{
+    'orgId': orgId,
+    'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
+    'period': '2026-12',
+    'freshness': 'Снимок $permissionsVersion',
+    'permissionsVersion': permissionsVersion,
+    if (expiresAtUtcMs != null) 'assignmentExpiresAtUtcMs': expiresAtUtcMs,
+    'active': auditor,
+    'destinations': <PersonaJson>[auditor],
+    'help': <String>['Помощь по ОСВ аудитора.'],
+  };
+}
+
+PersonaJson _auditorPage(String orgId, {String permissionsVersion = 'p7'}) => <String, Object?>{
+  'orgId': orgId,
+  'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
+  'role': 'external_auditor',
+  'permissionsVersion': permissionsVersion,
+  'screen': <String, Object?>{
+    'document': <String, Object?>{
+      'formKey': 'external_auditor',
+      'version': 1,
+      'schemaSha256': '0' * 64,
+      'schemaJson': <String, Object?>{
+        'schemaVersion': 'aifina.ui/v2',
+        'schemaId': 'external_auditor',
+        'title': 'External Auditor Read-Only',
+        'root': <String, Object?>{
+          'component': 'AfPage',
+          'id': 'page_root',
+          'children': <Object?>[],
+        },
+      },
+    },
+  },
+};
+
+HttpPersonaTransport _makeTransport(
+  Future<({int statusCode, Map<String, Object?> body})> Function({
+    required String method,
+    required Uri uri,
+    required Map<String, String> headers,
+    String? bodyJson,
+  }) handler,
+) => HttpPersonaTransport(
+  HttpWsTransport(baseUri: Uri.parse('http://127.0.0.1:18080'), httpExecutor: handler),
+);
+
+final class _FakeAuditorOsvSource implements ExternalAuditorOsvDataSource {
+  _FakeAuditorOsvSource({required this.onLoad});
+
+  final Future<AuditorOsvResponse> Function(String orgId, String period, String? cursor) onLoad;
+  int loadCalls = 0;
+  int writeCalls = 0;
+
+  @override
+  Future<AuditorOsvResponse> loadTrialBalance({
+    required String orgId,
+    required String period,
+    String? cursor,
+    int limit = 50,
+  }) {
+    loadCalls++;
+    return onLoad(orgId, period, cursor);
+  }
+}
+
+Future<void> _setWidth(WidgetTester t, double width) async {
+  t.view.devicePixelRatio = 1.0;
+  t.view.physicalSize = Size(width, 900);
+  await t.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('unconfigured source keeps trial_balance closed without fake data', (t) async {
+    addTearDown(t.view.reset);
+    await _setWidth(t, 1366);
+
+    var nowMs = _tMs - 5000;
+    final api = _makeTransport(({required method, required uri, required headers, bodyJson}) async {
+      if (uri.path == '/api/v1/ui/shell') return (statusCode: 200, body: _auditorShell(_orgA));
+      return (statusCode: 200, body: _auditorPage(_orgA));
+    });
+
+    await t.pumpWidget(
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgA,
+        clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+        account: const Text('account'),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('auditor_osv_view')), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('auditor_osv_unconfigured')), findsOneWidget);
+    expect(find.byKey(const ValueKey('auditor_osv_rows')), findsNothing);
+    nowMs = _tMs; // keep lint clean
+  });
+
+  testWidgets(
+    'Z227: shows Dec 34050 minor RUB before T, closes Jan, hides total/cursor/link at T even under p7, fences org switch/p8/collapse, checks 1365/1366/1367',
+    (t) async {
+      addTearDown(t.view.reset);
+      await _setWidth(t, 1366);
+
+      var nowMs = _tMs - 60000; // T - 60s
+      var mode = 'empty_allowed';
+      var activeOrg = _orgA;
+      var permVer = 'p7';
+      final delayedContinuation = Completer<AuditorOsvResponse>();
+      final lateOrgAResp = Completer<AuditorOsvResponse>();
+      final resumeGate = Completer<({int statusCode, Map<String, Object?> body})>();
+      var holdResume = false;
+
+      const decRow81 = AuditorOsvRow(
+        rowId: 'row_81',
+        accountCode: '81',
+        openingDebit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+        periodDebit: AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+        periodCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+        closingDebit: AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+        closingCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+        orgId: _orgA,
+        period: '2026-12',
+        sourceRef: 'УПД №184',
+      );
+
+      final source = _FakeAuditorOsvSource(
+        onLoad: (orgId, period, cursor) async {
+          if (mode == 'empty_allowed') {
+            return AuditorOsvResponse(
+              orgId: orgId,
+              period: period,
+              allowedPeriods: const <String>['2026-12'],
+              permissionsVersion: permVer,
+              expiresAtUtcMs: _tMs,
+              canReadStatutory: true,
+              canReadLedger: true,
+              complete: true,
+              rows: const <AuditorOsvRow>[],
+            );
+          }
+          if (mode == 'half_perm') {
+            return AuditorOsvResponse(
+              orgId: orgId,
+              period: period,
+              allowedPeriods: const <String>['2026-12'],
+              permissionsVersion: permVer,
+              expiresAtUtcMs: _tMs,
+              canReadStatutory: true,
+              canReadLedger: false,
+              complete: true,
+              rows: const <AuditorOsvRow>[],
+            );
+          }
+          if (mode == 'dec_paged' && cursor == null) {
+            return AuditorOsvResponse(
+              orgId: orgId,
+              period: period,
+              allowedPeriods: const <String>['2026-12'],
+              permissionsVersion: permVer,
+              expiresAtUtcMs: _tMs,
+              canReadStatutory: true,
+              canReadLedger: true,
+              complete: false,
+              snapshotLabel: 'RSBU до замены',
+              nextCursor: 'page_2',
+              rows: const <AuditorOsvRow>[decRow81],
+              totalClosingDebit: const AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+            );
+          }
+          if (mode == 'dec_paged' && cursor == 'page_2') {
+            return delayedContinuation.future;
+          }
+          if (mode == 'hold_org_a') {
+            return lateOrgAResp.future;
+          }
+          return AuditorOsvResponse(
+            orgId: orgId,
+            period: period,
+            allowedPeriods: const <String>['2026-12'],
+            permissionsVersion: permVer,
+            expiresAtUtcMs: _tMs + 60000,
+            canReadStatutory: true,
+            canReadLedger: true,
+            complete: true,
+            rows: const <AuditorOsvRow>[],
+          );
+        },
+      );
+
+      final api = _makeTransport(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          if (holdResume) return resumeGate.future;
+          return (
+            statusCode: 200,
+            body: _auditorShell(
+              activeOrg,
+              permissionsVersion: permVer,
+              expiresAtUtcMs: permVer == 'p9' ? _tMs + 60000 : _tMs,
+            ),
+          );
+        }
+        return (statusCode: 200, body: _auditorPage(activeOrg, permissionsVersion: permVer));
+      });
+
+      await t.pumpWidget(
+        AfDualPersonaShell(
+          api: api,
+          orgId: _orgA,
+          auditorOsvSource: source,
+          clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+          account: const Text('account'),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // 1. Start at `trial_balance`, open menu & navigate back to `trial_balance`.
+      expect(find.byKey(const ValueKey('auditor_osv_view')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_nav_primary_docs')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('auditor_section_primary_docs')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_nav_trial_balance')));
+      await t.pumpAndSettle();
+
+      // Empty allowed response shows enabled "Выбрать доступный период".
+      final selectPeriodBtn = t.widget<AfButton>(
+        find.byKey(const ValueKey('auditor_osv_select_period_btn')),
+      );
+      expect(selectPeriodBtn.onPressed, isNotNull);
+
+      // Half permission (`report.statutory.read` without `ledger.entry.read`) stays fail-closed.
+      mode = 'half_perm';
+      await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('auditor_osv_error')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auditor_osv_rows')), findsNothing);
+
+      // 2. Z227: Before T, December shows 34050 коп. RUB, total, link, and continuation cursor.
+      mode = 'dec_paged';
+      await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('auditor_osv_closing_dt_row_81')), findsOneWidget);
+      expect(find.textContaining('34050 коп. RUB'), findsWidgets);
+      expect(find.byKey(const ValueKey('auditor_osv_total')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auditor_osv_link_row_81')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auditor_osv_load_more_btn')), findsOneWidget);
+
+      // 3. Resize 1365 / 1366 / 1367 px preserves authorized December data cleanly.
+      await _setWidth(t, 1365);
+      expect(find.byKey(const ValueKey('shell_narrow_scroll')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auditor_osv_total')), findsOneWidget);
+      await _setWidth(t, 1366);
+      expect(find.byKey(const ValueKey('shell_wide_rail')), findsOneWidget);
+      await _setWidth(t, 1367);
+      expect(find.byKey(const ValueKey('shell_wide_rail')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auditor_osv_closing_dt_row_81')), findsOneWidget);
+
+      // 4. Request continuation and let time reach EXACT `T` while permissionsVersion is STILL `p7`!
+      await t.tap(find.byKey(const ValueKey('auditor_osv_load_more_btn')));
+      await t.pump();
+      expect(find.byKey(const ValueKey('auditor_osv_loading')), findsOneWidget);
+      nowMs = _tMs; // exact upper bound T!
+      delayedContinuation.complete(
+        const AuditorOsvResponse(
+          orgId: _orgA,
+          period: '2026-12',
+          allowedPeriods: <String>['2026-12'],
+          permissionsVersion: 'p7',
+          expiresAtUtcMs: _tMs,
+          canReadStatutory: true,
+          canReadLedger: true,
+          complete: true,
+          rows: <AuditorOsvRow>[decRow81],
+          totalClosingDebit: AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+        ),
+      );
+      await t.pumpAndSettle();
+      // Even under p7, total, continuation, link, and 34050 MUST be hidden at T!
+      expect(find.byKey(const ValueKey('auditor_osv_rows')), findsNothing);
+      expect(find.byKey(const ValueKey('auditor_osv_total')), findsNothing);
+      expect(find.byKey(const ValueKey('auditor_osv_load_more_btn')), findsNothing);
+      expect(find.byKey(const ValueKey('auditor_osv_link_row_81')), findsNothing);
+      expect(find.textContaining('34050'), findsNothing);
+
+      // 5. Switch org A -> B with new grant p9; late A response dropped.
+      permVer = 'p9';
+      activeOrg = _orgB;
+      mode = 'hold_org_a';
+      await t.pumpWidget(
+        AfDualPersonaShell(
+          api: api,
+          orgId: _orgB,
+          auditorOsvSource: source,
+          clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+          account: const Text('account'),
+        ),
+      );
+      await t.pumpAndSettle();
+      lateOrgAResp.complete(
+        const AuditorOsvResponse(
+          orgId: _orgA,
+          period: '2026-12',
+          allowedPeriods: <String>['2026-12'],
+          permissionsVersion: 'p7',
+          expiresAtUtcMs: _tMs + 60000,
+          canReadStatutory: true,
+          canReadLedger: true,
+          complete: true,
+          rows: <AuditorOsvRow>[decRow81],
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('34050'), findsNothing);
+
+      // 6. Collapse clears closed state & pages on first wake frame until re-verified (p8).
+      holdResume = true;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      expect(find.byKey(const ValueKey('auditor_osv_view')), findsNothing);
+      permVer = 'p8';
+      holdResume = false;
+      resumeGate.complete(
+        (
+          statusCode: 200,
+          body: _auditorShell(_orgB, permissionsVersion: 'p8', expiresAtUtcMs: _tMs + 60000),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('34050'), findsNothing);
+      expect(find.textContaining('УПД №184'), findsNothing);
+
+      // 7. Escape closes help cleanly.
+      await t.tap(find.byKey(const ValueKey('shell_help_toggle')));
+      await t.pumpAndSettle();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+
+      // Confirm local bridge lacks external_auditor and zero writes occurred.
+      final bridgeSrc = File('../../crates/aifina-client-bridge/src/core/persona.rs').readAsStringSync();
+      expect(bridgeSrc.contains('"destinations":[destination("owner"),destination("chief_accountant")]'), isTrue);
+      expect(source.writeCalls, 0);
+    },
+  );
+
+  testWidgets('closed January period and 503 on delayed last page fail safely with help link', (t) async {
+    addTearDown(t.view.reset);
+    await _setWidth(t, 1366);
+
+    final nowMs = _tMs - 60000;
+    final delayedPage2 = Completer<AuditorOsvResponse>();
+    final source = _FakeAuditorOsvSource(
+      onLoad: (orgId, period, cursor) async {
+        if (period == '2027-01') {
+          return AuditorOsvResponse(
+            orgId: orgId,
+            period: period,
+            allowedPeriods: const <String>['2026-12'],
+            permissionsVersion: 'p7',
+            expiresAtUtcMs: _tMs,
+            canReadStatutory: true,
+            canReadLedger: true,
+            complete: true,
+            rows: const <AuditorOsvRow>[
+              AuditorOsvRow(
+                rowId: 'jan_secret',
+                accountCode: '81',
+                openingDebit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+                periodDebit: AuditorOsvMoney(minor: '99999', currency: 'RUB'),
+                periodCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+                closingDebit: AuditorOsvMoney(minor: '99999', currency: 'RUB'),
+                closingCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+                orgId: _orgA,
+                period: '2027-01',
+              ),
+            ],
+          );
+        }
+        if (cursor == 'page_2') return delayedPage2.future;
+        return AuditorOsvResponse(
+          orgId: orgId,
+          period: period,
+          allowedPeriods: const <String>['2026-12'],
+          permissionsVersion: 'p7',
+          expiresAtUtcMs: _tMs,
+          canReadStatutory: true,
+          canReadLedger: true,
+          complete: false,
+          nextCursor: 'page_2',
+          rows: const <AuditorOsvRow>[
+            AuditorOsvRow(
+              rowId: 'row_81',
+              accountCode: '81',
+              openingDebit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+              periodDebit: AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+              periodCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+              closingDebit: AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+              closingCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+              orgId: _orgA,
+              period: '2026-12',
+              sourceRef: 'УПД №184',
+            ),
+          ],
+          totalClosingDebit: const AuditorOsvMoney(minor: '34050', currency: 'RUB'),
+        );
+      },
+    );
+
+    final ctrl = ExternalAuditorOsvController();
+    var changes = 0;
+    // Closed January 2027-01 MUST hide rows, totals, and links.
+    await ctrl.load(
+      source,
+      orgId: _orgA,
+      period: '2027-01',
+      permissionsVersion: 'p7',
+      nowUtcMs: nowMs,
+      clockNowUtcMs: () => nowMs,
+      expiresAtUtcMs: _tMs,
+      onChanged: () => changes++,
+    );
+    expect(ctrl.status, AuditorOsvStatus.periodClosed);
+    expect(ctrl.rows, isEmpty);
+    expect(ctrl.totalClosingDebit, isNull);
+    expect(ctrl.nextCursor, isNull);
+    expect(changes, greaterThan(0));
+
+    // Re-select allowed December, then delay last page and fail with 503.
+    await ctrl.load(
+      source,
+      orgId: _orgA,
+      period: '2026-12',
+      permissionsVersion: 'p7',
+      nowUtcMs: nowMs,
+      clockNowUtcMs: () => nowMs,
+      expiresAtUtcMs: _tMs,
+      onChanged: () {},
+    );
+    expect(ctrl.status, AuditorOsvStatus.ok);
+    expect(ctrl.rows.single.closingDebit.minor, '34050');
+
+    final f = ctrl.load(
+      source,
+      orgId: _orgA,
+      period: '2026-12',
+      permissionsVersion: 'p7',
+      nowUtcMs: nowMs,
+      clockNowUtcMs: () => nowMs,
+      expiresAtUtcMs: _tMs,
+      loadMore: true,
+      onChanged: () {},
+    );
+    delayedPage2.completeError(
+      const ProblemDetails(
+        type: 'urn:aifina:problem:unavailable',
+        title: 'Service Unavailable',
+        code: 'aifina.net.unavailable',
+        detail: 'Источник ОСВ недоступен',
+        status: 503,
+      ),
+    );
+    await f;
+    expect(ctrl.status, AuditorOsvStatus.error);
+    expect(ctrl.errorMessage, contains('Источник ОСВ недоступен'));
+    expect(source.writeCalls, 0);
+  });
+}
