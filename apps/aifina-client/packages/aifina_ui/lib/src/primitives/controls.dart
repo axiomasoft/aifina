@@ -1,7 +1,17 @@
+import 'package:axioma_ui/axioma_ui.dart';
 import 'package:flutter/widgets.dart';
 import 'package:naked_ui/naked_ui.dart';
 import '../atelier.dart';
 import '../aifina_tokens.g.dart';
+
+export 'package:axioma_ui/axioma_ui.dart'
+    show
+        AxActionContext,
+        AxActionController,
+        AxActionPriority,
+        AxActionResult,
+        AxActionSnapshot,
+        AxActionStatus;
 
 class AfFocusRing extends StatelessWidget {
   const AfFocusRing({required this.child, required this.focused, super.key});
@@ -14,22 +24,112 @@ class AfFocusRing extends StatelessWidget {
 }
 
 class AfButton extends StatelessWidget {
-  const AfButton({required this.onPressed, required this.child, this.primary = false, super.key});
+  const AfButton({
+    required this.onPressed,
+    required this.child,
+    this.primary = false,
+    this.priority,
+    this.selected,
+    this.autofocus = false,
+    this.focusNode,
+    this.errorFocusNode,
+    this.busy = false,
+    this.hasRole = true,
+    this.disabled = false,
+    this.reason,
+    this.semanticLabel,
+    this.semanticHint,
+    this.controller,
+    this.onExecute,
+    this.intentKey,
+    this.showReasonInline = false,
+    super.key,
+  });
+
   final VoidCallback? onPressed;
   final Widget child;
   final bool primary;
-  @override Widget build(BuildContext context) => NakedButton(enabled: onPressed != null,
-    onPressed: onPressed, child: child, builder: (c, state, content) {
-      final solid = primary && state.isEnabled;
-      final ink = afColor(c, solid ? 'on.accent' : 'ink');
-      return AfFocusRing(focused: state.isFocused, child: Container(
-        constraints: BoxConstraints(minHeight: AfTheme.of(c).rowHeight),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(borderRadius: BorderRadius.circular(8),
-          color: afColor(c, solid ? 'accent' : state.isHovered || state.isPressed ? 'sidebar' : 'surface')),
-        child: Center(widthFactor: 1, heightFactor: 1, child: DefaultTextStyle.merge(
-          style: TextStyle(color: state.isEnabled ? ink : ink.withValues(alpha: .48)), child: content!))));
-    });
+  final AxActionPriority? priority;
+  final bool? selected;
+  final bool autofocus;
+  final FocusNode? focusNode;
+  final FocusNode? errorFocusNode;
+  final bool busy;
+  final bool hasRole;
+  final bool disabled;
+  final String? reason;
+  final String? semanticLabel;
+  final String? semanticHint;
+  final AxActionController? controller;
+  final Future<AxActionResult> Function(AxActionContext ctx)? onExecute;
+  final String? intentKey;
+  final bool showReasonInline;
+
+  @override
+  Widget build(BuildContext context) => AxActionButton(
+        onPressed: onPressed,
+        onExecute: onExecute,
+        controller: controller,
+        primary: primary,
+        priority: priority,
+        selected: selected,
+        autofocus: autofocus,
+        focusNode: focusNode,
+        errorFocusNode: errorFocusNode,
+        busy: busy,
+        hasRole: hasRole,
+        disabled: disabled,
+        reason: reason,
+        semanticLabel: semanticLabel,
+        semanticHint: semanticHint,
+        intentKey: intentKey,
+        showReasonInline: showReasonInline,
+        child: child,
+        builder: (c, state, content) {
+          final solid = (state.priority == AxActionPriority.primary ||
+                  state.priority == AxActionPriority.danger) &&
+              state.isEnabled;
+          final selectedActive = state.isSelected == true && !solid;
+          final ink = afColor(
+            c,
+            solid
+                ? 'on.accent'
+                : selectedActive
+                    ? 'canvas'
+                    : 'ink',
+          );
+          final bgRole = state.priority == AxActionPriority.danger && state.isEnabled
+              ? 'status.danger'
+              : solid
+                  ? 'accent'
+                  : selectedActive
+                      ? 'ink'
+                      : state.isHovered || state.isPressed
+                          ? 'sidebar'
+                          : 'surface';
+          return AfFocusRing(
+            focused: state.isFocused,
+            child: Container(
+              constraints: BoxConstraints(minHeight: AfTheme.of(c).rowHeight),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: afColor(c, bgRole),
+              ),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    color: state.isEnabled ? ink : ink.withValues(alpha: .48),
+                  ),
+                  child: content,
+                ),
+              ),
+            ),
+          );
+        },
+      );
 }
 
 class AfTextSelectionControls extends TextSelectionControls with TextSelectionHandleControls {
