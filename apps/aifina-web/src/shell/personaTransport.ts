@@ -16,6 +16,12 @@ import type {
   LogisticsVarianceQuery,
 } from '../analytics/logisticsVariance';
 import type {AssignmentMeta} from './accessGuard';
+import {
+  SEARCH_SCHEMA_V1,
+  parseSearchV1Response,
+  type GlobalPalettePage,
+  type GlobalPaletteRequest,
+} from './globalPaletteSearch';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
@@ -131,6 +137,7 @@ export interface PersonaTransport {
   activate(role:string,signal?:AbortSignal):Promise<void>;
   screen(key:string,after?:string,signal?:AbortSignal):Promise<Page>;
   search(query:string):Promise<Item[]>;
+  searchV1?(req:GlobalPaletteRequest,signal?:AbortSignal):Promise<GlobalPalettePage>;
   post(draft:Draft,seatGrant?:SeatLeaseGrant):Promise<Ack>;
   seats?:SeatLeaseApi;
   saveDraft?(draft:DraftSaveInput,idempotencyKey:string,signal?:AbortSignal):Promise<Ack>;
@@ -431,6 +438,21 @@ export const personaTransport:PersonaTransport={
     return page;
   },
   search:async query=>(await request<{items:Item[]}>('ui/command-palette/search',{query})).items,
+  searchV1:async (req,signal)=>{
+    const raw=await request<unknown>(
+      'ui/command-palette/search',
+      {
+        schemaVersion:SEARCH_SCHEMA_V1,
+        query:req.query,
+        ...(req.limit!==undefined?{limit:req.limit}:{}),
+        ...(req.cursor!==undefined?{cursor:req.cursor}:{}),
+        ...(req.kinds!==undefined?{kinds:[...req.kinds]}:{}),
+      },
+      undefined,
+      signal,
+    );
+    return parseSearchV1Response(raw);
+  },
   post:async (d,seatGrant)=>{
     const receipt=await request<{data:{aggregateId:string;orgId?:string;revision?:number};meta:{cmdReceiptId:string}}>(
       'docs/primary/'+encodeURIComponent(d.id)+'/post',

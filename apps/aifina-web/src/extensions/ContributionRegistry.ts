@@ -74,6 +74,11 @@ export class ContributionRegistry {
     const epoch=this.epochs.get(c.moduleId);
     return epoch?.state==='ACTIVE' && epoch.generation===c.generation;
   }
+  isModuleActive(moduleId:string,expectedGeneration?:number):boolean {
+    const epoch=this.epochs.get(moduleId);
+    if(!epoch || epoch.state!=='ACTIVE')return false;
+    return expectedGeneration===undefined || epoch.generation===expectedGeneration;
+  }
   applyModuleEpoch(id:string,next:Epoch) {
     const prev=this.epochs.get(id);
     if(prev?.state==='SECURITY_REVOKED' || (prev && prev.generation>next.generation && next.state!=='SECURITY_REVOKED'))return;

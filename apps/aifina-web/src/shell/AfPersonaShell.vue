@@ -76,6 +76,16 @@ import {
   readServerTimeSecs,
   readValidToSecs,
 } from './accessGuard';
+import {
+  GlobalPalettePanel,
+  SEARCH_SCHEMA_V1,
+  isSearchTargetAllowed,
+  mergePaletteItems,
+  parseSearchV1Response,
+  type GlobalPaletteItem,
+  type GlobalPaletteScope,
+  type GlobalPaletteStatus,
+} from './globalPaletteSearch';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -255,6 +265,219 @@ function stripReceiptsForLock(){
   approvalDraftAccounts.value={};
   approvalDoneMap.value={};
 }
+function resetGlobalPalette(clearQuery=true){
+  paletteAbort?.abort();
+  paletteAbort=null;
+  paletteRequestSeq++;
+  paletteContextEpoch++;
+  paletteOpen.value=false;
+  paletteReturnActive.value=false;
+  paletteItems.value=[];
+  paletteNextCursor.value=null;
+  paletteStatus.value='idle';
+  paletteError.value='';
+  paletteSupportRef.value='';
+  paletteSelectedKey.value='';
+  paletteFocusTargetKey.value='';
+  paletteScope.value=null;
+  if(clearQuery)paletteQuery.value='';
+}
+const paletteOpen=ref(false);
+const paletteQuery=ref('');
+const paletteItems=shallowRef<GlobalPaletteItem[]>([]);
+const paletteNextCursor=ref<string|null>(null);
+const paletteStatus=ref<GlobalPaletteStatus>('idle');
+const paletteError=ref('');
+const paletteSupportRef=ref('');
+const paletteSelectedKey=ref('');
+const paletteFocusTargetKey=ref('');
+const paletteReturnActive=ref(false);
+const paletteScope=shallowRef<GlobalPaletteScope|null>(null);
+let paletteRequestSeq=0;
+let paletteContextEpoch=0;
+let paletteAbort:AbortController|null=null;
+function isModuleEpochActive(moduleId:string,expectedVersion?:number):boolean {
+  return registry.value.isModuleActive(moduleId,expectedVersion);
+}
+function openGlobalPalette(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!page.value)return;
+  if(panel.value)closePanel(false);
+  helpOpen.value=false;
+  paletteOpen.value=true;
+  paletteFocusTargetKey.value=paletteSelectedKey.value;
+}
+function closeGlobalPalette(){
+  paletteOpen.value=false;
+  paletteFocusTargetKey.value='';
+  void nextTick(()=>shellRoot.value?.querySelector<HTMLButtonElement>('[data-af-global-search-toggle]')?.focus());
+}
+function returnToGlobalPalette(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!page.value)return;
+  paletteOpen.value=true;
+  paletteReturnActive.value=false;
+  paletteFocusTargetKey.value=paletteSelectedKey.value;
+}
+async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,preserveError=false){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!page.value||!active.value)return;
+  const query=queryOverride!==undefined?queryOverride:paletteQuery.value;
+  paletteQuery.value=query;
+  paletteAbort?.abort();
+  const ctrl=new AbortController();
+  paletteAbort=ctrl;
+  const reqSeq=++paletteRequestSeq;
+  const ctxEpoch=paletteContextEpoch;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const allowedRoles=choices.value.map(c=>c.role);
+  const allowedSections=active.value.navSections??[];
+  const signal=session.value?.signal?AbortSignal.any([session.value.signal,ctrl.signal]):ctrl.signal;
+  if(!preserveError){
+    paletteStatus.value='loading';
+    paletteError.value='';
+    paletteSupportRef.value='';
+  }
+  if(!cursorOverride){
+    paletteItems.value=[];
+    paletteNextCursor.value=null;
+    paletteSelectedKey.value='';
+  }
+  try{
+    const res=props.api.searchV1
+      ? await props.api.searchV1({schemaVersion:SEARCH_SCHEMA_V1,query,limit:3,...(cursorOverride?{cursor:cursorOverride}:{})},signal)
+      : parseSearchV1Response({items:await props.api.search(query)},role);
+    if(signal.aborted||reqSeq!==paletteRequestSeq||ctxEpoch!==paletteContextEpoch||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(res.scope){
+      if((res.scope.orgId&&org&&res.scope.orgId!==org)||(res.scope.role&&role&&res.scope.role!==role)||(res.scope.permissionsVersion&&perms&&res.scope.permissionsVersion!==perms)){
+        return;
+      }
+      paletteScope.value=res.scope;
+    }
+    if(res.status==='forbidden'){
+      paletteQuery.value='';
+      paletteItems.value=[];
+      paletteNextCursor.value=null;
+      paletteSelectedKey.value='';
+      paletteStatus.value='forbidden';
+      paletteError.value='Поиск недоступен для текущей роли или срока назначения.';
+      return;
+    }
+    const allowed=res.items.filter(item=>isSearchTargetAllowed(item,{
+      activeOrg:org,
+      activeRole:role,
+      allowedRoles,
+      allowedSections,
+      isModuleActive:isModuleEpochActive,
+    }));
+    paletteItems.value=cursorOverride?mergePaletteItems(paletteItems.value,allowed):mergePaletteItems([],allowed);
+    paletteNextCursor.value=res.nextCursor;
+    if(preserveError && paletteStatus.value==='error')return;
+    if(res.status==='legacy_limited'){
+      paletteStatus.value='legacy_limited';
+    } else if(res.status==='incomplete'){
+      paletteStatus.value='incomplete';
+    } else if(paletteItems.value.length===0){
+      paletteStatus.value='empty';
+    } else {
+      paletteStatus.value='ok';
+    }
+  }catch(e){
+    if(signal.aborted||reqSeq!==paletteRequestSeq||ctxEpoch!==paletteContextEpoch||org!==activeOrg.value)return;
+    if(e instanceof PersonaProblem && e.status===409 && e.code.includes('cursor_scope_mismatch')){
+      paletteItems.value=[];
+      paletteNextCursor.value=null;
+      paletteSelectedKey.value='';
+      paletteStatus.value='cursor_mismatch';
+      paletteError.value='Продолжение устарело для текущей области. Начните поиск заново.';
+      return;
+    }
+    if(isAuthFailure(e)){
+      resetGlobalPalette(true);
+      await handleRoleRevocation(role,role,e,true);
+      return;
+    }
+    paletteStatus.value='error';
+    paletteSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    paletteError.value=e instanceof PersonaProblem?e.message:'Не удалось выполнить поиск.';
+  }finally{
+    if(paletteAbort===ctrl)paletteAbort=null;
+  }
+}
+async function selectGlobalSearchItem(item:GlobalPaletteItem){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!page.value||!active.value)return;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const allowedRoles=choices.value.map(c=>c.role);
+  const allowedSections=active.value.navSections??[];
+  if(!isSearchTargetAllowed(item,{
+    activeOrg:org,
+    activeRole:role,
+    allowedRoles,
+    allowedSections,
+    isModuleActive:isModuleEpochActive,
+  })){
+    paletteStatus.value='error';
+    paletteError.value='Выбранная цель недоступна для текущей роли или модуля.';
+    paletteFocusTargetKey.value='';
+    return;
+  }
+  paletteSelectedKey.value=item.key;
+  paletteFocusTargetKey.value=item.key;
+  if(item.kind==='command'){
+    if(item.routeKey==='reports' && allowedSections.includes('reports')){
+      paletteOpen.value=false;
+      paletteReturnActive.value=true;
+      navigate('reports');
+      return;
+    }
+    if(allowedSections.includes(item.routeKey)){
+      paletteOpen.value=false;
+      paletteReturnActive.value=true;
+      navigate(item.routeKey);
+      return;
+    }
+    paletteStatus.value='error';
+    paletteError.value='Маршрут команды недоступен для текущей роли.';
+    return;
+  }
+  const seq=scopeSeq.value;
+  const ctxEpoch=paletteContextEpoch;
+  const signal=session.value?.signal;
+  try{
+    const fresh=await props.api.screen(active.value.screenKey,'='+item.key,signal);
+    if(signal?.aborted||seq!==scopeSeq.value||ctxEpoch!==paletteContextEpoch||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(!matchesExpectedOrg(org,fresh,role,activePermissionsVersion.value)){
+      rejectOrgMismatch();
+      return;
+    }
+    if(!fresh.drafts?.some(d=>d.id===item.key)){
+      paletteStatus.value='error';
+      paletteError.value='Выбранный документ больше не найден. Список обновлён.';
+      paletteFocusTargetKey.value='';
+      void runGlobalSearch(paletteQuery.value,undefined,true);
+      return;
+    }
+    lastDraft.value=item.key;
+    bookmarkOrg.value=org;
+    writeQueueRoute({docId:item.key},'push');
+    page.value=fresh;
+    if(role==='chief_accountant')chief.value=fresh;
+    paletteOpen.value=false;
+    paletteReturnActive.value=true;
+  }catch(e){
+    if(signal?.aborted||seq!==scopeSeq.value||ctxEpoch!==paletteContextEpoch||org!==activeOrg.value)return;
+    if(isAuthFailure(e)){
+      resetGlobalPalette(true);
+      await handleRoleRevocation(role,role,e,true);
+      return;
+    }
+    paletteStatus.value='error';
+    paletteSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    paletteError.value='Не удалось открыть выбранный документ. Доступные цели перечитываются.';
+    paletteFocusTargetKey.value='';
+    void runGlobalSearch(paletteQuery.value,undefined,true);
+  }
+}
 function lockProtectedView(
   reason:string,
   opts:{isAuth?:boolean;awaitResume?:boolean;clearChoices?:boolean;preserveReceipt?:boolean}={},
@@ -273,6 +496,7 @@ function lockProtectedView(
   if(opts.preserveReceipt===false){
     reset(true);
   } else {
+    resetGlobalPalette(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -886,6 +1110,7 @@ async function handleRoleRevocation(
   }
   const savedLabel=choices.value.find(c=>c.role===revokedRole)?.title||revokedRole;
   pendingRoleSwitch.value=null;
+  resetGlobalPalette(true);
   reset(false);
   clearRoleContextUrlParams(true);
   if(status===401 || revokedRole==='chief_accountant'){
@@ -1961,6 +2186,7 @@ function reset(clearOrgState=false) {
   panelInitiator.value=null;
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
+    resetGlobalPalette(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -2047,6 +2273,9 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     return;
   }
   const prevRole=active.value?.role??'';
+  if(activate && prevRole && prevRole!==d.role){
+    resetGlobalPalette(true);
+  }
   if(activate && prevRole && prevRole!==d.role && !mismatch.value && !errorIsAuth.value){
     captureRoleReturnState(activeOrg.value,prevRole);
   }
@@ -2857,6 +3086,10 @@ function onPopState(){
     return;
   }
   if(!page.value)return;
+  if(paletteReturnActive.value && !paletteOpen.value && !readQueueRoute().docId){
+    returnToGlobalPalette();
+    return;
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -3179,7 +3412,22 @@ async function pluginAction(c:Contribution,cmd:string,id:string){
     };
   }
 }
-defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.applyModuleEpoch(id,epoch)});
+defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
+  registry.value.applyModuleEpoch(id,epoch);
+  if(selected.value?.moduleId===id && !registry.value.active(selected.value)){
+    selected.value=undefined;
+  }
+  if(domain.value && !plugins.value.some(c=>c.extensionUlid===domain.value)){
+    domain.value='';
+  }
+  if(paletteItems.value.some(i=>i.moduleId===id)){
+    resetGlobalPalette(false);
+  } else {
+    paletteAbort?.abort();
+    paletteRequestSeq++;
+    paletteContextEpoch++;
+  }
+}});
 </script>
 
 <template>
@@ -3296,12 +3544,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
       <span data-af-context-freshness>Свежесть · {{activeFreshness || 'не указана'}}</span>
       <button v-if="activeDay" type="button" :data-af-day="activeDay" @click="openDayDetail(activeDay)">День · {{activeDay}}</button>
       <span v-if="section" data-af-context-section>Раздел · {{sectionLabel(section)}}</span>
+      <button type="button" data-af-global-search-toggle :aria-expanded="paletteOpen" @click="openGlobalPalette">Найти раздел, документ или команду</button>
+      <button v-if="paletteReturnActive && !paletteOpen" type="button" data-af-global-search-back @click="returnToGlobalPalette">Назад к поиску</button>
       <button ref="helpToggle" type="button" data-af-help-toggle :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
       <button v-if="sections.length" ref="menuToggle" type="button" data-af-menu-toggle
         :aria-expanded="menuVisible" aria-controls="af-shell-rail" @click="toggleMenu">
         {{wide && !railCollapsed ? 'Свернуть меню' : 'Меню'}}
       </button>
     </div>
+    <GlobalPalettePanel
+      v-if="page && !mismatch && !protectedViewLocked && paletteOpen"
+      :query="paletteQuery"
+      :items="paletteItems"
+      :status="paletteStatus"
+      :next-cursor="paletteNextCursor"
+      :error="paletteError"
+      :support-ref="paletteSupportRef"
+      :selected-key="paletteSelectedKey"
+      :focus-target-key="paletteFocusTargetKey"
+      :on-query-change="q=>{paletteQuery=q;paletteAbort?.abort();paletteRequestSeq++;}"
+      :on-search="q=>void runGlobalSearch(q)"
+      :on-load-more="()=>void runGlobalSearch(paletteQuery,paletteNextCursor??undefined)"
+      :on-select="item=>void selectGlobalSearchItem(item)"
+      :on-restart="()=>void runGlobalSearch(paletteQuery)"
+      :on-close="closeGlobalPalette"
+      :on-open-help="()=>{paletteOpen=false;helpOpen=true;}"
+    />
     <div v-if="page && !mismatch && !protectedViewLocked" class="layout" :class="{'layout-narrow':!wide}">
       <nav id="af-shell-rail" v-show="menuVisible" class="rail" aria-label="Разделы">
         <button v-if="!wide && menuOpen" type="button" data-af-menu-close @click="closeMenu(true)">Закрыть меню</button>
