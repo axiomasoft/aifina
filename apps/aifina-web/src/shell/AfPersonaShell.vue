@@ -67,6 +67,15 @@ import {
   type FormActionOutcome,
   type FormActionRequest,
 } from './formActionRouter';
+import {
+  clampTimeoutMs,
+  computeServerOffsetMs,
+  isExpiredAt,
+  pickEarliestValidToSecs,
+  readPermissionsVersion,
+  readServerTimeSecs,
+  readValidToSecs,
+} from './accessGuard';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -75,7 +84,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;formAction?:FormActionHandler|undefined}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined}>();
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -200,6 +209,123 @@ function writeDetailRoute(next:{day?:string;detail?:Panel},mode:'push'|'replace'
 }
 const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
 const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
+const protectedViewLocked=ref(false),resumeVerificationPending=ref(false);
+const activePermissionsVersion=ref(''),activeValidToSecs=ref<number|null>(null);
+let serverOffsetMs:number|null=null;
+let lastNavPermissionsVersion='';
+let lastNavValidToSecs:number|null=null;
+let expiryTimer:ReturnType<typeof setTimeout>|null=null;
+function nowEpochMs():number {
+  return props.clock?props.clock():Date.now();
+}
+function effectiveNowSecs():number {
+  return Math.floor((nowEpochMs()+(serverOffsetMs??0))/1000);
+}
+function updateServerClock(source:object|undefined){
+  const srv=readServerTimeSecs(source);
+  if(srv===null)return;
+  const offset=computeServerOffsetMs(srv,nowEpochMs());
+  if(offset!==null)serverOffsetMs=offset;
+}
+function clearExpiryTimer(){
+  if(expiryTimer!==null){
+    clearTimeout(expiryTimer);
+    expiryTimer=null;
+  }
+}
+function isCurrentAssignmentExpired():boolean {
+  return isExpiredAt(activeValidToSecs.value,effectiveNowSecs());
+}
+function stripReceiptsForLock(){
+  const nextActions:Record<string,LastActionState>={};
+  for(const [k,act] of Object.entries(lastActionsByScope.value)){
+    nextActions[k]={...act,note:'',journalEntryId:null};
+  }
+  lastActionsByScope.value=nextActions;
+  const nextSaves:Record<string,PendingSaveAttempt>={};
+  for(const [k,s] of Object.entries(pendingSaveAttemptsByScope.value)){
+    nextSaves[k]={...s,note:''};
+  }
+  pendingSaveAttemptsByScope.value=nextSaves;
+  const nextApprovals:Record<string,ApprovalAttempt>={};
+  for(const [k,a] of Object.entries(approvalAttempts.value)){
+    nextApprovals[k]={...a,reason:''};
+  }
+  approvalAttempts.value=nextApprovals;
+  approvalDraftAccounts.value={};
+  approvalDoneMap.value={};
+}
+function lockProtectedView(
+  reason:string,
+  opts:{isAuth?:boolean;awaitResume?:boolean;clearChoices?:boolean;preserveReceipt?:boolean}={},
+){
+  clearExpiryTimer();
+  selectController?.abort();
+  selectController=null;
+  session.value?.abort();
+  scopeSeq.value++;
+  activeValidToSecs.value=null;
+  activePermissionsVersion.value='';
+  lastNavValidToSecs=null;
+  lastNavPermissionsVersion='';
+  protectedViewLocked.value=true;
+  resumeVerificationPending.value=Boolean(opts.awaitResume);
+  if(opts.preserveReceipt===false){
+    reset(true);
+  } else {
+    reset(false);
+    stripReceiptsForLock();
+    savedReturnStateByScope.clear();
+    pendingRoleSwitch.value=null;
+    lastDraft.value='';
+    bookmarkOrg.value='';
+    attemptedRole.value='';
+    queueFilter.value='';
+    activeOrgTitle.value='';
+    ownerActiveKey.value='cockpit';
+    ownerFilter.value='';
+    selectedOwnerRowBySection.value={};
+    ownerRowMissingNotice.value='';
+    ownerBackStack.value=[];
+    ownerSearchQuery.value='';
+    clearRoleContextUrlParams(true);
+    writeQueueRoute({docId:'',filter:''},'replace');
+    writeLogisticsRoute({alertId:'',baseStart:'',baseEnd:'',currentStart:'',currentEnd:'',currency:''},'replace');
+  }
+  if(opts.clearChoices!==false){
+    choices.value=[];
+  }
+  busy.value=Boolean(opts.awaitResume);
+  snapshotOffline.value=false;
+  helpOpen.value=false;
+  roleRevokedNotice.value='';
+  errorSupportRef.value='';
+  errorIsAuth.value=Boolean(opts.isAuth);
+  error.value=opts.awaitResume?'':reason;
+  if(!opts.awaitResume){
+    notifyScope('');
+    void nextTick(()=>(errorHelpToggle.value??helpToggle.value??shellRoot.value)?.focus());
+  }
+}
+function armExpiryTimer(validToSecs:number|null){
+  clearExpiryTimer();
+  activeValidToSecs.value=validToSecs;
+  if(validToSecs===null)return;
+  const nowMs=nowEpochMs()+(serverOffsetMs??0);
+  const delayMs=validToSecs*1000-nowMs;
+  if(delayMs<=0){
+    lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+    return;
+  }
+  expiryTimer=setTimeout(()=>{
+    expiryTimer=null;
+    if(effectiveNowSecs()>=validToSecs){
+      lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    armExpiryTimer(validToSecs);
+  },clampTimeoutMs(delayMs));
+}
 const ownerActiveKey=ref<OwnerRouteKey>('cockpit');
 const ownerFilter=ref('');
 const selectedOwnerRowBySection=ref<Partial<Record<OwnerRouteKey,string>>>({});
@@ -333,7 +459,7 @@ const helpOpen=ref(false),reconcilingLastAction=ref(false);
 const lastActionsByScope=ref<Record<string,LastActionState>>({});
 const currentActionScopeKey=computed(()=>`${activeOrg.value||'default'}::${active.value?.role||attemptedRole.value||'default'}`);
 const lastAction=computed<LastActionState|null>({
-  get:()=>mismatch.value||errorIsAuth.value?null:(lastActionsByScope.value[currentActionScopeKey.value]??null),
+  get:()=>mismatch.value||errorIsAuth.value||protectedViewLocked.value?null:(lastActionsByScope.value[currentActionScopeKey.value]??null),
   set:next=>{
     const key=currentActionScopeKey.value;
     if(next===null){
@@ -364,6 +490,7 @@ const lastActionSummary=computed(()=>{
 });
 const errorModeText=computed(()=>{
   if(mismatch.value)return 'Контекст компании не подтверждён. Данные прежней компании очищены.';
+  if(protectedViewLocked.value && !errorIsAuth.value)return 'Не удалось подтвердить допуск. Прежние данные закрыты — доступна безопасная помощь и повторный вход.';
   if(errorIsAuth.value)return 'Доступ не подтверждён. Выполните вход или обратитесь к администратору.';
   if(snapshotOffline.value){
     const date=activeFreshness.value||'дата не указана';
@@ -372,7 +499,7 @@ const errorModeText=computed(()=>{
   return 'Режим · Сеть. Локальная база в браузере недоступна; разрешённый снимок отсутствует — повторите после восстановления связи.';
 });
 const helpModeText=computed(()=>{
-  if(snapshotOffline.value){
+  if(snapshotOffline.value && !protectedViewLocked.value){
     const date=activeFreshness.value||'дата не указана';
     return `Режим · Сеть. Показан разрешённый снимок (${date}) — данные могут быть устаревшими.`;
   }
@@ -422,6 +549,7 @@ const uncertainApprovalsForScope=computed(()=>{
 const showPersistentStatusBar=computed(()=>Boolean(
   !mismatch.value
   && !errorIsAuth.value
+  && !protectedViewLocked.value
   && (
     uncertainApprovalsForScope.value.length>0
     || (!error.value && canReconcileLastAction.value)
@@ -587,8 +715,8 @@ const session=shallowRef<AbortController>();
 const dialog=ref<HTMLDialogElement>(),signing=ref(false),signed=ref(false);
 const schema=computed(()=>page.value?.screen.document.schemaJson);
 const sections=computed(()=>active.value?.navSections?.slice(0,7)??[]);
-const companyLabel=computed(()=>activeOrgTitle.value||activeOrg.value||'не указана');
-const roleLabel=computed(()=>active.value?.title||active.value?.role||attemptedRole.value||'не назначена');
+const companyLabel=computed(()=>protectedViewLocked.value||errorIsAuth.value||mismatch.value?'':(activeOrgTitle.value||activeOrg.value||'не указана'));
+const roleLabel=computed(()=>protectedViewLocked.value||errorIsAuth.value||mismatch.value?'':(active.value?.title||active.value?.role||attemptedRole.value||'не назначена'));
 const ownerAllowedKeys=computed<OwnerRouteKey[]>(()=>{
   if(active.value?.role!=='owner')return [];
   const raw=active.value.navSections;
@@ -1084,10 +1212,16 @@ function isSchemaError(e:unknown):e is Error {
     || e.message.startsWith('AXF_MAX_CONTAINER_DEPTH_EXCEEDED:')
   );
 }
-function matchesExpectedOrg(expected:string,result:Page):boolean {
-  if(!expected)return true;
-  if(result.orgId && result.orgId!==expected)return false;
-  if(result.drafts && result.drafts.some(d=>d.orgId && d.orgId!==expected))return false;
+function matchesExpectedOrg(expected:string,result:Page,expectedRole='',expectedPerms=''):boolean {
+  if(expected){
+    if(result.orgId && result.orgId!==expected)return false;
+    if(result.drafts && result.drafts.some(d=>d.orgId && d.orgId!==expected))return false;
+  }
+  if(expectedRole && result.role && result.role!==expectedRole)return false;
+  if(expectedPerms){
+    const actualPerms=readPermissionsVersion(result);
+    if(actualPerms && actualPerms!==expectedPerms)return false;
+  }
   return true;
 }
 function problem(e:unknown) {
@@ -1889,6 +2023,11 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
   const sessionSignal=session.value?.signal;
   if(!sessionSignal || sessionSignal.aborted || !roles.includes(d.role as PersonaId))return;
   if(unsupportedRoutes.value.has(d.screenKey))return;
+  const destValidTo=pickEarliestValidToSecs([readValidToSecs(d),lastNavValidToSecs]);
+  if(isExpiredAt(destValidTo,effectiveNowSecs())){
+    lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+    return;
+  }
   if(activate && busy.value && attemptedRole.value===d.role && !pendingRoleSwitch.value)return;
   if(
     activate
@@ -1919,7 +2058,8 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
   const expectedOrg=activeOrg.value;
   const prevPage=page.value;
   const prevActive=active.value;
-  const hadSnapshot=Boolean(prevPage && prevActive && !mismatch.value && (!expectedOrg || prevPage.orgId===undefined || prevPage.orgId===expectedOrg));
+  const hadSnapshot=!protectedViewLocked.value && !resumeVerificationPending.value && !isCurrentAssignmentExpired()
+    && Boolean(prevPage && prevActive && !mismatch.value && (!expectedOrg || prevPage.orgId===undefined || prevPage.orgId===expectedOrg));
   lastAttemptedRoute.value=d.screenKey;
   if(hadSnapshot){
     error.value=errorSupportRef.value='';
@@ -1945,8 +2085,20 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     const after=requestedDoc?'='+requestedDoc:'';
     let result=await props.api.screen(d.screenKey,after,signal);
     if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
-    if(!matchesExpectedOrg(expectedOrg,result)){
-      rejectOrgMismatch();
+    updateServerClock(result);
+    updateServerClock(result.screen);
+    if(!matchesExpectedOrg(expectedOrg,result,d.role,lastNavPermissionsVersion)){
+      const permsMismatch=Boolean(lastNavPermissionsVersion && readPermissionsVersion(result) && readPermissionsVersion(result)!==lastNavPermissionsVersion);
+      if(permsMismatch){
+        lockProtectedView('Версия прав изменилась. Выполните повторную проверку допуска.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+      } else {
+        rejectOrgMismatch();
+      }
+      return;
+    }
+    const resultValidTo=pickEarliestValidToSecs([destValidTo,readValidToSecs(result),readValidToSecs(result.screen)]);
+    if(isExpiredAt(resultValidTo,effectiveNowSecs())){
+      lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
       return;
     }
     if(requestedDoc && (!result.drafts || !result.drafts.some(item=>item.id===requestedDoc))){
@@ -1954,7 +2106,9 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       // Positional `after='=docId'` slices `d.id >= docId` and cannot confirm global queue emptiness.
       const baseResult=await props.api.screen(d.screenKey,'',signal);
       if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
-      if(!matchesExpectedOrg(expectedOrg,baseResult)){
+      updateServerClock(baseResult);
+      updateServerClock(baseResult.screen);
+      if(!matchesExpectedOrg(expectedOrg,baseResult,d.role,lastNavPermissionsVersion)){
         rejectOrgMismatch();
         return;
       }
@@ -1980,6 +2134,10 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     snapshotOffline.value=false;
     active.value=d;
     attemptedRole.value=d.role;
+    activePermissionsVersion.value=readPermissionsVersion(result)||lastNavPermissionsVersion;
+    protectedViewLocked.value=false;
+    resumeVerificationPending.value=false;
+    armExpiryTimer(resultValidTo);
     const savedReturn=activate?savedReturnStateByScope.get(roleScopeKey(expectedOrg,d.role)):undefined;
     if(activate && prevRole!==d.role){
       activePeriod.value='';
@@ -2121,13 +2279,18 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         unsupportedRoutes.value=next;
         reset(false);
         problem(e);
-      } else if(hadSnapshot && isNetworkFailure(e)){
+      } else if(hadSnapshot && !protectedViewLocked.value && !resumeVerificationPending.value && isNetworkFailure(e)){
         snapshotOffline.value=true;
         attemptedRole.value=prevActive?.role??'';
         problem(e);
       } else {
-        reset(false);
-        problem(e);
+        if(protectedViewLocked.value || resumeVerificationPending.value){
+          lockProtectedView('Не удалось подтвердить допуск. Прежние данные закрыты.',{isAuth:false,awaitResume:false,clearChoices:true,preserveReceipt:true});
+          errorSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+        } else {
+          reset(false);
+          problem(e);
+        }
       }
     }
   }
@@ -2143,21 +2306,38 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
   const seq=++scopeSeq.value;
   const nextOrg=orgId??'';
   const orgChanged=nextOrg!==activeOrg.value;
-  const hadSnapshot=!orgChanged && Boolean(page.value && active.value && !mismatch.value);
-  const keepHelp=!orgChanged && helpOpen.value;
+  const wasLockedOrResuming=protectedViewLocked.value||resumeVerificationPending.value||isCurrentAssignmentExpired();
+  const hadSnapshot=!orgChanged && !wasLockedOrResuming && Boolean(page.value && active.value && !mismatch.value);
+  const keepHelp=!orgChanged && !wasLockedOrResuming && helpOpen.value;
   activeOrg.value=nextOrg;
-  activeOrgTitle.value=props.orgTitle??(orgChanged?'':activeOrgTitle.value);
+  activeOrgTitle.value=props.orgTitle??(orgChanged||wasLockedOrResuming?'':activeOrgTitle.value);
   if(hadSnapshot){
     error.value=errorSupportRef.value='';
     errorIsAuth.value=false;
   } else {
     reset(orgChanged);
+    if(wasLockedOrResuming){
+      clearExpiryTimer();
+      activeValidToSecs.value=null;
+      activePermissionsVersion.value='';
+      lastNavValidToSecs=null;
+      lastNavPermissionsVersion='';
+      protectedViewLocked.value=true;
+      stripReceiptsForLock();
+    }
     if(keepHelp)helpOpen.value=true;
   }
   if(orgChanged){
+    clearExpiryTimer();
+    activeValidToSecs.value=null;
+    activePermissionsVersion.value='';
+    lastNavValidToSecs=null;
+    lastNavPermissionsVersion='';
+    protectedViewLocked.value=false;
+    resumeVerificationPending.value=false;
     unsupportedRoutes.value=new Set();
     writeQueueRoute({docId:'',filter:''});
-  } else if(!lastDraft.value){
+  } else if(!wasLockedOrResuming && !lastDraft.value){
     const routeState=readQueueRoute();
     if(routeState.docId){
       lastDraft.value=routeState.docId;
@@ -2175,21 +2355,38 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
   try {
     const nav=await api.shell(controller.signal);
     if(controller.signal.aborted || seq!==scopeSeq.value)return;
+    updateServerClock(nav);
+    const navPerms=readPermissionsVersion(nav);
+    const navValidTo=readValidToSecs(nav);
+    lastNavPermissionsVersion=navPerms;
+    lastNavValidToSecs=navValidTo;
     if(nextOrg && nav.orgId && nav.orgId!==nextOrg){
       rejectOrgMismatch();
+      return;
+    }
+    if(isExpiredAt(navValidTo,effectiveNowSecs())){
+      lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    const rawChoices=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
+    const liveChoices=rawChoices.filter(d=>!isExpiredAt(pickEarliestValidToSecs([readValidToSecs(d),navValidTo]),effectiveNowSecs()));
+    if(rawChoices.length>0 && liveChoices.length===0){
+      lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
       return;
     }
     snapshotOffline.value=false;
     if(nav.orgId && !activeOrg.value)activeOrg.value=nav.orgId;
     applyContextMeta(nav);
     if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
-    choices.value=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
+    choices.value=liveChoices;
     const requestedRole=readRoleRoute();
     if(requestedRole){
       const matched=choices.value.find(d=>d.role===requestedRole);
       if(!matched){
         reset(false);
         clearRoleContextUrlParams(true);
+        protectedViewLocked.value=false;
+        resumeVerificationPending.value=false;
         roleRevokedNotice.value=`Доступ к роли «${requestedRole}» отсутствует или отозван. Выберите разрешённое рабочее место.`;
         notifyScope('');
       } else {
@@ -2200,6 +2397,8 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
       const activeAllowed=choices.value.some(d=>d.role===nav.active!.role);
       if(!activeAllowed){
         reset(false);
+        protectedViewLocked.value=false;
+        resumeVerificationPending.value=false;
         roleRevokedNotice.value=`Доступ к роли «${nav.active.title||nav.active.role}» отозван. Выберите разрешённое рабочее место.`;
         notifyScope('');
       } else {
@@ -2207,19 +2406,31 @@ watch([()=>props.api,()=>props.orgId,reload],async ([api,orgId])=>{
         await select(nav.active,false);
       }
     } else {
+      protectedViewLocked.value=false;
+      resumeVerificationPending.value=false;
       notifyScope('');
       if(hadSnapshot)reset(false);
     }
   } catch(e){
     if(!controller.signal.aborted && seq===scopeSeq.value){
-      if(hadSnapshot && !isAuthFailure(e) && !isSchemaError(e) && isNetworkFailure(e)){
+      if(wasLockedOrResuming){
+        const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+        lockProtectedView(
+          isAuthFailure(e)
+            ? 'Доступ не подтверждён. Выполните вход или обратитесь к администратору.'
+            : 'Не удалось подтвердить допуск после возврата. Прежние данные закрыты.',
+          {isAuth:isAuthFailure(e),awaitResume:false,clearChoices:true,preserveReceipt:true},
+        );
+        errorSupportRef.value=supportRef;
+      } else if(hadSnapshot && !isAuthFailure(e) && !isSchemaError(e) && isNetworkFailure(e)){
         snapshotOffline.value=true;
+        problem(e);
       } else {
         const wasHelp=!orgChanged && helpOpen.value && !isAuthFailure(e);
         reset(false);
         if(wasHelp)helpOpen.value=true;
+        problem(e);
       }
-      problem(e);
     }
   }
   finally {if(!controller.signal.aborted && seq===scopeSeq.value)busy.value=false;}
@@ -2607,6 +2818,12 @@ function executeOwnerPrimary(){
 }
 function onPopState(){
   if(mismatch.value)return;
+  if(protectedViewLocked.value||resumeVerificationPending.value||isCurrentAssignmentExpired()){
+    resumeVerificationPending.value=true;
+    protectedViewLocked.value=true;
+    reload.value++;
+    return;
+  }
   const routeRole=readRoleRoute();
   if(routeRole && routeRole!==(active.value?.role??'')){
     const signal=session.value?.signal;
@@ -2747,6 +2964,7 @@ function keys(e:KeyboardEvent) {
     return;
   }
   if(isEditableElement(e.target) || isEditableElement(document.activeElement))return;
+  if(protectedViewLocked.value || resumeVerificationPending.value || errorIsAuth.value || mismatch.value)return;
   if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyP' && choices.value.length>1) {
     if(pendingRoleSwitch.value)return;
     const currentRole=active.value?.role||attemptedRole.value;
@@ -2761,12 +2979,49 @@ function keys(e:KeyboardEvent) {
   else return;
   e.preventDefault();
 }
+function onVisibilityChange(){
+  if(typeof document==='undefined')return;
+  if(document.visibilityState==='hidden'){
+    if(page.value || active.value || choices.value.length || !protectedViewLocked.value){
+      lockProtectedView('Проверка допуска…',{isAuth:false,awaitResume:true,clearChoices:true,preserveReceipt:true});
+    }
+    return;
+  }
+  if(document.visibilityState==='visible' && (resumeVerificationPending.value || isCurrentAssignmentExpired())){
+    protectedViewLocked.value=true;
+    resumeVerificationPending.value=true;
+    busy.value=true;
+    reload.value++;
+  }
+}
+function onPageHide(){
+  lockProtectedView('Проверка допуска…',{isAuth:false,awaitResume:true,clearChoices:true,preserveReceipt:true});
+}
+function onPageShow(event:PageTransitionEvent){
+  if(event.persisted || resumeVerificationPending.value || isCurrentAssignmentExpired()){
+    protectedViewLocked.value=true;
+    resumeVerificationPending.value=true;
+    busy.value=true;
+    reload.value++;
+  }
+}
+function onSessionClosed(){
+  lockProtectedView('Сессия завершена. Выполните вход заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+}
 window.addEventListener('resize',onResize);
 window.addEventListener('popstate',onPopState);
 window.addEventListener('keydown',keys);
 window.addEventListener('aifina:session-ready',ready);
 window.addEventListener('aifina:scope-changed',onScopeChanged);
+window.addEventListener('aifina:logout',onSessionClosed);
+window.addEventListener('aifina:session-expired',onSessionClosed);
+window.addEventListener('pagehide',onPageHide);
+window.addEventListener('pageshow',onPageShow);
+if(typeof document!=='undefined'){
+  document.addEventListener('visibilitychange',onVisibilityChange);
+}
 onBeforeUnmount(()=>{
+  clearExpiryTimer();
   selectController?.abort();
   selectController=null;
   targets.dispose();
@@ -2775,6 +3030,13 @@ onBeforeUnmount(()=>{
   window.removeEventListener('keydown',keys);
   window.removeEventListener('aifina:session-ready',ready);
   window.removeEventListener('aifina:scope-changed',onScopeChanged);
+  window.removeEventListener('aifina:logout',onSessionClosed);
+  window.removeEventListener('aifina:session-expired',onSessionClosed);
+  window.removeEventListener('pagehide',onPageHide);
+  window.removeEventListener('pageshow',onPageShow);
+  if(typeof document!=='undefined'){
+    document.removeEventListener('visibilitychange',onVisibilityChange);
+  }
 });
 async function sign(){
   const envelope=intent.value;
@@ -2980,6 +3242,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
       </div>
     </div>
     <div v-else-if="!page" class="af-premenu-help">
+      <p v-if="resumeVerificationPending" role="status" data-af-resume-checking>Проверяем допуск…</p>
       <button ref="helpToggle" type="button" data-af-help-toggle :aria-expanded="helpOpen" @click="toggleHelp">Локальная помощь</button>
     </div>
     <section v-if="showPersistentStatusBar" class="af-status-bar" data-af-pending-status-bar role="region" aria-label="Проверка состояния операций">
@@ -3026,7 +3289,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         Вернуться в список
       </button>
     </div>
-    <div v-if="page && !mismatch" class="context-bar" role="region" aria-label="Контекст рабочего пространства" data-af-context-bar>
+    <div v-if="page && !mismatch && !protectedViewLocked" class="context-bar" role="region" aria-label="Контекст рабочего пространства" data-af-context-bar>
       <span data-af-context-company>Компания · {{companyLabel}}</span>
       <span data-af-context-role>Роль · {{roleLabel}}</span>
       <span data-af-context-period>Период · {{activePeriod || 'не указан'}}</span>
@@ -3039,7 +3302,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>registry.value.appl
         {{wide && !railCollapsed ? 'Свернуть меню' : 'Меню'}}
       </button>
     </div>
-    <div v-show="page" class="layout" :class="{'layout-narrow':!wide}">
+    <div v-if="page && !mismatch && !protectedViewLocked" class="layout" :class="{'layout-narrow':!wide}">
       <nav id="af-shell-rail" v-show="menuVisible" class="rail" aria-label="Разделы">
         <button v-if="!wide && menuOpen" type="button" data-af-menu-close @click="closeMenu(true)">Закрыть меню</button>
         <button v-for="name in sections" :key="name" type="button" :data-af-section="name"

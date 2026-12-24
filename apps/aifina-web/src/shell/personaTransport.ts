@@ -15,9 +15,10 @@ import type {
   LogisticsVarianceAlert,
   LogisticsVarianceQuery,
 } from '../analytics/logisticsVariance';
+import type {AssignmentMeta} from './accessGuard';
 
-export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number};
-export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string};
+export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
+export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
 export type DraftLine = {id:string; amount:unknown; description?:string; lineNo?:number; issueReason?:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
@@ -27,12 +28,13 @@ export type Draft = {id:string; orgId:string; cmdId:string; revision:number; ide
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
   sectionChords?:Record<string,string>
-}>; forecast?:unknown; logisticsAlert?:unknown};
+}>; forecast?:unknown; logisticsAlert?:unknown} & AssignmentMeta;
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
+  role?:string;
   logisticsAlert?:unknown;
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
   queueComplete?:boolean; asOf?:string; turnoverZero?:boolean; canCreateDraft?:boolean;
-  dimensions?:{warehouse:string;variant:string}[]};
+  dimensions?:{warehouse:string;variant:string}[]} & AssignmentMeta;
 export type JournalEntryRef = {
   readonly journalEntryId: string;
   readonly bookCode?: string;

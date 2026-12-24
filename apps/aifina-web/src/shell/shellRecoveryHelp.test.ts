@@ -141,7 +141,7 @@ describe('AfPersonaShell recovery, pre-menu help and shortcut scoping (E17)', ()
 
       // No menu loaded yet, yet recovery controls and safe support reference are visible.
       expect(host.querySelectorAll('#af-shell-rail button')).toHaveLength(0);
-      expect(host.querySelector<HTMLElement>('.layout')?.style.display).toBe('none');
+      expect(host.querySelector<HTMLElement>('.layout')).toBeNull();
       expect(host.querySelector('[data-af-support-ref]')?.textContent).toContain('sup_req_503_a1');
       expect(host.querySelector('[data-af-error-mode]')?.textContent).toContain('разрешённый снимок отсутствует');
       expect(host.querySelector('[data-af-error-mode]')?.textContent).toContain('Локальная база в браузере недоступна');
