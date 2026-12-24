@@ -33,12 +33,48 @@ export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:stri
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
   queueComplete?:boolean; asOf?:string; turnoverZero?:boolean; canCreateDraft?:boolean;
   dimensions?:{warehouse:string;variant:string}[]};
+export type JournalEntryRef = {
+  readonly journalEntryId: string;
+  readonly bookCode?: string;
+  readonly postingGroupId?: string;
+  readonly cmdReceiptId?: string;
+  readonly orgId?: string;
+  readonly forbidden?: boolean;
+};
+export type JournalReadStatus = 'found' | 'not_found' | 'forbidden' | 'unavailable';
+export type JournalReadResult = {
+  readonly status: JournalReadStatus;
+  readonly entries: readonly JournalEntryRef[];
+  readonly journalEntryId: string | null;
+  readonly postingGroupId?: string;
+  readonly cmdReceiptId?: string;
+  readonly requestId?: string;
+  readonly errorCode?: string;
+  readonly reason?: string;
+  readonly legacyResponse?: boolean;
+  readonly scopeMismatch?: boolean;
+};
+export type JournalReadOptions = {
+  readonly bookCode?: string;
+  readonly expectedOrgId?: string;
+  readonly expectedReceiptId?: string;
+  readonly allowedBooks?: readonly string[];
+  readonly canReadJournal?: boolean;
+  readonly signal?: AbortSignal;
+};
 export type Ack = {
   aggregateId:string;
   cmdReceiptId:string;
   journalEntryId?:string|null;
   orgId?:string;
   revision?:number;
+  journalReadStatus?:JournalReadStatus;
+  journalEntries?:readonly JournalEntryRef[];
+  journalPostingGroupId?:string;
+  journalRequestId?:string;
+  journalErrorCode?:string;
+  journalReason?:string;
+  foreignReceipt?:boolean;
 };
 export type ReconcileResult =
   | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null; readonly draft?:Draft }
@@ -100,6 +136,7 @@ export interface PersonaTransport {
   reconcilePost?(docId:string,expectedRevision:number,idempotencyKey:string,signal?:AbortSignal):Promise<ReconcileResult>;
   checkApprovalStatus?(attempt:ApprovalAttempt,signal?:AbortSignal):Promise<ApprovalStatusCheckResult>;
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
+  readJournalGroup?(docId:string,options?:JournalReadOptions):Promise<JournalReadResult>;
   loadForecastSnapshot?(query:ForecastSnapshotQuery,signal?:AbortSignal):Promise<ForecastSnapshot>;
   loadLogisticsBreakdown?(query:LogisticsVarianceQuery,signal?:AbortSignal):Promise<LogisticsVarianceAlert>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
@@ -174,6 +211,215 @@ function parsePartyMatchEnvelope(raw:unknown):SupplierMatchResult {
     duplicateFound:data['duplicateFound'] === true || matches.length > 0,
   };
 }
+export function parseJournalLookupResponse(
+  raw: unknown,
+  options?: JournalReadOptions,
+): JournalReadResult {
+  if (options?.canReadJournal === false) {
+    return {
+      status: 'forbidden',
+      entries: [],
+      journalEntryId: null,
+      errorCode: 'aifina.authz.forbidden',
+      reason: 'Нет полномочий для чтения журнала.',
+    };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return {
+      status: 'not_found',
+      entries: [],
+      journalEntryId: null,
+      reason: 'Запись журнала не найдена.',
+    };
+  }
+  const root = raw as Record<string, unknown>;
+  const data = root['data'] && typeof root['data'] === 'object'
+    ? root['data'] as Record<string, unknown>
+    : root;
+  const topBook = typeof data['bookCode'] === 'string' && data['bookCode']
+    ? data['bookCode']
+    : undefined;
+  const topGroup = typeof data['postingGroupId'] === 'string' && data['postingGroupId']
+    ? data['postingGroupId']
+    : undefined;
+  const topReceipt = typeof data['cmdReceiptId'] === 'string' && data['cmdReceiptId']
+    ? data['cmdReceiptId']
+    : undefined;
+  const topOrg = typeof data['orgId'] === 'string' && data['orgId']
+    ? data['orgId']
+    : undefined;
+
+  const isLegacy = !Array.isArray(data['entries']);
+  const candidates: JournalEntryRef[] = [];
+  if (Array.isArray(data['entries'])) {
+    for (const item of data['entries']) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const id = typeof row['journalEntryId'] === 'string' && row['journalEntryId']
+        ? row['journalEntryId']
+        : (typeof row['entryId'] === 'string' && row['entryId']
+          ? row['entryId']
+          : (typeof row['id'] === 'string' ? row['id'] : ''));
+      if (!id) continue;
+      const bookCode = typeof row['bookCode'] === 'string' && row['bookCode']
+        ? row['bookCode']
+        : topBook;
+      const postingGroupId = typeof row['postingGroupId'] === 'string' && row['postingGroupId']
+        ? row['postingGroupId']
+        : topGroup;
+      const cmdReceiptId = typeof row['cmdReceiptId'] === 'string' && row['cmdReceiptId']
+        ? row['cmdReceiptId']
+        : topReceipt;
+      const orgId = typeof row['orgId'] === 'string' && row['orgId']
+        ? row['orgId']
+        : topOrg;
+      candidates.push({
+        journalEntryId: id,
+        ...(bookCode ? { bookCode } : {}),
+        ...(postingGroupId ? { postingGroupId } : {}),
+        ...(cmdReceiptId ? { cmdReceiptId } : {}),
+        ...(orgId ? { orgId } : {}),
+        ...(row['forbidden'] === true ? { forbidden: true } : {}),
+      });
+    }
+  } else if (typeof data['journalEntryId'] === 'string' && data['journalEntryId']) {
+    candidates.push({
+      journalEntryId: data['journalEntryId'],
+      ...(topBook ? { bookCode: topBook } : {}),
+      ...(topGroup ? { postingGroupId: topGroup } : {}),
+      ...(topReceipt ? { cmdReceiptId: topReceipt } : {}),
+      ...(topOrg ? { orgId: topOrg } : {}),
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      status: 'not_found',
+      entries: [],
+      journalEntryId: null,
+      ...(topGroup ? { postingGroupId: topGroup } : {}),
+      ...(topReceipt ? { cmdReceiptId: topReceipt } : {}),
+      ...(isLegacy ? { legacyResponse: true } : {}),
+      reason: 'Запись журнала пока не найдена.',
+    };
+  }
+
+  let scopeMismatch = false;
+  let blockedByBookAuth = false;
+  const visible: JournalEntryRef[] = [];
+  const allowed = options?.allowedBooks ? new Set(options.allowedBooks) : null;
+  for (const item of candidates) {
+    if (options?.expectedOrgId && item.orgId && item.orgId !== options.expectedOrgId) {
+      scopeMismatch = true;
+      continue;
+    }
+    if (options?.expectedReceiptId && item.cmdReceiptId && item.cmdReceiptId !== options.expectedReceiptId) {
+      scopeMismatch = true;
+      continue;
+    }
+    if (item.forbidden === true) {
+      blockedByBookAuth = true;
+      continue;
+    }
+    if (allowed && item.bookCode && !allowed.has(item.bookCode)) {
+      blockedByBookAuth = true;
+      scopeMismatch = true;
+      continue;
+    }
+    if (options?.bookCode && item.bookCode && item.bookCode !== options.bookCode) {
+      scopeMismatch = true;
+      continue;
+    }
+    // Legacy single-entry response without bookCode cannot be attributed to a specific selected book.
+    if (options?.bookCode && !item.bookCode && !isLegacy) {
+      scopeMismatch = true;
+      continue;
+    }
+    visible.push(item);
+  }
+
+  if (visible.length === 0) {
+    if (blockedByBookAuth) {
+      return {
+        status: 'forbidden',
+        entries: [],
+        journalEntryId: null,
+        errorCode: 'aifina.authz.book_forbidden',
+        reason: 'Нет полномочий для просмотра записей выбранной книги.',
+        ...(topGroup ? { postingGroupId: topGroup } : {}),
+        ...(topReceipt ? { cmdReceiptId: topReceipt } : {}),
+        ...(isLegacy ? { legacyResponse: true } : {}),
+        ...(scopeMismatch ? { scopeMismatch: true } : {}),
+      };
+    }
+    return {
+      status: 'not_found',
+      entries: [],
+      journalEntryId: null,
+      reason: scopeMismatch
+        ? 'Записи для выбранной книги или квитанции не найдены.'
+        : 'Запись журнала не найдена.',
+      ...(topGroup ? { postingGroupId: topGroup } : {}),
+      ...(topReceipt ? { cmdReceiptId: topReceipt } : {}),
+      ...(isLegacy ? { legacyResponse: true } : {}),
+      ...(scopeMismatch ? { scopeMismatch: true } : {}),
+    };
+  }
+
+  const first = visible[0]!;
+  const resolvedGroup = topGroup ?? first.postingGroupId;
+  const resolvedReceipt = topReceipt ?? first.cmdReceiptId;
+  return {
+    status: 'found',
+    entries: visible,
+    journalEntryId: first.journalEntryId,
+    ...(resolvedGroup ? { postingGroupId: resolvedGroup } : {}),
+    ...(resolvedReceipt ? { cmdReceiptId: resolvedReceipt } : {}),
+    ...(isLegacy ? { legacyResponse: true } : {}),
+    ...(scopeMismatch ? { scopeMismatch: true } : {}),
+  };
+}
+
+export function classifyJournalReadError(error: unknown): JournalReadResult {
+  if (error instanceof HttpProblem) {
+    if (error.status === 401 || error.status === 403) {
+      return {
+        status: 'forbidden',
+        entries: [],
+        journalEntryId: null,
+        ...(error.requestId ? { requestId: error.requestId } : {}),
+        errorCode: error.code || `HTTP ${error.status}`,
+        reason: 'Нет полномочий для чтения журнала.',
+      };
+    }
+    if (error.status === 404) {
+      return {
+        status: 'not_found',
+        entries: [],
+        journalEntryId: null,
+        ...(error.requestId ? { requestId: error.requestId } : {}),
+        errorCode: error.code || 'HTTP 404',
+        reason: 'Запись журнала не найдена.',
+      };
+    }
+    return {
+      status: 'unavailable',
+      entries: [],
+      journalEntryId: null,
+      ...(error.requestId ? { requestId: error.requestId } : {}),
+      errorCode: error.code || `HTTP ${error.status}`,
+      reason: 'Не удалось прочитать журнал. Повторите только чтение записей.',
+    };
+  }
+  return {
+    status: 'unavailable',
+    entries: [],
+    journalEntryId: null,
+    errorCode: 'aifina.transport.network_unavailable',
+    reason: 'Ответ журнала потерян. Квитанция сохранена — повторите только чтение записей.',
+  };
+}
+
 export const personaTransport:PersonaTransport={
   shell:signal=>request('ui/shell',undefined,undefined,signal),
   activate:async(role,signal)=>{await request('personas/activate',{targetPersona:role},crypto.randomUUID(),signal);},
@@ -197,15 +443,54 @@ export const personaTransport:PersonaTransport={
       ...(receipt.data.orgId!==undefined?{orgId:receipt.data.orgId}:{}),
       ...(receipt.data.revision!==undefined?{revision:receipt.data.revision}:{}),
     };
-    if(ack.aggregateId===d.id && ack.cmdReceiptId){
-      const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(d.id)).catch(()=>null);
-      if(linked)ack.journalEntryId=linked.journalEntryId;
+    const matchesTarget = ack.aggregateId===d.id
+      && Boolean(ack.cmdReceiptId)
+      && (ack.orgId===undefined || ack.orgId===d.orgId)
+      && (ack.revision===undefined || ack.revision===d.revision);
+    if(!matchesTarget){
+      ack.foreignReceipt=true;
+      return ack;
+    }
+    const read=await personaTransport.readJournalGroup!(d.id,{
+      expectedOrgId:d.orgId,
+      expectedReceiptId:ack.cmdReceiptId,
+    });
+    ack.journalReadStatus=read.status;
+    ack.journalEntries=read.entries;
+    if(read.postingGroupId)ack.journalPostingGroupId=read.postingGroupId;
+    if(read.requestId)ack.journalRequestId=read.requestId;
+    if(read.errorCode)ack.journalErrorCode=read.errorCode;
+    if(read.reason && read.status!=='found')ack.journalReason=read.reason;
+    if(read.status==='found' || (read.status==='not_found' && read.legacyResponse && !read.scopeMismatch)){
+      ack.journalEntryId=read.journalEntryId;
     }
     return ack;
   },
+  readJournalGroup:async (docId,options)=>{
+    if(options?.canReadJournal===false){
+      return parseJournalLookupResponse(null,options);
+    }
+    try{
+      const raw=await request<unknown>(
+        'ui/screens/studio.journal?after='+encodeURIComponent(docId),
+        undefined,
+        undefined,
+        options?.signal,
+      );
+      return parseJournalLookupResponse(raw,options);
+    }catch(e){
+      return classifyJournalReadError(e);
+    }
+  },
   lookupJournal:async (docId,signal)=>{
-    const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal);
-    return linked.journalEntryId ?? null;
+    const raw=await request<unknown>(
+      'ui/screens/studio.journal?after='+encodeURIComponent(docId),
+      undefined,
+      undefined,
+      signal,
+    );
+    const parsed=parseJournalLookupResponse(raw);
+    return parsed.status==='found'?parsed.journalEntryId:null;
   },
   loadForecastSnapshot:async (query,signal)=>{
     const qs=buildForecastQueryString(query);
@@ -257,12 +542,19 @@ export const personaTransport:PersonaTransport={
   },
   reconcilePost:async (docId,_expectedRevision,_idempotencyKey,signal)=>{
     try{
-      const linked=await request<{journalEntryId:string|null}>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
+      const raw=await request<unknown>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
         if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
         return null;
       });
-      if(linked?.journalEntryId){
-        return {outcome:'posted',journalEntryId:linked.journalEntryId};
+      if(raw){
+        const parsed=parseJournalLookupResponse(raw);
+        if(parsed.status==='found' && parsed.journalEntryId){
+          return {
+            outcome:'posted',
+            journalEntryId:parsed.journalEntryId,
+            ...(parsed.cmdReceiptId?{cmdReceiptId:parsed.cmdReceiptId}:{}),
+          };
+        }
       }
       const page=await request<Page>('ui/screens/studio.chief_workbench?after='+encodeURIComponent('='+docId),undefined,undefined,signal);
       validateUiSchemaCatalog(page.screen.document.schemaJson);

@@ -1,0 +1,254 @@
+// @vitest-environment happy-dom
+import {createApp, nextTick} from 'vue';
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import TrialBalance, {type OsvRow} from './TrialBalance.vue';
+
+function money(minor: string, currency = 'RUB') {
+  return {minor, currency};
+}
+
+function makeRows(count: number, offset = 0, targetPos = 81): OsvRow[] {
+  return Array.from({length: count}, (_, i) => {
+    const pos = offset + i + 1;
+    const accountId = `acc_01J000000000000000000${String(pos).padStart(5, '0')}`;
+    const isTarget = pos === targetPos;
+    const turnover = isTarget ? '34050' : '100';
+    return {
+      accountId,
+      sortKey: `wm1/2026-10-01/2026-10-31/0/RSBU/RUB/${accountId}`,
+      turnoverDr: money(turnover),
+      turnoverCr: money('0'),
+      closingDr: money(turnover),
+      closingCr: money('0'),
+      debitToken: `tok_dr_${pos}`,
+      creditToken: `tok_cr_${pos}`,
+    };
+  });
+}
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {'content-type': 'application/json', ...headers},
+  });
+}
+
+const ACC_81 = `acc_01J00000000000000000000081`;
+
+describe('F13 TrialBalance paged OSV v2 and drilldown return (K13, K14)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports legacy v1 limit=80 failure and loads 80 + 80 + 1 = 161 rows in v2 with row 81 = 340,50 RUB', async () => {
+    // 1) Legacy v1 rejects 81 rows.
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(
+      {code: 'aifina.analytics.invalid_report', detail: 'report exceeds requested limit (81 > 80); switch to pageVersion "v2"'},
+      422,
+      {'x-request-id': 'req_osv_v1_81'},
+    )));
+    const host1 = document.createElement('div');
+    document.body.append(host1);
+    const app1 = createApp(TrialBalance, {
+      pageVersion: 'v1',
+      initialBookCode: 'RSBU',
+      initialCurrency: 'RUB',
+      initialStart: '2026-10-01',
+      initialEnd: '2026-10-31',
+    });
+    app1.mount(host1);
+    try {
+      host1.querySelector<HTMLButtonElement>('[data-af-osv-submit]')!.click();
+      await vi.waitFor(() => {
+        expect(host1.querySelector('[data-af-osv-error="legacy_limit"]')?.textContent).toContain('80');
+      });
+    } finally {
+      app1.unmount();
+      host1.remove();
+    }
+
+    // 2) Paged v2 loads 80 + 80 + 1 = 161 rows with cursor chaining.
+    const allRows = makeRows(161, 0, 81);
+    const cursorsSeen: (string | undefined)[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { cursor?: string; filters: { pageVersion?: string } };
+      expect(body.filters.pageVersion).toBe('v2');
+      cursorsSeen.push(body.cursor);
+      const slice = !body.cursor
+        ? {rows: allRows.slice(0, 80), nextCursor: 'cur_80'}
+        : body.cursor === 'cur_80'
+          ? {rows: allRows.slice(80, 160), nextCursor: 'cur_160'}
+          : {rows: allRows.slice(160, 161), nextCursor: null};
+      return jsonResponse({
+        data: {
+          pinnedWatermark: '101',
+          pageVersion: 'v2',
+          bookCode: 'RSBU',
+          currency: 'RUB',
+          period: {start: '2026-10-01', end: '2026-10-31'},
+          totalRows: 161,
+          rows: slice.rows,
+          totals: {
+            openingDr: money('0'),
+            openingCr: money('0'),
+            turnoverDr: money('50050'),
+            turnoverCr: money('0'),
+            closingDr: money('50050'),
+            closingCr: money('0'),
+          },
+        },
+        meta: {nextCursor: slice.nextCursor},
+      });
+    }));
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(TrialBalance, {
+      initialBookCode: 'RSBU',
+      initialCurrency: 'RUB',
+      initialStart: '2026-10-01',
+      initialEnd: '2026-10-31',
+    });
+    app.mount(host);
+    try {
+      host.querySelector<HTMLButtonElement>('[data-af-osv-submit]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(80);
+      });
+      host.querySelector<HTMLButtonElement>('[data-af-osv-load-all]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(161);
+      });
+      expect(cursorsSeen).toEqual([undefined, 'cur_80', 'cur_160']);
+      const row81 = host.querySelector(`[data-af-osv-row="${ACC_81}"]`)!;
+      expect(row81.textContent).toContain('340,50 RUB');
+      expect(host.querySelector('[data-af-osv-meta]')?.textContent).toContain('161 из 161');
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it('drills from row 81 debit side to document, restores same snapshot, marks updated snapshot, and hides detail on 403 (K14)', async () => {
+    const allRows = makeRows(161, 0, 81);
+    let watermark = '101';
+    let denyReturn = false;
+    const drillPayloads: Record<string, unknown>[] = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        viewKey: string;
+        cursor?: string;
+        filters: Record<string, unknown>;
+      };
+      if (denyReturn) {
+        return jsonResponse({code: 'aifina.authz.forbidden'}, 403, {'x-request-id': 'req_osv_403'});
+      }
+      if (body.viewKey === 'reports.drilldown') {
+        drillPayloads.push(body.filters);
+        return jsonResponse({
+          data: {
+            pinnedWatermark: watermark,
+            rows: [{
+              lineId: 'ln_1',
+              entryId: 'jrn_01J00000000000000000000081',
+              documentId: 'doc_01J00000000000000000000081',
+              accountId: ACC_81,
+              occurredOn: '2026-10-15',
+              side: 'debit',
+              amount: money('34050'),
+            }],
+          },
+          meta: {nextCursor: null},
+        });
+      }
+      const slice = !body.cursor
+        ? {rows: allRows.slice(0, 80), nextCursor: 'cur_80'}
+        : body.cursor === 'cur_80'
+          ? {rows: allRows.slice(80, 160), nextCursor: 'cur_160'}
+          : {rows: allRows.slice(160, 161), nextCursor: null};
+      return jsonResponse({
+        data: {
+          pinnedWatermark: watermark,
+          pageVersion: 'v2',
+          bookCode: 'RSBU',
+          currency: 'RUB',
+          period: {start: '2026-10-01', end: '2026-10-31'},
+          totalRows: 161,
+          rows: slice.rows,
+        },
+        meta: {nextCursor: slice.nextCursor},
+      });
+    }));
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const onOpenDocument = vi.fn();
+    const app = createApp(TrialBalance, {
+      initialBookCode: 'RSBU',
+      initialCurrency: 'RUB',
+      initialStart: '2026-10-01',
+      initialEnd: '2026-10-31',
+      onOpenDocument,
+    });
+    app.mount(host);
+    try {
+      host.querySelector<HTMLButtonElement>('[data-af-osv-submit]')!.click();
+      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(80));
+      host.querySelector<HTMLButtonElement>('[data-af-osv-next]')!.click();
+      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(160));
+
+      // Drill into row 81 debit side -> verify strict Filters (no unknown `side` field).
+      host.querySelector<HTMLButtonElement>(`[data-af-osv-drill="${ACC_81}:debit"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-osv-drilldown]')).toBeTruthy());
+      expect(drillPayloads[0]).toEqual({
+        bookCode: 'RSBU',
+        currency: 'RUB',
+        period: {start: '2026-10-01', end: '2026-10-31'},
+        accountId: ACC_81,
+        pinnedWatermark: '101',
+        token: 'tok_dr_81',
+      });
+
+      // Open document -> emit event and show document view.
+      host.querySelector<HTMLButtonElement>('[data-af-osv-open-doc="doc_01J00000000000000000000081"]')!.click();
+      await nextTick();
+      expect(onOpenDocument).toHaveBeenCalledWith('doc_01J00000000000000000000081', {
+        accountId: ACC_81,
+        entryId: 'jrn_01J00000000000000000000081',
+        bookCode: 'RSBU',
+        side: 'debit',
+      });
+
+      // 1) Return on SAME snapshot -> restores row 81 highlight and period.
+      host.querySelector<HTMLButtonElement>('[data-af-osv-return]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(`[data-af-osv-row="${ACC_81}"][data-af-osv-highlighted="true"]`)).toBeTruthy();
+      });
+      expect(host.querySelector('[data-af-osv-notice]')?.textContent).toContain('Восстановлена позиция');
+
+      // 2) Return after snapshot change -> re-locates row 81 with update notice.
+      watermark = '202';
+      host.querySelector<HTMLButtonElement>(`[data-af-osv-drill="${ACC_81}:debit"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-osv-drilldown]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-osv-return]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-osv-notice]')?.textContent).toContain('Снимок отчёта обновлён (202)');
+      });
+      expect(host.querySelector(`[data-af-osv-row="${ACC_81}"][data-af-osv-highlighted="true"]`)).toBeTruthy();
+
+      // 3) Return after access revocation (403) -> hides all restricted rows and drilldown data!
+      denyReturn = true;
+      host.querySelector<HTMLButtonElement>(`[data-af-osv-drill="${ACC_81}:debit"]`)!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-osv-error="forbidden"]')?.textContent).toContain('req_osv_403');
+      });
+      expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(0);
+      expect(host.querySelector('[data-af-osv-drilldown]')).toBeNull();
+      expect(host.textContent).not.toContain('340,50 RUB');
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+});

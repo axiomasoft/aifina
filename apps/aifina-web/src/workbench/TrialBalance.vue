@@ -1,66 +1,592 @@
 <script setup lang="ts">
-import {ref,shallowRef,onBeforeUnmount} from 'vue';
+import {computed, nextTick, onBeforeUnmount, ref, shallowRef} from 'vue';
 import {request} from '../shell/personaTransport';
 import {canonicalBody} from '../transport/canonicalBody';
 import {bff} from '../transport/bffClient';
-import {formatMoneyMinor,type WireMoney} from '../money/wireMoney';
+import {HttpProblem, isJsonContentType} from '../transport/http';
+import {formatMoneyMinor, type WireMoney} from '../money/wireMoney';
 
-type Report={rows:{accountId:string;turnoverDr:WireMoney;turnoverCr:WireMoney}[];pinnedWatermark:string};
-const bookCode=ref(''),currency=ref(''),start=ref(''),end=ref('');
-const busy=ref(false),error=ref(''),report=shallowRef<Report>();
-const controller=new AbortController();
-onBeforeUnmount(()=>controller.abort());
-let query:object;
-async function run(format?:'pdf'|'xlsx') {
-  if(busy.value)return;
-  busy.value=true;
-  error.value='';
-  try {
-    if(!format){
-      report.value=undefined;
-      const filters={bookCode:bookCode.value,currency:currency.value,period:{start:start.value,end:end.value}};
-      const body={viewKey:'reports.osv',limit:80,filters};
-      const {data}=await request<{data:Report}>('reports/query',body,undefined,controller.signal);
-      query={...body,filters:{...filters,pinnedWatermark:data.pinnedWatermark}};
-      report.value=data;
-    } else {
-      const response=await bff.request('/api/v1/reports/export/'+format,{method:'POST',
-        signal:controller.signal,body:canonicalBody(query),
-        headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()}});
-      const blob=await response.blob();
-      if(controller.signal.aborted)return;
-      const link=document.createElement('a');
-      link.href=URL.createObjectURL(blob);
-      link.download='ОСВ.'+format;
-      link.click();
-      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+export type OsvSide = 'debit' | 'credit';
+export type OsvRow = {
+  accountId: string;
+  sortKey?: string;
+  offBalance?: boolean;
+  openingDr?: WireMoney;
+  openingCr?: WireMoney;
+  turnoverDr: WireMoney;
+  turnoverCr: WireMoney;
+  closingDr?: WireMoney;
+  closingCr?: WireMoney;
+  debitToken?: string;
+  creditToken?: string;
+  warning?: string;
+};
+export type OsvTotals = {
+  openingDr: WireMoney;
+  openingCr: WireMoney;
+  turnoverDr: WireMoney;
+  turnoverCr: WireMoney;
+  closingDr: WireMoney;
+  closingCr: WireMoney;
+};
+type OsvReport = {
+  rows: OsvRow[];
+  pinnedWatermark: string;
+  pageVersion?: string;
+  bookCode?: string;
+  currency?: string;
+  period?: { start: string; end: string };
+  totalRows?: string | bigint;
+  totals?: OsvTotals;
+  offBalanceTotals?: OsvTotals;
+};
+type OsvMeta = Omit<OsvReport, 'rows' | 'totalRows'> & {
+  rowCount?: string;
+};
+type QueryEnvelope<T> = {
+  data: T;
+  meta?: { nextCursor?: string | null; requestId?: string };
+};
+type DrilldownLine = {
+  lineId?: string;
+  entryId: string;
+  documentId: string;
+  accountId: string;
+  occurredOn?: string;
+  side: string;
+  amount: WireMoney;
+};
+type SavedOsvAnchor = {
+  bookCode: string;
+  currency: string;
+  start: string;
+  end: string;
+  accountId: string;
+  side: OsvSide;
+  sortKey?: string;
+  pageIndex: number;
+  pinnedWatermark: string;
+};
+
+const PAGE_LIMIT = 80;
+const props = withDefaults(defineProps<{
+  pageVersion?: 'v1' | 'v2';
+  initialBookCode?: string;
+  initialCurrency?: string;
+  initialStart?: string;
+  initialEnd?: string;
+}>(), {
+  pageVersion: 'v2',
+  initialBookCode: '',
+  initialCurrency: '',
+  initialStart: '',
+  initialEnd: '',
+});
+
+const emit = defineEmits<{
+  openDocument: [documentId: string, context: { accountId: string; entryId: string; bookCode: string; side: OsvSide }];
+}>();
+
+const bookCode = ref(props.initialBookCode);
+const currency = ref(props.initialCurrency);
+const start = ref(props.initialStart);
+const end = ref(props.initialEnd);
+
+const busy = ref(false);
+const error = ref('');
+const errorKind = ref<'none' | 'forbidden' | 'legacy_limit' | 'snapshot_changed' | 'generic'>('none');
+const supportRequestId = ref('');
+const notice = ref('');
+
+const reportMeta = shallowRef<OsvMeta | undefined>();
+const rows = shallowRef<OsvRow[]>([]);
+const nextCursor = ref<string | null>(null);
+const loadedPages = ref(0);
+const seenKeys = new Set<string>();
+
+const viewMode = ref<'osv' | 'drilldown' | 'document'>('osv');
+const savedAnchor = shallowRef<SavedOsvAnchor | undefined>();
+const highlightedAccountId = ref('');
+const drilldownLines = shallowRef<DrilldownLine[]>([]);
+const activeDocument = shallowRef<{ documentId: string; entryId: string; occurredOn?: string; amount?: WireMoney } | undefined>();
+const returnFocusBtn = ref<HTMLButtonElement | null>(null);
+
+const controller = new AbortController();
+onBeforeUnmount(() => controller.abort());
+
+const hasReport = computed(() => reportMeta.value !== undefined);
+const canLoadMore = computed(() => nextCursor.value !== null);
+
+function clearRestrictedData() {
+  reportMeta.value = undefined;
+  rows.value = [];
+  nextCursor.value = null;
+  loadedPages.value = 0;
+  seenKeys.clear();
+  drilldownLines.value = [];
+  activeDocument.value = undefined;
+  highlightedAccountId.value = '';
+  viewMode.value = 'osv';
+}
+
+function setError(kind: typeof errorKind.value, msg: string, reqId = '') {
+  errorKind.value = kind;
+  error.value = msg;
+  supportRequestId.value = reqId;
+}
+
+function clearFeedback() {
+  errorKind.value = 'none';
+  error.value = '';
+  supportRequestId.value = '';
+  notice.value = '';
+}
+
+function handleQueryError(err: unknown) {
+  if (err instanceof HttpProblem) {
+    if (err.status === 403 || err.status === 401) {
+      clearRestrictedData();
+      setError('forbidden', 'Доступ к отчёту или детализации отозван. Закрытые данные скрыты.', err.requestId);
+      return;
     }
-  } catch {error.value='Не удалось получить отчёт. Проверьте параметры и повторите.';}
-  finally {busy.value=false;}
+    if (err.status === 422 && props.pageVersion === 'v1') {
+      setError(
+        'legacy_limit',
+        'Превышен лимит старой версии отчёта (80 строк). Переключитесь на постраничный режим v2.',
+        err.requestId,
+      );
+      return;
+    }
+    setError('generic', 'Не удалось получить отчёт. Проверьте параметры и повторите.', err.requestId);
+    return;
+  }
+  setError('generic', 'Не удалось получить отчёт. Проверьте параметры и повторите.');
+}
+
+function baseFilters() {
+  return {
+    bookCode: bookCode.value,
+    currency: currency.value,
+    period: {start: start.value, end: end.value},
+    pageVersion: props.pageVersion,
+  };
+}
+
+function rowKey(row: OsvRow): string {
+  return row.sortKey && row.sortKey.length > 0 ? row.sortKey : row.accountId;
+}
+
+function readRowCount(raw: unknown): string | undefined {
+  if (typeof raw === 'bigint' && raw >= 0n) return raw.toString();
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return String(raw);
+  if (typeof raw === 'string' && /^[0-9]+$/.test(raw)) return raw;
+  return undefined;
+}
+
+function appendPage(page: OsvReport, cursorOut: string | null, reset: boolean): boolean {
+  const pageCount = readRowCount((page as Record<string, unknown>)['totalRows']);
+  if (reset) {
+    seenKeys.clear();
+    rows.value = [];
+    loadedPages.value = 0;
+    reportMeta.value = {
+      pinnedWatermark: page.pinnedWatermark,
+      ...(page.pageVersion ? {pageVersion: page.pageVersion} : {}),
+      ...(page.bookCode ? {bookCode: page.bookCode} : {}),
+      ...(page.currency ? {currency: page.currency} : {}),
+      ...(page.period ? {period: page.period} : {}),
+      ...(pageCount !== undefined ? {rowCount: pageCount} : {}),
+      ...(page.totals ? {totals: page.totals} : {}),
+      ...(page.offBalanceTotals ? {offBalanceTotals: page.offBalanceTotals} : {}),
+    };
+  } else if (reportMeta.value) {
+    if (page.pinnedWatermark !== reportMeta.value.pinnedWatermark) {
+      setError(
+        'snapshot_changed',
+        'Снимок отчёта изменился между страницами. Сформируйте ОСВ заново.',
+      );
+      return false;
+    }
+    if (
+      (page.bookCode && reportMeta.value.bookCode && page.bookCode !== reportMeta.value.bookCode)
+      || (page.currency && reportMeta.value.currency && page.currency !== reportMeta.value.currency)
+      || (pageCount !== undefined && reportMeta.value.rowCount !== undefined && pageCount !== reportMeta.value.rowCount)
+    ) {
+      setError(
+        'snapshot_changed',
+        'Состав или валюта отчёта изменились между страницами. Сформируйте ОСВ заново.',
+      );
+      return false;
+    }
+  }
+
+  const next = [...rows.value];
+  for (const r of page.rows) {
+    const key = rowKey(r);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    next.push(r);
+  }
+  rows.value = next;
+  loadedPages.value += 1;
+  nextCursor.value = cursorOut;
+  return true;
+}
+
+async function fetchOsvPage(cursor?: string | null): Promise<QueryEnvelope<OsvReport>> {
+  const body: Record<string, unknown> = {
+    viewKey: 'reports.osv',
+    limit: PAGE_LIMIT,
+    filters: baseFilters(),
+  };
+  if (cursor) body['cursor'] = cursor;
+  return request<QueryEnvelope<OsvReport>>('reports/query', body, undefined, controller.signal);
+}
+
+async function run(format?: 'pdf' | 'xlsx') {
+  if (busy.value) return;
+  busy.value = true;
+  clearFeedback();
+  try {
+    if (!format) {
+      viewMode.value = 'osv';
+      drilldownLines.value = [];
+      activeDocument.value = undefined;
+      highlightedAccountId.value = '';
+      const env = await fetchOsvPage(null);
+      appendPage(env.data, env.meta?.nextCursor ?? null, true);
+    } else {
+      if (!reportMeta.value) return;
+      const exportBody = {
+        viewKey: 'reports.osv',
+        limit: PAGE_LIMIT,
+        filters: {
+          ...baseFilters(),
+          pinnedWatermark: reportMeta.value.pinnedWatermark,
+        },
+      };
+      const response = await bff.request('/api/v1/reports/export/' + format, {
+        method: 'POST',
+        signal: controller.signal,
+        body: canonicalBody(exportBody),
+        headers: {'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID()},
+      });
+      if (isJsonContentType(response.headers.get('content-type'))) {
+        throw HttpProblem.unexpectedContentType(response.status);
+      }
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'ОСВ.' + format;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+  } catch (err) {
+    handleQueryError(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function loadNextPage() {
+  if (busy.value || !nextCursor.value) return;
+  busy.value = true;
+  clearFeedback();
+  try {
+    const env = await fetchOsvPage(nextCursor.value);
+    appendPage(env.data, env.meta?.nextCursor ?? null, false);
+  } catch (err) {
+    handleQueryError(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function loadAllPages(maxPages = 25): Promise<boolean> {
+  if (busy.value) return false;
+  busy.value = true;
+  clearFeedback();
+  try {
+    let steps = 0;
+    while (nextCursor.value && steps < maxPages) {
+      const env = await fetchOsvPage(nextCursor.value);
+      if (!appendPage(env.data, env.meta?.nextCursor ?? null, false)) return false;
+      steps += 1;
+    }
+    return true;
+  } catch (err) {
+    handleQueryError(err);
+    return false;
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function openDrilldown(row: OsvRow, side: OsvSide) {
+  if (busy.value || !reportMeta.value) return;
+  busy.value = true;
+  clearFeedback();
+  const anchor: SavedOsvAnchor = {
+    bookCode: reportMeta.value.bookCode ?? bookCode.value,
+    currency: reportMeta.value.currency ?? currency.value,
+    start: reportMeta.value.period?.start ?? start.value,
+    end: reportMeta.value.period?.end ?? end.value,
+    accountId: row.accountId,
+    side,
+    ...(row.sortKey ? {sortKey: row.sortKey} : {}),
+    pageIndex: loadedPages.value,
+    pinnedWatermark: reportMeta.value.pinnedWatermark,
+  };
+  savedAnchor.value = anchor;
+  highlightedAccountId.value = row.accountId;
+
+  const token = side === 'debit' ? row.debitToken : row.creditToken;
+  // Strictly match Filters (deny_unknown_fields on backend: no extra `side` field).
+  const filters: Record<string, unknown> = {
+    bookCode: anchor.bookCode,
+    currency: anchor.currency,
+    period: {start: anchor.start, end: anchor.end},
+    accountId: anchor.accountId,
+    pinnedWatermark: anchor.pinnedWatermark,
+  };
+  if (token) filters['token'] = token;
+
+  try {
+    const env = await request<QueryEnvelope<{ rows: DrilldownLine[] }>>(
+      'reports/query',
+      {
+        viewKey: token ? 'reports.drilldown' : 'reports.card',
+        limit: PAGE_LIMIT,
+        filters,
+      },
+      undefined,
+      controller.signal,
+    );
+    drilldownLines.value = env.data.rows ?? [];
+    activeDocument.value = undefined;
+    viewMode.value = 'drilldown';
+  } catch (err) {
+    handleQueryError(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function openDocument(line: DrilldownLine) {
+  const anchor = savedAnchor.value;
+  activeDocument.value = {
+    documentId: line.documentId,
+    entryId: line.entryId,
+    ...(line.occurredOn ? {occurredOn: line.occurredOn} : {}),
+    amount: line.amount,
+  };
+  viewMode.value = 'document';
+  if (anchor) {
+    emit('openDocument', line.documentId, {
+      accountId: anchor.accountId,
+      entryId: line.entryId,
+      bookCode: anchor.bookCode,
+      side: anchor.side,
+    });
+  }
+}
+
+async function returnToOsv() {
+  const anchor = savedAnchor.value;
+  if (!anchor) {
+    viewMode.value = 'osv';
+    return;
+  }
+  if (busy.value) return;
+  busy.value = true;
+  clearFeedback();
+
+  // Restore saved criteria before re-verifying snapshot and access.
+  bookCode.value = anchor.bookCode;
+  currency.value = anchor.currency;
+  start.value = anchor.start;
+  end.value = anchor.end;
+
+  try {
+    const first = await fetchOsvPage(null);
+    const snapshotChanged = first.data.pinnedWatermark !== anchor.pinnedWatermark;
+    if (!appendPage(first.data, first.meta?.nextCursor ?? null, true)) {
+      return;
+    }
+
+    // Re-locate the saved account key across subsequent pages on the verified snapshot.
+    let found = rows.value.some(r => r.accountId === anchor.accountId);
+    let steps = 1;
+    while (!found && nextCursor.value && steps < 25) {
+      const nextEnv = await fetchOsvPage(nextCursor.value);
+      if (!appendPage(nextEnv.data, nextEnv.meta?.nextCursor ?? null, false)) {
+        return;
+      }
+      found = rows.value.some(r => r.accountId === anchor.accountId);
+      steps += 1;
+    }
+
+    viewMode.value = 'osv';
+    drilldownLines.value = [];
+    activeDocument.value = undefined;
+
+    if (found) {
+      highlightedAccountId.value = anchor.accountId;
+      notice.value = snapshotChanged
+        ? `Снимок отчёта обновлён (${first.data.pinnedWatermark}): найден счёт ${anchor.accountId}.`
+        : `Восстановлена позиция ${anchor.accountId} (${anchor.side === 'debit' ? 'Дт' : 'Кт'}) в книге ${anchor.bookCode}.`;
+      await nextTick();
+      const targetBtn = returnFocusBtn.value;
+      targetBtn?.focus();
+    } else {
+      highlightedAccountId.value = '';
+      notice.value = `Счёт ${anchor.accountId} отсутствует в новом снимке отчёта (${first.data.pinnedWatermark}). Подстановка другой строки запрещена.`;
+    }
+  } catch (err) {
+    handleQueryError(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function handleFormInput() {
+  clearRestrictedData();
+  clearFeedback();
 }
 </script>
+
 <template>
-  <h2>Оборотно-сальдовая ведомость</h2>
-  <form @submit.prevent="run()" @input="report=undefined">
-    <fieldset :disabled="busy">
-      <label>Книга<input v-model="bookCode" required></label>
-      <label>Валюта<input v-model="currency" required pattern="[A-Z]{3}"></label>
-      <label>С<input v-model="start" type="date" required></label>
-      <label>По<input v-model="end" type="date" required></label>
-      <button>Сформировать ОСВ</button>
-    </fieldset>
-  </form>
-  <p v-if="error" role="alert">{{error}}</p>
-  <template v-if="report">
-    <table><thead><tr><th>Счёт</th><th>Оборот Дт</th><th>Оборот Кт</th></tr></thead>
-      <tbody><tr v-for="(r,i) in report.rows" :key="i">
-        <td>{{r.accountId}}</td><td>{{formatMoneyMinor(r.turnoverDr)}}</td><td>{{formatMoneyMinor(r.turnoverCr)}}</td>
-      </tr></tbody>
-    </table>
-    <button :disabled="busy" @click="run('pdf')">PDF</button>
-    <button :disabled="busy" @click="run('xlsx')">XLSX</button>
-  </template>
+  <section data-af-trial-balance>
+    <h2>Оборотно-сальдовая ведомость</h2>
+    <form @submit.prevent="run()" @input="handleFormInput">
+      <fieldset :disabled="busy">
+        <label>Книга<input v-model="bookCode" required data-af-osv-book></label>
+        <label>Валюта<input v-model="currency" required pattern="[A-Z]{3}" data-af-osv-currency></label>
+        <label>С<input v-model="start" type="date" required data-af-osv-start></label>
+        <label>По<input v-model="end" type="date" required data-af-osv-end></label>
+        <button type="submit" data-af-osv-submit>Сформировать ОСВ</button>
+      </fieldset>
+    </form>
+
+    <p v-if="error" role="alert" :data-af-osv-error="errorKind">
+      {{error}}<template v-if="supportRequestId"> · Код обращения: {{supportRequestId}}</template>
+    </p>
+    <p v-if="notice" role="status" data-af-osv-notice>{{notice}}</p>
+
+    <template v-if="hasReport && viewMode === 'osv'">
+      <p data-af-osv-meta>
+        Книга: {{reportMeta?.bookCode ?? bookCode}} ·
+        Валюта: {{reportMeta?.currency ?? currency}} ·
+        Снимок: {{reportMeta?.pinnedWatermark}} ·
+        Загружено строк: {{rows.length}}<template v-if="reportMeta?.rowCount !== undefined"> из {{reportMeta.rowCount}}</template>
+        <template v-if="reportMeta?.pageVersion"> · {{reportMeta.pageVersion}}</template>
+      </p>
+      <table data-af-osv-table>
+        <thead>
+          <tr>
+            <th>Счёт</th>
+            <th>Оборот Дт</th>
+            <th>Оборот Кт</th>
+            <th v-if="rows.some(r => r.closingDr || r.closingCr)">Кон. сальдо Дт</th>
+            <th v-if="rows.some(r => r.closingDr || r.closingCr)">Кон. сальдо Кт</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="r in rows"
+            :key="rowKey(r)"
+            :data-af-osv-row="r.accountId"
+            :data-af-osv-highlighted="highlightedAccountId === r.accountId ? 'true' : undefined"
+          >
+            <td>{{r.accountId}}</td>
+            <td>
+              <button
+                :ref="el => { if (highlightedAccountId === r.accountId && savedAnchor?.side === 'debit') returnFocusBtn = el as HTMLButtonElement | null; }"
+                type="button"
+                :data-af-osv-drill="`${r.accountId}:debit`"
+                :disabled="busy"
+                @click="openDrilldown(r, 'debit')"
+              >
+                {{formatMoneyMinor(r.turnoverDr)}}
+              </button>
+            </td>
+            <td>
+              <button
+                :ref="el => { if (highlightedAccountId === r.accountId && savedAnchor?.side === 'credit') returnFocusBtn = el as HTMLButtonElement | null; }"
+                type="button"
+                :data-af-osv-drill="`${r.accountId}:credit`"
+                :disabled="busy"
+                @click="openDrilldown(r, 'credit')"
+              >
+                {{formatMoneyMinor(r.turnoverCr)}}
+              </button>
+            </td>
+            <td v-if="rows.some(x => x.closingDr || x.closingCr)">
+              {{r.closingDr ? formatMoneyMinor(r.closingDr) : ''}}
+            </td>
+            <td v-if="rows.some(x => x.closingDr || x.closingCr)">
+              {{r.closingCr ? formatMoneyMinor(r.closingCr) : ''}}
+            </td>
+          </tr>
+        </tbody>
+        <tfoot v-if="reportMeta?.totals" data-af-osv-totals>
+          <tr>
+            <th>Итого</th>
+            <th>{{formatMoneyMinor(reportMeta.totals.turnoverDr)}}</th>
+            <th>{{formatMoneyMinor(reportMeta.totals.turnoverCr)}}</th>
+            <th v-if="rows.some(x => x.closingDr || x.closingCr)">{{formatMoneyMinor(reportMeta.totals.closingDr)}}</th>
+            <th v-if="rows.some(x => x.closingDr || x.closingCr)">{{formatMoneyMinor(reportMeta.totals.closingCr)}}</th>
+          </tr>
+        </tfoot>
+      </table>
+      <div class="af-osv-actions">
+        <button v-if="canLoadMore" type="button" data-af-osv-next :disabled="busy" @click="loadNextPage">
+          Загрузить следующую страницу
+        </button>
+        <button v-if="canLoadMore" type="button" data-af-osv-load-all :disabled="busy" @click="loadAllPages()">
+          Загрузить все страницы
+        </button>
+        <button type="button" data-af-osv-export="pdf" :disabled="busy" @click="run('pdf')">PDF</button>
+        <button type="button" data-af-osv-export="xlsx" :disabled="busy" @click="run('xlsx')">XLSX</button>
+      </div>
+    </template>
+
+    <section v-else-if="viewMode === 'drilldown'" data-af-osv-drilldown>
+      <h3>
+        Проводки по счёту {{savedAnchor?.accountId}}
+        ({{savedAnchor?.side === 'debit' ? 'Дт' : 'Кт'}}, книга {{savedAnchor?.bookCode}})
+      </h3>
+      <button type="button" data-af-osv-return :disabled="busy" @click="returnToOsv">
+        Назад к ОСВ
+      </button>
+      <p v-if="!drilldownLines.length">Движения не найдены.</p>
+      <ul v-else>
+        <li v-for="(line, idx) in drilldownLines" :key="line.lineId ?? `${line.entryId}-${idx}`">
+          <span>{{line.entryId}} · {{line.occurredOn ?? ''}} · {{formatMoneyMinor(line.amount)}}</span>
+          <button
+            type="button"
+            :data-af-osv-open-doc="line.documentId"
+            @click="openDocument(line)"
+          >
+            Открыть документ {{line.documentId}}
+          </button>
+        </li>
+      </ul>
+    </section>
+
+    <section v-else-if="viewMode === 'document' && activeDocument" data-af-osv-document>
+      <h3>Документ {{activeDocument.documentId}}</h3>
+      <p>Проводка: {{activeDocument.entryId}} · Счёт: {{savedAnchor?.accountId}} · Книга: {{savedAnchor?.bookCode}}</p>
+      <p v-if="activeDocument.amount">Сумма: {{formatMoneyMinor(activeDocument.amount)}}</p>
+      <button type="button" data-af-osv-return :disabled="busy" @click="returnToOsv">
+        Назад к ОСВ
+      </button>
+    </section>
+  </section>
 </template>
 <style scoped>
 td,th {padding:8px 20px; text-align:right; font-variant-numeric:tabular-nums}
+tr[data-af-osv-highlighted="true"] {outline:2px solid currentColor}
+.af-osv-actions {display:flex; flex-wrap:wrap; gap:8px; margin-top:8px}
 </style>

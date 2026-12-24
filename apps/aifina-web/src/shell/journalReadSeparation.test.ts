@@ -1,0 +1,241 @@
+// @vitest-environment happy-dom
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {
+  parseJournalLookupResponse,
+  classifyJournalReadError,
+  personaTransport,
+  type Draft,
+} from './personaTransport';
+import {HttpProblem} from '../transport/http';
+
+const DOC_1 = 'doc_01J00000000000000000000001';
+const ORG_1 = 'org_01J00000000000000000000001';
+const ORG_2 = 'org_01J00000000000000000000002';
+const CMD_1 = 'cmd_01J00000000000000000000001';
+const CMD_2 = 'cmd_01J00000000000000000000002';
+const GRP_1 = 'jrn_01J00000000000000000000001';
+const JRN_RSBU = 'jrn_01J00000000000000000000011';
+const JRN_MGMT = 'jrn_01J00000000000000000000012';
+
+function makeDraft(): Draft {
+  return {
+    id: DOC_1,
+    orgId: ORG_1,
+    cmdId: CMD_1,
+    revision: 1,
+    idempotencyKey: 'idem-f11b-34050',
+    date: '2026-10-15',
+    number: 'PRI-001',
+    ocrBoxes: [],
+    lines: [
+      {id: 'ln_1', amount: {minor: '10000', currency: 'RUB'}},
+      {id: 'ln_2', amount: {minor: '24050', currency: 'RUB'}},
+    ],
+    resources: {},
+  };
+}
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {'content-type': 'application/json', ...headers},
+  });
+}
+
+describe('F11b journal read separation and multi-book scoping (K9, K12)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps confirmed post receipt when journal read fails with 503 and retries only read', async () => {
+    let postCalls = 0;
+    let journalCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/post')) {
+        postCalls += 1;
+        return jsonResponse({
+          data: {aggregateId: DOC_1, orgId: ORG_1, revision: 1},
+          meta: {cmdReceiptId: CMD_1},
+        });
+      }
+      if (target.includes('studio.journal')) {
+        journalCalls += 1;
+        if (journalCalls === 1) {
+          return jsonResponse(
+            {code: 'aifina.infra.network_unavailable', retryable: true},
+            503,
+            {'x-request-id': 'req_jrn_lost_1'},
+          );
+        }
+        return jsonResponse({
+          postingGroupId: GRP_1,
+          cmdReceiptId: CMD_1,
+          orgId: ORG_1,
+          entries: [
+            {journalEntryId: JRN_RSBU, bookCode: 'RSBU'},
+            {journalEntryId: JRN_MGMT, bookCode: 'MGMT'},
+          ],
+        });
+      }
+      throw new Error(`Unexpected URL: ${target}`);
+    }));
+
+    const ack = await personaTransport.post(makeDraft());
+    expect(postCalls).toBe(1);
+    expect(journalCalls).toBe(1);
+    expect(ack.aggregateId).toBe(DOC_1);
+    expect(ack.cmdReceiptId).toBe(CMD_1);
+    expect(ack.journalReadStatus).toBe('unavailable');
+    expect(ack.journalRequestId).toBe('req_jrn_lost_1');
+    expect(ack.journalEntryId).toBeUndefined();
+    expect(ack.journalEntries).toEqual([]);
+
+    // Retry ONLY the journal read; POST count must stay at 1.
+    const retry = await personaTransport.readJournalGroup!(DOC_1, {
+      expectedOrgId: ORG_1,
+      expectedReceiptId: CMD_1,
+    });
+    expect(postCalls).toBe(1);
+    expect(journalCalls).toBe(2);
+    expect(retry.status).toBe('found');
+    expect(retry.postingGroupId).toBe(GRP_1);
+    expect(retry.entries.map(e => e.journalEntryId)).toEqual([JRN_RSBU, JRN_MGMT]);
+  });
+
+  it('distinguishes 403 forbidden (with support requestId) from missing record (404 / null)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/post')) {
+        return jsonResponse({
+          data: {aggregateId: DOC_1, orgId: ORG_1, revision: 1},
+          meta: {cmdReceiptId: CMD_1},
+        });
+      }
+      return jsonResponse(
+        {code: 'aifina.authz.forbidden'},
+        403,
+        {'x-request-id': 'req_jrn_403'},
+      );
+    }));
+
+    const ack = await personaTransport.post(makeDraft());
+    expect(ack.cmdReceiptId).toBe(CMD_1);
+    expect(ack.journalReadStatus).toBe('forbidden');
+    expect(ack.journalRequestId).toBe('req_jrn_403');
+    expect(ack.journalErrorCode).toBe('aifina.authz.forbidden');
+    expect(ack.journalEntryId).toBeUndefined();
+
+    // Missing record is explicitly not_found, distinct from forbidden.
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      jsonResponse({journalEntryId: null}),
+    ));
+    const missing = await personaTransport.readJournalGroup!(DOC_1);
+    expect(missing.status).toBe('not_found');
+    expect(missing.legacyResponse).toBe(true);
+    expect(missing.journalEntryId).toBeNull();
+    expect(missing.status).not.toBe('forbidden');
+
+    const classified404 = classifyJournalReadError(
+      await HttpProblem.from(jsonResponse({code: 'aifina.docs.not_found'}, 404, {'x-request-id': 'req_404'})),
+    );
+    expect(classified404.status).toBe('not_found');
+    expect(classified404.requestId).toBe('req_404');
+  });
+
+  it('does not leak journal entries on foreign receipt (mismatched orgId/aggregateId/revision)', async () => {
+    const journalSpy = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target.includes('/post')) {
+        return jsonResponse({
+          data: {aggregateId: DOC_1, orgId: ORG_2, revision: 1},
+          meta: {cmdReceiptId: CMD_2},
+        });
+      }
+      journalSpy(target);
+      return jsonResponse({journalEntryId: JRN_RSBU});
+    }));
+
+    const ack = await personaTransport.post(makeDraft());
+    expect(ack.foreignReceipt).toBe(true);
+    expect(journalSpy).not.toHaveBeenCalled();
+    expect(ack.journalEntryId).toBeUndefined();
+    expect(ack.journalReadStatus).toBeUndefined();
+  });
+
+  it('scopes multi-book groups by selected book, allowedBooks, authority, orgId, and receiptId', () => {
+    const multiBook = {
+      postingGroupId: GRP_1,
+      cmdReceiptId: CMD_1,
+      orgId: ORG_1,
+      entries: [
+        {journalEntryId: JRN_RSBU, bookCode: 'RSBU'},
+        {journalEntryId: JRN_MGMT, bookCode: 'MGMT'},
+      ],
+    };
+
+    // Full profile finds the whole group.
+    const full = parseJournalLookupResponse(multiBook, {expectedOrgId: ORG_1, expectedReceiptId: CMD_1});
+    expect(full.status).toBe('found');
+    expect(full.entries).toHaveLength(2);
+    expect(full.postingGroupId).toBe(GRP_1);
+
+    // Selected book reveals only its own entry.
+    const rsbuOnly = parseJournalLookupResponse(multiBook, {bookCode: 'RSBU'});
+    expect(rsbuOnly.status).toBe('found');
+    expect(rsbuOnly.entries.map(e => e.journalEntryId)).toEqual([JRN_RSBU]);
+    expect(rsbuOnly.scopeMismatch).toBe(true);
+
+    // Unauthorized book never reveals entries from another book.
+    const deniedBook = parseJournalLookupResponse(multiBook, {bookCode: 'MGMT', allowedBooks: ['RSBU']});
+    expect(deniedBook.status).toBe('forbidden');
+    expect(deniedBook.entries).toEqual([]);
+    expect(deniedBook.journalEntryId).toBeNull();
+
+    // Revoked journal read ability hides entries even if caller passed a payload.
+    const revoked = parseJournalLookupResponse(multiBook, {canReadJournal: false});
+    expect(revoked.status).toBe('forbidden');
+    expect(revoked.entries).toEqual([]);
+
+    // Foreign receiptId or orgId is rejected.
+    const wrongReceipt = parseJournalLookupResponse(multiBook, {expectedReceiptId: CMD_2});
+    expect(wrongReceipt.status).toBe('not_found');
+    expect(wrongReceipt.scopeMismatch).toBe(true);
+    expect(wrongReceipt.entries).toEqual([]);
+
+    const wrongOrg = parseJournalLookupResponse(multiBook, {expectedOrgId: ORG_2});
+    expect(wrongOrg.status).toBe('not_found');
+    expect(wrongOrg.scopeMismatch).toBe(true);
+    expect(wrongOrg.entries).toEqual([]);
+
+    // Legacy single-entry response remains compatible.
+    const legacy = parseJournalLookupResponse({journalEntryId: JRN_RSBU});
+    expect(legacy.status).toBe('found');
+    expect(legacy.legacyResponse).toBe(true);
+    expect(legacy.journalEntryId).toBe(JRN_RSBU);
+  });
+
+  it('reconcilePost recognizes multi-book entries and rethrows 403 instead of falling through', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
+      postingGroupId: GRP_1,
+      cmdReceiptId: CMD_1,
+      entries: [
+        {journalEntryId: JRN_RSBU, bookCode: 'RSBU'},
+        {journalEntryId: JRN_MGMT, bookCode: 'MGMT'},
+      ],
+    })));
+    const rec = await personaTransport.reconcilePost!(DOC_1, 1, 'idem-f11b-34050');
+    expect(rec).toEqual({outcome: 'posted', journalEntryId: JRN_RSBU, cmdReceiptId: CMD_1});
+
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(
+      {code: 'aifina.authz.forbidden'},
+      403,
+      {'x-request-id': 'req_rec_403'},
+    )));
+    await expect(personaTransport.reconcilePost!(DOC_1, 1, 'idem-f11b-34050')).rejects.toMatchObject({
+      status: 403,
+      requestId: 'req_rec_403',
+    });
+  });
+});
