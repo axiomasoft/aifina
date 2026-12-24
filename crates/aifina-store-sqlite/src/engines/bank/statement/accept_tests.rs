@@ -7,7 +7,7 @@ use crate::engines::bank::statement::{
 };
 use aifina_core::{BusinessDate, CurrencyCode, DateRange, Money, ProblemDetails};
 use aifina_ports::{BankStatementEntryStatus as Status, RawBankStatementEntry};
-use aifina_treasury::statement_import::CoverageStatus;
+use aifina_treasury::statement_import::{CoverageStatus, INTERACTIVE_IMPORT_VERSION};
 use rusqlite::{TransactionBehavior, params};
 use std::collections::BTreeMap;
 
@@ -72,6 +72,7 @@ async fn z110_and_z112_full_replay_journal_link_and_api_reverse_order() -> TestR
         requested_coverage: CoverageStatus::Complete,
         accepted_at_ms: 1_000,
         accept_enabled: true,
+        contract_version: INTERACTIVE_IMPORT_VERSION.to_owned(),
     };
 
     let receipt1 = {
@@ -224,6 +225,7 @@ async fn z117_six_items_deferred_pickup_and_background_poll_overlap() -> TestRes
         requested_coverage: CoverageStatus::Complete,
         accepted_at_ms: 2_000,
         accept_enabled: true,
+        contract_version: INTERACTIVE_IMPORT_VERSION.to_owned(),
     };
 
     let receipt = {
@@ -302,6 +304,7 @@ async fn z119_mid_tx_abort_rollback_lost_reply_stale_version_and_body_conflict()
         requested_coverage: CoverageStatus::Complete,
         accepted_at_ms: 3_000,
         accept_enabled: true,
+        contract_version: INTERACTIVE_IMPORT_VERSION.to_owned(),
     };
 
     // 1. Abort transaction right after the FIRST row is written -> full rollback.

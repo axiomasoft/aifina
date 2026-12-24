@@ -10,7 +10,10 @@ use aifina_ports::{BankStatementEntryStatus, RawBankStatementEntry};
 use aifina_tax::ports::TaxStorePort;
 use aifina_treasury::{
     dedup::{IncrementalPositionMode, StatementDedupEngine, StatementScope},
-    statement_import::{AttemptLineSummary, CoverageStatus, EntryDisposition},
+    statement_import::{
+        AttemptLineSummary, ClientChannel, CoverageStatus, EntryDisposition,
+        INTERACTIVE_IMPORT_VERSION, ImportContractPolicy, NegotiatedVersion,
+    },
     statement_valuation::{BatchDispositionReport, summarize_batch},
 };
 use serde::{Deserialize, Serialize};
@@ -20,6 +23,10 @@ const ACCEPT_PREFIX: &str = "accept:";
 const SRC_STATE_PREFIX: &str = "src_state:";
 const RECEIPT_KIND: &str = "STATEMENT_ACCEPT_RECEIPT";
 const SRC_STATE_KIND: &str = "STATEMENT_SOURCE_STATE";
+
+fn default_contract_version() -> String {
+    INTERACTIVE_IMPORT_VERSION.to_owned()
+}
 
 /// Request to atomically accept selected lines from a reviewed single-account batch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +46,8 @@ pub(crate) struct AcceptSelectionRequest {
     pub(crate) requested_coverage: CoverageStatus,
     pub(crate) accepted_at_ms: i64,
     pub(crate) accept_enabled: bool,
+    #[serde(default = "default_contract_version")]
+    pub(crate) contract_version: String,
 }
 
 /// Durable receipt linking an accepted selection, source digest, and line outcomes.
@@ -46,6 +55,8 @@ pub(crate) struct AcceptSelectionRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AcceptanceReceipt {
     pub(crate) record_kind: String,
+    #[serde(default = "default_contract_version")]
+    pub(crate) contract_version: String,
     pub(crate) receipt_id: PaymentId,
     pub(crate) import_id: Option<PaymentId>,
     pub(crate) intent_key: String,
@@ -113,6 +124,19 @@ pub(crate) async fn read_acceptance_receipt(
     Ok(Some(load_receipt_raw(raw)?))
 }
 
+/// Read an existing acceptance receipt after negotiating client contract compatibility.
+pub(crate) async fn read_acceptance_receipt_with_policy(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    intent_key: &str,
+    contract_version: &str,
+    policy: &ImportContractPolicy,
+) -> Result<(NegotiatedVersion, Option<AcceptanceReceipt>), ProblemDetails> {
+    let negotiated = policy.negotiate(ClientChannel::NativeBridge, contract_version, false)?;
+    let receipt = read_acceptance_receipt(db, ctx, intent_key).await?;
+    Ok((negotiated, receipt))
+}
+
 async fn load_source_state(
     db: &mut impl TaxStorePort,
     org: &str,
@@ -154,12 +178,21 @@ pub(crate) async fn accept_selection_with_hook(
     req: &AcceptSelectionRequest,
     mut after_row_write: impl FnMut(usize) -> Result<(), ProblemDetails>,
 ) -> Result<AcceptanceReceipt, ProblemDetails> {
-    if !req.accept_enabled {
-        return Err(ProblemDetails::from_code(
-            "aifina.bank.accept_disabled",
-            "statement acceptance disabled; receipt history remains readable",
-        )
-        .with_status(409));
+    let policy = if req.accept_enabled {
+        ImportContractPolicy::v2_enabled()
+    } else {
+        ImportContractPolicy::v2_enabled().rollback_disable_v2_announcement()
+    };
+    match policy.negotiate(ClientChannel::NativeBridge, &req.contract_version, true) {
+        Ok(_) => {}
+        Err(err) if err.status == 409 && !req.accept_enabled => {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.accept_disabled",
+                "statement acceptance disabled; receipt history remains readable",
+            )
+            .with_status(409));
+        }
+        Err(err) => return Err(err),
     }
     if req.intent_key.trim().is_empty() {
         return Err(ProblemDetails::from_code(
@@ -463,6 +496,7 @@ pub(crate) async fn accept_selection_with_hook(
 
     let receipt = AcceptanceReceipt {
         record_kind: RECEIPT_KIND.to_owned(),
+        contract_version: req.contract_version.clone(),
         receipt_id: PaymentId::generate(),
         import_id,
         intent_key: req.intent_key.clone(),
@@ -500,6 +534,8 @@ pub(crate) const READ_RECEIPT_QUERY: &str = "bank.statements.attempt.receipt";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReceiptLookupRequest {
     intent_key: String,
+    #[serde(default = "default_contract_version")]
+    contract_version: String,
 }
 
 /// Dispatch `bank.statements.attempt.accept` from the shared bank storage router.
@@ -520,7 +556,15 @@ pub(crate) async fn read_receipt_query(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let req: ReceiptLookupRequest = serde_json::from_str(raw).map_err(invalid)?;
-    match read_acceptance_receipt(db, ctx, &req.intent_key).await? {
+    let (_, found) = read_acceptance_receipt_with_policy(
+        db,
+        ctx,
+        &req.intent_key,
+        &req.contract_version,
+        &ImportContractPolicy::v2_enabled(),
+    )
+    .await?;
+    match found {
         Some(rec) => encode(&rec),
         None => Ok("null".into()),
     }
@@ -529,3 +573,7 @@ pub(crate) async fn read_receipt_query(
 #[cfg(test)]
 #[path = "accept_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "accept_sqlite_durability_tests.rs"]
+mod durability_tests;

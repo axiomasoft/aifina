@@ -66,6 +66,20 @@ fn ulid(p: &str, n: u64) -> Result<PrefixedUlid, Err> {
 pub(super) fn setup() -> Result<(Connection, Fixture), Err> {
     let mut conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    let fixture = init_fixture(&mut conn)?;
+    Ok((conn, fixture))
+}
+
+pub(super) fn setup_file(path: &std::path::Path) -> Result<(Connection, Fixture), Err> {
+    let mut conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+    )?;
+    let fixture = init_fixture(&mut conn)?;
+    Ok((conn, fixture))
+}
+
+fn init_fixture(conn: &mut Connection) -> Result<Fixture, Err> {
     let (org_id, cid) = (OrgId::from_parts(1, 0, 1), PaymentId::from_parts(1, 0, 9));
     let (acc, gl, ver) = (ulid("pay", 1)?, ulid("acc", 1)?, ulid("acc", 2)?);
     let j = [
@@ -105,15 +119,12 @@ pub(super) fn setup() -> Result<(Connection, Fixture), Err> {
         currency: CurrencyCode::RUB,
         exponent: 2,
     };
-    Ok((
-        conn,
-        Fixture {
-            ctx,
-            cid,
-            account,
-            j,
-        },
-    ))
+    Ok(Fixture {
+        ctx,
+        cid,
+        account,
+        j,
+    })
 }
 
 fn entry(ext: &str, mut_id: bool, st: Status, credit: bool) -> Result<Raw, Err> {
