@@ -72,7 +72,7 @@ fn setup() -> Result<(Connection, TenantCtx, PaymentId, PrefixedUlid), Err> {
 
 fn counts(conn: &Connection) -> Result<(i64, i64, i64, i64), Err> {
     Ok(conn.query_row(
-        "SELECT (SELECT count(*) FROM bnk_sync_job),
+        "SELECT (SELECT count(*) FROM bnk_sync_job WHERE request_key NOT LIKE 'tx_src:%'),
                 (SELECT count(*) FROM bnk_statement_import),
                 (SELECT count(*) FROM bnk_statement_tx),
                 (SELECT count(*) FROM bnk_daily_balance)",

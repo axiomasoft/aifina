@@ -5,6 +5,7 @@ pub(crate) mod dispute;
 mod draft;
 pub(crate) mod history;
 pub(crate) mod intent;
+pub(crate) mod lineage;
 pub mod model;
 pub(super) mod resolution;
 pub(crate) mod stage;
@@ -281,12 +282,41 @@ async fn merge(
         return old.parse().map_err(invalid);
     }
     let receipt = PaymentId::generate();
-    db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
+    db.execute("INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end) VALUES($1,$2,$3,$4,$5,$6)",vec![org.into(),receipt.as_str().into(),id.into(),digest.as_str().into(),batch.period.start().to_string().into(),batch.period.end().to_string().into()]).await?;
     let prior_by_id: BTreeMap<_, _> = prior.iter().map(|r| (&r.id, r)).collect();
     for row in updated {
         if prior_by_id.get(&row.id) != Some(&row) {
             db.lock(org, row.id.as_str()).await?;
             rows::save(db, row, &receipt).await?;
+        }
+    }
+    let source_kind = if incremental { "API_POLL" } else { "FILE" };
+    let conn_id = crate::engines::bank::storage::optional_row(
+        db,
+        "SELECT connection_id FROM bnk_account WHERE org_id=$1 AND id=$2",
+        vec![org.into(), id.into()],
+    )
+    .await?
+    .and_then(|mut r| r.remove("connection_id"));
+    if let Some(conn_id) = conn_id.as_deref() {
+        for (idx, (e, tx_id)) in batch.entries.iter().zip(resolved_ids).enumerate() {
+            let is_replay = prior_by_id.contains_key(tx_id);
+            let line_index = u32::try_from(idx).map_err(invalid)?;
+            lineage::append_source(
+                db,
+                ctx,
+                conn_id,
+                tx_id,
+                lineage::MovementSourceRef::from_entry(
+                    source_kind,
+                    receipt.as_str(),
+                    &digest,
+                    line_index,
+                    e,
+                    is_replay,
+                ),
+            )
+            .await?;
         }
     }
     for (e, tx_id) in batch.entries.iter().zip(resolved_ids) {

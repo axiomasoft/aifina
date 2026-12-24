@@ -501,10 +501,36 @@ pub(crate) async fn accept_selection_with_hook(
         .await?;
     }
 
+    let receipt_id = PaymentId::generate();
+    let src_ref_id = import_id.as_ref().unwrap_or(&receipt_id).as_str();
+    for idx in 0..req.entries.len() {
+        let idx_u32 = u32::try_from(idx).map_err(invalid)?;
+        if let Some(tx_id) = resolved_by_idx.get(&idx_u32) {
+            let is_added = added_ids.contains(tx_id);
+            let is_dup = duplicate_ids.contains(tx_id);
+            if is_added || is_dup {
+                super::lineage::append_source(
+                    db,
+                    ctx,
+                    req.connection_id.as_str(),
+                    tx_id,
+                    super::lineage::MovementSourceRef::from_entry(
+                        "FILE",
+                        src_ref_id,
+                        &req.source_sha256,
+                        idx_u32,
+                        &req.entries[idx],
+                        is_dup,
+                    ),
+                )
+                .await?;
+            }
+        }
+    }
     let receipt = AcceptanceReceipt {
         record_kind: RECEIPT_KIND.to_owned(),
         contract_version: req.contract_version.clone(),
-        receipt_id: PaymentId::generate(),
+        receipt_id,
         import_id,
         intent_key: req.intent_key.clone(),
         request_sha256,

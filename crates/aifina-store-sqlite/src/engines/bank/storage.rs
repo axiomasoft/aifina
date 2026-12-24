@@ -432,6 +432,10 @@ pub async fn query(
             scope(db, ctx).await?;
             statement::history::unprocessed_report_query(db, ctx, filters).await
         }
+        statement::lineage::MOVEMENT_HISTORY_QUERY => {
+            scope(db, ctx).await?;
+            statement::lineage::movement_history_query(db, ctx, filters).await
+        }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;
             statement::model::preview(db, ctx, filters).await
