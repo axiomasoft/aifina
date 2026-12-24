@@ -133,6 +133,9 @@ final class GridPendingPaste {
     this.serverRevision,
     this.startRow = 0,
     this.startCol = 0,
+    this.maxPasteRows = _maxPasteRows,
+    this.appliedCount = 0,
+    this.pinnedWatermark,
   });
 
   final String clientOpId;
@@ -150,6 +153,9 @@ final class GridPendingPaste {
   final String? serverRevision;
   final int startRow;
   final int startCol;
+  final int maxPasteRows;
+  final int appliedCount;
+  final String? pinnedWatermark;
 
   bool get allConflictsResolved =>
       conflicts.isEmpty ||
@@ -166,6 +172,9 @@ final class GridPendingPaste {
     List<GridRevisionConflict>? conflicts,
     String? focusPath,
     String? serverRevision,
+    int? maxPasteRows,
+    int? appliedCount,
+    String? pinnedWatermark,
   }) => GridPendingPaste(
     clientOpId: clientOpId ?? this.clientOpId,
     rawTsv: rawTsv ?? this.rawTsv,
@@ -182,6 +191,9 @@ final class GridPendingPaste {
     serverRevision: serverRevision ?? this.serverRevision,
     startRow: startRow,
     startCol: startCol,
+    maxPasteRows: maxPasteRows ?? this.maxPasteRows,
+    appliedCount: appliedCount ?? this.appliedCount,
+    pinnedWatermark: pinnedWatermark ?? this.pinnedWatermark,
   );
 
   /// Build the reconciled TSV using user-selected conflict resolutions without `double`.
@@ -232,6 +244,8 @@ final class GridEditException implements Exception {
     this.code = '',
     this.currentRevision,
     this.currentValues,
+    this.errors = const [],
+    this.appliedCount,
   });
 
   final int status;
@@ -239,6 +253,8 @@ final class GridEditException implements Exception {
   final String message;
   final String? currentRevision;
   final Map<String, Object?>? currentValues;
+  final List<GridPasteCellError> errors;
+  final int? appliedCount;
 
   static GridEditException fromObject(Object error) {
     if (error is GridEditException) return error;
@@ -261,12 +277,39 @@ final class GridEditException implements Exception {
       );
       final rawValues = error['currentValues'];
       final currentValues = rawValues is Json ? rawValues : null;
+      final applied = error['applied'] is int ? error['applied'] as int : null;
+      final parsedErrors = <GridPasteCellError>[];
+      final rawErrors = error['errors'];
+      if (rawErrors is List<Object?>) {
+        for (final entry in rawErrors) {
+          if (entry is Json) {
+            final rowIndex = entry['rowIndex'] is int ? entry['rowIndex'] as int : 0;
+            final colIndex = entry['colIndex'] is int ? entry['colIndex'] as int : 0;
+            final rowId = entry['rowId'] is String ? entry['rowId'] as String : '';
+            final column = entry['column'] is String ? entry['column'] as String : '';
+            final rawValue = entry['rawValue'] is String ? entry['rawValue'] as String : '';
+            final reason = entry['reason'] is String ? entry['reason'] as String : detail;
+            parsedErrors.add(
+              GridPasteCellError(
+                rowIndex: rowIndex,
+                colIndex: colIndex,
+                rowId: rowId,
+                column: column,
+                rawValue: rawValue,
+                reason: reason,
+              ),
+            );
+          }
+        }
+      }
       return GridEditException(
         detail.isNotEmpty ? detail : _defaultMessageForStatus(status),
         status: status,
         code: code,
         currentRevision: currentRevision,
         currentValues: currentValues,
+        errors: parsedErrors,
+        appliedCount: applied,
       );
     }
     final text = error.toString();
@@ -367,8 +410,9 @@ GridPasteValidation validatePasteRange(
   String raw,
   List<String> rows,
   List<String> columns,
-  String currency,
-) {
+  String currency, {
+  int maxRows = _maxPasteRows,
+}) {
   GridPasteValidation fail(
     String summary, [
     List<GridPasteCellError> errors = const [],
@@ -385,10 +429,10 @@ GridPasteValidation validatePasteRange(
   );
 
   if (utf8.encode(raw).length > _maxPasteBytes) {
-    return fail('Слишком большой диапазон (превышен лимит 1 МБ). Вставка не применена.');
+    return fail('Слишком большой диапазон (превышен лимит 1 МБ). Применено 0, вставка не применена.');
   }
   if (!_iso4217.hasMatch(currency)) {
-    return fail('Некорректный код валюты «$currency». Вставка не применена.');
+    return fail('Некорректный код валюты «$currency». Применено 0, вставка не применена.');
   }
   final normalizedRaw = raw.replaceFirst('\uFEFF', '').replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceFirst(RegExp(r'\n$'), '');
   final lines = normalizedRaw.split('\n');
@@ -397,13 +441,17 @@ GridPasteValidation validatePasteRange(
   if (lines.isEmpty ||
       normalizedRaw.isEmpty ||
       width == 0 ||
-      lines.length > _maxPasteRows ||
       width > _maxPasteColumns ||
       matrix.any((r) => r.length != width)) {
-    return fail('Ожидается прямоугольник до 80 × 128. Вставка не применена.');
+    return fail('Ожидается прямоугольник до $maxRows × $_maxPasteColumns. Применено 0, вставка не применена.');
+  }
+  if (lines.length > maxRows) {
+    return fail(
+      'Вставка остановлена: размер диапазона ${lines.length} строк превышает лимит текущей версии ($maxRows строк). Применено 0, буфер сохранён для правки.',
+    );
   }
   if (lines.length > rows.length || width > columns.length) {
-    return fail('Диапазон выходит за редактируемую область. Вставка не применена.');
+    return fail('Диапазон выходит за редактируемую область. Применено 0, буфер сохранён.');
   }
 
   final scale = iso4217MinorDigits(currency);
@@ -446,7 +494,7 @@ GridPasteValidation validatePasteRange(
   if (errors.isNotEmpty) {
     final first = errors.first;
     return fail(
-      'Вставка отменена целиком: ошибка в строке ${first.rowIndex + 1}, колонка ${first.column} («${first.rawValue}»). Частичные изменения не применены.',
+      'Вставка отменена целиком: ошибка в строке ${first.rowIndex + 1}, колонка ${first.column} («${first.rawValue}»). Применено 0, частичные изменения не применены.',
       errors,
     );
   }
@@ -569,6 +617,45 @@ class GridEditSession {
     lastErrorFocusPath = null;
   }
 
+  /// Preserve a rejected paste buffer before any backend call (e.g. legacy 80-row limit or range error).
+  void captureLocalPasteRejection({
+    required String rawTsv,
+    required List<String> rows,
+    required List<String> columns,
+    required String currency,
+    required String summary,
+    List<GridPasteCellError> errors = const [],
+    int startRow = 0,
+    int startCol = 0,
+    int maxPasteRows = _maxPasteRows,
+    String? pinnedWatermark,
+  }) {
+    final boundRevisions = <String, String>{
+      for (final r in rows)
+        if (rowRevisions.containsKey(r)) r: rowRevisions[r]!,
+    };
+    final focusPath = errors.isEmpty ? null : errors.first.path;
+    pendingPaste = GridPendingPaste(
+      clientOpId: operationId(),
+      rawTsv: rawTsv,
+      rows: List<String>.of(rows),
+      columns: List<String>.of(columns),
+      currency: currency,
+      expectedRevisions: boundRevisions,
+      enteredCells: const {},
+      status: GridPasteOutcomeStatus.validationRejected,
+      errorSummary: summary,
+      errors: errors,
+      focusPath: focusPath,
+      startRow: startRow,
+      startCol: startCol,
+      maxPasteRows: maxPasteRows,
+      appliedCount: 0,
+      pinnedWatermark: pinnedWatermark,
+    );
+    lastErrorFocusPath = focusPath;
+  }
+
   /// Clear server snapshots and draft scope on role/org/filter change.
   void clearForContextChange() {
     pendingFieldSeq.clear();
@@ -601,6 +688,8 @@ class GridEditSession {
     int startRow = 0,
     int startCol = 0,
     List<GridRevisionConflict>? preserveConflicts,
+    int maxPasteRows = _maxPasteRows,
+    String? pinnedWatermark,
   }) async {
     final id = clientOpId ?? operationId();
     if (_appliedOps.contains(id)) return GridPasteOutcomeStatus.applied;
@@ -615,7 +704,13 @@ class GridEditSession {
     var tsvToSend = text;
     var enteredCells = <String, String>{};
     if (validate) {
-      final check = validatePasteRange(text, rows, fields, currency);
+      final check = validatePasteRange(
+        text,
+        rows,
+        fields,
+        currency,
+        maxRows: maxPasteRows,
+      );
       if (!check.ok) {
         pendingPaste = GridPendingPaste(
           clientOpId: id,
@@ -632,6 +727,9 @@ class GridEditSession {
           focusPath: check.firstErrorPath,
           startRow: startRow,
           startCol: startCol,
+          maxPasteRows: maxPasteRows,
+          appliedCount: 0,
+          pinnedWatermark: pinnedWatermark,
         );
         lastErrorFocusPath = check.firstErrorPath;
         return GridPasteOutcomeStatus.validationRejected;
@@ -659,6 +757,8 @@ class GridEditSession {
         'currency': currency,
         'tsv': tsvToSend,
         if (boundRevisions.isNotEmpty) 'expectedRevisions': boundRevisions,
+        if (pinnedWatermark != null && pinnedWatermark.isNotEmpty)
+          'pinnedWatermark': pinnedWatermark,
       };
       final reply = await send(request);
       // Treat structured HTTP error payloads returned without throwing as failures.
@@ -711,6 +811,8 @@ class GridEditSession {
         startRow: startRow,
         startCol: startCol,
         existingConflicts: preserveConflicts,
+        maxPasteRows: maxPasteRows,
+        pinnedWatermark: pinnedWatermark,
       );
     } finally {
       isSubmitting = false;
@@ -752,6 +854,8 @@ class GridEditSession {
       startRow: batch.startRow,
       startCol: batch.startCol,
       preserveConflicts: preserve,
+      maxPasteRows: batch.maxPasteRows,
+      pinnedWatermark: batch.pinnedWatermark,
     );
   }
 
@@ -767,6 +871,8 @@ class GridEditSession {
     required int startRow,
     required int startCol,
     List<GridRevisionConflict>? existingConflicts,
+    int maxPasteRows = _maxPasteRows,
+    String? pinnedWatermark,
   }) {
     if (ex.status == 409) {
       final prevByPath = {
@@ -897,6 +1003,9 @@ class GridEditSession {
     final status = ex.status == 422
         ? GridPasteOutcomeStatus.validationRejected
         : GridPasteOutcomeStatus.failed;
+    final errorFocus = ex.errors.isNotEmpty
+        ? ex.errors.first.path
+        : enteredCells.keys.firstOrNull;
     pendingPaste = GridPendingPaste(
       clientOpId: id,
       rawTsv: rawTsv,
@@ -907,9 +1016,13 @@ class GridEditSession {
       enteredCells: enteredCells,
       status: status,
       errorSummary: ex.message,
-      focusPath: enteredCells.keys.firstOrNull,
+      errors: ex.errors,
+      focusPath: errorFocus,
       startRow: startRow,
       startCol: startCol,
+      maxPasteRows: maxPasteRows,
+      appliedCount: ex.appliedCount ?? 0,
+      pinnedWatermark: pinnedWatermark,
     );
     lastErrorFocusPath = pendingPaste?.focusPath;
     return status;

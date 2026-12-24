@@ -18,6 +18,8 @@ class AxDataGrid extends StatefulWidget {
     this.edit,
     this.compact = false,
     this.session,
+    this.maxPasteRows = 80,
+    this.resolvePasteRowKeys,
   });
   final GridCall fetch;
   final GridCall? edit;
@@ -27,6 +29,11 @@ class AxDataGrid extends StatefulWidget {
   /// Optional external session so pending pastes, conflicts, and `unknown_outcome`
   /// survive widget teardown, resize, or navigation.
   final GridEditSession? session;
+  /// Maximum atomic paste rows supported by the attached backend (`80` matches legacy `spreadsheet.rs`).
+  final int maxPasteRows;
+  /// Optional core resolver returning ordered row keys for pastes extending past the visible window.
+  final Future<List<String>> Function(String? startRowId, int rowCount, String? pinnedWatermark)?
+      resolvePasteRowKeys;
   @override
   State<AxDataGrid> createState() => _GridState();
 }
@@ -64,9 +71,16 @@ class _GridState extends State<AxDataGrid> {
   int _pickerRow = 0;
   int _pickerCol = 0;
   List<Object> _latestRows = const <Object>[];
+  String? _latestWatermark;
+  int? _serverMaxPasteRows;
   String draft = '', warning = '';
   bool _forbidden = false;
   final directives = UiDirectiveRegistry();
+
+  int get _effectiveMaxPasteRows =>
+      (_serverMaxPasteRows != null && _serverMaxPasteRows! > 0)
+          ? _serverMaxPasteRows!
+          : widget.maxPasteRows;
 
   FocusNode _choiceFocus(String path) => _conflictFocusNodes.putIfAbsent(
     path,
@@ -80,17 +94,26 @@ class _GridState extends State<AxDataGrid> {
       return;
     }
     final targetPath = batch.focusPath;
+    var foundVisible = false;
     if (visibleRows != null && targetPath != null) {
       for (final (r, entry) in visibleRows.indexed) {
         for (var c = 0; c < widget.columns.length; c++) {
           if (path(entry, c) == targetPath) {
             row = r;
             col = c;
+            foundVisible = true;
             reveal();
             break;
           }
         }
+        if (foundVisible) break;
       }
+    }
+    if (!foundVisible && batch.errors.isNotEmpty) {
+      final first = batch.errors.first;
+      setState(() {
+        warning = 'Ошибка вне видимого окна: строка ${first.rowIndex + 1}, колонка ${first.column} («${first.rawValue}»). Буфер сохранён для исправления.';
+      });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -322,17 +345,6 @@ class _GridState extends State<AxDataGrid> {
           .replaceAll('\u2212', '-')
           .replaceFirst(RegExp(r'\n$'), '');
       final lines = text.split('\n'), width = lines.first.split('\t').length;
-      if (r + lines.length > rows.length || c + width > widget.columns.length) {
-        throw const FormatException('Диапазон выходит за редактируемую область');
-      }
-      final ids = [
-        for (final entry in rows.sublist(r, r + lines.length)) rowId(entry)!,
-      ];
-      final cols = [
-        for (var i = c; i < c + width; i++)
-          if (writable(i)) widget.columns[i]['key'] as String,
-      ];
-      if (cols.length != width) throw const FormatException('Недоступна для правки');
       final rawCurrency = source.filters['currency'];
       if (rawCurrency is! String || !RegExp(r'^[A-Z]{3}$').hasMatch(rawCurrency)) {
         if (mounted && edits == session) {
@@ -341,16 +353,109 @@ class _GridState extends State<AxDataGrid> {
         }
         return;
       }
+      final maxRows = _effectiveMaxPasteRows;
+      final availableCols = [
+        for (var i = c; i < c + width && i < widget.columns.length; i++)
+          if (writable(i)) widget.columns[i]['key'] as String,
+      ];
+      if (c + width > widget.columns.length || availableCols.length != width) {
+        session.captureLocalPasteRejection(
+          rawTsv: text,
+          rows: [if (activeRowId != null) activeRowId],
+          columns: availableCols,
+          currency: rawCurrency,
+          summary: '$contextLabel: диапазон выходит за редактируемые колонки. Применено 0, буфер сохранён.',
+          startRow: r,
+          startCol: c,
+          maxPasteRows: maxRows,
+          pinnedWatermark: _latestWatermark,
+        );
+        if (mounted && edits == session) {
+          setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+          _focusPendingRecovery(rows);
+        }
+        return;
+      }
+      if (lines.length > maxRows) {
+        session.captureLocalPasteRejection(
+          rawTsv: text,
+          rows: [for (final entry in rows.sublist(r)) if (rowId(entry) != null) rowId(entry)!],
+          columns: availableCols,
+          currency: rawCurrency,
+          summary:
+              'Вставка остановлена: размер диапазона ${lines.length} строк превышает лимит текущей версии ($maxRows строк). Применено 0, буфер сохранён для правки.',
+          startRow: r,
+          startCol: c,
+          maxPasteRows: maxRows,
+          pinnedWatermark: _latestWatermark,
+        );
+        if (mounted && edits == session) {
+          setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+          _focusPendingRecovery(rows);
+        }
+        return;
+      }
+      List<String> ids;
+      if (r + lines.length <= rows.length) {
+        ids = [
+          for (final entry in rows.sublist(r, r + lines.length)) rowId(entry)!,
+        ];
+      } else if (widget.resolvePasteRowKeys != null) {
+        final resolved = await widget.resolvePasteRowKeys!(
+          activeRowId,
+          lines.length,
+          _latestWatermark,
+        );
+        if (!mounted || session != edits) return;
+        if (resolved.length < lines.length) {
+          session.captureLocalPasteRejection(
+            rawTsv: text,
+            rows: resolved,
+            columns: availableCols,
+            currency: rawCurrency,
+            summary:
+                'Диапазон выходит за пределы таблицы (${lines.length} строк, доступно ${resolved.length}). Применено 0, буфер сохранён.',
+            startRow: r,
+            startCol: c,
+            maxPasteRows: maxRows,
+            pinnedWatermark: _latestWatermark,
+          );
+          setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+          _focusPendingRecovery(rows);
+          return;
+        }
+        ids = resolved.sublist(0, lines.length);
+      } else {
+        session.captureLocalPasteRejection(
+          rawTsv: text,
+          rows: [for (final entry in rows.sublist(r)) if (rowId(entry) != null) rowId(entry)!],
+          columns: availableCols,
+          currency: rawCurrency,
+          summary:
+              'Диапазон (${lines.length} строк) выходит за видимое окно без списка ключей диапазона. Применено 0, буфер сохранён.',
+          startRow: r,
+          startCol: c,
+          maxPasteRows: maxRows,
+          pinnedWatermark: _latestWatermark,
+        );
+        if (mounted && edits == session) {
+          setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+          _focusPendingRecovery(rows);
+        }
+        return;
+      }
       final validateNumeric = !(width == 1 && lines.length == 1 && _columnIsLookupOrText(c));
       final outcome = await session.paste(
         widget.edit!,
         ids,
-        cols,
+        availableCols,
         rawCurrency,
         text,
         validate: validateNumeric,
         startRow: r,
         startCol: c,
+        maxPasteRows: maxRows,
+        pinnedWatermark: _latestWatermark,
       );
       if (!mounted || edits != session) return;
       if (outcome == GridPasteOutcomeStatus.applied) {
@@ -460,9 +565,14 @@ class _GridState extends State<AxDataGrid> {
       final result = await source.page(i);
       if (result != null) {
         final rawRows = (result['rows'] as List<Object?>? ?? const []).cast<Json>();
+        final watermark = result['pinnedWatermark'] as String?;
+        final cap = result['maxPasteRows'] ??
+            (result['capabilities'] as Json?)?['maxPasteRows'];
+        _latestWatermark = watermark;
+        if (cap is int && cap > 0) _serverMaxPasteRows = cap;
         edits.recordRows(
           rawRows,
-          windowRevision: result['pinnedWatermark'] as String?,
+          windowRevision: watermark,
         );
         final ack = widget.edit;
         if (mounted && i == index && ack != null) {
