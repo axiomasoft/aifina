@@ -97,6 +97,18 @@ import {
   type OrgPluginItem,
   type OrgPluginsStatus,
 } from './orgAdminPlugins';
+import {
+  ORG_STUDIO_FORBIDDEN_MESSAGE,
+  ORG_STUDIO_PROD_REFUSED_MESSAGE,
+  ORG_STUDIO_REVOKED_MESSAGE,
+  OrgAdminStudioPanel,
+  isIsolatedSandboxTarget,
+  mergeOrgSandboxes,
+  readOrgStudioRoute,
+  writeOrgStudioRoute,
+  type OrgStudioSandboxItem,
+  type OrgStudioStatus,
+} from './orgAdminStudio';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -547,6 +559,266 @@ function openOrgPluginsCatalog(){
   if(!adminPluginsCanRead.value||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
   void loadOrgPlugins({resetSelected:true});
 }
+const adminStudioStatus=ref<OrgStudioStatus>('idle');
+const adminStudioItems=shallowRef<OrgStudioSandboxItem[]>([]);
+const adminStudioOpened=shallowRef<OrgStudioSandboxItem|null>(null);
+const adminStudioCanRead=ref(false);
+const adminStudioCanEdit=ref(false);
+const adminStudioCanPublish=ref(false);
+const adminStudioCanChooseSample=ref(false);
+const adminStudioComplete=ref(false);
+const adminStudioNextCursor=ref<string|null>(null);
+const adminStudioError=ref('');
+const adminStudioSupportRef=ref('');
+const adminStudioNotice=ref('');
+const adminStudioFocusProjectId=ref('');
+let adminStudioRequestSeq=0;
+let adminStudioAbort:AbortController|null=null;
+function resetAdminStudioState(clearUrl=false){
+  adminStudioAbort?.abort();
+  adminStudioAbort=null;
+  adminStudioRequestSeq++;
+  adminStudioStatus.value='idle';
+  adminStudioItems.value=[];
+  adminStudioOpened.value=null;
+  adminStudioCanRead.value=false;
+  adminStudioCanEdit.value=false;
+  adminStudioCanPublish.value=false;
+  adminStudioCanChooseSample.value=false;
+  adminStudioComplete.value=false;
+  adminStudioNextCursor.value=null;
+  adminStudioError.value='';
+  adminStudioSupportRef.value='';
+  adminStudioNotice.value='';
+  adminStudioFocusProjectId.value='';
+  if(clearUrl)writeOrgStudioRoute({sandboxId:''},'replace');
+}
+async function loadOrgSandboxes(opts:{cursor?:string;resetOpened?:boolean;requestedSandboxId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!props.api.listOrgSandboxes){
+    adminStudioStatus.value='unconfigured';
+    adminStudioItems.value=[];
+    adminStudioOpened.value=null;
+    adminStudioCanRead.value=false;
+    adminStudioCanEdit.value=false;
+    adminStudioCanPublish.value=false;
+    adminStudioCanChooseSample.value=false;
+    adminStudioComplete.value=false;
+    adminStudioNextCursor.value=null;
+    adminStudioError.value='';
+    adminStudioSupportRef.value='';
+    return;
+  }
+  adminStudioAbort?.abort();
+  const controller=new AbortController();
+  adminStudioAbort=controller;
+  const reqSeq=++adminStudioRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  adminStudioStatus.value=isAppend?'loading_more':'loading';
+  adminStudioError.value='';
+  adminStudioSupportRef.value='';
+  if(!isAppend){
+    adminStudioNotice.value='';
+    if(opts.resetOpened!==false)adminStudioOpened.value=null;
+  }
+  try{
+    const resp=await props.api.listOrgSandboxes(
+      {orgId:org,...(opts.cursor?{cursor:opts.cursor}:{}),limit:20},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==adminStudioRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetAdminStudioState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetAdminStudioState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    adminStudioCanRead.value=resp.canReadStudio;
+    adminStudioCanEdit.value=resp.canEditSandbox;
+    adminStudioCanPublish.value=resp.canPublishProd;
+    adminStudioCanChooseSample.value=resp.canChooseSample;
+    if(!resp.canReadStudio){
+      adminStudioItems.value=[];
+      adminStudioOpened.value=null;
+      adminStudioComplete.value=false;
+      adminStudioNextCursor.value=null;
+      adminStudioStatus.value='forbidden';
+      adminStudioError.value=ORG_STUDIO_FORBIDDEN_MESSAGE;
+      return;
+    }
+    const merged=isAppend?mergeOrgSandboxes(adminStudioItems.value,resp.items):[...resp.items];
+    adminStudioItems.value=merged;
+    adminStudioComplete.value=resp.complete;
+    adminStudioNextCursor.value=resp.nextCursor??null;
+    adminStudioStatus.value=merged.length===0&&resp.complete?'empty':'ok';
+    const wanted=opts.requestedSandboxId??'';
+    if(wanted){
+      if(wanted===org){
+        adminStudioOpened.value=null;
+        adminStudioNotice.value=ORG_STUDIO_PROD_REFUSED_MESSAGE;
+        writeOrgStudioRoute({sandboxId:''},'replace');
+      } else {
+        const match=merged.find(i=>i.projectId===wanted);
+        if(match && isIsolatedSandboxTarget(match,org)){
+          adminStudioOpened.value=match;
+        } else if(match && (!match.isSandbox || match.sandboxOrgId===org)){
+          adminStudioOpened.value=null;
+          adminStudioNotice.value=ORG_STUDIO_PROD_REFUSED_MESSAGE;
+          writeOrgStudioRoute({sandboxId:''},'replace');
+        } else {
+          // Never auto-substitute another project when requested sandbox is gone or revoked.
+          adminStudioOpened.value=null;
+          adminStudioNotice.value=ORG_STUDIO_REVOKED_MESSAGE;
+          writeOrgStudioRoute({sandboxId:''},'replace');
+        }
+      }
+    } else if(adminStudioOpened.value){
+      const cur=adminStudioOpened.value;
+      const refreshed=merged.find(i=>i.projectId===cur.projectId);
+      adminStudioOpened.value=refreshed && isIsolatedSandboxTarget(refreshed,org)?refreshed:null;
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==adminStudioRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      adminStudioItems.value=[];
+      adminStudioOpened.value=null;
+      adminStudioCanRead.value=false;
+      adminStudioCanEdit.value=false;
+      adminStudioCanPublish.value=false;
+      adminStudioCanChooseSample.value=false;
+      adminStudioComplete.value=false;
+      adminStudioNextCursor.value=null;
+      adminStudioNotice.value='';
+      adminStudioStatus.value='forbidden';
+      adminStudioError.value=ORG_STUDIO_FORBIDDEN_MESSAGE;
+      if(e instanceof PersonaProblem)adminStudioSupportRef.value=safeRef(e.requestId);
+      return;
+    }
+    adminStudioStatus.value='error';
+    adminStudioError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить список песочниц.';
+    adminStudioSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAppend && adminStudioFocusProjectId.value===''){
+      adminStudioFocusProjectId.value=adminStudioItems.value[0]?.projectId??'';
+    }
+  }finally{
+    if(adminStudioAbort===controller)adminStudioAbort=null;
+  }
+}
+async function openOrgSandbox(projectId:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!adminStudioCanRead.value){
+    adminStudioStatus.value='forbidden';
+    adminStudioError.value=ORG_STUDIO_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const org=activeOrg.value;
+  if(projectId===org){
+    adminStudioOpened.value=null;
+    adminStudioNotice.value=ORG_STUDIO_PROD_REFUSED_MESSAGE;
+    writeOrgStudioRoute({sandboxId:''},'replace');
+    return;
+  }
+  const existing=adminStudioItems.value.find(i=>i.projectId===projectId);
+  if(existing && (!existing.isSandbox || (org && existing.sandboxOrgId===org))){
+    adminStudioOpened.value=null;
+    adminStudioNotice.value=ORG_STUDIO_PROD_REFUSED_MESSAGE;
+    writeOrgStudioRoute({sandboxId:''},'replace');
+    return;
+  }
+  if(!props.api.openOrgSandbox){
+    if(existing && isIsolatedSandboxTarget(existing,org)){
+      adminStudioOpened.value=existing;
+      adminStudioFocusProjectId.value=projectId;
+      writeOrgStudioRoute({sandboxId:projectId},'push');
+    } else {
+      adminStudioOpened.value=null;
+      adminStudioNotice.value=ORG_STUDIO_REVOKED_MESSAGE;
+    }
+    return;
+  }
+  const seq=scopeSeq.value;
+  const reqSeq=++adminStudioRequestSeq;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const signal=session.value?.signal;
+  try{
+    const res=await props.api.openOrgSandbox(
+      {
+        orgId:org,
+        projectId,
+        ...(existing?{version:existing.version,sandboxOrgId:existing.sandboxOrgId}:{}),
+      },
+      signal,
+    );
+    if(signal?.aborted||reqSeq!==adminStudioRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && res.orgId && res.orgId!==org) || (org && res.sandbox.orgId && res.sandbox.orgId!==org)){
+      resetAdminStudioState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetAdminStudioState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(!res.sandbox.isSandbox || (org && res.sandbox.sandboxOrgId===org)){
+      adminStudioOpened.value=null;
+      adminStudioNotice.value=ORG_STUDIO_PROD_REFUSED_MESSAGE;
+      writeOrgStudioRoute({sandboxId:''},'replace');
+      return;
+    }
+    if(!isIsolatedSandboxTarget(res.sandbox,org)){
+      adminStudioOpened.value=null;
+      adminStudioNotice.value=res.sandbox.unavailableReason||ORG_STUDIO_REVOKED_MESSAGE;
+      if(typeof res.sampleFallbackAllowed==='boolean')adminStudioCanChooseSample.value=res.sampleFallbackAllowed;
+      writeOrgStudioRoute({sandboxId:''},'replace');
+      return;
+    }
+    adminStudioItems.value=adminStudioItems.value.some(i=>i.projectId===res.sandbox.projectId)
+      ? adminStudioItems.value.map(i=>i.projectId===res.sandbox.projectId?res.sandbox:i)
+      : [...adminStudioItems.value,res.sandbox];
+    adminStudioOpened.value=res.sandbox;
+    adminStudioNotice.value='';
+    adminStudioFocusProjectId.value=res.sandbox.projectId;
+    writeOrgStudioRoute({sandboxId:res.sandbox.projectId},'push');
+  }catch(e){
+    if(signal?.aborted||reqSeq!==adminStudioRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      adminStudioOpened.value=null;
+      adminStudioNotice.value=ORG_STUDIO_REVOKED_MESSAGE;
+      adminStudioItems.value=adminStudioItems.value.filter(i=>i.projectId!==projectId);
+      if(e instanceof PersonaProblem)adminStudioSupportRef.value=safeRef(e.requestId);
+      writeOrgStudioRoute({sandboxId:''},'replace');
+      return;
+    }
+    adminStudioNotice.value=e instanceof PersonaProblem?e.message:'Не удалось открыть песочницу.';
+    adminStudioSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+  }
+}
+function closeOrgSandbox(){
+  const prev=adminStudioOpened.value?.projectId??'';
+  adminStudioOpened.value=null;
+  writeOrgStudioRoute({sandboxId:''},'replace');
+  if(prev){
+    adminStudioFocusProjectId.value='';
+    void nextTick(()=>{
+      adminStudioFocusProjectId.value=prev;
+    });
+  }
+}
+function chooseOrgStudioSample(){
+  if(!adminStudioCanChooseSample.value||!adminStudioCanRead.value||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  adminStudioNotice.value='';
+  void loadOrgSandboxes({resetOpened:true});
+}
 function isModuleEpochActive(moduleId:string,expectedVersion?:number):boolean {
   const reg=registry.value as unknown as {isModuleActive?:(id:string,ver?:number)=>boolean};
   return typeof reg.isModuleActive==='function'?reg.isModuleActive(moduleId,expectedVersion):true;
@@ -777,6 +1049,7 @@ function lockProtectedView(
   } else {
     resetGlobalPalette(true);
     resetAdminPluginsState(true);
+    resetAdminStudioState(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -915,6 +1188,7 @@ function clearRoleContextUrlParams(clearPeriod=true){
   writeRoleRoute({role:''},'replace');
   writeOwnerRoute({section:'',filter:'',row:''},'replace');
   writeOrgAdminRoute({section:'',pluginId:''},'replace');
+  writeOrgStudioRoute({sandboxId:''},'replace');
   writeDetailRoute({day:'',detail:''},'replace');
   writeCashDayRoute({
     asOfDay:'',
@@ -1986,16 +2260,25 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
     if(scrollAndFocus(dayEl))return;
     if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
+    const studioRoute=readOrgStudioRoute();
     const allowed=active.value.navSections??[];
     if(adminRoute.section && allowed.includes(adminRoute.section)){
       section.value=adminRoute.section;
       if(adminRoute.section==='plugins'){
+        resetAdminStudioState(false);
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      } else if(adminRoute.section==='studio'){
+        resetAdminPluginsState(false);
+        void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
+      } else {
+        resetAdminPluginsState(false);
+        resetAdminStudioState(false);
       }
     } else if(adminRoute.section){
       const fallback=allowed.includes('roles')?'roles':(allowed[0]??'');
       section.value=fallback;
       resetAdminPluginsState(false);
+      resetAdminStudioState(false);
     }
   }
   if(active.value?.role==='owner'){
@@ -2543,6 +2826,7 @@ function reset(clearOrgState=false) {
   if(clearOrgState){
     resetGlobalPalette(true);
     resetAdminPluginsState(true);
+    resetAdminStudioState(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -2746,6 +3030,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     }
     if(d.role==='org_admin'){
       const adminRoute=readOrgAdminRoute();
+      const studioRoute=readOrgStudioRoute();
       const allowed=d.navSections??[];
       const targetSection=adminRoute.section && allowed.includes(adminRoute.section)
         ? adminRoute.section
@@ -2753,6 +3038,8 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       section.value=targetSection;
       if(targetSection==='plugins'){
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      } else if(targetSection==='studio'){
+        void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
       }
     }
     if(d.role==='owner'){
@@ -3459,16 +3746,25 @@ function onPopState(){
   }
   if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
+    const studioRoute=readOrgStudioRoute();
     const allowed=active.value.navSections??[];
     if(adminRoute.section && allowed.includes(adminRoute.section)){
       section.value=adminRoute.section;
       if(adminRoute.section==='plugins'){
+        resetAdminStudioState(false);
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      } else if(adminRoute.section==='studio'){
+        resetAdminPluginsState(false);
+        void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
+      } else {
+        resetAdminPluginsState(false);
+        resetAdminStudioState(false);
       }
     } else if(adminRoute.section){
       const fallback=allowed.includes('roles')?'roles':(allowed[0]??'');
       section.value=fallback;
       resetAdminPluginsState(false);
+      resetAdminStudioState(false);
     }
   }
   if(active.value?.role==='owner'){
@@ -3545,16 +3841,25 @@ function navigate(name:string) {
   if(panel.value)closePanel(false);
   if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
+    const studioRoute=readOrgStudioRoute();
     const allowed=active.value.navSections??[];
     if(adminRoute.section && allowed.includes(adminRoute.section)){
       section.value=adminRoute.section;
       if(adminRoute.section==='plugins'){
+        resetAdminStudioState(false);
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
+      } else if(adminRoute.section==='studio'){
+        resetAdminPluginsState(false);
+        void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
+      } else {
+        resetAdminPluginsState(false);
+        resetAdminStudioState(false);
       }
     } else if(adminRoute.section){
       const fallback=allowed.includes('roles')?'roles':(allowed[0]??'');
       section.value=fallback;
       resetAdminPluginsState(false);
+      resetAdminStudioState(false);
     }
   }
   if(active.value?.role==='owner'){
@@ -3577,10 +3882,17 @@ function navigate(name:string) {
   if(active.value?.role==='org_admin'){
     writeOrgAdminRoute({section:name,pluginId:''},'push');
     if(name==='plugins'){
+      resetAdminStudioState(true);
       void loadOrgPlugins({resetSelected:true});
       return;
     }
+    if(name==='studio'){
+      resetAdminPluginsState(false);
+      void loadOrgSandboxes({resetOpened:true});
+      return;
+    }
     resetAdminPluginsState(false);
+    resetAdminStudioState(true);
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -3876,6 +4188,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
     }
     adminPluginsNotice.value=ORG_PLUGINS_DISABLED_MESSAGE;
   }
+},revokeOrgSandbox:(projectId:string)=>{
+  const had=adminStudioOpened.value?.projectId===projectId||adminStudioItems.value.some(i=>i.projectId===projectId);
+  adminStudioItems.value=adminStudioItems.value.filter(i=>i.projectId!==projectId);
+  if(adminStudioOpened.value?.projectId===projectId){
+    adminStudioOpened.value=null;
+    writeOrgStudioRoute({sandboxId:''},'replace');
+  }
+  if(had)adminStudioNotice.value=ORG_STUDIO_REVOKED_MESSAGE;
 }});
 </script>
 
@@ -4079,6 +4399,29 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-open-catalog="openOrgPluginsCatalog"
           :on-reload="()=>void loadOrgPlugins({resetSelected:false})"
           :on-close-detail="closeOrgPluginDetail"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
+        <OrgAdminStudioPanel
+          v-else-if="page && active?.role==='org_admin' && section==='studio'"
+          :status="adminStudioStatus"
+          :items="adminStudioItems"
+          :opened="adminStudioOpened"
+          :working-org-id="activeOrg"
+          :can-read-studio="adminStudioCanRead"
+          :can-edit-sandbox="adminStudioCanEdit"
+          :can-publish-prod="adminStudioCanPublish"
+          :can-choose-sample="adminStudioCanChooseSample"
+          :complete="adminStudioComplete"
+          :next-cursor="adminStudioNextCursor"
+          :error="adminStudioError"
+          :support-ref="adminStudioSupportRef"
+          :notice="adminStudioNotice"
+          :focus-project-id="adminStudioFocusProjectId"
+          :on-open="id=>void openOrgSandbox(id)"
+          :on-choose-sample="chooseOrgStudioSample"
+          :on-load-more="()=>adminStudioNextCursor && void loadOrgSandboxes({cursor:adminStudioNextCursor,resetOpened:false})"
+          :on-reload="()=>void loadOrgSandboxes({resetOpened:false})"
+          :on-close-opened="closeOrgSandbox"
           :on-open-help="()=>{helpOpen=true;}"
         />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">

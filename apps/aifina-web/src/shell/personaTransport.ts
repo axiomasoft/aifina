@@ -27,6 +27,11 @@ import type {
   OrgPluginListResponse,
   OrgPluginReviewResult,
 } from './orgAdminPlugins';
+import type {
+  OrgStudioListRequest,
+  OrgStudioListResponse,
+  OrgStudioOpenResult,
+} from './orgAdminStudio';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
@@ -157,6 +162,8 @@ export interface PersonaTransport {
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
   listOrgPlugins?(req:OrgPluginListRequest,signal?:AbortSignal):Promise<OrgPluginListResponse>;
   reviewOrgPlugin?(req:{orgId:string;moduleId:string;version?:string},signal?:AbortSignal):Promise<OrgPluginReviewResult>;
+  listOrgSandboxes?(req:OrgStudioListRequest,signal?:AbortSignal):Promise<OrgStudioListResponse>;
+  openOrgSandbox?(req:{orgId:string;projectId:string;version?:string;sandboxOrgId?:string},signal?:AbortSignal):Promise<OrgStudioOpenResult>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
