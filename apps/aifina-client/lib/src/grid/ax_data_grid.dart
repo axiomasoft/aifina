@@ -5,16 +5,28 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 import 'package:aifina_contracts/aifina_contracts.dart';
 
+import 'grid_conflict_panel.dart';
 import 'grid_edit_session.dart';
 import 'ax_windowed_grid_source.dart';
 
 class AxDataGrid extends StatefulWidget {
-  const AxDataGrid({super.key, required this.fetch, required this.columns, this.initialFilters,this.edit,this.compact=false});
+  const AxDataGrid({
+    super.key,
+    required this.fetch,
+    required this.columns,
+    this.initialFilters,
+    this.edit,
+    this.compact = false,
+    this.session,
+  });
   final GridCall fetch;
   final GridCall? edit;
   final bool compact;
   final List<Json> columns;
   final Json? initialFilters;
+  /// Optional external session so pending pastes, conflicts, and `unknown_outcome`
+  /// survive widget teardown, resize, or navigation.
+  final GridEditSession? session;
   @override
   State<AxDataGrid> createState() => _GridState();
 }
@@ -33,10 +45,60 @@ class _GridState extends State<AxDataGrid> {
   int row = 0;
   int col = 0;
   late bool compact = widget.compact;
-  GridEditSession edits=GridEditSession();
+  late GridEditSession edits = widget.session ?? GridEditSession();
+  final FocusNode correctionFocus = FocusNode(debugLabel: 'GridCorrection');
+  final FocusNode retryFocus = FocusNode(debugLabel: 'GridRetry');
+  final Map<String, FocusNode> _conflictFocusNodes = {};
   String? editor;
-  String draft='',warning='';
-  final directives=UiDirectiveRegistry();
+  String draft = '', warning = '';
+  bool _forbidden = false;
+  final directives = UiDirectiveRegistry();
+
+  FocusNode _choiceFocus(String path) => _conflictFocusNodes.putIfAbsent(
+    path,
+    () => FocusNode(debugLabel: 'GridConflict($path)'),
+  );
+
+  void _focusPendingRecovery(List<Object>? visibleRows) {
+    final batch = edits.pendingPaste;
+    if (batch == null) {
+      focus.requestFocus();
+      return;
+    }
+    final targetPath = batch.focusPath;
+    if (visibleRows != null && targetPath != null) {
+      for (final (r, entry) in visibleRows.indexed) {
+        for (var c = 0; c < widget.columns.length; c++) {
+          if (path(entry, c) == targetPath) {
+            row = r;
+            col = c;
+            reveal();
+            break;
+          }
+        }
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final current = edits.pendingPaste;
+      if (current == null) {
+        focus.requestFocus();
+        return;
+      }
+      if (current.status == GridPasteOutcomeStatus.revisionConflict &&
+          current.focusPath != null) {
+        if (current.allConflictsResolved) {
+          retryFocus.requestFocus();
+        } else {
+          _choiceFocus(current.focusPath!).requestFocus();
+        }
+      } else if (current.status == GridPasteOutcomeStatus.unknownOutcome) {
+        retryFocus.requestFocus();
+      } else {
+        correctionFocus.requestFocus();
+      }
+    });
+  }
 
   void density(bool next){
     final anchor=vertical.hasClients?vertical.offset/height:0;
@@ -50,19 +112,76 @@ class _GridState extends State<AxDataGrid> {
   String? path(Object entry,int c)=>rowId(entry)==null?null:'/rows/${rowId(entry)}/${widget.columns[c]["key"]}';
   bool writable(int c)=>widget.edit!=null&&widget.columns[c]['editable']==true;
 
-  Future<void> paste(List<Object> rows,int r,int c,[String? input])async{
-    final session=edits;
-    try{
-      final raw=input??(await Clipboard.getData(Clipboard.kTextPlain))?.text;
-      if(raw==null||!mounted||session!=edits)return;
-      final text=raw.replaceAll('\r\n','\n').replaceFirst(RegExp(r'\n$'),'');
-      final lines=text.split('\n'), width=lines.first.split('\t').length;
-      final ids=[for(final entry in rows.sublist(r,r+lines.length))rowId(entry)!];
-      final cols=[for(var i=c;i<c+width;i++)if(writable(i))widget.columns[i]['key'] as String];
-      if(cols.length!=width)throw const FormatException();
-      await session.paste(widget.edit!,ids,cols,source.filters['currency'] as String,text);
-      if(mounted&&edits==session)setState(()=>warning='');
-    }catch(_){if(mounted&&edits==session)setState(()=>warning='Проверьте диапазон и числа');}
+  Future<void> paste(List<Object> rows, int r, int c, [String? input]) async {
+    final session = edits;
+    try {
+      final raw = input ?? (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      if (raw == null || !mounted || session != edits) return;
+      final text = raw.replaceAll('\r\n', '\n').replaceFirst(RegExp(r'\n$'), '');
+      final lines = text.split('\n'), width = lines.first.split('\t').length;
+      if (r + lines.length > rows.length || c + width > widget.columns.length) {
+        throw const FormatException('Диапазон выходит за редактируемую область');
+      }
+      final ids = [
+        for (final entry in rows.sublist(r, r + lines.length)) rowId(entry)!,
+      ];
+      final cols = [
+        for (var i = c; i < c + width; i++)
+          if (writable(i)) widget.columns[i]['key'] as String,
+      ];
+      if (cols.length != width) throw const FormatException('Недоступна для правки');
+      final outcome = await session.paste(
+        widget.edit!,
+        ids,
+        cols,
+        source.filters['currency'] as String,
+        text,
+        validate: true,
+        startRow: r,
+        startCol: c,
+      );
+      if (!mounted || edits != session) return;
+      if (outcome == GridPasteOutcomeStatus.applied) {
+        setState(() {
+          warning = '';
+          _forbidden = false;
+        });
+        focus.requestFocus();
+      } else {
+        setState(() {
+          _forbidden = outcome == GridPasteOutcomeStatus.forbidden;
+          warning = session.pendingPaste?.errorSummary ?? '';
+        });
+        _focusPendingRecovery(rows);
+      }
+    } catch (_) {
+      if (mounted && edits == session) {
+        setState(() => warning = 'Проверьте диапазон и числа');
+        correctionFocus.requestFocus();
+      }
+    }
+  }
+
+  Future<void> _retryPending(List<Object> rows) async {
+    final ack = widget.edit;
+    final session = edits;
+    if (ack == null || session.isSubmitting) return;
+    setState(() {});
+    final outcome = await session.retryPendingPaste(ack);
+    if (!mounted || edits != session) return;
+    if (outcome == GridPasteOutcomeStatus.applied) {
+      setState(() {
+        warning = '';
+        _forbidden = false;
+      });
+      focus.requestFocus();
+    } else {
+      setState(() {
+        _forbidden = outcome == GridPasteOutcomeStatus.forbidden;
+        warning = session.pendingPaste?.errorSummary ?? '';
+      });
+      _focusPendingRecovery(rows);
+    }
   }
 
   void begin(List<Object> rows,int r,int c,[String seed='']){
@@ -86,39 +205,79 @@ class _GridState extends State<AxDataGrid> {
   @override
   void dispose() {
     focus.dispose();
+    correctionFocus.dispose();
+    retryFocus.dispose();
+    for (final node in _conflictFocusNodes.values) {
+      node.dispose();
+    }
+    _conflictFocusNodes.clear();
     vertical.dispose();
     horizontal.dispose();
     super.dispose();
   }
 
-  Future<Json?> load(int i)async{
-    final result=await source.page(i);
-    final ack=widget.edit;
-    if(result!=null&&mounted&&i==index&&ack!=null){
-      for(final d in (result['directives'] as List<Object?>? ?? []).cast<Json>()){
-        if(!mounted||i!=index||result['queryEpoch']!=source.epoch)break;
-        await directives.deliver(d,(target){
-          final rows=outline((result['rows'] as List<Object?>).cast<Json>());
-          for(final (r,entry) in rows.indexed){
-            for(var c=0;c<widget.columns.length;c++){
-              if(path(entry,c)==target){
-                row=r;col=c;focus.requestFocus();reveal();return;
+  Future<Json?> load(int i) async {
+    try {
+      final result = await source.page(i);
+      if (result != null) {
+        final rawRows = (result['rows'] as List<Object?>? ?? const []).cast<Json>();
+        edits.recordRows(
+          rawRows,
+          windowRevision: result['pinnedWatermark'] as String?,
+        );
+        final ack = widget.edit;
+        if (mounted && i == index && ack != null) {
+          _forbidden = false;
+          for (final d in (result['directives'] as List<Object?>? ?? []).cast<Json>()) {
+            if (!mounted || i != index || result['queryEpoch'] != source.epoch) break;
+            await directives.deliver(d, (target) {
+              final rows = outline(rawRows);
+              for (final (r, entry) in rows.indexed) {
+                for (var c = 0; c < widget.columns.length; c++) {
+                  if (path(entry, c) == target) {
+                    row = r;
+                    col = c;
+                    focus.requestFocus();
+                    reveal();
+                    return;
+                  }
+                }
               }
-            }
+              throw const FormatException('Unknown cell');
+            }, ack);
           }
-          throw const FormatException('Unknown cell');
-        },ack);
+        }
       }
+      return result;
+    } catch (error) {
+      final ex = GridEditException.fromObject(error);
+      if (ex.status == 403 || ex.status == 401) {
+        edits.clearServerValuesForForbidden();
+        if (mounted) _forbidden = true;
+      }
+      rethrow;
     }
-    return result;
   }
 
   void reset(Json filter) {
-    edits=GridEditSession();editor=null;
+    final prev = source.filters;
+    final scopeChanged = prev.isNotEmpty &&
+        (prev['orgId'] != filter['orgId'] ||
+            prev['accountId'] != filter['accountId'] ||
+            prev['bookCode'] != filter['bookCode'] ||
+            prev['currency'] != filter['currency']);
+    if (widget.session == null) {
+      edits = GridEditSession();
+    } else if (scopeChanged) {
+      edits.clearForContextChange();
+    }
+    editor = null;
+    warning = '';
+    _forbidden = false;
     source.reset(filter);
     collapsed.clear();
     index = row = col = 0;
-    page = load(index);
+    page = load(index)..ignore();
   }
 
   void move(int i) {
@@ -126,7 +285,7 @@ class _GridState extends State<AxDataGrid> {
     setState(() {
       index = i;
       row = 0;
-      page = load(i);
+      page = load(i)..ignore();
     });
   }
 
@@ -402,13 +561,41 @@ class _GridState extends State<AxDataGrid> {
           builder: (context, snapshot) {
             final window = snapshot.data;
             final ready =
+                !_forbidden &&
                 snapshot.connectionState == ConnectionState.done &&
                 window != null &&
                 window['queryEpoch'] == source.epoch;
             final rows = ready ? outline((window['rows'] as List<Object?>).cast<Json>()) : const <Object>[];
+            final pending = edits.pendingPaste;
             return Column(
               children: [
-                if(warning.isNotEmpty)Text(warning),
+                if (pending != null)
+                  GridConflictPanel(
+                    batch: pending,
+                    busy: edits.isSubmitting,
+                    correctionFocus: correctionFocus,
+                    retryFocus: retryFocus,
+                    choiceFocusNode: _choiceFocus,
+                    onTsvChanged: (v) => edits.updatePendingTsv(v),
+                    onChoice: (path, choice) {
+                      setState(() {
+                        edits.recordConflictChoice(path, choice);
+                        warning = edits.pendingPaste?.errorSummary ?? '';
+                      });
+                      _focusPendingRecovery(rows);
+                    },
+                    onRetry: () => unawaited(_retryPending(rows)),
+                    onDiscard: () {
+                      setState(() {
+                        edits.discardPendingPaste();
+                        warning = '';
+                      });
+                      focus.requestFocus();
+                    },
+                    onFocusError: () => _focusPendingRecovery(rows),
+                  )
+                else if (warning.isNotEmpty)
+                  Text(warning),
                 SelectionContainer.disabled(child:Focus(
                   focusNode: focus,
                   onKeyEvent: (_, event) => ready ? navigate(event, rows) : KeyEventResult.ignored,
