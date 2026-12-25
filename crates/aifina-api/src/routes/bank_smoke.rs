@@ -462,6 +462,8 @@ async fn bank_smoke_router_queue_ticket_webhook_and_refresh_cas() -> Result<(), 
 mod acquiring;
 #[path = "bank_notifications.rs"]
 mod notifications;
+#[path = "payment_order_handoff_tests.rs"]
+mod payment_order_handoff;
 #[path = "payment_order_smoke.rs"]
 mod payment_orders;
 #[path = "statement_smoke.rs"]

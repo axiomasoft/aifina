@@ -133,6 +133,8 @@ pub struct ApiState {
     pub(crate) bank_workers: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) bank_shutdown: tokio_util::sync::CancellationToken,
     pub(crate) bank: Option<Arc<crate::routes::bank_runtime::BankRuntime>>,
+    pub(crate) draft_handoffs:
+        Mutex<crate::routes::bank_payment_orders::handoff::DraftHandoffCoordinator>,
     /// Pluggable EDO operator transport registry wired by the composition root.
     pub edo_registry: Arc<axioma_edo::EdoOperatorRegistry>,
     /// Pluggable banking provider transport registry wired by the composition root.

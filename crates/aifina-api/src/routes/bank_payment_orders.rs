@@ -1,5 +1,8 @@
 //! Tenant-scoped payment form commands and projections.
-use super::personas::execute_query_view;
+#[path = "bank_payment_orders_handoff.rs"]
+pub(crate) mod handoff;
+
+use super::personas::query_response;
 use crate::{
     middleware::PipelineRequestContext,
     router::{ApiState, dispatch_idempotent_command},
@@ -43,7 +46,22 @@ pub(crate) async fn get_order(
     Extension(c): Extension<PipelineRequestContext>,
     Path(id): Path<PaymentId>,
 ) -> Response {
-    execute_query_view(s, c, payment_orders::VIEW, json!({"orderId":id})).await
+    let query = aifina_ports::QueryRequest {
+        view_key: payment_orders::VIEW.into(),
+        filters: json!({"orderId": id}),
+        cursor: None,
+        limit: 100,
+    };
+    let mut result = s.semantic_query.execute(&c.tenant_ctx, query).await;
+    if let Ok(page) = &mut result
+        && let Ok(guard) = s.draft_handoffs.lock()
+        && let Some(handoff) = guard.lookup_by_order(&c.tenant_ctx.org_id, &id)
+        && let Some(obj) = page.data.as_object_mut()
+        && let Ok(val) = serde_json::to_value(handoff)
+    {
+        obj.insert("handoff".into(), val);
+    }
+    query_response(&c, result)
 }
 
 /// Rebuild the PDP amount and account from the same immutable order used by the store.

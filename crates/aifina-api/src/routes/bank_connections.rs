@@ -72,7 +72,7 @@ pub(crate) async fn enqueue(s: Arc<ApiState>, c: PipelineRequestContext, cmd: &s
         |_| json!({"status":"QUEUED"}),
     )
     .await;
-    if res.status().is_success() {
+    if res.status().is_success() && !s.bank_shutdown.is_cancelled() {
         runtime.wake(s, ctx, key)
     }
     res
