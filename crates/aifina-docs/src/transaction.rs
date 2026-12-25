@@ -40,10 +40,39 @@ pub async fn command<T: PrimaryTransaction>(
         let moves = storage::movements(&mut tx.data(), ctx, &doc, &post)
             .await
             .map_err(|error| binding.field_error(error))?;
-        tx.post_with_hooks(&post.doc_id, date, currency, None, idempotency)
+        let policy = storage::load_posting_policy(&mut tx.data(), ctx).await?;
+        let base_group =
+            storage::build_base_posting_group(&mut tx.data(), ctx, &doc, date, currency, &policy)
+                .await?;
+        tx.post_with_hooks(&post.doc_id, date, currency, base_group, idempotency)
             .await?;
         let node = tx.writer_node()?;
-        storage::post(tx, &post, date, &node, idempotency, moves).await?;
+        if policy.is_mandatory() {
+            let sealed_count = storage::verify_mandatory_sealed_group(
+                &mut tx.data(),
+                ctx,
+                &doc,
+                date,
+                currency,
+                &policy,
+            )
+            .await?;
+            storage::post_requiring_sealed_group(
+                tx,
+                storage::SealedPostTarget {
+                    doc_id: &post.doc_id,
+                    expected_draft_revision: post.expected_draft_revision,
+                    date,
+                    node: &node,
+                    key: idempotency,
+                },
+                moves,
+                sealed_count,
+            )
+            .await?;
+        } else {
+            storage::post(tx, &post, date, &node, idempotency, moves).await?;
+        }
         return canonicalize_jcs_string(&binding).map_err(invalid);
     } else {
         let (doc, mode) = storage::prepare(&mut tx.data(), ctx, key, v).await?;
