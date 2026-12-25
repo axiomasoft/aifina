@@ -212,6 +212,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::bank_acquiring::reconcile, crate::routes::bank_acquiring::batch,
         crate::routes::treasury::create,
         crate::routes::edo::envelopes,
+        crate::routes::edo::deliveries,
+        crate::routes::edo::delivery,
         crate::routes::edo::sync,
         crate::routes::edo::reply,
         crate::routes::ukep::prepare,

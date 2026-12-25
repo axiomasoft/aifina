@@ -244,7 +244,23 @@ where
             || aifina_store_pg::adapters::tax::command_ability(logical_cmd).is_some()
             || aifina_store_pg::adapters::ru_vat::command_ability(logical_cmd).is_some();
         let mut frozen_jcs = frozen_jcs;
+        let mut object_id = object_id;
         let post_commit_lsn = if let Some(committed) = bridge.take_committed() {
+            if matches!(
+                logical_cmd,
+                aifina_store_sqlite::engines::edo_commands::SYNC
+                    | aifina_store_sqlite::engines::edo_commands::REPLY
+            ) {
+                object_id = serde_json::from_str::<Value>(&committed.body_jcs)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("data")
+                            .and_then(|d| d.get("aggregateId"))
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .or(object_id);
+            }
             frozen_jcs = committed.body_jcs;
             committed.wal_lsn
         } else {
@@ -389,7 +405,7 @@ where
             .with_status(503),
         );
     }
-    let frozen_jcs = if logical_cmd == aifina_docs::storage::POST
+    let (frozen_jcs, object_id) = if logical_cmd == aifina_docs::storage::POST
         || aifina_migration::opening::command(logical_cmd)
         || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(
@@ -398,6 +414,8 @@ where
                 | aifina_store_sqlite::engines::ocr::INTAKE
                 | aifina_store_sqlite::engines::archive::PACKAGE
                 | aifina_store_sqlite::engines::archive::SEAL
+                | aifina_store_sqlite::engines::edo_commands::SYNC
+                | aifina_store_sqlite::engines::edo_commands::REPLY
                 | aifina_treasury::adapters::sql::treasury_requests::CREATE
                 | aifina_treasury::adapters::sql::treasury_requests::APPROVE
                 | aifina_treasury::adapters::sql::treasury_requests::CANCEL
@@ -411,7 +429,13 @@ where
                 | aifina_treasury::statement_import::STAGE_FILE_COMMAND
                 | aifina_treasury::statement_import::ACCEPT_COMMAND
         ) {
-        match canonicalize_jcs_string(&SuccessEnvelope {
+        let updated_object_id = receipt
+            .data
+            .get("aggregateId")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or(object_id);
+        let raw = match canonicalize_jcs_string(&SuccessEnvelope {
             data: receipt.data,
             meta: orig_env.meta,
         }) {
@@ -422,9 +446,10 @@ where
                     e.to_string(),
                 ));
             }
-        }
+        };
+        (raw, updated_object_id)
     } else {
-        frozen_jcs
+        (frozen_jcs, object_id)
     };
     let commit_res = state.idempotency.commit_cas(
         pctx.tenant_ctx.org_id.as_str(),

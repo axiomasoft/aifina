@@ -170,6 +170,10 @@ pub struct ApiState {
     pub(crate) action_attempts: Arc<crate::routes::action_results::ActionAttemptRegistry>,
     /// Rollback gate: disables creating new UKEP prepare-sign intents while keeping receipt/signature verification open.
     pub(crate) ukep_prepare_disabled: AtomicBool,
+    /// Rollback gate: disables queueing new outbound EDO replies while preserving queue, titles, and history reads.
+    pub(crate) edo_send_disabled: AtomicBool,
+    /// Last completed operator exchange timestamp (RFC 3339) per organization ID.
+    pub(crate) edo_last_exchange: Mutex<std::collections::BTreeMap<String, String>>,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
     pub(crate) sibling: crate::production::sibling::SiblingHost,

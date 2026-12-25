@@ -14,13 +14,15 @@ pub const SYNC: &str = "edo.sync.trigger";
 pub const REPLY: &str = "edo.envelope.universal_message";
 /// Organization envelope projection.
 pub const ENVELOPES: &str = "edo.envelopes";
+/// Organization delivery queue projection.
+pub const DELIVERIES: &str = "edo.deliveries";
 /// Required capability at direct dispatch and HTTP admission.
 pub fn command_ability(key: &str) -> Option<&'static str> {
     matches!(key, SYNC | REPLY).then_some("edo.envelope.stage_reply")
 }
 /// Required capability for mailbox reads.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    (key == ENVELOPES).then_some("edo.envelope.read")
+    matches!(key, ENVELOPES | DELIVERIES).then_some("edo.envelope.read")
 }
 pub(crate) fn invalid(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.edo.invalid", error.to_string()).with_status(422)
@@ -61,6 +63,13 @@ pub(crate) fn stored_envelope(row: &std::collections::BTreeMap<String, String>) 
 pub struct Mailbox {
     pub(crate) operator_code: Operator,
     pub(crate) box_id: EdoBoxId,
+}
+impl Mailbox {
+    /// Returns whether this mailbox matches an operator code and box identifier.
+    #[must_use]
+    pub fn matches(&self, operator_code: &str, box_id: &str) -> bool {
+        self.operator_code.code() == operator_code && self.box_id.0 == box_id
+    }
 }
 
 #[derive(Deserialize)]
@@ -152,15 +161,47 @@ pub async fn enqueue(
 ) -> Result<String, ProblemDetails> {
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
-    let effect = match key {
-        SYNC => Effect {
-            mailbox: Mailbox::deserialize(payload).map_err(invalid)?,
-            legacy_receipt: None,
-            reply: None,
-        },
+    let (effect, response) = match key {
+        SYNC => {
+            let mailbox = Mailbox::deserialize(payload).map_err(invalid)?;
+            if mailbox.box_id.0.trim().is_empty() {
+                return Err(invalid("empty mailbox"));
+            }
+            let id = ctx.correlation_id.as_str();
+            let effect = Effect {
+                mailbox,
+                legacy_receipt: None,
+                reply: None,
+            };
+            (
+                effect,
+                json!({
+                    "aggregateId": id,
+                    "jobId": id,
+                    "deliveryKey": delivery_key,
+                    "commandKind": "sync",
+                    "status": "QUEUED",
+                    "deliveryConfirmed": false,
+                }),
+            )
+        }
         REPLY => {
             let r = ReplyRequest::deserialize(payload).map_err(invalid)?;
-            let rows=db.rows("SELECT operator_code,box_id,message_id,entity_id FROM doc_edo_envelope WHERE org_id=$1 AND id=$2 AND entity_id IS NOT NULL",vec![org.into(),r.envelope_id.as_str().into()]).await?;
+            if let Some([xml_ref, sig_ref]) = &r.legacy_receipt
+                && (xml_ref.0.trim().is_empty()
+                    || sig_ref.0.trim().is_empty()
+                    || xml_ref.0 == sig_ref.0)
+            {
+                return Err(invalid(
+                    "legacyReceipt requires two distinct non-empty custody references",
+                ));
+            }
+            let rows = db
+                .rows(
+                    "SELECT operator_code,box_id,message_id,entity_id FROM doc_edo_envelope WHERE org_id=$1 AND id=$2 AND entity_id IS NOT NULL",
+                    vec![org.into(), r.envelope_id.as_str().into()],
+                )
+                .await?;
             let row = rows.first().ok_or_else(|| {
                 ProblemDetails::from_code("aifina.edo.not_found", "envelope absent")
                     .with_status(404)
@@ -171,23 +212,156 @@ pub async fn enqueue(
                     .map_err(invalid)?,
                 box_id: target.box_id.clone(),
             };
-            Effect {
-                mailbox,
-                legacy_receipt: r.legacy_receipt,
-                reply: Some((target, r.code, r.reason_text)),
+            if mailbox.box_id.0.trim().is_empty() {
+                return Err(invalid("empty mailbox"));
             }
+            // Enforce one delivery job per (org, mailbox, message, entity, reply code).
+            let existing = db
+                .rows(
+                    "SELECT id,delivery_key,effect_jcs,state FROM doc_edo_delivery WHERE org_id=$1",
+                    vec![org.into()],
+                )
+                .await?;
+            for item in existing {
+                if item.get("delivery_key").map(String::as_str) == Some(delivery_key) {
+                    continue;
+                }
+                let Ok(prev) = serde_json::from_str::<Effect>(
+                    item.get("effect_jcs").map_or("", String::as_str),
+                ) else {
+                    continue;
+                };
+                if prev.mailbox == mailbox
+                    && let Some((prev_target, prev_code, _)) = prev.reply
+                    && prev_target == target
+                    && prev_code == r.code
+                {
+                    let prev_id = item.get("id").map(String::as_str).unwrap_or_default();
+                    let prev_key = item
+                        .get("delivery_key")
+                        .map(String::as_str)
+                        .unwrap_or_default();
+                    let prev_state = item.get("state").map(String::as_str).unwrap_or_default();
+                    return Err(ProblemDetails::from_code(
+                        "aifina.edo.duplicate_delivery",
+                        "delivery job already queued for recipient and reply version",
+                    )
+                    .with_status(409)
+                    .with_hint(format!(
+                        "jobId={prev_id};deliveryKey={prev_key};state={prev_state}"
+                    )));
+                }
+            }
+            let id = ctx.correlation_id.as_str();
+            let effect = Effect {
+                mailbox: mailbox.clone(),
+                legacy_receipt: r.legacy_receipt,
+                reply: Some((target.clone(), r.code, r.reason_text)),
+            };
+            (
+                effect,
+                json!({
+                    "aggregateId": id,
+                    "jobId": id,
+                    "deliveryKey": delivery_key,
+                    "commandKind": "reply",
+                    "status": "QUEUED",
+                    "deliveryConfirmed": false,
+                    "envelopeId": r.envelope_id,
+                    "operatorCode": mailbox.operator_code,
+                    "recipient": target.box_id.0,
+                    "messageId": target.message_id,
+                    "entityId": target.entity_id,
+                    "code": r.code,
+                }),
+            )
         }
         _ => return Err(invalid("unknown EDO command")),
     };
-    if effect.mailbox.box_id.0.trim().is_empty() {
-        return Err(invalid("empty mailbox"));
-    }
     let id = ctx.correlation_id.as_str();
     db.execute("INSERT INTO doc_edo_delivery(org_id,id,delivery_key,effect_jcs,state) VALUES($1,$2,$3,$4,'PENDING')",vec![org.into(),id.into(),delivery_key.into(),jcs(&effect)?.into()]).await?;
-    jcs(&json!({"aggregateId":id,"status":"QUEUED"}))
+    jcs(&response)
 }
 fn custody_refs(raw: Option<&str>) -> Result<Vec<String>, ProblemDetails> {
     serde_json::from_str(raw.unwrap_or("[]")).map_err(invalid)
+}
+/// Read the newest one hundred organization delivery jobs without claiming delivery confirmation.
+pub async fn deliveries(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &Value,
+) -> Result<QueryPage, ProblemDetails> {
+    scope(db, ctx).await?;
+    let org = ctx.org_id.as_str();
+    let filter_key = filters
+        .get("deliveryKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let rows = if let Some(key) = filter_key {
+        db.rows(
+            "SELECT id,delivery_key,effect_jcs,state FROM doc_edo_delivery WHERE org_id=$1 AND delivery_key=$2 ORDER BY id DESC LIMIT 100",
+            vec![org.into(), key.into()],
+        )
+        .await?
+    } else {
+        db.rows(
+            "SELECT id,delivery_key,effect_jcs,state FROM doc_edo_delivery WHERE org_id=$1 ORDER BY id DESC LIMIT 100",
+            vec![org.into()],
+        )
+        .await?
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let effect: Effect = serde_json::from_str(&row["effect_jcs"]).map_err(invalid)?;
+        let queue_state = row["state"].clone();
+        let command_kind = if effect.reply.is_some() {
+            "reply"
+        } else {
+            "sync"
+        };
+        let mut entry = json!({
+            "jobId": row["id"],
+            "deliveryKey": row["delivery_key"],
+            "commandKind": command_kind,
+            "state": queue_state,
+            "operatorCode": effect.mailbox.operator_code,
+            "boxId": effect.mailbox.box_id.0,
+            "deliveryConfirmed": false,
+            "retryAllowed": false,
+        });
+        if let Some((target, code, _)) = effect.reply {
+            entry["recipient"] = json!(target.box_id.0);
+            entry["messageId"] = json!(target.message_id);
+            entry["entityId"] = json!(target.entity_id);
+            entry["code"] = json!(code);
+            let env_rows = db
+                .rows(
+                    "SELECT e.id,e.document_id,a.edo_state FROM doc_edo_envelope e LEFT JOIN doc_edo_artifact a ON a.org_id=e.org_id AND a.id=e.id WHERE e.org_id=$1 AND e.operator_code=$2 AND e.box_id=$3 AND e.message_id=$4 AND e.entity_id=$5",
+                    vec![
+                        org.into(),
+                        effect.mailbox.operator_code.code().into(),
+                        target.box_id.0.into(),
+                        target.message_id.into(),
+                        target.entity_id.into(),
+                    ],
+                )
+                .await?;
+            if let Some(env_row) = env_rows.first() {
+                entry["envelopeId"] = json!(env_row["id"]);
+                if let Some(doc_id) = env_row.get("document_id").filter(|s| !s.is_empty()) {
+                    entry["documentId"] = json!(doc_id);
+                }
+                if let Some(edo_state) = env_row.get("edo_state").filter(|s| !s.is_empty()) {
+                    entry["envelopeState"] = json!(edo_state);
+                }
+            }
+        }
+        items.push(entry);
+    }
+    Ok(QueryPage {
+        data: json!(items),
+        next_cursor: None,
+    })
 }
 /// Read the newest one hundred organization envelopes.
 pub async fn envelopes(

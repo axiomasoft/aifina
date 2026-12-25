@@ -245,7 +245,10 @@ pub async fn query_in_tx(
         return ukep::query(tx, ctx, key, filters, now).await;
     }
     if edo::query_ability(key).is_some() {
-        return edo::envelopes(tx, ctx).await;
+        return match key {
+            edo::DELIVERIES => edo::deliveries(tx, ctx, filters).await,
+            _ => edo::envelopes(tx, ctx).await,
+        };
     }
     let raw = canonicalize_jcs_string(filters).map_err(failure)?;
     let payload_hex = if local {

@@ -524,6 +524,26 @@ pub(crate) async fn handle_get_action_result(
                         }
                     }
                 }
+            } else if record.command_key == aifina_store_sqlite::engines::edo_commands::REPLY
+                || record.command_key == aifina_store_sqlite::engines::edo_commands::SYNC
+            {
+                // Queue admission never implies delivery confirmation.
+                env.insert("result".into(), json!("queued"));
+                env.insert("deliveryConfirmed".into(), json!(false));
+                env.insert("deliveryState".into(), json!("QUEUED"));
+                env.insert("retryAllowed".into(), json!(false));
+                env.insert("cancelAllowed".into(), json!(false));
+                if let Some(job_id) = cached_data
+                    .as_ref()
+                    .and_then(|v| v.get("jobId").or_else(|| v.get("aggregateId")))
+                    .and_then(Value::as_str)
+                    .or(record.object_id.as_deref())
+                {
+                    env.insert("jobId".into(), json!(job_id));
+                }
+                if let Some(last) = super::edo::last_exchange_at(&state, &record.org_id) {
+                    env.insert("lastExchangeAt".into(), json!(last));
+                }
             } else {
                 env.insert("result".into(), json!("accepted"));
             }

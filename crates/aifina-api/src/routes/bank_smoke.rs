@@ -475,6 +475,8 @@ mod treasury;
 
 #[path = "edo_smoke.rs"]
 mod edo;
+#[path = "edo/delivery_queue_tests.rs"]
+mod edo_delivery_queue;
 #[path = "forecast_smoke.rs"]
 mod forecast;
 #[path = "primary_doc_smoke.rs"]
