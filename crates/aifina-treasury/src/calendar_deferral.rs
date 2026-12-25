@@ -280,6 +280,24 @@ impl CalendarDeferralService {
             .filter(|r| r.org_id == *org_id)
             .count()
     }
+
+    /// Return a mutable reference to an org-scoped deferral record for decision logic.
+    pub(crate) fn get_mut_scoped(
+        &mut self,
+        org_id: &OrgId,
+        deferral_id: &PrefixedUlid,
+    ) -> Result<&mut DeferralRecord, ProblemDetails> {
+        self.records
+            .get_mut(deferral_id.as_str())
+            .filter(|r| r.org_id == *org_id)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.treasury.deferral_not_found",
+                    "Deferral request not found for this organization",
+                )
+                .with_status(404)
+            })
+    }
 }
 
 /// Summary produced when rebuilding the cash-flow series via [`PaymentCalendarMatrixService`].
