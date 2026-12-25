@@ -2,50 +2,92 @@
 //! row/cell/bounding-span ceilings (`500_000` rows / `2_000_000` cells), merged-cell expansion,
 //! and exact `rust_decimal` parsing straight from OOXML `<v>` text (zero `f64` mantissa loss).
 
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod decimal;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use decimal::decimal_to_cell_value;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use decimal::parse_ooxml_numeric_exact;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod xlsx_cells;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsx_cells::local_xml_name;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsx_cells::normalize_ooxml_target;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsx_cells::parse_cell_range;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsx_cells::parse_cell_ref;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsx_cells::read_zip_entry_text;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod workbook;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod xlsx;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsx::parse_xlsx_streaming_exact;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod worksheet_limits;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use worksheet_limits::check_xlsx_dimension_attr;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use worksheet_limits::decode_ooxml_cell;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use worksheet_limits::update_and_check_span_bounds;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod ods_limits;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use ods_limits::prescreen_ods_limits;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod cell;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use cell::convert_cell;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod cfb;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use cfb::extract_ole2_workbook_stream;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use cfb::is_ole2_magic;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use cfb::is_raw_biff_magic;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use cfb::read_u16_le;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use cfb::read_u32_le;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod biff;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use biff::prescreen_xls_limits;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 mod xlsb;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use xlsb::prescreen_xlsb_limits;
+#[cfg(not(feature = "legacy-spreadsheet-reader"))]
+mod sdk_adapter;
 
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use std::collections::BTreeMap;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use std::io::{BufReader, Cursor, Read};
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use std::str::FromStr;
 
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use calamine::{Data, Reader as CalamineReader, Xls, open_workbook_auto_from_rs};
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use quick_xml::Reader as XmlReader;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use quick_xml::events::Event;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 use zip::ZipArchive;
 
 use crate::XmlXsdError;
-use crate::zip_bomb_guard::{ZipGuardPolicy, inspect_zip_archive};
+use crate::zip_bomb_guard::ZipGuardPolicy;
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
+use crate::zip_bomb_guard::inspect_zip_archive;
 
 /// Maximum total rows parsed across a workbook (`500 000`).
 pub const MAX_SPREADSHEET_ROWS: usize = 500_000;
@@ -153,6 +195,7 @@ pub struct ParsedSpreadsheet {
 }
 
 /// Checks if raw bytes start with a ZIP local-file header (`PK\x03\x04`).
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
 fn is_zip_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04
 }
@@ -172,7 +215,27 @@ pub fn parse_calamine_bytes(
 }
 
 /// Apply the worker's stricter streaming quotas before materializing any worksheet.
+///
+/// By default this delegates to `axioma_xml_xsd::spreadsheet_calamine::parse_calamine_bounded`.
+/// Enable Cargo feature `legacy-spreadsheet-reader` to roll back to the product adapter without
+/// changing the public contract.
 pub fn parse_calamine_bounded(
+    workbook_bytes: &[u8],
+    options: &CalamineParseOptions,
+    policy: ZipGuardPolicy,
+) -> Result<ParsedSpreadsheet, XmlXsdError> {
+    #[cfg(feature = "legacy-spreadsheet-reader")]
+    {
+        parse_calamine_bounded_legacy(workbook_bytes, options, policy)
+    }
+    #[cfg(not(feature = "legacy-spreadsheet-reader"))]
+    {
+        sdk_adapter::parse_calamine_bounded_sdk(workbook_bytes, options, policy)
+    }
+}
+
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
+pub(crate) fn parse_calamine_bounded_legacy(
     workbook_bytes: &[u8],
     options: &CalamineParseOptions,
     mut policy: ZipGuardPolicy,
@@ -339,7 +402,26 @@ pub fn parse_calamine_to_ndjson(
     workbook_bytes: &[u8],
     options: &CalamineParseOptions,
 ) -> Result<String, XmlXsdError> {
-    let parsed = parse_calamine_bytes(workbook_bytes, options)?;
+    #[cfg(feature = "legacy-spreadsheet-reader")]
+    {
+        parse_calamine_to_ndjson_legacy(workbook_bytes, options)
+    }
+    #[cfg(not(feature = "legacy-spreadsheet-reader"))]
+    {
+        sdk_adapter::parse_calamine_to_ndjson_sdk(workbook_bytes, options)
+    }
+}
+
+#[cfg(any(test, feature = "legacy-spreadsheet-reader"))]
+pub(crate) fn parse_calamine_to_ndjson_legacy(
+    workbook_bytes: &[u8],
+    options: &CalamineParseOptions,
+) -> Result<String, XmlXsdError> {
+    let parsed = parse_calamine_bounded_legacy(
+        workbook_bytes,
+        options,
+        ZipGuardPolicy::spreadsheet_strict(),
+    )?;
     let mut out = String::new();
     for sheet in &parsed.sheets {
         for row in &sheet.rows {
@@ -352,6 +434,9 @@ pub fn parse_calamine_to_ndjson(
     }
     Ok(out)
 }
+
+#[cfg(all(test, not(feature = "legacy-spreadsheet-reader")))]
+mod sdk_parity_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1411,6 +1411,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "axioma-xml-xsd",
  "blake3",
  "calamine",
  "cc",
@@ -2384,6 +2385,24 @@ dependencies = [
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",
+]
+
+[[package]]
+name = "axioma-xml-xsd"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "calamine",
+ "cc",
+ "encoding_rs",
+ "quick-xml 0.42.0",
+ "rust_decimal",
+ "serde",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -6684,6 +6703,7 @@ checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "encoding_rs",
  "memchr",
+ "serde",
 ]
 
 [[package]]
