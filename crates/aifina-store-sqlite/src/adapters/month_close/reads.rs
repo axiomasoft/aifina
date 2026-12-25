@@ -12,8 +12,10 @@ use serde_json::{Value, json};
 use super::db_err;
 use super::ledger_facts::load_live_precheck_facts;
 use super::policy_loader::{end_epoch_ms, load_org_currency, resolve_policy_from_pack};
+use super::run_snapshot::{can_read_full_close_detail, close_detail_forbidden, has_history_tables};
 
-pub(crate) fn query(
+/// Executes a registered read-only month-close `SemanticQuery` against SQLite.
+pub fn query(
     conn: &Connection,
     ctx: &TenantCtx,
     q: MonthCloseQuery,
@@ -103,20 +105,35 @@ pub(crate) fn query(
             book_code,
             posting_period,
         } => {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
-                            input_fingerprint,superseded_run_id,precheck_36_report_jcs,completed_stages_jcs,\
-                            pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at \
-                     FROM fin_month_close_run \
-                     WHERE org_id=?1 AND book_code=?2 AND posting_period=?3 \
-                     ORDER BY started_at ASC, id ASC",
-                )
-                .map_err(db_err)?;
+            let has_history = has_history_tables(conn)?;
+            let full_access = can_read_full_close_detail(ctx);
+            let sql = if has_history {
+                "SELECT r.id,r.book_code,r.posting_period,r.is_year_reformation,r.license_admission_epoch,\
+                        r.input_fingerprint,r.superseded_run_id,r.precheck_36_report_jcs,r.completed_stages_jcs,\
+                        r.pbu18_rounded_terms_count,r.pbu18_identity_residual_minor,r.status,r.started_at,r.completed_at,\
+                        COALESCE(a.origin_status, 'LEGACY_V1_UNKNOWN') AS origin_status,\
+                        COALESCE(a.schema_version, 1) AS schema_version,\
+                        a.actor_id,a.intent_key,a.permission_epoch,a.policy_version,a.period_lock_epoch,\
+                        a.budget_version,a.currency_code,a.budget_variance_minor,a.readiness_snapshot_digest,\
+                        a.outcome_kind,a.recorded_at_ms,(a.osv_snapshot_jcs IS NOT NULL) AS has_osv_snapshot \
+                 FROM fin_month_close_run r \
+                 LEFT JOIN fin_month_close_attempt_receipt a \
+                   ON a.org_id=r.org_id AND a.close_run_id=r.id \
+                 WHERE r.org_id=?1 AND r.book_code=?2 AND r.posting_period=?3 \
+                 ORDER BY r.started_at ASC, r.id ASC"
+            } else {
+                "SELECT id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
+                        input_fingerprint,superseded_run_id,precheck_36_report_jcs,completed_stages_jcs,\
+                        pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at \
+                 FROM fin_month_close_run \
+                 WHERE org_id=?1 AND book_code=?2 AND posting_period=?3 \
+                 ORDER BY started_at ASC, id ASC"
+            };
+            let mut stmt = conn.prepare(sql).map_err(db_err)?;
             let items: Vec<Value> = stmt
                 .query_map(params![org, book_code.as_str(), posting_period], |r| {
                     let res: i64 = r.get("pbu18_identity_residual_minor")?;
-                    Ok(json!({
+                    let item = json!({
                         "id": r.get::<_, String>("id")?,
                         "bookCode": r.get::<_, String>("book_code")?,
                         "postingPeriod": r.get::<_, String>("posting_period")?,
@@ -131,17 +148,103 @@ pub(crate) fn query(
                         "status": r.get::<_, String>("status")?,
                         "startedAt": r.get::<_, i64>("started_at")?,
                         "completedAt": r.get::<_, Option<i64>>("completed_at")?,
-                    }))
+                    });
+                    if has_history {
+                        let origin_status: String = r.get("origin_status")?;
+                        let schema_version: i64 = r.get("schema_version")?;
+                        let has_osv: bool = r.get::<_, i64>("has_osv_snapshot")? != 0;
+                        let confirmed = origin_status == "CONFIRMED_V2";
+                        let detail_allowed = confirmed && has_osv && full_access;
+                        let meta = if confirmed && full_access {
+                            Some((
+                                r.get::<_, Option<String>>("currency_code")?,
+                                r.get::<_, Option<i64>>("budget_variance_minor")?,
+                                r.get::<_, Option<String>>("actor_id")?,
+                                r.get::<_, Option<String>>("intent_key")?,
+                                r.get::<_, Option<i64>>("permission_epoch")?,
+                                r.get::<_, Option<String>>("policy_version")?,
+                                r.get::<_, Option<i64>>("period_lock_epoch")?,
+                                r.get::<_, Option<String>>("budget_version")?,
+                                r.get::<_, Option<String>>("readiness_snapshot_digest")?,
+                                r.get::<_, Option<String>>("outcome_kind")?,
+                                r.get::<_, Option<i64>>("recorded_at_ms")?,
+                            ))
+                        } else {
+                            None
+                        };
+                        return Ok((
+                            item,
+                            Some((
+                                origin_status,
+                                schema_version,
+                                confirmed,
+                                detail_allowed,
+                                meta,
+                            )),
+                        ));
+                    }
+                    Ok((item, None))
                 })
                 .map_err(db_err)?
-                .collect::<Result<_, _>>()
-                .map_err(db_err)?;
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_err)?
+                .into_iter()
+                .map(|(mut item, extra)| {
+                    if let (
+                        Some(obj),
+                        Some((origin_status, schema_version, confirmed, detail_allowed, meta)),
+                    ) = (item.as_object_mut(), extra)
+                    {
+                        obj.insert("originStatus".into(), json!(origin_status));
+                        obj.insert("schemaVersion".into(), json!(schema_version));
+                        obj.insert("originConfirmed".into(), json!(confirmed));
+                        obj.insert("refreshRequired".into(), json!(!confirmed));
+                        obj.insert("detailAllowed".into(), json!(detail_allowed));
+                        if let Some((
+                            cur_raw,
+                            var_minor,
+                            actor_id,
+                            intent_key,
+                            perm_epoch,
+                            pol_ver,
+                            lock_epoch,
+                            bud_ver,
+                            readiness_digest,
+                            outcome_kind,
+                            recorded_at_ms,
+                        )) = meta
+                        {
+                            let budget_cur = cur_raw
+                                .as_deref()
+                                .map(aifina_core::CurrencyCode::parse)
+                                .transpose()
+                                .map_err(db_err)?
+                                .unwrap_or(cur);
+                            let var_money = var_minor.map(|m| WireMoney::new(m, budget_cur));
+                            obj.insert("authorId".into(), json!(actor_id));
+                            obj.insert("intentKey".into(), json!(intent_key));
+                            obj.insert("permissionEpoch".into(), json!(perm_epoch));
+                            obj.insert("policyVersion".into(), json!(pol_ver));
+                            obj.insert("periodLockEpoch".into(), json!(lock_epoch));
+                            obj.insert("budgetVersion".into(), json!(bud_ver));
+                            obj.insert("budgetVariance".into(), json!(var_money));
+                            obj.insert("readinessSnapshotDigest".into(), json!(readiness_digest));
+                            obj.insert("outcomeKind".into(), json!(outcome_kind));
+                            obj.insert("recordedAtMs".into(), json!(recorded_at_ms));
+                        }
+                    }
+                    Ok(item)
+                })
+                .collect::<Result<Vec<_>, ProblemDetails>>()?;
             Ok(json!({ "runs": items }))
         }
         MonthCloseQuery::Vat170 {
             close_run_id,
             vat_period,
         } => {
+            if !can_read_full_close_detail(ctx) {
+                return Err(close_detail_forbidden());
+            }
             let mut stmt = conn
                 .prepare(
                     "SELECT id,close_run_id,vat_period,taxable_revenue_minor,exempt_revenue_149_minor,\
@@ -185,6 +288,9 @@ pub(crate) fn query(
             Ok(json!({ "snapshots": items }))
         }
         MonthCloseQuery::DeferredBalances { close_run_id } => {
+            if !can_read_full_close_detail(ctx) {
+                return Err(close_detail_forbidden());
+            }
             let mut stmt = conn
                 .prepare(
                     "SELECT id,pbu18_category,pbu18_origin,carrying_bu_minor,carrying_nu_minor,\
@@ -221,6 +327,9 @@ pub(crate) fn query(
             Ok(json!({ "balances": items }))
         }
         MonthCloseQuery::DeferredItems { close_run_id } => {
+            if !can_read_full_close_detail(ctx) {
+                return Err(close_detail_forbidden());
+            }
             let mut stmt = conn
                 .prepare(
                     "SELECT id,pbu18_category,pbu18_origin,object_kind,balance_nature,object_ulid,\
