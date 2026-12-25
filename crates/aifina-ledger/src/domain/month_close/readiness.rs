@@ -9,6 +9,9 @@
 pub mod drafts;
 #[path = "readiness/eval.rs"]
 mod eval;
+/// Paged subledger import reconciliation readiness contract (`J04c`).
+#[path = "readiness/imports.rs"]
+pub mod imports;
 
 pub use eval::{
     apply_warning_acknowledgement, compute_readiness_digest, evaluate_readiness,
