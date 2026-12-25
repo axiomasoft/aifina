@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aifina_core::{ActorKind, DecisionRefId, OrgId, ProblemDetails, jcs_sha256_hex};
+use aifina_core::{ActorKind, DecisionRefId, OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use crate::ability_catalog::{AbilityBitMask, WriteTier, lookup_ability};
@@ -332,8 +332,33 @@ impl Pdp {
                 ),
             );
         }
-        if snapshot.active_persona == PersonaId::WarehouseMarketplace
-            && (spec.write_tier > WriteTier::Tier0Read || abac.resource_direction_id.is_some())
+        if let Some(raw_dir) = abac.resource_direction_id.as_deref() {
+            if raw_dir.trim().is_empty() {
+                return PdpDecision::deny(
+                    "aifina.auth.direction_scope_unknown",
+                    ProblemDetails::from_code(
+                        "aifina.auth.direction_scope_unknown",
+                        "target resource direction_id is empty or unknown",
+                    ),
+                );
+            }
+            if !AbacCondition::DirectionScope.evaluate(
+                &snapshot.user_id,
+                &snapshot.direction_scope,
+                abac,
+            ) {
+                let detail = if snapshot.active_persona == PersonaId::WarehouseMarketplace {
+                    "warehouse_marketplace access outside assigned direction_scope"
+                } else {
+                    "access outside assigned direction_scope"
+                };
+                return PdpDecision::deny(
+                    "aifina.auth.permission_denied",
+                    ProblemDetails::from_code("aifina.auth.permission_denied", detail),
+                );
+            }
+        } else if snapshot.active_persona == PersonaId::WarehouseMarketplace
+            && spec.write_tier > WriteTier::Tier0Read
             && !AbacCondition::DirectionScope.evaluate(
                 &snapshot.user_id,
                 &snapshot.direction_scope,
@@ -423,6 +448,441 @@ impl Pdp {
             &prepared.abac,
         )
     }
+
+    /// Evaluates an operation against the live server [`TenantCtx`], active role assignment,
+    /// policy epoch, and direction scope for a specific [`ScopeCheckStage`].
+    ///
+    /// - Unknown or empty direction scope stops the query and returns
+    ///   [`ContextRecoveryAction::ReturnToOrgSelection`] while keeping the previous confirmed profile.
+    /// - Organization, actor, role, or direction mismatches fail closed for every persona.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn evaluate_for_context(
+        &self,
+        registry: &PersonaRoleRegistry,
+        ctx: &TenantCtx,
+        snapshot: &SubjectSnapshot,
+        stage: ScopeCheckStage,
+        ability_key: &str,
+        abac: &AbacContext,
+        now_secs: i64,
+    ) -> ContextBoundDecision {
+        if ctx.org_id != snapshot.org_id {
+            return ContextBoundDecision::deny(
+                "aifina.auth.org_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.org_mismatch",
+                    format!(
+                        "context org `{}` does not match snapshot org `{}`",
+                        ctx.org_id, snapshot.org_id
+                    ),
+                ),
+                ContextRecoveryAction::ReturnToOrgSelection,
+            );
+        }
+        if ctx.actor_id.as_str() != snapshot.user_id {
+            return ContextBoundDecision::deny(
+                "aifina.auth.context_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.context_mismatch",
+                    format!(
+                        "context actor `{}` does not match snapshot user `{}`",
+                        ctx.actor_id, snapshot.user_id
+                    ),
+                ),
+                ContextRecoveryAction::ReturnToOrgSelection,
+            );
+        }
+        if PersonaId::parse(&ctx.active_role_id) != Some(snapshot.active_persona) {
+            return ContextBoundDecision::deny(
+                "aifina.auth.context_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.context_mismatch",
+                    format!(
+                        "context active_role_id `{}` does not match snapshot persona `{}`",
+                        ctx.active_role_id,
+                        snapshot.active_persona.as_str()
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+
+        let live_rv = match registry.verify_active_assignment(
+            &ctx.org_id,
+            &snapshot.user_id,
+            snapshot.active_persona,
+            now_secs,
+        ) {
+            Ok(rv) => rv,
+            Err(denial) => {
+                let code = if denial.code == "aifina.auth.assignment_expired" {
+                    "aifina.auth.assignment_expired"
+                } else {
+                    "aifina.auth.permission_denied"
+                };
+                return ContextBoundDecision::deny(
+                    code,
+                    denial,
+                    ContextRecoveryAction::CancelWriteAndReRead,
+                );
+            }
+        };
+
+        if snapshot
+            .next_transition_at_secs
+            .is_some_and(|transition| now_secs >= transition)
+        {
+            return ContextBoundDecision::deny(
+                "aifina.auth.assignment_expired",
+                ProblemDetails::from_code(
+                    "aifina.auth.assignment_expired",
+                    format!(
+                        "snapshot assignment transition expired at or before {now_secs} in org `{}`",
+                        ctx.org_id
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+
+        if ctx.policy_epoch != live_rv || snapshot.rules_version != live_rv {
+            return ContextBoundDecision::deny(
+                "aifina.auth.policy_epoch_stale",
+                ProblemDetails::from_code(
+                    "aifina.auth.policy_epoch_stale",
+                    format!(
+                        "context policy_epoch {} / snapshot {} != active {live_rv}",
+                        ctx.policy_epoch, snapshot.rules_version
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+
+        let parsed_ctx_scope = match parse_direction_scope(&ctx.visible_direction_ids) {
+            Ok(scope) => scope,
+            Err(denial) => {
+                return ContextBoundDecision::deny(
+                    "aifina.auth.direction_scope_unknown",
+                    denial,
+                    ContextRecoveryAction::ReturnToOrgSelection,
+                );
+            }
+        };
+        if snapshot.direction_scope.is_empty()
+            || snapshot.direction_scope.iter().any(|d| d.trim().is_empty())
+        {
+            return ContextBoundDecision::deny(
+                "aifina.auth.direction_scope_unknown",
+                ProblemDetails::from_code(
+                    "aifina.auth.direction_scope_unknown",
+                    "snapshot direction_scope is empty or contains unknown entries",
+                ),
+                ContextRecoveryAction::ReturnToOrgSelection,
+            );
+        }
+        if parsed_ctx_scope != snapshot.direction_scope {
+            return ContextBoundDecision::deny(
+                "aifina.auth.direction_scope_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.direction_scope_mismatch",
+                    "context visible_direction_ids does not match snapshot direction_scope",
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+
+        let wildcard_scope = snapshot.direction_scope.iter().any(|d| d == "*");
+        if stage == ScopeCheckStage::RowDrilldown
+            && !wildcard_scope
+            && abac.resource_direction_id.is_none()
+        {
+            return ContextBoundDecision::deny(
+                "aifina.auth.direction_scope_unknown",
+                ProblemDetails::from_code(
+                    "aifina.auth.direction_scope_unknown",
+                    "row drilldown requires an explicit target direction_id under restricted scope",
+                ),
+                ContextRecoveryAction::ReturnToOrgSelection,
+            );
+        }
+
+        let decision = self.evaluate(snapshot, live_rv, ability_key, abac);
+        match decision.effect {
+            DecisionEffect::Allow => ContextBoundDecision {
+                effect: DecisionEffect::Allow,
+                reason_code: decision.reason_code,
+                recovery: ContextRecoveryAction::Proceed,
+                keep_previous_profile: false,
+                obligations: decision.obligations,
+                denial: None,
+            },
+            DecisionEffect::Deny => {
+                let recovery = if decision.reason_code == "aifina.auth.direction_scope_unknown" {
+                    ContextRecoveryAction::ReturnToOrgSelection
+                } else {
+                    ContextRecoveryAction::CancelWriteAndReRead
+                };
+                ContextBoundDecision {
+                    effect: DecisionEffect::Deny,
+                    reason_code: decision.reason_code,
+                    recovery,
+                    keep_previous_profile: true,
+                    obligations: None,
+                    denial: decision.denial,
+                }
+            }
+        }
+    }
+
+    /// Prepares a write command bound to the current company, actor, persona, epochs, and scope.
+    pub fn prepare_bound_command(
+        &self,
+        registry: &PersonaRoleRegistry,
+        ctx: &TenantCtx,
+        snapshot: &SubjectSnapshot,
+        ability_key: &str,
+        abac: AbacContext,
+        now_secs: i64,
+    ) -> Result<ContextBoundCommand, ContextBoundDecision> {
+        let decision = self.evaluate_for_context(
+            registry,
+            ctx,
+            snapshot,
+            ScopeCheckStage::WriteCommit,
+            ability_key,
+            &abac,
+            now_secs,
+        );
+        if decision.effect != DecisionEffect::Allow {
+            return Err(decision);
+        }
+        Ok(ContextBoundCommand {
+            org_id: snapshot.org_id.clone(),
+            user_id: snapshot.user_id.clone(),
+            active_persona: snapshot.active_persona,
+            prepared_staff_epoch: ctx.staff_epoch,
+            prepared_direction_scope: snapshot.direction_scope.clone(),
+            prepared: PreparedAuthzCommand {
+                ability_key: ability_key.to_owned(),
+                prepared_rules_version: snapshot.rules_version,
+                abac,
+            },
+        })
+    }
+
+    /// Re-verifies a [`ContextBoundCommand`] at write/commit time against the live server context
+    /// and registry, rejecting any drift in organization, actor, role, epochs, expiry, or direction.
+    #[must_use]
+    pub fn verify_bound_command_at_commit(
+        &self,
+        registry: &PersonaRoleRegistry,
+        bound: &ContextBoundCommand,
+        current_ctx: &TenantCtx,
+        fresh_snapshot: &SubjectSnapshot,
+        now_secs: i64,
+    ) -> ContextBoundDecision {
+        if bound.org_id != current_ctx.org_id || bound.org_id != fresh_snapshot.org_id {
+            return ContextBoundDecision::deny(
+                "aifina.auth.org_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.org_mismatch",
+                    format!(
+                        "organization changed between read/prepare (`{}`) and commit (`{}`)",
+                        bound.org_id, current_ctx.org_id
+                    ),
+                ),
+                ContextRecoveryAction::ReturnToOrgSelection,
+            );
+        }
+        if bound.user_id != current_ctx.actor_id.as_str() || bound.user_id != fresh_snapshot.user_id
+        {
+            return ContextBoundDecision::deny(
+                "aifina.auth.context_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.context_mismatch",
+                    "actor changed between read/prepare and commit",
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+        if PersonaId::parse(&current_ctx.active_role_id) != Some(bound.active_persona)
+            || fresh_snapshot.active_persona != bound.active_persona
+        {
+            return ContextBoundDecision::deny(
+                "aifina.auth.context_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.context_mismatch",
+                    format!(
+                        "active persona changed between read/prepare (`{}`) and commit (`{}`)",
+                        bound.active_persona.as_str(),
+                        current_ctx.active_role_id
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+        if bound.prepared_staff_epoch != current_ctx.staff_epoch {
+            return ContextBoundDecision::deny(
+                "aifina.auth.staff_epoch_stale",
+                ProblemDetails::from_code(
+                    "aifina.auth.staff_epoch_stale",
+                    format!(
+                        "prepared staff_epoch {} != active {}",
+                        bound.prepared_staff_epoch, current_ctx.staff_epoch
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+        if bound.prepared.prepared_rules_version != current_ctx.policy_epoch {
+            return ContextBoundDecision::deny(
+                "aifina.auth.policy_epoch_stale",
+                ProblemDetails::from_code(
+                    "aifina.auth.policy_epoch_stale",
+                    format!(
+                        "prepared rules_version {} != current policy_epoch {}",
+                        bound.prepared.prepared_rules_version, current_ctx.policy_epoch
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
+
+        let live_decision = self.evaluate_for_context(
+            registry,
+            current_ctx,
+            fresh_snapshot,
+            ScopeCheckStage::WriteCommit,
+            &bound.prepared.ability_key,
+            &bound.prepared.abac,
+            now_secs,
+        );
+        if live_decision.effect != DecisionEffect::Allow {
+            return live_decision;
+        }
+
+        let legacy_commit = self.verify_prepared_at_commit(
+            &bound.prepared,
+            fresh_snapshot,
+            registry.rules_version(&current_ctx.org_id),
+        );
+        if legacy_commit.effect != DecisionEffect::Allow {
+            return ContextBoundDecision {
+                effect: DecisionEffect::Deny,
+                reason_code: legacy_commit.reason_code,
+                recovery: ContextRecoveryAction::CancelWriteAndReRead,
+                keep_previous_profile: true,
+                obligations: None,
+                denial: legacy_commit.denial,
+            };
+        }
+        live_decision
+    }
+}
+
+/// Stage at which server-side direction and context checks are enforced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeCheckStage {
+    /// Before aggregating a summary/report (e.g. owner report totals).
+    BeforeAggregation,
+    /// When drilling down from a summary row into a primary document.
+    RowDrilldown,
+    /// When preparing or committing a write operation.
+    WriteCommit,
+}
+
+/// Safe recovery step returned when a context-bound authorization check fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRecoveryAction {
+    /// Operation is authorized and may proceed.
+    Proceed,
+    /// Unknown scope or org mismatch: stop query and return to company selection.
+    ReturnToOrgSelection,
+    /// Context/epoch/assignment changed or direction denied: cancel write and re-read in new context.
+    CancelWriteAndReRead,
+}
+
+/// Context-bound authorization decision returned by [`Pdp::evaluate_for_context`] and
+/// [`Pdp::verify_bound_command_at_commit`].
+#[derive(Debug, Clone)]
+pub struct ContextBoundDecision {
+    /// Final effect (`Allow` or `Deny`).
+    pub effect: DecisionEffect,
+    /// Machine reason code.
+    pub reason_code: &'static str,
+    /// Required recovery action for the caller.
+    pub recovery: ContextRecoveryAction,
+    /// Whether the caller must retain the previously confirmed profile without switching.
+    pub keep_previous_profile: bool,
+    /// Obligations when allowed.
+    pub obligations: Option<PdpObligations>,
+    /// Problem details when denied.
+    pub denial: Option<ProblemDetails>,
+}
+
+impl ContextBoundDecision {
+    const fn deny(
+        code: &'static str,
+        denial: ProblemDetails,
+        recovery: ContextRecoveryAction,
+    ) -> Self {
+        Self {
+            effect: DecisionEffect::Deny,
+            reason_code: code,
+            recovery,
+            keep_previous_profile: true,
+            obligations: None,
+            denial: Some(denial),
+        }
+    }
+}
+
+/// Prepared command bound to its full server context `(org_id, user_id, persona, epochs, scope)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextBoundCommand {
+    /// Organization ID at prepare time.
+    pub org_id: OrgId,
+    /// User ID at prepare time.
+    pub user_id: String,
+    /// Active persona at prepare time.
+    pub active_persona: PersonaId,
+    /// Staff revocation epoch observed at prepare time.
+    pub prepared_staff_epoch: u64,
+    /// Direction scope observed at prepare time.
+    pub prepared_direction_scope: Vec<String>,
+    /// Underlying prepared command token (`ability_key`, `prepared_rules_version`, `abac`).
+    pub prepared: PreparedAuthzCommand,
+}
+
+/// Parses `TenantCtx::visible_direction_ids` fail-closed.
+///
+/// Empty or malformed scopes are rejected with `aifina.auth.direction_scope_unknown`
+/// (an empty scope never widens access to all directions).
+pub fn parse_direction_scope(raw: &str) -> Result<Vec<String>, ProblemDetails> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.direction_scope_unknown",
+            "visible_direction_ids is empty or unknown; stop query and select organization",
+        ));
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let token = part.trim();
+        if token.is_empty() {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.direction_scope_unknown",
+                format!("malformed visible_direction_ids `{raw}` contains empty direction entry"),
+            ));
+        }
+        out.push(token.to_owned());
+    }
+    Ok(out)
 }
 
 pub use crate::snapshot_cache::ZeroTtlSnapshotCache;

@@ -191,4 +191,49 @@ impl PersonaRoleRegistry {
             .copied()?;
         allowed.contains(&saved).then_some(saved)
     }
+
+    /// Verifies that `(org_id, user_id)` holds an active assignment mapping to `persona` at `now_secs`.
+    /// Returns the live `authz_rules_version` for `org_id`, or fails closed with
+    /// `aifina.auth.assignment_expired` when a prior assignment for `persona` has expired.
+    pub fn verify_active_assignment(
+        &self,
+        org_id: &OrgId,
+        user_id: &str,
+        persona: PersonaId,
+        now_secs: i64,
+    ) -> Result<u64, ProblemDetails> {
+        if self
+            .allowed_personas(org_id, user_id, now_secs)
+            .contains(&persona)
+        {
+            return Ok(self.rules_version(org_id));
+        }
+
+        let had_expired_grant = self.assignments.iter().any(|a| {
+            &a.org_id == org_id
+                && a.user_id == user_id
+                && a.valid_to_secs.is_some_and(|exp| exp <= now_secs)
+                && self
+                    .roles
+                    .get(&a.role_id)
+                    .is_some_and(|role| role.default_persona == persona)
+        });
+        if had_expired_grant {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.assignment_expired",
+                format!(
+                    "assignment for persona `{}` in org `{org_id}` expired at or before {now_secs}",
+                    persona.as_str()
+                ),
+            ));
+        }
+
+        Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            format!(
+                "user `{user_id}` has no active assignment for persona `{}` in org `{org_id}`",
+                persona.as_str()
+            ),
+        ))
+    }
 }

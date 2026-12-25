@@ -55,9 +55,10 @@ pub use human_actor_proof::{
 };
 pub use pdp::{
     AbacCondition, AbacContext, BoundaryFreePayloadValidator, CanonicalDecisionTrace,
-    DecisionEffect, FORBIDDEN_BOUNDARY_KEYS, GenericPdp, GenericPdpDecision,
-    GenericSubjectSnapshot, Pdp, PdpDecision, PdpObligations, PreparedAuthzCommand,
-    SubjectSnapshot, ZeroTtlSnapshotCache, compute_catalog_merkle_root,
+    ContextBoundCommand, ContextBoundDecision, ContextRecoveryAction, DecisionEffect,
+    FORBIDDEN_BOUNDARY_KEYS, GenericPdp, GenericPdpDecision, GenericSubjectSnapshot, Pdp,
+    PdpDecision, PdpObligations, PreparedAuthzCommand, ScopeCheckStage, SubjectSnapshot,
+    ZeroTtlSnapshotCache, compute_catalog_merkle_root, parse_direction_scope,
 };
 pub use persona_masks::{
     BasisAccessDecision, BasisAccessRequest, BasisAccessStep, BasisDenialReason,
