@@ -1,9 +1,17 @@
 //! Transaction-bound SQLite 3.54+ STRICT adapters for period locks, pinned policy, VAT and lot lineage.
 pub(crate) mod admission;
 pub(crate) mod amendments;
+pub mod late_decisions;
 pub(crate) mod locks;
 pub(crate) mod reads;
 pub(crate) mod routing;
+
+pub use late_decisions::{
+    LATE_DOC_DECIDE_CMD, LATE_DOC_POST_CMD, LateDecisionIntakeGate,
+    execute_post_late_document_with_decision_sqlite, execute_record_late_date_decision_sqlite,
+    load_late_date_decision_by_intent_key, read_late_posting_by_intent_key,
+    read_late_posting_link_by_external_part,
+};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::periods;
