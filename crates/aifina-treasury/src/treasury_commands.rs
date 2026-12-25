@@ -37,10 +37,13 @@ pub enum TreasuryCommand {
         /// Scoped request ID.
         id: PaymentId,
     },
-    /// Release the remaining commitment.
+    /// Release the remaining commitment (or reject an escalated request with a reason).
     Cancel {
         /// Scoped request ID.
         id: PaymentId,
+        /// Optional rejection reason recorded in audit log and receipt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Apply confirmed statement feedback.
     Settle {

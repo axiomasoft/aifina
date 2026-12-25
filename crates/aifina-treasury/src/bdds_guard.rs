@@ -67,18 +67,48 @@ impl BddsBudgetGuard {
         })
     }
 
+    /// Configured ceiling for this budget line.
+    pub fn limit(&self) -> Money {
+        self.limit
+    }
+
+    /// Configured overrun policy for this budget line.
+    pub fn policy(&self) -> LimitPolicy {
+        self.policy
+    }
+
     /// Outstanding commitments and settled expenditure.
     pub fn balances(&self) -> (Money, Money) {
         (self.reserved, self.consumed)
     }
 
-    /// Reserve the whole amount, or leave both counters untouched on blocking escalation.
-    pub fn reserve(&mut self, amount: Money) -> Result<Reservation, ProblemDetails> {
+    /// Compute `(available_before, overrun)` in the budget line's currency without mutating state.
+    pub fn available_and_overrun(&self, amount: Money) -> Result<(Money, Money), ProblemDetails> {
         if amount.minor <= 0 {
             return Err(invalid("Reservation must be positive"));
         }
+        if amount.currency != self.limit.currency {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_currency_mismatch",
+                "Payment currency does not match budget line currency",
+            )
+            .with_status(422));
+        }
+        let used = self.consumed.checked_add(self.reserved).map_err(invalid)?;
+        let available_minor = self.limit.minor.saturating_sub(used.minor).max(0);
+        let projected = used.checked_add(amount).map_err(invalid)?;
+        let overrun_minor = projected.minor.saturating_sub(self.limit.minor).max(0);
+        Ok((
+            Money::new(available_minor, self.limit.currency).map_err(invalid)?,
+            Money::new(overrun_minor, self.limit.currency).map_err(invalid)?,
+        ))
+    }
+
+    /// Reserve the whole amount, or leave both counters untouched on blocking escalation.
+    pub fn reserve(&mut self, amount: Money) -> Result<Reservation, ProblemDetails> {
+        let (_, overrun) = self.available_and_overrun(amount)?;
         let reserved = self.reserved.checked_add(amount).map_err(invalid)?;
-        let over = self.consumed.checked_add(reserved).map_err(invalid)?.minor > self.limit.minor;
+        let over = overrun.minor > 0;
         if over && self.policy == LimitPolicy::BlockingEscalate {
             return Ok(Reservation::EscalatedCfo);
         }

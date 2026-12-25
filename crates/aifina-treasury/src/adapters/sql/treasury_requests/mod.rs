@@ -151,7 +151,7 @@ pub async fn command(
     now: i64,
 ) -> Result<String, ProblemDetails> {
     match key {
-        CANCEL | SETTLE => lifecycle::apply(db, ctx, key, raw).await,
+        CANCEL | SETTLE => lifecycle::apply(db, ctx, key, raw, now).await,
         BATCH => lifecycle::batch(db, ctx, raw, now).await,
         MANAGE => budget::manage(db, ctx, raw).await,
         PUBLISH => budget_publish::publish(db, ctx, raw, now).await,
@@ -349,6 +349,7 @@ struct Approval {
     amount: Option<Money>,
     bank_account: Option<String>,
     resource_id: Option<String>,
+    budget_revision_no: Option<i64>,
 }
 
 async fn approve(
@@ -372,12 +373,56 @@ async fn approve(
     }
     let d = pending.draft().clone();
     let principal = identity(ctx)?;
-    if ctx.active_role_id != "standalone_owner"
-        && (input.amount != Some(d.amount)
+    let binding_mismatch = if ctx.active_role_id == "standalone_owner" {
+        input.amount.is_some_and(|a| a != d.amount)
+            || input
+                .bank_account
+                .as_deref()
+                .is_some_and(|a| a != d.payee_account)
+            || input.resource_id.as_deref().is_some_and(|r| r != id)
+    } else {
+        input.amount != Some(d.amount)
             || input.bank_account.as_deref() != Some(&d.payee_account)
-            || input.resource_id.as_deref() != Some(id))
-    {
+            || input.resource_id.as_deref() != Some(id)
+    };
+    if binding_mismatch {
         return Err(invalid("Approval binding must match stored payment"));
+    }
+    let (reserved_before, _) = budget.balances();
+    let (available_before, over_amount) = budget.available_and_overrun(d.amount)?;
+    if let Some(expected_rev) = input.budget_revision_no {
+        let rev_row = super::helpers::optional_row(
+            db,
+            "SELECT CAST(active_revision_no AS TEXT) AS active_revision_no, split_status
+             FROM trs_budget_counter WHERE org_id=$1 AND id=$2",
+            vec![org.into(), d.limit_id.as_str().into()],
+        )
+        .await?
+        .map(|r| r.to_text_map())
+        .ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.treasury.budget_revision_conflict",
+                "Versioned budget counter is missing for the requested revision",
+            )
+            .with_status(409)
+        })?;
+        if rev_row.get("split_status").map(String::as_str) == Some("UNSPLIT_LEGACY_HOLD") {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_unsplit_legacy_hold",
+                "Budget line has unsplit legacy reserve and cannot accept new approvals",
+            )
+            .with_status(409));
+        }
+        let active_rev = rev_row
+            .get("active_revision_no")
+            .and_then(|s| s.parse::<i64>().ok());
+        if active_rev != Some(expected_rev) {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_revision_conflict",
+                "Approval references a stale budget revision",
+            )
+            .with_status(409));
+        }
     }
     let mut form = if let Some(saved) = saved_form.as_deref() {
         let saved = serde_json::from_str(saved).map_err(invalid)?;
@@ -396,11 +441,20 @@ async fn approve(
     let held = preflight(db, ctx, &d, &form, now)?;
     if held {
         db.execute(
-            "UPDATE trs_payment_request SET state='BEC_HOLD',bec_quarantine_hold=1 WHERE org_id=$1 AND id=$2",
+            "UPDATE trs_payment_request SET state='BEC_HOLD',bec_quarantine_hold=1 WHERE org_id=$1 AND id=$2 AND state IN ('DRAFT','BEC_HOLD','ESCALATED_CFO')",
             keys(),
         )
         .await?;
-        return encode(&json!({"aggregateId":id,"status":"BEC_HOLD"}));
+        let zero = Money::new(0, d.amount.currency).map_err(invalid)?;
+        return encode(&json!({
+            "aggregateId": id,
+            "status": "BEC_HOLD",
+            "reason": "bec_account_quarantined",
+            "reservedDelta": zero,
+            "reservedAfter": reserved_before,
+            "order": Value::Null,
+            "payment": "unconfirmed"
+        }));
     }
     let mut sod = SodExecutionContext::new(
         ctx.org_id.clone(),
@@ -418,10 +472,19 @@ async fn approve(
     persist_audit(db, ctx, audit, now).await?;
     let state = json!(request.state());
     let status = state.as_str().ok_or_else(|| invalid("Invalid state"))?;
-    let sql =
-        "UPDATE trs_payment_request SET state=$3,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2";
-    db.execute(sql, vec![org.into(), id.into(), status.into()])
-        .await?;
+    let sql = "UPDATE trs_payment_request SET state=$3,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2 AND state IN ('DRAFT','BEC_HOLD','ESCALATED_CFO')";
+    if db
+        .execute(sql, vec![org.into(), id.into(), status.into()])
+        .await?
+        != 1
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.treasury.payment_state_conflict",
+            "Payment request state changed concurrently",
+        )
+        .with_status(409));
+    }
+    let (reserved_after, _) = budget.balances();
     if result != Reservation::EscalatedCfo {
         if saved_form.is_none() {
             db.execute(
@@ -434,17 +497,36 @@ async fn approve(
         let body =
             encode(&json!({"form":form,"accountId":d.payer_account_id,"payeePartyId":d.payee_id}))?;
         db.create_payment_order(ctx, &body).await?;
-        db.execute(
-            "UPDATE trs_bdds_limit SET reserved_minor=$3 WHERE org_id=$1 AND id=$2",
-            vec![
-                org.into(),
-                request.draft().limit_id.as_str().into(),
-                budget.balances().0.minor.into(),
-            ],
-        )
-        .await?;
+        if db
+            .execute(
+                "UPDATE trs_bdds_limit SET reserved_minor=$3 WHERE org_id=$1 AND id=$2",
+                vec![
+                    org.into(),
+                    request.draft().limit_id.as_str().into(),
+                    reserved_after.minor.into(),
+                ],
+            )
+            .await?
+            != 1
+        {
+            return Err(inaccessible());
+        }
     }
-    encode(&json!({"aggregateId":id,"status":state,"overBudget":result==Reservation::Signalled}))
+    let signalled = result == Reservation::Signalled;
+    let escalated = result == Reservation::EscalatedCfo;
+    encode(&json!({
+        "aggregateId": id,
+        "status": state,
+        "overBudget": signalled,
+        "availableBefore": available_before,
+        "overAmount": over_amount,
+        "reservedBefore": reserved_before,
+        "reservedAfter": reserved_after,
+        "warning": if signalled { Some("budget_overrun_signalled") } else { None },
+        "nextApproverRole": if escalated { Some("cfo") } else { None },
+        "order": if escalated { json!(null) } else { json!("draft") },
+        "payment": "unconfirmed"
+    }))
 }
 
 pub use budget_plan_fact::{FactBasis, VarianceSign, org_local_date_and_month};

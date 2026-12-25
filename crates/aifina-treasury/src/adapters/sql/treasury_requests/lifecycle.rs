@@ -102,11 +102,12 @@ pub(super) async fn apply(
     ctx: &TenantCtx,
     key: &str,
     raw: &str,
+    now: i64,
 ) -> Result<String, ProblemDetails> {
     let cmd: TreasuryCommand = serde_json::from_str(raw).map_err(invalid)?;
-    let (id, statement) = match (key, cmd) {
-        (CANCEL, TreasuryCommand::Cancel { id }) => (id, None),
-        (SETTLE, TreasuryCommand::Settle { id, statement_id }) => (id, Some(statement_id)),
+    let (id, statement, cancel_reason) = match (key, cmd) {
+        (CANCEL, TreasuryCommand::Cancel { id, reason }) => (id, None, reason),
+        (SETTLE, TreasuryCommand::Settle { id, statement_id }) => (id, Some(statement_id), None),
         _ => return Err(invalid("Treasury command key and operation disagree")),
     };
     let org = ctx.org_id.as_str();
@@ -177,28 +178,58 @@ pub(super) async fn apply(
         req.cancel(&mut budget)?;
     }
     let (reserved, consumed) = budget.balances();
-    db.execute(
-        "UPDATE trs_bdds_limit SET reserved_minor=$3,consumed_minor=$4 WHERE org_id=$1 AND id=$2",
-        vec![
-            org.into(),
-            req.draft().limit_id.as_str().into(),
-            reserved.minor.into(),
-            consumed.minor.into(),
-        ],
-    )
-    .await?;
+    if db
+        .execute(
+            "UPDATE trs_bdds_limit SET reserved_minor=$3,consumed_minor=$4 WHERE org_id=$1 AND id=$2",
+            vec![
+                org.into(),
+                req.draft().limit_id.as_str().into(),
+                reserved.minor.into(),
+                consumed.minor.into(),
+            ],
+        )
+        .await?
+        != 1
+    {
+        return Err(inaccessible());
+    }
     let state = json!(req.state());
-    db.execute(
-        "UPDATE trs_payment_request SET state=$3,paid_minor=$4,settled_rows_jcs=$5,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
-        vec![
-            org.into(),
-            id.as_str().into(),
-            state.as_str().ok_or_else(|| invalid("Invalid state"))?.into(),
-            req.paid().minor.into(),
-            encode(req.settled_rows())?.into(),
-        ],
-    )
-    .await?;
+    if db
+        .execute(
+            "UPDATE trs_payment_request SET state=$3,paid_minor=$4,settled_rows_jcs=$5,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
+            vec![
+                org.into(),
+                id.as_str().into(),
+                state.as_str().ok_or_else(|| invalid("Invalid state"))?.into(),
+                req.paid().minor.into(),
+                encode(req.settled_rows())?.into(),
+            ],
+        )
+        .await?
+        != 1
+    {
+        return Err(inaccessible());
+    }
+    if let Some(reason) = cancel_reason.as_deref() {
+        let mut audit = Audit::default();
+        audit.0.push(aifina_authz::SodAuditRecord {
+            org_id: ctx.org_id.clone(),
+            principal_id: identity(ctx)?.to_string(),
+            action: CANCEL.to_owned(),
+            severity: "info".to_owned(),
+            rule_code: "BUDGET_CANCEL".to_owned(),
+            object_id: id.to_string(),
+            reason: reason.to_owned(),
+        });
+        persist_audit(db, ctx, audit, now).await?;
+        return encode(&json!({
+            "aggregateId": id,
+            "status": state,
+            "paid": req.paid(),
+            "reservedAfter": reserved,
+            "reason": reason
+        }));
+    }
     encode(&json!({"aggregateId":id,"status":state,"paid":req.paid()}))
 }
 
