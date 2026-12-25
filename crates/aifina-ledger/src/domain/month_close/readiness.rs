@@ -12,6 +12,9 @@ mod eval;
 /// Paged subledger import reconciliation readiness contract (`J04c`).
 #[path = "readiness/imports.rs"]
 pub mod imports;
+/// Paged expected shift handover readiness contract (`J04d`).
+#[path = "readiness/shifts.rs"]
+pub mod shifts;
 
 pub use eval::{
     apply_warning_acknowledgement, compute_readiness_digest, evaluate_readiness,
