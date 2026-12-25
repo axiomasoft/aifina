@@ -43,6 +43,14 @@ pub fn with_client_version<F: std::future::Future>(
     core::action_recovery::SCOPED_CLIENT_VERSION.scope(version.into(), fut)
 }
 
+/// Binds the month-close rollback write gate around a native bridge command.
+pub fn with_month_close_write_enabled<F: std::future::Future>(
+    enabled: bool,
+    fut: F,
+) -> impl std::future::Future<Output = F::Output> {
+    core::action_recovery::SCOPED_MONTH_CLOSE_WRITE_ENABLED.scope(enabled, fut)
+}
+
 #[cfg(test)]
 extern crate self as aifina_client_bridge;
 

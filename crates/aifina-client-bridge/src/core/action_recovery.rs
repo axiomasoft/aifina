@@ -24,6 +24,15 @@ const META_TABLE: &str = "local_action_attempt_meta";
 tokio::task_local! {
     /// Optional client contract version bound around a bridge command or recovery query.
     pub(crate) static SCOPED_CLIENT_VERSION: String;
+    /// Optional rollback write gate disabling new `ledger.month_close.run` writes while preserving replay/reads.
+    pub(crate) static SCOPED_MONTH_CLOSE_WRITE_ENABLED: bool;
+}
+
+/// Returns whether new `ledger.month_close.run` writes are currently enabled (defaults to `true`).
+pub(crate) fn month_close_write_enabled() -> bool {
+    SCOPED_MONTH_CLOSE_WRITE_ENABLED
+        .try_with(|v| *v)
+        .unwrap_or(true)
 }
 
 /// Returns the active client contract version, defaulting to `"1.0"` for existing callers.

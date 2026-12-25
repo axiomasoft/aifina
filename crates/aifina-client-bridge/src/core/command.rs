@@ -40,6 +40,21 @@ impl CommandBus for SqliteLocalCommandBus {
                 &cmd.idempotency_key,
             )?;
             let (version, payload) = command_envelope::unpack(&cmd.payload)?;
+            if cmd.command_key == "ledger.month_close.run"
+                && payload.get("schemaVersion").and_then(Value::as_str) == Some("2")
+            {
+                let body_intent = payload
+                    .get("intentKey")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if body_intent.is_empty() || body_intent != cmd.idempotency_key {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.ledger.intent_key_mismatch",
+                        "v2 consent snapshot intentKey must match Idempotency-Key",
+                    )
+                    .with_status(422));
+                }
+            }
 
             aifina_store_sqlite::engines::ukep::admit(
                 ctx,
@@ -150,6 +165,16 @@ impl CommandBus for SqliteLocalCommandBus {
                 }
                 return Ok(receipt);
             }
+            if cmd.command_key == "ledger.month_close.run"
+                && !super::action_recovery::month_close_write_enabled()
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ledger.close_intake_disabled",
+                    "month-close write entry is temporarily disabled; read existing outcome by key or run history",
+                )
+                .with_status(503)
+                .with_hint("readPath=core.action_result.read; history=fin.month_close_run"));
+            }
             let (tx, license_epoch) = if cmd.command_key == onboarding::START
                 || (demo && cmd.command_key == onboarding::INVOICE)
             {
@@ -217,13 +242,13 @@ impl CommandBus for SqliteLocalCommandBus {
                 .unwrap_or(ctx.org_id.as_str())
                 .to_owned();
                 (id, None)
-            } else if let Some(id) = command.close_or_payroll_aggregate(
+            } else if let Some((id, result)) = command.close_or_payroll_result(
                 conn,
                 dispatch_payload,
                 host_secret,
                 license_epoch,
             )? {
-                (id, None)
+                (id, result)
             } else {
                 metadata::dispatch(
                     conn,

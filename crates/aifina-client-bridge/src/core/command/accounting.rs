@@ -103,13 +103,14 @@ impl LocalCommand<'_> {
         Ok(None)
     }
 
-    pub(super) fn close_or_payroll_aggregate(
+    pub(super) fn close_or_payroll_result(
         &self,
         conn: &Connection,
         dispatch_payload: &Value,
         host_secret: Option<&[u8; 32]>,
         license_epoch: Option<i64>,
-    ) -> Result<Option<String>, ProblemDetails> {
+    ) -> Result<Option<(String, Option<String>)>, ProblemDetails> {
+        let keep_result = self.cmd.command_key == "ledger.month_close.run";
         month_close::dispatch_or_payroll(
             host_secret
                 .map(crate::adapters::build_payroll_handler)
@@ -123,7 +124,7 @@ impl LocalCommand<'_> {
             license_epoch,
         )?
         .map(|result| {
-            self.ledger_result_id(
+            let id = self.ledger_result_id(
                 &result,
                 &[
                     "closeRunId",
@@ -134,7 +135,8 @@ impl LocalCommand<'_> {
                     "efs1OutboxId",
                     "importKey",
                 ],
-            )
+            )?;
+            Ok((id, keep_result.then_some(result)))
         })
         .transpose()
     }
