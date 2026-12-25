@@ -363,8 +363,9 @@ async fn approve(
     let id = input.id.as_str();
     let keys = || vec![org.into(), id.into()];
     let (pending, mut budget, saved_form) = lifecycle::load(db, ctx, &input.id).await?;
+    let previous_status = pending.state();
     if !matches!(
-        pending.state(),
+        previous_status,
         PaymentRequestState::Draft
             | PaymentRequestState::BecHold
             | PaymentRequestState::EscalatedCfo
@@ -517,6 +518,8 @@ async fn approve(
     encode(&json!({
         "aggregateId": id,
         "status": state,
+        "previousStatus": previous_status,
+        "budgetRevisionNo": input.budget_revision_no,
         "overBudget": signalled,
         "availableBefore": available_before,
         "overAmount": over_amount,
