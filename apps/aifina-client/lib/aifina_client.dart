@@ -10,3 +10,5 @@ export 'src/transport/aifina_transport.dart';
 export 'src/shell/af_dual_persona_shell.dart';
 export 'src/shell/owner_navigation.dart';
 export 'src/cockpit/af_owner_cockpit_view.dart';
+export 'src/cockpit/calendar_deferral_controller.dart';
+export 'src/cockpit/af_calendar_deferral_panel.dart';

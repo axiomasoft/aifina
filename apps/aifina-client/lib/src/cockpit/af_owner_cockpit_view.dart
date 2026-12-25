@@ -644,7 +644,11 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
     this.reconciliationBasis,
     this.showBreakdown = true,
     this.lastConfirmedVersion = '',
+    this.allowDeferralRequest = false,
     this.onOpenBasis,
+    this.onRequestDeferral,
+    this.rowFocusNodes,
+    this.deferralSlot,
     this.onRequestAccess,
     this.onRefreshDay,
     this.onRefreshAll,
@@ -665,7 +669,11 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
   final OwnerBankReconciliationBasis? reconciliationBasis;
   final bool showBreakdown;
   final String lastConfirmedVersion;
+  final bool allowDeferralRequest;
   final ValueChanged<OwnerDayFlowLine>? onOpenBasis;
+  final ValueChanged<OwnerDayFlowLine>? onRequestDeferral;
+  final Map<String, FocusNode>? rowFocusNodes;
+  final Widget? deferralSlot;
   final VoidCallback? onRequestAccess;
   final VoidCallback? onRefreshDay;
   final VoidCallback? onRefreshAll;
@@ -791,6 +799,12 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
                   softWrap: true,
                 ),
               Text('Минимум (p50): ${snapshot!.minBalanceP50.formatDisplay()}', softWrap: true),
+              if (snapshot!.minimumP50Day.isNotEmpty)
+                Text(
+                  'День минимума (p50): ${formatDayShortRu(snapshot!.minimumP50Day)} (${snapshot!.minimumP50Day})',
+                  key: ValueKey('${keyPrefix}_minimum_day'),
+                  softWrap: true,
+                ),
               if (snapshot!.firstGapP50Day.isNotEmpty)
                 Text(
                   'Первый дефицит (p50): ${formatDayShortRu(snapshot!.firstGapP50Day)} (${snapshot!.firstGapP50Day})',
@@ -821,9 +835,21 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
                             onPressed: () => onOpenBasis!(flows[i]),
                             child: const Text('Открыть основание', softWrap: true),
                           ),
+                        if (allowDeferralRequest &&
+                            onRequestDeferral != null &&
+                            flows[i].sourceId.isNotEmpty)
+                          Focus(
+                            focusNode: rowFocusNodes?[flows[i].sourceId],
+                            child: AfButton(
+                              key: ValueKey('${keyPrefix}_request_deferral_$i'),
+                              onPressed: () => onRequestDeferral!(flows[i]),
+                              child: const Text('Запросить перенос', softWrap: true),
+                            ),
+                          ),
                       ],
                     ),
                   ),
+              if (deferralSlot != null) deferralSlot!,
               const Text(
                 'Чтение не создаёт снимков и не отправляет черновик на подпись.',
                 softWrap: true,
