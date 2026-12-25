@@ -23,6 +23,7 @@ fn worker(format: BankFileFormat) -> Test<(SandboxedParserHost, BankFileCatalog)
                 ("002".into(), (CurrencyCode::EUR, 2)),
             ]
             .into(),
+            collect_line_errors: false,
         },
     ))
 }

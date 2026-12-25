@@ -96,6 +96,13 @@ pub(super) async fn claim(
         // Only a new, proof-gated command can release an explicitly unused draft.
         return Ok(Progress::Idle);
     }
+    if kind == "STATEMENT"
+        && statement::intent::is_review_intent(raw)
+        && !super::storage::review_dispatch_enabled()
+    {
+        // Stop issuing interactive review jobs without consuming provider GCRA quota.
+        return Ok(Progress::Idle);
+    }
     // GCRA with burst one. Both the slot and the lease commit before network I/O.
     let interval = match profile {
         crate::engines::bank::BankProfile::VtbCbrFapi => 500,

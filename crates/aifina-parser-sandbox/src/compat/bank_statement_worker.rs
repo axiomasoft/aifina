@@ -3,10 +3,16 @@ use crate::{SandboxedParserHost, WorkerRequest, extract_worker_payload};
 use aifina_core::ProblemDetails;
 use aifina_ports::{
     SandboxQuota,
-    tabular::{BankFileCatalog, BankFileFormat, BankStatementParserPort, ParsedBankFile},
+    tabular::{
+        BankFileCatalog, BankFileFormat, BankStatementParserPort, ParsedBankFile,
+        ParsedStatementSection,
+    },
 };
 use aifina_xml_xsd::{
-    encoding_1c::{AccountImport, import_client_bank_accounts, parse_client_bank_1c},
+    encoding_1c::{
+        AccountImport, import_client_bank_accounts, import_client_bank_accounts_with_errors,
+        parse_client_bank_1c,
+    },
     iso20022_camt_pain::parse_camt_with_balances,
 };
 
@@ -55,11 +61,17 @@ pub(super) fn parse(
                 .collect();
             let doc = parse_client_bank_1c(bytes).map_err(invalid)?;
             let mut days = std::collections::BTreeMap::new();
-            for (section, fields) in import_client_bank_accounts(&doc, &accounts)
-                .map_err(invalid)?
-                .into_iter()
-                .zip(&doc.accounts)
-            {
+            let (imports, line_errors) = if catalog.collect_line_errors {
+                import_client_bank_accounts_with_errors(&doc, &accounts).map_err(invalid)?
+            } else {
+                (
+                    import_client_bank_accounts(&doc, &accounts).map_err(invalid)?,
+                    Vec::new(),
+                )
+            };
+            file.line_errors = line_errors;
+            for (sec_idx, (section, fields)) in imports.into_iter().zip(&doc.accounts).enumerate() {
+                let section_index = u32::try_from(sec_idx).unwrap_or(u32::MAX);
                 match section {
                     AccountImport::Known(batch) => {
                         if fields
@@ -68,7 +80,7 @@ pub(super) fn parse(
                         {
                             return Err(invalid("wrong statement currency"));
                         }
-                        match (
+                        let (opening_balance, closing_balance) = match (
                             fields.get("НачальныйОстаток"),
                             fields.get("КонечныйОстаток"),
                         ) {
@@ -97,20 +109,43 @@ pub(super) fn parse(
                                             total += if row.is_credit { n } else { -n };
                                         }
                                     }
-                                    if total != i128::from(pair[1].minor) {
+                                    if !catalog.collect_line_errors
+                                        && total != i128::from(pair[1].minor)
+                                    {
                                         return Err(invalid("inconsistent statement totals"));
                                     }
                                 }
+                                (Some(pair[0]), Some(pair[1]))
                             }
-                            (None, None) => (),
+                            (None, None) => (None, None),
                             _ => return Err(invalid("incomplete daily balance")),
-                        }
+                        };
+                        file.sections.push(ParsedStatementSection {
+                            section_index,
+                            account20: batch.account20.clone(),
+                            unknown_account: false,
+                            period_start: Some(batch.period.start()),
+                            period_end: Some(batch.period.end()),
+                            entry_count: u32::try_from(batch.entries.len()).unwrap_or(u32::MAX),
+                            opening_balance,
+                            closing_balance,
+                        });
                         file.batches.push(batch);
                     }
                     AccountImport::UnknownAccountProposal(number) => {
                         if catalog.accounts.contains_key(&number) {
                             return Err(invalid("unsupported client-bank account exponent"));
                         }
+                        file.sections.push(ParsedStatementSection {
+                            section_index,
+                            account20: number.clone(),
+                            unknown_account: true,
+                            period_start: None,
+                            period_end: None,
+                            entry_count: 0,
+                            opening_balance: None,
+                            closing_balance: None,
+                        });
                         file.unknown_accounts.push(number)
                     }
                 }
@@ -126,7 +161,7 @@ pub(super) fn parse(
             }
         }
         BankFileFormat::Camt => {
-            for statement in parse_camt_with_balances(bytes, catalog.period, |ccy| {
+            for (sec_idx, statement) in parse_camt_with_balances(bytes, catalog.period, |ccy| {
                 catalog
                     .accounts
                     .values()
@@ -134,18 +169,47 @@ pub(super) fn parse(
                     .map(|(_, exp)| *exp)
             })
             .map_err(invalid)?
+            .into_iter()
+            .enumerate()
             {
+                let section_index = u32::try_from(sec_idx).unwrap_or(u32::MAX);
                 let batch = statement.batch;
                 if let Some((currency, _)) = catalog.accounts.get(&batch.account20) {
                     if statement.currency.is_some_and(|c| c != *currency) {
                         return Err(invalid("wrong statement currency"));
                     }
+                    let mut first_open = None;
+                    let mut last_close = None;
                     for (day, pair) in statement.daily_balances {
+                        if first_open.is_none() {
+                            first_open = Some(pair[0]);
+                        }
+                        last_close = Some(pair[1]);
                         file.daily_balances
                             .insert(format!("{}:{day}", batch.account20), pair);
                     }
+                    file.sections.push(ParsedStatementSection {
+                        section_index,
+                        account20: batch.account20.clone(),
+                        unknown_account: false,
+                        period_start: Some(batch.period.start()),
+                        period_end: Some(batch.period.end()),
+                        entry_count: u32::try_from(batch.entries.len()).unwrap_or(u32::MAX),
+                        opening_balance: first_open,
+                        closing_balance: last_close,
+                    });
                     file.batches.push(batch);
                 } else {
+                    file.sections.push(ParsedStatementSection {
+                        section_index,
+                        account20: batch.account20.clone(),
+                        unknown_account: true,
+                        period_start: None,
+                        period_end: None,
+                        entry_count: 0,
+                        opening_balance: None,
+                        closing_balance: None,
+                    });
                     file.unknown_accounts.push(batch.account20);
                 }
             }

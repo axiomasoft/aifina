@@ -177,10 +177,42 @@ pub fn import_client_bank_accounts(
     doc: &ClientBankExchangeDoc,
     known: &BTreeMap<String, CurrencyCode>,
 ) -> Result<Vec<AccountImport>, XmlXsdError> {
+    let (imports, _) = import_client_bank_accounts_inner(doc, known, false)?;
+    Ok(imports)
+}
+
+/// Preview variant isolating per-document validation failures (e.g. invalid booking date)
+/// while preserving valid rows and unknown accounts from the same container.
+pub fn import_client_bank_accounts_with_errors(
+    doc: &ClientBankExchangeDoc,
+    known: &BTreeMap<String, CurrencyCode>,
+) -> Result<
+    (
+        Vec<AccountImport>,
+        Vec<aifina_ports::tabular::ParsedStatementLineError>,
+    ),
+    XmlXsdError,
+> {
+    import_client_bank_accounts_inner(doc, known, true)
+}
+
+fn import_client_bank_accounts_inner(
+    doc: &ClientBankExchangeDoc,
+    known: &BTreeMap<String, CurrencyCode>,
+    collect_line_errors: bool,
+) -> Result<
+    (
+        Vec<AccountImport>,
+        Vec<aifina_ports::tabular::ParsedStatementLineError>,
+    ),
+    XmlXsdError,
+> {
+    use aifina_ports::tabular::ParsedStatementLineError;
     // Index disjoint account intervals once. Each document can contribute one
     // movement per side, even when the file contains many daily sections.
     let mut intervals = BTreeMap::<_, BTreeMap<BusinessDate, (BusinessDate, usize)>>::new();
     let mut imports = Vec::with_capacity(doc.accounts.len());
+    let mut line_errors = Vec::new();
     for section in &doc.accounts {
         let field = |key| {
             section
@@ -212,7 +244,8 @@ pub fn import_client_bank_accounts(
             entries: Vec::new(),
         }));
     }
-    for row in &doc.documents {
+    for (doc_idx, row) in doc.documents.iter().enumerate() {
+        let document_index = u32::try_from(doc_idx).unwrap_or(u32::MAX);
         let value = |key| row.fields.get(key).map_or("", String::as_str);
         let payer = value("ПлательщикСчет");
         let recipient = value("ПолучательСчет");
@@ -221,38 +254,87 @@ pub fn import_client_bank_accounts(
                 continue;
             };
             if payer == recipient {
+                if collect_line_errors {
+                    line_errors.push(ParsedStatementLineError {
+                        document_index,
+                        account20: Some(number.to_owned()),
+                        field: "ПолучательСчет".to_owned(),
+                        code: "ambiguous_same_account_transfer".to_owned(),
+                        detail: "payer and recipient account are identical".to_owned(),
+                    });
+                    continue;
+                }
                 return Err(invalid("ambiguous same-account transfer"));
             }
-            let booked = value(if credit {
+            let booked_field = if credit {
                 "ДатаПоступило"
             } else {
                 "ДатаСписано"
-            });
-            let booking_date = match (booked, row.date.as_deref()) {
-                ("", None | Some("")) if ranges.len() == 1 => {
-                    let &(end, _) = ranges
-                        .values()
-                        .next()
-                        .ok_or_else(|| invalid("missing account interval"))?;
-                    end
-                }
-                ("", None | Some("")) => return Err(invalid("ambiguous undated hold")),
-                ("", Some(day)) => date(day)?,
-                (day, _) => date(day)?,
             };
-            let (_, &(_, index)) = ranges
+            let booked = value(booked_field);
+            let booking_date_res = match (booked, row.date.as_deref()) {
+                ("", None | Some("")) if ranges.len() == 1 => ranges
+                    .values()
+                    .next()
+                    .map(|&(end, _)| end)
+                    .ok_or_else(|| invalid("missing account interval")),
+                ("", None | Some("")) => Err(invalid("ambiguous undated hold")),
+                ("", Some(day)) => date(day),
+                (day, _) => date(day),
+            };
+            let booking_date = match booking_date_res {
+                Ok(d) => d,
+                Err(err) if collect_line_errors => {
+                    line_errors.push(ParsedStatementLineError {
+                        document_index,
+                        account20: Some(number.to_owned()),
+                        field: if booked.is_empty() {
+                            "Дата"
+                        } else {
+                            booked_field
+                        }
+                        .to_owned(),
+                        code: "invalid_booking_date".to_owned(),
+                        detail: err.to_string(),
+                    });
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            let Some((_, &(_, index))) = ranges
                 .range(..=booking_date)
                 .next_back()
                 .filter(|(_, (end, _))| *end >= booking_date)
-                .ok_or_else(|| invalid("booking outside account sections"))?;
+            else {
+                if collect_line_errors {
+                    line_errors.push(ParsedStatementLineError {
+                        document_index,
+                        account20: Some(number.to_owned()),
+                        field: booked_field.to_owned(),
+                        code: "booking_outside_account_sections".to_owned(),
+                        detail: format!("booking date {booking_date} outside account sections"),
+                    });
+                    continue;
+                }
+                return Err(invalid("booking outside account sections"));
+            };
             let AccountImport::Known(batch) = &mut imports[index] else {
                 return Err(invalid("unknown account interval"));
             };
             let currency = known[number];
-            let minor = row
-                .amount_minor
-                .filter(|n| *n >= 0)
-                .ok_or_else(|| invalid("missing or negative amount"))?;
+            let Some(minor) = row.amount_minor.filter(|n| *n >= 0) else {
+                if collect_line_errors {
+                    line_errors.push(ParsedStatementLineError {
+                        document_index,
+                        account20: Some(number.to_owned()),
+                        field: "Сумма".to_owned(),
+                        code: "invalid_amount".to_owned(),
+                        detail: "missing or negative amount".to_owned(),
+                    });
+                    continue;
+                }
+                return Err(invalid("missing or negative amount"));
+            };
             batch.entries.push(RawBankStatementEntry {
                 external_entry_id: row.number.clone().unwrap_or_default(),
                 provider_tx_id_mutable: true,
@@ -284,7 +366,7 @@ pub fn import_client_bank_accounts(
             });
         }
     }
-    Ok(imports)
+    Ok((imports, line_errors))
 }
 
 #[cfg(test)]

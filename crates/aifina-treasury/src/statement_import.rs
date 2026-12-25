@@ -460,11 +460,28 @@ pub struct ImportAttemptView {
     pub source_kind: AttemptSourceKind,
     /// Inclusive requested statement period.
     pub period: DateRange,
+    /// Originating bank connection ID when bound to a registered connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<PaymentId>,
+    /// Agreed bank booking timezone (IANA identifier, e.g. `"Europe/Moscow"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_timezone: Option<String>,
+    /// Canonical SHA-256 digest of the parsed source payload or batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
+    /// Monotonic source revision (1 for initial upload, incremented on corrected re-upload).
+    #[serde(default)]
+    pub source_version: u64,
+    /// Prior attempt superseded when a corrected source version is staged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes_attempt_id: Option<PaymentId>,
     /// Per-account results isolated from one another.
     pub accounts: Vec<AccountAttemptResult>,
     /// Legacy command fallback flag (always `false` for interactive attempts).
     pub legacy_fallback_used: bool,
 }
+
+pub mod examples;
 
 #[cfg(test)]
 #[path = "statement_import_tests.rs"]

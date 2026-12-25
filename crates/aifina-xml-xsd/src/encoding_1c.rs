@@ -6,7 +6,10 @@
 
 mod client_bank;
 pub use client_bank::parse_decimal_to_minor_i64;
-pub use client_bank::{AccountImport, import_client_bank_accounts, parse_client_bank_1c};
+pub use client_bank::{
+    AccountImport, import_client_bank_accounts, import_client_bank_accounts_with_errors,
+    parse_client_bank_1c,
+};
 
 use std::collections::BTreeMap;
 

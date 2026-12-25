@@ -16,6 +16,43 @@ pub use aifina_treasury::adapters::bank::{
     CONNECTIONS, DRAFT, NOTICE, QR, command_ability, full_scope, query_ability,
 };
 
+tokio::task_local! {
+    /// Optional task-scoped policy controlling v2 interactive import writes on the live router.
+    pub(crate) static ACTIVE_IMPORT_POLICY: aifina_treasury::statement_import::ImportContractPolicy;
+    /// Optional task-scoped gate halting interactive worker dispatch during rollback.
+    pub(crate) static REVIEW_DISPATCH_ENABLED: bool;
+    /// Optional task-scoped gate disabling full-mode merges for rollback verification.
+    pub(crate) static FULL_MODE_ENABLED: bool;
+    /// Optional task-scoped allow-list of bank file formats permitted for staging.
+    pub(crate) static ALLOWED_FILE_FORMATS: Vec<aifina_ports::tabular::BankFileFormat>;
+    /// Optional task-scoped gate halting dispute acceptance while preserving history reads.
+    pub(crate) static DISPUTE_ACCEPT_ENABLED: bool;
+}
+
+pub(crate) fn active_import_policy() -> aifina_treasury::statement_import::ImportContractPolicy {
+    ACTIVE_IMPORT_POLICY
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| aifina_treasury::statement_import::ImportContractPolicy::v2_enabled())
+}
+
+pub(crate) fn review_dispatch_enabled() -> bool {
+    REVIEW_DISPATCH_ENABLED.try_with(|v| *v).unwrap_or(true)
+}
+
+pub(crate) fn full_mode_enabled() -> bool {
+    FULL_MODE_ENABLED.try_with(|v| *v).unwrap_or(true)
+}
+
+pub(crate) fn file_format_allowed(format: aifina_ports::tabular::BankFileFormat) -> bool {
+    ALLOWED_FILE_FORMATS
+        .try_with(|list| list.contains(&format))
+        .unwrap_or(true)
+}
+
+pub(crate) fn dispute_accept_enabled() -> bool {
+    DISPUTE_ACCEPT_ENABLED.try_with(|v| *v).unwrap_or(true)
+}
+
 /// Translate a durable decision after its state and receipt have committed.
 pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
     if key != super::treasury_requests::APPROVE {
@@ -148,10 +185,13 @@ pub async fn enqueue(
                 db,
                 ctx,
                 raw,
-                &aifina_treasury::statement_import::ImportContractPolicy::v2_enabled(),
+                &active_import_policy(),
                 None,
             )
             .await;
+        }
+        aifina_treasury::statement_import::CANCEL_COMMAND => {
+            return statement::stage::cancel_command(db, ctx, raw).await;
         }
         aifina_treasury::statement_import::REQUEST_SYNC_COMMAND => {
             return statement::intent::enqueue_review_sync(
@@ -159,7 +199,7 @@ pub async fn enqueue(
                 ctx,
                 raw,
                 idem,
-                &aifina_treasury::statement_import::ImportContractPolicy::v2_enabled(),
+                &active_import_policy(),
             )
             .await;
         }
@@ -423,7 +463,12 @@ pub async fn query(
         statement::TRANSACTIONS => statement::transactions(db, ctx).await,
         aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY => {
             scope(db, ctx).await?;
-            statement::intent::lookup_by_intent(db, ctx, filters).await
+            let found = statement::intent::lookup_by_intent(db, ctx, filters).await?;
+            if found == "null" {
+                statement::stage::lookup_staged_file(db, ctx, filters).await
+            } else {
+                Ok(found)
+            }
         }
         statement::dispute::READ_QUERY => {
             scope(db, ctx).await?;

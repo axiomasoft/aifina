@@ -1,4 +1,4 @@
-use super::{REVIEW_ONLY_MODE, enqueue_review_sync, lookup_by_intent};
+use super::{REVIEW_ONLY_MODE, lookup_by_intent};
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
 use crate::engines::bank::storage::{enqueue, query, transition};
 use aifina_core::{
@@ -209,29 +209,342 @@ async fn z111_and_z119_enqueue_recovers_after_drop_and_rejects_date_change() -> 
     }
     assert_eq!(counts(&conn)?, (1, 0, 0));
 
-    // 6. Rollback: disabling v2 blocks new jobs while keeping historical lookup readable.
+    // 6. Rollback: disabling v2 on the live router blocks new jobs while keeping historical lookup readable.
     let disabled = ImportContractPolicy::v2_enabled().rollback_disable_v2_announcement();
-    {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = enqueue_review_sync(&mut SqlTx(&tx), &ctx_a, &body, "intent-2", &disabled)
-            .await
-            .expect_err("disabled write version must fail");
-        assert_eq!(err.status, 409);
-        assert_eq!(err.code, "aifina.bank.import_version_disabled");
-
-        let read_back: Value = serde_json::from_str(
-            &lookup_by_intent(
+    crate::engines::bank::storage::ACTIVE_IMPORT_POLICY
+        .scope(disabled, async {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let err = enqueue(
                 &mut SqlTx(&tx),
                 &ctx_a,
-                &json!({ "intentKey": "intent-1" }).to_string(),
+                REQUEST_SYNC_COMMAND,
+                &body,
+                "intent-2",
+                1300,
+            )
+            .await
+            .expect_err("disabled write version must fail on production router");
+            assert_eq!(err.status, 409);
+            assert_eq!(err.code, "aifina.bank.import_version_disabled");
+
+            let read_back: Value = serde_json::from_str(
+                &query(
+                    &mut SqlTx(&tx),
+                    &ctx_a,
+                    LOOKUP_BY_INTENT_QUERY,
+                    &json!({ "intentKey": "intent-1" }).to_string(),
+                )
+                .await?,
+            )?;
+            assert_eq!(read_back["aggregateId"], job_id);
+            assert_eq!(read_back["status"], "QUEUED");
+            Ok::<(), Err>(())
+        })
+        .await?;
+    assert_eq!(counts(&conn)?, (1, 0, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn z111_and_z119_post_done_replay_isolation_restart_and_race() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("aifina_b23a_{}", PaymentId::generate().as_str()));
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("bank.sqlite");
+    let org_a = OrgId::from_parts(1, 0, 1);
+    let cid = PaymentId::from_parts(1, 0, 9);
+    let foreign_cid = PaymentId::from_parts(1, 0, 99);
+    let acc = PrefixedUlid::from_parts("pay", 1, 0, 1)?;
+    let tenant = "ten_01J00000000000000000000001";
+    let make_ctx = |actor_n: u64| -> Result<TenantCtx, Err> {
+        Ok(serde_json::from_value(json!({
+            "tenantId": tenant,
+            "orgId": org_a,
+            "actorId": ActorId::from_parts(1, 0, actor_n),
+            "actorKind": "human",
+            "sessionId": SessionId::generate(),
+            "activeRoleId": "standalone_owner",
+            "policyEpoch": 1,
+            "staffEpoch": 1,
+            "correlationId": CommandReceiptId::generate(),
+            "visibleDirectionIds": "*",
+            "readSensitive": true
+        }))?)
+    };
+    let ctx_owner = make_ctx(1)?;
+    let ctx_other = make_ctx(2)?;
+
+    {
+        let mut conn = Connection::open(&db_path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        let tx = conn.transaction()?;
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
+        }
+        tax::migrate(&tx).map_err(|e| format!("tax::migrate: {e}"))?;
+        tx.execute(
+            "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Org','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
+            params![org_a.as_str(), tenant],
+        )?;
+        tx.execute(
+            "INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES(?1,'RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING",
+            params![PrefixedUlid::from_parts("cur", 1, 0, 1)?.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO bnk_connection(org_id,id,igk_contract_id,provider_code,expires_at_ms,proxyma_secret_ref,token_generation,fencing_token_seq) VALUES(?1,?2,?3,'tochka',4000000000000,'sec_01J00000000000000000000001',2,5)",
+            params![org_a.as_str(), cid.as_str(), PrefixedUlid::from_parts("ext", 1, 0, 1)?.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO bnk_connection(org_id,id,igk_contract_id,provider_code,expires_at_ms,proxyma_secret_ref,token_generation,fencing_token_seq) VALUES(?1,?2,?3,'tochka',4000000000000,'sec_01J00000000000000000000002',2,5)",
+            params![org_a.as_str(), foreign_cid.as_str(), PrefixedUlid::from_parts("ext", 1, 0, 2)?.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,?4,'044525225','RUB')",
+            params![org_a.as_str(), acc.as_str(), cid.as_str(), ACC20],
+        )?;
+        tx.commit()?;
+    }
+
+    let body = json!({
+        "connectionId": cid,
+        "account20": ACC20,
+        "period": { "start": DAY1, "end": DAY1 },
+        "contractVersion": "2"
+    })
+    .to_string();
+    let changed_date = json!({
+        "connectionId": cid,
+        "account20": ACC20,
+        "period": { "start": DAY1, "end": DAY2 },
+        "contractVersion": "2"
+    })
+    .to_string();
+
+    // 1. Pre-enqueue abort rolls back completely (0 jobs).
+    {
+        let mut conn = Connection::open(&db_path)?;
+        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let _ = enqueue(
+            &mut SqlTx(&tx),
+            &ctx_owner,
+            REQUEST_SYNC_COMMAND,
+            &body,
+            "intent-drop",
+            1000,
+        )
+        .await?;
+        drop(tx);
+        assert_eq!(counts(&conn)?, (0, 0, 0));
+    }
+
+    // 2. Two independent connections race: conn1 creates, conn2 replays identical or conflicts on changed date.
+    let job_id = {
+        let mut conn1 = Connection::open(&db_path)?;
+        let mut conn2 = Connection::open(&db_path)?;
+        conn1.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        conn2.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        let tx1 = conn1.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out1: Value = serde_json::from_str(
+            &enqueue(
+                &mut SqlTx(&tx1),
+                &ctx_owner,
+                REQUEST_SYNC_COMMAND,
+                &body,
+                "intent-restart",
+                1000,
             )
             .await?,
         )?;
-        assert_eq!(read_back["aggregateId"], job_id);
-        assert_eq!(read_back["status"], "QUEUED");
+        tx1.commit()?;
+        let job_id = out1["aggregateId"]
+            .as_str()
+            .ok_or("missing job id")?
+            .to_owned();
+
+        let tx2 = conn2.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let replay: Value = serde_json::from_str(
+            &enqueue(
+                &mut SqlTx(&tx2),
+                &ctx_owner,
+                REQUEST_SYNC_COMMAND,
+                &body,
+                "intent-restart",
+                1010,
+            )
+            .await?,
+        )?;
+        assert_eq!(replay["aggregateId"], job_id);
+        assert_eq!(replay["replayed"], true);
+        let conflict = enqueue(
+            &mut SqlTx(&tx2),
+            &ctx_owner,
+            REQUEST_SYNC_COMMAND,
+            &changed_date,
+            "intent-restart",
+            1020,
+        )
+        .await
+        .expect_err("changed date must fail");
+        assert_eq!(conflict.status, 409);
+
+        // Second actor in same org MUST NOT see or hijack the owner's job.
+        let other_read = query(
+            &mut SqlTx(&tx2),
+            &ctx_other,
+            LOOKUP_BY_INTENT_QUERY,
+            &json!({ "intentKey": "intent-restart" }).to_string(),
+        )
+        .await
+        .expect_err("other actor must be denied");
+        assert_eq!(other_read.status, 403);
+        assert!(!other_read.detail.contains(&job_id));
+        let other_enqueue = enqueue(
+            &mut SqlTx(&tx2),
+            &ctx_other,
+            REQUEST_SYNC_COMMAND,
+            &body,
+            "intent-restart",
+            1030,
+        )
+        .await
+        .expect_err("other actor enqueue must be denied");
+        assert_eq!(other_enqueue.status, 403);
+
+        // Complete the job with a valid worker reply (INT-01: original_intent MUST survive DONE).
+        let claim = transition(
+            &mut SqlTx(&tx2),
+            &ctx_owner,
+            Transition::Claim("intent-restart".into()),
+            1050,
+        )
+        .await?;
+        let work = match claim {
+            Progress::Ready(w) => w,
+            _ => return Err("expected Ready reservation".into()),
+        };
+        let d1 = BusinessDate::parse(DAY1)?;
+        let batch = RawBankStatementBatch {
+            account20: ACC20.into(),
+            period: DateRange::new(d1, d1)?,
+            entries: vec![RawBankStatementEntry {
+                external_entry_id: "r-1".into(),
+                provider_tx_id_mutable: false,
+                rrn: None,
+                sbp_trx_id: Some("sbp-r".into()),
+                settled_rail: None,
+                status: BankStatementEntryStatus::PostedSettled,
+                booking_date: d1,
+                amount: Money::new(7_000_000, CurrencyCode::RUB)?,
+                is_credit: false,
+                counterparty_name: "Landlord".into(),
+                counterparty_inn: "7707083893".into(),
+                purpose: "Rent".into(),
+                occurrence_seq: 0,
+            }],
+        };
+        let done = transition(
+            &mut SqlTx(&tx2),
+            &ctx_owner,
+            Transition::Complete(work, Reply::Statement(Box::new(batch))),
+            1100,
+        )
+        .await?;
+        assert!(matches!(done, Progress::Applied));
+
+        // Enqueue a LEGACY_SYNC job and verify interactive lookup does NOT leak it.
+        let legacy_body = json!({
+            "connectionId": foreign_cid,
+            "account20": ACC20,
+            "period": { "start": DAY1, "end": DAY1 }
+        })
+        .to_string();
+        let _ = legacy_body;
+        let leg = enqueue(
+            &mut SqlTx(&tx2),
+            &ctx_owner,
+            super::super::SYNC,
+            &body_without_version(&cid),
+            "legacy-only-key",
+            1200,
+        )
+        .await?;
+        assert!(leg.contains("QUEUED"));
+        tx2.commit()?;
+        job_id
+    };
+
+    // 3. Real restart: fresh connection recovers DONE job, identical replay succeeds with replayed=true,
+    //    changed date still returns 409, LEGACY_SYNC key returns "null" (no mode disclosure).
+    {
+        let mut conn3 = Connection::open(&db_path)?;
+        conn3.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        let tx3 = conn3.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let replay: Value = serde_json::from_str(
+            &enqueue(
+                &mut SqlTx(&tx3),
+                &ctx_owner,
+                REQUEST_SYNC_COMMAND,
+                &body,
+                "intent-restart",
+                1300,
+            )
+            .await?,
+        )?;
+        assert_eq!(replay["aggregateId"], job_id);
+        assert_eq!(replay["status"], "DONE");
+        assert_eq!(replay["replayed"], true);
+        assert_eq!(replay["batchVersion"], 1);
+
+        let mismatch = enqueue(
+            &mut SqlTx(&tx3),
+            &ctx_owner,
+            REQUEST_SYNC_COMMAND,
+            &changed_date,
+            "intent-restart",
+            1310,
+        )
+        .await
+        .expect_err("changed date after DONE must still conflict");
+        assert_eq!(mismatch.status, 409);
+
+        let hidden_legacy = query(
+            &mut SqlTx(&tx3),
+            &ctx_owner,
+            LOOKUP_BY_INTENT_QUERY,
+            &json!({ "intentKey": "legacy-only-key" }).to_string(),
+        )
+        .await?;
+        assert_eq!(hidden_legacy, "null");
+
+        // Revoke account access -> lookup must deny without leaking job ID or items.
+        tx3.execute(
+            "UPDATE bnk_account SET connection_id=?1 WHERE org_id=?2 AND id=?3",
+            params![foreign_cid.as_str(), org_a.as_str(), acc.as_str()],
+        )?;
+        let revoked = query(
+            &mut SqlTx(&tx3),
+            &ctx_owner,
+            LOOKUP_BY_INTENT_QUERY,
+            &json!({ "intentKey": "intent-restart" }).to_string(),
+        )
+        .await
+        .expect_err("revoked connection access must fail closed");
+        assert_eq!(revoked.status, 403);
+        assert!(!revoked.detail.contains(&job_id));
+        tx3.rollback()?;
     }
-    assert_eq!(counts(&conn)?, (1, 0, 0));
+
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+fn body_without_version(cid: &PaymentId) -> String {
+    json!({
+        "connectionId": cid,
+        "account20": ACC20,
+        "period": { "start": DAY1, "end": DAY1 }
+    })
+    .to_string()
 }
 
 #[tokio::test]

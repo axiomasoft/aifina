@@ -137,6 +137,13 @@ pub(crate) async fn import_file(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let cmd: ImportFile = serde_json::from_str(raw).map_err(invalid)?;
+    if !crate::engines::bank::storage::full_mode_enabled() {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.full_mode_disabled",
+            "complete-mode statement import is disabled; stage file for manual review",
+        )
+        .with_status(409));
+    }
     let mut staged = stage::parse_without_merge(
         db,
         ctx,
@@ -144,6 +151,7 @@ pub(crate) async fn import_file(
         cmd.format,
         cmd.period,
         &cmd.file_base64,
+        false,
         None,
     )
     .await?;
@@ -154,6 +162,17 @@ pub(crate) async fn import_file(
             .get(&number)
             .ok_or_else(|| invalid("unknown account"))?;
         let pairs = staged.evidence.remove(&number).unwrap_or_default();
+        // FULL-01: refuse complete-mode merge when balance evidence does not cover every day in period.
+        let expected_days = stage::enumerate_period_days(&batch.period);
+        let all_days_covered =
+            !expected_days.is_empty() && expected_days.iter().all(|d| pairs.contains_key(d));
+        if !all_days_covered {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.incomplete_statement_period",
+                "complete-mode import requires daily balance evidence for every day in period",
+            )
+            .with_status(422));
+        }
         let envelope = staged
             .source
             .as_deref()
@@ -261,6 +280,11 @@ async fn merge(
     let (updated, resolved_ids) = if replay.is_some() {
         (&prior, &[][..])
     } else {
+        if !incremental {
+            // FULL-01: guard against silently re-binding a journal link across permuted
+            // entries that lack stable external or payment-rail identifiers.
+            ensure_unreferenced_order_not_permuted(&scope, &prior, &batch.entries)?;
+        }
         let next_id = || PaymentId::generate().into();
         outcome = if incremental {
             StatementDedupEngine::merge_incremental(
@@ -351,5 +375,65 @@ fn view(row: &aifina_treasury::dedup::StatementRow) -> serde_json::Value {
 pub use aifina_treasury::adapters::bank::check_close;
 pub(crate) use draft::categorize;
 
+fn has_stable_ref(entry: &aifina_ports::RawBankStatementEntry) -> bool {
+    (!entry.provider_tx_id_mutable && !entry.external_entry_id.trim().is_empty())
+        || entry
+            .sbp_trx_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn ensure_unreferenced_order_not_permuted(
+    scope: &StatementScope,
+    prior: &[aifina_treasury::dedup::StatementRow],
+    incoming: &[aifina_ports::RawBankStatementEntry],
+) -> Result<(), ProblemDetails> {
+    let mut prior_groups = BTreeMap::<String, Vec<&aifina_treasury::dedup::StatementRow>>::new();
+    for row in prior {
+        if !has_stable_ref(&row.entry) {
+            prior_groups
+                .entry(row.econ_fp_sha256.clone())
+                .or_default()
+                .push(row);
+        }
+    }
+    let mut incoming_groups = BTreeMap::<String, Vec<&aifina_ports::RawBankStatementEntry>>::new();
+    for entry in incoming {
+        if !has_stable_ref(entry) {
+            let fp = aifina_treasury::dedup::econ_fp_sha256(scope, entry).map_err(invalid)?;
+            incoming_groups.entry(fp).or_default().push(entry);
+        }
+    }
+    for (fp, mut existing_rows) in prior_groups {
+        if existing_rows.len() <= 1 || existing_rows.iter().all(|r| r.journal_entry_id.is_none()) {
+            continue;
+        }
+        existing_rows.sort_by_key(|r| r.entry.occurrence_seq);
+        let Some(new_entries) = incoming_groups.get(&fp) else {
+            continue;
+        };
+        let old_markers: Vec<(&str, &str)> = existing_rows
+            .iter()
+            .map(|r| (r.entry.external_entry_id.as_str(), r.entry.purpose.as_str()))
+            .collect();
+        let new_markers: Vec<(&str, &str)> = new_entries
+            .iter()
+            .map(|e| (e.external_entry_id.as_str(), e.purpose.as_str()))
+            .collect();
+        // If the exact same set of markers arrives in a different order (or truncated),
+        // positional slot matching would silently shift the journal link onto another item.
+        if old_markers != new_markers {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.unproven_statement_order",
+                "reordered entries without stable references cannot use complete-mode merge",
+            )
+            .with_status(409));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod complete_mode_tests;
 #[cfg(test)]
 mod tests;

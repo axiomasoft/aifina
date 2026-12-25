@@ -17,6 +17,10 @@ pub struct BankFileCatalog {
     pub period: aifina_core::DateRange,
     /// Account number to currency and ISO minor-unit exponent.
     pub accounts: std::collections::BTreeMap<String, (aifina_core::CurrencyCode, u8)>,
+    /// When `true`, isolate per-document validation errors (e.g. invalid booking date)
+    /// instead of failing the entire container during interactive preview staging.
+    #[serde(default)]
+    pub collect_line_errors: bool,
 }
 
 /// Supported bank file grammars.
@@ -29,6 +33,49 @@ pub enum BankFileFormat {
     Camt,
 }
 
+/// Original unmerged section metadata preserved for preview auditing and replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedStatementSection {
+    /// Zero-based section index inside the original file.
+    pub section_index: u32,
+    /// Account number declared by the section.
+    pub account20: String,
+    /// `true` when the account was absent from the caller's catalog.
+    pub unknown_account: bool,
+    /// Section interval start date when recognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_start: Option<aifina_core::BusinessDate>,
+    /// Section interval end date when recognized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_end: Option<aifina_core::BusinessDate>,
+    /// Number of normalized entries contained in this section.
+    pub entry_count: u32,
+    /// Opening balance declared on this section, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_balance: Option<aifina_core::WireMoney>,
+    /// Closing balance declared on this section, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing_balance: Option<aifina_core::WireMoney>,
+}
+
+/// Localized document-level validation failure isolated from valid rows in preview mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedStatementLineError {
+    /// Zero-based document index inside the parsed source file.
+    pub document_index: u32,
+    /// Account number owning the rejected line, when identifiable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account20: Option<String>,
+    /// Offending field name (e.g. `"ДатаСписано"` or `"Сумма"`).
+    pub field: String,
+    /// Machine-readable reason code (e.g. `"invalid_booking_date"`).
+    pub code: String,
+    /// Human-readable error explanation without raw PII.
+    pub detail: String,
+}
+
 /// Account sections normalized by the isolated parser.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +86,12 @@ pub struct ParsedBankFile {
     pub daily_balances: std::collections::BTreeMap<String, [aifina_core::WireMoney; 2]>,
     /// Unregistered accounts for operator review.
     pub unknown_accounts: Vec<String>,
+    /// Original unmerged section metadata in file order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ParsedStatementSection>,
+    /// Per-document errors isolated when `collect_line_errors` is enabled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_errors: Vec<ParsedStatementLineError>,
 }
 
 /// Typed bank extension to the sandboxed tabular parser.

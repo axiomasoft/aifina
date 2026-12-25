@@ -206,7 +206,7 @@ async fn z111_review_worker_holds_reply_atomically_with_zero_movements() -> Test
     }
     assert_eq!(counts(&conn)?, (1, 0, 0, 0));
 
-    // 4. Clean session reads back held preview awaiting comparison (not a movement).
+    // 4. Clean session reads back held preview awaiting comparison (not a movement) WITH full raw batch.
     {
         let tx = conn.transaction()?;
         let found: Value = serde_json::from_str(
@@ -221,6 +221,13 @@ async fn z111_review_worker_holds_reply_atomically_with_zero_movements() -> Test
         assert_eq!(found["status"], "DONE");
         assert_eq!(found["mode"], REVIEW_ONLY_MODE);
         assert_eq!(found["stageStatus"], PARSED_AWAITING_REVIEW);
+        assert_eq!(found["batchVersion"], 1);
+        assert_eq!(
+            found["rawBatch"]["entries"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(found["rawBatch"]["entries"][0]["sbpTrxId"], "sbp-r");
+        assert_eq!(found["rawBatch"]["entries"][1]["sbpTrxId"], "sbp-u");
         assert_eq!(found["attempt"]["state"], "PARSED");
         assert_eq!(found["attempt"]["previewVersion"], 1);
         assert_eq!(
@@ -243,6 +250,243 @@ async fn z111_review_worker_holds_reply_atomically_with_zero_movements() -> Test
         tx.commit()?;
     }
     assert_eq!(counts(&conn)?, (1, 0, 0, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn z111_crash_recovery_reopen_dispatch_stop_and_legacy_done() -> TestResult {
+    let dir = std::env::temp_dir().join(format!("aifina_b23b_{}", PaymentId::generate().as_str()));
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("hold.sqlite");
+    let org = OrgId::from_parts(1, 0, 1);
+    let cid = PaymentId::from_parts(1, 0, 9);
+    let acc = PrefixedUlid::from_parts("pay", 1, 0, 1)?;
+    let tenant = "ten_01J00000000000000000000001";
+    let ctx: TenantCtx = serde_json::from_value(json!({
+        "tenantId": tenant,
+        "orgId": org,
+        "actorId": ActorId::from_parts(1, 0, 1),
+        "actorKind": "human",
+        "sessionId": SessionId::generate(),
+        "activeRoleId": "standalone_owner",
+        "policyEpoch": 1,
+        "staffEpoch": 1,
+        "correlationId": CommandReceiptId::generate(),
+        "visibleDirectionIds": "*",
+        "readSensitive": true
+    }))?;
+    let d1 = BusinessDate::parse(DAY1)?;
+    let batch = RawBankStatementBatch {
+        account20: ACC20.into(),
+        period: DateRange::new(d1, d1)?,
+        entries: vec![
+            make_entry("r-1", false, "sbp-r", d1, "Rent")?,
+            make_entry("u-1", false, "sbp-u", d1, "Service")?,
+        ],
+    };
+    let body = json!({
+        "connectionId": cid,
+        "account20": ACC20,
+        "period": { "start": DAY1, "end": DAY1 },
+        "contractVersion": "2"
+    })
+    .to_string();
+
+    // Seed file DB and inject crash between DONE and request_jcs write.
+    let work = {
+        let mut conn = Connection::open(&db_path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        let tx = conn.transaction()?;
+        for spec in aifina_schema_gen::baseline_table_specs() {
+            tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
+        }
+        tax::migrate(&tx).map_err(|e| format!("tax::migrate: {e}"))?;
+        tx.execute(
+            "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Org','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
+            params![org.as_str(), tenant],
+        )?;
+        tx.execute(
+            "INSERT INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at) VALUES(?1,'RUB','643',2,'HALF_UP','HALF_UP',1) ON CONFLICT(code) DO NOTHING",
+            params![PrefixedUlid::from_parts("cur", 1, 0, 1)?.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO bnk_connection(org_id,id,igk_contract_id,provider_code,expires_at_ms,proxyma_secret_ref,token_generation,fencing_token_seq) VALUES(?1,?2,?3,'tochka',4000000000000,'sec_01J00000000000000000000001',2,5)",
+            params![org.as_str(), cid.as_str(), PrefixedUlid::from_parts("ext", 1, 0, 1)?.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO bnk_account(org_id,id,connection_id,account_20,bik_9,currency_code) VALUES(?1,?2,?3,?4,'044525225','RUB')",
+            params![org.as_str(), acc.as_str(), cid.as_str(), ACC20],
+        )?;
+        tx.commit()?;
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        enqueue(
+            &mut SqlTx(&tx),
+            &ctx,
+            REQUEST_SYNC_COMMAND,
+            &body,
+            "hold-crash-1",
+            1000,
+        )
+        .await?;
+        let claimed = transition(
+            &mut SqlTx(&tx),
+            &ctx,
+            Transition::Claim("hold-crash-1".into()),
+            1000,
+        )
+        .await?;
+        tx.commit()?;
+
+        conn.execute_batch(
+            "CREATE TRIGGER crash_save BEFORE UPDATE OF request_jcs ON bnk_sync_job
+             BEGIN SELECT RAISE(ABORT, 'crash'); END;",
+        )?;
+        let w = match claimed {
+            Progress::Ready(w) => w,
+            _ => return Err("expected Ready".into()),
+        };
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let err = transition(
+            &mut SqlTx(&tx),
+            &ctx,
+            Transition::Complete(w.clone(), Reply::Statement(Box::new(batch.clone()))),
+            1100,
+        )
+        .await;
+        assert!(err.is_err());
+        drop(tx);
+        conn.execute_batch("DROP TRIGGER crash_save;")?;
+        w
+    };
+
+    // Reopen fresh connection: confirm DISPATCHING (no false readiness), then finish exactly once.
+    {
+        let mut conn2 = Connection::open(&db_path)?;
+        conn2.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        let state: String = conn2.query_row("SELECT state FROM bnk_sync_job", [], |r| r.get(0))?;
+        assert_eq!(state, "DISPATCHING");
+        let tx2 = conn2.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let applied = transition(
+            &mut SqlTx(&tx2),
+            &ctx,
+            Transition::Complete(work, Reply::Statement(Box::new(batch))),
+            1200,
+        )
+        .await?;
+        assert!(matches!(applied, Progress::Applied));
+        tx2.commit()?;
+    }
+
+    // Third fresh session: raw_batch survived restart; dispatch stop blocks new review claims
+    // while leaving staged batch readable AND legacy DONE semantics intact.
+    {
+        let mut conn3 = Connection::open(&db_path)?;
+        conn3.execute_batch("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;")?;
+        let tx3 = conn3.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let read_back: Value = serde_json::from_str(
+            &query(
+                &mut SqlTx(&tx3),
+                &ctx,
+                LOOKUP_BY_INTENT_QUERY,
+                &json!({ "intentKey": "hold-crash-1" }).to_string(),
+            )
+            .await?,
+        )?;
+        assert_eq!(read_back["status"], "DONE");
+        assert_eq!(
+            read_back["rawBatch"]["entries"].as_array().map(Vec::len),
+            Some(2)
+        );
+        let counts_in_tx: (i64, i64, i64, i64) = tx3.query_row(
+            "SELECT (SELECT count(*) FROM bnk_sync_job WHERE request_key NOT LIKE 'tx_src:%'),
+                    (SELECT count(*) FROM bnk_statement_import),
+                    (SELECT count(*) FROM bnk_statement_tx),
+                    (SELECT count(*) FROM bnk_daily_balance)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!(counts_in_tx, (1, 0, 0, 0));
+
+        // Enqueue a second review job and a legacy SYNC job, then halt review worker dispatch.
+        enqueue(
+            &mut SqlTx(&tx3),
+            &ctx,
+            REQUEST_SYNC_COMMAND,
+            &body,
+            "hold-stopped",
+            2000,
+        )
+        .await?;
+        let legacy_body = json!({
+            "connectionId": cid,
+            "account20": ACC20,
+            "period": { "start": DAY1, "end": DAY1 }
+        })
+        .to_string();
+        enqueue(
+            &mut SqlTx(&tx3),
+            &ctx,
+            super::super::SYNC,
+            &legacy_body,
+            "legacy-ok",
+            2000,
+        )
+        .await?;
+        crate::engines::bank::storage::REVIEW_DISPATCH_ENABLED
+            .scope(false, async {
+                let halted = transition(
+                    &mut SqlTx(&tx3),
+                    &ctx,
+                    Transition::Claim("hold-stopped".into()),
+                    2100,
+                )
+                .await?;
+                assert!(matches!(halted, Progress::Idle));
+
+                // Legacy SYNC job still claims and completes with receipt ID in request_jcs + 1 movement.
+                let leg_claim = transition(
+                    &mut SqlTx(&tx3),
+                    &ctx,
+                    Transition::Claim("legacy-ok".into()),
+                    2200,
+                )
+                .await?;
+                let leg_work = match leg_claim {
+                    Progress::Ready(w) => w,
+                    _ => return Err("legacy SYNC must still claim".into()),
+                };
+                let leg_done = transition(
+                    &mut SqlTx(&tx3),
+                    &ctx,
+                    Transition::Complete(
+                        leg_work,
+                        Reply::Statement(Box::new(RawBankStatementBatch {
+                            account20: ACC20.into(),
+                            period: DateRange::new(d1, d1)?,
+                            entries: vec![make_entry("leg-r", false, "sbp-leg-r", d1, "Legacy")?],
+                        })),
+                    ),
+                    2300,
+                )
+                .await?;
+                assert!(matches!(leg_done, Progress::Applied));
+                Ok::<(), Err>(())
+            })
+            .await?;
+        tx3.commit()?;
+        let leg_state: String = conn3.query_row(
+            "SELECT state FROM bnk_sync_job WHERE request_key='legacy-ok'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(leg_state, "DONE");
+        let tx_count: i64 =
+            conn3.query_row("SELECT count(*) FROM bnk_statement_tx", [], |r| r.get(0))?;
+        assert_eq!(tx_count, 1);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

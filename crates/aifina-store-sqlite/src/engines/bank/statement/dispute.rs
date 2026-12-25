@@ -1,10 +1,15 @@
 //! Human dispute records for ambiguous matches, amount conflicts, and concurrent edits.
 //!
 //! Stored separately from `bnk_statement_tx` (zero movement mutation, append-only revisions)
-//! so bank facts remain immutable and concurrent sessions receive field-level conflict diffs.
-use super::{StatementStore, rows};
-use crate::engines::bank::storage::{encode, invalid, optional_row};
-use aifina_core::{ActorId, ActorKind, OrgId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
+//! so bank facts remain immutable, bound to verified server-stored staged source lines,
+//! protected by real persona ability checks and `fin_period_lock`, and serialized with
+//! canonical decimal-string [`WireMoney`] amounts.
+use super::{StatementStore, intent, rows, stage};
+use crate::engines::bank::storage::{dispute_accept_enabled, encode, invalid, optional_row};
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{
+    ActorId, ActorKind, OrgId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
+};
 use aifina_ports::RawBankStatementEntry;
 use aifina_tax::ports::TaxStorePort;
 use serde::{Deserialize, Serialize};
@@ -12,6 +17,11 @@ use serde_json::json;
 
 const RECORD_KIND: &str = "STATEMENT_DISPUTE";
 const KEY_PREFIX: &str = "dispute:";
+
+/// CQRS keys registered in [`aifina_treasury::adapters::bank`].
+pub(crate) use aifina_treasury::adapters::bank::statement::{
+    DISPUTE_DECIDE as DECIDE_COMMAND, DISPUTE_OPEN as OPEN_COMMAND, DISPUTE_READ as READ_QUERY,
+};
 
 /// Classification of the disputed statement item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,10 +71,10 @@ pub(crate) struct DisputeRevision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) proposed_article: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) proposed_amount_minor: Option<i64>,
+    pub(crate) proposed_amount: Option<WireMoney>,
 }
 
-/// Durable dispute record kept outside `bnk_statement_tx`.
+/// Durable dispute record kept outside `bnk_statement_tx` and bound to a staged source line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DisputeRecord {
@@ -73,12 +83,25 @@ pub(crate) struct DisputeRecord {
     pub(crate) org_id: OrgId,
     pub(crate) connection_id: PaymentId,
     pub(crate) account_id: PrefixedUlid,
+    pub(crate) account20: String,
+    pub(crate) source_intent_key: String,
+    pub(crate) source_attempt_id: PaymentId,
+    pub(crate) source_line_index: u32,
     pub(crate) source_version: u64,
     pub(crate) kind: DisputeKind,
     pub(crate) status: DisputeStatus,
     pub(crate) bank_fact: RawBankStatementEntry,
     pub(crate) current_revision: u32,
     pub(crate) revisions: Vec<DisputeRevision>,
+}
+
+/// Server-resolved source line metadata proving a dispute links to a real staged item.
+pub(crate) struct VerifiedSourceLine {
+    pub(crate) connection_id: PaymentId,
+    pub(crate) account20: String,
+    pub(crate) attempt_id: PaymentId,
+    pub(crate) source_version: u64,
+    pub(crate) bank_fact: RawBankStatementEntry,
 }
 
 /// Parameters for applying a manual revision to an existing dispute.
@@ -89,27 +112,253 @@ pub(crate) struct DisputeUpdate {
     pub(crate) decision: DisputeDecision,
     pub(crate) reason: String,
     pub(crate) proposed_article: Option<String>,
-    pub(crate) proposed_amount_minor: Option<i64>,
+    pub(crate) proposed_amount: Option<WireMoney>,
     pub(crate) now_ms: i64,
-    pub(crate) period_closed: bool,
-    pub(crate) accept_enabled: bool,
 }
 
 fn storage_key(id: &PaymentId) -> String {
     format!("{KEY_PREFIX}{id}")
 }
 
-/// Open a dispute record separately from `bnk_statement_tx` (zero movements added).
+fn denied(detail: impl Into<String>) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.authz.access_denied", detail.into()).with_status(403)
+}
+
+fn require_ability(
+    ctx: &TenantCtx,
+    ability: &str,
+    require_human: bool,
+) -> Result<(), ProblemDetails> {
+    if require_human && ctx.actor_kind != ActorKind::Human {
+        return Err(denied("human decision required for disputed statement row"));
+    }
+    let Some(persona) = PersonaId::parse(&ctx.active_role_id) else {
+        return Err(denied(format!(
+            "active role '{}' lacks {ability}",
+            ctx.active_role_id
+        )));
+    };
+    let spec = persona.spec();
+    let allowed =
+        lookup_ability(ability).is_some_and(|a| spec.ability_mask.contains_bit(a.bit_index));
+    if !allowed {
+        return Err(denied(format!(
+            "active role '{}' lacks {ability}",
+            ctx.active_role_id
+        )));
+    }
+    Ok(())
+}
+
+async fn check_period_open(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    booking_date: aifina_core::BusinessDate,
+) -> Result<(), ProblemDetails> {
+    let period_id = format!(
+        "{:04}-{:02}",
+        booking_date.inner().year(),
+        booking_date.inner().month()
+    );
+    let row = optional_row(
+        db,
+        "SELECT lock_status FROM fin_period_lock WHERE org_id=$1 AND book_code='RSBU' AND period_id=$2",
+        vec![org.into(), period_id.as_str().into()],
+    )
+    .await?;
+    if let Some(status) = row.and_then(|r| r.get("lock_status").cloned())
+        && status != "OPEN"
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.ledger.period_closed",
+            format!("RSBU period {period_id} is {status}; closed period cannot be rewritten"),
+        )
+        .with_status(409));
+    }
+    Ok(())
+}
+
+/// Resolve and verify the authoritative bank fact from a staged file or worker reply.
+/// Clients cannot forge `bank_fact`, `account_id`, `connection_id`, or `source_version`.
+pub(crate) async fn load_verified_source_line(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    source_intent_key: &str,
+    account_id: &PrefixedUlid,
+    line_index: u32,
+    expected_source_version: u64,
+) -> Result<VerifiedSourceLine, ProblemDetails> {
+    let org = ctx.org_id.as_str();
+    let acct = optional_row(
+        db,
+        "SELECT connection_id, account_20 FROM bnk_account WHERE org_id=$1 AND id=$2",
+        vec![org.into(), account_id.as_str().into()],
+    )
+    .await?
+    .ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.bank.source_account_mismatch",
+            "account does not belong to caller organization",
+        )
+        .with_status(403)
+    })?;
+    let acct_conn: PaymentId = acct
+        .get("connection_id")
+        .ok_or_else(|| invalid("connection_id"))?
+        .parse()
+        .map_err(invalid)?;
+    let acct20 = acct
+        .get("account_20")
+        .ok_or_else(|| invalid("account_20"))?
+        .clone();
+    let idx = usize::try_from(line_index).map_err(invalid)?;
+
+    // 1. Check staged file preview records (`stage:{intent_key}`).
+    if let Some(staged) = stage::load_staged_file(db, ctx, source_intent_key).await? {
+        if staged.connection_id != acct_conn {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.source_account_mismatch",
+                "account connection does not match staged file connection",
+            )
+            .with_status(409));
+        }
+        if staged.source_version != expected_source_version {
+            return Err(ProblemDetails::from_code(
+                "aifina.bank.source_version_mismatch",
+                json!({
+                    "expectedSourceVersion": expected_source_version,
+                    "currentSourceVersion": staged.source_version,
+                })
+                .to_string(),
+            )
+            .with_status(409));
+        }
+        let batch = staged
+            .raw_batches
+            .iter()
+            .find(|b| b.account20 == acct20)
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.bank.source_line_not_found",
+                    "account not present in staged source",
+                )
+                .with_status(404)
+            })?;
+        let fact = batch.entries.get(idx).cloned().ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.bank.source_line_not_found",
+                "source line index out of range",
+            )
+            .with_status(404)
+        })?;
+        return Ok(VerifiedSourceLine {
+            connection_id: staged.connection_id,
+            account20: acct20,
+            attempt_id: staged.attempt_id,
+            source_version: staged.source_version,
+            bank_fact: fact,
+        });
+    }
+
+    // 2. Check staged review-mode worker replies (`request_key = source_intent_key`).
+    let Some(row) = optional_row(
+        db,
+        "SELECT id, connection_id, request_jcs FROM bnk_sync_job WHERE org_id=$1 AND request_key=$2 AND job_kind='STATEMENT'",
+        vec![org.into(), source_intent_key.into()],
+    )
+    .await?
+    else {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.source_not_found",
+            "staged source attempt not found in organization scope",
+        )
+        .with_status(404));
+    };
+    let raw = row
+        .get("request_jcs")
+        .ok_or_else(|| invalid("request_jcs"))?;
+    let Some(reply) = intent::parse_staged_reply(raw) else {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.source_not_found",
+            "referenced job has no staged bank batch",
+        )
+        .with_status(404));
+    };
+    let row_conn: PaymentId = row
+        .get("connection_id")
+        .ok_or_else(|| invalid("connection_id"))?
+        .parse()
+        .map_err(invalid)?;
+    if row_conn != acct_conn {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.source_account_mismatch",
+            "account connection does not match staged worker reply",
+        )
+        .with_status(409));
+    }
+    let src_ver = reply.batch_version.unwrap_or(intent::INITIAL_BATCH_VERSION);
+    if src_ver != expected_source_version {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.source_version_mismatch",
+            json!({
+                "expectedSourceVersion": expected_source_version,
+                "currentSourceVersion": src_ver,
+            })
+            .to_string(),
+        )
+        .with_status(409));
+    }
+    let batch = reply.raw_batch.ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.bank.source_line_not_found",
+            "staged worker reply lacks original batch entries",
+        )
+        .with_status(404)
+    })?;
+    if batch.account20 != acct20 {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.source_account_mismatch",
+            "account20 does not match staged worker batch",
+        )
+        .with_status(409));
+    }
+    let fact = batch.entries.get(idx).cloned().ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.bank.source_line_not_found",
+            "source line index out of range",
+        )
+        .with_status(404)
+    })?;
+    Ok(VerifiedSourceLine {
+        connection_id: row_conn,
+        account20: acct20,
+        attempt_id: reply.attempt.attempt_id,
+        source_version: src_ver,
+        bank_fact: fact,
+    })
+}
+
+/// Open a dispute record bound to a verified server-stored staged source line.
 pub(crate) async fn open_dispute(
     db: &mut impl StatementStore,
     ctx: &TenantCtx,
-    connection_id: &PaymentId,
+    source_intent_key: &str,
     account_id: &PrefixedUlid,
-    source_version: u64,
+    line_index: u32,
+    expected_source_version: u64,
     kind: DisputeKind,
-    bank_fact: RawBankStatementEntry,
 ) -> Result<DisputeRecord, ProblemDetails> {
-    if bank_fact.amount.minor < 0 {
+    require_ability(ctx, "bank.statement.import_match", true)?;
+    let verified = load_verified_source_line(
+        db,
+        ctx,
+        source_intent_key,
+        account_id,
+        line_index,
+        expected_source_version,
+    )
+    .await?;
+    if verified.bank_fact.amount.minor < 0 {
         return Err(invalid("dispute amount"));
     }
     let dispute_id = PaymentId::generate();
@@ -117,12 +366,16 @@ pub(crate) async fn open_dispute(
         record_kind: RECORD_KIND.to_owned(),
         dispute_id: dispute_id.clone(),
         org_id: ctx.org_id.clone(),
-        connection_id: connection_id.clone(),
+        connection_id: verified.connection_id.clone(),
         account_id: account_id.clone(),
-        source_version,
+        account20: verified.account20,
+        source_intent_key: source_intent_key.to_owned(),
+        source_attempt_id: verified.attempt_id,
+        source_line_index: line_index,
+        source_version: verified.source_version,
         kind,
         status: DisputeStatus::Open,
-        bank_fact,
+        bank_fact: verified.bank_fact,
         current_revision: 0,
         revisions: Vec::new(),
     };
@@ -134,7 +387,7 @@ pub(crate) async fn open_dispute(
         vec![
             ctx.org_id.as_str().into(),
             dispute_id.as_str().into(),
-            connection_id.as_str().into(),
+            verified.connection_id.as_str().into(),
             storage_key(&dispute_id).into(),
             encoded.into(),
         ],
@@ -143,20 +396,13 @@ pub(crate) async fn open_dispute(
     Ok(record)
 }
 
-/// Read a dispute record strictly within `ctx.org_id`, hiding all data when access is revoked.
+/// Read a dispute record strictly within `ctx.org_id` and caller RBAC ability.
 pub(crate) async fn read_dispute(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     dispute_id: &PaymentId,
-    has_read_access: bool,
 ) -> Result<Option<DisputeRecord>, ProblemDetails> {
-    if !has_read_access {
-        return Err(ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "dispute read access revoked",
-        )
-        .with_status(403));
-    }
+    require_ability(ctx, "bank.statement.read", false)?;
     let Some(row) = optional_row(
         db,
         "SELECT request_jcs FROM bnk_sync_job WHERE org_id=$1 AND id=$2 AND request_key=$3 AND job_kind='STATEMENT'",
@@ -178,33 +424,21 @@ pub(crate) async fn read_dispute(
     Ok(Some(record))
 }
 
-/// Append a validated human decision while preserving immutable bank facts and prior revisions.
+/// Append a validated human decision while preserving immutable bank facts,
+/// checking server-side `fin_period_lock`, and surfacing field-level diffs on conflicts.
 pub(crate) async fn apply_decision(
     db: &mut impl StatementStore,
     ctx: &TenantCtx,
     upd: DisputeUpdate,
 ) -> Result<DisputeRecord, ProblemDetails> {
-    if !upd.accept_enabled {
+    if !dispute_accept_enabled() {
         return Err(ProblemDetails::from_code(
             "aifina.bank.dispute_acceptance_disabled",
             "dispute acceptance disabled; history remains readable",
         )
         .with_status(409));
     }
-    if ctx.actor_kind != ActorKind::Human {
-        return Err(ProblemDetails::from_code(
-            "aifina.authz.access_denied",
-            "human decision required for disputed statement row",
-        )
-        .with_status(403));
-    }
-    if upd.period_closed {
-        return Err(ProblemDetails::from_code(
-            "aifina.ledger.period_closed",
-            "closed period cannot be rewritten by a dispute decision",
-        )
-        .with_status(409));
-    }
+    require_ability(ctx, "bank.statement.post", true)?;
     if upd.reason.trim().is_empty() || upd.reason.len() > 1024 {
         return Err(ProblemDetails::from_code(
             "aifina.validation.invalid_payload",
@@ -214,26 +448,19 @@ pub(crate) async fn apply_decision(
     }
     let org = ctx.org_id.as_str();
     db.lock(org, upd.dispute_id.as_str()).await?;
-    let mut record = read_dispute(db, ctx, &upd.dispute_id, true)
+    let mut record = read_dispute(db, ctx, &upd.dispute_id)
         .await?
         .ok_or_else(|| {
             ProblemDetails::from_code("aifina.bank.dispute_not_found", "dispute record not found")
                 .with_status(404)
         })?;
-    if let Some(proposed) = upd.proposed_amount_minor
-        && proposed != record.bank_fact.amount.minor
-    {
-        return Err(ProblemDetails::from_code(
-            "aifina.bank.fact_immutable",
-            json!({
-                "field": "amountMinor",
-                "bankValue": record.bank_fact.amount.minor,
-                "proposedValue": proposed,
-            })
-            .to_string(),
-        )
-        .with_status(409));
-    }
+    check_period_open(db, org, record.bank_fact.booking_date).await?;
+
+    let bank_wire = WireMoney::from(record.bank_fact.amount);
+    let amount_changed = upd.proposed_amount.is_some_and(|p| p != bank_wire);
+
+    // DSP-04: Surface the full field-level comparison when competing revisions collide,
+    // even when the stale request also attempted to change the bank amount.
     if upd.expected_source_version != record.source_version
         || upd.expected_revision != record.current_revision
     {
@@ -246,9 +473,25 @@ pub(crate) async fn apply_decision(
                 "expectedRevision": upd.expected_revision,
                 "currentRevision": record.current_revision,
                 "lastAuthorId": last.map(|r| &r.author_id),
+                "lastRoleId": last.map(|r| r.role_id.as_str()),
                 "lastProposedArticle": last.and_then(|r| r.proposed_article.as_deref()),
                 "incomingProposedArticle": upd.proposed_article,
-                "bankAmountMinor": record.bank_fact.amount.minor,
+                "bankAmount": bank_wire,
+                "proposedAmount": upd.proposed_amount,
+                "amountChanged": amount_changed,
+                "factImmutable": true,
+            })
+            .to_string(),
+        )
+        .with_status(409));
+    }
+    if amount_changed {
+        return Err(ProblemDetails::from_code(
+            "aifina.bank.fact_immutable",
+            json!({
+                "field": "amount",
+                "bankValue": bank_wire,
+                "proposedValue": upd.proposed_amount,
             })
             .to_string(),
         )
@@ -292,8 +535,8 @@ pub(crate) async fn apply_decision(
                 return Err(ProblemDetails::from_code(
                     "aifina.bank.amount_conflict",
                     json!({
-                        "targetAmountMinor": target.entry.amount.minor,
-                        "disputeAmountMinor": record.bank_fact.amount.minor,
+                        "targetAmount": WireMoney::from(target.entry.amount),
+                        "disputeAmount": bank_wire,
                     })
                     .to_string(),
                 )
@@ -324,7 +567,7 @@ pub(crate) async fn apply_decision(
         decided_at_ms: upd.now_ms,
         decision: upd.decision,
         proposed_article: upd.proposed_article,
-        proposed_amount_minor: upd.proposed_amount_minor,
+        proposed_amount: upd.proposed_amount,
     });
     record.current_revision = next_rev;
     record.status = next_status;
@@ -346,21 +589,14 @@ pub(crate) async fn apply_decision(
     Ok(record)
 }
 
-/// CQRS key for opening a dispute record outside `bnk_statement_tx`.
-pub(crate) const OPEN_COMMAND: &str = "bank.statement.dispute.open";
-/// CQRS key for recording an append-only human decision on a dispute.
-pub(crate) const DECIDE_COMMAND: &str = "bank.statement.dispute.decide";
-/// CQRS key for reading a dispute record within the caller's organization.
-pub(crate) const READ_QUERY: &str = "bank.statement.dispute";
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OpenRequest {
-    connection_id: PaymentId,
+    source_intent_key: String,
     account_id: PrefixedUlid,
-    source_version: u64,
+    line_index: u32,
+    expected_source_version: u64,
     kind: DisputeKind,
-    bank_fact: RawBankStatementEntry,
 }
 
 #[derive(Deserialize)]
@@ -374,9 +610,7 @@ struct DecideRequest {
     #[serde(default)]
     proposed_article: Option<String>,
     #[serde(default)]
-    proposed_amount_minor: Option<i64>,
-    #[serde(default)]
-    period_closed: bool,
+    proposed_amount: Option<WireMoney>,
 }
 
 #[derive(Deserialize)]
@@ -395,11 +629,11 @@ pub(crate) async fn open_command(
     let rec = open_dispute(
         db,
         ctx,
-        &req.connection_id,
+        &req.source_intent_key,
         &req.account_id,
-        req.source_version,
+        req.line_index,
+        req.expected_source_version,
         req.kind,
-        req.bank_fact,
     )
     .await?;
     encode(&rec)
@@ -423,10 +657,8 @@ pub(crate) async fn decide_command(
             decision: req.decision,
             reason: req.reason,
             proposed_article: req.proposed_article,
-            proposed_amount_minor: req.proposed_amount_minor,
+            proposed_amount: req.proposed_amount,
             now_ms,
-            period_closed: req.period_closed,
-            accept_enabled: true,
         },
     )
     .await?;
@@ -440,7 +672,7 @@ pub(crate) async fn read_query(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let req: ReadRequest = serde_json::from_str(raw).map_err(invalid)?;
-    match read_dispute(db, ctx, &req.dispute_id, true).await? {
+    match read_dispute(db, ctx, &req.dispute_id).await? {
         Some(rec) => encode(&rec),
         None => Ok("null".into()),
     }

@@ -31,6 +31,12 @@ pub mod statement {
     pub const CATEGORIZE: &str = "bank.transactions.categorize";
     /// Scoped statement transaction projection.
     pub const TRANSACTIONS: &str = "bank.transactions";
+    /// Open a durable dispute record bound to a staged source line.
+    pub const DISPUTE_OPEN: &str = "bank.statement.dispute.open";
+    /// Record an append-only human decision on an existing dispute.
+    pub const DISPUTE_DECIDE: &str = "bank.statement.dispute.decide";
+    /// Read a dispute record within the caller's organization and role.
+    pub const DISPUTE_READ: &str = "bank.statement.dispute";
 }
 
 /// Human resolution of a statement incident.
@@ -51,11 +57,13 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         forecast::GENERATE => Some(treasury_requests::CREATE),
         DRAFT => Some("bank.draft.push_unsigned"),
         QR | payment_orders::CREATE => Some("bank.draft.create"),
-        acquiring::RECONCILE | statement::CATEGORIZE | RESOLVE_INCIDENT => {
-            Some("bank.statement.post")
-        }
+        acquiring::RECONCILE
+        | statement::CATEGORIZE
+        | statement::DISPUTE_DECIDE
+        | RESOLVE_INCIDENT => Some("bank.statement.post"),
         statement::IMPORT
         | statement::SYNC
+        | statement::DISPUTE_OPEN
         | NOTICE
         | crate::statement_import::STAGE_FILE_COMMAND
         | crate::statement_import::REQUEST_SYNC_COMMAND
@@ -88,6 +96,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         CONNECTIONS
             | payment_orders::VIEW
             | statement::TRANSACTIONS
+            | statement::DISPUTE_READ
             | acquiring::VIEW
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY

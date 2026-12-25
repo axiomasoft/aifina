@@ -160,6 +160,28 @@ async fn z108_empty_file_confirmed_empty_day_and_missing_pair() -> TestResult {
     )?;
     assert_eq!(preview2["accounts"][0]["coverage"], "MISSING_EVIDENCE");
     assert_eq!(db_counts(&conn)?, (0, 0, 0, 0));
+
+    // FILE-02: Multi-day period (20..=22) with only day 20 confirmed -> PARTIAL (never COMPLETE or CONFIRMED_EMPTY_DAY!).
+    let d20 = BusinessDate::parse("2026-12-20")?;
+    let d22 = BusinessDate::parse("2026-12-22")?;
+    let scope = StatementScope {
+        org: OrgId::from_parts(1, 0, 1),
+        account: PrefixedUlid::from_parts("pay", 1, 0, 1)?,
+    };
+    let mut partial_pairs = std::collections::BTreeMap::new();
+    let bal = aifina_core::WireMoney::new(42_000_000, CurrencyCode::RUB);
+    partial_pairs.insert(d20, [bal, bal]);
+    let partial_cov = classify_account(
+        &scope,
+        PaymentId::from_parts(1, 0, 1),
+        ACC_S,
+        CurrencyCode::RUB,
+        &[],
+        Some(&partial_pairs),
+        &DateRange::new(d20, d22)?,
+        &[],
+    )?;
+    assert_eq!(partial_cov.coverage, CoverageStatus::Partial);
     Ok(())
 }
 
@@ -172,6 +194,7 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
 СекцияРасчСчет\nРасчСчет={ACC_S}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=420000.00\nКонечныйОстаток=280000.00\nКонецРасчСчет\n\
 СекцияДокумент=Платежное поручение\nНомер=1\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACC_S}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=Landlord\nНазначениеПлатежа=Rent\nДатаСписано=21.12.2026\nКонецДокумента\n\
 СекцияДокумент=Платежное поручение\nНомер=2\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACC_S}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=Service\nНазначениеПлатежа=One-off\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=3\nДата=21.12.2026\nСумма=1000.00\nПлательщикСчет={ACC_S}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=BadDate\nНазначениеПлатежа=Broken\nДатаСписано=99.13.2026\nКонецДокумента\n\
 СекцияРасчСчет\nРасчСчет={ACC_X}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=100.00\nКонечныйОстаток=100.00\nКонецРасчСчет\n\
 КонецФайла\n"
     );
@@ -179,7 +202,8 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
         "connectionId": cid,
         "format": "CLIENT_BANK",
         "period": { "start": DAY1, "end": DAY1 },
-        "fileBase64": STANDARD.encode(client_bank),
+        "fileBase64": STANDARD.encode(&client_bank),
+        "intentKey": "z109-v1",
         "contractVersion": "2"
     })
     .to_string();
@@ -194,6 +218,10 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
         )
         .await?,
     )?;
+    let v1_id = preview["attemptId"]
+        .as_str()
+        .ok_or("missing attemptId")?
+        .to_owned();
     let accounts = preview["accounts"].as_array().ok_or("accounts array")?;
     let acc_s = accounts
         .iter()
@@ -203,14 +231,118 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
         .iter()
         .find(|a| a["account20"] == ACC_X)
         .ok_or("missing X")?;
-    assert_eq!(acc_s["coverage"], "COMPLETE");
+    // Two valid lines on S totaling 14000000 + 1 localized invalid_booking_date rejected line + unknown account X.
+    assert_eq!(acc_s["coverage"], "PARTIAL");
     assert_eq!(
         acc_s["totalsByCurrency"]["RUB"]["newOutflow"]["minor"],
         "14000000"
     );
-    assert_eq!(acc_s["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(acc_s["items"].as_array().map(Vec::len), Some(3));
+    assert_eq!(acc_s["items"][2]["disposition"], "REJECTED");
+    assert_eq!(acc_s["items"][2]["reasonCode"], "invalid_booking_date");
     assert_eq!(acc_x["unknownAccount"], true);
     assert_eq!(db_counts(&conn)?, (0, 0, 0, 0));
+
+    // FILE-01: Re-reading by intent returns same attemptId, sections, rawBatches, and lineErrors.
+    let reread: Value = serde_json::from_str(
+        &crate::engines::bank::storage::query(
+            &mut SqlTx(&conn),
+            &ctx,
+            aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY,
+            &json!({ "intentKey": "z109-v1" }).to_string(),
+        )
+        .await?,
+    )?;
+    assert_eq!(reread["aggregateId"], v1_id);
+    assert_eq!(reread["sections"].as_array().map(Vec::len), Some(2));
+    assert_eq!(reread["lineErrors"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        reread["rawBatches"][0]["entries"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    // FILE-01: Corrected source links to v1 via supersedesIntentKey (sourceVersion=2) and cancels cleanly.
+    let fixed_bank = format!(
+        "1CClientBankExchange\nКодировка=UTF-8\n\
+СекцияРасчСчет\nРасчСчет={ACC_S}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=420000.00\nКонечныйОстаток=280000.00\nКонецРасчСчет\n\
+СекцияДокумент=Платежное поручение\nНомер=1\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACC_S}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=Landlord\nНазначениеПлатежа=Rent\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=2\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACC_S}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=Service\nНазначениеПлатежа=One-off\nДатаСписано=21.12.2026\nКонецДокумента\n\
+КонецФайла\n"
+    );
+    let req_v2 = json!({
+        "connectionId": cid,
+        "format": "CLIENT_BANK",
+        "period": { "start": DAY1, "end": DAY1 },
+        "fileBase64": STANDARD.encode(fixed_bank),
+        "intentKey": "z109-v2",
+        "supersedesIntentKey": "z109-v1",
+        "contractVersion": "2"
+    })
+    .to_string();
+    let preview_v2: Value = serde_json::from_str(
+        &enqueue(
+            &mut SqlTx(&conn),
+            &ctx,
+            STAGE_FILE_COMMAND,
+            &req_v2,
+            "k-z109-v2",
+            1100,
+        )
+        .await?,
+    )?;
+    assert_eq!(preview_v2["sourceVersion"], 2);
+    assert_eq!(preview_v2["supersedesAttemptId"], v1_id);
+    assert_eq!(preview_v2["accounts"][0]["coverage"], "COMPLETE");
+    let cancelled: Value = serde_json::from_str(
+        &enqueue(
+            &mut SqlTx(&conn),
+            &ctx,
+            aifina_treasury::statement_import::CANCEL_COMMAND,
+            &json!({ "intentKey": "z109-v2" }).to_string(),
+            "k-z109-cancel",
+            1200,
+        )
+        .await?,
+    )?;
+    assert_eq!(cancelled["state"], "CANCELLED");
+    assert_eq!(db_counts(&conn)?, (0, 0, 0, 0));
+
+    // Rollback format gate: disabling CLIENT_BANK rejects new staging with 409 while history stays readable.
+    crate::engines::bank::storage::ALLOWED_FILE_FORMATS
+        .scope(vec![aifina_ports::tabular::BankFileFormat::Camt], async {
+            let err = enqueue(
+                &mut SqlTx(&conn),
+                &ctx,
+                STAGE_FILE_COMMAND,
+                &json!({
+                    "connectionId": cid,
+                    "format": "CLIENT_BANK",
+                    "period": { "start": DAY1, "end": DAY1 },
+                    "fileBase64": STANDARD.encode(&client_bank),
+                    "intentKey": "z109-blocked-fmt",
+                    "contractVersion": "2"
+                })
+                .to_string(),
+                "k-fmt-off",
+                1250,
+            )
+            .await
+            .expect_err("disabled format must fail");
+            assert_eq!(
+                (err.status, err.code.as_str()),
+                (409, "aifina.bank.format_disabled")
+            );
+            let hist = crate::engines::bank::storage::query(
+                &mut SqlTx(&conn),
+                &ctx,
+                aifina_treasury::statement_import::LOOKUP_BY_INTENT_QUERY,
+                &json!({ "intentKey": "z109-v1" }).to_string(),
+            )
+            .await?;
+            assert!(hist.contains(&v1_id));
+            Ok::<(), Err>(())
+        })
+        .await?;
 
     // Broken container rejected as whole file with zero rows.
     let broken = json!({
@@ -235,11 +367,20 @@ async fn z109_client_bank_and_camt_preview_unknown_account_and_failures_leave_ze
     );
     assert_eq!(db_counts(&conn)?, (0, 0, 0, 0));
 
-    // Disabled parser binary returns 503.
+    // Disabled parser binary returns 503 (using a distinct intent key so idempotency doesn't replay z109-v1).
+    let missing_req = json!({
+        "connectionId": cid,
+        "format": "CLIENT_BANK",
+        "period": { "start": DAY1, "end": DAY1 },
+        "fileBase64": STANDARD.encode(&client_bank),
+        "intentKey": "z109-missing-parser",
+        "contractVersion": "2"
+    })
+    .to_string();
     let err = stage_file_preview(
         &mut SqlTx(&conn),
         &ctx,
-        &req,
+        &missing_req,
         &ImportContractPolicy::v2_enabled(),
         Some(PathBuf::from("/nonexistent/aifina-parser-worker")),
     )
@@ -362,11 +503,14 @@ fn z117_six_item_disposition_totals_never_mix_new_and_duplicate() -> TestResult 
             seq += 1;
             PaymentId::from_parts(1, 0, seq).into()
         })?;
+    let mut no_article = mk("no-article", false, d1, 25_000)?;
+    no_article.purpose = "   ".into();
     let incoming = vec![
         mk("new-r", false, d1, 7_000_000)?,
         mk("new-u", false, d1, 7_000_000)?,
         prior_dup,
         mk("new-mut", true, d1, 60_000)?,
+        no_article,
         mk("bad-date", false, d_out, 10_000)?,
     ];
     let out = classify_account(
@@ -379,12 +523,19 @@ fn z117_six_item_disposition_totals_never_mix_new_and_duplicate() -> TestResult 
         &period,
         &prior,
     )?;
+    assert_eq!(out.items.len(), 6);
     assert_eq!(out.coverage, CoverageStatus::MissingEvidence);
     assert_eq!(out.items[0].disposition, EntryDisposition::New);
     assert_eq!(out.items[1].disposition, EntryDisposition::New);
     assert_eq!(out.items[2].disposition, EntryDisposition::Duplicate);
     assert_eq!(out.items[3].disposition, EntryDisposition::PendingReview);
-    assert_eq!(out.items[4].disposition, EntryDisposition::Rejected);
+    assert_eq!(
+        out.items[3].reason_code.as_deref(),
+        Some("ambiguous_economic_match")
+    );
+    assert_eq!(out.items[4].disposition, EntryDisposition::PendingReview);
+    assert_eq!(out.items[4].reason_code.as_deref(), Some("missing_article"));
+    assert_eq!(out.items[5].disposition, EntryDisposition::Rejected);
     let rub = &out.totals_by_currency["RUB"];
     assert_eq!(rub.new_outflow.minor, 14_000_000);
     assert_eq!(rub.duplicate_outflow.minor, 50_000);
