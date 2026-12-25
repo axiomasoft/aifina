@@ -230,6 +230,7 @@ const SECTION_LABELS:Record<string,string>={
   cash:'Деньги',
   taxes:'Налоги',
   pnl:'Прибыль',
+  consolidation:'Группа компаний',
   approvals:'Согласования',
   ledger:'Учёт',
   primary_docs:'Документы',
