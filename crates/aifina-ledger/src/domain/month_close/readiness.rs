@@ -4,6 +4,9 @@
 //! version conflicts, and unknown external outcomes. Warning acknowledgements never waive
 //! blocking findings and never carry across snapshot or policy revisions.
 
+/// Paged confirmed posting batch readiness contract (`J04e`).
+#[path = "readiness/batches.rs"]
+pub mod batches;
 /// Paged primary-document draft readiness adapter contract (`J04b`).
 #[path = "readiness/drafts.rs"]
 pub mod drafts;
