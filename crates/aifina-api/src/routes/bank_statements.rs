@@ -1,4 +1,5 @@
 //! Bank routes share the native bridge's command and query registry.
+pub(crate) mod attempts;
 use super::{bank_connections::enqueue, personas::execute_query_view};
 use crate::{
     middleware::PipelineRequestContext,
@@ -23,12 +24,14 @@ const LIST: &str = "/api/v1/bank/transactions";
 const CATEGORIZE: &str = "/api/v1/bank/transactions/{tx_id}/categorize";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
-    super::scenario::ability(method, path).or(match (method, path) {
-        ("POST", SYNC | IMPORT) => Some("bank.statement.import_match"),
-        ("POST", CATEGORIZE | super::bank_acquiring::RECONCILE) => Some("bank.statement.post"),
-        ("GET", LIST | super::bank_acquiring::BATCH) => Some("bank.statement.read"),
-        _ => None,
-    })
+    super::scenario::ability(method, path)
+        .or_else(|| attempts::ability(method, path))
+        .or(match (method, path) {
+            ("POST", SYNC | IMPORT) => Some("bank.statement.import_match"),
+            ("POST", CATEGORIZE | super::bank_acquiring::RECONCILE) => Some("bank.statement.post"),
+            ("GET", LIST | super::bank_acquiring::BATCH) => Some("bank.statement.read"),
+            _ => None,
+        })
 }
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
@@ -36,9 +39,10 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(IMPORT, post(import_file))
         .route(LIST, get(transactions))
         .route(CATEGORIZE, post(categorize))
+        .merge(attempts::router())
 }
 
-fn bind_path(
+pub(crate) fn bind_path(
     ctx: &mut PipelineRequestContext,
     key: &str,
     id: PaymentId,

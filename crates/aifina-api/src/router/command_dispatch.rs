@@ -378,6 +378,8 @@ where
                 | aifina_treasury::adapters::bank::acquiring::RECONCILE
                 | aifina_treasury::adapters::bank::statement::IMPORT
                 | aifina_treasury::adapters::bank::statement::CATEGORIZE
+                | aifina_treasury::statement_import::STAGE_FILE_COMMAND
+                | aifina_treasury::statement_import::ACCEPT_COMMAND
         ) {
         match canonicalize_jcs_string(&SuccessEnvelope {
             data: receipt.data,

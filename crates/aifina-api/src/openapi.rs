@@ -253,6 +253,14 @@ fn openapi_finbridge_wakeup() {}
         crate::router::forecast::generate,
         crate::routes::bank_statements::sync, crate::routes::bank_statements::import_file, crate::routes::bank_statements::transactions,
         crate::routes::bank_statements::categorize,
+        crate::routes::bank_statements::attempts::capabilities,
+        crate::routes::bank_statements::attempts::stage_file,
+        crate::routes::bank_statements::attempts::sync,
+        crate::routes::bank_statements::attempts::accept,
+        crate::routes::bank_statements::attempts::by_intent,
+        crate::routes::bank_statements::attempts::receipt,
+        crate::routes::bank_statements::attempts::attempt,
+        crate::routes::bank_statements::attempts::unprocessed,
         crate::routes::scenario::start, crate::routes::scenario::execute,
         crate::routes::scenario::resume, crate::routes::scenario::digest,
 
@@ -301,7 +309,9 @@ fn openapi_finbridge_wakeup() {}
         ExportXlsxRequestDto,
         PushPaymentDraftDto,
         crate::routes::ui_schema::UiDestinationDto,
-        crate::routes::ui_schema::UiShellResponseDto
+        crate::routes::ui_schema::UiShellResponseDto,
+        crate::routes::bank_statements::attempts::BankImportCapabilitiesDto,
+        crate::routes::bank_statements::attempts::BankQueuedAttemptDto
     ))
 )]
 pub struct AifinaOpenApi;
