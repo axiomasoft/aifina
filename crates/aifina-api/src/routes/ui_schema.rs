@@ -41,6 +41,7 @@ pub(crate) struct UiDestinationDto {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UiShellResponseDto {
     /// Active persona destination, or `null` when the active role has no UI destination.
+    #[schema(required = true)]
     pub active: Option<UiDestinationDto>,
     /// All persona destinations currently permitted for the authenticated actor.
     pub destinations: Vec<UiDestinationDto>,
@@ -77,7 +78,8 @@ fn response<T: serde::Serialize>(result: Result<T, ProblemDetails>) -> Response 
         (status = 200, description = "Assigned workspace destinations", body = UiShellResponseDto),
         (status = 401, description = "Authentication required", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json"),
         (status = 403, description = "Permission denied", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json"),
-        (status = 503, description = "Service unavailable", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json")
+        (status = 502, description = "Authz runtime unavailable", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json"),
+        (status = 503, description = "Authentication dependency unavailable", body = crate::openapi::ProblemDetailsDto, content_type = "application/problem+json")
     )
 )]
 pub(crate) async fn shell(
@@ -262,13 +264,37 @@ mod tests {
             op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             json!("#/components/schemas/UiShellResponseDto")
         );
-        for status in ["401", "403", "503"] {
+        for status in ["401", "403", "502", "503"] {
             assert_eq!(
                 op["responses"][status]["content"]["application/problem+json"]["schema"]["$ref"],
                 json!("#/components/schemas/ProblemDetailsDto"),
                 "missing typed problem+json error schema for HTTP {status}"
             );
         }
+        let shell_schema = &doc["components"]["schemas"]["UiShellResponseDto"];
+        let shell_required = shell_schema["required"]
+            .as_array()
+            .expect("UiShellResponseDto required array");
+        for field in ["active", "destinations"] {
+            assert!(
+                shell_required.iter().any(|v| v == field),
+                "UiShellResponseDto missing required field {field}"
+            );
+        }
+        let active_schema = &shell_schema["properties"]["active"];
+        let active_allows_null = active_schema["nullable"] == json!(true)
+            || active_schema["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t == "null"))
+            || ["oneOf", "anyOf"].iter().any(|kw| {
+                active_schema[*kw]
+                    .as_array()
+                    .is_some_and(|variants| variants.iter().any(|v| v["type"] == "null"))
+            });
+        assert!(
+            active_allows_null,
+            "UiShellResponseDto.active must allow null: {active_schema}"
+        );
         let dest_schema = &doc["components"]["schemas"]["UiDestinationDto"];
         let required = dest_schema["required"].as_array().expect("required array");
         for field in ["role", "screenKey", "title", "navSections", "rowHeightPx"] {
@@ -277,10 +303,7 @@ mod tests {
                 "UiDestinationDto missing required field {field}"
             );
         }
-        assert_eq!(
-            doc["components"]["schemas"]["UiShellResponseDto"]["additionalProperties"],
-            json!(false)
-        );
+        assert_eq!(shell_schema["additionalProperties"], json!(false));
         assert_eq!(dest_schema["additionalProperties"], json!(false));
     }
 
@@ -324,15 +347,19 @@ mod tests {
             .insert("unexpectedField".to_owned(), json!("boom"));
         assert!(serde_json::from_value::<UiShellResponseDto>(unknown).is_err());
 
-        // Negative: error responses emit problem+json with required ProblemDetailsDto fields.
-        for (status, code) in [
+        // Negative: catalog error responses emit problem+json with native SDK statuses (no override).
+        for (expected_status, code) in [
             (401, "aifina.auth.unauthenticated"),
             (403, "aifina.auth.permission_denied"),
-            (503, "aifina.infra.upstream_unavailable"),
+            (502, "aifina.infra.upstream_unavailable"),
         ] {
-            let err = ProblemDetails::from_code(code, "denied").with_status(status);
+            let err = ProblemDetails::from_code(code, "denied");
+            assert_eq!(
+                err.status, expected_status,
+                "unexpected catalog status for {code}"
+            );
             let eresp = response::<UiShellResponseDto>(Err(err));
-            assert_eq!(eresp.status().as_u16(), status);
+            assert_eq!(eresp.status().as_u16(), expected_status);
             assert_eq!(
                 eresp
                     .headers()
@@ -355,12 +382,16 @@ mod tests {
             ] {
                 assert!(
                     ejson.get(field).is_some(),
-                    "missing {field} in {status} error"
+                    "missing {field} in {expected_status} error"
                 );
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ui_schema_shell_tests.rs"]
+mod shell_tests;
 
 #[cfg(test)]
 #[path = "ui_schema_palette_tests.rs"]
