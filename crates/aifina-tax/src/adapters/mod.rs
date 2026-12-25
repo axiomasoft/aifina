@@ -3,6 +3,7 @@ mod amendments;
 pub mod dispatch;
 pub mod events;
 mod filing_batch;
+pub mod filing_bundle;
 pub mod install;
 mod intervals;
 pub mod pack_pins;

@@ -17,12 +17,131 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::domain::return_inputs::{
+    RETURN_INPUTS_SCHEMA_V2, ReturnInputBundleV2, ReturnInputOrigin, ReturnInputReceiptV2,
+    ReturnOperationKind, ReturnOutcomeKind, legacy_snapshot_receipt,
+};
 pub use crate::ports::contracts::{ReturnReceipt, ReturnRequest};
 /// Compile, validate and record a return inside the writer transaction.
 pub async fn compile<R: CountryTaxPackRunner>(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     input: &ReturnRequest,
+    now: i64,
+    runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<ReturnReceipt, ProblemDetails> {
+    compile_inner(db, ctx, input, None, now, runner, validate).await
+}
+
+/// Compile, verify completeness against the prefetched slice, and record a bound v2 return.
+///
+/// - For `Replay`, verifies pinned snapshot + file digest (blocking substitution) without reading
+///   live ledger rows.
+/// - For `Fresh` / `Amendment`, verifies every declared source part, rejects duplicates and
+///   undeclared backdated rows with `409 aifina.tax.return_inputs_incomplete` before any write,
+///   and deduplicates retries that match an already persisted `(unit, period, form, input_sha)`.
+pub async fn compile_bound<R: CountryTaxPackRunner>(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    bundle: &ReturnInputBundleV2,
+    now: i64,
+    runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<ReturnInputReceiptV2, ProblemDetails> {
+    if bundle.org_id != ctx.org_id {
+        return Err(ProblemDetails::from_code(
+            "aifina.authz.tenant_mismatch",
+            "return bundle org_id does not match authenticated TenantCtx",
+        )
+        .with_status(403));
+    }
+    let _ = bundle.validate()?;
+    let request = ReturnRequest {
+        filing_unit_id: bundle.filing_unit_id.clone(),
+        period: bundle.tax_period.clone(),
+        form_code: bundle.form_code.clone(),
+        base_snapshot_id: (bundle.operation_kind == ReturnOperationKind::Replay)
+            .then(|| bundle.base_snapshot_id.clone())
+            .flatten(),
+    };
+    if bundle.operation_kind == ReturnOperationKind::Replay {
+        let receipt = compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
+        bundle.verify_file_digest(&receipt.content_sha256)?;
+        return Ok(ReturnInputReceiptV2 {
+            schema_version: RETURN_INPUTS_SCHEMA_V2.to_owned(),
+            origin: ReturnInputOrigin::BoundV2,
+            aggregate_id: receipt.aggregate_id,
+            outcome: ReturnOutcomeKind::Replayed,
+            content_sha256: Some(receipt.content_sha256),
+            input_bundle_sha256: Some(bundle.bundle_sha256()?),
+            bound_close_run_ids: bundle.close_run_map(),
+            base_snapshot_id: bundle.base_snapshot_id.clone(),
+            incomplete_reasons: Vec::new(),
+            origin_note: None,
+        });
+    }
+    let receipt = compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
+    let outcome = match (bundle.operation_kind, receipt.outcome.as_str()) {
+        (_, "CriticalRefused") => ReturnOutcomeKind::CriticalRefused,
+        (ReturnOperationKind::Amendment, _) => ReturnOutcomeKind::AmendedDraft,
+        _ => ReturnOutcomeKind::ReadyForSign,
+    };
+    Ok(ReturnInputReceiptV2 {
+        schema_version: RETURN_INPUTS_SCHEMA_V2.to_owned(),
+        origin: ReturnInputOrigin::BoundV2,
+        aggregate_id: receipt.aggregate_id,
+        outcome,
+        content_sha256: Some(receipt.content_sha256),
+        input_bundle_sha256: Some(bundle.bundle_sha256()?),
+        bound_close_run_ids: bundle.close_run_map(),
+        base_snapshot_id: bundle.base_snapshot_id.clone(),
+        incomplete_reasons: Vec::new(),
+        origin_note: None,
+    })
+}
+
+/// Read a persisted return snapshot strictly from immutable storage without querying live rows.
+///
+/// Legacy snapshots lacking recorded close-run bindings return `LEGACY_V1_UNKNOWN` with an empty
+/// `bound_close_run_ids` map; close-run IDs are never inferred from dates.
+pub async fn read_stored_snapshot(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filing_unit_id: &TaxId,
+    snapshot_id: &TaxId,
+) -> Result<ReturnInputReceiptV2, ProblemDetails> {
+    let row = one(
+        db,
+        "SELECT s.id,s.input_snapshot_jcs,s.input_snapshot_sha256,f.content_sha256 AS file_digest \
+         FROM tax_return_snapshot s \
+         JOIN tax_filing_unit u ON u.org_id=s.org_id AND u.id=s.filing_unit_id \
+         JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id \
+         WHERE s.org_id=$1 AND u.tenant_id=$2 AND s.filing_unit_id=$3 AND s.id=$4",
+        vec![
+            ctx.org_id.as_str().into(),
+            ctx.tenant_id.as_str().into(),
+            filing_unit_id.as_str().into(),
+            snapshot_id.as_str().into(),
+        ],
+    )
+    .await?;
+    let raw = field(&row, "input_snapshot_jcs")?;
+    if hex::encode(Sha256::digest(raw.as_bytes())) != field(&row, "input_snapshot_sha256")? {
+        return Err(missing("stored batch digest mismatch"));
+    }
+    let file_digest = field(&row, "file_digest")?.to_owned();
+    Ok(legacy_snapshot_receipt(
+        snapshot_id.clone(),
+        Some(file_digest),
+    ))
+}
+
+async fn compile_inner<R: CountryTaxPackRunner>(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    input: &ReturnRequest,
+    bound: Option<&ReturnInputBundleV2>,
     now: i64,
     runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
     validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
@@ -58,8 +177,51 @@ pub async fn compile<R: CountryTaxPackRunner>(
         )
     } else {
         let batch = super::filing_batch::prefetch(db, org, input, now, currency, form).await?;
+        if let Some(bundle) = bound {
+            let report =
+                super::filing_bundle::verify_bundle_against_batch(bundle, &batch.rows, currency)?;
+            if !report.is_complete() {
+                return Err(report.to_problem());
+            }
+        }
         (canonicalize_jcs_string(&batch).map_err(missing)?, batch)
     };
+    let input_sha = hex::encode(Sha256::digest(snapshot.as_bytes()));
+    let rule_snapshot_hash = field(&pack, "rule_snapshot_hash")?;
+    // Idempotent retry after a lost response returns the single already persisted snapshot.
+    if input.base_snapshot_id.is_none()
+        && bound.is_some()
+        && let Some(existing) = db
+            .rows(
+                "SELECT s.id,f.content_sha256 AS file_digest,CAST(s.cel_critical_refusal_count AS TEXT) AS refusals \
+                 FROM tax_return_snapshot s \
+                 JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id \
+                 WHERE s.org_id=$1 AND s.filing_unit_id=$2 AND s.reporting_period=$3 \
+                 AND s.form_code=$4 AND s.input_snapshot_sha256=$5 AND s.rule_snapshot_hash=$6 \
+                 LIMIT 1",
+                vec![
+                    org.into(),
+                    unit.into(),
+                    input.period.as_str().into(),
+                    input.form_code.as_str().into(),
+                    input_sha.as_str().into(),
+                    rule_snapshot_hash.into(),
+                ],
+            )
+            .await?
+            .pop()
+    {
+        return Ok(ReturnReceipt {
+            aggregate_id: TaxId::parse(field(&existing, "id")?).map_err(missing)?,
+            outcome: if amount(&existing, "refusals")? == 0 {
+                "ReadyForSign"
+            } else {
+                "CriticalRefused"
+            }
+            .into(),
+            content_sha256: field(&existing, "file_digest")?.to_owned(),
+        });
+    }
     let mut aggregates = batch.aggregates(input, &data)?;
     let digest = manifest
         .wasm_module_sha256
@@ -143,57 +305,62 @@ pub async fn compile<R: CountryTaxPackRunner>(
     let pack_digest = field(&pack, "content_sha256")?;
     let overlays = data.parent.iter().map(|p| serde_json::json!({"packId":manifest.pack_id,"sha256":pack_digest,"baseSha256":p.digest})).collect::<Vec<_>>();
     let stale = !subscribed(db, org, &manifest.channel, now).await?;
-    insert(
-        db,
-        "tax_return_snapshot",
-        vec![
-            ("id", id.as_str().into()),
-            ("org_id", org.into()),
-            ("filing_unit_id", unit.into()),
-            ("form_code", input.form_code.as_str().into()),
-            ("reporting_period", input.period.as_str().into()),
-            (
-                "status",
-                if findings.is_empty() {
-                    "READY_FOR_SIGN"
-                } else {
-                    "REJECTED"
-                }
-                .into(),
-            ),
-            (
-                "cel_critical_refusal_count",
-                i64::try_from(findings.len()).map_err(missing)?.into(),
-            ),
-            ("pack_id", pack_id.into()),
-            ("pack_sha256", field(&pack, "content_sha256")?.into()),
-            (
-                "rule_snapshot_hash",
-                field(&pack, "rule_snapshot_hash")?.into(),
-            ),
-            (
-                "regional_overlays_jcs",
-                canonicalize_jcs_string(&overlays).map_err(missing)?.into(),
-            ),
-            ("engine_version", env!("CARGO_PKG_VERSION").into()),
-            (
-                "xsd_sha256",
-                hex::encode(Sha256::digest(schema.as_bytes())).into(),
-            ),
-            (
-                "cel_rules_sha256",
-                jcs_sha256_hex(&form.controls).map_err(missing)?.into(),
-            ),
-            ("knowledge_cutoff_at", now.into()),
-            (
-                "input_snapshot_sha256",
-                hex::encode(Sha256::digest(snapshot.as_bytes())).into(),
-            ),
-            ("input_snapshot_jcs", snapshot.into()),
-            ("exported_stale_pack", Param::Bool(stale)),
-        ],
-    )
-    .await?;
+    let mut snapshot_fields = vec![
+        ("id", id.as_str().into()),
+        ("org_id", org.into()),
+        ("filing_unit_id", unit.into()),
+        ("form_code", input.form_code.as_str().into()),
+        ("reporting_period", input.period.as_str().into()),
+        (
+            "status",
+            if findings.is_empty() {
+                "READY_FOR_SIGN"
+            } else {
+                "REJECTED"
+            }
+            .into(),
+        ),
+        (
+            "cel_critical_refusal_count",
+            i64::try_from(findings.len()).map_err(missing)?.into(),
+        ),
+        ("pack_id", pack_id.into()),
+        ("pack_sha256", field(&pack, "content_sha256")?.into()),
+        ("rule_snapshot_hash", rule_snapshot_hash.into()),
+        (
+            "regional_overlays_jcs",
+            canonicalize_jcs_string(&overlays).map_err(missing)?.into(),
+        ),
+        ("engine_version", env!("CARGO_PKG_VERSION").into()),
+        (
+            "xsd_sha256",
+            hex::encode(Sha256::digest(schema.as_bytes())).into(),
+        ),
+        (
+            "cel_rules_sha256",
+            jcs_sha256_hex(&form.controls).map_err(missing)?.into(),
+        ),
+        ("knowledge_cutoff_at", now.into()),
+        ("input_snapshot_sha256", input_sha.into()),
+        ("input_snapshot_jcs", snapshot.into()),
+        ("exported_stale_pack", Param::Bool(stale)),
+    ];
+    if let Some(bundle) = bound {
+        if let Some(base) = &bundle.base_snapshot_id {
+            snapshot_fields.push(("base_snapshot_id", base.as_str().into()));
+        }
+        snapshot_fields.push((
+            "pinned_pack_sha256",
+            bundle.pack_ref.pack_sha256.as_str().into(),
+        ));
+        if let Some(wasm_sha) = &bundle.pack_ref.wasm_module_sha256 {
+            snapshot_fields.push(("calc_wasm_sha256", wasm_sha.as_str().into()));
+        }
+        if let Some(trace_sha) = &bundle.pack_ref.rule_trace_sha256 {
+            snapshot_fields.push(("rule_trace_sha256", trace_sha.as_str().into()));
+        }
+    }
+    insert(db, "tax_return_snapshot", snapshot_fields).await?;
     insert(
         db,
         "tax_return_file",
