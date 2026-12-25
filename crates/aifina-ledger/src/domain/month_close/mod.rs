@@ -1,5 +1,7 @@
 //! Month-close DAG (`Stage 0..11`) domain types, dependency guard, and deterministic JCS fingerprint.
 
+/// Versioned (`v2`) month-close consent, confirmation, and receipt contract (`J05a`).
+pub mod consent;
 /// Pure calculators for Stages 5..7 (cost pool closing & financial result).
 pub mod cost_allocation;
 /// Stage 9: 3-channel balance-sheet deferred tax (`PBU 18/02` Order No. 121n).
