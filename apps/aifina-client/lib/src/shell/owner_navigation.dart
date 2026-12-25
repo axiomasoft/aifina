@@ -696,14 +696,32 @@ class AfOwnerSectionView extends StatelessWidget {
                         onPressed: onBack,
                         child: const Text('Назад', softWrap: true),
                       ),
-                    Focus(
-                      focusNode: headingFocus,
-                      child: Text(
+                    if (headingFocus != null)
+                      ListenableBuilder(
+                        listenable: headingFocus!,
+                        builder: (context, child) => AfFocusRing(
+                          key: const ValueKey('owner_heading_focus_ring'),
+                          focused: headingFocus!.hasPrimaryFocus,
+                          child: child!,
+                        ),
+                        child: Focus(
+                          focusNode: headingFocus,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text(
+                              item.label,
+                              key: const ValueKey('owner_heading'),
+                              softWrap: true,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Text(
                         item.label,
                         key: const ValueKey('owner_heading'),
                         softWrap: true,
                       ),
-                    ),
                   ],
                 ),
                 Text('Экран: ${item.screenId}', key: const ValueKey('owner_screen_id'), softWrap: true),

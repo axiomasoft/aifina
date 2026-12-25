@@ -420,6 +420,8 @@ class AfDualPersonaShell extends StatefulWidget {
 class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   ChatSession? chat;
   final postTarget = FocusNode();
+  final _shellRootFocus = FocusNode(debugLabel: 'shell_root_focus');
+  final _menuToggleButtonFocus = FocusNode(debugLabel: 'shell_menu_toggle_btn');
   final menuToggleFocus = FocusNode();
   final contentFocus = FocusNode();
   final ownerHeadingFocus = FocusNode();
@@ -472,6 +474,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
+  final GlobalKey _chiefWorkbenchKey = GlobalKey(debugLabel: 'chief_doc_workbench');
   int _contextEpoch = 0;
   int _dayRequestEpoch = 0;
   bool _showAllowedWorkspaces = false;
@@ -662,6 +665,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     chat?.dispose();
     postTarget.dispose();
+    _shellRootFocus.dispose();
+    _menuToggleButtonFocus.dispose();
     menuToggleFocus.dispose();
     contentFocus.dispose();
     ownerHeadingFocus.dispose();
@@ -1300,7 +1305,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         railCollapsed = !railCollapsed;
       } else {
         if (!menuOpen) {
-          _menuOriginFocus = FocusManager.instance.primaryFocus;
+          final current = FocusManager.instance.primaryFocus;
+          _menuOriginFocus = (current != null &&
+                  current != _shellRootFocus &&
+                  current.canRequestFocus)
+              ? current
+              : _menuToggleButtonFocus;
           if (panel.isNotEmpty) {
             panel = '';
             _panelReturnTo = '';
@@ -1314,7 +1324,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           menuOpen = false;
           final origin = _menuOriginFocus;
           _menuOriginFocus = null;
-          _restoreFocusNode(origin, fallback: menuToggleFocus.traversalDescendants.firstOrNull);
+          _restoreFocusNode(origin, fallback: _menuToggleButtonFocus);
         }
       }
     });
@@ -1322,7 +1332,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _closeMenu() {
     setState(() => menuOpen = false);
-    final btn = menuToggleFocus.traversalDescendants.firstOrNull;
+    final btn = _menuToggleButtonFocus.canRequestFocus && _menuToggleButtonFocus.context != null
+        ? _menuToggleButtonFocus
+        : menuToggleFocus.traversalDescendants.firstOrNull;
     _restoreFocusNode(_menuOriginFocus ?? btn, fallback: btn ?? contentFocus);
     _menuOriginFocus = null;
   }
@@ -2794,21 +2806,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           ownerActiveKey = prevOwnerSection;
           snapshotOffline = true;
         } else {
-          if (hadSnapshot) {
+          if (hadSnapshot && !activated) {
             prevChat?.dispose();
             if (identical(chat, prevChat)) chat = null;
-            chat = null;
           }
-          pages.clear();
-          active = '';
-          rail = [];
-          section = '';
-          panel = '';
-          _panelReturnTo = '';
-          _panelOriginFocus = null;
-          selectedDay = '';
-          _clearDayDrilldown(clearOrigin: true);
-          snapshotOffline = false;
+          _clearContext(preserveReceipt: _lastAction != null);
+          _protectedViewLocked = true;
+          _showAllowedWorkspaces = true;
         }
         error = _message(e);
         errorSupportRef = _safeSupportRef(e);
@@ -2869,6 +2873,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           canRequestFocus: false,
           child: AfButton(
             key: const ValueKey('shell_menu_toggle'),
+            focusNode: _menuToggleButtonFocus,
             primary: !wide && menuOpen,
             onPressed: () => _toggleMenu(wide),
             child: Text(wide && !railCollapsed ? 'Свернуть меню' : 'Меню'),
@@ -2984,9 +2989,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (!mounted) return;
+                if (active == 'owner' &&
+                    ownerHeadingFocus.canRequestFocus &&
+                    ownerHeadingFocus.context != null &&
+                    ownerHeadingFocus.context!.mounted) {
+                  ownerHeadingFocus.requestFocus();
+                  Scrollable.ensureVisible(ownerHeadingFocus.context!, alignment: 0.0);
+                  return;
+                }
                 contentFocus.requestFocus();
                 if (contentFocus.context case final BuildContext ctx) {
-                  Scrollable.ensureVisible(ctx);
+                  Scrollable.ensureVisible(ctx, alignment: 0.0);
                 }
               });
             }
@@ -3987,6 +4000,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             index: section == 'close' ? 1 : 0,
             children: [
               DetailSplitDocWorkbench(
+                key: _chiefWorkbenchKey,
                 postTarget: postTarget,
                 page: pages['chief_accountant']!,
                 api: widget.api,
@@ -4116,6 +4130,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
   );
 
+  Widget _contentFocusArea({required bool wrapOwnerScroll}) => ListenableBuilder(
+    listenable: contentFocus,
+    builder: (context, child) => AfFocusRing(
+      key: const ValueKey('shell_content_focus_ring'),
+      focused: contentFocus.hasPrimaryFocus,
+      child: child!,
+    ),
+    child: Focus(
+      focusNode: contentFocus,
+      child: _contentStack(wrapOwnerScroll: wrapOwnerScroll),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     if (active.isNotEmpty && _isAssignmentExpired()) {
@@ -4170,6 +4197,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               final wide = width >= _kWideBreakpointPx;
               final panelWidth = (width * 0.34).clamp(280.0, 380.0);
               return Focus(
+                focusNode: _shellRootFocus,
                 autofocus: true,
                 onKeyEvent: shortcuts,
                 child: wide
@@ -4213,10 +4241,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                                       excluding: _isModalPanel,
                                       child: IgnorePointer(
                                         ignoring: _isModalPanel,
-                                        child: Focus(
-                                          focusNode: contentFocus,
-                                          child: _contentStack(wrapOwnerScroll: true),
-                                        ),
+                                        child: _contentFocusArea(wrapOwnerScroll: true),
                                       ),
                                     ),
                                   ),
@@ -4302,10 +4327,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                                 excluding: menuOpen || panel.isNotEmpty,
                                 child: IgnorePointer(
                                   ignoring: menuOpen || panel.isNotEmpty,
-                                  child: Focus(
-                                    focusNode: contentFocus,
-                                    child: _contentStack(wrapOwnerScroll: false),
-                                  ),
+                                  child: _contentFocusArea(wrapOwnerScroll: false),
                                 ),
                               ),
                             ),
