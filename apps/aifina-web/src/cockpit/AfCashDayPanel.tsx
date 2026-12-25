@@ -4,7 +4,13 @@ import {
   formatCashMoney,
   type CashDayKind,
   type CashDayVerification,
+  type ForecastTraceEntry,
 } from './cashDaySnapshot';
+import {
+  computeBankReconciliation,
+  type CashBasisAccessState,
+  type CashReconciliationBasis,
+} from './bankExplanation';
 
 export type CashDayPanelState =
   | { readonly kind: 'idle' }
@@ -45,6 +51,26 @@ export const AfCashDayPanel = defineComponent({
     surface: {
       type: String as PropType<'main' | 'inspector'>,
       default: 'main',
+    },
+    reconciliationBasis: {
+      type: Object as PropType<CashReconciliationBasis | null>,
+      default: null,
+    },
+    basisState: {
+      type: Object as PropType<CashBasisAccessState | null>,
+      default: null,
+    },
+    showBreakdown: {
+      type: Boolean,
+      default: true,
+    },
+    onOpenBasis: {
+      type: Function as PropType<(flow: ForecastTraceEntry) => void>,
+      default: undefined,
+    },
+    onRequestAccess: {
+      type: Function as PropType<(sourceId: string) => void>,
+      default: undefined,
     },
     onSwitchDay: {
       type: Function as PropType<(day: string, dayKind: CashDayKind) => void>,
@@ -225,6 +251,18 @@ export const AfCashDayPanel = defineComponent({
         ? 'без версии (прежний формат)'
         : snapshot.id || 'не указан';
       const hasDistinctDays = Boolean(firstGapDay && minimumDay && firstGapDay !== minimumDay);
+      const basis = props.reconciliationBasis;
+      const basisSummary = basis ? computeBankReconciliation(basis) : null;
+      const basisState = props.basisState;
+      const basisPanelDenied = Boolean(basis?.authDenied);
+      const basisDenied = Boolean(basisPanelDenied || basisState?.kind === 'denied');
+      const lastConfirmedVersion =
+        (basisState?.kind === 'denied' ? basisState.lastConfirmedVersion : undefined)
+        ?? basis?.lastConfirmedVersion
+        ?? '';
+      const minimumPoint = minimumDay
+        ? snapshot.dailySeries.find(p => p.day === minimumDay) ?? null
+        : null;
 
       return (
         <section
@@ -294,7 +332,10 @@ export const AfCashDayPanel = defineComponent({
             <div class="af-cash-day-summary">
               <p data-af-cash-opening>
                 Начало ({day === snapshot.asOfDay ? 'расчёт' : 'остаток'}):{' '}
-                <strong>{formatCashMoney(snapshot.freeCashB0)}</strong>
+                <strong>{formatCashMoney(facts.opening)}</strong>
+              </p>
+              <p data-af-cash-start>
+                Старт расчёта: <strong>{formatCashMoney(snapshot.freeCashB0)}</strong>
               </p>
               <p data-af-cash-day-flow-total>
                 Движения за {formatCashDayRu(day)}:{' '}
@@ -311,25 +352,213 @@ export const AfCashDayPanel = defineComponent({
             </div>
           )}
 
-          {facts && facts.flows.length > 0 ? (
-            <ul class="af-cash-day-flows" data-af-cash-flows>
-              {facts.flows.map((flow, idx) => (
-                <li
-                  key={`${flow.day}-${flow.sourceId ?? flow.reason}-${idx}`}
-                  data-af-cash-flow-row={idx}
-                  data-af-cash-flow-day={flow.day}
-                >
-                  <span>{flow.reason}</span>
-                  {flow.sourceId && <span> · {flow.sourceId}</span>}
-                  <strong> · {formatCashMoney(flow.contribution.p50)}</strong>
-                </li>
-              ))}
-            </ul>
+          {!props.showBreakdown ? (
+            <section class="af-cash-rollback-summary" data-af-cash-rollback-summary role="status">
+              <p>
+                Детализация новой версии отключена. Разрешённый итог на{' '}
+                {day ? formatCashDayRu(day) : snapshot.asOfDay}:{' '}
+                <strong>
+                  {facts ? formatCashMoney(facts.closing) : formatCashMoney(snapshot.minBalance.p50)}
+                </strong>
+                {basisSummary?.needsReconciliation ? ' · требуется сверка с книгой.' : '.'}
+              </p>
+            </section>
           ) : (
-            <p role="status" data-af-cash-flows-empty>
-              На {day ? formatCashDayRu(day) : 'выбранную дату'} нет запланированных выплат или
-              поступлений.
-            </p>
+            <>
+              {basis && basisSummary && (
+                <section class="af-cash-how-computed" data-af-cash-how-computed>
+                  <h4>Как посчитано</h4>
+                  {basisPanelDenied ? (
+                    <div data-af-cash-basis-denied role="alert">
+                      <p>Доступ к основанию ограничен. Реквизиты и детализация скрыты.</p>
+                      {lastConfirmedVersion && (
+                        <p data-af-cash-last-confirmed-version>
+                          Последняя подтверждённая версия: {lastConfirmedVersion}
+                        </p>
+                      )}
+                      {basis.supportRef && (
+                        <p data-af-cash-support-ref>Код обращения: {basis.supportRef}</p>
+                      )}
+                      {props.onRequestAccess && (
+                        <button
+                          type="button"
+                          data-af-cash-request-access
+                          onClick={() =>
+                            props.onRequestAccess?.(
+                              basisState?.kind === 'denied' ? basisState.sourceId : basis.snapshotId,
+                            )
+                          }
+                        >
+                          Запросить доступ
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <dl>
+                        <div>
+                          <dt>Остаток банка</dt>
+                          <dd data-af-cash-bank-closing>{formatCashMoney(basis.bankClosing)}</dd>
+                        </div>
+                        <div>
+                          <dt>Ограничения</dt>
+                          <dd data-af-cash-restrictions>{formatCashMoney(basis.restrictions)}</dd>
+                        </div>
+                        <div>
+                          <dt>Остаток аренды</dt>
+                          <dd data-af-cash-remaining-rent>{formatCashMoney(basis.remainingRent)}</dd>
+                        </div>
+                        <div>
+                          <dt>Будущие расходы</dt>
+                          <dd data-af-cash-future-outflows>{formatCashMoney(basis.futureOutflows)}</dd>
+                        </div>
+                        <div>
+                          <dt>Расхождение оборота</dt>
+                          <dd data-af-cash-movement-variance>
+                            {formatCashMoney(basisSummary.movementVariance)}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Расхождение с книгой</dt>
+                          <dd data-af-cash-book-variance>
+                            {formatCashMoney(basisSummary.bookVariance)}
+                          </dd>
+                        </div>
+                        {firstGapDay && (
+                          <div>
+                            <dt>Первый разрыв</dt>
+                            <dd data-af-cash-first-gap>{formatCashDayRu(firstGapDay)}</dd>
+                          </div>
+                        )}
+                        {minimumDay && (
+                          <div>
+                            <dt>Минимум</dt>
+                            <dd data-af-cash-minimum>
+                              {formatCashDayRu(minimumDay)}
+                              {minimumPoint ? ` · ${formatCashMoney(minimumPoint.p50)}` : ''}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                      {basis.continuityGap && (
+                        <p role="alert" data-af-cash-continuity-gap>
+                          Разрыв последовательности на {formatCashDayRu(basis.continuityGap.day)}:
+                          предыдущее закрытие {formatCashMoney(basis.continuityGap.previousClosing)},
+                          текущее открытие {formatCashMoney(basis.continuityGap.currentOpening)}.
+                        </p>
+                      )}
+                      {basis.missingBalancePairDate && (
+                        <p role="alert" data-af-cash-missing-pair>
+                          Пропущена пара остатков на {formatCashDayRu(basis.missingBalancePairDate)}.
+                        </p>
+                      )}
+                      {basisSummary.needsReconciliation && (
+                        <p role="alert" data-af-cash-reconciliation-warning>
+                          Требуется сверка банка и книги — уверенный прогноз недоступен до
+                          устранения расхождения.
+                        </p>
+                      )}
+                      {basis.lastConfirmedVersion && (
+                        <p data-af-cash-last-confirmed-version>
+                          Подтверждённая версия: {basis.lastConfirmedVersion}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </section>
+              )}
+
+              {basisState?.kind === 'allowed' && (
+                <section class="af-cash-basis-detail" data-af-cash-basis-detail role="region" aria-label="Основание">
+                  <h5>Основание: {basisState.title}</h5>
+                  <p data-af-cash-basis-version>
+                    Документ: {basisState.sourceId} · Версия: {basisState.version} ·{' '}
+                    {formatCashMoney(basisState.amount)}
+                  </p>
+                  {basisState.note && <p>{basisState.note}</p>}
+                </section>
+              )}
+
+              {basisState?.kind === 'denied' && !basisPanelDenied && (
+                <section class="af-cash-basis-denied" data-af-cash-basis-denied role="alert">
+                  <p>{basisState.message}</p>
+                  {basisState.lastConfirmedVersion && (
+                    <p data-af-cash-last-confirmed-version>
+                      Последняя подтверждённая версия: {basisState.lastConfirmedVersion}
+                    </p>
+                  )}
+                  {basisState.supportRef && (
+                    <p data-af-cash-support-ref>Код обращения: {basisState.supportRef}</p>
+                  )}
+                  {props.onRequestAccess && (
+                    <button
+                      type="button"
+                      data-af-cash-request-access
+                      onClick={() => props.onRequestAccess?.(basisState.sourceId)}
+                    >
+                      Запросить доступ
+                    </button>
+                  )}
+                </section>
+              )}
+
+              {basisState?.kind === 'snapshot_changed' && (
+                <section class="af-cash-basis-stale" data-af-cash-basis-snapshot-changed role="alert">
+                  <p>
+                    Снимок обновился ({basisState.expectedSnapshotId} →{' '}
+                    {basisState.actualSnapshotId}). Обновите расчёт целиком с возвратом к{' '}
+                    {formatCashDayRu(basisState.targetDay)}.
+                  </p>
+                  {props.onRefreshAll && (
+                    <button type="button" data-af-cash-refresh-all onClick={() => props.onRefreshAll?.()}>
+                      Обновить целиком
+                    </button>
+                  )}
+                </section>
+              )}
+
+              {!basisDenied && facts && facts.flows.length > 0 ? (
+                <ul class="af-cash-day-flows" data-af-cash-flows>
+                  {facts.flows.map((flow, idx) => (
+                    <li
+                      key={`${flow.day}-${flow.sourceId ?? flow.reason}-${idx}`}
+                      data-af-cash-flow-row={idx}
+                      data-af-cash-flow-day={flow.day}
+                      data-af-cash-flow-kind={flow.basisKind ?? undefined}
+                    >
+                      <span>{flow.reason}</span>
+                      {flow.basisKind === 'applied_request' && <span> (погашение заявки)</span>}
+                      {flow.basisKind === 'one_off_service' && <span> (разовая услуга вне плана)</span>}
+                      {flow.sourceId && !flow.accessDenied && <span> · {flow.sourceId}</span>}
+                      <strong> · {formatCashMoney(flow.contribution.p50)}</strong>
+                      {flow.accessDenied && props.onRequestAccess && (
+                        <button
+                          type="button"
+                          data-af-cash-request-access-flow={idx}
+                          onClick={() => props.onRequestAccess?.(flow.sourceId ?? flow.reason)}
+                        >
+                          Запросить доступ
+                        </button>
+                      )}
+                      {!flow.accessDenied && flow.sourceId && props.onOpenBasis && (
+                        <button
+                          type="button"
+                          data-af-cash-open-basis={idx}
+                          onClick={() => props.onOpenBasis?.(flow)}
+                        >
+                          Открыть основание
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : !basisDenied ? (
+                <p role="status" data-af-cash-flows-empty>
+                  На {day ? formatCashDayRu(day) : 'выбранную дату'} нет запланированных выплат или
+                  поступлений.
+                </p>
+              ) : null}
+            </>
           )}
 
           <div class="af-cash-day-actions">

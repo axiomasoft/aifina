@@ -277,7 +277,8 @@ describe('L10 addressable cash day recovery in Vue (E11, E21, negative transitio
 
       expect(first.host.querySelector('[data-af-cash-day]')?.getAttribute('data-af-cash-day')).toBe('2026-12-28');
       expect(first.host.querySelector('[data-af-cash-snapshot]')?.getAttribute('data-af-cash-snapshot')).toBe('s7_dec');
-      expect(first.host.querySelector('[data-af-cash-opening]')?.textContent).toContain('420\u00A0000,00 RUB');
+      expect(first.host.querySelector('[data-af-cash-opening]')?.textContent).toContain('−20\u00A0000,00 RUB');
+      expect(first.host.querySelector('[data-af-cash-start]')?.textContent).toContain('420\u00A0000,00 RUB');
       expect(first.host.querySelector('[data-af-cash-day-flow-total]')?.textContent).toContain('−100\u00A0000,00 RUB');
       expect(first.host.querySelector('[data-af-cash-closing]')?.textContent).toContain('−120\u00A0000,00 RUB');
       expect(first.host.querySelector('[data-af-owner-primary="open_due"]')?.textContent?.trim()).toBe('Показать платежи на 28 декабря');

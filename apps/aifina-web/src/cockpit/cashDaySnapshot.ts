@@ -34,6 +34,9 @@ export interface ForecastDayPoint {
 export interface ForecastTraceEntry {
   readonly day: string;
   readonly sourceId: string | null;
+  readonly sourceVersion?: string | null;
+  readonly basisKind?: 'applied_request' | 'one_off_service' | 'planned' | string | null;
+  readonly accessDenied?: boolean;
   readonly reason: string;
   readonly contribution: ForecastQuantiles;
 }
@@ -345,6 +348,7 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
   }
   const env = raw as Record<string, unknown>;
   const rec = env['data'] && typeof env['data'] === 'object' ? (env['data'] as Record<string, unknown>) : env;
+  const meta = env['meta'] && typeof env['meta'] === 'object' ? (env['meta'] as Record<string, unknown>) : null;
 
   const rawCurrency = typeof rec['currency'] === 'string' ? rec['currency'].trim().toUpperCase() : '';
   if (!SAFE_CURRENCY_RE.test(rawCurrency)) {
@@ -415,19 +419,29 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
       if (!SAFE_DAY_RE.test(day)) {
         throw new TypeError(`aifina.treasury.invalid_trace_day:${i}`);
       }
+      const sourceVersion = optionalSafeString(row['sourceVersion']);
+      const basisKind = optionalSafeString(row['basisKind']);
       drilldownTrace.push({
         day,
         sourceId: optionalSafeString(row['sourceId']),
+        ...(sourceVersion ? { sourceVersion } : {}),
+        ...(basisKind ? { basisKind } : {}),
+        ...(row['accessDenied'] === true ? { accessDenied: true } : {}),
         reason: typeof row['reason'] === 'string' ? row['reason'] : 'unknown',
         contribution: parseQuantiles(row['contribution'], currency, `drilldownTrace[${i}].contribution`),
       });
     }
   }
 
+  const metaEpoch =
+    meta && meta['policyEpoch'] !== undefined && meta['policyEpoch'] !== null
+      ? `epoch:${String(meta['policyEpoch'])}`
+      : null;
+
   return {
     id,
     orgId: optionalSafeString(rec['orgId']),
-    permissionsVersion: optionalSafeString(rec['permissionsVersion']),
+    permissionsVersion: optionalSafeString(rec['permissionsVersion']) ?? metaEpoch,
     freshness: optionalSafeString(rec['freshness']),
     asOfDay: rawAsOf,
     horizonDays,
