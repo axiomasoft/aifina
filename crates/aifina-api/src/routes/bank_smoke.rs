@@ -479,5 +479,7 @@ mod edo;
 mod forecast;
 #[path = "primary_doc_smoke.rs"]
 mod primary_docs;
+#[path = "ukep/confirmation_receipt_tests.rs"]
+mod ukep_confirmation;
 #[path = "ukep/prepare_intent_tests.rs"]
 mod ukep_intent;

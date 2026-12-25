@@ -330,6 +330,7 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
     state.action_attempts.record_pending(ActionAttemptRecord {
         org_id: org_a.to_string(),
         command_key: "bank.push_payment_order_draft".into(),
+        idempotency_command_key: "bank.push_payment_order_draft".into(),
         attempt_key: amb_key.into(),
         actor_id: actor_a_id.to_string(),
         actor_kind: ActorKind::Human,

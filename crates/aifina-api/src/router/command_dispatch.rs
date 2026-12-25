@@ -117,6 +117,7 @@ where
         .record_pending(crate::routes::action_results::ActionAttemptRecord {
             org_id: pctx.tenant_ctx.org_id.to_string(),
             command_key: logical_cmd.to_owned(),
+            idempotency_command_key: claim.command_key.clone(),
             attempt_key: claim.idempotency_key.clone(),
             actor_id: pctx.tenant_ctx.actor_id.to_string(),
             actor_kind: pctx.tenant_ctx.actor_kind,

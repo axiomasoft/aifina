@@ -129,12 +129,60 @@ pub async fn query(
             json!({"challenge":challenge,"payloadRef":row["payload_ref"]})
         }
         SIGNATURES => {
-            let rows=db.rows("SELECT s.id,s.envelope_id,s.signer_vault_id,s.cades_level,
-                CAST(s.t_sig_ms AS TEXT) AS t_sig_ms,q.state AS queue_state
-                FROM doc_ukep_signature s LEFT JOIN local_cades_enhance_queue q
-                ON q.org_id=s.org_id AND q.signature_id=s.id WHERE s.org_id=$1 ORDER BY s.id DESC LIMIT 100",
-                vec![org.into()]).await?;
-            json!(rows)
+            let env_filter = filters
+                .get("envelopeId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (sql, args) = if let Some(env_id) = env_filter {
+                (
+                    "SELECT s.id,s.envelope_id,s.actor_id,s.challenge_id,s.signer_vault_id,
+                    COALESCE(s.mchd_id,'') AS mchd_id,s.payload_streebog256,s.cades_level,
+                    COALESCE(CAST(s.t_sig_ms AS TEXT),'') AS t_sig_ms,s.inspection_jcs,
+                    COALESCE(a.custody_refs_jcs,'[]') AS signed_original_refs_jcs,
+                    COALESCE(q.state,'') AS queue_state
+                    FROM doc_ukep_signature s
+                    LEFT JOIN doc_edo_artifact a ON a.org_id=s.org_id AND a.id=s.envelope_id
+                    LEFT JOIN local_cades_enhance_queue q ON q.org_id=s.org_id AND q.signature_id=s.id
+                    WHERE s.org_id=$1 AND s.envelope_id=$2 ORDER BY s.id DESC LIMIT 100",
+                    vec![org.into(), env_id.into()],
+                )
+            } else {
+                (
+                    "SELECT s.id,s.envelope_id,s.actor_id,s.challenge_id,s.signer_vault_id,
+                    COALESCE(s.mchd_id,'') AS mchd_id,s.payload_streebog256,s.cades_level,
+                    COALESCE(CAST(s.t_sig_ms AS TEXT),'') AS t_sig_ms,s.inspection_jcs,
+                    COALESCE(a.custody_refs_jcs,'[]') AS signed_original_refs_jcs,
+                    COALESCE(q.state,'') AS queue_state
+                    FROM doc_ukep_signature s
+                    LEFT JOIN doc_edo_artifact a ON a.org_id=s.org_id AND a.id=s.envelope_id
+                    LEFT JOIN local_cades_enhance_queue q ON q.org_id=s.org_id AND q.signature_id=s.id
+                    WHERE s.org_id=$1 ORDER BY s.id DESC LIMIT 100",
+                    vec![org.into()],
+                )
+            };
+            let rows = db.query_rows(sql, args).await?;
+            let mut items = Vec::with_capacity(rows.len());
+            for row in rows {
+                let mchd_id = row.s("mchd_id")?;
+                let t_sig_ms = row.s("t_sig_ms")?;
+                let queue_state = row.s("queue_state")?;
+                items.push(json!({
+                    "id": row.s("id")?,
+                    "envelope_id": row.s("envelope_id")?,
+                    "actor_id": row.s("actor_id")?,
+                    "challenge_id": row.s("challenge_id")?,
+                    "signer_vault_id": row.s("signer_vault_id")?,
+                    "mchd_id": (!mchd_id.is_empty()).then_some(mchd_id),
+                    "payload_streebog256": hex::encode(row.blob("payload_streebog256")?),
+                    "cades_level": row.s("cades_level")?,
+                    "t_sig_ms": (!t_sig_ms.is_empty()).then_some(t_sig_ms),
+                    "inspection_jcs": row.s("inspection_jcs")?,
+                    "signed_original_refs_jcs": row.s("signed_original_refs_jcs")?,
+                    "queue_state": (!queue_state.is_empty()).then_some(queue_state),
+                }));
+            }
+            json!(items)
         }
         MANDATES => {
             let rows = db
@@ -168,6 +216,7 @@ enum Action {
     Replay,
     Signature {
         principal: String,
+        cert_thumbprint: String,
         requires_mandate: bool,
         claim: Claim,
         vault: PrefixedUlid,
@@ -200,6 +249,14 @@ struct Receipt<'a> {
     payload_b64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signed_original_ref: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload_streebog256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cert_thumbprint: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mandate_id: Option<&'a str>,
 }
 impl Prepared {
     /// Execute the writer with the verified facts available only to this request.
@@ -224,18 +281,31 @@ impl Prepared {
             challenge: None,
             payload_b64: None,
             status: None,
+            signed_original_ref: None,
+            payload_streebog256: None,
+            cert_thumbprint: None,
+            mandate_id: None,
         };
         match &self.action {
             Action::Prepare(c, bytes) => {
                 r.challenge = Some(c);
                 r.payload_b64 = Some(STANDARD.encode(bytes));
             }
-            Action::Signature { time, .. } => {
+            Action::Signature {
+                cert_thumbprint,
+                digest,
+                time,
+                ..
+            } => {
                 r.status = Some(if time.is_some() {
                     "CADES_X_LONG_TYPE1"
                 } else {
                     "CADES_BES_STAGED_OFFLINE"
-                })
+                });
+                r.signed_original_ref = self.source.artifacts.first().map(|a| a.0.as_str());
+                r.payload_streebog256 = Some(hex::encode(digest));
+                r.cert_thumbprint = Some(cert_thumbprint.as_str());
+                r.mandate_id = self.mandate.as_ref().and_then(RegistryCheck::id);
             }
             Action::Replay => {}
             Action::Validate => r.status = self.mandate.as_ref().map(RegistryCheck::state),
@@ -305,6 +375,7 @@ pub async fn command(
     }
     if let Action::Signature {
         principal,
+        cert_thumbprint,
         requires_mandate,
         claim,
         vault,
@@ -324,7 +395,9 @@ pub async fn command(
             .and_then(RegistryCheck::id)
             .unwrap_or_default();
         let mut inspection = json!({
-            "profile": level, "principalInn": principal, "requiresMandate": requires_mandate,
+            "profile": level, "principalInn": principal, "certThumbprint": cert_thumbprint,
+            "signedOriginalRef": p.source.artifacts[0].0.as_str(),
+            "requiresMandate": requires_mandate,
             "mandateFiles": p.mandate.as_ref().and_then(RegistryCheck::files)
         });
         if let Some(request) = p.mandate.as_ref().and_then(RegistryCheck::request_id) {

@@ -61,6 +61,7 @@ struct Request {
     _approval_issued_at: Option<i64>,
     #[serde(rename = "binding")]
     _binding: Option<Value>,
+    cert_thumbprint: Option<String>,
 }
 impl Runtime {
     /// Construct from trusted deployment configuration. Public enrollment never contains a GOST private key.
@@ -173,12 +174,25 @@ impl Runtime {
             },
             BusinessDate::from_utc_ms(now.saturating_mul(1000)).map_err(invalid)?,
         )?;
+        let r: Request = serde_json::from_value(body.clone()).map_err(invalid)?;
+        if (key == ENHANCE) != r.signature_id.is_some()
+            || (r.offline && (!native || key != SUBMIT))
+            || (key != SUBMIT && (r.challenge.is_some() || r.signature.is_some()))
+        {
+            return Err(invalid("unexpected signing fields"));
+        }
+        let requested_cert = r.cert_thumbprint.as_deref().or_else(|| {
+            r.signature
+                .as_ref()
+                .map(|s| s.cert_thumbprint_stribog.as_str())
+        });
         let signer = if matches!(key, PREPARE | SUBMIT | ENHANCE) {
-            let mut candidates = self
-                .settings
-                .signers
-                .iter()
-                .filter(|s| s.org_id == ctx.org_id && s.actor_id == ctx.actor_id);
+            let mut candidates = self.settings.signers.iter().filter(|s| {
+                s.org_id == ctx.org_id
+                    && s.actor_id == ctx.actor_id
+                    && requested_cert
+                        .is_none_or(|cert| s.cert_thumbprint.eq_ignore_ascii_case(cert))
+            });
             let signer = candidates.next().ok_or_else(denied)?;
             if candidates.next().is_some() {
                 return Err(denied());
@@ -187,13 +201,6 @@ impl Runtime {
         } else {
             None
         };
-        let r: Request = serde_json::from_value(body.clone()).map_err(invalid)?;
-        if (key == ENHANCE) != r.signature_id.is_some()
-            || (r.offline && (!native || key != SUBMIT))
-            || (key != SUBMIT && (r.challenge.is_some() || r.signature.is_some()))
-        {
-            return Err(invalid("unexpected signing fields"));
-        }
         let page = queries
             .execute(
                 ctx,
@@ -342,6 +349,7 @@ impl Runtime {
                 }
                 Action::Signature {
                     principal: signer.principal_inn.clone(),
+                    cert_thumbprint: signer.cert_thumbprint.clone(),
                     requires_mandate: signer.requires_mandate,
                     claim,
                     vault: signer.vault_id.clone(),

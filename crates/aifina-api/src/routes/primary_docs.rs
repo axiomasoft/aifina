@@ -66,7 +66,7 @@ pub(crate) fn admit(
     let ability = match template {
         super::ukep::PREPARE | super::ukep::SUBMIT => aifina_store_sqlite::engines::ukep::SUBMIT,
         super::ukep::VALIDATE => "edo.mchd.manage",
-        super::ukep::MANDATES | super::edo::LIST => "edo.envelope.read",
+        super::ukep::MANDATES | super::ukep::SIGNATURES | super::edo::LIST => "edo.envelope.read",
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
         super::migration::CONFIRM
         | super::migration::OPEN

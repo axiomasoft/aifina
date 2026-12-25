@@ -168,6 +168,8 @@ pub struct ApiState {
     pub idempotency: IdempotencyCoordinator,
     /// B38 action attempt binding metadata for `GET /api/v1/actions/{attemptKey}/result`.
     pub(crate) action_attempts: Arc<crate::routes::action_results::ActionAttemptRegistry>,
+    /// Rollback gate: disables creating new UKEP prepare-sign intents while keeping receipt/signature verification open.
+    pub(crate) ukep_prepare_disabled: AtomicBool,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
     pub(crate) sibling: crate::production::sibling::SiblingHost,

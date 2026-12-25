@@ -112,6 +112,7 @@ pub(crate) fn check_admission_client_version(
 pub(crate) struct ActionAttemptRecord {
     pub(crate) org_id: String,
     pub(crate) command_key: String,
+    pub(crate) idempotency_command_key: String,
     pub(crate) attempt_key: String,
     pub(crate) actor_id: String,
     pub(crate) actor_kind: ActorKind,
@@ -393,10 +394,15 @@ pub(crate) async fn handle_get_action_result(
         );
     }
 
+    let idemp_cmd_key = if record.idempotency_command_key.is_empty() {
+        record.command_key.as_str()
+    } else {
+        record.idempotency_command_key.as_str()
+    };
     let idemp_state =
         state
             .idempotency
-            .inspect_state(&record.org_id, &record.command_key, &record.attempt_key);
+            .inspect_state(&record.org_id, idemp_cmd_key, &record.attempt_key);
     let placement = if state.placement_router.is_some() {
         "cloud_pg19"
     } else {
@@ -463,7 +469,7 @@ pub(crate) async fn handle_get_action_result(
             env.insert("cancelAllowed".into(), json!(false));
             env.insert("retryAllowed".into(), json!(false));
         }
-        Some(ReceiptState::Completed { .. }) | None => {
+        Some(ReceiptState::Completed { .. }) => {
             env.insert("receiptId".into(), json!(record.receipt_id));
             env.insert("effects".into(), json!(1));
             env.insert("idempotencyReplayed".into(), json!(true));
@@ -498,8 +504,63 @@ pub(crate) async fn handle_get_action_result(
                         }
                     }
                 }
+            } else if record.command_key == aifina_store_sqlite::engines::ukep::SUBMIT {
+                env.insert("result".into(), json!("accepted"));
+                env.insert("retryAllowed".into(), json!(false));
+                if let Some(res) = cached_data.as_ref() {
+                    if let Some(st) = res.get("status").and_then(Value::as_str) {
+                        env.insert("signatureStatus".into(), json!(st));
+                    }
+                    for field in [
+                        "signedOriginalRef",
+                        "payloadStreebog256",
+                        "certThumbprint",
+                        "mandateId",
+                    ] {
+                        if let Some(val) = res.get(field)
+                            && !val.is_null()
+                        {
+                            env.insert(field.into(), val.clone());
+                        }
+                    }
+                }
             } else {
                 env.insert("result".into(), json!("accepted"));
+            }
+        }
+        None => {
+            if record.receipt_id.is_some() {
+                env.insert("receiptId".into(), json!(record.receipt_id));
+                env.insert("effects".into(), json!(1));
+                env.insert("idempotencyReplayed".into(), json!(true));
+                env.insert("result".into(), json!("accepted"));
+                if record.command_key == aifina_store_sqlite::engines::ukep::SUBMIT {
+                    env.insert("retryAllowed".into(), json!(false));
+                    if let Some(res) = cached_data.as_ref() {
+                        if let Some(st) = res.get("status").and_then(Value::as_str) {
+                            env.insert("signatureStatus".into(), json!(st));
+                        }
+                        for field in [
+                            "signedOriginalRef",
+                            "payloadStreebog256",
+                            "certThumbprint",
+                            "mandateId",
+                        ] {
+                            if let Some(val) = res.get(field)
+                                && !val.is_null()
+                            {
+                                env.insert(field.into(), val.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                env.insert("receiptId".into(), json!(null));
+                env.insert("result".into(), json!("unknown_outcome"));
+                env.insert("effects".into(), json!(0));
+                env.insert("idempotencyReplayed".into(), json!(false));
+                env.insert("cancelAllowed".into(), json!(false));
+                env.insert("retryAllowed".into(), json!(false));
             }
         }
     }

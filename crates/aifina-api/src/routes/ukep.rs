@@ -10,7 +10,7 @@ use aifina_core::ProblemDetails;
 use aifina_store_sqlite::engines::ukep::{self, Runtime};
 use axum::{
     Router,
-    extract::{Extension, State},
+    extract::{Extension, Query, State},
     http::StatusCode,
     response::Response,
     routing::{get, post},
@@ -27,12 +27,14 @@ pub(super) const PREPARE: &str = "/api/v1/edo/envelopes/{envId}/prepare-sign";
 pub(super) const SUBMIT: &str = "/api/v1/edo/envelopes/{envId}/submit-signature";
 pub(super) const VALIDATE: &str = "/api/v1/edo/mchd/validate";
 pub(super) const MANDATES: &str = "/api/v1/edo/mchd";
+pub(super) const SIGNATURES: &str = "/api/v1/edo/signatures";
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PREPARE, post(prepare))
         .route(SUBMIT, post(submit))
         .route(VALIDATE, post(validate))
         .route(MANDATES, get(mandates))
+        .route(SIGNATURES, get(signatures))
 }
 #[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/prepare-sign",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header),("Origin"=String,Header),("X-Signing-Device"=String,Header,description="Enrolled Ed25519 public key, base64url without padding")),request_body=Object,responses((status=200,description="Original payloadB64, 60-second signing challenge and signingIntent JWS"),(status=403,description="Interactive approval required")))]
 pub(crate) async fn prepare(
@@ -40,7 +42,10 @@ pub(crate) async fn prepare(
     Extension(c): Extension<PipelineRequestContext>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    if std::env::var("AIFINA_UKEP_PREPARE_DISABLED").as_deref() == Ok("1") {
+    if std::env::var("AIFINA_UKEP_PREPARE_DISABLED").as_deref() == Ok("1")
+        || s.ukep_prepare_disabled
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
         return jcs_problem_response(
             &ProblemDetails::from_code(
                 "aifina.edo.prepare_disabled",
@@ -80,6 +85,24 @@ pub(crate) async fn mandates(
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
     super::personas::execute_query_view(s, c, ukep::MANDATES, json!({})).await
+}
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignaturesQuery {
+    #[serde(default)]
+    envelope_id: Option<String>,
+}
+#[utoipa::path(get,path="/api/v1/edo/signatures",tag="edo",params(("envelopeId"=Option<String>,Query,description="Optional envelope ID filter")),responses((status=200,description="Verified UKEP signatures and immutable signed-original custody references")))]
+pub(crate) async fn signatures(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Query(query): Query<SignaturesQuery>,
+) -> Response {
+    let filters = match query.envelope_id {
+        Some(env_id) => json!({"envelopeId": env_id}),
+        None => json!({}),
+    };
+    super::personas::execute_query_view(s, c, ukep::SIGNATURES, filters).await
 }
 async fn run(
     s: Arc<ApiState>,

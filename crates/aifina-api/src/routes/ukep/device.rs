@@ -204,6 +204,9 @@ impl Devices {
         if let Some(b) = &binding {
             summary["binding"] = serde_json::to_value(b).map_err(|_| denied())?;
         }
+        if let Some(cert) = body.get("certThumbprint").and_then(Value::as_str) {
+            summary["certThumbprint"] = json!(cert);
+        }
         Ok((jws, summary))
     }
 }
