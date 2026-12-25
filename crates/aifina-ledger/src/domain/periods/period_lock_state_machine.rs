@@ -82,4 +82,36 @@ impl PeriodLockStateMachine {
                 .ok_or_else(|| invalid_transition("period epoch exhausted"))?,
         ))
     }
+
+    /// Validates period lock state and epoch under the period lock before month-close execution.
+    ///
+    /// Rejects `BfoApprovedSealed` (`409`), `HardClosed` (`409`), and stale epochs (`409`).
+    /// Transitions `Open -> SoftClosed` (advancing epoch) and allows authorized re-close on
+    /// `SoftClosed` when the epoch matches without mutating the lock state.
+    pub fn verify_close_admission(
+        state: PeriodLockState,
+        epoch: i64,
+        expected: i64,
+    ) -> Result<(PeriodLockState, i64), ProblemDetails> {
+        use PeriodLockState as S;
+        match state {
+            S::BfoApprovedSealed => Err(ProblemDetails::from_code(
+                "aifina.ledger.sealed_bfo_immutable",
+                "ERR_SEALED_BFO_IMMUTABLE",
+            )
+            .with_status(409)),
+            S::HardClosed => Err(ProblemDetails::from_code(
+                "aifina.ledger.period_closed",
+                "ERR_PERIOD_CLOSED",
+            )
+            .with_status(409)),
+            S::Open => Self::transition(state, epoch, expected, PeriodTransition::SoftClose),
+            S::SoftClosed => {
+                if epoch < 1 || epoch != expected {
+                    return Err(invalid_transition("stale period epoch"));
+                }
+                Ok((S::SoftClosed, epoch))
+            }
+        }
+    }
 }

@@ -4,6 +4,10 @@
 use aifina_core::{Money, PrefixedUlid, ProblemDetails, jcs_sha256_hex};
 
 use crate::application::fx_revaluation::FxRevaluationService;
+use crate::application::month_close_admission::{
+    CloseAdmissionOutcome, CloseAdmissionRejection, ConfirmedMonthCloseInput,
+    execute_confirmed_under_lock,
+};
 use crate::application::month_close_post::{
     ClosePostCtx, build_cost_closing_input, noop_receipt, persist_deferred_snapshots,
     supersede_prior_run, verify_role_accounts,
@@ -138,6 +142,17 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         aggregate_month_close_readiness(input)
     }
 
+    /// Executes `MonthCloseDAG` only after re-verifying J03 rights, period lock/epoch,
+    /// predecessor, policy version, live multi-source readiness, external import boundary,
+    /// and warning acknowledgements under the period lock before any fingerprint fast-return.
+    pub async fn execute_confirmed(
+        &mut self,
+        input: ConfirmedMonthCloseInput<'_>,
+        now_ms: i64,
+    ) -> Result<CloseAdmissionOutcome, CloseAdmissionRejection> {
+        execute_confirmed_under_lock(self.repo, input, now_ms).await
+    }
+
     /// Executes the full idempotent `MonthCloseDAG` inside the caller's admitted TX.
     pub async fn execute(
         &mut self,
@@ -210,17 +225,7 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         }
         .compute_sha256()?;
 
-        if let Some(ref prev) = prior
-            && prev.input_fingerprint == fp
-        {
-            return noop_receipt(prev, fp, cur);
-        }
-
         let sd = b.stage_data.into_minor_units(cur)?;
-        let vat_plan = resolve_period_vat_170_plan(pp, sd.vat_170.as_ref(), &pol, cur)?;
-        let rid = gen_close_id("mcr")?;
-        let sup_id = prior.as_ref().map(|r| r.id.clone());
-        let mut g = StageDependencyGuard::new(pp);
         let pre = PrecheckAuditEngine::from_sources(
             pp,
             end,
@@ -229,6 +234,19 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             b.live_precheck,
             &sd.assets,
         );
+        // Never hide a new blocking precheck obstacle behind a matching financial fingerprint.
+        pre.require_passed()?;
+
+        if let Some(ref prev) = prior
+            && prev.input_fingerprint == fp
+        {
+            return noop_receipt(prev, fp, cur);
+        }
+
+        let vat_plan = resolve_period_vat_170_plan(pp, sd.vat_170.as_ref(), &pol, cur)?;
+        let rid = gen_close_id("mcr")?;
+        let sup_id = prior.as_ref().map(|r| r.id.clone());
+        let mut g = StageDependencyGuard::new(pp);
         let pre_jcs = pre.to_jcs()?;
         let rec = MonthCloseRunRecord {
             id: rid.clone(),
