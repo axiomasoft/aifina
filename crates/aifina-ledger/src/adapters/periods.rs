@@ -4,12 +4,21 @@ pub mod storage;
 use crate::{
     application::periods::{
         cost_adjustment::{post_cost_adjustment, record_lot_lineage},
+        late_posting_by_decision::{
+            LateDocumentPostingOutcome, PostLateDocumentByDecisionCommand,
+            post_late_document_with_decision,
+        },
         policy_commands::{link_amended_snapshot, pin_policy, record_fiscal_tax_state},
         statutory_posting::post_late_document,
         vat_adjustment::{post_isf_correction, post_ukd_adjustment, record_buyer_consent},
     },
-    domain::journal::invalid,
-    ports::periods::PeriodRoutingRepository,
+    domain::{
+        journal::invalid,
+        periods::late_date_decision::{
+            LATE_DOC_POST_BY_DECISION_CMD, LateDateDecisionPermissions, LateDateDecisionRefusal,
+        },
+    },
+    ports::periods::{LateDocumentDecisionRepository, PeriodRoutingRepository},
 };
 use aifina_core::{ActorKind, ProblemDetails, TenantCtx, canonicalize_jcs_string};
 
@@ -88,6 +97,9 @@ pub fn authorize_date_decision(
     }
 }
 
+/// Admit privileged human personas to post a late document by explicit `D1` decision reference.
+pub use crate::domain::periods::late_posting_receipt::authorize_late_posting;
+
 /// Separate authorization capability lookup for `D1` date-decision commands.
 pub fn date_decision_ability(key: &str) -> Option<&'static str> {
     match key {
@@ -117,6 +129,7 @@ pub fn routing_ability(key: &str) -> Option<&'static str> {
         "ledger.period.pin_policy"
         | "ledger.period.record_fiscal_tax_state"
         | "ledger.period.post_late_document"
+        | LATE_DOC_POST_BY_DECISION_CMD
         | "ledger.period.link_amended_snapshot"
         | "ledger.vat.record_buyer_consent"
         | "ledger.vat.post_ukd_adjustment"
@@ -182,4 +195,37 @@ pub async fn dispatch_routing<R: PeriodRoutingRepository>(
         }
         _ => Ok(None),
     }
+}
+
+/// Dispatch a decision-bound `v2` late-document posting command in the active TX, returning JCS.
+pub async fn dispatch_late_posting_by_decision<R: LateDocumentDecisionRepository>(
+    repo: &mut R,
+    ctx: &TenantCtx,
+    permissions: LateDateDecisionPermissions,
+    current_policy_version: &str,
+    payload: &str,
+    now_ms: i64,
+) -> Result<(LateDocumentPostingOutcome, String), LateDateDecisionRefusal> {
+    let cmd: PostLateDocumentByDecisionCommand =
+        serde_json::from_str(payload).map_err(|e| LateDateDecisionRefusal {
+            problem: invalid(e),
+            handoff: None,
+        })?;
+    let outcome = post_late_document_with_decision(
+        repo,
+        ctx,
+        permissions,
+        current_policy_version,
+        cmd,
+        now_ms,
+    )
+    .await?;
+    let jcs = outcome
+        .receipt()
+        .to_jcs()
+        .map_err(|problem| LateDateDecisionRefusal {
+            problem,
+            handoff: None,
+        })?;
+    Ok((outcome, jcs))
 }

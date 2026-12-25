@@ -2,6 +2,8 @@
 use crate::domain::{
     coa::{AccountVersion, BookScope},
     journal::PostingGroup,
+    periods::late_date_decision::LateDocumentDateDecisionReceipt,
+    periods::late_posting_receipt::LateDocumentPostingByDecisionReceipt,
     periods::statutory_policy::{
         AmendedTaxDeltaRecord, FiscalYearTaxState, PinnedStatutoryPolicy, PinnedTaxRate,
         TaxPeriodLockSnapshot, require_sha256_hex,
@@ -266,4 +268,38 @@ pub trait PeriodRoutingRepository: PinnedPolicyRepository + JournalRepository {
         &mut self,
         lot_id: &PrefixedUlid,
     ) -> Result<LotLineageGraph, ProblemDetails>;
+}
+
+/// Transaction-bound repository for `D1` late-document decisions and idempotent posting receipts.
+///
+/// Kept as a dedicated sub-trait of [`PeriodRoutingRepository`] so existing storage adapters
+/// remain source-compatible until their persistence migrations land.
+#[expect(async_fn_in_trait, reason = "internal hexagonal repository port")]
+pub trait LateDocumentDecisionRepository: PeriodRoutingRepository {
+    /// Load a stored `D1` date decision by its `decision_id`.
+    async fn load_date_decision(
+        &mut self,
+        decision_id: &PrefixedUlid,
+    ) -> Result<Option<LateDocumentDateDecisionReceipt>, ProblemDetails>;
+
+    /// Load a stored late-document posting receipt by `(org_id, posting_intent_key)`.
+    async fn find_late_posting_by_intent_key(
+        &mut self,
+        org_id: &str,
+        posting_intent_key: &str,
+    ) -> Result<Option<LateDocumentPostingByDecisionReceipt>, ProblemDetails>;
+
+    /// Read an already-posted late-document group by `(org_id, book_code, external_part_key)`.
+    async fn find_late_posting_by_external_part(
+        &mut self,
+        org_id: &str,
+        book_code: BookScope,
+        external_part_key: &str,
+    ) -> Result<Option<LateDocumentPostingByDecisionReceipt>, ProblemDetails>;
+
+    /// Persist a newly sealed late-document posting receipt atomically with the posting group.
+    async fn record_late_posting_receipt(
+        &mut self,
+        receipt: &LateDocumentPostingByDecisionReceipt,
+    ) -> Result<(), ProblemDetails>;
 }

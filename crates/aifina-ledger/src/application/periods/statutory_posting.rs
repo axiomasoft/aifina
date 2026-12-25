@@ -8,7 +8,8 @@ use crate::{
         journal::{JournalEntry, JournalPair, PostingGroup, ReconBridgeCode, invalid},
         periods::{
             five_date_vector::quarter,
-            late_document_router::{CorrectionOrigin, LateDocumentRouter},
+            late_document_router::{BookRoute, CorrectionOrigin, LateDocumentRouter},
+            statutory_policy::PinnedStatutoryPolicy,
             vat_lineage_types::{VatAdjustmentKind, VatEntryRole, VatPartyRole, VatRegisterRecord},
             vat_registration::VatRouting,
         },
@@ -114,6 +115,51 @@ pub async fn post_late_document<R: PeriodRoutingRepository>(
         rsbu_state,
     )?;
 
+    commit_routed_late_document(
+        repo,
+        &policy,
+        route,
+        mgmt_state,
+        RoutedLateDocInput {
+            document_id: cmd.document_id,
+            economic_date: cmd.economic_date,
+            doc_signed_on: cmd.doc_signed_on,
+            accepted_on: cmd.accepted_on,
+            edo_received_on: cmd.edo_received_on,
+            first_open_date: cmd.first_open_date,
+            net_amount: cmd.net_amount,
+            vat_amount: vat,
+            is_buyer: cmd.is_buyer,
+            hot_slots: cmd.hot_slots,
+        },
+        now_ms,
+    )
+    .await
+}
+
+pub(super) struct RoutedLateDocInput {
+    pub document_id: DocumentId,
+    pub economic_date: BusinessDate,
+    pub doc_signed_on: BusinessDate,
+    pub accepted_on: BusinessDate,
+    pub edo_received_on: Option<BusinessDate>,
+    pub first_open_date: BusinessDate,
+    pub net_amount: Money,
+    pub vat_amount: Option<Money>,
+    pub is_buyer: bool,
+    pub hot_slots: HotDimensionSlots,
+}
+
+pub(super) async fn commit_routed_late_document<R: PeriodRoutingRepository>(
+    repo: &mut R,
+    policy: &PinnedStatutoryPolicy,
+    route: BookRoute,
+    mgmt_state: PeriodLockState,
+    cmd: RoutedLateDocInput,
+    now_ms: i64,
+) -> Result<LateDocumentReceipt, ProblemDetails> {
+    let currency = cmd.net_amount.currency;
+    let vat = cmd.vat_amount;
     let is_expense = cmd.net_amount.minor > 0;
     let abs_net = Money::new(
         cmd.net_amount
@@ -133,7 +179,7 @@ pub async fn post_late_document<R: PeriodRoutingRepository>(
             let d = evaluate_prior_year_nu(
                 repo,
                 PriorYearNuInput {
-                    policy: &policy,
+                    policy,
                     doc_id: &cmd.document_id,
                     source_line_no: 1,
                     signed_net: cmd.net_amount,

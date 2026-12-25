@@ -7,7 +7,7 @@ use crate::domain::{journal::ReconBridgeCode, settlement::PeriodLockState};
 use aifina_core::{BusinessDate, Money, ProblemDetails};
 
 /// Account mapping key resolved against the organization's pinned profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CorrectionOrigin {
     /// Operating accounts in the open fiscal year.
     Operating,

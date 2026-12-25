@@ -1,6 +1,7 @@
 //! Orchestration for soft-closed overrides, statutory late postings, VAT adjustments and delta costing.
 pub mod cost_adjustment;
 mod helpers;
+pub mod late_posting_by_decision;
 pub mod policy_commands;
 pub mod statutory_posting;
 pub mod vat_adjustment;
