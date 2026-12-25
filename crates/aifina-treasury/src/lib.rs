@@ -6,6 +6,7 @@ pub mod adapters;
 pub mod autopilot;
 pub mod bdds_guard;
 pub mod budget_limits;
+pub mod calendar_deferral;
 pub mod categorization_memory;
 pub mod categorizer;
 mod connector_router;
