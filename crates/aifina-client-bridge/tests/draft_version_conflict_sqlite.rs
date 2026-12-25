@@ -118,15 +118,36 @@ fn save_call_with_resources(key: &str, expected_rev: i64, doc: Value, resources:
     )
 }
 
-fn copy_store_dir(src: &str, dst: &std::path::Path) -> Res {
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Res {
+    if !src.exists() {
+        return Ok(());
+    }
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        if entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), target)?;
         }
     }
     Ok(())
+}
+
+fn copy_store_pair(
+    src_dir: &str,
+    src_seal: &str,
+    dst_root: &std::path::Path,
+) -> Res<(String, String)> {
+    let dst_store = dst_root.join("store");
+    let dst_seal = dst_root.join("seal");
+    copy_dir_all(std::path::Path::new(src_dir), &dst_store)?;
+    copy_dir_all(std::path::Path::new(src_seal), &dst_seal)?;
+    Ok((
+        dst_store.to_string_lossy().into_owned(),
+        dst_seal.to_string_lossy().into_owned(),
+    ))
 }
 
 async fn start_v() -> Res<(tempfile::TempDir, Native)> {
@@ -219,10 +240,10 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         (400, "aifina.validation.invalid_payload")
     );
 
-    // Rollback boundary A (before r1 -> r2): keep query_only ON throughout verification.
-    let pre_r2_dir = root.path().join("rollback_before_r2");
+    // Rollback boundary A (before r1 -> r2): isolate copy (store + seal) and keep query_only ON throughout verification.
+    let pre_r2_root = root.path().join("rollback_before_r2");
     h.close().await?;
-    copy_store_dir(&h.dir, &pre_r2_dir)?;
+    let (pre_r2_dir, pre_r2_seal) = copy_store_pair(&h.dir, &h.seal, &pre_r2_root)?;
     h.core = Some(
         open_local_core(
             h.dir.clone(),
@@ -237,16 +258,16 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         org: h.org.clone(),
         core: Some(
             open_local_core(
-                pre_r2_dir.to_string_lossy().into_owned(),
+                pre_r2_dir.clone(),
                 h.org.to_string(),
                 "in_memory_empty_test".into(),
                 KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-                h.seal.clone(),
+                pre_r2_seal.clone(),
             )
             .await?,
         ),
-        dir: pre_r2_dir.to_string_lossy().into_owned(),
-        seal: h.seal.clone(),
+        dir: pre_r2_dir.clone(),
+        seal: pre_r2_seal.clone(),
     };
     {
         let (pre_host, _, _, _) = pre_r2.handle().settlement_ports();
@@ -334,34 +355,43 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
     let (doc_a, doc_b) = win_key_base;
     let (sec_a, sec_b) = lose_doc_pair;
 
-    let (win_key, win_doc, win_second, lose_doc, lose_second, win_res, lose_res, lose_actor) =
-        match (res_a, res_b) {
-            (Ok(w), Err(l)) => (
-                "save-dev-a-typed-1",
-                doc_a,
-                sec_a,
-                doc_b,
-                sec_b,
-                w,
-                l,
-                author_b,
-            ),
-            (Err(l), Ok(w)) => (
-                "save-dev-b-typed-1",
-                doc_b,
-                sec_b,
-                doc_a,
-                sec_a,
-                w,
-                l,
-                author_a,
-            ),
-            other => {
-                return Err(
-                    format!("expected exactly one winner and one conflict: {other:?}").into(),
-                );
-            }
-        };
+    let (
+        win_key,
+        win_doc,
+        win_second,
+        lose_doc,
+        lose_second,
+        win_res,
+        lose_res,
+        win_actor,
+        lose_actor,
+    ) = match (res_a, res_b) {
+        (Ok(w), Err(l)) => (
+            "save-dev-a-typed-1",
+            doc_a,
+            sec_a,
+            doc_b,
+            sec_b,
+            w,
+            l,
+            author_a,
+            author_b,
+        ),
+        (Err(l), Ok(w)) => (
+            "save-dev-b-typed-1",
+            doc_b,
+            sec_b,
+            doc_a,
+            sec_a,
+            w,
+            l,
+            author_b,
+            author_a,
+        ),
+        other => {
+            return Err(format!("expected exactly one winner and one conflict: {other:?}").into());
+        }
+    };
     assert!(!win_res.idempotency_replayed);
     assert_eq!(win_res.data["draftRevision"], 2);
     assert_eq!(win_res.data["newVersion"], 2);
@@ -387,15 +417,44 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         .is_empty()
     );
 
-    // F06-01: Verify winner's DTO new_version == 2 directly on replay after close/reopen.
+    // F06-01: Verify replay from a different actor is refused (403 actor binding),
+    // while winner's replay after close/reopen returns the original receipt with newVersion == 2.
     h.reopen().await?;
-    let replay_dto = h
+    let wrong_actor_err = h
         .send_dto(save_call(win_key, 1, win_doc.clone()))
         .await
-        .map_err(|e| format!("{e:?}"))?;
-    assert!(replay_dto.idempotency_replayed);
-    assert_eq!(replay_dto.cmd_receipt_id, win_res.cmd_receipt_id.as_str());
-    assert_eq!(replay_dto.new_version, 2);
+        .err()
+        .ok_or("replay from different actor must be rejected")?;
+    assert_eq!(
+        (wrong_actor_err.status, wrong_actor_err.code.as_str()),
+        (403, "aifina.auth.permission_denied")
+    );
+    let replay_res = {
+        let (_, bus, queries, _) = h.handle().settlement_ports();
+        let handler = PrimaryDocHandlers(CqrsRepository {
+            commands: bus,
+            queries: &queries,
+        });
+        let mut win_replay_ctx = win_actor.clone();
+        win_replay_ctx.correlation_id = CommandReceiptId::generate();
+        handler
+            .dispatch(
+                &win_replay_ctx,
+                CommandEnvelope {
+                    command_key: "docs.save_primary".into(),
+                    idempotency_key: format!("metadata-contract-{win_key}"),
+                    payload: json!({"expectedDraftRevision": 1, "document": &win_doc}),
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?
+    };
+    assert!(replay_res.idempotency_replayed);
+    assert_eq!(
+        replay_res.cmd_receipt_id.as_str(),
+        win_res.cmd_receipt_id.as_str()
+    );
+    assert_eq!(replay_res.data["newVersion"], 2);
 
     // F06-06: Prior revision r1 (34050) remains recoverable from local_cmd_receipt history.
     let prior_history = h
@@ -416,10 +475,10 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         WH_2
     );
 
-    // F06-06: Rollback copy after r1 -> r2 preserves r2, history, and serves legacy reader under query_only.
-    let rollback_dir = root.path().join("rollback_after_r2");
+    // F06-06: Rollback copy after r1 -> r2 (isolated store + seal) preserves r2, history, and serves legacy reader under query_only.
+    let rollback_root = root.path().join("rollback_after_r2");
     h.close().await?;
-    copy_store_dir(&h.dir, &rollback_dir)?;
+    let (rollback_dir, rollback_seal) = copy_store_pair(&h.dir, &h.seal, &rollback_root)?;
     h.core = Some(
         open_local_core(
             h.dir.clone(),
@@ -434,16 +493,16 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         org: h.org.clone(),
         core: Some(
             open_local_core(
-                rollback_dir.to_string_lossy().into_owned(),
+                rollback_dir.clone(),
                 h.org.to_string(),
                 "in_memory_empty_test".into(),
                 KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-                h.seal.clone(),
+                rollback_seal.clone(),
             )
             .await?,
         ),
-        dir: rollback_dir.to_string_lossy().into_owned(),
-        seal: h.seal.clone(),
+        dir: rollback_dir.clone(),
+        seal: rollback_seal.clone(),
     };
     assert_eq!(
         rb.rows(&format!(
@@ -518,23 +577,24 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
     // Drop read-only handle without toggling query_only OFF (WAL checkpoint is a write).
     drop(rb);
 
-    // Reconciled rollback target after halting new ops: preserves r2, history, both lines, and resources.
-    let reconciled_r2_dir = root.path().join("rollback_reconciled_r2");
-    copy_store_dir(&rollback_dir.to_string_lossy(), &reconciled_r2_dir)?;
+    // Reconciled rollback target after halting new ops (isolated store + seal): preserves r2, history, both lines, and resources.
+    let reconciled_r2_root = root.path().join("rollback_reconciled_r2");
+    let (reconciled_r2_dir, reconciled_r2_seal) =
+        copy_store_pair(&rollback_dir, &rollback_seal, &reconciled_r2_root)?;
     let mut reconciled_r2 = Native {
         org: h.org.clone(),
         core: Some(
             open_local_core(
-                reconciled_r2_dir.to_string_lossy().into_owned(),
+                reconciled_r2_dir.clone(),
                 h.org.to_string(),
                 "in_memory_empty_test".into(),
                 KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-                h.seal.clone(),
+                reconciled_r2_seal.clone(),
             )
             .await?,
         ),
-        dir: reconciled_r2_dir.to_string_lossy().into_owned(),
-        seal: h.seal.clone(),
+        dir: reconciled_r2_dir.clone(),
+        seal: reconciled_r2_seal.clone(),
     };
     {
         let (_, _, rec_reads, rec_ctx) = reconciled_r2.handle().settlement_ports();
@@ -579,6 +639,65 @@ async fn k7_version_cas_race_conflict_diff_and_recovery_on_sqlite3mc() -> Res {
         );
     }
     reconciled_r2.close().await?;
+
+    // Optional export for external rollback verification against the previous handler binary (89bd5628).
+    if let Ok(export_root) = std::env::var("AIFINA_F06_ROLLBACK_EXPORT_DIR") {
+        let export_path = std::path::Path::new(&export_root);
+        let _ = copy_store_pair(
+            &pre_r2_dir,
+            &pre_r2_seal,
+            &export_path.join("rollback_before_r2"),
+        )?;
+        let _ = copy_store_pair(
+            &rollback_dir,
+            &rollback_seal,
+            &export_path.join("rollback_after_r2"),
+        )?;
+        let _ = copy_store_pair(
+            &reconciled_r2_dir,
+            &reconciled_r2_seal,
+            &export_path.join("rollback_reconciled_r2"),
+        )?;
+        std::fs::write(
+            export_path.join("rollback_manifest.json"),
+            serde_json::to_vec_pretty(&json!({
+                "key": "F06",
+                "orgId": h.org.to_string(),
+                "docId": V_DOC,
+                "number": "PT-V340",
+                "expectedBeforeR2": {
+                    "exists": true,
+                    "status": "DRAFT",
+                    "revision": 1,
+                    "totalMinor": "34050",
+                    "lines": [
+                        {"id": V_LINE_1, "grossMinor": "10000", "warehouseId": WH_1, "itemVariantId": SKU_1},
+                        {"id": V_LINE_2, "grossMinor": "24050", "warehouseId": WH_2, "itemVariantId": SKU_2}
+                    ],
+                    "createReceipts": 1,
+                    "saveReceipts": 0,
+                    "movements": 0
+                },
+                "expectedAfterR2": {
+                    "exists": true,
+                    "status": "DRAFT",
+                    "revision": 2,
+                    "totalMinor": win_total.to_string(),
+                    "lines": [
+                        {"id": V_LINE_1, "grossMinor": "10000", "warehouseId": WH_1, "itemVariantId": SKU_1},
+                        {"id": V_LINE_2, "grossMinor": win_second.to_string(), "warehouseId": WH_2, "itemVariantId": SKU_2}
+                    ],
+                    "priorCreateReceiptVersion": 1,
+                    "priorCreateTotalMinor": "34050",
+                    "createReceiptId": created.cmd_receipt_id,
+                    "saveReceiptId": win_res.cmd_receipt_id.as_str(),
+                    "createReceipts": 1,
+                    "saveReceipts": 1,
+                    "movements": 0
+                }
+            }))?,
+        )?;
+    }
 
     // F06-02: Conflict diff when document is IDENTICAL and ONLY resources differ (line 2 warehouse).
     let res_only_err = dispatch_command(

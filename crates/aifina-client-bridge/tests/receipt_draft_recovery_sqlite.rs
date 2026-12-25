@@ -83,15 +83,36 @@ fn two_line_create(second_minor: i64, idempotency: &str) -> Call {
     )
 }
 
-fn copy_store_dir(src: &str, dst: &std::path::Path) -> Res {
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> Res {
+    if !src.exists() {
+        return Ok(());
+    }
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        if entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), target)?;
         }
     }
     Ok(())
+}
+
+fn copy_store_pair(
+    src_dir: &str,
+    src_seal: &str,
+    dst_root: &std::path::Path,
+) -> Res<(String, String)> {
+    let dst_store = dst_root.join("store");
+    let dst_seal = dst_root.join("seal");
+    copy_dir_all(std::path::Path::new(src_dir), &dst_store)?;
+    copy_dir_all(std::path::Path::new(src_seal), &dst_seal)?;
+    Ok((
+        dst_store.to_string_lossy().into_owned(),
+        dst_seal.to_string_lossy().into_owned(),
+    ))
 }
 
 async fn count_doc_effects(h: &Native) -> Res<(usize, usize, usize, usize, usize)> {
@@ -227,8 +248,9 @@ async fn k5_child_process_recovery_helper() -> Res {
 
     let mut resumed = PendingPosts::resume_scoped(&scope, &disk_checkpoint)?;
     let replay_cmd = resumed.create_command(&doc_id)?;
+    let expected_wire_key = format!("metadata-contract-{CREATE_KEY}");
     assert_eq!(replay_cmd.command_key, "docs.create_primary");
-    assert_eq!(replay_cmd.idempotency_key, CREATE_KEY);
+    assert_eq!(replay_cmd.idempotency_key, expected_wire_key);
 
     let mut h = Native {
         org: org.clone(),
@@ -253,7 +275,7 @@ async fn k5_child_process_recovery_helper() -> Res {
             &owner,
             CommandEnvelope {
                 command_key: replay_cmd.command_key,
-                idempotency_key: format!("metadata-contract-{}", replay_cmd.idempotency_key),
+                idempotency_key: replay_cmd.idempotency_key,
                 payload: replay_cmd.payload,
             },
         )
@@ -327,9 +349,15 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let scope = IntentScope::new("desktop-sqlite", &h.dir, h.org.clone(), "accountant-1")?;
     let foreign_scope = IntentScope::new("desktop-sqlite", &h.dir, h.org.clone(), "accountant-2")?;
 
-    // 0. Freeze F04 create intent and persist checkpoint DURABLY TO DISK BEFORE transmission.
+    // 0. Freeze F04 create intent using the exact wire idempotency key sent by Call::new and persist checkpoint BEFORE transmission.
+    let wire_create_key = format!("metadata-contract-{CREATE_KEY}");
     let mut recovery = PendingPosts::new_scoped(scope.clone())?;
-    assert!(recovery.submit_create(CREATE_KEY, &two_line_create_body(24_050), Some(0), [0, 0])?);
+    assert!(recovery.submit_create(
+        &wire_create_key,
+        &two_line_create_body(24_050),
+        Some(0),
+        [0, 0]
+    )?);
     let checkpoint = recovery.checkpoint()?;
     let checkpoint_path = root.path().join("intent.checkpoint.json");
     write_durable_file(&checkpoint_path, checkpoint.as_bytes())?;
@@ -339,7 +367,7 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         serde_json::to_vec(&json!({"dir": h.dir, "org": h.org, "seal": h.seal}))?.as_slice(),
     )?;
     let frozen_cmd = recovery.create_command(&doc_id)?;
-    assert_eq!(frozen_cmd.idempotency_key, CREATE_KEY);
+    assert_eq!(frozen_cmd.idempotency_key, wire_create_key);
     // Drop in-memory recovery object so subsequent recovery MUST read from disk.
     drop(recovery);
     let disk_checkpoint = std::fs::read_to_string(&checkpoint_path)?;
@@ -362,11 +390,7 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     .await?;
     assert_eq!(frozen_cmd.command_key, "docs.create_primary");
     let (status, code, detail) = h
-        .send(Call::new(
-            "docs.create_primary",
-            &frozen_cmd.idempotency_key,
-            frozen_cmd.payload.clone(),
-        ))
+        .send(two_line_create(24_050, CREATE_KEY))
         .await
         .err()
         .ok_or("interrupted create must fail")?;
@@ -379,24 +403,24 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     assert_empty_doc(&h).await?;
     assert_eq!(count_doc_effects(&h).await?, (0, 0, 0, 0, 0));
 
-    // Rollback boundary A (before commit): snapshot copy stays completely clean under query_only fence.
-    let pre_commit_dir = root.path().join("rollback_pre_commit");
+    // Rollback boundary A (before commit): snapshot copy (store + seal) stays completely clean under query_only fence.
+    let pre_commit_root = root.path().join("rollback_pre_commit");
     h.close().await?;
-    copy_store_dir(&h.dir, &pre_commit_dir)?;
+    let (pre_commit_dir, pre_commit_seal) = copy_store_pair(&h.dir, &h.seal, &pre_commit_root)?;
     let pre_copy = Native {
         org: h.org.clone(),
         core: Some(
             open_local_core(
-                pre_commit_dir.to_string_lossy().into_owned(),
+                pre_commit_dir.clone(),
                 h.org.to_string(),
                 "in_memory_empty_test".into(),
                 KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-                h.seal.clone(),
+                pre_commit_seal.clone(),
             )
             .await?,
         ),
-        dir: pre_commit_dir.to_string_lossy().into_owned(),
-        seal: h.seal.clone(),
+        dir: pre_commit_dir.clone(),
+        seal: pre_commit_seal.clone(),
     };
     {
         let (pre_host, _, _, _) = pre_copy.handle().settlement_ports();
@@ -433,16 +457,13 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         .await?,
     );
 
-    // 2. K5: Dispatch frozen F04 intent read from disk, DROP the response after commit, CLOSE host.
+    // 2. K5: Dispatch frozen F04 intent read from disk using exact wire key, DROP the response after commit, CLOSE host.
     let resumed_before_drop = PendingPosts::resume_scoped(&scope, &disk_checkpoint)?;
     let attempt_cmd = resumed_before_drop.create_command(&doc_id)?;
     assert_eq!(attempt_cmd.command_key, "docs.create_primary");
+    assert_eq!(attempt_cmd.idempotency_key, wire_create_key);
     let (dropped_receipt, dropped_replayed, dropped_id) = h
-        .send(Call::new(
-            "docs.create_primary",
-            &attempt_cmd.idempotency_key,
-            attempt_cmd.payload.clone(),
-        ))
+        .send(two_line_create(24_050, CREATE_KEY))
         .await
         .map_err(|e| format!("{e:?}"))?;
     assert!(!dropped_replayed);
@@ -451,9 +472,9 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     let lost_receipt_id = dropped_receipt;
     h.close().await?;
 
-    // Rollback boundary B (after commit): capture a writable copy after commit before any posting.
-    let post_commit_dir = root.path().join("rollback_post_commit");
-    copy_store_dir(&h.dir, &post_commit_dir)?;
+    // Rollback boundary B (after commit): capture an isolated copy (store + seal) after commit before any posting.
+    let post_commit_root = root.path().join("rollback_post_commit");
+    let (post_commit_dir, post_commit_seal) = copy_store_pair(&h.dir, &h.seal, &post_commit_root)?;
 
     // Spawn a brand-new OS process with zero prior memory to recover strictly from disk checkpoint.
     let child_out = std::process::Command::new(std::env::current_exe()?)
@@ -504,16 +525,16 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         org: h.org.clone(),
         core: Some(
             open_local_core(
-                post_commit_dir.to_string_lossy().into_owned(),
+                post_commit_dir.clone(),
                 h.org.to_string(),
                 "in_memory_empty_test".into(),
                 KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-                h.seal.clone(),
+                post_commit_seal.clone(),
             )
             .await?,
         ),
-        dir: post_commit_dir.to_string_lossy().into_owned(),
-        seal: h.seal.clone(),
+        dir: post_commit_dir.clone(),
+        seal: post_commit_seal.clone(),
     };
     {
         let (copy_host, _, _, _) = post_copy.handle().settlement_ports();
@@ -571,23 +592,24 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
     // Drop read-only handle without toggling query_only OFF (WAL checkpoint is a write).
     drop(post_copy);
 
-    // Reconciled rollback target: copy frozen state after halting new ops and verify via standard readers.
-    let reconciled_dir = root.path().join("rollback_reconciled");
-    copy_store_dir(&post_commit_dir.to_string_lossy(), &reconciled_dir)?;
+    // Reconciled rollback target: copy frozen state (store + seal) after halting new ops and verify via standard readers.
+    let reconciled_root = root.path().join("rollback_reconciled");
+    let (reconciled_dir, reconciled_seal) =
+        copy_store_pair(&post_commit_dir, &post_commit_seal, &reconciled_root)?;
     let mut reconciled = Native {
         org: h.org.clone(),
         core: Some(
             open_local_core(
-                reconciled_dir.to_string_lossy().into_owned(),
+                reconciled_dir.clone(),
                 h.org.to_string(),
                 "in_memory_empty_test".into(),
                 KeystoreUnlockCredential::master_password("StoreTesting#2026!".into(), false),
-                h.seal.clone(),
+                reconciled_seal.clone(),
             )
             .await?,
         ),
-        dir: reconciled_dir.to_string_lossy().into_owned(),
-        seal: h.seal.clone(),
+        dir: reconciled_dir.clone(),
+        seal: reconciled_seal.clone(),
     };
     assert_eq!(count_doc_effects(&reconciled).await?, (1, 1, 2, 1, 0));
     {
@@ -622,6 +644,52 @@ async fn k5_k6_two_line_draft_recovery_and_conflict_on_sqlite3mc() -> Res {
         assert_eq!(wb_json["items"][0]["resources"], two_line_resources(WH_2));
     }
     reconciled.close().await?;
+
+    // Optional export for external rollback verification against the previous handler binary (89bd5628).
+    if let Ok(export_root) = std::env::var("AIFINA_F05_ROLLBACK_EXPORT_DIR") {
+        let export_path = std::path::Path::new(&export_root);
+        let _ = copy_store_pair(
+            &pre_commit_dir,
+            &pre_commit_seal,
+            &export_path.join("rollback_pre_commit"),
+        )?;
+        let _ = copy_store_pair(
+            &post_commit_dir,
+            &post_commit_seal,
+            &export_path.join("rollback_post_commit"),
+        )?;
+        let _ = copy_store_pair(
+            &reconciled_dir,
+            &reconciled_seal,
+            &export_path.join("rollback_reconciled"),
+        )?;
+        write_durable_file(
+            &export_path.join("rollback_manifest.json"),
+            serde_json::to_vec_pretty(&json!({
+                "key": "F05",
+                "orgId": h.org.to_string(),
+                "docId": R_DOC,
+                "number": "PT-340",
+                "expectedPreCommit": {"exists": false, "draftCount": 0, "lineCount": 0, "createReceipts": 0, "movements": 0},
+                "expectedPostCommit": {
+                    "exists": true,
+                    "status": "DRAFT",
+                    "revision": 1,
+                    "totalMinor": "34050",
+                    "lines": [
+                        {"id": R_LINE_1, "grossMinor": "10000", "warehouseId": WH_1, "itemVariantId": SKU_1},
+                        {"id": R_LINE_2, "grossMinor": "24050", "warehouseId": WH_2, "itemVariantId": SKU_2}
+                    ],
+                    "createReceiptId": create_receipt,
+                    "createIdempotencyKey": format!("metadata-contract-{CREATE_KEY}"),
+                    "createReceipts": 1,
+                    "saveReceipts": 0,
+                    "movements": 0
+                }
+            }))?
+            .as_slice(),
+        )?;
+    }
 
     // 3. Find by number, verify 1 DRAFT at 34050, 2 lines, 2 warehouses, 0 movements.
     let (_, _, reads, ctx) = h.handle().settlement_ports();
