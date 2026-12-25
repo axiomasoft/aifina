@@ -326,6 +326,22 @@ fn intent_digest(
     }
 }
 
+/// Distinct domain-tagged digest for newly emitted unscoped v2 checkpoints so
+/// they cannot be confused with stripped legacy `c6da9e8d` scoped v2 checkpoints.
+fn intent_digest_unscoped_v2(
+    org: &OrgId,
+    binding: &PostBinding,
+    edit: &Edit,
+) -> Result<String, ProblemDetails> {
+    jcs_sha256_hex(&(
+        "aifina.post.unscoped.v3",
+        org,
+        &binding.request_digest,
+        edit,
+    ))
+    .map_err(invalid)
+}
+
 fn key_conflict(detail: &'static str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.idempotency.payload_mismatch", detail).with_status(409)
 }
@@ -476,13 +492,28 @@ impl PendingPosts {
         {
             return canonicalize_jcs_string(&self.pending).map_err(invalid);
         }
+        let mut pending = self.pending.clone();
+        let mut create_intents = self.create_intents.clone();
+        if self.scope.is_none() {
+            for p in pending.values_mut() {
+                if p.intent_digest.is_some() && !p.needs_reconciliation {
+                    p.intent_digest =
+                        Some(intent_digest_unscoped_v2(&self.org, &p.binding, &p.edit)?);
+                }
+            }
+            for ci in create_intents.values_mut() {
+                if ci.intent_digest.is_some() && !ci.needs_reconciliation {
+                    ci.intent_digest = Some(ci.compute_unscoped_v2_digest(&self.org)?);
+                }
+            }
+        }
         let mut env = CheckpointEnvelope {
             version: 2,
             scope: self.scope.clone(),
             scope_digest: None,
-            pending: self.pending.clone(),
+            pending,
             retired_keys: self.retired_keys.clone(),
-            create_intents: self.create_intents.clone(),
+            create_intents,
             posted: self.posted.clone(),
             created: self.created.clone(),
         };
@@ -494,6 +525,8 @@ impl PendingPosts {
 
     /// Reject mismatched scope, revision, request or document before offering a replay.
     /// Refuses scoped checkpoints unless called via [`Self::resume_scoped`].
+    /// Ambiguous legacy v2 checkpoints without `scopeDigest` load with mandatory owner
+    /// reconciliation so automatic replay is blocked until confirmed by the record owner.
     pub fn resume(org: &OrgId, raw: &str) -> Result<Self, ProblemDetails> {
         scan_json_strict(raw.as_bytes()).map_err(invalid)?;
         let env = parse_checkpoint(raw)?;
@@ -504,11 +537,13 @@ impl PendingPosts {
             )
             .with_status(403));
         }
-        Self::finish_resume(org, None, env)
+        let force_reconcile = env.version == 2;
+        Self::finish_resume(org, None, env, force_reconcile)
     }
 
     /// Resume a checkpoint strictly inside the matching profile, database, org, and actor.
-    /// Refuses legacy or tampered checkpoints missing a verified scope and integrity digest.
+    /// Refuses checkpoints missing scope or legacy v1 checkpoints. Legacy v2 scoped
+    /// checkpoints without `scopeDigest` load strictly for owner reconciliation (no replay).
     pub fn resume_scoped(scope: &IntentScope, raw: &str) -> Result<Self, ProblemDetails> {
         scope.validate()?;
         scan_json_strict(raw.as_bytes()).map_err(invalid)?;
@@ -528,24 +563,27 @@ impl PendingPosts {
             .with_status(403));
         }
         scope.check_match(stored)?;
-        let Some(expected_scope_digest) = env.scope_digest.as_deref() else {
-            return Err(key_conflict(
-                "Scoped checkpoint is missing scope integrity digest",
-            ));
+        let force_reconcile = match env.scope_digest.as_deref() {
+            Some(expected_scope_digest) => {
+                if compute_scope_digest(&env)? != expected_scope_digest {
+                    return Err(key_conflict(
+                        "Scoped checkpoint does not match scope integrity digest",
+                    ));
+                }
+                false
+            }
+            None => true,
         };
-        if compute_scope_digest(&env)? != expected_scope_digest {
-            return Err(key_conflict(
-                "Scoped checkpoint does not match scope integrity digest",
-            ));
-        }
-        Self::finish_resume(&scope.org_id, Some(scope.clone()), env)
+        Self::finish_resume(&scope.org_id, Some(scope.clone()), env, force_reconcile)
     }
 
     fn finish_resume(
         org: &OrgId,
         scope: Option<IntentScope>,
         mut env: CheckpointEnvelope,
+        force_reconcile: bool,
     ) -> Result<Self, ProblemDetails> {
+        let env_version = env.version;
         let mut used_keys: BTreeSet<String> = env.retired_keys.keys().cloned().collect();
         for (id, p) in &mut env.pending {
             let (check, cmd_env) = p.edit.request(org)?;
@@ -554,10 +592,32 @@ impl PendingPosts {
             }
             match &p.intent_digest {
                 Some(expected) => {
-                    if intent_digest(org, scope.as_ref(), &p.binding, &p.edit)? != *expected {
-                        return Err(key_conflict("Stored pending intent does not match digest"));
+                    if scope.is_none() && env_version == 2 {
+                        if *expected == intent_digest_unscoped_v2(org, &p.binding, &p.edit)? {
+                            p.needs_reconciliation = false;
+                        } else if *expected == intent_digest(org, None, &p.binding, &p.edit)? {
+                            // Ambiguous legacy c6da9e8d v2 digest (may have had scope stripped).
+                            p.needs_reconciliation = true;
+                        } else {
+                            return Err(key_conflict(
+                                "Stored pending intent does not match digest",
+                            ));
+                        }
+                    } else {
+                        let current = intent_digest(org, scope.as_ref(), &p.binding, &p.edit)?;
+                        let valid = if force_reconcile && scope.is_some() {
+                            *expected == current
+                                || *expected == intent_digest(org, None, &p.binding, &p.edit)?
+                        } else {
+                            *expected == current
+                        };
+                        if !valid {
+                            return Err(key_conflict(
+                                "Stored pending intent does not match digest",
+                            ));
+                        }
+                        p.needs_reconciliation = force_reconcile;
                     }
-                    p.needs_reconciliation = false;
                 }
                 None => {
                     p.needs_reconciliation = true;
@@ -570,7 +630,7 @@ impl PendingPosts {
             }
         }
         for (id, ci) in &mut env.create_intents {
-            ci.verify(id, org, scope.as_ref())?;
+            ci.verify(id, org, scope.as_ref(), env_version, force_reconcile)?;
             if !used_keys.insert(ci.idempotency_key.clone()) {
                 return Err(key_conflict(
                     "Duplicate or retired idempotency key in create intent checkpoint",

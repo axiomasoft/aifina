@@ -19,7 +19,80 @@ const WH_1: &str = "whs_00000000000000000000000007";
 const WH_2: &str = "whs_00000000000000000000000017";
 const SKU_1: &str = "sku_00000000000000000000000008";
 const SKU_2: &str = "sku_00000000000000000000000018";
+const DENIED_DIR: &str = "dir_00000000000000000000000099";
 const CREATE_KEY: &str = "intent-create-34050-k5";
+
+#[derive(Debug, PartialEq, Eq)]
+struct DbSnapshot {
+    doc_state: Vec<(String, i64, i64)>,
+    economic_date: String,
+    number: String,
+    lines: Vec<(i64, String, i64)>,
+    resources: Value,
+    receipts: Vec<(String, String)>,
+    moves: Vec<(String, String, i64)>,
+}
+
+fn read_snapshot(conn: &Connection, org: &str) -> Res<DbSnapshot> {
+    let doc_state: Vec<(String, i64, i64)> = conn
+        .prepare(
+            "SELECT status, draft_revision, total_minor FROM doc_header
+             WHERE org_id = ?1 AND id = ?2",
+        )?
+        .query_map([org, K_DOC], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let (economic_date, ext_raw): (String, String) = conn.query_row(
+        "SELECT economic_date, CAST(ext AS TEXT) FROM doc_header WHERE org_id = ?1 AND id = ?2",
+        [org, K_DOC],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let ext: Value = serde_json::from_str(&ext_raw)?;
+    let number = ext
+        .pointer("/sellerTitle/number")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let resources = ext["resources"].clone();
+    let lines: Vec<(i64, String, i64)> = conn
+        .prepare(
+            "SELECT line_no, id, gross_minor FROM doc_primary_line
+             WHERE org_id = ?1 AND document_id = ?2 ORDER BY line_no",
+        )?
+        .query_map([org, K_DOC], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let receipts: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT command_type, idempotency_key FROM local_cmd_receipt
+             WHERE org_id = ?1 AND command_type LIKE 'docs.%' ORDER BY command_type",
+        )?
+        .query_map([org], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let moves: Vec<(String, String, i64)> = conn
+        .prepare(
+            "SELECT warehouse_id, item_variant_id, amount_minor
+             FROM accum_generic_movement
+             WHERE org_id = ?1 AND recorder_doc_id = ?2 ORDER BY warehouse_id",
+        )?
+        .query_map([org, K_DOC], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(DbSnapshot {
+        doc_state,
+        economic_date,
+        number,
+        lines,
+        resources,
+        receipts,
+        moves,
+    })
+}
+
+async fn capture_snapshot(h: &Native) -> Res<DbSnapshot> {
+    let (host, _, _, _) = h.handle().settlement_ports();
+    let tx = host.begin_immediate_write().await?;
+    let snap = read_snapshot(tx.conn()?, h.org.as_str())?;
+    tx.commit()?;
+    Ok(snap)
+}
 
 fn two_line_resources() -> Value {
     json!({
@@ -135,38 +208,23 @@ async fn freeze_post_intent(
 }
 
 async fn assert_draft_zero_moves(h: &Native) -> Res {
+    let snap = capture_snapshot(h).await?;
+    assert_eq!(snap.doc_state, [("DRAFT".into(), 1, 34_050)]);
+    assert_eq!(snap.economic_date, "2026-04-15");
+    assert_eq!(snap.number, "K5K9-340");
     assert_eq!(
-        h.rows(&format!(
-            "SELECT status||'|'||draft_revision||'|'||total_minor FROM doc_header WHERE org_id=$1 AND id='{K_DOC}'"
-        ))
-        .await?,
-        ["DRAFT|1|34050"]
+        snap.lines,
+        [(1, K_LINE_1.into(), 10_000), (2, K_LINE_2.into(), 24_050)]
     );
+    assert_eq!(snap.resources, two_line_resources());
     assert_eq!(
-        h.rows(&format!(
-            "SELECT line_no||'|'||id||'|'||gross_minor FROM doc_primary_line WHERE org_id=$1 AND document_id='{K_DOC}' ORDER BY line_no"
-        ))
-        .await?,
-        [format!("1|{K_LINE_1}|10000"), format!("2|{K_LINE_2}|24050")]
+        snap.receipts
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect::<Vec<_>>(),
+        ["docs.create_primary"]
     );
-    assert_eq!(
-        h.rows("SELECT cmd_receipt_id FROM local_cmd_receipt WHERE org_id=$1 AND command_type='docs.create_primary'")
-            .await?
-            .len(),
-        1
-    );
-    assert!(
-        h.rows("SELECT cmd_receipt_id FROM local_cmd_receipt WHERE org_id=$1 AND command_type='docs.post_primary'")
-            .await?
-            .is_empty()
-    );
-    assert!(
-        h.rows(&format!(
-            "SELECT recorder_doc_id FROM accum_generic_movement WHERE org_id=$1 AND recorder_doc_id='{K_DOC}'"
-        ))
-        .await?
-        .is_empty()
-    );
+    assert!(snap.moves.is_empty());
     Ok(())
 }
 
@@ -239,7 +297,26 @@ async fn open_copy(dir: &std::path::Path, org: &aifina_core::OrgId, seal: &str) 
     })
 }
 
-async fn verify_prefix_59a8f6a1_reader_fenced(copy: &Native, expect_posted: bool) -> Res {
+// Exact SQL from 59a8f6a10b2022e6145418895e97506b6830d5a4:crates/aifina-docs/src/workbench.rs:39-48.
+const SQL_59A8F6A1_DRAFTS: &str = "SELECT d.id,d.economic_date,CAST(d.draft_revision AS TEXT) AS revision,CAST(d.ext AS TEXT) AS ext
+      FROM doc_header d JOIN doc_primary_header h ON h.org_id=d.org_id AND h.id=d.id
+      WHERE d.org_id=?1 AND d.status='DRAFT' AND (?2='*' OR replace(',' || ?2 || ',', ',' || d.direction_id || ',', '') <> ',' || ?2 || ',')
+        AND d.id >= ?3 ORDER BY d.id LIMIT 3";
+
+// Exact SQL from 59a8f6a10b2022e6145418895e97506b6830d5a4:crates/aifina-docs/src/workbench.rs:95-99.
+const SQL_59A8F6A1_JOURNAL: &str = "SELECT e.id FROM doc_header d JOIN fin_journal_entry e ON e.org_id=d.org_id AND e.document_id=d.id
+      JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
+      WHERE d.org_id=?1 AND d.id=?2 AND d.status='POSTED' AND ?3='*' AND (NOT e.is_sensitive_entry OR ?4=1)
+      ORDER BY e.id LIMIT 1";
+
+// Exact SQL from 59a8f6a10b2022e6145418895e97506b6830d5a4:crates/aifina-docs/src/workbench.rs:109-111.
+const SQL_59A8F6A1_DIMENSIONS: &str = "SELECT DISTINCT warehouse_id AS warehouse,item_variant_id AS variant FROM inv_availability_slot
+        WHERE org_id=?1 AND scope_kind='STOCK_SKU' AND ?2='*' ORDER BY warehouse_id,item_variant_id LIMIT 50";
+
+async fn verify_prefix_59a8f6a1_reader_fenced(
+    copy: &Native,
+    expect_posted: bool,
+) -> Res<DbSnapshot> {
     // Enforce stop boundary for new operations via SQLite query_only; never toggle OFF
     // before dropping so WAL checkpoint cannot write to the rollback copy.
     let (host, _, _, ctx) = copy.handle().settlement_ports();
@@ -253,93 +330,108 @@ async fn verify_prefix_59a8f6a1_reader_fenced(copy: &Native, expect_posted: bool
             [copy.org.as_str(), K_DOC],
         )
         .is_err(),
-        "rollback copy must reject writes under PRAGMA query_only = ON"
+        "rollback copy must reject UPDATE under PRAGMA query_only = ON"
     );
-    // Exact SQL used by compatible pre-fix reader at 59a8f6a10b2022e6145418895e97506b6830d5a4
-    // (crates/aifina-docs/src/workbench.rs:36-40, 89-93).
-    let draft_rows: Vec<(String, String, String)> = conn
-        .prepare(
-            "SELECT d.id, CAST(d.draft_revision AS TEXT), CAST(d.total_minor AS TEXT)
-             FROM doc_header d JOIN doc_primary_header h ON h.org_id = d.org_id AND h.id = d.id
-             WHERE d.org_id = ?1 AND d.status = 'DRAFT' AND d.id >= ?2
-             ORDER BY d.id LIMIT 3",
-        )?
-        .query_map([copy.org.as_str(), K_DOC], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let receipts: Vec<String> = conn
-        .prepare(
-            "SELECT command_type FROM local_cmd_receipt
-             WHERE org_id = ?1 AND command_type LIKE 'docs.%' ORDER BY command_type",
-        )?
-        .query_map([copy.org.as_str()], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    let moves: Vec<(String, String, i64)> = conn
-        .prepare(
-            "SELECT warehouse_id, item_variant_id, amount_minor
-             FROM accum_generic_movement
-             WHERE org_id = ?1 AND recorder_doc_id = ?2 ORDER BY warehouse_id",
-        )?
-        .query_map([copy.org.as_str(), K_DOC], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let journal_entries: Vec<String> = conn
-        .prepare(
-            "SELECT e.id FROM doc_header d
-             JOIN fin_journal_entry e ON e.org_id = d.org_id AND e.document_id = d.id
-             JOIN fin_entry_seal s ON s.org_id = e.org_id AND s.entry_id = e.id
-             WHERE d.org_id = ?1 AND d.id = ?2 AND d.status = 'POSTED' AND ?3 = '*'",
-        )?
-        .query_map(
-            [copy.org.as_str(), K_DOC, ctx.visible_direction_ids.as_str()],
-            |r| r.get(0),
-        )?
-        .collect::<Result<_, _>>()?;
-    let doc_state: Vec<(String, i64, i64)> = conn
-        .prepare(
-            "SELECT status, draft_revision, total_minor FROM doc_header
-             WHERE org_id = ?1 AND id = ?2",
-        )?
-        .query_map([copy.org.as_str(), K_DOC], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let lines: Vec<(i64, String, i64)> = conn
-        .prepare(
-            "SELECT line_no, id, gross_minor FROM doc_primary_line
-             WHERE org_id = ?1 AND document_id = ?2 ORDER BY line_no",
-        )?
-        .query_map([copy.org.as_str(), K_DOC], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<Result<_, _>>()?;
+    assert!(
+        conn.execute(
+            "INSERT INTO local_cmd_receipt (org_id, cmd_receipt_id, command_type, idempotency_key, request_hash, status_code, response_json, created_at)
+             VALUES (?1, 'cmd_00000000000000000000000099', 'docs.post_primary', 'blocked-key', '00', 200, '{}', 1)",
+            [copy.org.as_str()],
+        )
+        .is_err(),
+        "rollback copy must reject INSERT under PRAGMA query_only = ON"
+    );
+
+    let read_drafts = |dirs: &str| -> Res<Vec<(String, String, String, String)>> {
+        Ok(conn
+            .prepare(SQL_59A8F6A1_DRAFTS)?
+            .query_map([copy.org.as_str(), dirs, K_DOC], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?)
+    };
+    let read_dimensions = |dirs: &str| -> Res<Vec<(String, String)>> {
+        Ok(conn
+            .prepare(SQL_59A8F6A1_DIMENSIONS)?
+            .query_map([copy.org.as_str(), dirs], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    };
+    let read_journal = |dirs: &str, read_sensitive: i64| -> Res<Vec<String>> {
+        Ok(conn
+            .prepare(SQL_59A8F6A1_JOURNAL)?
+            .query_map(
+                rusqlite::params![copy.org.as_str(), K_DOC, dirs, read_sensitive],
+                |r| r.get(0),
+            )?
+            .collect::<Result<_, _>>()?)
+    };
+
+    // Direction filter MUST hide drafts and dimensions for unauthorized directions.
+    assert!(read_drafts(DENIED_DIR)?.is_empty());
+    assert!(read_dimensions(DENIED_DIR)?.is_empty());
+    assert!(read_journal(DENIED_DIR, 1)?.is_empty());
+
+    let dims = read_dimensions(ctx.visible_direction_ids.as_str())?;
+    assert!(dims.contains(&(WH_1.into(), SKU_1.into())));
+    assert!(dims.contains(&(WH_2.into(), SKU_2.into())));
+
+    let draft_rows_star = read_drafts(ctx.visible_direction_ids.as_str())?;
+    let draft_rows_dir = read_drafts(K_DIR)?;
+    assert_eq!(draft_rows_star, draft_rows_dir);
+
+    let journal_entries = read_journal(
+        ctx.visible_direction_ids.as_str(),
+        i64::from(ctx.read_sensitive),
+    )?;
+    // Operational fixture seeds stock movements without a GL contributor hook.
+    assert!(journal_entries.is_empty());
+
+    let snap = read_snapshot(conn, copy.org.as_str())?;
+    assert_eq!(snap.economic_date, "2026-04-15");
+    assert_eq!(snap.number, "K5K9-340");
     assert_eq!(
-        lines,
+        snap.lines,
         [(1, K_LINE_1.into(), 10_000), (2, K_LINE_2.into(), 24_050)]
     );
-    // Pre-fix workbench journal SQL executes compatibly under query_only=ON;
-    // this operational fixture seeds stock movements without a GL contributor hook.
-    assert!(journal_entries.is_empty());
+    assert_eq!(snap.resources, two_line_resources());
     if expect_posted {
-        assert_eq!(doc_state, [("POSTED".into(), 1, 34_050)]);
-        assert!(draft_rows.is_empty());
-        assert_eq!(receipts, ["docs.create_primary", "docs.post_primary"]);
+        assert_eq!(snap.doc_state, [("POSTED".into(), 1, 34_050)]);
+        assert!(draft_rows_star.is_empty());
         assert_eq!(
-            moves,
+            snap.receipts
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>(),
+            ["docs.create_primary", "docs.post_primary"]
+        );
+        assert_eq!(
+            snap.moves,
             [
                 (WH_1.into(), SKU_1.into(), 10_000),
                 (WH_2.into(), SKU_2.into(), 24_050),
             ]
         );
     } else {
-        assert_eq!(doc_state, [("DRAFT".into(), 1, 34_050)]);
-        assert_eq!(draft_rows, [(K_DOC.into(), "1".into(), "34050".into())]);
-        assert_eq!(receipts, ["docs.create_primary"]);
-        assert!(moves.is_empty());
+        assert_eq!(snap.doc_state, [("DRAFT".into(), 1, 34_050)]);
+        assert_eq!(draft_rows_star.len(), 1);
+        let (id, date, rev, ext_raw) = &draft_rows_star[0];
+        let ext: Value = serde_json::from_str(ext_raw)?;
+        assert_eq!(id, K_DOC);
+        assert_eq!(date, "2026-04-15");
+        assert_eq!(rev, "1");
+        assert_eq!(ext.pointer("/sellerTitle/number"), Some(&json!("K5K9-340")));
+        assert_eq!(ext["ocr_bbox_json"].as_array().map(Vec::len), Some(2));
+        assert_eq!(ext["resources"], two_line_resources());
+        assert_eq!(
+            snap.receipts
+                .iter()
+                .map(|(t, _)| t.as_str())
+                .collect::<Vec<_>>(),
+            ["docs.create_primary"]
+        );
+        assert!(snap.moves.is_empty());
     }
-    Ok(())
+    Ok(snap)
 }
 
 #[tokio::test]
@@ -494,15 +586,32 @@ async fn k9_separate_databases_before_commit_after_commit_and_rollback_copies() 
     db_a.reopen().await?;
     assert_draft_zero_moves(&db_a).await?;
 
-    // Copy database BEFORE write for rollback proof (stop boundary query_only=ON + pre-fix 59a8f6a1 SQL).
+    // Copy database AND its external authority seal BEFORE write for rollback proof
+    // (stop boundary query_only=ON + pre-fix 59a8f6a1 SQL).
+    let pre_write_snapshot = capture_snapshot(&db_a).await?;
     db_a.close().await?;
     let pre_write_copy = root_a.path().join("rollback-before-write");
+    let pre_write_seal = root_a.path().join("seal-before-write");
     copy_dir_all(std::path::Path::new(&db_a.dir), &pre_write_copy)?;
-    let reader_before = open_copy(&pre_write_copy, &db_a.org, &db_a.seal).await?;
-    verify_prefix_59a8f6a1_reader_fenced(&reader_before, false).await?;
+    copy_dir_all(std::path::Path::new(&db_a.seal), &pre_write_seal)?;
+    let carry_over_dir = root_a.path().join("carry-over-target");
+    let carry_over_seal = root_a.path().join("seal-carry-over");
+    copy_dir_all(std::path::Path::new(&db_a.dir), &carry_over_dir)?;
+    copy_dir_all(std::path::Path::new(&db_a.seal), &carry_over_seal)?;
+    let pre_write_seal_str = pre_write_seal.to_string_lossy().into_owned();
+    let carry_over_seal_str = carry_over_seal.to_string_lossy().into_owned();
+    let reader_before = open_copy(&pre_write_copy, &db_a.org, &pre_write_seal_str)
+        .await
+        .map_err(|e| format!("open reader_before: {e:?}"))?;
+    let before_reader_snapshot = verify_prefix_59a8f6a1_reader_fenced(&reader_before, false)
+        .await
+        .map_err(|e| format!("verify reader_before: {e:?}"))?;
+    assert_eq!(before_reader_snapshot, pre_write_snapshot);
     // Drop read-only handle without toggling query_only OFF.
     drop(reader_before);
-    db_a = open_copy(std::path::Path::new(&db_a.dir), &db_a.org, &db_a.seal).await?;
+    db_a = open_copy(std::path::Path::new(&db_a.dir), &db_a.org, &db_a.seal)
+        .await
+        .map_err(|e| format!("reopen db_a: {e:?}"))?;
 
     // Pending doc stays visible; foreign receipt cannot clear it; retry same frozen request succeeds once.
     let mut resumed_a = PendingPosts::resume_scoped(&scope_a, &std::fs::read_to_string(&cp_a)?)?;
@@ -556,12 +665,172 @@ async fn k9_separate_databases_before_commit_after_commit_and_rollback_copies() 
     assert_posted_once(&db_b).await?;
 
     // Copy database AFTER write for rollback proof (query_only=ON fence + pre-fix 59a8f6a1 SQL confirms accepted 34050).
+    let post_write_snapshot = capture_snapshot(&db_b).await?;
+    let post_cmd_b =
+        PendingPosts::resume_scoped(&scope_b, &std::fs::read_to_string(&cp_b)?)?.command(&id)?;
     db_b.close().await?;
     let post_write_copy = root_b.path().join("rollback-after-write");
+    let post_write_seal = root_b.path().join("seal-after-write");
     copy_dir_all(std::path::Path::new(&db_b.dir), &post_write_copy)?;
-    let reader_after = open_copy(&post_write_copy, &db_b.org, &db_b.seal).await?;
-    verify_prefix_59a8f6a1_reader_fenced(&reader_after, true).await?;
+    copy_dir_all(std::path::Path::new(&db_b.seal), &post_write_seal)?;
+    let post_write_seal_str = post_write_seal.to_string_lossy().into_owned();
+    let reader_after = open_copy(&post_write_copy, &db_b.org, &post_write_seal_str)
+        .await
+        .map_err(|e| format!("open reader_after: {e:?}"))?;
+    let after_reader_snapshot = verify_prefix_59a8f6a1_reader_fenced(&reader_after, true)
+        .await
+        .map_err(|e| format!("verify reader_after: {e:?}"))?;
+    assert_eq!(after_reader_snapshot, post_write_snapshot);
     // Drop read-only handle without toggling query_only OFF.
     drop(reader_after);
+
+    // Switch back to pre-write DB copy and carry forward the accepted POSTED change before serving reads.
+    let reader_target_before = open_copy(&carry_over_dir, &db_a.org, &carry_over_seal_str)
+        .await
+        .map_err(|e| format!("open reader_target_before: {e:?}"))?;
+    let initial_target = verify_prefix_59a8f6a1_reader_fenced(&reader_target_before, false)
+        .await
+        .map_err(|e| format!("verify reader_target_before: {e:?}"))?;
+    assert_eq!(initial_target, pre_write_snapshot);
+    drop(reader_target_before);
+
+    let mut carry_over = open_copy(&carry_over_dir, &db_a.org, &carry_over_seal_str)
+        .await
+        .map_err(|e| format!("open carry_over: {e:?}"))?;
+    {
+        let (_, bus_co, _, ctx_co) = carry_over.handle().settlement_ports();
+        let mut ctx_co = ctx_co?;
+        ctx_co.correlation_id =
+            CommandReceiptId::parse(post_key_b.strip_prefix("post-").ok_or("post prefix")?)?;
+        let carried = bus_co
+            .dispatch(&ctx_co, post_cmd_b)
+            .await
+            .map_err(|e| format!("dispatch carry_over: {e:?}"))?;
+        assert!(!carried.idempotency_replayed);
+    }
+    carry_over
+        .reopen()
+        .await
+        .map_err(|e| format!("reopen carry_over: {e:?}"))?;
+    let carried_snapshot = verify_prefix_59a8f6a1_reader_fenced(&carry_over, true)
+        .await
+        .map_err(|e| format!("verify carry_over: {e:?}"))?;
+    assert_eq!(carried_snapshot.doc_state, post_write_snapshot.doc_state);
+    assert_eq!(
+        carried_snapshot.economic_date,
+        post_write_snapshot.economic_date
+    );
+    assert_eq!(carried_snapshot.number, post_write_snapshot.number);
+    assert_eq!(carried_snapshot.lines, post_write_snapshot.lines);
+    assert_eq!(carried_snapshot.resources, post_write_snapshot.resources);
+    assert_eq!(carried_snapshot.moves, post_write_snapshot.moves);
+    assert_eq!(
+        carried_snapshot
+            .receipts
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .collect::<Vec<_>>(),
+        ["docs.create_primary", "docs.post_primary"]
+    );
+    assert_eq!(carried_snapshot.receipts[1].1, post_key_b);
+    drop(carry_over);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reader_59a8f6a1_enforces_direction_and_sensitive_journal_filters() -> Res {
+    use aifina_testkit::journal_fixture::{
+        CASH_VERSION, JournalFixture, RECEIVABLE_VERSION, cash_and_receivable_accounts,
+    };
+    let (_root, h, _scope) = start_isolated("59a8f6a1-journal-access").await?;
+    let id = DocumentId::parse(K_DOC)?;
+    h.send(Call::new(
+        "docs.create_primary",
+        CREATE_KEY,
+        two_line_create_payload(),
+    ))
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let item = read_draft_page(&h).await?;
+    let post_key = item["idempotencyKey"]
+        .as_str()
+        .ok_or("post key")?
+        .to_owned();
+    let post_cmd = aifina_ports::CommandEnvelope {
+        command_key: "docs.post_primary".into(),
+        idempotency_key: post_key.clone(),
+        payload: json!({"docId": K_DOC, "expectedDraftRevision": 1, "resources": two_line_resources()}),
+    };
+    let entry_id = "jrn_00000000000000000000000051";
+    {
+        let (host, bus, _, ctx) = h.handle().settlement_ports();
+        let mut ctx = ctx?;
+        ctx.correlation_id =
+            CommandReceiptId::parse(post_key.strip_prefix("post-").ok_or("post prefix")?)?;
+        bus.dispatch(&ctx, post_cmd).await?;
+        let tx = host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        conn.execute_batch(&cash_and_receivable_accounts(h.org.as_str(), "RUB"))?;
+        let mut fx = JournalFixture::new(
+            h.org.as_str(),
+            "usr_chief_1",
+            entry_id,
+            "2026-04-15",
+            CASH_VERSION,
+            RECEIVABLE_VERSION,
+        );
+        fx.document = Some(id);
+        fx.amount = 34_050;
+        fx.sensitive = true;
+        conn.execute_batch(&fx.sql()?.complete())?;
+        tx.commit()?;
+    }
+
+    let (host, _, reads, ctx) = h.handle().settlement_ports();
+    let base_ctx = ctx?;
+    let req = QueryRequest {
+        view_key: "docs.workbench.journal".into(),
+        filters: json!({"id": K_DOC}),
+        cursor: None,
+        limit: 1,
+    };
+
+    // Live SemanticQuery parity with 59a8f6a1 SQL access gates.
+    let mut denied_dir_ctx = base_ctx.clone();
+    denied_dir_ctx.visible_direction_ids = DENIED_DIR.into();
+    denied_dir_ctx.read_sensitive = true;
+    assert_eq!(
+        reads.execute(&denied_dir_ctx, req.clone()).await?.data,
+        json!({"journalEntryId": null})
+    );
+    let mut non_sensitive_ctx = base_ctx.clone();
+    non_sensitive_ctx.read_sensitive = false;
+    assert_eq!(
+        reads.execute(&non_sensitive_ctx, req.clone()).await?.data,
+        json!({"journalEntryId": null})
+    );
+    let mut allowed_ctx = base_ctx.clone();
+    allowed_ctx.read_sensitive = true;
+    assert_eq!(
+        reads.execute(&allowed_ctx, req).await?.data,
+        json!({"journalEntryId": entry_id})
+    );
+
+    // Exact 59a8f6a1 SQL under PRAGMA query_only = ON enforces identical gates.
+    let tx = host.begin_immediate_write().await?;
+    let conn = tx.conn()?;
+    conn.execute_batch("PRAGMA query_only = ON;")?;
+    let query = |dirs: &str, sensitive: i64| -> Res<Vec<String>> {
+        Ok(conn
+            .prepare(SQL_59A8F6A1_JOURNAL)?
+            .query_map(
+                rusqlite::params![h.org.as_str(), K_DOC, dirs, sensitive],
+                |r| r.get(0),
+            )?
+            .collect::<Result<_, _>>()?)
+    };
+    assert!(query(DENIED_DIR, 1)?.is_empty());
+    assert!(query("*", 0)?.is_empty());
+    assert_eq!(query("*", 1)?, [entry_id]);
     Ok(())
 }

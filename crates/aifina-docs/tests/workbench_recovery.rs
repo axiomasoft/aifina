@@ -723,3 +723,230 @@ fn scoped_create_intent_freezes_body_and_isolates_profile_db_actor()
     );
     Ok(())
 }
+
+#[test]
+fn legacy_c6da9e8d_v2_checkpoints_block_auto_replay_and_reconcile_for_owner()
+-> Result<(), Box<dyn std::error::Error>> {
+    use aifina_core::{canonicalize_jcs_string, jcs_sha256_hex};
+    use aifina_docs::workbench::IntentScope;
+    let org = OrgId::parse(ORG)?;
+    let a = DocumentId::parse(A)?;
+    let scope = IntentScope::new(
+        "desktop-sqlite",
+        "db-primary-01",
+        org.clone(),
+        "usr_chief_1",
+    )?;
+    let foreign_scope = IntentScope::new(
+        "desktop-sqlite",
+        "db-primary-01",
+        org.clone(),
+        "usr_chief_2",
+    )?;
+    let post_cmd_id = "cmd_00000000000000000000000041";
+    let post_key = format!("post-{post_cmd_id}");
+    let post_edit = two_line_receipt_edit(ORG, A, post_cmd_id, "24050", 1);
+    let post_payload = json!({
+        "docId": A,
+        "expectedDraftRevision": 1,
+        "resources": post_edit.draft()["resources"],
+    });
+    let post_body = canonicalize_jcs_string(&post_payload)?;
+    let post_req_digest = jcs_sha256_hex(&("docs.post_primary", ORG, &post_key, &post_body))?;
+    // Exact c6da9e8d formula: NO scope in intentDigest and NO scopeDigest on envelope.
+    let legacy_post_digest =
+        jcs_sha256_hex(&("docs.post_primary", ORG, &post_req_digest, &post_edit))?;
+
+    let create_key = "create-34050-c6da9e8d";
+    let create_body = two_line_create_payload(A, 24_050);
+    let create_body_jcs = canonicalize_jcs_string(&create_body)?;
+    let create_req_digest =
+        jcs_sha256_hex(&("docs.create_primary", ORG, create_key, &create_body_jcs))?;
+    // Exact c6da9e8d formula: NO scope in intentDigest and NO scopeDigest on envelope.
+    let legacy_create_digest = jcs_sha256_hex(&(
+        "docs.create_primary",
+        ORG,
+        &a,
+        create_key,
+        &create_req_digest,
+        &create_body_jcs,
+        Some(1_u32),
+        [0_u32, 5_u32],
+    ))?;
+
+    let c6da9e8d_env = json!({
+        "version": 2,
+        "scope": scope,
+        "pending": {
+            (A): {
+                "binding": {
+                    "aggregateId": A,
+                    "orgId": ORG,
+                    "revision": 1,
+                    "requestDigest": post_req_digest,
+                },
+                "edit": post_edit,
+                "intentDigest": legacy_post_digest,
+            }
+        },
+        "createIntents": {
+            (A): {
+                "aggregateId": A,
+                "orgId": ORG,
+                "idempotencyKey": create_key,
+                "requestDigest": create_req_digest,
+                "bodyJcs": create_body_jcs,
+                "ocrIndex": 1,
+                "selection": [0, 5],
+                "intentDigest": legacy_create_digest,
+            }
+        }
+    });
+    let intact_raw = serde_json::to_string(&c6da9e8d_env)?;
+
+    // 1. Intact c6da9e8d scoped snapshot refuses unscoped resume and foreign scope.
+    assert_eq!(
+        PendingPosts::resume(&org, &intact_raw)
+            .err()
+            .ok_or("unscoped resume must refuse intact c6da9e8d scoped checkpoint")?
+            .status,
+        403
+    );
+    assert_eq!(
+        PendingPosts::resume_scoped(&foreign_scope, &intact_raw)
+            .err()
+            .ok_or("foreign scope must be denied")?
+            .status,
+        403
+    );
+
+    // 2. Stripping `scope` from c6da9e8d snapshot fails resume_scoped (403) and blocks
+    //    automatic replay in resume() (409 until owner reconciliation).
+    let mut stripped_val = c6da9e8d_env.clone();
+    stripped_val.as_object_mut().ok_or("obj")?.remove("scope");
+    let stripped_raw = serde_json::to_string(&stripped_val)?;
+    assert_eq!(
+        PendingPosts::resume_scoped(&scope, &stripped_raw)
+            .err()
+            .ok_or("stripped c6da9e8d must fail resume_scoped")?
+            .status,
+        403
+    );
+    let stripped_q = PendingPosts::resume(&org, &stripped_raw)?;
+    assert!(stripped_q.needs_reconciliation(&a));
+    assert!(stripped_q.create_needs_reconciliation(&a));
+    assert_eq!(
+        stripped_q
+            .command(&a)
+            .err()
+            .ok_or("stripped POST must not auto-replay")?
+            .status,
+        409
+    );
+    assert_eq!(
+        stripped_q
+            .create_command(&a)
+            .err()
+            .ok_or("stripped CREATE must not auto-replay")?
+            .status,
+        409
+    );
+
+    // 3. Tampered c6da9e8d payload (24050 -> 23550) is rejected with 409 in both paths.
+    let tampered_raw = intact_raw.replace("24050", "23550");
+    assert_eq!(
+        PendingPosts::resume_scoped(&scope, &tampered_raw)
+            .err()
+            .ok_or("tampered c6da9e8d scoped snapshot must fail")?
+            .status,
+        409
+    );
+    let tampered_stripped_raw = stripped_raw.replace("24050", "23550");
+    assert_eq!(
+        PendingPosts::resume(&org, &tampered_stripped_raw)
+            .err()
+            .ok_or("tampered stripped c6da9e8d snapshot must fail")?
+            .status,
+        409
+    );
+
+    // 4. Forged scope.actorId inside c6da9e8d snapshot cannot auto-replay.
+    let mut forged_val = c6da9e8d_env.clone();
+    forged_val["scope"]["actorId"] = json!("usr_chief_2");
+    let forged_q =
+        PendingPosts::resume_scoped(&foreign_scope, &serde_json::to_string(&forged_val)?)?;
+    assert!(forged_q.needs_reconciliation(&a));
+    assert!(forged_q.create_needs_reconciliation(&a));
+    assert_eq!(forged_q.command(&a).err().ok_or("forged POST")?.status, 409);
+    assert_eq!(
+        forged_q
+            .create_command(&a)
+            .err()
+            .ok_or("forged CREATE")?
+            .status,
+        409
+    );
+
+    // 5. Legitimate owner loads intact c6da9e8d scoped snapshot, reconciles both POST and
+    //    CREATE against authoritative owner records, and upgrades to v2 with scopeDigest.
+    let mut owner_q = PendingPosts::resume_scoped(&scope, &intact_raw)?;
+    assert!(owner_q.needs_reconciliation(&a));
+    assert!(owner_q.create_needs_reconciliation(&a));
+    assert_eq!(owner_q.command(&a).err().ok_or("blocked POST")?.status, 409);
+    assert_eq!(
+        owner_q
+            .create_command(&a)
+            .err()
+            .ok_or("blocked CREATE")?
+            .status,
+        409
+    );
+    let wrong_owner_draft = two_line_receipt_edit(ORG, A, post_cmd_id, "23550", 1)
+        .draft()
+        .clone();
+    assert_eq!(
+        owner_q
+            .reconcile_legacy(&a, &wrong_owner_draft)
+            .err()
+            .ok_or("wrong owner POST draft must fail")?
+            .status,
+        409
+    );
+    assert_eq!(
+        owner_q
+            .reconcile_legacy_create(&a, &two_line_create_payload(A, 23_550))
+            .err()
+            .ok_or("wrong owner CREATE payload must fail")?
+            .status,
+        409
+    );
+    owner_q.reconcile_legacy(&a, post_edit.draft())?;
+    owner_q.reconcile_legacy_create(&a, &create_body)?;
+    assert!(!owner_q.needs_reconciliation(&a));
+    assert!(!owner_q.create_needs_reconciliation(&a));
+    assert_eq!(owner_q.command(&a)?.idempotency_key, post_key);
+    assert_eq!(owner_q.create_command(&a)?.idempotency_key, create_key);
+
+    // Re-saved checkpoint now carries scopeDigest and scope-bound intentDigests.
+    let upgraded_raw = owner_q.checkpoint()?;
+    let upgraded_val: serde_json::Value = serde_json::from_str(&upgraded_raw)?;
+    assert!(upgraded_val.get("scopeDigest").is_some());
+    let upgraded_q = PendingPosts::resume_scoped(&scope, &upgraded_raw)?;
+    assert!(!upgraded_q.needs_reconciliation(&a));
+    assert!(!upgraded_q.create_needs_reconciliation(&a));
+    assert_eq!(upgraded_q.command(&a)?.idempotency_key, post_key);
+    assert_eq!(upgraded_q.create_command(&a)?.idempotency_key, create_key);
+    // Stripping scope + scopeDigest from upgraded checkpoint now fails immediately with 409.
+    let mut upgraded_stripped = upgraded_val;
+    let obj = upgraded_stripped.as_object_mut().ok_or("obj")?;
+    obj.remove("scope");
+    obj.remove("scopeDigest");
+    assert_eq!(
+        PendingPosts::resume(&org, &serde_json::to_string(&upgraded_stripped)?)
+            .err()
+            .ok_or("stripped upgraded snapshot must fail digest check")?
+            .status,
+        409
+    );
+    Ok(())
+}

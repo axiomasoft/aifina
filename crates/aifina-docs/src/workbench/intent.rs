@@ -192,11 +192,27 @@ impl CreateIntent {
         }
     }
 
+    pub(super) fn compute_unscoped_v2_digest(&self, org: &OrgId) -> Result<String, ProblemDetails> {
+        jcs_sha256_hex(&(
+            "aifina.create.unscoped.v3",
+            org,
+            &self.aggregate_id,
+            &self.idempotency_key,
+            &self.request_digest,
+            &self.body_jcs,
+            self.ocr_index,
+            self.selection,
+        ))
+        .map_err(invalid)
+    }
+
     pub(super) fn verify(
         &mut self,
         id: &DocumentId,
         org: &OrgId,
         scope: Option<&IntentScope>,
+        env_version: u32,
+        force_reconcile: bool,
     ) -> Result<(), ProblemDetails> {
         if self.org_id != *org {
             return Err(
@@ -227,10 +243,27 @@ impl CreateIntent {
         }
         match &self.intent_digest {
             Some(expected) => {
-                if self.compute_digest(org, scope)? != *expected {
-                    return Err(key_conflict("Stored create intent does not match digest"));
+                if scope.is_none() && env_version == 2 {
+                    if *expected == self.compute_unscoped_v2_digest(org)? {
+                        self.needs_reconciliation = false;
+                    } else if *expected == self.compute_digest(org, None)? {
+                        // Ambiguous legacy c6da9e8d v2 digest (may have had scope stripped).
+                        self.needs_reconciliation = true;
+                    } else {
+                        return Err(key_conflict("Stored create intent does not match digest"));
+                    }
+                } else {
+                    let current = self.compute_digest(org, scope)?;
+                    let valid = if force_reconcile && scope.is_some() {
+                        *expected == current || *expected == self.compute_digest(org, None)?
+                    } else {
+                        *expected == current
+                    };
+                    if !valid {
+                        return Err(key_conflict("Stored create intent does not match digest"));
+                    }
+                    self.needs_reconciliation = force_reconcile;
                 }
-                self.needs_reconciliation = false;
             }
             None => {
                 self.needs_reconciliation = true;
