@@ -203,6 +203,36 @@ impl BudgetLimitPool {
         Ok(())
     }
 
+    /// Atomically reduce both request and execution reserves by one settled debit
+    /// and transfer that amount into `executed`. Leaves all counters untouched on error.
+    pub fn settle_both(&mut self, amount: Money) -> Result<(), ProblemDetails> {
+        self.validate_amount(amount)?;
+        if amount.minor > self.request_reserved.minor {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_reserve_insufficient",
+                "Settlement exceeds request reserved balance",
+            )
+            .with_status(409));
+        }
+        if amount.minor > self.execution_reserved.minor {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_reserve_insufficient",
+                "Settlement exceeds execution reserved balance",
+            )
+            .with_status(409));
+        }
+        let next_request = self.request_reserved.checked_sub(amount).map_err(invalid)?;
+        let next_execution = self
+            .execution_reserved
+            .checked_sub(amount)
+            .map_err(invalid)?;
+        let next_executed = self.executed.checked_add(amount).map_err(invalid)?;
+        self.request_reserved = next_request;
+        self.execution_reserved = next_execution;
+        self.executed = next_executed;
+        Ok(())
+    }
+
     fn validate_amount(&self, amount: Money) -> Result<(), ProblemDetails> {
         if amount.minor <= 0 {
             return Err(invalid("Amount must be positive and match budget currency"));

@@ -8,7 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use aifina_core::{ActorId, ActorKind, Money, PaymentId, ProblemDetails};
+use aifina_core::{ActorId, ActorKind, Money, PaymentId, PrefixedUlid, ProblemDetails};
+use aifina_ports::BankStatementEntryStatus;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -26,6 +27,10 @@ pub enum HandoffOutcome {
     EscalatedBlocking,
     /// Confirmed queued with an external job ID; awaiting final bank answer.
     Queued,
+    /// Part of the reservation was settled by a confirmed bank debit; remainder stays open.
+    PartiallySettled,
+    /// Full reservation amount was settled by confirmed bank debit(s).
+    Settled,
     /// Queue response dropped or permit expired after reservation; reserve remains locked.
     UnknownOutcome,
     /// Verified final bank rejection; unused execution reserve released exactly once.
@@ -89,12 +94,38 @@ pub struct HandoffRecord {
     pub reconcile_required: bool,
 }
 
+/// Receipt returned when applying (or replaying) a bank debit settlement across both reserves.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettlementReceipt {
+    /// Attempt key whose reservation was settled.
+    pub attempt_key: String,
+    /// Bank statement row ID consumed by this settlement.
+    pub statement_row_id: PrefixedUlid,
+    /// True when the same settled debit was replayed with zero balance changes.
+    pub replayed: bool,
+    /// Settled debit amount in minor units.
+    pub amount: Money,
+    /// Remaining open amount on this handoff attempt.
+    pub open_amount: Money,
+    /// Total request-stage reserve after this operation.
+    pub request_reserved_after: Money,
+    /// Total execution-stage reserve after this operation.
+    pub execution_reserved_after: Money,
+    /// Total executed amount after this operation.
+    pub executed_after: Money,
+    /// Resulting handoff outcome.
+    pub outcome: HandoffOutcome,
+}
+
 /// Guards execution-limit reservations and handoff transitions on top of [`BudgetLimitPool`].
 #[derive(Clone, Debug)]
 pub struct ExecutionLimitGuard {
     pool: BudgetLimitPool,
     records: BTreeMap<String, HandoffRecord>,
     active_by_order: BTreeMap<String, String>,
+    settled_by_attempt: BTreeMap<String, Money>,
+    debit_allocations: BTreeMap<String, (String, Money)>,
 }
 
 impl ExecutionLimitGuard {
@@ -104,6 +135,8 @@ impl ExecutionLimitGuard {
             pool,
             records: BTreeMap::new(),
             active_by_order: BTreeMap::new(),
+            settled_by_attempt: BTreeMap::new(),
+            debit_allocations: BTreeMap::new(),
         }
     }
 
@@ -344,5 +377,145 @@ impl ExecutionLimitGuard {
         rec.reason = Some(reason);
         rec.reconcile_required = false;
         Ok(rec.clone())
+    }
+
+    /// Return the amount settled so far for a handoff attempt, or `None` if unknown.
+    pub fn settled_amount(&self, attempt_key: &str) -> Option<Money> {
+        let rec = self.records.get(attempt_key)?;
+        Some(
+            self.settled_by_attempt
+                .get(attempt_key)
+                .copied()
+                .unwrap_or_else(|| Money::zero(rec.amount.currency)),
+        )
+    }
+
+    /// Return the `(attempt_key, amount)` allocated to a bank statement row, if any.
+    pub fn debit_allocation(&self, statement_row_id: &PrefixedUlid) -> Option<(&str, Money)> {
+        self.debit_allocations
+            .get(statement_row_id.as_str())
+            .map(|(k, m)| (k.as_str(), *m))
+    }
+
+    /// Settle one confirmed bank debit against both the request and execution reserves.
+    ///
+    /// - Replaying the same `statement_row_id` for the same attempt with the same `amount`
+    ///   is a no-op (`replayed: true`).
+    /// - Non-settled statuses (e.g. `PendingHold`) fail closed without mutating reserves.
+    /// - Reusing a `statement_row_id` for another attempt or with a different amount fails with 409.
+    pub fn settle_debit(
+        &mut self,
+        attempt_key: &str,
+        statement_row_id: &PrefixedUlid,
+        status: BankStatementEntryStatus,
+        amount: Money,
+    ) -> Result<SettlementReceipt, ProblemDetails> {
+        if status != BankStatementEntryStatus::PostedSettled {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.debit_not_settled",
+                "Only a confirmed settled bank debit may reduce reserves",
+            )
+            .with_status(409));
+        }
+        let rec = self.records.get(attempt_key).ok_or_else(|| {
+            ProblemDetails::from_code("aifina.treasury.handoff_not_found", "Unknown attempt key")
+                .with_status(404)
+        })?;
+        let attempt_amount = rec.amount;
+        let current_outcome = rec.outcome;
+        let order_key = rec.order_id.to_string();
+
+        if let Some((owner_attempt, prior_amount)) =
+            self.debit_allocations.get(statement_row_id.as_str())
+        {
+            if owner_attempt != attempt_key {
+                return Err(ProblemDetails::from_code(
+                    "aifina.treasury.debit_already_allocated",
+                    "Statement debit is already allocated to another attempt",
+                )
+                .with_status(409));
+            }
+            if *prior_amount != amount {
+                return Err(ProblemDetails::from_code(
+                    "aifina.idempotency.payload_mismatch",
+                    "Statement debit replay carries a conflicting amount",
+                )
+                .with_status(409));
+            }
+            let settled_total = self
+                .settled_by_attempt
+                .get(attempt_key)
+                .copied()
+                .unwrap_or_else(|| Money::zero(attempt_amount.currency));
+            let open_amount = attempt_amount.checked_sub(settled_total).map_err(invalid)?;
+            let (req_res, _, exec_res, executed, _) = self.balances();
+            return Ok(SettlementReceipt {
+                attempt_key: attempt_key.to_owned(),
+                statement_row_id: statement_row_id.clone(),
+                replayed: true,
+                amount,
+                open_amount,
+                request_reserved_after: req_res,
+                execution_reserved_after: exec_res,
+                executed_after: executed,
+                outcome: current_outcome,
+            });
+        }
+
+        if !matches!(
+            current_outcome,
+            HandoffOutcome::Queued | HandoffOutcome::PartiallySettled
+        ) {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.handoff_state_conflict",
+                "Cannot settle debit unless handoff is confirmed queued",
+            )
+            .with_status(409));
+        }
+
+        let already_settled = self
+            .settled_by_attempt
+            .get(attempt_key)
+            .copied()
+            .unwrap_or_else(|| Money::zero(attempt_amount.currency));
+        let next_settled = already_settled.checked_add(amount).map_err(invalid)?;
+        if next_settled.minor > attempt_amount.minor {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.settlement_exceeds_attempt",
+                "Settled amount exceeds the reserved handoff amount",
+            )
+            .with_status(409));
+        }
+
+        self.pool.settle_both(amount)?;
+        self.debit_allocations.insert(
+            statement_row_id.to_string(),
+            (attempt_key.to_owned(), amount),
+        );
+        self.settled_by_attempt
+            .insert(attempt_key.to_owned(), next_settled);
+        let open_amount = attempt_amount.checked_sub(next_settled).map_err(invalid)?;
+        let next_outcome = if open_amount.minor == 0 {
+            self.active_by_order.remove(&order_key);
+            HandoffOutcome::Settled
+        } else {
+            HandoffOutcome::PartiallySettled
+        };
+        if let Some(rec) = self.records.get_mut(attempt_key) {
+            rec.outcome = next_outcome;
+            rec.reconcile_required = false;
+        }
+        let (req_res, _, exec_res, executed, _) = self.balances();
+        Ok(SettlementReceipt {
+            attempt_key: attempt_key.to_owned(),
+            statement_row_id: statement_row_id.clone(),
+            replayed: false,
+            amount,
+            open_amount,
+            request_reserved_after: req_res,
+            execution_reserved_after: exec_res,
+            executed_after: executed,
+            outcome: next_outcome,
+        })
     }
 }

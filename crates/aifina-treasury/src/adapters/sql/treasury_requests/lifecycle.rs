@@ -113,6 +113,9 @@ pub(super) async fn apply(
     let org = ctx.org_id.as_str();
     db.lock_entity(org, id.as_str()).await?;
     let (mut req, mut budget, _) = load(db, ctx, &id).await?;
+    let mut settled_ref = None;
+    let mut settle_delta_minor: i64 = 0;
+    let mut counter_after: Option<(Money, Money, Money)> = None;
     if let Some(tx) = statement {
         db.lock_entity(org, tx.as_str()).await?;
         let rows = query_text_rows(
@@ -164,7 +167,23 @@ pub(super) async fn apply(
                 "Expected a settled debit to the approved beneficiary",
             ));
         }
+        let paid_before = req.paid();
         req.settle(&mut budget, &movement)?;
+        settle_delta_minor = req
+            .paid()
+            .minor
+            .checked_sub(paid_before.minor)
+            .ok_or_else(|| invalid("Settlement delta underflow"))?;
+        counter_after = settle_dual_counter(
+            db,
+            org,
+            req.draft().limit_id.as_str(),
+            req.draft().amount.currency,
+            settle_delta_minor,
+            now,
+        )
+        .await?;
+        settled_ref = Some(tx);
     } else {
         let in_flight = query_text_rows(
             db,
@@ -178,37 +197,39 @@ pub(super) async fn apply(
         req.cancel(&mut budget)?;
     }
     let (reserved, consumed) = budget.balances();
-    if db
-        .execute(
-            "UPDATE trs_bdds_limit SET reserved_minor=$3,consumed_minor=$4 WHERE org_id=$1 AND id=$2",
-            vec![
-                org.into(),
-                req.draft().limit_id.as_str().into(),
-                reserved.minor.into(),
-                consumed.minor.into(),
-            ],
-        )
-        .await?
-        != 1
-    {
-        return Err(inaccessible());
-    }
     let state = json!(req.state());
-    if db
-        .execute(
-            "UPDATE trs_payment_request SET state=$3,paid_minor=$4,settled_rows_jcs=$5,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
-            vec![
-                org.into(),
-                id.as_str().into(),
-                state.as_str().ok_or_else(|| invalid("Invalid state"))?.into(),
-                req.paid().minor.into(),
-                encode(req.settled_rows())?.into(),
-            ],
-        )
-        .await?
-        != 1
-    {
-        return Err(inaccessible());
+    if settled_ref.is_none() || settle_delta_minor > 0 {
+        if db
+            .execute(
+                "UPDATE trs_bdds_limit SET reserved_minor=$3,consumed_minor=$4 WHERE org_id=$1 AND id=$2",
+                vec![
+                    org.into(),
+                    req.draft().limit_id.as_str().into(),
+                    reserved.minor.into(),
+                    consumed.minor.into(),
+                ],
+            )
+            .await?
+            != 1
+        {
+            return Err(inaccessible());
+        }
+        if db
+            .execute(
+                "UPDATE trs_payment_request SET state=$3,paid_minor=$4,settled_rows_jcs=$5,bec_quarantine_hold=0 WHERE org_id=$1 AND id=$2",
+                vec![
+                    org.into(),
+                    id.as_str().into(),
+                    state.as_str().ok_or_else(|| invalid("Invalid state"))?.into(),
+                    req.paid().minor.into(),
+                    encode(req.settled_rows())?.into(),
+                ],
+            )
+            .await?
+            != 1
+        {
+            return Err(inaccessible());
+        }
     }
     if let Some(reason) = cancel_reason.as_deref() {
         let mut audit = Audit::default();
@@ -230,7 +251,117 @@ pub(super) async fn apply(
             "reason": reason
         }));
     }
+    if let Some((req_res, exec_res, executed)) = counter_after {
+        let outstanding = req
+            .draft()
+            .amount
+            .checked_sub(req.paid())
+            .map_err(invalid)?;
+        return encode(&json!({
+            "aggregateId": id,
+            "status": state,
+            "paid": req.paid(),
+            "outstanding": outstanding,
+            "statementRef": settled_ref,
+            "replayed": settle_delta_minor == 0,
+            "requestReserved": req_res,
+            "executionReserved": exec_res,
+            "executed": executed
+        }));
+    }
     encode(&json!({"aggregateId":id,"status":state,"paid":req.paid()}))
+}
+
+async fn settle_dual_counter(
+    db: &mut impl TreasurySqlHost,
+    org: &str,
+    limit_id: &str,
+    currency: aifina_core::CurrencyCode,
+    delta_minor: i64,
+    now: i64,
+) -> Result<Option<(Money, Money, Money)>, ProblemDetails> {
+    let Some(row) = optional_row(
+        db,
+        "SELECT currency_code, split_status,
+         CAST(request_reserved_minor AS TEXT) AS request_reserved_minor,
+         CAST(execution_reserved_minor AS TEXT) AS execution_reserved_minor,
+         CAST(executed_minor AS TEXT) AS executed_minor
+         FROM trs_budget_counter WHERE org_id=$1 AND id=$2",
+        vec![org.into(), limit_id.into()],
+    )
+    .await?
+    .map(|r| r.to_text_map()) else {
+        return Ok(None);
+    };
+    if row.get("split_status").map(String::as_str) == Some("UNSPLIT_LEGACY_HOLD") {
+        return Err(ProblemDetails::from_code(
+            "aifina.treasury.budget_unsplit_legacy_hold",
+            "Budget line has unsplit legacy reserve and cannot settle split counters",
+        )
+        .with_status(409));
+    }
+    if row.get("currency_code").map(String::as_str) != Some(currency.as_str()) {
+        return Err(ProblemDetails::from_code(
+            "aifina.treasury.budget_currency_mismatch",
+            "Budget counter currency does not match payment request currency",
+        )
+        .with_status(422));
+    }
+    let req_res = parsed::<i64>(&row, "request_reserved_minor")?;
+    let exec_res = parsed::<i64>(&row, "execution_reserved_minor")?;
+    let executed = parsed::<i64>(&row, "executed_minor")?;
+    if delta_minor == 0 {
+        return Ok(Some((
+            Money::new(req_res, currency).map_err(invalid)?,
+            Money::new(exec_res, currency).map_err(invalid)?,
+            Money::new(executed, currency).map_err(invalid)?,
+        )));
+    }
+    if delta_minor > req_res {
+        return Err(ProblemDetails::from_code(
+            "aifina.treasury.budget_reserve_insufficient",
+            "Settlement exceeds request reserved balance",
+        )
+        .with_status(409));
+    }
+    if delta_minor > exec_res {
+        return Err(ProblemDetails::from_code(
+            "aifina.treasury.budget_reserve_insufficient",
+            "Settlement exceeds execution reserved balance",
+        )
+        .with_status(409));
+    }
+    let next_req = req_res
+        .checked_sub(delta_minor)
+        .ok_or_else(|| invalid("Request reserve underflow"))?;
+    let next_exec = exec_res
+        .checked_sub(delta_minor)
+        .ok_or_else(|| invalid("Execution reserve underflow"))?;
+    let next_executed = executed
+        .checked_add(delta_minor)
+        .ok_or_else(|| invalid("Executed balance overflow"))?;
+    if db
+        .execute(
+            "UPDATE trs_budget_counter SET request_reserved_minor=$3, execution_reserved_minor=$4, executed_minor=$5, updated_at_ms=$6 WHERE org_id=$1 AND id=$2",
+            vec![
+                org.into(),
+                limit_id.into(),
+                next_req.into(),
+                next_exec.into(),
+                next_executed.into(),
+                now.into(),
+            ],
+        )
+        .await?
+        != 1
+    {
+        return Err(inaccessible());
+    }
+    Ok(Some((
+        Money::new(next_req, currency).map_err(invalid)?,
+        Money::new(next_exec, currency).map_err(invalid)?,
+        Money::new(next_executed, currency).map_err(invalid)?,
+    )))
 }
 
 pub(super) async fn batch(

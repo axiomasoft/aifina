@@ -252,6 +252,9 @@ impl DualDbSqlTx for LedgerHost {
             }
             return Ok(vec![sql_row(pairs)]);
         }
+        if sql.contains("FROM trs_budget_counter") {
+            return Ok(Vec::new());
+        }
         Err(err(format!("unexpected query_rows SQL: {sql}")))
     }
 
