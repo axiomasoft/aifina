@@ -41,6 +41,123 @@ impl BankWorkStore for SqliteBankStore {
                 .await
         })
     }
+
+    fn load_handoff_state<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async move {
+            let org_id = ctx.org_id.as_str().to_owned();
+            self.0
+                .with_reader(move |conn| {
+                    let exists: bool = conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='bnk_draft_handoff_state')",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(false);
+                    if !exists {
+                        return Ok(None);
+                    }
+                    let mut stmt = conn
+                        .prepare("SELECT state_jcs FROM bnk_draft_handoff_state WHERE org_id=?1")
+                        .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?;
+                    let mut rows = stmt
+                        .query([&org_id])
+                        .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?;
+                    let row = rows
+                        .next()
+                        .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?;
+                    match row {
+                        Some(r) => Ok(Some(
+                            r.get::<_, String>(0)
+                                .map_err(|e| crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string()))?,
+                        )),
+                        None => Ok(None),
+                    }
+                })
+                .await
+                .map_err(|e| failure(e.to_string()))
+        })
+    }
+
+    fn save_handoff_state<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        state_jcs: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let org_id = ctx.org_id.as_str().to_owned();
+            let payload = state_jcs.to_owned();
+            let tx = self
+                .0
+                .begin_immediate_write()
+                .await
+                .map_err(|e| failure(e.to_string()))?;
+            let conn = tx.conn().map_err(|e| failure(e.to_string()))?;
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS bnk_draft_handoff_state (
+                    org_id TEXT PRIMARY KEY COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+                    state_jcs TEXT NOT NULL COLLATE BINARY CHECK (json_valid(state_jcs) = 1),
+                    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+                ) STRICT;",
+            )
+            .map_err(failure)?;
+            conn.execute(
+                "INSERT INTO bnk_draft_handoff_state (org_id, state_jcs) VALUES (?1, ?2)
+                 ON CONFLICT(org_id) DO UPDATE SET state_jcs = excluded.state_jcs",
+                [org_id.as_str(), payload.as_str()],
+            )
+            .map_err(failure)?;
+            tx.commit().map_err(|e| failure(e.to_string()))?;
+            Ok(())
+        })
+    }
+
+    fn find_draft_job<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        order_id: &'a aifina_core::PaymentId,
+    ) -> BoxFuture<'a, Result<Option<aifina_treasury::sync_worker::DraftJobRef>, ProblemDetails>>
+    {
+        Box::pin(async move {
+            let org_id = ctx.org_id.as_str().to_owned();
+            let id = order_id.as_str().to_owned();
+            self.0
+                .with_reader(move |conn| {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT id, request_key, state FROM bnk_sync_job
+                             WHERE org_id=?1 AND id=?2 AND job_kind='DRAFT'",
+                        )
+                        .map_err(|e| {
+                            crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                        })?;
+                    let mut rows = stmt.query([org_id.as_str(), id.as_str()]).map_err(|e| {
+                        crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                    })?;
+                    match rows.next().map_err(|e| {
+                        crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                    })? {
+                        Some(r) => Ok(Some(aifina_treasury::sync_worker::DraftJobRef {
+                            job_id: r.get::<_, String>(0).map_err(|e| {
+                                crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                            })?,
+                            request_key: r.get::<_, String>(1).map_err(|e| {
+                                crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                            })?,
+                            state: r.get::<_, String>(2).map_err(|e| {
+                                crate::standalone_db_opener::SqliteOpenError::Backend(e.to_string())
+                            })?,
+                        })),
+                        None => Ok(None),
+                    }
+                })
+                .await
+                .map_err(|e| failure(e.to_string()))
+        })
+    }
 }
 
 impl crate::engines::bank::statement::StatementStore for Transaction<'_> {

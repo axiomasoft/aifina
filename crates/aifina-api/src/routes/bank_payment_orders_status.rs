@@ -246,4 +246,72 @@ impl BankStatusJournal {
             .cloned()
             .unwrap_or_default()
     }
+
+    /// Export durable status-journal entries scoped to `org_id`.
+    pub(crate) fn export_org(&self, org_id: &OrgId) -> OrgStatusJournalSnapshot {
+        let org = org_id.as_str();
+        OrgStatusJournalSnapshot {
+            seen_events: self
+                .seen_events
+                .iter()
+                .filter(|(o, _, _)| o == org)
+                .map(|(_, ord, ev)| (ord.clone(), ev.clone()))
+                .collect(),
+            logs_by_order: self
+                .logs_by_order
+                .iter()
+                .filter(|((o, _), _)| o == org)
+                .map(|((_, ord), logs)| (ord.clone(), logs.clone()))
+                .collect(),
+            external_ref_by_job: self
+                .external_ref_by_job
+                .iter()
+                .filter(|((o, _), _)| o == org)
+                .map(|((_, job), ext)| (job.clone(), ext.clone()))
+                .collect(),
+            last_kind_by_order: self
+                .last_kind_by_order
+                .iter()
+                .filter(|((o, _), _)| o == org)
+                .map(|((_, ord), kind)| (ord.clone(), *kind))
+                .collect(),
+            reserve_owner_notified: self
+                .reserve_owner_notified
+                .iter()
+                .filter(|(o, _)| o == org)
+                .map(|(_, ord)| ord.clone())
+                .collect(),
+        }
+    }
+
+    /// Import durable status-journal entries scoped to `org_id`.
+    pub(crate) fn import_org(&mut self, org_id: &OrgId, snap: OrgStatusJournalSnapshot) {
+        let org = org_id.as_str().to_owned();
+        for (ord, ev) in snap.seen_events {
+            self.seen_events.insert((org.clone(), ord, ev));
+        }
+        for (ord, logs) in snap.logs_by_order {
+            self.logs_by_order.insert((org.clone(), ord), logs);
+        }
+        for (job, ext) in snap.external_ref_by_job {
+            self.external_ref_by_job.insert((org.clone(), job), ext);
+        }
+        for (ord, kind) in snap.last_kind_by_order {
+            self.last_kind_by_order.insert((org.clone(), ord), kind);
+        }
+        for ord in snap.reserve_owner_notified {
+            self.reserve_owner_notified.insert((org.clone(), ord));
+        }
+    }
+}
+
+/// Serializable per-org snapshot of [`BankStatusJournal`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrgStatusJournalSnapshot {
+    pub seen_events: Vec<(String, String)>,
+    pub logs_by_order: BTreeMap<String, Vec<BankResponseEvent>>,
+    pub external_ref_by_job: BTreeMap<String, String>,
+    pub last_kind_by_order: BTreeMap<String, BankResponseKind>,
+    pub reserve_owner_notified: Vec<String>,
 }

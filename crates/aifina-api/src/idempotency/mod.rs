@@ -386,6 +386,34 @@ impl IdempotencyCoordinator {
         }
     }
 
+    /// Replaces a `Completed` receipt's cached response with an error/unknown-outcome response
+    /// while preserving the request fingerprint so mismatched retries still fail with `409 fingerprint_mismatch`
+    /// and identical retries never receive a false `202 QUEUED`.
+    pub fn mark_completed_unknown_outcome(
+        &self,
+        org_id: &str,
+        command_key: &str,
+        idempotency_key: &str,
+        status_code: u16,
+        cached_response_jcs: String,
+    ) {
+        if let Ok(mut guard) = self.records.lock() {
+            let key = (
+                org_id.to_owned(),
+                command_key.to_owned(),
+                idempotency_key.to_owned(),
+            );
+            if let Some(rec) = guard.get_mut(&key) {
+                rec.state = ReceiptState::Completed {
+                    outcome: StoredReceiptOutcome::UnaryJson {
+                        status_code,
+                        cached_response_jcs,
+                    },
+                };
+            }
+        }
+    }
+
     /// Read-only inspection of the current receipt state (for B38 `action_result` recovery).
     #[must_use]
     pub fn inspect_state(

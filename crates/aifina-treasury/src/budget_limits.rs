@@ -17,7 +17,7 @@ pub enum BudgetKind {
 }
 
 /// Separate request and execution limits for a single budget line.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BudgetLimitPool {
     org_id: OrgId,
     kind: BudgetKind,

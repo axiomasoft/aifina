@@ -118,6 +118,144 @@ async fn save_order_and_preflight(
     Ok((id, payee, form.order))
 }
 
+async fn call_as_bearer(
+    app: &Router,
+    bearer: &str,
+    path: &str,
+    body: Option<&Value>,
+    key: &str,
+) -> Result<(u16, Vec<u8>), Error> {
+    let mut builder = if body.is_some() {
+        Request::post(path)
+    } else {
+        Request::get(path)
+    }
+    .header("Authorization", format!("Bearer {bearer}"))
+    .header("Content-Type", "application/json");
+    if !key.is_empty() {
+        builder = builder.header("Idempotency-Key", key);
+    }
+    let request = builder.body(Body::from(
+        body.map(canonicalize_jcs_bytes)
+            .transpose()?
+            .unwrap_or_default(),
+    ))?;
+    let r = app.clone().oneshot(request).await?;
+    Ok((
+        r.status().as_u16(),
+        r.into_body().collect().await?.to_bytes().to_vec(),
+    ))
+}
+
+async fn save_commercial_order_alt_payee(
+    f: &BankFixture,
+    number: &str,
+    amount_minor: i64,
+    now: i64,
+) -> Result<(PaymentId, PartyId, aifina_ports::ValidatedPaymentOrder58n), Error> {
+    let id = PaymentId::generate();
+    let payee = PartyId::generate();
+    let order = aifina_ports::ValidatedPaymentOrder58n {
+        order_id: id.clone().into(),
+        document_number: number.into(),
+        document_date: BusinessDate::parse("2026-12-08")?,
+        amount: rub(amount_minor),
+        payer_account20: "40702810200000000001".into(),
+        payee_account20: "40702810200000000001".into(),
+        payee_bik9: "044525225".into(),
+        payee_inn: "7707083893".into(),
+        payee_name: "Alternative Supplier LLC".into(),
+        purpose: "Commercial settlement".into(),
+        vat_code: "NONE".into(),
+        priority_58n: 5,
+    };
+    let mut form_val = serde_json::to_value(&order)?;
+    form_val["kind"] = json!("COMMERCIAL");
+    form_val["payerBic"] = json!("044525225");
+    form_val["22"] = json!("0");
+    form_val["24"] = json!("Commercial settlement");
+    let payload = json!({"accountId": f.account, "payeePartyId": payee, "form": form_val});
+    let (status, bytes) = call_with_key(
+        &f.app,
+        "/api/v1/bank/payment-orders",
+        Some(&payload),
+        "",
+        &format!("create-comm-order-{number}-0001"),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+    let dest = json!({"account": order.payee_account20, "bic": order.payee_bik9});
+    let dir = f
+        ._dir
+        .path()
+        .join("preflight")
+        .join(f.org.as_str())
+        .join(payee.as_str());
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("2026-12-08.json"),
+        canonicalize_jcs_bytes(&json!({
+            "orgId": f.org,
+            "payeeId": payee,
+            "paymentDate": order.document_date,
+            "observedAtMs": now * 1000,
+            "validUntilMs": (now + 300) * 1000,
+            "accountBlocked": false,
+            "redRisk": false,
+            "npdStatus": "NOT_APPLICABLE",
+            "activeInn": order.payee_inn,
+            "activeBic": order.payee_bik9,
+            "owned": dest,
+            "registered": dest,
+        }))?,
+    )?;
+    Ok((id, payee, order))
+}
+
+/// Construct a fresh `ApiState` + `Router` over the SAME `SqliteLifecycleHost`
+/// with empty in-memory `DraftHandoffCoordinator` and `IdempotencyCoordinator`.
+fn rebuild_app_over_same_host(f: &BankFixture, session: BearerSession) -> Result<Router, Error> {
+    let mut state = ApiState::new(ApiConfig::default(), Default::default());
+    let mut keys = aifina_licensing::TrustedKeyRing::empty();
+    keys.insert("tochka", f.sk.verifying_key());
+    let mut mfa_keys = aifina_licensing::TrustedKeyRing::empty();
+    mfa_keys.insert("operator-mfa", f.sk.verifying_key());
+    state.bank = Some(Arc::new(BankRuntime {
+        payment_mfa_keys: mfa_keys,
+        preflight_dir: f._dir.path().join("preflight"),
+        keys,
+        invalid_webhook_signatures: Default::default(),
+        store: f.store.clone(),
+        transport: Arc::new(Proxyma {
+            egress: f.gateway.clone(),
+            endpoint: "https://bank.test/proxyma".into(),
+            pin: "00".repeat(32),
+        }),
+    }));
+    state.command_bus = Arc::new(crate::authz_cqrs::AuthzCommandBus::new(
+        f.local.clone(),
+        state.authz.clone(),
+        None,
+        Arc::new(|| jiff::Timestamp::now().as_second()),
+    ));
+    state.semantic_query = f.local.clone();
+    state.authz.grant_role(
+        UserRoleAssignment {
+            id: "restarted-fixture".into(),
+            org_id: session.org_id.clone(),
+            user_id: session.actor_id.to_string(),
+            role_id: PersonaId::BankTreasuryOperator.builtin_role_key().into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "owner".into(),
+            grant_reason: "restart persistence verification".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
+    state.register_bearer_session("operator", session);
+    Ok(build_router(Arc::new(state)))
+}
+
 async fn count_rows(f: &BankFixture, table: &str) -> Result<i64, Error> {
     let tx = f.host.begin_immediate_write().await?;
     let sql = format!("SELECT count(*) FROM {table}");
@@ -149,6 +287,30 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
     assert_eq!(status, 200);
     let ctx = f.local.1.get().expect("tenant context");
 
+    let push_v1 = format!("/api/v1/bank/payment-orders/{order_v1}/push-draft");
+    let token_v1 = sign_mfa(
+        &f,
+        ctx,
+        &order_v1,
+        form_v1.amount,
+        &form_v1.payee_account20,
+        now,
+    )?;
+
+    // 0. Fail-closed: pushing an unapproved order without a bound approval/guard is rejected (409).
+    let (st, raw) = call_with_key(
+        &f.app,
+        &push_v1,
+        Some(&json!({"humanProofToken": token_v1, "orderVersion": 1})),
+        "",
+        "z136-unapproved-0001",
+    )
+    .await?;
+    let p: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 409, "{p}");
+    assert_eq!(p["code"], "aifina.treasury.approval_required");
+    assert_eq!(job_count(&f).await?, 0);
+
     let mut pool = BudgetLimitPool::new(
         f.org.clone(),
         BudgetKind::Bdds,
@@ -164,14 +326,14 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
     {
         let mut h = f.state.draft_handoffs.lock().expect("lock");
         h.register_guard(&guard_key, ExecutionLimitGuard::new(pool));
-        // Bind approval for old amount (2000000) and payee; then mutate approved version to simulate drift.
+        // Bind approval for changed amount (2100000) vs saved 2000000 -> stale approval!
         h.bind_order_approval(
             &guard_key,
             &f.org,
             &order_v1,
             ApprovedOrderVersion {
                 order_version: 1,
-                amount: rub(2_100_000), // differs from saved 2_000_000 -> stale approval!
+                amount: rub(2_100_000),
                 payee_account20: form_v1.payee_account20.clone(),
                 payee_verified: true,
                 approved: true,
@@ -182,15 +344,6 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
         );
     }
 
-    let push_v1 = format!("/api/v1/bank/payment-orders/{order_v1}/push-draft");
-    let token_v1 = sign_mfa(
-        &f,
-        ctx,
-        &order_v1,
-        form_v1.amount,
-        &form_v1.payee_account20,
-        now,
-    )?;
     // 1. Old approval mismatch on changed amount -> 409 approval_stale, 0 jobs.
     let (st, raw) = call_with_key(
         &f.app,
@@ -273,8 +426,18 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
         save_order_and_preflight(&f, "1362", 2_100_000, true, now).await?;
     {
         let mut h = f.state.draft_handoffs.lock().expect("lock");
-        // Confirm cancellation of old order v1 and link replacement v2.
+        // Confirm cancellation of old order v1 -> releases 2_000_000 request reserve EXACTLY ONCE.
         h.mark_order_cancelled(&f.org, &order_v1, Some(order_v2.clone()))?;
+        let (req_res, _, exec_res, executed, _) = h.guard(&guard_key).expect("guard").balances();
+        assert_eq!(
+            (req_res.minor, exec_res.minor, executed.minor),
+            (9_000_000, 1_000_000, 6_000_000)
+        );
+        // Replaying confirmed cancellation is a no-op (still 9_000_000, never double-released).
+        h.mark_order_cancelled(&f.org, &order_v1, Some(order_v2.clone()))?;
+        let (req_res_replay, _, _, _, _) = h.guard(&guard_key).expect("guard").balances();
+        assert_eq!(req_res_replay.minor, 9_000_000);
+
         h.bind_order_approval(
             &guard_key,
             &f.org,
@@ -354,6 +517,64 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
     )
     .await?;
     assert_eq!(st, 202, "{}", String::from_utf8_lossy(&raw));
+    let push_202: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(push_202["data"]["status"], "QUEUED");
+    assert_eq!(push_202["data"]["jobId"], json!(order_v2.as_str()));
+    assert_eq!(push_202["data"]["payment"], "unconfirmed");
+    assert_eq!(job_count(&f).await?, 1);
+
+    // 7. Recorded-key mismatch (B43a-BLK-03): reusing the recorded key with a valid MFA token
+    // for a different amount (2200000) and separately for a different payeeAccount20 -> 409, 0 new jobs.
+    let (order_alt_amt, _, form_alt_amt) =
+        save_order_and_preflight(&f, "1363", 2_200_000, true, now).await?;
+    let token_alt_amt = sign_mfa(
+        &f,
+        ctx,
+        &order_alt_amt,
+        form_alt_amt.amount,
+        &form_alt_amt.payee_account20,
+        now,
+    )?;
+    let (st, raw) = call_with_key(
+        &f.app,
+        &format!("/api/v1/bank/payment-orders/{order_alt_amt}/push-draft"),
+        Some(&json!({"humanProofToken": token_alt_amt, "orderVersion": 2})),
+        "",
+        "z136-v2-approved-0001",
+    )
+    .await?;
+    let mismatch_amt: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 422, "{mismatch_amt}");
+    assert_eq!(
+        mismatch_amt["code"],
+        "aifina.idempotency.fingerprint_mismatch"
+    );
+    assert_eq!(job_count(&f).await?, 1);
+
+    let (order_alt_payee, _, form_alt_payee) =
+        save_commercial_order_alt_payee(&f, "1364", 2_100_000, now).await?;
+    let token_alt_payee = sign_mfa(
+        &f,
+        ctx,
+        &order_alt_payee,
+        form_alt_payee.amount,
+        &form_alt_payee.payee_account20,
+        now,
+    )?;
+    let (st, raw) = call_with_key(
+        &f.app,
+        &format!("/api/v1/bank/payment-orders/{order_alt_payee}/push-draft"),
+        Some(&json!({"humanProofToken": token_alt_payee, "orderVersion": 2})),
+        "",
+        "z136-v2-approved-0001",
+    )
+    .await?;
+    let mismatch_payee: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 422, "{mismatch_payee}");
+    assert_eq!(
+        mismatch_payee["code"],
+        "aifina.idempotency.fingerprint_mismatch"
+    );
     assert_eq!(job_count(&f).await?, 1);
 
     let (st, raw) = call(
@@ -371,6 +592,10 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
         json!(order_v1.as_str())
     );
     assert_eq!(view["data"]["handoff"]["payment"], "unconfirmed");
+    assert_eq!(
+        view["data"]["handoff"]["paid"],
+        json!({"minor": "0", "currency": "RUB"})
+    );
     assert_eq!(view["data"]["handoff"]["paidMinor"], "0");
     assert_eq!(count_rows(&f, "bnk_statement_tx").await?, 0);
     assert_eq!(count_rows(&f, "fin_journal_entry").await?, 0);
@@ -389,6 +614,8 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
 async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop()
 -> Result<(), Error> {
     let f = setup_schema(true, true).await?;
+    let op_p7 = f.state.lookup_bearer_session("operator").expect("operator");
+
     let now = jiff::Timestamp::now().as_second();
     let (order_id, _payee, form) =
         save_order_and_preflight(&f, "1371", 2_000_000, true, now).await?;
@@ -468,6 +695,59 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
         h.bind_order_approval(&guard_key, &f.org, &order_id, approval);
     }
 
+    // 1b. Deterministic enqueue failure (missing preflight) must release newly taken execution reserve.
+    let (order_no_preflight, _, form_no_preflight) =
+        save_order_and_preflight(&f, "1379", 500_000, false, now).await?;
+    {
+        let mut h = f.state.draft_handoffs.lock().expect("lock");
+        h.bind_order_approval(
+            &guard_key,
+            &f.org,
+            &order_no_preflight,
+            ApprovedOrderVersion {
+                order_version: 1,
+                amount: form_no_preflight.amount,
+                payee_account20: form_no_preflight.payee_account20.clone(),
+                payee_verified: true,
+                approved: true,
+                cancelled: false,
+                superseded_by: None,
+                replaces_order_id: None,
+            },
+        );
+    }
+    let token_no_preflight = sign_mfa(
+        &f,
+        ctx,
+        &order_no_preflight,
+        form_no_preflight.amount,
+        &form_no_preflight.payee_account20,
+        now,
+    )?;
+    let (st, raw) = call_with_key(
+        &f.app,
+        &format!("/api/v1/bank/payment-orders/{order_no_preflight}/push-unsigned"),
+        Some(&json!({"humanProofToken": token_no_preflight, "orderVersion": 1})),
+        "",
+        "z137-missing-preflight-0001",
+    )
+    .await?;
+    assert!(
+        !axum::http::StatusCode::from_u16(st)?.is_success(),
+        "expected deterministic enqueue failure without preflight, got {st}: {}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(job_count(&f).await?, 0);
+    {
+        let h = f.state.draft_handoffs.lock().expect("lock");
+        let (_, _, exec_res, executed, _) = h.guard(&guard_key).expect("guard").balances();
+        assert_eq!(
+            (exec_res.minor, executed.minor),
+            (1_000_000, 6_000_000),
+            "execution reserve must be rolled back on deterministic enqueue failure"
+        );
+    }
+
     // 2. Assistant (ActorKind::Ai) is denied (403, 0 jobs, 0 reserve delta).
     let mut ai = f.state.lookup_bearer_session("operator").expect("operator");
     ai.actor_kind = ActorKind::Ai;
@@ -518,7 +798,7 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
     assert_eq!(mid_view["data"]["handoff"]["payment"], "unconfirmed");
     assert_eq!(mid_view["data"]["handoff"]["paidMinor"], "0");
 
-    // 4. Resume with same intent key and drop queue response after admission -> 502 + UNKNOWN_OUTCOME lock.
+    // 4. Resume with same intent key (verifies bnk_sync_job has no row yet) and drop queue response -> 502 + UNKNOWN_OUTCOME lock.
     {
         let mut h = f.state.draft_handoffs.lock().expect("lock");
         h.arm_drop_queue_response(&f.org, &order_id);
@@ -528,6 +808,63 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
     let p: Value = serde_json::from_slice(&raw)?;
     assert_eq!(st, 502, "{p}");
     assert_eq!(p["code"], "aifina.bank.queue_response_dropped");
+    assert_eq!(job_count(&f).await?, 1);
+    // Worker MUST NOT be woken when queue response was dropped before confirmation.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(f.gateway.0.load(Ordering::SeqCst), 0);
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let order_state: String = tx.conn()?.query_row(
+            "SELECT state FROM bnk_payment_order_58n WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), order_id.as_str()],
+            |r| r.get(0),
+        )?;
+        let job_state: String = tx.conn()?.query_row(
+            "SELECT state FROM bnk_sync_job WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), order_id.as_str()],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        assert_eq!(order_state, "VALIDATED");
+        assert_eq!(job_state, "QUEUED");
+    }
+
+    // 4b. Same-key same-body retry after 502 MUST return 409 UNKNOWN_OUTCOME (NEVER 202 QUEUED).
+    let (st, raw) = call_with_key(&f.app, &push_path, Some(&body), "", attempt_key).await?;
+    let replay_after_502: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 409, "{replay_after_502}");
+    assert_eq!(
+        replay_after_502["code"],
+        "aifina.treasury.handoff_outcome_unknown"
+    );
+    assert_eq!(job_count(&f).await?, 1);
+
+    // 4c. Persistence across ApiState restart over the SAME SqliteLifecycleHost (B43a-BLK-01).
+    let restarted_app = rebuild_app_over_same_host(&f, op_p7.clone())?;
+    let (st, raw) = call(&restarted_app, &order_path, None, "").await?;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&raw));
+    let persisted_view: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(
+        persisted_view["data"]["handoff"]["outcome"],
+        "UNKNOWN_OUTCOME"
+    );
+    assert_eq!(
+        persisted_view["data"]["handoff"]["jobId"],
+        json!(order_id.as_str())
+    );
+    assert_eq!(
+        persisted_view["data"]["handoff"]["policyEpoch"],
+        op_p7.policy_epoch
+    );
+    assert_eq!(persisted_view["data"]["handoff"]["canCancel"], false);
+    assert_eq!(persisted_view["data"]["handoff"]["canRetryPush"], false);
+    let (st, raw) = call_with_key(&restarted_app, &push_path, Some(&body), "", attempt_key).await?;
+    let restarted_retry: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 409, "{restarted_retry}");
+    assert_eq!(
+        restarted_retry["code"],
+        "aifina.treasury.handoff_outcome_unknown"
+    );
     assert_eq!(job_count(&f).await?, 1);
 
     // Lookup by order shows UNKNOWN_OUTCOME, single jobId, reconcileRequired=true, cancel & retry blocked.
@@ -569,16 +906,51 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
     assert_eq!(p["code"], "aifina.treasury.handoff_outcome_unknown");
     assert_eq!(job_count(&f).await?, 1);
 
-    // 6. Retry same key with changed amount or account -> blocked (403), still 1 job.
-    let (st, _) = call_with_key(
+    // 6. Retry same recorded key with changed amount AND separately changed payeeAccount20 (valid MFA) -> 409, still 1 job.
+    let (order_alt_amt, _, form_alt_amt) =
+        save_order_and_preflight(&f, "1375", 2_100_000, true, now).await?;
+    let token_alt_amt = sign_mfa(
+        &f,
+        ctx,
+        &order_alt_amt,
+        form_alt_amt.amount,
+        &form_alt_amt.payee_account20,
+        now,
+    )?;
+    let (st, raw) = call_with_key(
         &f.app,
-        &push_path,
-        Some(&json!({"humanProofToken": token, "amount": {"minor": "2100000", "currency": "RUB"}})),
+        &format!("/api/v1/bank/payment-orders/{order_alt_amt}/push-unsigned"),
+        Some(&json!({"humanProofToken": token_alt_amt, "orderVersion": 1})),
         "",
         attempt_key,
     )
     .await?;
-    assert_eq!(st, 403);
+    let mm_amt: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 422, "{mm_amt}");
+    assert_eq!(mm_amt["code"], "aifina.idempotency.fingerprint_mismatch");
+    assert_eq!(job_count(&f).await?, 1);
+
+    let (order_alt_payee, _, form_alt_payee) =
+        save_commercial_order_alt_payee(&f, "1376", 2_000_000, now).await?;
+    let token_alt_payee = sign_mfa(
+        &f,
+        ctx,
+        &order_alt_payee,
+        form_alt_payee.amount,
+        &form_alt_payee.payee_account20,
+        now,
+    )?;
+    let (st, raw) = call_with_key(
+        &f.app,
+        &format!("/api/v1/bank/payment-orders/{order_alt_payee}/push-unsigned"),
+        Some(&json!({"humanProofToken": token_alt_payee, "orderVersion": 1})),
+        "",
+        attempt_key,
+    )
+    .await?;
+    let mm_payee: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(st, 422, "{mm_payee}");
+    assert_eq!(mm_payee["code"], "aifina.idempotency.fingerprint_mismatch");
     assert_eq!(job_count(&f).await?, 1);
 
     // 7. Late terminal bank rejection releases execution reserve ONCE; replay is no-op; 0 debits.
@@ -619,10 +991,58 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
     assert_eq!(rej_view["data"]["handoff"]["paidMinor"], "0");
     assert_eq!(count_rows(&f, "bnk_statement_tx").await?, 0);
     assert_eq!(count_rows(&f, "fin_journal_entry").await?, 0);
+    // DB state must remain consistent with TERMINAL_REJECTED (never EXPORTED_FOR_HUMAN_SIGN_IN_BANK).
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let order_state: String = tx.conn()?.query_row(
+            "SELECT state FROM bnk_payment_order_58n WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), order_id.as_str()],
+            |r| r.get(0),
+        )?;
+        let job_state: String = tx.conn()?.query_row(
+            "SELECT state FROM bnk_sync_job WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), order_id.as_str()],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        assert_ne!(order_state, "EXPORTED_FOR_HUMAN_SIGN_IN_BANK");
+        assert_eq!(job_state, "QUEUED");
+    }
 
-    // 8. Rollback check: stop bank worker after checking claimed jobs, keep order lookup working.
+    // 8. Rollback check: inspect claimed/persisted bnk_sync_job rows BEFORE stopping bank worker.
     let (order_rb, _payee_rb, form_rb) =
         save_order_and_preflight(&f, "1372", 500_000, true, now).await?;
+    {
+        let mut h = f.state.draft_handoffs.lock().expect("lock");
+        h.bind_order_approval(
+            &guard_key,
+            &f.org,
+            &order_rb,
+            ApprovedOrderVersion {
+                order_version: 1,
+                amount: form_rb.amount,
+                payee_account20: form_rb.payee_account20.clone(),
+                payee_verified: true,
+                approved: true,
+                cancelled: false,
+                superseded_by: None,
+                replaces_order_id: None,
+            },
+        );
+    }
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let claimed_state: String = tx.conn()?.query_row(
+            "SELECT state FROM bnk_sync_job WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), order_id.as_str()],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        assert!(matches!(
+            claimed_state.as_str(),
+            "QUEUED" | "DISPATCHING" | "DONE"
+        ));
+    }
     f.state.bank_shutdown.cancel();
     let before_gateway = f.gateway.0.load(Ordering::SeqCst);
     let rb_token = sign_mfa(
@@ -633,32 +1053,38 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
         &form_rb.payee_account20,
         now,
     )?;
+    let rb_push_path = format!("/api/v1/bank/payment-orders/{order_rb}/push-draft");
     let (st, raw) = call_with_key(
         &f.app,
-        &format!("/api/v1/bank/payment-orders/{order_rb}/push-draft"),
+        &rb_push_path,
         Some(&json!({"humanProofToken": rb_token})),
         "",
         "z137-worker-stopped-0001",
     )
     .await?;
     assert_eq!(st, 202, "{}", String::from_utf8_lossy(&raw));
+    let rb_202: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(rb_202["data"]["status"], "QUEUED");
+    assert_eq!(rb_202["data"]["jobId"], json!(order_rb.as_str()));
+    assert_eq!(rb_202["data"]["payment"], "unconfirmed");
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     // Worker is stopped: no new gateway upload happens.
     assert_eq!(f.gateway.0.load(Ordering::SeqCst), before_gateway);
-    // Lookup by order remains available for both previously reconciled and newly queued orders.
-    let (st1, raw1) = call(&f.app, &order_path, None, "").await?;
+
+    // 9. New session read, foreign org (403 on GET & push-draft), and p7 -> p8 revocation (B43a-BLK-04).
+    let mut new_session = op_p7.clone();
+    new_session.session_id = SessionId::generate();
+    f.state
+        .register_bearer_session("operator-session-2", new_session);
+    let (st1, raw1) = call_as_bearer(&f.app, "operator-session-2", &order_path, None, "").await?;
     assert_eq!(st1, 200);
     assert_eq!(
         serde_json::from_slice::<Value>(&raw1)?["data"]["handoff"]["outcome"],
         "TERMINAL_REJECTED"
     );
-    let (st2, raw2) = call(
-        &f.app,
-        &format!("/api/v1/bank/payment-orders/{order_rb}"),
-        None,
-        "",
-    )
-    .await?;
+    let rb_order_path = format!("/api/v1/bank/payment-orders/{order_rb}");
+    let (st2, raw2) =
+        call_as_bearer(&f.app, "operator-session-2", &rb_order_path, None, "").await?;
     assert_eq!(st2, 200);
     let rb_view: Value = serde_json::from_slice(&raw2)?;
     assert_eq!(rb_view["data"]["handoff"]["outcome"], "QUEUED");
@@ -668,5 +1094,62 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
     );
     assert_eq!(rb_view["data"]["handoff"]["payment"], "unconfirmed");
     assert_eq!(rb_view["data"]["handoff"]["paidMinor"], "0");
+
+    // Foreign organization receives 403 on both GET and push-draft.
+    let mut foreign = op_p7.clone();
+    foreign.org_id = OrgId::generate();
+    foreign.session_id = SessionId::generate();
+    f.state.authz.grant_role(
+        UserRoleAssignment {
+            id: "foreign-fixture".into(),
+            org_id: foreign.org_id.clone(),
+            user_id: foreign.actor_id.to_string(),
+            role_id: PersonaId::BankTreasuryOperator.builtin_role_key().into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "owner".into(),
+            grant_reason: "foreign org isolation check".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
+    f.state.register_bearer_session("foreign-org", foreign);
+    let (st_fg_get, _) = call_as_bearer(&f.app, "foreign-org", &rb_order_path, None, "").await?;
+    assert_eq!(st_fg_get, 403);
+    let (st_fg_push, _) = call_as_bearer(
+        &f.app,
+        "foreign-org",
+        &rb_push_path,
+        Some(&json!({"humanProofToken": rb_token})),
+        "foreign-push-key-0001",
+    )
+    .await?;
+    assert_eq!(st_fg_push, 403);
+
+    // Policy epoch drift (p7 -> p8) rejects stale session (409 policy_epoch_stale),
+    // and revoked session (p8) is rejected (401).
+    let mut stale_p8 = op_p7.clone();
+    stale_p8.session_id = SessionId::generate();
+    stale_p8.policy_epoch = stale_p8.policy_epoch.saturating_add(1);
+    f.state
+        .register_bearer_session("operator-stale-p8", stale_p8);
+    let (st_stale_get, raw_stale) =
+        call_as_bearer(&f.app, "operator-stale-p8", &rb_order_path, None, "").await?;
+    assert_eq!(st_stale_get, 409, "{}", String::from_utf8_lossy(&raw_stale));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw_stale)?["code"],
+        "aifina.auth.policy_epoch_stale"
+    );
+    let (st_revoked_get, _) =
+        call_as_bearer(&f.app, "revoked-p8", &rb_order_path, None, "").await?;
+    assert_eq!(st_revoked_get, 401);
+    let (st_revoked_push, _) = call_as_bearer(
+        &f.app,
+        "revoked-p8",
+        &rb_push_path,
+        Some(&json!({"humanProofToken": rb_token})),
+        "revoked-push-key-0001",
+    )
+    .await?;
+    assert_eq!(st_revoked_push, 401);
     Ok(())
 }

@@ -88,6 +88,7 @@ pub(crate) async fn handle_push_payment_draft(
     Extension(mut pctx): Extension<PipelineRequestContext>,
 ) -> Response<Body> {
     let now_secs = current_epoch_secs(&state);
+    let correlation_id = pctx.tenant_ctx.correlation_id.to_string();
     let valid_human_proof = pctx.tenant_ctx.actor_kind == ActorKind::Human
         && pctx.human_actor_proof.as_ref().is_some_and(|proof| {
             proof.actor_user_id == pctx.tenant_ctx.actor_id
@@ -95,42 +96,52 @@ pub(crate) async fn handle_push_payment_draft(
                 && proof.is_valid_at(now_secs)
         });
     if !valid_human_proof {
+        release_pre_dispatch_lease(&state, &pctx).await;
         return jcs_problem_response(
             &ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
                 "bank.push_payment_order_draft requires a fresh, session-bound HumanActorProof from a human actor",
             )
-            .with_correlation_id(pctx.tenant_ctx.correlation_id.to_string()),
+            .with_correlation_id(correlation_id),
         );
     }
-    if aifina_core::PrefixedUlid::parse_with_prefix("pay", &order_id).is_err() {
-        return jcs_problem_response(
-            &ProblemDetails::from_code(
-                "aifina.validation.invalid_payload",
-                "payment order requires a pay_ prefixed ULID",
-            )
-            .with_status(422),
-        );
-    }
+    let parsed_order_id = match aifina_core::PaymentId::parse(&order_id) {
+        Ok(id) => id,
+        Err(_) => {
+            release_pre_dispatch_lease(&state, &pctx).await;
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    "payment order requires a pay_ prefixed ULID",
+                )
+                .with_status(422)
+                .with_correlation_id(correlation_id),
+            );
+        }
+    };
     let Some(fields) = pctx.parsed_body.as_object_mut() else {
+        release_pre_dispatch_lease(&state, &pctx).await;
         return jcs_problem_response(
             &ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
                 "payment draft body must be an object",
             )
-            .with_status(422),
+            .with_status(422)
+            .with_correlation_id(correlation_id),
         );
     };
     if fields
         .get("orderId")
         .is_some_and(|id| id.as_str() != Some(&order_id))
     {
+        release_pre_dispatch_lease(&state, &pctx).await;
         return jcs_problem_response(
             &ProblemDetails::from_code(
                 "aifina.validation.invalid_payload",
                 "orderId must match the payment order in the URL",
             )
-            .with_status(422),
+            .with_status(422)
+            .with_correlation_id(correlation_id),
         );
     }
     fields.insert("orderId".into(), Value::String(order_id.clone()));
@@ -159,24 +170,21 @@ pub(crate) async fn handle_push_payment_draft(
         pctx.parsed_body.get("egressMode").and_then(Value::as_str) == Some("partner_l0_gateway");
     let state_for_hygiene = Arc::clone(&state);
 
-    let Some(runtime) = &state.bank else {
+    let Some(runtime) = state.bank.clone() else {
         release_pre_dispatch_lease(&state, &pctx).await;
         return jcs_problem_response(&crate::routes::bank_runtime::unavailable());
     };
-    let parsed_order_id = match aifina_core::PaymentId::parse(&order_id) {
-        Ok(id) => id,
-        Err(_) => {
-            release_pre_dispatch_lease(&state, &pctx).await;
-            return jcs_problem_response(
-                &ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    "payment order requires a pay_ prefixed ULID",
-                )
-                .with_status(422),
-            );
-        }
+    let Some(claim) = pctx.idempotency_claim.clone() else {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.idempotency.key_missing",
+                "missing bank delivery key",
+            )
+            .with_correlation_id(correlation_id),
+        );
     };
-    let saved_order: Option<aifina_ports::ValidatedPaymentOrder58n> = state
+
+    let saved_page = match state
         .semantic_query
         .execute(
             &pctx.tenant_ctx,
@@ -188,55 +196,99 @@ pub(crate) async fn handle_push_payment_draft(
             },
         )
         .await
-        .ok()
-        .and_then(|page| serde_json::from_value(page.data["form"].clone()).ok());
-    let attempt_key = pctx
-        .idempotency_claim
-        .as_ref()
-        .map(|c| c.idempotency_key.clone());
-    let requested_version = pctx.parsed_body.get("orderVersion").and_then(Value::as_i64);
-    let tenant_ctx_for_record = pctx.tenant_ctx.clone();
-    if let (Some(order), Some(key)) = (saved_order.as_ref(), attempt_key.as_deref()) {
-        use crate::routes::bank_payment_orders::handoff::PreEnqueueDecision;
-        let decision = match state.draft_handoffs.lock() {
-            Ok(mut guard) => guard.pre_enqueue_authorize(
-                &pctx.tenant_ctx,
-                order,
-                key,
-                requested_version,
-                now_secs.saturating_mul(1000),
-            ),
-            Err(_) => Err(ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "draft handoff coordinator lock poisoned",
-            )
-            .with_status(503)),
-        };
-        match decision {
-            Ok(
-                PreEnqueueDecision::ProceedUngoverned
-                | PreEnqueueDecision::ProceedToEnqueue
-                | PreEnqueueDecision::AlreadyQueued,
-            ) => {}
-            Ok(PreEnqueueDecision::StoppedAfterReserve) => {
+    {
+        Ok(page) => page,
+        Err(prob) => {
+            release_pre_dispatch_lease(&state, &pctx).await;
+            return jcs_problem_response(&prob.with_correlation_id(correlation_id));
+        }
+    };
+    let saved_order: aifina_ports::ValidatedPaymentOrder58n =
+        match serde_json::from_value(saved_page.data["form"].clone()) {
+            Ok(order) => order,
+            Err(e) => {
                 release_pre_dispatch_lease(&state, &pctx).await;
                 return jcs_problem_response(
                     &ProblemDetails::from_code(
-                        "aifina.bank.handoff_paused_after_reserve",
-                        "Execution limit reserved; stopped before queue enqueue for verification",
+                        "aifina.bank.payment_order_corrupt",
+                        format!("saved payment order form could not be decoded: {e}"),
                     )
-                    .with_status(503)
-                    .with_correlation_id(pctx.tenant_ctx.correlation_id.to_string()),
+                    .with_status(500)
+                    .with_correlation_id(correlation_id),
                 );
             }
-            Err(prob) => {
-                release_pre_dispatch_lease(&state, &pctx).await;
-                return jcs_problem_response(
-                    &prob.with_correlation_id(pctx.tenant_ctx.correlation_id.to_string()),
-                );
-            }
-        }
+        };
+
+    if let Err(prob) =
+        crate::routes::bank_payment_orders::hydrate_handoff_state(&state, &pctx.tenant_ctx).await
+    {
+        release_pre_dispatch_lease(&state, &pctx).await;
+        return jcs_problem_response(&prob.with_correlation_id(correlation_id));
     }
+    let existing_job = match runtime
+        .store
+        .find_draft_job(&pctx.tenant_ctx, &parsed_order_id)
+        .await
+    {
+        Ok(job) => job,
+        Err(prob) => {
+            release_pre_dispatch_lease(&state, &pctx).await;
+            return jcs_problem_response(&prob.with_correlation_id(correlation_id));
+        }
+    };
+
+    let attempt_key = claim.idempotency_key.clone();
+    let command_key = claim.command_key.clone();
+    let requested_version = pctx.parsed_body.get("orderVersion").and_then(Value::as_i64);
+    let tenant_ctx_for_record = pctx.tenant_ctx.clone();
+
+    use crate::routes::bank_payment_orders::handoff::PreEnqueueDecision;
+    let decision = match state.draft_handoffs.lock() {
+        Ok(mut guard) => guard.pre_enqueue_authorize(
+            &pctx.tenant_ctx,
+            &saved_order,
+            &attempt_key,
+            requested_version,
+            existing_job.as_ref(),
+            now_secs.saturating_mul(1000),
+        ),
+        Err(_) => Err(ProblemDetails::from_code(
+            "aifina.infra.upstream_unavailable",
+            "draft handoff coordinator lock poisoned",
+        )
+        .with_status(503)),
+    };
+    let pre_decision = match decision {
+        Ok(d @ (PreEnqueueDecision::ProceedToEnqueue | PreEnqueueDecision::AlreadyQueued)) => {
+            if let Err(prob) =
+                crate::routes::bank_payment_orders::persist_handoff_state(&state, &pctx.tenant_ctx)
+                    .await
+            {
+                release_pre_dispatch_lease(&state, &pctx).await;
+                return jcs_problem_response(&prob.with_correlation_id(correlation_id));
+            }
+            d
+        }
+        Ok(PreEnqueueDecision::StoppedAfterReserve) => {
+            let _ =
+                crate::routes::bank_payment_orders::persist_handoff_state(&state, &pctx.tenant_ctx)
+                    .await;
+            release_pre_dispatch_lease(&state, &pctx).await;
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.bank.handoff_paused_after_reserve",
+                    "Execution limit reserved; stopped before queue enqueue for verification",
+                )
+                .with_status(503)
+                .with_correlation_id(correlation_id),
+            );
+        }
+        Err(prob) => {
+            release_pre_dispatch_lease(&state, &pctx).await;
+            return jcs_problem_response(&prob.with_correlation_id(correlation_id));
+        }
+    };
+
     let approval = pctx.human_actor_proof.clone().and_then(|proof| {
         let evidence = state
             .authz
@@ -248,51 +300,118 @@ pub(crate) async fn handle_push_payment_draft(
             registry_dir: runtime.preflight_dir.clone(),
         })
     });
-    let correlation_id = pctx.tenant_ctx.correlation_id.to_string();
+    let approval_for_wake = approval.clone();
+    let oid_for_fallback = order_id.clone();
     let mut resp = aifina_store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL
         .scope(
             approval,
-            crate::routes::bank_connections::enqueue(
+            dispatch_idempotent_command(
                 Arc::clone(&state),
                 pctx,
                 aifina_treasury::adapters::bank::DRAFT,
+                StatusCode::ACCEPTED,
+                move |_| {
+                    json!({
+                        "aggregateId": oid_for_fallback,
+                        "jobId": oid_for_fallback,
+                        "status": "QUEUED",
+                        "payment": "unconfirmed"
+                    })
+                },
             ),
         )
         .await;
 
-    if resp.status().is_success()
-        && let (Some(order), Some(key)) = (saved_order.as_ref(), attempt_key.as_deref())
-    {
-        use crate::routes::bank_payment_orders::handoff::EnqueueOutcome;
-        let recorded = match state.draft_handoffs.lock() {
-            Ok(mut guard) => guard.record_enqueued(
-                &tenant_ctx_for_record,
-                &parsed_order_id,
-                key,
-                &order_id,
-                order,
-            ),
-            Err(_) => Err(ProblemDetails::from_code(
-                "aifina.infra.upstream_unavailable",
-                "draft handoff coordinator lock poisoned",
+    if !resp.status().is_success() {
+        if pre_decision == PreEnqueueDecision::ProceedToEnqueue
+            && matches!(
+                runtime
+                    .store
+                    .find_draft_job(&tenant_ctx_for_record, &parsed_order_id)
+                    .await,
+                Ok(None)
             )
-            .with_status(503)),
-        };
-        match recorded {
-            Ok(EnqueueOutcome::Queued) => {}
-            Ok(EnqueueOutcome::ResponseDropped) => {
-                return jcs_problem_response(
-                    &ProblemDetails::from_code(
-                        "aifina.bank.queue_response_dropped",
-                        "Queue response dropped after admission; outcome is unknown, reconcile before retry or cancel",
-                    )
-                    .with_status(502)
-                    .with_correlation_id(correlation_id),
+        {
+            if let Ok(mut guard) = state.draft_handoffs.lock() {
+                guard.rollback_on_enqueue_failure(
+                    &tenant_ctx_for_record.org_id,
+                    &parsed_order_id,
+                    &attempt_key,
+                    "enqueue_rejected_before_admission",
                 );
             }
-            Err(prob) => {
-                return jcs_problem_response(&prob.with_correlation_id(correlation_id));
+            let _ = crate::routes::bank_payment_orders::persist_handoff_state(
+                &state,
+                &tenant_ctx_for_record,
+            )
+            .await;
+        }
+        return resp;
+    }
+
+    use crate::routes::bank_payment_orders::handoff::EnqueueOutcome;
+    let recorded = match state.draft_handoffs.lock() {
+        Ok(mut guard) => guard.record_enqueued(
+            &tenant_ctx_for_record,
+            &parsed_order_id,
+            &attempt_key,
+            &order_id,
+            &saved_order,
+        ),
+        Err(_) => Err(ProblemDetails::from_code(
+            "aifina.infra.upstream_unavailable",
+            "draft handoff coordinator lock poisoned",
+        )
+        .with_status(503)),
+    };
+    if let Err(prob) =
+        crate::routes::bank_payment_orders::persist_handoff_state(&state, &tenant_ctx_for_record)
+            .await
+    {
+        return jcs_problem_response(&prob.with_correlation_id(correlation_id));
+    }
+    match recorded {
+        Ok(EnqueueOutcome::Queued) => {
+            if !state.bank_shutdown.is_cancelled() {
+                aifina_store_sqlite::engines::bank::proxyma::DRAFT_APPROVAL.sync_scope(
+                    approval_for_wake,
+                    || {
+                        runtime.wake(
+                            Arc::clone(&state),
+                            tenant_ctx_for_record.clone(),
+                            attempt_key.clone(),
+                        );
+                    },
+                );
             }
+        }
+        Ok(EnqueueOutcome::ResponseDropped) => {
+            let unknown_prob = ProblemDetails::from_code(
+                "aifina.treasury.handoff_outcome_unknown",
+                "Previous handoff outcome is unknown (UNKNOWN_OUTCOME); reconcile before retrying",
+            )
+            .with_status(409)
+            .with_correlation_id(correlation_id.clone());
+            if let Ok(unknown_jcs) = canonicalize_jcs_string(&unknown_prob) {
+                state.idempotency.mark_completed_unknown_outcome(
+                    tenant_ctx_for_record.org_id.as_str(),
+                    &command_key,
+                    &attempt_key,
+                    409,
+                    unknown_jcs,
+                );
+            }
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.bank.queue_response_dropped",
+                    "Queue response dropped after admission; outcome is unknown, reconcile before retry or cancel",
+                )
+                .with_status(502)
+                .with_correlation_id(correlation_id),
+            );
+        }
+        Err(prob) => {
+            return jcs_problem_response(&prob.with_correlation_id(correlation_id));
         }
     }
 

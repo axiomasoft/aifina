@@ -26,7 +26,7 @@ pub(crate) struct BankRuntime {
     pub(super) payment_mfa_keys: TrustedKeyRing,
     pub(super) keys: TrustedKeyRing,
     pub(super) invalid_webhook_signatures: AtomicU64,
-    pub(super) store: Arc<dyn BankWorkStore>,
+    pub(crate) store: Arc<dyn BankWorkStore>,
     pub(super) transport: Arc<Proxyma>,
 }
 impl BankRuntime {
@@ -92,7 +92,7 @@ impl BankRuntime {
             }),
         }))
     }
-    pub(super) fn wake(self: Arc<Self>, s: Arc<ApiState>, ctx: TenantCtx, key: String) {
+    pub(crate) fn wake(self: Arc<Self>, s: Arc<ApiState>, ctx: TenantCtx, key: String) {
         let approval = DRAFT_APPROVAL.try_with(Clone::clone).ok().flatten();
         tokio::spawn(DRAFT_APPROVAL.scope(approval, async move {
             let transport = WriterTransport(&s, self.transport.as_ref());

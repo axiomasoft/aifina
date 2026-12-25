@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS bnk_sync_job (
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS bnk_sync_request_uq ON bnk_sync_job (org_id, request_key);
+CREATE TABLE IF NOT EXISTS bnk_draft_handoff_state (
+    org_id TEXT PRIMARY KEY COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    state_jcs TEXT NOT NULL COLLATE BINARY CHECK (json_valid(state_jcs) = 1),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
 CREATE TABLE IF NOT EXISTS bnk_provider_quota (
     id TEXT NOT NULL COLLATE BINARY CHECK (length(id) BETWEEN 30 AND 31),
     org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),

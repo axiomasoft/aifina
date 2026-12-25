@@ -3,29 +3,25 @@
 
 use super::status::{
     BankResponseEvent, BankResponseKind, BankStatusJournal, BankStatusPollResult,
-    BankStatusReconcileResult, EventDisposition, ExpectedHandoffBinding,
+    BankStatusReconcileResult, EventDisposition, ExpectedHandoffBinding, OrgStatusJournalSnapshot,
 };
-#[cfg(test)]
-use aifina_core::PrefixedUlid;
 use aifina_core::{
-    ActorKind, Money, OrgId, PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
+    ActorKind, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
+    canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
-#[cfg(test)]
-use aifina_ports::BankStatementEntryStatus;
-use aifina_ports::ValidatedPaymentOrder58n;
-#[cfg(test)]
-use aifina_treasury::execution_limit_guard::SettlementReceipt;
+use aifina_ports::{BankStatementEntryStatus, ValidatedPaymentOrder58n};
 use aifina_treasury::execution_limit_guard::{
-    ExecutionLimitGuard, HandoffOutcome, HandoffRecord, HandoffRequest,
+    ExecutionLimitGuard, HandoffOutcome, HandoffRecord, HandoffRequest, SettlementReceipt,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Active approval snapshot bound to a saved payment order.
-#[derive(Debug, Clone)]
-pub(crate) struct ApprovedOrderVersion {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedOrderVersion {
     pub order_version: i64,
     pub amount: Money,
     pub payee_account20: String,
@@ -37,7 +33,7 @@ pub(crate) struct ApprovedOrderVersion {
 }
 
 /// Read-only view of the draft handoff attached to `GET /api/v1/bank/payment-orders/{orderId}`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DraftHandoffView {
     pub attempt_key: String,
@@ -50,7 +46,7 @@ pub(crate) struct DraftHandoffView {
     pub status_kind: BankResponseKind,
     pub job_id: Option<String>,
     pub external_ref: Option<String>,
-    pub payment: &'static str,
+    pub payment: String,
     pub paid: Money,
     pub paid_minor: String,
     pub currency: String,
@@ -68,8 +64,6 @@ pub(crate) struct DraftHandoffView {
 /// Decision produced before enqueueing the unsigned draft job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreEnqueueDecision {
-    /// Order is not enrolled in strict execution-limit handoff governance.
-    ProceedUngoverned,
     /// Execution limit reserved (or re-used for the same attempt); enqueue the draft job.
     ProceedToEnqueue,
     /// Exact same attempt is already queued with a single job ID; allow idempotent replay.
@@ -87,6 +81,18 @@ pub(crate) enum EnqueueOutcome {
     ResponseDropped,
 }
 
+/// Serializable per-org snapshot persisted in `bnk_draft_handoff_state`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrgHandoffSnapshot {
+    guards: BTreeMap<String, ExecutionLimitGuard>,
+    approvals: BTreeMap<String, ApprovedOrderVersion>,
+    order_to_guard: BTreeMap<String, String>,
+    intents: BTreeMap<String, DraftHandoffView>,
+    cancelled_request_releases: Vec<String>,
+    status_journal: OrgStatusJournalSnapshot,
+}
+
 /// Per-host coordinator linking saved payment orders, execution-limit guards,
 /// single queue job IDs, and unknown-outcome locks.
 #[derive(Debug, Default)]
@@ -95,7 +101,9 @@ pub(crate) struct DraftHandoffCoordinator {
     approvals: BTreeMap<(String, String), ApprovedOrderVersion>,
     order_to_guard: BTreeMap<(String, String), String>,
     intents: BTreeMap<(String, String), DraftHandoffView>,
+    cancelled_request_releases: BTreeSet<(String, String)>,
     status_journal: BankStatusJournal,
+    loaded_orgs: BTreeSet<String>,
     stop_after_reserve: BTreeSet<(String, String)>,
     drop_queue_response: BTreeSet<(String, String)>,
 }
@@ -127,8 +135,97 @@ impl DraftHandoffCoordinator {
         Ok(format!("sha256:{}", hex::encode(digest)))
     }
 
+    /// Returns whether `org_id` has already been hydrated from durable storage.
+    pub(crate) fn is_org_loaded(&self, org_id: &OrgId) -> bool {
+        self.loaded_orgs.contains(org_id.as_str())
+    }
+
+    /// Marks `org_id` as hydrated from durable storage.
+    pub(crate) fn mark_org_loaded(&mut self, org_id: &OrgId) {
+        self.loaded_orgs.insert(org_id.as_str().to_owned());
+    }
+
+    /// Export durable coordinator state for `org_id` as canonical RFC 8785 JCS JSON.
+    pub(crate) fn export_org_state(&self, org_id: &OrgId) -> Result<String, ProblemDetails> {
+        let org = org_id.as_str();
+        let prefix = format!("{org}:");
+        let snap = OrgHandoffSnapshot {
+            guards: self
+                .guards
+                .iter()
+                .filter(|(k, _)| k.starts_with(&prefix) || *k == org)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            approvals: self
+                .approvals
+                .iter()
+                .filter(|((o, _), _)| o == org)
+                .map(|((_, ord), v)| (ord.clone(), v.clone()))
+                .collect(),
+            order_to_guard: self
+                .order_to_guard
+                .iter()
+                .filter(|((o, _), _)| o == org)
+                .map(|((_, ord), g)| (ord.clone(), g.clone()))
+                .collect(),
+            intents: self
+                .intents
+                .iter()
+                .filter(|((o, _), _)| o == org)
+                .map(|((_, ord), v)| (ord.clone(), v.clone()))
+                .collect(),
+            cancelled_request_releases: self
+                .cancelled_request_releases
+                .iter()
+                .filter(|(o, _)| o == org)
+                .map(|(_, ord)| ord.clone())
+                .collect(),
+            status_journal: self.status_journal.export_org(org_id),
+        };
+        canonicalize_jcs_string(&snap).map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.infra.storage_error",
+                format!("failed to serialize handoff state: {e}"),
+            )
+            .with_status(500)
+        })
+    }
+
+    /// Import durable coordinator state for `org_id` from canonical JSON.
+    pub(crate) fn import_org_state(
+        &mut self,
+        org_id: &OrgId,
+        state_jcs: &str,
+    ) -> Result<(), ProblemDetails> {
+        let snap: OrgHandoffSnapshot = serde_json::from_str(state_jcs).map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.infra.storage_error",
+                format!("failed to deserialize handoff state: {e}"),
+            )
+            .with_status(500)
+        })?;
+        let org = org_id.as_str().to_owned();
+        for (k, v) in snap.guards {
+            self.guards.insert(k, v);
+        }
+        for (ord, v) in snap.approvals {
+            self.approvals.insert((org.clone(), ord), v);
+        }
+        for (ord, g) in snap.order_to_guard {
+            self.order_to_guard.insert((org.clone(), ord), g);
+        }
+        for (ord, v) in snap.intents {
+            self.intents.insert((org.clone(), ord), v);
+        }
+        for ord in snap.cancelled_request_releases {
+            self.cancelled_request_releases.insert((org.clone(), ord));
+        }
+        self.status_journal.import_org(org_id, snap.status_journal);
+        self.loaded_orgs.insert(org);
+        Ok(())
+    }
+
     /// Register or replace an [`ExecutionLimitGuard`] under `guard_key`.
-    #[cfg(test)]
     pub(crate) fn register_guard(
         &mut self,
         guard_key: impl Into<String>,
@@ -137,14 +234,12 @@ impl DraftHandoffCoordinator {
         self.guards.insert(guard_key.into(), guard);
     }
 
-    /// Borrow a registered [`ExecutionLimitGuard`] for inspection in tests.
-    #[cfg(test)]
+    /// Borrow a registered [`ExecutionLimitGuard`] for inspection.
     pub(crate) fn guard(&self, guard_key: &str) -> Option<&ExecutionLimitGuard> {
         self.guards.get(guard_key)
     }
 
     /// Bind an approved order version to an execution-limit guard.
-    #[cfg(test)]
     pub(crate) fn bind_order_approval(
         &mut self,
         guard_key: impl Into<String>,
@@ -157,8 +252,8 @@ impl DraftHandoffCoordinator {
         self.approvals.insert(key, approval);
     }
 
-    /// Mark an approved order as cancelled (optionally linked to its replacement).
-    #[cfg(test)]
+    /// Mark an approved order as cancelled (optionally linked to its replacement),
+    /// releasing its request-stage reserve exactly once (idempotent on replay).
     pub(crate) fn mark_order_cancelled(
         &mut self,
         org_id: &OrgId,
@@ -178,17 +273,31 @@ impl DraftHandoffCoordinator {
             )
             .with_status(409));
         }
-        let approval = self.approvals.get_mut(&key).ok_or_else(|| {
-            ProblemDetails::from_code("aifina.bank.payment_order_missing", "unknown payment order")
+        let amount_to_release = {
+            let approval = self.approvals.get_mut(&key).ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.bank.payment_order_missing",
+                    "unknown payment order",
+                )
                 .with_status(404)
-        })?;
-        approval.cancelled = true;
-        approval.approved = false;
-        if let Some(next_id) = superseded_by {
-            approval.superseded_by = Some(next_id);
-        }
-        if let Some(view) = self.intents.get_mut(&key) {
-            view.superseded_by = approval.superseded_by.as_ref().map(ToString::to_string);
+            })?;
+            approval.cancelled = true;
+            approval.approved = false;
+            if let Some(next_id) = superseded_by {
+                approval.superseded_by = Some(next_id);
+            }
+            if let Some(view) = self.intents.get_mut(&key) {
+                view.superseded_by = approval.superseded_by.as_ref().map(ToString::to_string);
+            }
+            approval.amount
+        };
+        if !self.cancelled_request_releases.contains(&key) {
+            if let Some(guard_key) = self.order_to_guard.get(&key).cloned()
+                && let Some(guard) = self.guards.get_mut(&guard_key)
+            {
+                guard.release_cancelled_request(amount_to_release)?;
+            }
+            self.cancelled_request_releases.insert(key);
         }
         Ok(())
     }
@@ -207,22 +316,21 @@ impl DraftHandoffCoordinator {
             .insert((org_id.as_str().to_owned(), order_id.as_str().to_owned()));
     }
 
-    /// Authorize a draft handoff against the saved order's current approval and execution reserve.
+    /// Authorize a draft handoff against the saved order's current approval, execution reserve,
+    /// and any durable `bnk_sync_job` row already persisted for this order.
     pub(crate) fn pre_enqueue_authorize(
         &mut self,
         ctx: &TenantCtx,
         order: &ValidatedPaymentOrder58n,
         attempt_key: &str,
         requested_version: Option<i64>,
+        existing_job: Option<&aifina_treasury::sync_worker::DraftJobRef>,
         now_ms: i64,
     ) -> Result<PreEnqueueDecision, ProblemDetails> {
         let order_key = (
             ctx.org_id.as_str().to_owned(),
             order.order_id.as_str().to_owned(),
         );
-        let Some(approval) = self.approvals.get(&order_key).cloned() else {
-            return Ok(PreEnqueueDecision::ProceedUngoverned);
-        };
         if ctx.actor_kind != ActorKind::Human {
             return Err(ProblemDetails::from_code(
                 "aifina.auth.ai_execution_forbidden",
@@ -230,6 +338,13 @@ impl DraftHandoffCoordinator {
             )
             .with_status(403));
         }
+        let Some(approval) = self.approvals.get(&order_key).cloned() else {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.approval_required",
+                "Payment order lacks an active approval decision and execution reserve",
+            )
+            .with_status(409));
+        };
         if approval.cancelled {
             return Err(ProblemDetails::from_code(
                 "aifina.treasury.order_cancelled",
@@ -299,7 +414,7 @@ impl DraftHandoffCoordinator {
             &order.payee_account20,
         )?;
 
-        let record = guard.authorize_handoff(
+        let mut record = guard.authorize_handoff(
             HandoffRequest {
                 attempt_key: attempt_key.to_owned(),
                 intent_digest,
@@ -322,6 +437,32 @@ impl DraftHandoffCoordinator {
             .with_status(409));
         }
 
+        // Cross-check against durable `bnk_sync_job` state before admitting or resuming.
+        if let Some(job) = existing_job {
+            if record.outcome == HandoffOutcome::UnknownOutcome {
+                let view = build_view(&record, &approval);
+                self.intents.insert(order_key, view);
+                return Err(ProblemDetails::from_code(
+                    "aifina.treasury.handoff_outcome_unknown",
+                    "Previous handoff outcome is unknown; reconcile before retrying",
+                )
+                .with_status(409));
+            }
+            if job.request_key == attempt_key {
+                if record.outcome == HandoffOutcome::ReservedForHandoff {
+                    record = guard.record_queued(attempt_key, &job.job_id)?;
+                }
+                let view = build_view(&record, &approval);
+                self.intents.insert(order_key, view);
+                return Ok(PreEnqueueDecision::AlreadyQueued);
+            }
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.handoff_outcome_unknown",
+                "Durable bank queue job already exists for a different attempt key; reconcile before retrying",
+            )
+            .with_status(409));
+        }
+
         let view = build_view(&record, &approval);
         self.intents.insert(order_key.clone(), view);
 
@@ -339,6 +480,25 @@ impl DraftHandoffCoordinator {
             return Ok(PreEnqueueDecision::StoppedAfterReserve);
         }
         Ok(PreEnqueueDecision::ProceedToEnqueue)
+    }
+
+    /// Release a newly taken execution reservation when deterministic `enqueue` fails
+    /// before any durable `bnk_sync_job` row is created.
+    pub(crate) fn rollback_on_enqueue_failure(
+        &mut self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+        attempt_key: &str,
+        reason: &str,
+    ) {
+        let order_key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        if let Some(guard_key) = self.order_to_guard.get(&order_key).cloned()
+            && let Some(guard) = self.guards.get_mut(&guard_key)
+            && let Ok(rec) = guard.cancel_before_handoff(attempt_key, reason)
+            && let Some(approval) = self.approvals.get(&order_key)
+        {
+            self.intents.insert(order_key, build_view(&rec, approval));
+        }
     }
 
     /// Record queue admission and single job link before returning `202 Accepted`.
@@ -391,7 +551,7 @@ impl DraftHandoffCoordinator {
                 status_kind: BankResponseKind::NoResult,
                 job_id: Some(job_id.to_owned()),
                 external_ref: None,
-                payment: "unconfirmed",
+                payment: "unconfirmed".to_owned(),
                 paid: Money::zero(order.amount.currency),
                 paid_minor: "0".to_owned(),
                 currency: order.amount.currency.as_str().to_owned(),
@@ -414,7 +574,6 @@ impl DraftHandoffCoordinator {
     }
 
     /// Attempt to cancel a handoff reservation; blocked whenever outcome is `UnknownOutcome` or `Queued`.
-    #[cfg(test)]
     pub(crate) fn cancel_handoff(
         &mut self,
         org_id: &OrgId,
@@ -446,7 +605,6 @@ impl DraftHandoffCoordinator {
     }
 
     /// Record a verified terminal bank rejection, releasing the execution reserve exactly once.
-    #[cfg(test)]
     pub(crate) fn record_terminal_bank_rejection(
         &mut self,
         org_id: &OrgId,
@@ -682,7 +840,6 @@ impl DraftHandoffCoordinator {
     }
 
     /// Settle a confirmed B31 bank debit against both reserves; rejects unconfirmed movements.
-    #[cfg(test)]
     pub(crate) fn settle_confirmed_debit(
         &mut self,
         org_id: &OrgId,
@@ -717,9 +874,9 @@ impl DraftHandoffCoordinator {
             view.paid = settled;
             view.paid_minor = settled.minor.to_string();
             view.payment = if receipt.outcome == HandoffOutcome::Settled {
-                "settled"
+                "settled".to_owned()
             } else {
-                "partially_settled"
+                "partially_settled".to_owned()
             };
         }
         Ok(receipt)
@@ -769,7 +926,7 @@ fn build_view(record: &HandoffRecord, approval: &ApprovedOrderVersion) -> DraftH
         status_kind: BankResponseKind::NoResult,
         job_id: record.job_id.clone(),
         external_ref: None,
-        payment: "unconfirmed",
+        payment: "unconfirmed".to_owned(),
         paid: Money::zero(record.amount.currency),
         paid_minor: "0".to_owned(),
         currency: record.amount.currency.as_str().to_owned(),

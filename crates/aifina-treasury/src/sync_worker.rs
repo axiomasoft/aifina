@@ -170,6 +170,17 @@ pub enum Progress {
     WaitUntil(i64),
 }
 
+/// Durable `bnk_sync_job` summary returned when inspecting an existing draft job.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DraftJobRef {
+    /// Durable queue job identifier (`pay_...`).
+    pub job_id: String,
+    /// Original idempotency/request key recorded on the queue job.
+    pub request_key: String,
+    /// Current durable job state (`QUEUED`, `DISPATCHING`, or `DONE`).
+    pub state: String,
+}
+
 /// Writer-fenced storage operations for both hosts.
 pub trait BankWorkStore: Send + Sync {
     /// Execute exactly one short transaction.
@@ -179,6 +190,32 @@ pub trait BankWorkStore: Send + Sync {
         step: Transition,
         now: i64,
     ) -> BoxFuture<'a, Result<Progress, ProblemDetails>>;
+
+    /// Load persisted draft-handoff coordinator state for `ctx.org_id`, if present.
+    fn load_handoff_state<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Persist draft-handoff coordinator state for `ctx.org_id` as canonical JSON.
+    fn save_handoff_state<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        _state_jcs: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Inspect `bnk_sync_job` for an existing `DRAFT` job bound to `order_id`.
+    fn find_draft_job<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        _order_id: &'a PaymentId,
+    ) -> BoxFuture<'a, Result<Option<DraftJobRef>, ProblemDetails>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// External reply decoded at the provider boundary.

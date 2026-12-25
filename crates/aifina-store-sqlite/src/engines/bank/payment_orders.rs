@@ -339,7 +339,9 @@ pub(crate) async fn enqueue(
         ).await? != 1 {
             return Err(conflict());
         }
-        return storage::encode_value(&json!({"aggregateId":id,"status":"QUEUED"}));
+        return storage::encode_value(
+            &json!({"aggregateId":id,"jobId":id,"status":"QUEUED","payment":"unconfirmed"}),
+        );
     }
     let validate = "UPDATE bnk_payment_order_58n SET state='VALIDATED'
         WHERE org_id=$1 AND id=$2 AND state='DRAFT'";
@@ -361,7 +363,9 @@ pub(crate) async fn enqueue(
         ],
     )
     .await?;
-    storage::encode_value(&json!({"aggregateId":id,"status":"QUEUED"}))
+    storage::encode_value(
+        &json!({"aggregateId":id,"jobId":id,"status":"QUEUED","payment":"unconfirmed"}),
+    )
 }
 
 pub(crate) async fn operation(

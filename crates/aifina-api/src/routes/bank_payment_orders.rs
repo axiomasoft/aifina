@@ -44,6 +44,200 @@ pub(crate) async fn create(
     )
     .await
 }
+pub(crate) async fn hydrate_handoff_state(
+    s: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+) -> Result<(), aifina_core::ProblemDetails> {
+    let already_loaded = s
+        .draft_handoffs
+        .lock()
+        .map(|g| g.is_org_loaded(&ctx.org_id))
+        .unwrap_or(false);
+    if already_loaded {
+        return Ok(());
+    }
+    let Some(runtime) = &s.bank else {
+        return Ok(());
+    };
+    let persisted = runtime.store.load_handoff_state(ctx).await?;
+    let mut guard = s.draft_handoffs.lock().map_err(|_| {
+        aifina_core::ProblemDetails::from_code(
+            "aifina.infra.upstream_unavailable",
+            "draft handoff coordinator lock poisoned",
+        )
+        .with_status(503)
+    })?;
+    if !guard.is_org_loaded(&ctx.org_id) {
+        if let Some(jcs) = persisted {
+            guard.import_org_state(&ctx.org_id, &jcs)?;
+        } else {
+            guard.mark_org_loaded(&ctx.org_id);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn persist_handoff_state(
+    s: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+) -> Result<(), aifina_core::ProblemDetails> {
+    let Some(runtime) = &s.bank else {
+        return Ok(());
+    };
+    let jcs = {
+        let guard = s.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        guard.export_org_state(&ctx.org_id)?
+    };
+    runtime.store.save_handoff_state(ctx, &jcs).await
+}
+
+impl ApiState {
+    /// Register an execution-limit guard for draft handoffs in production or integration hosts.
+    pub fn register_draft_handoff_guard(
+        &self,
+        guard_key: impl Into<String>,
+        guard: aifina_treasury::execution_limit_guard::ExecutionLimitGuard,
+    ) -> Result<(), aifina_core::ProblemDetails> {
+        let mut h = self.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        h.register_guard(guard_key, guard);
+        Ok(())
+    }
+
+    /// Inspect execution/request budget balances for `guard_key`.
+    pub fn draft_handoff_guard_balances(
+        &self,
+        guard_key: &str,
+    ) -> Option<(
+        aifina_core::Money,
+        aifina_core::Money,
+        aifina_core::Money,
+        aifina_core::Money,
+        aifina_core::Money,
+    )> {
+        self.draft_handoffs
+            .lock()
+            .ok()?
+            .guard(guard_key)
+            .map(aifina_treasury::execution_limit_guard::ExecutionLimitGuard::balances)
+    }
+
+    /// Bind an approved payment order version to an execution-limit guard.
+    pub fn bind_draft_handoff_approval(
+        &self,
+        guard_key: impl Into<String>,
+        org_id: &aifina_core::OrgId,
+        order_id: &PaymentId,
+        approval: handoff::ApprovedOrderVersion,
+    ) -> Result<(), aifina_core::ProblemDetails> {
+        let mut h = self.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        h.bind_order_approval(guard_key, org_id, order_id, approval);
+        Ok(())
+    }
+
+    /// Confirm cancellation of an approved payment order, releasing its request reserve once.
+    pub fn cancel_draft_handoff_order(
+        &self,
+        org_id: &aifina_core::OrgId,
+        order_id: &PaymentId,
+        superseded_by: Option<PaymentId>,
+    ) -> Result<(), aifina_core::ProblemDetails> {
+        let mut h = self.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        h.mark_order_cancelled(org_id, order_id, superseded_by)
+    }
+
+    /// Attempt to cancel an execution reservation before queue handoff; blocked while unknown/queued.
+    pub fn cancel_draft_handoff_attempt(
+        &self,
+        org_id: &aifina_core::OrgId,
+        order_id: &PaymentId,
+        attempt_key: &str,
+        reason: &str,
+    ) -> Result<aifina_treasury::execution_limit_guard::HandoffRecord, aifina_core::ProblemDetails>
+    {
+        let mut h = self.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        h.cancel_handoff(org_id, order_id, attempt_key, reason)
+    }
+
+    /// Record a verified terminal bank rejection, releasing the execution reserve once.
+    pub fn record_draft_handoff_terminal_rejection(
+        &self,
+        org_id: &aifina_core::OrgId,
+        order_id: &PaymentId,
+        attempt_key: &str,
+        reason: &str,
+    ) -> Result<aifina_treasury::execution_limit_guard::HandoffRecord, aifina_core::ProblemDetails>
+    {
+        let mut h = self.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        h.record_terminal_bank_rejection(org_id, order_id, attempt_key, reason)
+    }
+
+    /// Settle a confirmed B31 bank debit against both request and execution reserves.
+    pub fn settle_draft_handoff_debit(
+        &self,
+        org_id: &aifina_core::OrgId,
+        order_id: &PaymentId,
+        attempt_key: &str,
+        statement_row_id: &aifina_core::PrefixedUlid,
+        status: aifina_ports::BankStatementEntryStatus,
+        amount: aifina_core::Money,
+    ) -> Result<
+        aifina_treasury::execution_limit_guard::SettlementReceipt,
+        aifina_core::ProblemDetails,
+    > {
+        let mut h = self.draft_handoffs.lock().map_err(|_| {
+            aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503)
+        })?;
+        h.settle_confirmed_debit(
+            org_id,
+            order_id,
+            attempt_key,
+            statement_row_id,
+            status,
+            amount,
+        )
+    }
+}
+
 #[utoipa::path(get,path="/api/v1/bank/payment-orders/{orderId}",tag="bank",params(("orderId"=String,Path)),responses((status=200,description="Saved form, draft status and sign-off receipt")))]
 pub(crate) async fn get_order(
     State(s): State<Arc<ApiState>>,
@@ -57,17 +251,18 @@ pub(crate) async fn get_order(
         limit: 100,
     };
     let mut result = s.semantic_query.execute(&c.tenant_ctx, query).await;
-    if let Ok(page) = &mut result
-        && let Ok(mut guard) = s.draft_handoffs.lock()
-    {
-        if let Some(ext_ref) = page.data.get("externalDraftId").and_then(|v| v.as_str()) {
-            guard.sync_external_ref(&c.tenant_ctx.org_id, &id, ext_ref);
-        }
-        if let Some(handoff) = guard.lookup_by_order(&c.tenant_ctx.org_id, &id)
-            && let Some(obj) = page.data.as_object_mut()
-            && let Ok(val) = serde_json::to_value(handoff)
-        {
-            obj.insert("handoff".into(), val);
+    if let Ok(page) = &mut result {
+        let _ = hydrate_handoff_state(&s, &c.tenant_ctx).await;
+        if let Ok(mut guard) = s.draft_handoffs.lock() {
+            if let Some(ext_ref) = page.data.get("externalDraftId").and_then(|v| v.as_str()) {
+                guard.sync_external_ref(&c.tenant_ctx.org_id, &id, ext_ref);
+            }
+            if let Some(handoff) = guard.lookup_by_order(&c.tenant_ctx.org_id, &id)
+                && let Some(obj) = page.data.as_object_mut()
+                && let Ok(val) = serde_json::to_value(handoff)
+            {
+                obj.insert("handoff".into(), val);
+            }
         }
     }
     query_response(&c, result)
@@ -123,6 +318,11 @@ pub(crate) async fn reconcile_status(
             );
         }
     };
+    if let Err(prob) = hydrate_handoff_state(&s, &c.tenant_ctx).await {
+        return jcs_problem_response(
+            &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+        );
+    }
     let outcome = match s.draft_handoffs.lock() {
         Ok(mut guard) => guard.apply_bank_status_poll(
             &c.tenant_ctx.org_id,
@@ -139,14 +339,21 @@ pub(crate) async fn reconcile_status(
         .with_status(503)),
     };
     match outcome {
-        Ok(res) => jcs_json_response(
-            StatusCode::OK,
-            &json!({
-                "data": res,
-                "meta": { "correlationId": c.tenant_ctx.correlation_id.to_string() }
-            }),
-            &[],
-        ),
+        Ok(res) => {
+            if let Err(prob) = persist_handoff_state(&s, &c.tenant_ctx).await {
+                return jcs_problem_response(
+                    &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+                );
+            }
+            jcs_json_response(
+                StatusCode::OK,
+                &json!({
+                    "data": res,
+                    "meta": { "correlationId": c.tenant_ctx.correlation_id.to_string() }
+                }),
+                &[],
+            )
+        }
         Err(prob) => {
             jcs_problem_response(&prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()))
         }

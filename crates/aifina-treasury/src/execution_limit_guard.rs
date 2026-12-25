@@ -63,7 +63,7 @@ pub struct HandoffRequest {
 }
 
 /// Recorded execution-limit handoff decision and reconciliation state.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffRecord {
     /// Stable attempt key.
@@ -119,7 +119,7 @@ pub struct SettlementReceipt {
 }
 
 /// Guards execution-limit reservations and handoff transitions on top of [`BudgetLimitPool`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExecutionLimitGuard {
     pool: BudgetLimitPool,
     records: BTreeMap<String, HandoffRecord>,
@@ -143,6 +143,11 @@ impl ExecutionLimitGuard {
     /// Borrow the underlying budget pool.
     pub fn pool(&self) -> &BudgetLimitPool {
         &self.pool
+    }
+
+    /// Release request-stage reserve when an approved payment request is confirmed cancelled.
+    pub fn release_cancelled_request(&mut self, amount: Money) -> Result<(), ProblemDetails> {
+        self.pool.rollback_request(amount)
     }
 
     /// Return `(request_reserved, request_limit, execution_reserved, executed, execution_limit)`.

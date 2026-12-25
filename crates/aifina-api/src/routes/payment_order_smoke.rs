@@ -142,16 +142,70 @@ async fn payment_order_smoke_proof_gated_upload_and_replay() -> Result<(), Error
             "accountBlocked":false,"redRisk":false,"npdStatus":"NOT_APPLICABLE","activeInn":form.order.payee_inn,"activeBic":form.order.payee_bik9,"owned":dest,"registered":dest
         }))?,
     )?;
+    // Fail-closed: pushing an unapproved order without an execution-limit binding is rejected (409).
+    let unapproved =
+        call_with_key(&f.app, &push, Some(&body), "", "unsigned-unapproved-key").await?;
+    assert_eq!(
+        unapproved.0,
+        409,
+        "{}",
+        String::from_utf8_lossy(&unapproved.1)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unapproved.1)?["code"],
+        "aifina.treasury.approval_required"
+    );
+    assert_eq!(f.gateway.0.load(Ordering::SeqCst), 0);
+
+    // Bind active approval and execution-limit guard through the production coordinator.
+    {
+        use crate::routes::bank_payment_orders::handoff::ApprovedOrderVersion;
+        use aifina_core::PrefixedUlid;
+        use aifina_treasury::{
+            bdds_guard::LimitPolicy,
+            budget_limits::{BudgetKind, BudgetLimitPool},
+            execution_limit_guard::ExecutionLimitGuard,
+        };
+        let guard_key = format!("{}:bdds", f.org);
+        let mut pool = BudgetLimitPool::new(
+            f.org.clone(),
+            BudgetKind::Bdds,
+            "2026-12",
+            PrefixedUlid::parse_with_prefix("bgl", "bgl_01J00000000000000000000042")?,
+            Money::new(10_000_000, CurrencyCode::RUB)?,
+            Money::new(10_000_000, CurrencyCode::RUB)?,
+            LimitPolicy::Signal,
+        )?;
+        pool.set_execution_policy(LimitPolicy::Signal);
+        let mut h = f.state.draft_handoffs.lock().expect("lock");
+        h.register_guard(&guard_key, ExecutionLimitGuard::new(pool));
+        h.bind_order_approval(
+            &guard_key,
+            &f.org,
+            &id,
+            ApprovedOrderVersion {
+                order_version: 1,
+                amount: form.order.amount,
+                payee_account20: form.order.payee_account20.clone(),
+                payee_verified: true,
+                approved: true,
+                cancelled: false,
+                superseded_by: None,
+                replaces_order_id: None,
+            },
+        );
+    }
+
     let ack = call_with_key(&f.app, &push, Some(&body), "", key).await?;
     assert_eq!(ack.0, 202, "{}", String::from_utf8_lossy(&ack.1));
     wait_for(&f.host,"SELECT count(*) FROM bnk_payment_order_58n WHERE state='EXPORTED_FOR_HUMAN_SIGN_IN_BANK' AND external_draft_id='external-17' AND bank_signoff_url='https://bank.test/drafts/17'").await?;
     let repeated = call_with_key(&f.app, &push, Some(&body), "", key).await?;
     for (status, raw) in [&ack, &repeated] {
         assert_eq!(*status, 202);
-        assert_eq!(
-            serde_json::from_slice::<Value>(raw)?["data"]["status"],
-            "QUEUED"
-        );
+        let data = &serde_json::from_slice::<Value>(raw)?["data"];
+        assert_eq!(data["status"], "QUEUED");
+        assert_eq!(data["jobId"], json!(id.as_str()));
+        assert_eq!(data["payment"], "unconfirmed");
     }
     assert_eq!(ack.1, repeated.1);
     assert_eq!(f.gateway.0.load(Ordering::SeqCst), 1);
