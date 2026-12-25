@@ -6,6 +6,12 @@ import {
   type HistoryConflictState,
   type HistoryMovementRow,
 } from './bankHistory';
+import {
+  DRAFT_ROLLBACK_NOTICE,
+  resolveVerifiedDraftHref,
+  type BankDraftAttemptState,
+  type BankDraftLink,
+} from './bankDraftAction';
 
 export const AfBankHistoryPanel = defineComponent({
   name: 'AfBankHistoryPanel',
@@ -21,6 +27,22 @@ export const AfBankHistoryPanel = defineComponent({
     conflict: {
       type: Object as PropType<HistoryConflictState | null>,
       default: null,
+    },
+    draftLink: {
+      type: Object as PropType<BankDraftLink | null>,
+      default: null,
+    },
+    draftAttempt: {
+      type: Object as PropType<BankDraftAttemptState | null>,
+      default: null,
+    },
+    allowDraftCreation: {
+      type: Boolean,
+      default: true,
+    },
+    canCreateDraft: {
+      type: Boolean,
+      default: false,
     },
     accessDenied: {
       type: Boolean,
@@ -52,6 +74,18 @@ export const AfBankHistoryPanel = defineComponent({
     },
     onSaveCategoryProposal: {
       type: Function as PropType<(txId: string, category: string) => void>,
+      default: undefined,
+    },
+    onCreateDraft: {
+      type: Function as PropType<(row: HistoryMovementRow) => void>,
+      default: undefined,
+    },
+    onRecoverDraftLink: {
+      type: Function as PropType<(row: HistoryMovementRow) => void>,
+      default: undefined,
+    },
+    onOpenDraftDocument: {
+      type: Function as PropType<(row: HistoryMovementRow, link: BankDraftLink, href: string) => void>,
       default: undefined,
     },
     onBackToSource: {
@@ -99,7 +133,12 @@ export const AfBankHistoryPanel = defineComponent({
         );
       }
 
-      const conflictDiff = conflict ? buildConflictDiff(conflict) : [];
+      const activeConflict =
+        conflict ??
+        (props.draftAttempt && selectedRow && props.draftAttempt.txId === selectedRow.txId
+          ? props.draftAttempt.conflict
+          : null);
+      const conflictDiff = activeConflict ? buildConflictDiff(activeConflict) : [];
 
       return (
         <section class="af-bank-history-panel" data-af-bank-history-panel data-af-shortcut-hits={shortcutCount.value}>
@@ -245,6 +284,107 @@ export const AfBankHistoryPanel = defineComponent({
                   Период закрыт — изменение записи запрещено.
                 </p>
               )}
+              {(() => {
+                const candidateLink =
+                  props.draftLink && props.draftLink.statementTxId === selectedRow.txId
+                    ? props.draftLink
+                    : props.draftAttempt?.draftLink &&
+                        props.draftAttempt.draftLink.statementTxId === selectedRow.txId
+                      ? props.draftAttempt.draftLink
+                      : null;
+                const verifiedHref = resolveVerifiedDraftHref(selectedRow, candidateLink);
+                const attempt =
+                  props.draftAttempt && props.draftAttempt.txId === selectedRow.txId
+                    ? props.draftAttempt
+                    : null;
+                const canShowCreateButton =
+                  props.allowDraftCreation &&
+                  props.canCreateDraft &&
+                  !selectedRow.periodClosed &&
+                  selectedRow.status !== 'REJECTED' &&
+                  !candidateLink &&
+                  Boolean(props.onCreateDraft);
+
+                return (
+                  <div data-af-bank-draft-section>
+                    {!props.allowDraftCreation && (
+                      <p role="status" data-af-bank-draft-rollback>
+                        {DRAFT_ROLLBACK_NOTICE}
+                      </p>
+                    )}
+                    {candidateLink && verifiedHref && (
+                      <div
+                        data-af-bank-draft-link={candidateLink.draftId}
+                        data-af-bank-draft-status={candidateLink.status}
+                        data-af-bank-draft-revision={candidateLink.revision}
+                      >
+                        <span>
+                          Учётный черновик: {candidateLink.draftId} · статус {candidateLink.status}
+                          {candidateLink.accountCode ? ` · счёт ${candidateLink.accountCode}` : ''}
+                          {candidateLink.status === 'DRAFT' ? ' (не проведён)' : ''}
+                        </span>{' '}
+                        <a
+                          href={verifiedHref}
+                          data-af-bank-open-draft
+                          onClick={ev => {
+                            if (props.onOpenDraftDocument) {
+                              ev.preventDefault();
+                              props.onOpenDraftDocument(selectedRow, candidateLink, verifiedHref);
+                            }
+                          }}
+                        >
+                          Открыть учётный черновик
+                        </a>
+                      </div>
+                    )}
+                    {canShowCreateButton && (
+                      <button
+                        type="button"
+                        data-af-bank-create-draft
+                        disabled={attempt?.status === 'creating'}
+                        onClick={() => props.onCreateDraft?.(selectedRow)}
+                      >
+                        Создать учётный черновик
+                      </button>
+                    )}
+                    {attempt?.status === 'unknown_outcome' && (
+                      <div role="alert" data-af-bank-draft-unknown>
+                        <p>{attempt.errorMessage}</p>
+                        <p data-af-bank-draft-idempotency={attempt.idempotencyKey}>
+                          Ключ операции: {attempt.idempotencyKey}
+                        </p>
+                        {props.onRecoverDraftLink && (
+                          <button
+                            type="button"
+                            data-af-bank-recover-draft
+                            onClick={() => props.onRecoverDraftLink?.(selectedRow)}
+                          >
+                            Перечитать ссылки строки
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {attempt?.errorMessage &&
+                      attempt.status !== 'unknown_outcome' &&
+                      attempt.status !== 'confirmed' && (
+                        <p role="alert" data-af-bank-draft-error={attempt.status}>
+                          {attempt.errorMessage}
+                          {attempt.lastConfirmedVersion !== null
+                            ? ` (последняя подтверждённая версия: v${attempt.lastConfirmedVersion})`
+                            : ''}
+                        </p>
+                      )}
+                    {attempt?.unsavedProposal && attempt.status !== 'confirmed' && (
+                      <div data-af-bank-draft-proposal>
+                        Несохранённое предложение: статья «{attempt.unsavedProposal.category}»
+                        {attempt.unsavedProposal.matchTarget
+                          ? `, сопоставление «${attempt.unsavedProposal.matchTarget}»`
+                          : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {allowEditing && !selectedRow.periodClosed && props.onSaveCategoryProposal && (
                 <div data-af-bank-category-editor>
                   <input
@@ -266,14 +406,14 @@ export const AfBankHistoryPanel = defineComponent({
             </article>
           )}
 
-          {conflict && (
+          {activeConflict && (
             <section role="alert" data-af-bank-history-conflict>
-              <h3>Конфликт версий по {conflict.txId}</h3>
+              <h3>Конфликт версий по {activeConflict.txId}</h3>
               <p data-af-bank-conflict-server>
-                Подтверждённое решение (v{conflict.serverVersion}, {conflict.serverAuthor}): статья{' '}
-                {conflict.serverCategory}
+                Подтверждённое решение (v{activeConflict.serverVersion}, {activeConflict.serverAuthor}): статья{' '}
+                {activeConflict.serverCategory}
               </p>
-              {conflict.periodClosed && (
+              {activeConflict.periodClosed && (
                 <p data-af-bank-conflict-period-closed>Закрытый период не переписывается.</p>
               )}
               <ul>
