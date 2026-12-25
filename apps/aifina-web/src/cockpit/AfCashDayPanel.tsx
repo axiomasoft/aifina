@@ -68,6 +68,10 @@ export const AfCashDayPanel = defineComponent({
       type: Function as PropType<(flow: ForecastTraceEntry) => void>,
       default: undefined,
     },
+    onRequestDeferral: {
+      type: Function as PropType<(flow: ForecastTraceEntry) => void>,
+      default: undefined,
+    },
     onRequestAccess: {
       type: Function as PropType<(sourceId: string) => void>,
       default: undefined,
@@ -547,6 +551,15 @@ export const AfCashDayPanel = defineComponent({
                           onClick={() => props.onOpenBasis?.(flow)}
                         >
                           Открыть основание
+                        </button>
+                      )}
+                      {!flow.accessDenied && flow.sourceId && props.onRequestDeferral && (
+                        <button
+                          type="button"
+                          data-af-cash-request-deferral={idx}
+                          onClick={() => props.onRequestDeferral?.(flow)}
+                        >
+                          Запросить перенос
                         </button>
                       )}
                     </li>
