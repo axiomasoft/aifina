@@ -5,6 +5,8 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../ai_chat/chat_drawer.dart';
+import '../bank/bank_statement_import_controller.dart';
+import '../bank/bank_statement_import_view.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../grid/grid_edit_session.dart';
@@ -32,6 +34,8 @@ const _kSectionLabels = <String, String>{
   'ledger': 'Учёт',
   'primary_docs': 'Документы',
   'edo': 'Электронные документы',
+  'statements': 'Выписки',
+  'bank_statements': 'Выписки',
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
@@ -375,6 +379,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.auditorOsvSource,
     this.warehouseStockSource,
     this.hrPiiSource,
+    this.bankStatementsSource,
+    this.bankFilePicker,
+    this.bankAllowNewSubmission = true,
+    this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
     this.clock,
@@ -392,6 +400,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
   final HrPiiCardsDataSource? hrPiiSource;
+  final BankStatementImportDataSource? bankStatementsSource;
+  final BankFilePicker? bankFilePicker;
+  final bool bankAllowNewSubmission;
+  final String? initialSection;
   final String directionId;
   final String warehouseId;
   final PersonaTransport api;
@@ -428,6 +440,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
+  final BankStatementImportController _bankImportController = BankStatementImportController();
+  final FocusNode _bankFileBtnFocus = FocusNode(debugLabel: 'bank_import_file_btn');
+  final FocusNode _bankSyncBtnFocus = FocusNode(debugLabel: 'bank_import_sync_btn');
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -671,6 +686,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _hrPiiRowFocusNodes.clear();
+    _bankFileBtnFocus.dispose();
+    _bankSyncBtnFocus.dispose();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1306,6 +1323,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _cancelExpiryTimer();
       _appPaused = true;
       _resumeVerificationPending = true;
+      _bankImportController.onAppPaused();
       _captureSuspendedReconcileIfUncertain();
       if (!mounted) {
         _clearContext(preserveReceipt: _lastAction != null);
@@ -2710,6 +2728,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           if (initSec != null && rail.contains(initSec)) {
             section = initSec;
           }
+        } else if (widget.initialSection != null && rail.contains(widget.initialSection)) {
+          section = widget.initialSection!;
+        }
+        if (_isBankStatementsSection(section) && widget.bankStatementsSource != null) {
+          _bindAndLoadBankStatements();
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
@@ -2924,6 +2947,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadWarehouseStock();
             } else if (active == 'hr_payroll' && name == 'pii_cards') {
               _loadHrEmployees();
+            } else if (_isBankStatementsSection(name)) {
+              _bindAndLoadBankStatements();
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3540,6 +3565,125 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     });
   }
 
+  bool _isBankStatementsSection(String name) =>
+      name == 'statements' || name == 'bank_statements';
+
+  void _bindAndLoadBankStatements() {
+    _bankImportController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      allowNewSubmission: widget.bankAllowNewSubmission,
+    );
+    if (_bankImportController.accounts.isEmpty &&
+        !_bankImportController.hasPendingOutcome &&
+        widget.bankStatementsSource != null) {
+      unawaited(
+        _bankImportController.loadAccounts(
+          widget.bankStatementsSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
+  }
+
+  Widget _bankStatementsView() {
+    _bankImportController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      allowNewSubmission: widget.bankAllowNewSubmission,
+    );
+    return BankStatementImportView(
+      controller: _bankImportController,
+      fileButtonFocus: _bankFileBtnFocus,
+      syncButtonFocus: _bankSyncBtnFocus,
+      onReloadAccounts: () => unawaited(
+        _bankImportController.loadAccounts(
+          widget.bankStatementsSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onSelectAccount: (acc) => _bankImportController.selectAccount(
+        acc,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onUploadFile: () => unawaited(
+        _bankImportController
+            .pickAndStageFile(
+              widget.bankStatementsSource,
+              widget.bankFilePicker,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            )
+            .then((staged) {
+              if (!staged && mounted) _restoreFocusNode(_bankFileBtnFocus);
+            }),
+      ),
+      onRequestSync: () => unawaited(
+        _bankImportController.requestBankSync(
+          widget.bankStatementsSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onToggleLine: (idx) => _bankImportController.toggleLine(
+        idx,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onCancelPreview: () {
+        _bankImportController.cancelPreview(
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        );
+        final target = _bankImportController.lastTrigger == 'sync'
+            ? _bankSyncBtnFocus
+            : _bankFileBtnFocus;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _restoreFocusNode(target);
+        });
+      },
+      onAcceptSelected: () => unawaited(
+        _bankImportController.acceptSelected(
+          widget.bankStatementsSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onRecoverByIntent: () => unawaited(
+        _bankImportController.recoverByIntent(
+          widget.bankStatementsSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onOpenUnprocessed: () => unawaited(
+        _bankImportController.openUnprocessed(
+          widget.bankStatementsSource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onBackToAccounts: () => _bankImportController.backToAccounts(
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
     section: section.isEmpty ? 'stock' : section,
@@ -3757,6 +3901,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _hrPiiView())
             : _hrPiiView()
+      else if (_isBankStatementsSection(section) &&
+          (active == 'bank_treasury_operator' || active == 'primary_accountant'))
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _bankStatementsView())
+            : _bankStatementsView()
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(

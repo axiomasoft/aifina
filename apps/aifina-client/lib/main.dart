@@ -198,6 +198,7 @@ final class AifinaApp extends StatefulWidget {
     this.dtcgBrandTokensJcs,
     this.actionHandler,
     this.extensionActionHandler,
+    this.initialSection,
     super.key,
   });
 
@@ -208,6 +209,7 @@ final class AifinaApp extends StatefulWidget {
   final String? dtcgBrandTokensJcs;
   final FormActionHandler? actionHandler;
   final FormActionHandler? extensionActionHandler;
+  final String? initialSection;
 
   @override
   State<AifinaApp> createState() => _AifinaAppState();
@@ -279,6 +281,7 @@ final class _AifinaAppState extends State<AifinaApp> {
                 api: api,
                 account: account,
                 orgId: rawOrgId,
+                initialSection: widget.initialSection,
               )),
       );
     }

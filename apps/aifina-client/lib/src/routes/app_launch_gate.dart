@@ -10,7 +10,7 @@ class AppLaunchGate extends StatefulWidget {
 
 class _Launch extends State<AppLaunchGate> {
   String branch = '', message = '', role = 'owner', regime = '', taxId = '', name = '', server = '', recovery = '';
-  bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false;
+  bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false;
   final password = TextEditingController();
   BootstrappedAifinaClient? session;
   Json? profile;
@@ -147,7 +147,12 @@ class _Launch extends State<AppLaunchGate> {
       return Column(
         children: [
           if (branch == 'demo') DemoActions(api: api, org: org, dir: config.resolveAppDataDir()),
-          Expanded(child: AifinaApp(session: session!)),
+          Expanded(
+            child: AifinaApp(
+              session: session!,
+              initialSection: openStatements ? 'statements' : null,
+            ),
+          ),
         ],
       );
     }
@@ -191,10 +196,15 @@ class _Launch extends State<AppLaunchGate> {
               ] else if (accepted) ...[
                 const Text('Банковская выписка'),
                 action('Открыть выписки', () async {
-                  api.activeRole = 'chief_accountant';
+                  // Preserve operator's chosen role instead of overwriting with chief_accountant (B34a).
+                  api.activeRole = role;
+                  openStatements = true;
                   ready = true;
                 }),
-                action('Пропустить', () async => ready = true),
+                action('Пропустить', () async {
+                  openStatements = false;
+                  ready = true;
+                }),
               ] else if (branch == 'company') ...[
                 AfTextField(
                   label: 'ИНН',
