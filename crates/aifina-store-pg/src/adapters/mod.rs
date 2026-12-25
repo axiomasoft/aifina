@@ -7,6 +7,8 @@ pub mod construction;
 pub mod finbridge;
 /// Holding consolidation `TenantTx` elimination writer and PG 19 `ROLLUP`/`CUBE` reads.
 pub mod holding;
+/// Snapshot-pinned multi-currency consolidation detail reader over PG 19 `FORCE RLS`.
+pub mod holding_snapshot;
 pub mod journal;
 mod lease;
 pub mod metadata;
