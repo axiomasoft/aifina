@@ -51,6 +51,17 @@ import type {
   SellerReportSummary,
 } from './warehouseSellers';
 import {
+  parseMonthCloseRunsPayload,
+  parseRunSubmitResponse,
+  type McConsentDraft,
+  type McRunRecord,
+  type McRunRequestPayload,
+  type McRunSubmitResponse,
+  type MonthCloseActionLookupRequest,
+  type MonthCloseActionLookupResult,
+  type MonthCloseRunsRequest,
+} from './monthCloseConsent';
+import {
   parsePreflightPayload,
   type McDrilldownDetail,
   type McExportArtifact,
@@ -200,6 +211,10 @@ export interface PersonaTransport {
   loadMonthCloseReadiness?(req:MonthCloseReadinessRequest,signal?:AbortSignal):Promise<McReadinessSnapshot>;
   loadMonthCloseDrilldown?(req:MonthCloseDrilldownRequest,signal?:AbortSignal):Promise<McDrilldownDetail>;
   exportMonthClose?(req:MonthCloseExportRequest,signal?:AbortSignal):Promise<McExportArtifact>;
+  loadMonthCloseConsentDraft?(req:{orgId:string;bookCode:string;postingPeriod:string},signal?:AbortSignal):Promise<McConsentDraft>;
+  submitMonthCloseRun?(req:McRunRequestPayload,signal?:AbortSignal):Promise<McRunSubmitResponse>;
+  lookupMonthCloseActionResult?(req:MonthCloseActionLookupRequest,signal?:AbortSignal):Promise<MonthCloseActionLookupResult>;
+  listMonthCloseRuns?(req:MonthCloseRunsRequest,signal?:AbortSignal):Promise<readonly McRunRecord[]>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
@@ -591,6 +606,59 @@ export const personaTransport:PersonaTransport={
       ));
     }
     return parsed.snapshot;
+  },
+  submitMonthCloseRun:async (req,signal)=>{
+    const {data,response}=await requestWithResponse<unknown>('ledger/month-close/run',req,req.intentKey,signal);
+    const headerReplayed=response.headers.get('x-idempotency-replayed')==='true';
+    const parsed=parseRunSubmitResponse(data,req.intentKey,headerReplayed);
+    if(!parsed){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    return parsed;
+  },
+  lookupMonthCloseActionResult:async (req,signal)=>{
+    const params=new URLSearchParams();
+    if(req.intentDigest)params.set('intentDigest',req.intentDigest);
+    const qs=params.toString();
+    const raw=await request<unknown>(
+      'actions/'+encodeURIComponent(req.intentKey)+'/result'+(qs?'?'+qs:''),
+      undefined,
+      undefined,
+      signal,
+    );
+    const rec=(raw && typeof raw==='object')?raw as Record<string,unknown>:{};
+    const data=(rec['data'] && typeof rec['data']==='object')?rec['data'] as Record<string,unknown>:rec;
+    const resStr=typeof data['result']==='string'?data['result']:'';
+    const receiptId=typeof data['receiptId']==='string'?data['receiptId']:undefined;
+    const objectId=typeof data['objectId']==='string'?data['objectId']:undefined;
+    const replayed=data['idempotencyReplayed']===true;
+    const status=resStr==='accepted'?'SUCCEEDED':resStr==='unknown_outcome'?'UNKNOWN':'REJECTED';
+    return {
+      found:Boolean(receiptId || resStr==='accepted'),
+      status,
+      intentKey:typeof data['attemptKey']==='string'?data['attemptKey']:req.intentKey,
+      idempotencyReplayed:replayed,
+      ...(objectId?{closeRunId:objectId}:{}),
+      ...(receiptId?{cmdReceiptId:receiptId}:{}),
+      ...(resStr?{message:`Статус операции: ${resStr}`}:{}),
+    };
+  },
+  listMonthCloseRuns:async (req,signal)=>{
+    const params=new URLSearchParams({bookCode:req.bookCode,postingPeriod:req.postingPeriod});
+    if(req.closeRunId)params.set('closeRunId',req.closeRunId);
+    const raw=await request<unknown>('ledger/month-close/runs?'+params.toString(),undefined,undefined,signal);
+    const parsed=parseMonthCloseRunsPayload(raw,{
+      orgId:req.orgId,
+      bookCode:req.bookCode,
+      postingPeriod:req.postingPeriod,
+    });
+    if(!parsed.ok){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code: parsed.status===403?'aifina.auth.permission_denied':'aifina.ledger.runs_invalid', detail: parsed.message}),
+        {status: parsed.status, headers: {'Content-Type': 'application/json'}},
+      ));
+    }
+    return parsed.runs;
   },
   matchSuppliers:async (input,signal)=>{
     const body:Record<string,unknown>={

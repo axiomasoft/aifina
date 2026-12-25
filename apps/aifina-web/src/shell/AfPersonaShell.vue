@@ -173,8 +173,21 @@ import {
   type McReadinessSnapshot,
   type McReadinessStatus,
   type McSourceFilter,
+  type McTab,
 } from './monthCloseReadiness';
 import {MonthCloseReadinessPanel} from './MonthCloseReadinessPanel';
+import {
+  MONTH_CLOSE_RUN_NOT_FOUND_MESSAGE,
+  MONTH_CLOSE_UNKNOWN_OUTCOME_MESSAGE,
+  MONTH_CLOSE_WRITE_DISABLED_MESSAGE,
+  buildMonthCloseRunPayload,
+  resolveRoleCapabilities,
+  type McConsentDraft,
+  type McPendingAttemptState,
+  type McRunRecord,
+  type McWarningAck,
+} from './monthCloseConsent';
+import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -2885,12 +2898,27 @@ const mcScrollPosition=ref(0);
 const mcExportStatus=ref<McExportStatus>('idle');
 const mcExportArtifact=shallowRef<McExportArtifact|null>(null);
 const mcExportError=ref('');
+const mcTab=ref<McTab>('readiness');
+const mcConsentDraft=shallowRef<McConsentDraft|null>(null);
+const mcPendingAttempt=shallowRef<McPendingAttemptState|null>(null);
+const mcRuns=shallowRef<readonly McRunRecord[]>([]);
+const mcSelectedRun=shallowRef<McRunRecord|null>(null);
+const mcHistoryStatus=ref<'idle'|'loading'|'ready'|'missing'|'forbidden'|'error'>('idle');
+const mcHistoryError=ref('');
+const mcRoleCaps=computed(()=>resolveRoleCapabilities(active.value?.role??'',mcConsentDraft.value?.clientContractVersion??'1.0'));
+const mcHasBlocking=computed(()=>{
+  const s=mcSnapshot.value;
+  if(!s)return Boolean(mcConsentDraft.value?.hasBlockingFinding);
+  return s.unmappedLedgerBlockers.length>0 || s.findings.some(f=>f.severity==='BLOCKING') || s.sourceErrors.some(e=>e.blocksClose);
+});
 let mcRequestSeq=0;
 let mcDrilldownSeq=0;
 let mcExportSeq=0;
+let mcHistorySeq=0;
 let mcAbort:AbortController|null=null;
 let mcDrilldownAbort:AbortController|null=null;
 let mcExportAbort:AbortController|null=null;
+let mcHistoryAbort:AbortController|null=null;
 function resetMonthCloseState(clearUrl=false){
   mcAbort?.abort();
   mcAbort=null;
@@ -2898,9 +2926,12 @@ function resetMonthCloseState(clearUrl=false){
   mcDrilldownAbort=null;
   mcExportAbort?.abort();
   mcExportAbort=null;
+  mcHistoryAbort?.abort();
+  mcHistoryAbort=null;
   mcRequestSeq++;
   mcDrilldownSeq++;
   mcExportSeq++;
+  mcHistorySeq++;
   mcStatus.value='idle';
   mcSnapshot.value=null;
   mcError.value='';
@@ -2916,10 +2947,249 @@ function resetMonthCloseState(clearUrl=false){
   mcExportStatus.value='idle';
   mcExportArtifact.value=null;
   mcExportError.value='';
+  mcConsentDraft.value=null;
+  mcRuns.value=[];
+  mcSelectedRun.value=null;
+  mcHistoryStatus.value='idle';
+  mcHistoryError.value='';
   if(clearUrl){
+    mcTab.value='readiness';
     mcSourceFilter.value='all';
     mcSearchQuery.value='';
+    mcPendingAttempt.value=null;
     writeMonthCloseRoute({section:'',book:'',period:'',tab:'readiness',filter:'all',query:'',findingKey:'',pos:null,runId:''},'replace');
+  }
+}
+function makeMonthCloseIntentKey():string {
+  const rand=typeof crypto!=='undefined' && typeof crypto.randomUUID==='function'
+    ? crypto.randomUUID().replaceAll('-','')
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2,12)}`;
+  return `mc-${mcBookCode.value.toLowerCase()}-${(mcPeriod.value||activePeriod.value).replace('-','')}-${rand}`.slice(0,96);
+}
+async function openMonthCloseConsent(requestedRunId?:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  mcTab.value='consent';
+  writeMonthCloseRoute({
+    section:'close',
+    book:mcBookCode.value,
+    period:mcPeriod.value||activePeriod.value,
+    tab:'consent',
+    ...(requestedRunId?{runId:requestedRunId}:{runId:''}),
+  },'push');
+  if(props.api.loadMonthCloseConsentDraft){
+    const seq=scopeSeq.value;
+    const org=activeOrg.value;
+    try{
+      const draft=await props.api.loadMonthCloseConsentDraft({
+        orgId:org,
+        bookCode:mcBookCode.value,
+        postingPeriod:mcPeriod.value||activePeriod.value,
+      });
+      if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+      mcConsentDraft.value=draft;
+    }catch(e){
+      if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+      mcError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить состав согласия.';
+    }
+  }
+  await loadMonthCloseHistory(requestedRunId);
+}
+function addMonthCloseWarningAck(ack:McWarningAck){
+  if(!mcConsentDraft.value)return;
+  mcConsentDraft.value={
+    ...mcConsentDraft.value,
+    warningAcks:[...mcConsentDraft.value.warningAcks,ack],
+  };
+}
+async function submitMonthClose(reuseKey?:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  const draft=mcConsentDraft.value;
+  if(!draft)return;
+  if(!props.api.submitMonthCloseRun){
+    mcPendingAttempt.value={
+      intentKey:reuseKey??makeMonthCloseIntentKey(),
+      orgId:activeOrg.value,
+      bookCode:draft.bookCode,
+      postingPeriod:draft.postingPeriod,
+      policyVersion:draft.expectedPolicyVersion,
+      reconciliationDigest:draft.expectedReconciliationDigest,
+      financialFingerprint:draft.expectedFinancialFingerprint,
+      budgetVersion:draft.budget.budgetVersion,
+      outcome:'rejected',
+      message:'Отправка закрытия месяца не подключена для этой установки.',
+    };
+    return;
+  }
+  const intentKey=reuseKey??makeMonthCloseIntentKey();
+  const payload=buildMonthCloseRunPayload(intentKey,draft);
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  mcPendingAttempt.value={
+    intentKey,
+    orgId:org,
+    bookCode:draft.bookCode,
+    postingPeriod:draft.postingPeriod,
+    policyVersion:draft.expectedPolicyVersion,
+    reconciliationDigest:draft.expectedReconciliationDigest,
+    financialFingerprint:draft.expectedFinancialFingerprint,
+    budgetVersion:draft.budget.budgetVersion,
+    outcome:'submitting',
+    message:'Отправляем подтверждение закрытия месяца…',
+  };
+  try{
+    const res=await props.api.submitMonthCloseRun(payload);
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    mcPendingAttempt.value={
+      intentKey:res.intentKey,
+      orgId:org,
+      bookCode:draft.bookCode,
+      postingPeriod:draft.postingPeriod,
+      policyVersion:res.policyVersion??draft.expectedPolicyVersion,
+      reconciliationDigest:draft.expectedReconciliationDigest,
+      financialFingerprint:draft.expectedFinancialFingerprint,
+      budgetVersion:draft.budget.budgetVersion,
+      outcome:'committed',
+      closeRunId:res.closeRunId,
+      cmdReceiptId:res.cmdReceiptId,
+      idempotencyReplayed:res.idempotencyReplayed,
+      ...(res.budgetVariance?{budgetVariance:res.budgetVariance}:{}),
+      ...(res.reversalCount!==undefined?{reversalCount:res.reversalCount}:{}),
+      emittedEntryIds:res.emittedEntryIds,
+      message:res.idempotencyReplayed
+        ?'Подтверждён прежний исход по исходному ключу (без новых проводок).'
+        :'Закрытие месяца подтверждено.',
+    };
+    await loadMonthCloseHistory(res.closeRunId);
+  }catch(e){
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    const reqId=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(e instanceof PersonaProblem && e.code==='aifina.ledger.close_intake_disabled'){
+      mcPendingAttempt.value={
+        ...mcPendingAttempt.value!,
+        outcome:'write_disabled',
+        message:MONTH_CLOSE_WRITE_DISABLED_MESSAGE,
+        ...(reqId?{supportRef:reqId}:{}),
+      };
+      return;
+    }
+    if(isAuthFailure(e)){
+      mcPendingAttempt.value={
+        ...mcPendingAttempt.value!,
+        outcome:'forbidden',
+        message:e instanceof PersonaProblem?e.message:'Недостаточно прав для запуска закрытия месяца.',
+        ...(reqId?{supportRef:reqId}:{}),
+      };
+      return;
+    }
+    if(isNetworkFailure(e)){
+      mcPendingAttempt.value={
+        ...mcPendingAttempt.value!,
+        outcome:'unknown_outcome',
+        message:MONTH_CLOSE_UNKNOWN_OUTCOME_MESSAGE,
+        ...(reqId?{supportRef:reqId}:{}),
+      };
+      return;
+    }
+    mcPendingAttempt.value={
+      ...mcPendingAttempt.value!,
+      outcome:'rejected',
+      message:e instanceof PersonaProblem?e.message:'Запрос закрытия отклонён ядром.',
+      ...(reqId?{supportRef:reqId}:{}),
+    };
+  }
+}
+async function checkMonthCloseReceipt(){
+  const cur=mcPendingAttempt.value;
+  if(!cur||!props.api.lookupMonthCloseActionResult||protectedViewLocked.value)return;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  try{
+    const res=await props.api.lookupMonthCloseActionResult({
+      orgId:org,
+      intentKey:cur.intentKey,
+      role:active.value?.role??'',
+    });
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(res.found && res.status==='SUCCEEDED'){
+      mcPendingAttempt.value={
+        ...cur,
+        outcome:'committed',
+        ...(res.closeRunId?{closeRunId:res.closeRunId}:{}),
+        ...(res.cmdReceiptId?{cmdReceiptId:res.cmdReceiptId}:{}),
+        ...(res.idempotencyReplayed!==undefined?{idempotencyReplayed:res.idempotencyReplayed}:{}),
+        ...(res.budgetVariance?{budgetVariance:res.budgetVariance}:{}),
+        ...(res.reversalCount!==undefined?{reversalCount:res.reversalCount}:{}),
+        message:'Исход операции подтверждён через квитанцию по исходному ключу.',
+      };
+    } else if(res.status==='UNKNOWN'){
+      mcPendingAttempt.value={
+        ...cur,
+        outcome:'unknown_outcome',
+        message:res.message??MONTH_CLOSE_UNKNOWN_OUTCOME_MESSAGE,
+      };
+    }
+  }catch(e){
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      mcPendingAttempt.value={
+        ...cur,
+        outcome:'forbidden',
+        message:e instanceof PersonaProblem?e.message:'Доступ к проверке квитанции запрещён.',
+      };
+    }
+  }
+}
+async function loadMonthCloseHistory(requestedRunId?:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  if(!props.api.listMonthCloseRuns)return;
+  mcHistoryAbort?.abort();
+  const controller=new AbortController();
+  mcHistoryAbort=controller;
+  const hSeq=++mcHistorySeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  mcHistoryStatus.value='loading';
+  mcHistoryError.value='';
+  try{
+    const list=await props.api.listMonthCloseRuns(
+      {
+        orgId:org,
+        bookCode:mcBookCode.value||'RSBU',
+        postingPeriod:mcPeriod.value||activePeriod.value,
+        ...(requestedRunId?{closeRunId:requestedRunId}:{}),
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||hSeq!==mcHistorySeq||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    mcRuns.value=list;
+    mcHistoryStatus.value='ready';
+    if(requestedRunId){
+      const match=list.find(r=>r.id===requestedRunId);
+      if(match){
+        mcSelectedRun.value=match;
+      } else {
+        mcSelectedRun.value=null;
+        mcHistoryStatus.value='missing';
+        mcHistoryError.value=MONTH_CLOSE_RUN_NOT_FOUND_MESSAGE;
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||hSeq!==mcHistorySeq||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    mcSelectedRun.value=null;
+    if(isAuthFailure(e)){
+      mcHistoryStatus.value='forbidden';
+      mcHistoryError.value=e instanceof PersonaProblem?e.message:'Нет доступа к истории запусков.';
+      return;
+    }
+    if(e instanceof PersonaProblem && e.status===404){
+      mcHistoryStatus.value='missing';
+      mcHistoryError.value=MONTH_CLOSE_RUN_NOT_FOUND_MESSAGE;
+      return;
+    }
+    mcHistoryStatus.value='error';
+    mcHistoryError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить историю запусков.';
+  }finally{
+    if(mcHistoryAbort===controller)mcHistoryAbort=null;
   }
 }
 async function loadMonthCloseReadiness(opts:{requestedFindingKey?:string;preserveFilters?:boolean}={}){
@@ -4422,10 +4692,15 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         mcSourceFilter.value=mcRoute.filter;
         mcSearchQuery.value=mcRoute.query;
         if(mcRoute.pos!==null)mcScrollPosition.value=mcRoute.pos;
-        void loadMonthCloseReadiness({
-          ...(mcRoute.findingKey?{requestedFindingKey:mcRoute.findingKey}:{}),
-          preserveFilters:true,
-        });
+        if(mcRoute.tab==='consent'){
+          void openMonthCloseConsent(mcRoute.runId||undefined);
+        } else {
+          mcTab.value='readiness';
+          void loadMonthCloseReadiness({
+            ...(mcRoute.findingKey?{requestedFindingKey:mcRoute.findingKey}:{}),
+            preserveFilters:true,
+          });
+        }
       }
     }
     if(d.role==='owner'){
@@ -6037,7 +6312,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-open-help="()=>{helpOpen=true;}"
         />
         <MonthCloseReadinessPanel
-          v-else-if="page && monthCloseActive"
+          v-else-if="page && monthCloseActive && mcTab==='readiness'"
           :status="mcStatus"
           :book-code="mcBookCode"
           :books="DEFAULT_MC_BOOKS"
@@ -6068,6 +6343,25 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-open-primary-doc="openMonthClosePrimaryDoc"
           :on-close-drilldown="closeMonthCloseDrilldown"
           :on-export="fmt=>void exportMonthClose(fmt)"
+          :on-open-consent="()=>void openMonthCloseConsent()"
+        />
+        <MonthCloseConsentPanel
+          v-else-if="page && monthCloseActive && mcTab==='consent'"
+          :draft="mcConsentDraft"
+          :caps="mcRoleCaps"
+          :attempt="mcPendingAttempt"
+          :runs="mcRuns"
+          :selected-run="mcSelectedRun"
+          :history-status="mcHistoryStatus"
+          :history-error="mcHistoryError"
+          :has-blocking-finding="mcHasBlocking"
+          :on-ack-warning="addMonthCloseWarningAck"
+          :on-confirm-close="()=>void submitMonthClose()"
+          :on-replay-same-key="()=>mcPendingAttempt && void submitMonthClose(mcPendingAttempt.intentKey)"
+          :on-check-receipt="()=>void checkMonthCloseReceipt()"
+          :on-load-history="()=>void loadMonthCloseHistory()"
+          :on-select-run="id=>void loadMonthCloseHistory(id)"
+          :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'replace');}"
         />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
