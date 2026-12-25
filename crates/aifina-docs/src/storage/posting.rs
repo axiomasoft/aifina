@@ -104,6 +104,17 @@ pub(crate) async fn lock(
     repo.check_period(date).await?;
     Ok((date, currency))
 }
+/// Reject sealing when a mandatory-book posting produced zero sealed journal entries.
+pub fn require_sealed_group(sealed_entry_count: usize) -> Result<(), ProblemDetails> {
+    if sealed_entry_count == 0 {
+        return Err(ProblemDetails::from_code(
+            "aifina.ledger.missing_posting_group",
+            "Mandatory posting book requires at least one sealed journal entry",
+        )
+        .with_status(409));
+    }
+    Ok(())
+}
 /// Adjust register balances and seal the ledger header inside the receipt transaction.
 pub(crate) async fn post(
     repo: &mut impl DocumentRepository,
@@ -122,4 +133,41 @@ pub(crate) async fn post(
     }
     repo.seal(&post.doc_id, &n, post.expected_draft_revision)
         .await
+}
+/// Parameters for sealing a document after verifying a sealed journal group.
+pub struct SealedPostTarget<'a> {
+    /// Target document identifier.
+    pub doc_id: &'a DocumentId,
+    /// Expected draft revision before sealing.
+    pub expected_draft_revision: i64,
+    /// Effective economic date.
+    pub date: BusinessDate,
+    /// Numbering subseries writer node.
+    pub node: &'a str,
+    /// Idempotency attempt key for register adjustments.
+    pub key: &'a str,
+}
+/// Adjust register balances and seal the header only after verifying a sealed journal group.
+///
+/// Unlike [`post`], which preserves operational hookless profiles pending CP-140, callers
+/// operating against a mandatory book must pass the verified count of sealed journal entries.
+pub async fn post_requiring_sealed_group(
+    repo: &mut impl DocumentRepository,
+    target: SealedPostTarget<'_>,
+    moves: Vec<aifina_ledger::domain::balance::Movement>,
+    sealed_entry_count: usize,
+) -> Result<String, ProblemDetails> {
+    require_sealed_group(sealed_entry_count)?;
+    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
+        repo.adjust(&resource, delta, target.key).await?;
+    }
+    let n = repo
+        .next_number(TYPE, target.date.inner().year(), target.node)
+        .await?;
+    for m in moves {
+        repo.record(target.doc_id, target.date, &m).await?;
+    }
+    repo.seal(target.doc_id, &n, target.expected_draft_revision)
+        .await?;
+    Ok(n)
 }

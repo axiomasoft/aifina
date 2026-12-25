@@ -500,4 +500,6 @@ pub async fn query(
 }
 
 mod posting;
+pub mod posting_batch;
 pub(crate) use posting::{Post, lock, movements, post};
+pub use posting::{SealedPostTarget, post_requiring_sealed_group, require_sealed_group};

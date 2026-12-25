@@ -57,11 +57,15 @@ pub(crate) struct CreateSelectionReviewRequest {
 /// Exact per-currency counts and minor-unit totals (`i128` accumulated, decimal string wire).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CurrencyBucketTotals {
-    pub(crate) currency: String,
-    pub(crate) count: usize,
-    pub(crate) outflow_minor: String,
-    pub(crate) inflow_minor: String,
+pub struct CurrencyBucketTotals {
+    /// ISO 4217 currency code.
+    pub currency: String,
+    /// Number of rows aggregated in this bucket.
+    pub count: usize,
+    /// Total outflow amount in minor units as a decimal string.
+    pub outflow_minor: String,
+    /// Total inflow amount in minor units as a decimal string.
+    pub inflow_minor: String,
 }
 
 #[derive(Default)]

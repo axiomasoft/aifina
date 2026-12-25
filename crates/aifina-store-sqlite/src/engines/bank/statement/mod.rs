@@ -7,6 +7,7 @@ pub(crate) mod history;
 pub(crate) mod intent;
 pub(crate) mod lineage;
 pub mod model;
+pub mod posting_batch;
 pub(crate) mod posting_queue;
 pub(super) mod resolution;
 pub(crate) mod selection_accept;
