@@ -61,7 +61,7 @@ pub mod edo_repo;
 /// Dual-DB SQL orchestration engines decoupled from country packs.
 pub mod engines;
 pub use adapters::journal::apply_journal_migration;
-pub use adapters::month_close::apply_month_close_migration;
+pub use adapters::month_close::{apply_month_close_history_migration, apply_month_close_migration};
 pub use adapters::ru_regimes::migrate as apply_ru_regimes_migration;
 pub use adapters::ru_vat::migrate as apply_ru_vat_migration;
 pub use adapters::settlement::apply_settlement_migration;

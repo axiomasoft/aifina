@@ -2,6 +2,7 @@
 
 mod assets_repo;
 pub mod copilot;
+pub mod history;
 mod ledger_facts;
 mod period_bridge;
 mod policy_loader;
@@ -9,6 +10,7 @@ mod reads;
 mod repo;
 mod snapshots;
 
+pub use history::apply_month_close_history_migration;
 pub(crate) use reads::query;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
@@ -40,8 +42,26 @@ pub(super) fn db_err(error: impl ToString) -> ProblemDetails {
         || detail.contains("ERR_MONTH_CLOSE_IMMUTABLE")
         || detail.contains("ERR_MONTH_CLOSE_RUN_IMMUTABLE")
         || detail.contains("ERR_CLOSE_RUN_NOT_RUNNING")
+        || detail.contains("ERR_CLOSE_PREDECESSOR_SELF")
+        || detail.contains("ERR_CLOSE_PREDECESSOR_MISMATCH")
+        || detail.contains("ERR_CLOSE_PREDECESSOR_INVALID_STATUS")
+        || detail.contains("ERR_CLOSE_RECEIPT_RUN_MISMATCH")
+        || detail.contains("ERR_CLOSE_RUN_SCOPE_MISMATCH")
+        || detail.contains("ERR_LATE_POSTING_REUSES_D1_KEY")
+        || detail.contains("ERR_LATE_DECISION_DIGEST_MISMATCH")
+        || detail.contains("ERR_LATE_DECISION_NOT_POSTABLE")
+        || detail.contains("ERR_LATE_PERIOD_MISMATCH")
+        || detail.contains("ERR_LATE_AMOUNT_MISMATCH")
         || detail.contains("fin_month_close_active_succeeded_uq")
+        || detail.contains("fin_month_close_attempt_key_uq")
+        || detail.contains("fin_month_close_attempt_run_uq")
+        || detail.contains("fin_late_doc_decision_intent_uq")
+        || detail.contains("fin_late_doc_posting_intent_uq")
+        || detail.contains("fin_late_doc_posting_part_uq")
         || detail.contains("UNIQUE constraint failed: fin_month_close_run")
+        || detail.contains("UNIQUE constraint failed: fin_month_close_attempt_receipt")
+        || detail.contains("UNIQUE constraint failed: fin_late_doc_date_decision")
+        || detail.contains("UNIQUE constraint failed: fin_late_doc_posting_link")
     {
         ("aifina.ledger.invalid_period_transition", 409)
     } else if detail.contains("ERR_PERIOD_CLOSED") || detail.contains("ERR_TAX_PERIOD_CLOSED") {
