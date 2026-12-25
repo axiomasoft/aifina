@@ -50,8 +50,16 @@ pub struct TaxContext {
     /// Document whose stored amounts and business date drive this calculation.
     pub source_doc_id: aifina_core::DocumentId,
 }
+pub use crate::domain::return_inputs::{
+    AppliedRuleRef, ClassifiedReturnRequest, ConstituentMonthInput, LEGACY_CLOSE_ORIGIN_UNKNOWN,
+    LEGACY_RETURN_SCHEMA_V1, PackInputPin, RETURN_INPUTS_SCHEMA_V2, ReturnInputBundleV2,
+    ReturnInputOrigin, ReturnInputReceiptV2, ReturnOperationKind, ReturnOutcomeKind,
+    ShiftHandoffBoundary, SourcePositionRef, classify_return_request, expected_constituent_months,
+    legacy_snapshot_receipt, select_effective_rule,
+};
+
 /// Pinned filing form and period.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReturnRequest {
     /// Scoped filing unit.

@@ -8,4 +8,5 @@ pub mod pack;
 pub mod pack_pinning;
 pub mod posting_rules;
 pub mod quote;
+pub mod return_inputs;
 pub mod tax_grid;
