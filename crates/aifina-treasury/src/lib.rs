@@ -19,6 +19,7 @@ pub mod forecast;
 mod models;
 mod oauth_fencing;
 pub mod payment_calendar;
+pub mod payment_replacement;
 pub mod payment_request;
 pub mod payments;
 pub mod reconciler;
