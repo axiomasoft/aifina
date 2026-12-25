@@ -41,7 +41,7 @@ pub fn close_run_entries(
 /// Command identifier used by both hosts for soft-closed posting override.
 pub const SOFT_POST: &str = "ledger.post_soft_closed";
 
-/// Admit privileged human personas from the authenticated context.
+/// Admit privileged human personas from the authenticated context for soft-closed override.
 pub fn authorize_override(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
     if ctx.actor_kind == ActorKind::Human
         && matches!(
@@ -58,6 +58,43 @@ pub fn authorize_override(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
             "an authorized human must provide a reason or select an open period",
         )
         .with_status(403))
+    }
+}
+
+/// Admit privileged human personas to record a separate `D1` late-date decision.
+///
+/// Kept separate from [`authorize_override`] and posting capabilities so revoking date-decision
+/// access blocks confirmation and hands the basis off to the methodologist.
+pub fn authorize_date_decision(
+    ctx: &TenantCtx,
+    has_decide_ability: bool,
+) -> Result<(), ProblemDetails> {
+    if ctx.actor_kind == ActorKind::Human
+        && has_decide_ability
+        && matches!(
+            ctx.active_role_id
+                .strip_prefix("builtin.")
+                .unwrap_or(&ctx.active_role_id),
+            "chief_accountant" | "cfo" | "owner" | "standalone_owner"
+        )
+    {
+        Ok(())
+    } else {
+        Err(ProblemDetails::from_code(
+            "aifina.ledger.date_decision_permission_denied",
+            "date-decision authority required; escalate basis to methodologist",
+        )
+        .with_status(403))
+    }
+}
+
+/// Separate authorization capability lookup for `D1` date-decision commands.
+pub fn date_decision_ability(key: &str) -> Option<&'static str> {
+    match key {
+        crate::domain::periods::late_date_decision::LATE_DATE_DECISION_CMD => {
+            Some("ledger.period.decide_date")
+        }
+        _ => None,
     }
 }
 
@@ -92,7 +129,9 @@ pub fn routing_ability(key: &str) -> Option<&'static str> {
 
 /// Combined authorization capability lookup for all period commands.
 pub fn ability(key: &str) -> Option<&'static str> {
-    lock_ability(key).or_else(|| routing_ability(key))
+    lock_ability(key)
+        .or_else(|| routing_ability(key))
+        .or_else(|| date_decision_ability(key))
 }
 
 /// Dispatch a statutory routing, VAT adjustment, or cost-adjustment command in the active TX.

@@ -3,6 +3,7 @@ pub mod art54_profit_tax_barrier;
 pub mod delta_costing_allocator;
 pub mod fiscal_calendar;
 pub mod five_date_vector;
+pub mod late_date_decision;
 pub mod late_document_router;
 pub mod period_lock_state_machine;
 pub mod statutory_policy;
