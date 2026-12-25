@@ -24,6 +24,8 @@ import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
 import 'warehouse_stock_view.dart';
 import 'hr_pii_cards_view.dart';
+import 'month_close_readiness_controller.dart';
+import 'month_close_readiness_view.dart';
 
 const _kSectionLabels = <String, String>{
   'cockpit': 'Обзор',
@@ -379,6 +381,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.auditorOsvSource,
     this.warehouseStockSource,
     this.hrPiiSource,
+    this.monthCloseSource,
     this.bankStatementsSource,
     this.bankFilePicker,
     this.bankAllowNewSubmission = true,
@@ -400,6 +403,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
   final HrPiiCardsDataSource? hrPiiSource;
+  final MonthCloseReadinessDataSource? monthCloseSource;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final bool bankAllowNewSubmission;
@@ -432,6 +436,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _hrPiiRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _monthCloseRowFocusNodes = <String, FocusNode>{};
+  final TextEditingController _monthCloseFilterController = TextEditingController();
+  final MonthCloseReadinessController _monthCloseController =
+      MonthCloseReadinessController();
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
@@ -686,6 +694,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _hrPiiRowFocusNodes.clear();
+    for (final node in _monthCloseRowFocusNodes.values) {
+      node.dispose();
+    }
+    _monthCloseRowFocusNodes.clear();
+    _monthCloseFilterController.dispose();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
     _globalSearchToggleFocus.dispose();
@@ -1461,6 +1474,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
+    _monthCloseController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _monthCloseFilterController.clear();
     ownerNavNotice = '';
     _ownerSelectedRowId = '';
     _roleFilters.clear();
@@ -1589,6 +1608,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _closeTopPanel();
       } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
         _returnToGlobalPalette();
+      } else if (active == 'chief_accountant' &&
+          section == 'close' &&
+          _monthCloseController.drilldownStatus != McDrilldownStatus.none) {
+        _closeMonthCloseDrilldown();
       } else {
         return KeyEventResult.ignored;
       }
@@ -2733,6 +2756,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         }
         if (_isBankStatementsSection(section) && widget.bankStatementsSource != null) {
           _bindAndLoadBankStatements();
+        } else if (active == 'chief_accountant' &&
+            section == 'close' &&
+            widget.monthCloseSource != null) {
+          _loadMonthCloseReadiness();
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
@@ -2949,6 +2976,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadHrEmployees();
             } else if (_isBankStatementsSection(name)) {
               _bindAndLoadBankStatements();
+            } else if (active == 'chief_accountant' && name == 'close') {
+              if (_monthCloseController.status == McReadinessStatus.idle) {
+                _loadMonthCloseReadiness();
+              }
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3830,6 +3861,105 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     },
   );
 
+  FocusNode _monthCloseRowFocus(String key) =>
+      _monthCloseRowFocusNodes.putIfAbsent(
+        key,
+        () => FocusNode(debugLabel: 'mc_row_$key'),
+      );
+
+  void _loadMonthCloseReadiness() {
+    if (active != 'chief_accountant' || _isProtectedViewClosed) return;
+    final p = period.isNotEmpty ? period : '2026-12';
+    unawaited(
+      _monthCloseController.loadReadiness(
+        widget.monthCloseSource,
+        orgId: widget.orgId ?? '',
+        period: p,
+        permissionsVersion: _permissionsVersion,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeMonthCloseDrilldown() {
+    final key = _monthCloseController.selectedFindingKey;
+    final rowNode = key.isNotEmpty ? _monthCloseRowFocusNodes[key] : null;
+    setState(() => _monthCloseController.closeDrilldown());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _restoreFocusNode(rowNode, fallback: contentFocus);
+    });
+  }
+
+  Widget _monthCloseView({required bool isWide}) => MonthCloseReadinessView(
+    isWideOverride: isWide,
+    controller: _monthCloseController,
+    filterController: _monthCloseFilterController,
+    rowFocusFor: _monthCloseRowFocus,
+    onCheckReadiness: _loadMonthCloseReadiness,
+    onSelectBook: (code, title) {
+      setState(() => _monthCloseController.selectBook(code: code, title: title));
+      if (_monthCloseController.snapshot != null) {
+        _loadMonthCloseReadiness();
+      }
+    },
+    onFilterChanged: (value) => setState(() => _monthCloseController.setFilter(value)),
+    onSourceFilterChanged: (value) =>
+        setState(() => _monthCloseController.setSourceFilter(value)),
+    onOpenFinding: (finding) {
+      unawaited(
+        _monthCloseController.openDrilldown(
+          widget.monthCloseSource,
+          orgId: widget.orgId ?? '',
+          finding: finding,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onSelectCandidate: (finding, candidateId) {
+      unawaited(
+        _monthCloseController.openDrilldown(
+          widget.monthCloseSource,
+          orgId: widget.orgId ?? '',
+          finding: finding,
+          candidateId: candidateId,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onBackFromDrilldown: _closeMonthCloseDrilldown,
+    onExport: (format) {
+      unawaited(
+        _monthCloseController.exportReport(
+          widget.monthCloseSource,
+          orgId: widget.orgId ?? '',
+          format: format,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onReconcilePending: () {
+      unawaited(
+        _monthCloseController.reconcilePending(
+          widget.monthCloseSource,
+          orgId: widget.orgId ?? '',
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _contentStack({required bool wrapOwnerScroll}) {
     if (!account && _isProtectedViewClosed) {
       return const SizedBox.shrink();
@@ -3853,30 +3983,40 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (active == 'chief_accountant' && pages['chief_accountant'] != null)
         ExcludeFocus(
           excluding: account,
-          child: DetailSplitDocWorkbench(
-            postTarget: postTarget,
-            page: pages['chief_accountant']!,
-            api: widget.api,
-            orgId: widget.orgId,
-            orgTitle: orgTitle,
-            period: period,
-            preferredDocId: _palettePreferredDocId.isNotEmpty ? _palettePreferredDocId : null,
-            knownSentIds: _chiefSentIds,
-            onSentIdAdded: (id) => _chiefSentIds.add(id),
-            onSentIdRemoved: (id) => _chiefSentIds.remove(id),
-            bookmark: (id) {
-              if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
-              if (id.isEmpty) {
-                lastDraft = '';
-                _lastDraftOrgId = '';
-                _lastDraftRole = '';
-              } else {
-                lastDraft = id;
-                _lastDraftOrgId = widget.orgId ?? '';
-                _lastDraftRole = 'chief_accountant';
-              }
-            },
-            active: !account,
+          child: IndexedStack(
+            index: section == 'close' ? 1 : 0,
+            children: [
+              DetailSplitDocWorkbench(
+                postTarget: postTarget,
+                page: pages['chief_accountant']!,
+                api: widget.api,
+                orgId: widget.orgId,
+                orgTitle: orgTitle,
+                period: period,
+                preferredDocId:
+                    _palettePreferredDocId.isNotEmpty ? _palettePreferredDocId : null,
+                knownSentIds: _chiefSentIds,
+                onSentIdAdded: (id) => _chiefSentIds.add(id),
+                onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                bookmark: (id) {
+                  if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
+                  if (id.isEmpty) {
+                    lastDraft = '';
+                    _lastDraftOrgId = '';
+                    _lastDraftRole = '';
+                  } else {
+                    lastDraft = id;
+                    _lastDraftOrgId = widget.orgId ?? '';
+                    _lastDraftRole = 'chief_accountant';
+                  }
+                },
+                active: !account && section != 'close',
+              ),
+              if (section == 'close')
+                SingleChildScrollView(child: _monthCloseView(isWide: wrapOwnerScroll))
+              else
+                const SizedBox.shrink(),
+            ],
           ),
         )
       else
@@ -3991,6 +4131,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         (active == 'hr_payroll' &&
             _hrPiiController.hasCardOpen &&
             !_isProtectedViewClosed) ||
+        (active == 'chief_accountant' &&
+            section == 'close' &&
+            _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
+            !_isProtectedViewClosed) ||
         (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
     return AfAppRoot(
       home: AfPage(
@@ -4010,6 +4154,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 _hrPiiController.hasCardOpen &&
                 !_isProtectedViewClosed) {
               _closeHrCard();
+            } else if (active == 'chief_accountant' &&
+                section == 'close' &&
+                _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
+                !_isProtectedViewClosed) {
+              _closeMonthCloseDrilldown();
             } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
               _returnToGlobalPalette();
             }

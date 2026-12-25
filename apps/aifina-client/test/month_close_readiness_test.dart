@@ -1,0 +1,787 @@
+import 'dart:async';
+
+import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
+import 'package:aifina_client/src/shell/month_close_readiness_controller.dart';
+import 'package:aifina_client/src/transport/aifina_transport.dart';
+import 'package:aifina_ui/aifina_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _orgA = 'org_01J0000000000000000000000A';
+const _orgB = 'org_01J0000000000000000000000B';
+const _period = '2026-12';
+
+PersonaJson _chiefShell(String orgId, {String permissionsVersion = 'p7'}) {
+  const chief = <String, Object?>{
+    'role': 'chief_accountant',
+    'screenKey': 'studio.chief_workbench',
+    'title': 'Главный бухгалтер',
+    'navSections': <String>['primary_docs', 'ledger', 'close', 'reports'],
+    'rowHeightPx': 28,
+  };
+  return <String, Object?>{
+    'orgId': orgId,
+    'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
+    'period': _period,
+    'freshness': 'Снимок $permissionsVersion',
+    'permissionsVersion': permissionsVersion,
+    'active': chief,
+    'destinations': <PersonaJson>[chief],
+    'help': <String>['Помощь по закрытию месяца.'],
+  };
+}
+
+PersonaJson _chiefPage(String orgId, {String permissionsVersion = 'p7'}) => <String, Object?>{
+  'orgId': orgId,
+  'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
+  'role': 'chief_accountant',
+  'period': _period,
+  'permissionsVersion': permissionsVersion,
+  'drafts': const <Object?>[],
+  'screen': <String, Object?>{
+    'document': <String, Object?>{
+      'formKey': 'studio.chief_workbench',
+      'version': 1,
+      'schemaSha256': '0' * 64,
+      'schemaJson': <String, Object?>{
+        'schemaVersion': 'aifina.ui/v2',
+        'schemaId': 'studio.chief_workbench',
+        'title': 'Главный бухгалтер',
+        'root': <String, Object?>{
+          'component': 'AfPage',
+          'id': 'page_root',
+          'children': <Object?>[],
+        },
+      },
+    },
+  },
+};
+
+HttpPersonaTransport _makeApi(String orgId, {List<String>? writePaths}) => HttpPersonaTransport(
+  HttpWsTransport(
+    baseUri: Uri.parse('http://127.0.0.1:18080'),
+    httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+      if (method != 'GET') {
+        writePaths?.add('$method ${uri.path}');
+      }
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _chiefShell(orgId));
+      }
+      if (uri.path == '/api/v1/ui/screens/studio.chief_workbench') {
+        return (statusCode: 200, body: _chiefPage(orgId));
+      }
+      return (statusCode: 200, body: <String, Object?>{'drafts': <Object?>[]});
+    },
+  ),
+);
+
+McFindingRefV2 _ledgerRef({
+  String orgId = _orgA,
+  String bookCode = 'RSBU',
+  String sourceCode = 'MC-01',
+  String displayCode = 'MC-02',
+  String actionRoute = 'ledger.account.entries',
+  String objectKind = 'account',
+  String objectId = 'C',
+  String schemaVersion = kMcSchemaVersionV2,
+  String catalog = kMcLedgerCatalog,
+  String revision = kMcLedgerRevision,
+  bool includeTranslation = true,
+  McFindingSeverity severity = McFindingSeverity.blocking,
+}) => McFindingRefV2(
+  schemaVersion: schemaVersion,
+  origin: McFindingOriginKey(
+    orgId: orgId,
+    bookCode: bookCode,
+    postingPeriod: _period,
+    checkVersion: 'chk-h1',
+    catalog: catalog,
+    revision: revision,
+    sourceCode: sourceCode,
+    objectKind: objectKind,
+    objectId: objectId,
+  ),
+  translation: includeTranslation
+      ? McFindingTranslation(
+          targetCatalog: kMcCopilotCatalog,
+          targetRevision: kMcCopilotRevision,
+          displayCode: displayCode,
+          translationVersion: kMcTranslationVersion,
+        )
+      : null,
+  severity: severity,
+  source: McFindingSourceKind.ledgerPrecheck,
+  actionRoute: actionRoute,
+);
+
+McFindingItem _mc01DocD() => McFindingItem(
+  findingKey: 'l1:mc01:C',
+  ruleCode: 'MC-02',
+  severity: McFindingSeverity.blocking,
+  objectRef: 'C / Д',
+  message: 'Отрицательный остаток счёта С: -500 по документу Д',
+  findingRef: _ledgerRef(),
+  ownerRole: 'primary_accountant',
+  originConfirmed: true,
+);
+
+McFindingItem _mc12GroupE() => McFindingItem(
+  findingKey: 'l1:mc12:E',
+  ruleCode: 'MC-01',
+  severity: McFindingSeverity.blocking,
+  objectRef: 'E',
+  message: 'Дисбаланс периода 100 по группе Е',
+  findingRef: _ledgerRef(
+    sourceCode: 'MC-12',
+    displayCode: 'MC-01',
+    actionRoute: 'ledger.period.reconciliation',
+    objectKind: 'period',
+    objectId: _period,
+  ),
+  ownerRole: 'chief_accountant',
+  originConfirmed: true,
+);
+
+final class _FakeMonthCloseSource implements MonthCloseReadinessDataSource {
+  _FakeMonthCloseSource({
+    required this.onLoad,
+    required this.onDrilldown,
+    this.onExport,
+  });
+
+  final Future<McReadinessSnapshot> Function(String orgId, String bookCode, String period) onLoad;
+  final Future<McDrilldownDetail?> Function(
+    String orgId,
+    McFindingItem finding,
+    String? candidateId,
+  ) onDrilldown;
+  final Future<McExportOutcome> Function(String orgId, String format)? onExport;
+
+  int loadCalls = 0;
+  int reconcileCalls = 0;
+
+  @override
+  Future<McReadinessSnapshot> loadReadiness({
+    required String orgId,
+    required String bookCode,
+    required String postingPeriod,
+  }) {
+    loadCalls++;
+    return onLoad(orgId, bookCode, postingPeriod);
+  }
+
+  @override
+  Future<McDrilldownDetail?> loadDrilldown({
+    required String orgId,
+    required String bookCode,
+    required String postingPeriod,
+    required McFindingItem finding,
+    String? selectedCandidateId,
+  }) => onDrilldown(orgId, finding, selectedCandidateId);
+
+  @override
+  Future<McExportOutcome> exportReport({
+    required String orgId,
+    required String bookCode,
+    required String postingPeriod,
+    required String format,
+  }) =>
+      onExport?.call(orgId, format) ??
+      Future<McExportOutcome>.value(
+        McExportOutcome(format: format, complete: true, rowCount: 161, lastRowId: 'row_161'),
+      );
+
+  @override
+  Future<McPendingRunOutcome> reconcilePendingRun({
+    required String orgId,
+    required String intentKey,
+  }) {
+    reconcileCalls++;
+    return Future<McPendingRunOutcome>.value(
+      McPendingRunOutcome(intentKey: intentKey, status: 'REJECTED_BY_OPERATOR', sendCount: 1),
+    );
+  }
+}
+
+Widget _app(Widget child) => child;
+
+void main() {
+  testWidgets('Z156: L1 MC-01->A1 MC-02 and L1 MC-12->A1 MC-01 reverse drilldown, fix D keeps E, zero writes', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final writes = <String>[];
+    var fixedD = false;
+
+    final source = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) async => McReadinessSnapshot(
+        orgId: orgId,
+        bookCode: bookCode,
+        bookTitle: 'РСБУ',
+        postingPeriod: period,
+        scheduleSha256: 'abc123',
+        packSha256: 'def456',
+        checksEvaluated: 36,
+        passed: false,
+        rows: [
+          if (!fixedD) _mc01DocD(),
+          _mc12GroupE(),
+        ],
+      ),
+      onDrilldown: (orgId, finding, candidateId) async {
+        if (finding.findingKey == 'l1:mc01:C') {
+          return McDrilldownDetail(
+            orgId: orgId,
+            findingKey: finding.findingKey,
+            route: 'ledger.account.entries',
+            title: 'Счёт С · документ Д',
+            accountCode: 'С',
+            documentId: 'Д',
+            balanceMinor: '-500',
+            currency: 'RUB',
+          );
+        }
+        return McDrilldownDetail(
+          orgId: orgId,
+          findingKey: finding.findingKey,
+          route: 'ledger.period.reconciliation',
+          title: 'Сверка периода · группа Е',
+          documentId: 'Е',
+          balanceMinor: '100',
+          currency: 'RUB',
+        );
+      },
+    );
+
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: _makeApi(_orgA, writePaths: writes),
+          orgId: _orgA,
+          initialSection: 'close',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(find.textContaining('L1 MC-01 → A1 MC-02'), findsOneWidget);
+    expect(find.textContaining('L1 MC-12 → A1 MC-01'), findsOneWidget);
+    expect(find.text('Закрытие недоступно'), findsOneWidget);
+
+    // Reverse order: open MC-12 first, then MC-01.
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc12:E')));
+    await t.pumpAndSettle();
+    expect(find.text('Маршрут: ledger.period.reconciliation'), findsOneWidget);
+    expect(find.text('Отклонение: 100 RUB'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('mc_back_btn')));
+    await t.pumpAndSettle();
+
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    expect(find.text('Маршрут: ledger.account.entries'), findsOneWidget);
+    expect(find.text('Отклонение: -500 RUB'), findsOneWidget);
+
+    // Fix only D and refresh: only D is removed, E and period/book remain.
+    fixedD = true;
+    await t.tap(find.byKey(const ValueKey('mc_check_readiness_btn')));
+    await t.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('mc_row_l1:mc01:C')), findsNothing);
+    expect(find.byKey(const ValueKey('mc_row_l1:mc12:E')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mc_removed_notice')), findsOneWidget);
+    expect(find.textContaining('2026-12'), findsWidgets);
+    expect(writes, isEmpty);
+  });
+
+  testWidgets('Z157: v1 readonly, unknown revision, unmapped MC-21 kept, missing tax source separate, foreign org dropped', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final parsed = McReadinessSnapshot.fromBackendJson(
+      <String, Object?>{
+        'postingPeriod': _period,
+        'scheduleSha256': 's1',
+        'packSha256': 'p1',
+        'checksEvaluated': 36,
+        'passed': false,
+        'fixCommand': 'ledger.month_close.run',
+        'rows': <Object?>[
+          <String, Object?>{
+            'rule_code': 'MC-01',
+            'severity': 'BLOCKING',
+            'object_ref': 'C',
+            'message': 'Legacy finding without v2 ref',
+            'commandKey': 'forbidden.auto_fix',
+          },
+          <String, Object?>{
+            'rule_code': 'MC-02',
+            'severity': 'BLOCKING',
+            'object_ref': 'C2',
+            'message': 'Unknown catalog revision',
+            'finding_ref': <String, Object?>{
+              'schemaVersion': '2',
+              'origin': <String, Object?>{
+                'orgId': _orgA,
+                'bookCode': 'RSBU',
+                'postingPeriod': _period,
+                'checkVersion': 'chk-1',
+                'catalog': 'ledger_precheck',
+                'revision': 'mc-99-unknown',
+                'sourceCode': 'MC-01',
+                'objectKind': 'account',
+                'objectId': 'C2',
+              },
+              'severity': 'BLOCKING',
+              'source': 'LEDGER_PRECHECK',
+              'actionRoute': 'ledger.account.entries',
+            },
+          },
+        ],
+        'unmappedLedgerBlockers': <Object?>[
+          <String, Object?>{
+            'rule_code': 'MC-21',
+            'severity': 'BLOCKING',
+            'object_ref': 'subledger_q1',
+            'message': 'Open finbridge quarantine',
+            'finding_ref': <String, Object?>{
+              'schemaVersion': '2',
+              'origin': <String, Object?>{
+                'orgId': _orgA,
+                'bookCode': 'RSBU',
+                'postingPeriod': _period,
+                'checkVersion': 'chk-1',
+                'catalog': kMcLedgerCatalog,
+                'revision': kMcLedgerRevision,
+                'sourceCode': 'MC-21',
+                'objectKind': 'subledger',
+                'objectId': 'subledger_q1',
+              },
+              'severity': 'BLOCKING',
+              'source': 'LEDGER_PRECHECK',
+              'actionRoute': 'ledger.finbridge.quarantine',
+            },
+          },
+        ],
+      },
+      expectedOrgId: _orgA,
+      expectedBookCode: 'RSBU',
+      bookTitle: 'РСБУ',
+      expectedPeriod: _period,
+    );
+    expect(parsed, isNotNull);
+    expect(parsed!.rows[0].refreshRequired, isTrue);
+    expect(parsed.rows[0].canDrillDown, isFalse);
+    expect(parsed.rows[1].unknownRevision, isTrue);
+    expect(parsed.rows[1].canDrillDown, isFalse);
+    expect(parsed.unmappedLedgerBlockers.single.ruleCode, 'MC-21');
+    expect(parsed.closeAllowed, isFalse);
+
+    // Foreign org response rejected completely.
+    final foreign = McReadinessSnapshot.fromBackendJson(
+      <String, Object?>{
+        'postingPeriod': _period,
+        'rows': <Object?>[
+          <String, Object?>{
+            'rule_code': 'MC-01',
+            'severity': 'BLOCKING',
+            'object_ref': 'X',
+            'message': 'Foreign',
+            'finding_ref': <String, Object?>{
+              'schemaVersion': '2',
+              'origin': <String, Object?>{
+                'orgId': _orgB,
+                'bookCode': 'RSBU',
+                'postingPeriod': _period,
+                'checkVersion': 'chk-1',
+                'catalog': kMcLedgerCatalog,
+                'revision': kMcLedgerRevision,
+                'sourceCode': 'MC-01',
+                'objectKind': 'account',
+                'objectId': 'X',
+              },
+              'severity': 'BLOCKING',
+              'source': 'LEDGER_PRECHECK',
+              'actionRoute': 'ledger.account.entries',
+            },
+          },
+        ],
+      },
+      expectedOrgId: _orgA,
+      expectedBookCode: 'RSBU',
+      bookTitle: 'РСБУ',
+      expectedPeriod: _period,
+    );
+    expect(foreign, isNull);
+
+    // Render with source error (missing tax facts) and verify unmapped MC-21 remains visible.
+    final source = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) async => McReadinessSnapshot(
+        orgId: orgId,
+        bookCode: bookCode,
+        bookTitle: 'РСБУ',
+        postingPeriod: period,
+        scheduleSha256: 's1',
+        packSha256: 'p1',
+        checksEvaluated: 36,
+        passed: false,
+        rows: parsed.rows,
+        unmappedLedgerBlockers: parsed.unmappedLedgerBlockers,
+        sourceErrors: const [
+          McSourceError(
+            sourceKey: 'analytics.tax_facts',
+            code: 'aifina.copilot.missing_tax_facts',
+            message: 'Налоговые входы помощника отсутствуют',
+          ),
+        ],
+      ),
+      onDrilldown: (orgId, finding, candidateId) async => null,
+    );
+
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: _makeApi(_orgA),
+          orgId: _orgA,
+          initialSection: 'close',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('mc_source_error_analytics.tax_facts')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mc_unmapped_header')), findsOneWidget);
+    expect(find.textContaining('L1 MC-21 (без пары A1)'), findsOneWidget);
+    expect(find.textContaining('незнакомая редакция'), findsWidgets);
+    expect(find.textContaining('v1 без версии'), findsWidgets);
+  });
+
+  testWidgets('Z158 & Z159: three causes with owners, H/H+1 slice, unavailable shifts != 0, 46/47, versions 125001/125000, pending key reconcile', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final source = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) async => McReadinessSnapshot(
+        orgId: orgId,
+        bookCode: bookCode,
+        bookTitle: 'РСБУ',
+        postingPeriod: period,
+        scheduleSha256: 'h-slice',
+        packSha256: 'p-slice',
+        checksEvaluated: 36,
+        passed: false,
+        reconciliationVersion: 'H',
+        factSliceLabel: 'H+1 (требует нового среза)',
+        rows: [
+          McFindingItem(
+            findingKey: 'j55:draft',
+            ruleCode: 'MC-05',
+            severity: McFindingSeverity.blocking,
+            objectRef: 'draft_1',
+            message: 'Непроведённый черновик',
+            ownerRole: 'primary_accountant',
+            findingRef: _ledgerRef(sourceCode: 'MC-05', includeTranslation: false),
+            originConfirmed: true,
+          ),
+          McFindingItem(
+            findingKey: 'j55:shift',
+            ruleCode: 'MC-14',
+            severity: McFindingSeverity.blocking,
+            objectRef: 'shift_exp_1',
+            message: 'Ожидаемая смена не закрыта',
+            ownerRole: 'pos_operator',
+            findingRef: _ledgerRef(sourceCode: 'MC-14', includeTranslation: false),
+            originConfirmed: true,
+          ),
+          McFindingItem(
+            findingKey: 'j55:excess',
+            ruleCode: 'MC-21',
+            severity: McFindingSeverity.blocking,
+            objectRef: 'import_499',
+            message: 'Импорт excess 499 вместо 500 (-1)',
+            coverageSummary: '46 из 47 групп',
+            ownerRole: 'chief_accountant',
+            findingRef: _ledgerRef(sourceCode: 'MC-21', includeTranslation: false),
+            originConfirmed: true,
+          ),
+        ],
+        sourceErrors: const [
+          McSourceError(
+            sourceKey: 'pos.shifts',
+            code: 'aifina.infra.source_unavailable',
+            message: 'Источник смен недоступен',
+          ),
+        ],
+        pendingRun: const McPendingRunOutcome(
+          intentKey: 'intent_z153_001',
+          status: 'UNCERTAIN',
+          sendCount: 1,
+        ),
+      ),
+      onDrilldown: (orgId, finding, candidateId) async => McDrilldownDetail(
+        orgId: orgId,
+        findingKey: finding.findingKey,
+        route: 'ledger.finbridge.quarantine',
+        title: 'Сравнение версий',
+        candidates: const [
+          McCandidateItem(id: 'v_125001', label: 'Версия 125001', versionTag: '125001', amountMinor: '125001'),
+          McCandidateItem(id: 'v_125000', label: 'Версия 125000', versionTag: '125000', amountMinor: '125000'),
+        ],
+      ),
+    );
+
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: _makeApi(_orgA),
+          orgId: _orgA,
+          initialSection: 'close',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(find.textContaining('pos_operator'), findsOneWidget);
+    expect(find.textContaining('46 из 47 групп'), findsOneWidget);
+    expect(find.textContaining('Недоступность не равна нулю, закрытие запрещено'), findsOneWidget);
+    expect(find.textContaining('H+1 (требует нового среза)'), findsOneWidget);
+    expect(find.text('Закрытие недоступно'), findsOneWidget);
+
+    await t.ensureVisible(find.byKey(const ValueKey('mc_open_j55:excess')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_open_j55:excess')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Версия 125001'), findsOneWidget);
+    expect(find.textContaining('Версия 125000'), findsOneWidget);
+
+    await t.ensureVisible(find.byKey(const ValueKey('mc_reconcile_key_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_reconcile_key_btn')));
+    await t.pumpAndSettle();
+    expect(source.reconcileCalls, 1);
+    expect(find.textContaining('REJECTED_BY_OPERATOR'), findsOneWidget);
+  });
+
+  testWidgets('Z165 & stateful negatives: pos 81/161, 34050->33550, export revoke no partial, narrow 1365 Back, 403 preserves filter, vanished object, org switch', (t) async {
+    await t.binding.setSurfaceSize(const Size(1365, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    var amount = '34050';
+    var vanished = false;
+    var throw403 = false;
+    var revokeExport = false;
+
+    final source = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) async {
+        if (throw403) {
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:auth:denied',
+            code: 'aifina.auth.permission_denied',
+            status: 403,
+            title: 'Forbidden',
+            detail: 'Access denied',
+          );
+        }
+        return McReadinessSnapshot(
+          orgId: orgId,
+          bookCode: bookCode,
+          bookTitle: bookCode == 'RSBU' ? 'РСБУ' : 'Управленческая',
+          postingPeriod: period,
+          scheduleSha256: 'k13',
+          packSha256: 'k19',
+          checksEvaluated: 36,
+          passed: false,
+          rows: [_mc01DocD()],
+        );
+      },
+      onDrilldown: (orgId, finding, candidateId) async {
+        if (vanished) return null;
+        return McDrilldownDetail(
+          orgId: orgId,
+          findingKey: finding.findingKey,
+          route: 'ledger.account.entries',
+          title: 'Счёт С · позиция 81',
+          positionIndex: 81,
+          totalRows: 161,
+          amountMinor: amount,
+          currency: 'RUB',
+        );
+      },
+      onExport: (orgId, format) async {
+        if (revokeExport) {
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:auth:revoked',
+            code: 'aifina.auth.permission_denied',
+            status: 403,
+            title: 'Revoked',
+            detail: 'Revoked mid-stream',
+          );
+        }
+        return McExportOutcome(
+          format: format,
+          complete: true,
+          rowCount: 161,
+          lastRowId: 'row_161',
+        );
+      },
+    );
+
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: _makeApi(_orgA),
+          orgId: _orgA,
+          initialSection: 'close',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    // Filter kept across drilldown, Back, resize 1365 -> 1367, and 403.
+    await t.enterText(find.byKey(const ValueKey('mc_filter_input')), 'MC-01');
+    await t.pumpAndSettle();
+
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    expect(find.text('Узкое окно · возврат к списку'), findsOneWidget);
+    expect(find.text('Позиция 81 из 161'), findsOneWidget);
+    expect(find.text('Сумма: 34050 RUB'), findsOneWidget);
+
+    // Narrow Back returns to list with position 81 preserved.
+    await t.tap(find.byKey(const ValueKey('mc_back_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_saved_position')), findsOneWidget);
+    expect(find.text('Позиция: 81'), findsOneWidget);
+
+    // Resize 1365 -> 1367 switches to wide layout without losing state.
+    await t.binding.setSurfaceSize(const Size(1367, 768));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_saved_position')), findsOneWidget);
+
+    // Export full PDF (161 rows) and then mid-stream revoked XLSX (no partial file).
+    await t.tap(find.byKey(const ValueKey('mc_export_pdf_btn')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('строк 161, последняя row_161'), findsOneWidget);
+
+    revokeExport = true;
+    await t.tap(find.byKey(const ValueKey('mc_export_xlsx_btn')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Частичный файл не создан'), findsOneWidget);
+
+    // Update amount 34050 -> 33550 and re-open drilldown.
+    amount = '33550';
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    expect(find.text('Сумма: 33550 RUB'), findsOneWidget);
+
+    // Keyboard Escape returns from drilldown and restores focus to the originating row.
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_detail_empty')), findsOneWidget);
+    final rowFocus = Focus.of(
+      t.element(find.byKey(const ValueKey('mc_row_l1:mc01:C'))),
+      scopeOk: false,
+    );
+    expect(rowFocus.hasFocus || rowFocus.hasPrimaryFocus, isTrue);
+
+    // Vanished object shows explicit missing notice, never auto-substitutes.
+    vanished = true;
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_detail_missing')), findsOneWidget);
+
+    // 403 preserves filter text and hides unavailable source rows.
+    throw403 = true;
+    await t.tap(find.byKey(const ValueKey('mc_check_readiness_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_error_card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mc_row_l1:mc01:C')), findsNothing);
+    final filterField = t.widget<EditableText>(
+      find.descendant(
+        of: find.byKey(const ValueKey('mc_filter_input')),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(filterField.controller.text, 'MC-01');
+  });
+
+  testWidgets('Stale foreign org response is discarded on org switch', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final pendingOrgA = Completer<McReadinessSnapshot>();
+    final source = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) {
+        if (orgId == _orgA) return pendingOrgA.future;
+        return Future<McReadinessSnapshot>.value(
+          McReadinessSnapshot(
+            orgId: _orgB,
+            bookCode: bookCode,
+            bookTitle: 'РСБУ',
+            postingPeriod: period,
+            scheduleSha256: 'b1',
+            packSha256: 'p1',
+            checksEvaluated: 36,
+            passed: true,
+            rows: const [],
+          ),
+        );
+      },
+      onDrilldown: (orgId, finding, candidateId) async => null,
+    );
+
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: _makeApi(_orgA),
+          orgId: _orgA,
+          initialSection: 'close',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pump();
+
+    // Switch shell to org B before org A resolves.
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: _makeApi(_orgB),
+          orgId: _orgB,
+          initialSection: 'close',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    // Now resolve stale org A with a blocking finding — must be ignored.
+    pendingOrgA.complete(
+      McReadinessSnapshot(
+        orgId: _orgA,
+        bookCode: 'RSBU',
+        bookTitle: 'РСБУ',
+        postingPeriod: _period,
+        scheduleSha256: 'a1',
+        packSha256: 'p1',
+        checksEvaluated: 36,
+        passed: false,
+        rows: [_mc01DocD()],
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('mc_row_l1:mc01:C')), findsNothing);
+    expect(find.byKey(const ValueKey('mc_empty_findings')), findsOneWidget);
+  });
+}
