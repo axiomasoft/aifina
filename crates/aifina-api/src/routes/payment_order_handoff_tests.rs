@@ -524,7 +524,7 @@ async fn draft_handoff_stale_approval_mismatch_and_replacement_history_z136() ->
     assert_eq!(job_count(&f).await?, 1);
 
     // 7. Recorded-key mismatch (B43a-BLK-03): reusing the recorded key with a valid MFA token
-    // for a different amount (2200000) and separately for a different payeeAccount20 -> 409, 0 new jobs.
+    // for a different amount (2200000) and separately for a different payeeAccount20 -> 422, 0 new jobs.
     let (order_alt_amt, _, form_alt_amt) =
         save_order_and_preflight(&f, "1363", 2_200_000, true, now).await?;
     let token_alt_amt = sign_mfa(
@@ -906,7 +906,7 @@ async fn draft_handoff_z137_assistant_denial_drop_lock_rejection_and_worker_stop
     assert_eq!(p["code"], "aifina.treasury.handoff_outcome_unknown");
     assert_eq!(job_count(&f).await?, 1);
 
-    // 6. Retry same recorded key with changed amount AND separately changed payeeAccount20 (valid MFA) -> 409, still 1 job.
+    // 6. Retry same recorded key with changed amount AND separately changed payeeAccount20 (valid MFA) -> 422, still 1 job.
     let (order_alt_amt, _, form_alt_amt) =
         save_order_and_preflight(&f, "1375", 2_100_000, true, now).await?;
     let token_alt_amt = sign_mfa(

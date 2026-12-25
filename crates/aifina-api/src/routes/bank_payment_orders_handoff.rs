@@ -22,13 +22,21 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovedOrderVersion {
+    /// Approved revision number of the saved payment order.
     pub order_version: i64,
+    /// Approved payment amount in ISO 4217 minor units.
     pub amount: Money,
+    /// Approved 20-digit payee bank account.
     pub payee_account20: String,
+    /// Whether the payee requisites passed BEC / directory verification.
     pub payee_verified: bool,
+    /// Whether an active approval decision is currently in effect.
     pub approved: bool,
+    /// Whether the approved order has been confirmed cancelled.
     pub cancelled: bool,
+    /// Replacement payment order ID when superseded.
     pub superseded_by: Option<PaymentId>,
+    /// Prior payment order ID replaced by this order, if any.
     pub replaces_order_id: Option<PaymentId>,
 }
 
@@ -482,8 +490,8 @@ impl DraftHandoffCoordinator {
         Ok(PreEnqueueDecision::ProceedToEnqueue)
     }
 
-    /// Release a newly taken execution reservation when deterministic `enqueue` fails
-    /// before any durable `bnk_sync_job` row is created.
+    /// Release a newly taken execution reservation when deterministic `enqueue` or state
+    /// persistence fails before any durable `bnk_sync_job` row is created.
     pub(crate) fn rollback_on_enqueue_failure(
         &mut self,
         org_id: &OrgId,
@@ -494,10 +502,15 @@ impl DraftHandoffCoordinator {
         let order_key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
         if let Some(guard_key) = self.order_to_guard.get(&order_key).cloned()
             && let Some(guard) = self.guards.get_mut(&guard_key)
-            && let Ok(rec) = guard.cancel_before_handoff(attempt_key, reason)
-            && let Some(approval) = self.approvals.get(&order_key)
+            && guard
+                .rollback_failed_reservation(attempt_key, reason)
+                .is_ok()
+            && self
+                .intents
+                .get(&order_key)
+                .is_some_and(|v| v.attempt_key == attempt_key)
         {
-            self.intents.insert(order_key, build_view(&rec, approval));
+            self.intents.remove(&order_key);
         }
     }
 

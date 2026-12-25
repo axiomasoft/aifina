@@ -341,6 +341,18 @@ impl ExecutionLimitGuard {
         Ok(rec.clone())
     }
 
+    /// Roll back a newly taken execution reservation when persistence or queue admission failed
+    /// before any durable job was created, allowing a clean retry with the same attempt key.
+    pub fn rollback_failed_reservation(
+        &mut self,
+        attempt_key: &str,
+        reason: impl Into<String>,
+    ) -> Result<HandoffRecord, ProblemDetails> {
+        let rec = self.cancel_before_handoff(attempt_key, reason)?;
+        self.records.remove(attempt_key);
+        Ok(rec)
+    }
+
     /// Release unused execution reserve exactly once after a verified terminal bank rejection.
     /// Leaves request-stage reserve untouched for a separate decision.
     pub fn release_after_confirmed_rejection(

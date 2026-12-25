@@ -132,7 +132,8 @@ async fn catalog(pool: &PgPool, c: &TenantCtx, peers: &[&TenantCtx]) -> Check {
             rows.len(),
             match table {
                 "bnk_statement_tx" => 4,
-                "bnk_sync_job" => 3,
+                // 1 DRAFT + 2 STATEMENT polls + 3 statement lineage records (hold/unmatched/external-42).
+                "bnk_sync_job" => 6,
                 _ => 1,
             }
         );
@@ -299,10 +300,26 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     let other = ctx();
     let contexts = [&c, &sibling, &other];
     let admin = initialize(pg, &contexts).await?;
+    let budget_sql =
+        aifina_schema_gen::budget_version_tables::upgrade_sql(true).map_err(|e| e.to_string())?;
+    sqlx::raw_sql(AssertSqlSafe(budget_sql))
+        .execute(&admin)
+        .await?;
     sqlx::query(CURRENCY).execute(&admin).await?;
     let (sql, install) = inputs(&c.org_id, true)?;
     let mut tx = role_tx(&admin, &c, "postgres", true).await?;
     sqlx::raw_sql(AssertSqlSafe(sql)).execute(tx.conn()).await?;
+    sqlx::query(
+        "INSERT INTO public.trs_budget_counter \
+         (id, org_id, currency_code, schema_version, active_revision_id, active_revision_no, \
+          request_reserved_minor, execution_reserved_minor, executed_minor, \
+          legacy_unsplit_reserved_minor, split_status, updated_at_ms) \
+         VALUES ('lim_01J00000000000000000000001', $1, 'RUB', 1, NULL, NULL, 1250050, 1250050, 0, NULL, 'VERIFIED', 1000) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(c.org_id.as_str())
+    .execute(tx.conn())
+    .await?;
     tx.commit().await?;
     let dir = tempfile::tempdir()?;
     let bank = Arc::new(Gateway::default());
@@ -349,6 +366,14 @@ async fn authenticated_draft_recovery_and_settlement() -> Check {
     let router = placement(&pool, &contexts);
     let bus = pg_session::SessionBus::new(base, router.clone())?;
     let (state, app) = http::host(&pool, &c, dir.path(), &bank, vault).await?;
+    // Verify PgBankStore persisted draft handoff state across PG host restart.
+    let (get_status, get_body) = http::get_order(&app, "operator").await?;
+    assert_eq!(get_status, 200, "{get_body}");
+    assert_eq!(get_body["data"]["handoff"]["jobId"], ENP, "{get_body}");
+    assert_eq!(
+        get_body["data"]["handoff"]["payment"], "unconfirmed",
+        "{get_body}"
+    );
     let before = bank.lookups.load(SeqCst);
     bank.duplicate.get_or_init(|| tokio::sync::Barrier::new(2));
     let again = || http::post(&app, "operator", &key, &body);

@@ -264,6 +264,16 @@ pub(crate) async fn handle_push_payment_draft(
                 crate::routes::bank_payment_orders::persist_handoff_state(&state, &pctx.tenant_ctx)
                     .await
             {
+                if d == PreEnqueueDecision::ProceedToEnqueue
+                    && let Ok(mut guard) = state.draft_handoffs.lock()
+                {
+                    guard.rollback_on_enqueue_failure(
+                        &pctx.tenant_ctx.org_id,
+                        &parsed_order_id,
+                        &attempt_key,
+                        "persist_handoff_state_failed",
+                    );
+                }
                 release_pre_dispatch_lease(&state, &pctx).await;
                 return jcs_problem_response(&prob.with_correlation_id(correlation_id));
             }

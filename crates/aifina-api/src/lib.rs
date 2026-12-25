@@ -77,6 +77,7 @@ pub use router::{
     ApiConfig, ApiState, AxiomaRouterBuilder, BearerSession, InMemoryFileCustody,
     NINE_BARRIER_ORDER, PartnerSessionBinding, build_router, build_router_with_openapi,
 };
+pub use routes::bank_payment_orders::handoff::ApprovedOrderVersion;
 pub use tenancy::{
     ClientDirectEgressPolicy, EgressMode, EgressRouteRequest, PartnerClientGrantRecord,
     SessionHygieneTracker, SignableTarget, SodGovernanceMode, TaxHygieneAdvisorySignal,

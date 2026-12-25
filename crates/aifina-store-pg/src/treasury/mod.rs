@@ -45,6 +45,129 @@ impl BankWorkStore for PgBankStore {
                 .map_err(|e| e.to_problem_details())
         })
     }
+
+    fn load_handoff_state<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+    ) -> BoxFuture<'a, Result<Option<String>, ProblemDetails>> {
+        Box::pin(async move {
+            let org_id = ctx.org_id.as_str().to_owned();
+            self.0
+                .execute_consistent_read(
+                    ctx,
+                    &ctx.visible_direction_ids,
+                    ctx.read_sensitive,
+                    None,
+                    500,
+                    move |tx| {
+                        let org_id = org_id.clone();
+                        Box::pin(async move {
+                            let exists: bool = sqlx::query_scalar(
+                                "SELECT to_regclass('public.bnk_draft_handoff_state') IS NOT NULL",
+                            )
+                            .fetch_one(tx.conn())
+                            .await
+                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                            if !exists {
+                                return Ok(None);
+                            }
+                            let row: Option<String> = sqlx::query_scalar(
+                                "SELECT state_jcs FROM public.bnk_draft_handoff_state WHERE org_id = $1",
+                            )
+                            .bind(&org_id)
+                            .fetch_optional(tx.conn())
+                            .await
+                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                            Ok(row)
+                        })
+                    },
+                )
+                .await
+                .map(|(row, _)| row)
+                .map_err(|e| e.to_problem_details())
+        })
+    }
+
+    fn save_handoff_state<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        state_jcs: &'a str,
+    ) -> BoxFuture<'a, Result<(), ProblemDetails>> {
+        Box::pin(async move {
+            let org_id = ctx.org_id.as_str().to_owned();
+            let payload = state_jcs.to_owned();
+            self.0
+                .execute_fenced_write(
+                    ctx,
+                    &self.1,
+                    &ctx.visible_direction_ids,
+                    ctx.read_sensitive,
+                    move |tx| {
+                        let (org_id, payload) = (org_id.clone(), payload.clone());
+                        Box::pin(async move {
+                            sqlx::query(
+                                "INSERT INTO public.bnk_draft_handoff_state (org_id, state_jcs)
+                                 VALUES ($1, $2)
+                                 ON CONFLICT (org_id) DO UPDATE SET state_jcs = EXCLUDED.state_jcs",
+                            )
+                            .bind(&org_id)
+                            .bind(&payload)
+                            .execute(tx.conn())
+                            .await
+                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                            Ok(())
+                        })
+                    },
+                )
+                .await
+                .map(|((), _)| ())
+                .map_err(|e| e.to_problem_details())
+        })
+    }
+
+    fn find_draft_job<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        order_id: &'a aifina_core::PaymentId,
+    ) -> BoxFuture<'a, Result<Option<aifina_treasury::sync_worker::DraftJobRef>, ProblemDetails>>
+    {
+        Box::pin(async move {
+            let org_id = ctx.org_id.as_str().to_owned();
+            let id = order_id.as_str().to_owned();
+            self.0
+                .execute_consistent_read(
+                    ctx,
+                    &ctx.visible_direction_ids,
+                    ctx.read_sensitive,
+                    None,
+                    500,
+                    move |tx| {
+                        let (org_id, id) = (org_id.clone(), id.clone());
+                        Box::pin(async move {
+                            let row: Option<(String, String, String)> = sqlx::query_as(
+                                "SELECT id, request_key, state FROM public.bnk_sync_job
+                                 WHERE org_id = $1 AND id = $2 AND job_kind = 'DRAFT'",
+                            )
+                            .bind(&org_id)
+                            .bind(&id)
+                            .fetch_optional(tx.conn())
+                            .await
+                            .map_err(|e| PgStoreError::Backend(e.to_string()))?;
+                            Ok(row.map(|(job_id, request_key, state)| {
+                                aifina_treasury::sync_worker::DraftJobRef {
+                                    job_id,
+                                    request_key,
+                                    state,
+                                }
+                            }))
+                        })
+                    },
+                )
+                .await
+                .map(|(row, _)| row)
+                .map_err(|e| e.to_problem_details())
+        })
+    }
 }
 
 impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transaction<'_> {

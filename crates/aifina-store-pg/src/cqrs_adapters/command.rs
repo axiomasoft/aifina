@@ -235,6 +235,7 @@ impl CommandBus for PgCommandBus {
                 )) = bridge.match_claim(&org_id, &cmd.idempotency_key)
             {
                 let envelope = cached_response_jcs.clone();
+                let keep_http_envelope = cmd.command_key == aifina_treasury::adapters::bank::DRAFT;
                 let tx2_res = self
                     .router
                     .execute_atomic_idempotent_write_with_result(
@@ -261,6 +262,7 @@ impl CommandBus for PgCommandBus {
                                     eh(tx).await?;
                                 }
                                 match result {
+                                    MutationReceipt::Domain(_) if keep_http_envelope => Ok(None),
                                     MutationReceipt::Domain(result) => {
                                         crate::adapters::journal::receipt_envelope(
                                             &envelope, &result,

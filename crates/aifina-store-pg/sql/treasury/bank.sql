@@ -67,6 +67,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS bnk_sync_request_uq ON public.bnk_sync_job (or
 CALL axioma.install_paired_force_rls('public', 'bnk_sync_job', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_bnk_sync_job_trunc ON public.bnk_sync_job;
 CREATE TRIGGER trg_worm_bnk_sync_job_trunc BEFORE TRUNCATE ON public.bnk_sync_job FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TABLE IF NOT EXISTS public.bnk_draft_handoff_state (
+    org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    state_jcs TEXT COLLATE "C" NOT NULL CHECK ((state_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'bnk_draft_handoff_state', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_draft_handoff_state_trunc ON public.bnk_draft_handoff_state;
+CREATE TRIGGER trg_worm_bnk_draft_handoff_state_trunc BEFORE TRUNCATE ON public.bnk_draft_handoff_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 CREATE TABLE IF NOT EXISTS public.bnk_provider_quota (
     id TEXT COLLATE "C" NOT NULL CHECK (id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
     org_id TEXT COLLATE "C" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),

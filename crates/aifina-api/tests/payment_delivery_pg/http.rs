@@ -11,6 +11,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer, SigningKey};
 use tokio_util::sync::CancellationToken;
 
+const ORDER_PATH: &str = "/api/v1/bank/payment-orders/pay_01J00000000000000000000042";
 const PATH: &str = "/api/v1/bank/payment-orders/pay_01J00000000000000000000042/push-draft";
 fn signer() -> SigningKey {
     SigningKey::from_bytes(&[23; 32])
@@ -143,6 +144,21 @@ pub(super) fn proof(c: &TenantCtx) -> Check<Value> {
     sign(&claims(c, jiff::Timestamp::now().as_second()))
 }
 
+pub(super) async fn get_order(app: &axum::Router, who: &str) -> Check<(u16, Value)> {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let req = Request::get(ORDER_PATH)
+        .header("Authorization", format!("Bearer {who}"))
+        .body(Body::empty())?;
+    let r = app.clone().oneshot(req).await?;
+    let status = r.status().as_u16();
+    let raw = r.into_body().collect().await?.to_bytes();
+    let response: Value = serde_json::from_slice(&raw)?;
+    Ok((status, response))
+}
+
 pub(super) async fn post(
     app: &axum::Router,
     who: &str,
@@ -171,6 +187,12 @@ fn refused(result: (u16, bool, Value), status: u16, code: &str) {
                 "urn:axioma:problem:idempotency:command-in-progress",
             "aifina.bank.payment_order_conflict" =>
                 "urn:axioma:problem:unknown:aifina:bank:payment_order_conflict",
+            "aifina.treasury.approval_required" =>
+                "urn:axioma:problem:unknown:aifina:treasury:approval_required",
+            "aifina.treasury.handoff_already_reserved" =>
+                "urn:axioma:problem:unknown:aifina:treasury:handoff_already_reserved",
+            "aifina.treasury.handoff_outcome_unknown" =>
+                "urn:axioma:problem:unknown:aifina:treasury:handoff_outcome_unknown",
             _ => "urn:axioma:problem:validation:invalid-payload",
         },
         "{p}"
@@ -228,6 +250,49 @@ pub(super) async fn matrix(
         .authz
         .set_session_ai_delegated(c.session_id.as_str(), false);
     refused(post(app, "agent", KEY, &body).await?, 403, AUTH);
+    // Fail-closed: pushing an unapproved order without an active approval/reserve is rejected (409).
+    refused(
+        post(app, "operator", "unapproved-pg-key", &body).await?,
+        409,
+        "aifina.treasury.approval_required",
+    );
+    // Bind active approval and execution-limit guard through the production ApiState API.
+    {
+        use aifina_api::ApprovedOrderVersion;
+        use aifina_core::{CurrencyCode, Money, PrefixedUlid};
+        use aifina_treasury::{
+            bdds_guard::LimitPolicy,
+            budget_limits::{BudgetKind, BudgetLimitPool},
+            execution_limit_guard::ExecutionLimitGuard,
+        };
+        let guard_key = format!("{}:bdds", c.org_id);
+        let mut pool = BudgetLimitPool::new(
+            c.org_id.clone(),
+            BudgetKind::Bdds,
+            "2026-12",
+            PrefixedUlid::parse_with_prefix("bgl", "bgl_01J00000000000000000000042")?,
+            Money::new(10_000_000, CurrencyCode::RUB)?,
+            Money::new(10_000_000, CurrencyCode::RUB)?,
+            LimitPolicy::Signal,
+        )?;
+        pool.set_execution_policy(LimitPolicy::Signal);
+        state.register_draft_handoff_guard(&guard_key, ExecutionLimitGuard::new(pool))?;
+        state.bind_draft_handoff_approval(
+            &guard_key,
+            &c.org_id,
+            &PaymentId::parse(ENP)?,
+            ApprovedOrderVersion {
+                order_version: 1,
+                amount: Money::new(1_250_050, CurrencyCode::RUB)?,
+                payee_account20: DEST.to_owned(),
+                payee_verified: true,
+                approved: true,
+                cancelled: false,
+                superseded_by: None,
+                replaces_order_id: None,
+            },
+        )?;
+    }
     // Fix the API clock ahead of the transaction clock. Accepted proofs must
     // reach the missing-registry error, even at the last inclusive second.
     state.set_clock_override_epoch_secs(Some(now + 60));
@@ -285,11 +350,17 @@ pub(super) async fn race(app: &axum::Router, body: &Value) -> Check<(String, Val
     for (key, r) in [(KEY, a), (KEY, b), (other, c), (other, d)] {
         if r.0 == 202 {
             assert_eq!(r.2["data"]["status"], "QUEUED", "{}", r.2);
+            assert_eq!(r.2["data"]["jobId"], ENP, "{}", r.2);
+            assert_eq!(r.2["data"]["payment"], "unconfirmed", "{}", r.2);
             if !r.1 {
                 accepted.push((key.to_owned(), r.2));
             }
         } else if r.2["code"] == "aifina.idempotency.command_in_progress" {
             refused(r, 409, "aifina.idempotency.command_in_progress");
+        } else if r.2["code"] == "aifina.treasury.handoff_already_reserved" {
+            refused(r, 409, "aifina.treasury.handoff_already_reserved");
+        } else if r.2["code"] == "aifina.treasury.handoff_outcome_unknown" {
+            refused(r, 409, "aifina.treasury.handoff_outcome_unknown");
         } else {
             refused(r, 409, "aifina.bank.payment_order_conflict");
         }
