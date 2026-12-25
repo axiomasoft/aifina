@@ -29,9 +29,10 @@ use aifina_ledger::{
 };
 
 pub(crate) struct PgPeriodRoutingRepo<'a> {
-    conn: &'a mut sqlx::PgConnection,
-    ctx: &'a TenantCtx,
+    pub(crate) conn: &'a mut sqlx::PgConnection,
+    pub(crate) ctx: &'a TenantCtx,
     now_ms: i64,
+    soft_override_reason: Option<String>,
     request_hash: String,
     idempotency_key: &'a str,
 }
@@ -48,9 +49,15 @@ impl<'a> PgPeriodRoutingRepo<'a> {
             conn,
             ctx,
             now_ms,
+            soft_override_reason: None,
             request_hash,
             idempotency_key,
         }
+    }
+
+    pub(crate) fn with_soft_override_reason(mut self, reason: Option<String>) -> Self {
+        self.soft_override_reason = reason;
+        self
     }
 
     fn journal_repo(&mut self) -> PgJournalRepo<'_> {
@@ -58,7 +65,7 @@ impl<'a> PgPeriodRoutingRepo<'a> {
             conn: self.conn,
             ctx: self.ctx,
             now: self.now_ms,
-            soft_override: false,
+            soft_override: self.soft_override_reason.is_some(),
             request_hash: self.request_hash.clone(),
             key: self.idempotency_key,
         }
@@ -85,6 +92,13 @@ impl JournalRepository for PgPeriodRoutingRepo<'_> {
     }
 
     async fn seal_group(&mut self, group: &SealedGroup) -> Result<(), ProblemDetails> {
+        if let Some(ref reason) = self.soft_override_reason
+            && group.reason.is_none()
+        {
+            let mut with_reason = group.clone();
+            with_reason.reason = Some(reason.clone());
+            return self.journal_repo().seal_group(&with_reason).await;
+        }
         self.journal_repo().seal_group(group).await
     }
 }
