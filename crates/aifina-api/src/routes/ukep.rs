@@ -40,6 +40,15 @@ pub(crate) async fn prepare(
     Extension(c): Extension<PipelineRequestContext>,
     headers: axum::http::HeaderMap,
 ) -> Response {
+    if std::env::var("AIFINA_UKEP_PREPARE_DISABLED").as_deref() == Ok("1") {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.edo.prepare_disabled",
+                "Creating new signing intents is disabled; receipt verification remains available",
+            )
+            .with_status(503),
+        );
+    }
     run(s, c, ukep::PREPARE, Some(headers)).await
 }
 #[utoipa::path(post,path="/api/v1/edo/envelopes/{envId}/submit-signature", operation_id="edo_envelope_submit_signature",tag="edo",params(("envId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header),("Origin"=String,Header),("X-Signing-Device"=String,Header,description="Enrolled Ed25519 public key, base64url without padding"),("X-Signing-Intent"=String,Header,description="Compact signingIntent returned by prepare-sign"),("X-Signing-Approval"=String,Header,description="Device Ed25519 signature over JCS {intent,signature}, base64url without padding")),request_body(content=Object,description="Issued challenge and detached BES signature"),responses((status=200,description="Verified CAdES-X Long Type 1"),(status=403,description="Interactive approval required"),(status=409,description="Challenge already consumed")))]
@@ -113,9 +122,12 @@ async fn run(
             .signing_devices
             .as_ref()
             .ok_or_else(ukep::unavailable)
-            .and_then(|devices| devices.issue(&c.tenant_ctx, &headers, &data));
+            .and_then(|devices| devices.issue(&c.tenant_ctx, &headers, &c.parsed_body, &data));
         match intent {
-            Ok(jws) => data["signingIntent"] = json!(jws),
+            Ok((jws, summary)) => {
+                data["signingIntent"] = json!(jws);
+                data["signingContext"] = summary;
+            }
             Err(e) => return jcs_problem_response(&e),
         }
     }

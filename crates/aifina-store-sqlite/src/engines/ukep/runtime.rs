@@ -59,6 +59,8 @@ struct Request {
     offline: bool,
     #[serde(rename = "approvalIssuedAt")]
     _approval_issued_at: Option<i64>,
+    #[serde(rename = "binding")]
+    _binding: Option<Value>,
 }
 impl Runtime {
     /// Construct from trusted deployment configuration. Public enrollment never contains a GOST private key.

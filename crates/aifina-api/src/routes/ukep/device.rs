@@ -3,7 +3,8 @@
 use super::{PREPARE, SUBMIT, ukep};
 use crate::{ApiState, PipelineRequestContext};
 use aifina_core::{
-    ActorId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex,
+    ActorId, CurrencyCode, Money, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
+    jcs_sha256_hex,
 };
 use axum::http::HeaderMap;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -51,6 +52,63 @@ fn verify(key: &VerifyingKey, message: &[u8], encoded: &str) -> Result<(), Probl
     key.verify_strict(message, &signature).map_err(|_| denied())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct IntentBinding {
+    document_revision: String,
+    recipient: String,
+    title: String,
+    mandate_version: String,
+    amount: Money,
+}
+
+pub(super) fn parse_intent_binding(body: &Value) -> Result<Option<IntentBinding>, ProblemDetails> {
+    let Some(raw) = body.get("binding") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let binding: IntentBinding = serde_json::from_value(raw.clone()).map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "Invalid signing intent binding; amount must use string minor units and ISO currency",
+        )
+        .with_status(422)
+    })?;
+    if binding.document_revision.trim().is_empty()
+        || binding.recipient.trim().is_empty()
+        || binding.title.trim().is_empty()
+        || binding.mandate_version.trim().is_empty()
+        || binding.amount.minor < 0
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "Signing intent binding requires non-empty revision, recipient, title, mandateVersion and non-negative amount",
+        )
+        .with_status(422));
+    }
+    // Validate currency code explicitly (ISO 4217).
+    let _ = CurrencyCode::parse(binding.amount.currency.as_str()).map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "Invalid currency code in signing intent binding",
+        )
+        .with_status(422)
+    })?;
+    Ok(Some(binding))
+}
+
+fn no_signer_problem(envelope_id: &str) -> ProblemDetails {
+    let instance = json!({
+        "restrictedNoSigner": true,
+        "draftPath": format!("/edo/envelopes/{envelope_id}"),
+        "reason": "no_enrolled_signing_device",
+    })
+    .to_string();
+    denied().with_instance(instance)
+}
+
 impl Enrollment {
     fn key(&self) -> Result<VerifyingKey, ProblemDetails> {
         let bytes = B64.decode(&self.device_key).map_err(|_| denied())?;
@@ -62,14 +120,18 @@ impl Enrollment {
         ctx: &TenantCtx,
         envelope: &Value,
         challenge: &Value,
+        binding: Option<&IntentBinding>,
     ) -> Result<String, ProblemDetails> {
         let issued = challenge["issuedAtEpochSeconds"]
             .as_i64()
             .ok_or_else(denied)?;
         let expires = issued.checked_add(60).ok_or_else(denied)?;
-        let claims = json!({"actor":ctx.actor_id,"org":ctx.org_id,"tenant":ctx.tenant_id,
+        let mut claims = json!({"actor":ctx.actor_id,"org":ctx.org_id,"tenant":ctx.tenant_id,
             "session":ctx.session_id,"origin":self.origin,"device":self.device_key,
             "envelopeId":envelope,"challenge":challenge,"exp":expires,"purpose":ukep::SUBMIT});
+        if let Some(b) = binding {
+            claims["binding"] = serde_json::to_value(b).map_err(|_| denied())?;
+        }
         let protected = B64.encode(br#"{"alg":"EdDSA","typ":"aifina-signing-device+jwt"}"#);
         Ok(format!(
             "{protected}.{}",
@@ -117,14 +179,32 @@ impl Devices {
         &self,
         ctx: &TenantCtx,
         headers: &HeaderMap,
+        body: &Value,
         data: &Value,
-    ) -> Result<String, ProblemDetails> {
+    ) -> Result<(String, Value), ProblemDetails> {
         let entry = self.enrolled(ctx, headers)?;
-        let input = entry.input(ctx, &data["aggregateId"], &data["challenge"])?;
-        Ok(format!(
+        let binding = parse_intent_binding(body)?;
+        let input = entry.input(
+            ctx,
+            &data["aggregateId"],
+            &data["challenge"],
+            binding.as_ref(),
+        )?;
+        let jws = format!(
             "{input}.{}",
             B64.encode(self.issuer.sign(input.as_bytes()).to_bytes())
-        ))
+        );
+        let mut summary = json!({
+            "orgId": ctx.org_id,
+            "actorId": ctx.actor_id,
+            "envelopeId": data["aggregateId"],
+            "deviceKey": entry.device_key,
+            "ttlSeconds": data["challenge"]["ttlSeconds"],
+        });
+        if let Some(b) = &binding {
+            summary["binding"] = serde_json::to_value(b).map_err(|_| denied())?;
+        }
+        Ok((jws, summary))
     }
 }
 
@@ -145,8 +225,13 @@ pub(crate) fn admit(
         .as_ref()
         .ok_or_else(ukep::unavailable)?;
     let ctx = &c.tenant_ctx;
-    let entry = devices.enrolled(ctx, headers)?;
     let body = &c.parsed_body;
+    let binding = parse_intent_binding(body)?;
+    if route == PREPARE && headers.get("x-signing-device").is_none() {
+        let env_id = body["envelopeId"].as_str().unwrap_or_default();
+        return Err(no_signer_problem(env_id));
+    }
+    let entry = devices.enrolled(ctx, headers)?;
     if route == SUBMIT {
         if body["signature"].as_object().is_none_or(|fields| {
             fields.keys().any(|key| {
@@ -160,7 +245,14 @@ pub(crate) fn admit(
         }
         let jws = header(headers, "x-signing-intent")?;
         let (input, sig) = jws.rsplit_once('.').ok_or_else(denied)?;
-        if input != entry.input(ctx, &body["envelopeId"], &body["challenge"])? {
+        if input
+            != entry.input(
+                ctx,
+                &body["envelopeId"],
+                &body["challenge"],
+                binding.as_ref(),
+            )?
+        {
             return Err(denied());
         }
         verify(&devices.issuer.verifying_key(), input.as_bytes(), sig)?;
