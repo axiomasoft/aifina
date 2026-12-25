@@ -12,8 +12,10 @@ use sqlx::{PgConnection, Row};
 use super::db_err;
 use super::ledger_facts::load_live_precheck_facts;
 use super::policy_loader::{end_epoch_ms, load_org_currency, resolve_policy_from_pack};
+use super::run_snapshot::{can_read_full_close_detail, close_detail_forbidden, has_history_tables};
 
-pub(crate) async fn query(
+/// Dispatches a month-close `SemanticQuery` reader inside the caller's RLS-scoped PG19 transaction.
+pub async fn query(
     conn: &mut PgConnection,
     ctx: &TenantCtx,
     q: MonthCloseQuery,
@@ -121,25 +123,42 @@ pub(crate) async fn query(
             book_code,
             posting_period,
         } => {
-            let rows = sqlx::query(
+            let has_history = has_history_tables(conn).await?;
+            let full_access = can_read_full_close_detail(ctx);
+            let sql = if has_history {
+                "SELECT r.id,r.book_code,r.posting_period,r.is_year_reformation,r.license_admission_epoch,\
+                        r.input_fingerprint,r.superseded_run_id,r.precheck_36_report_jcs,r.completed_stages_jcs,\
+                        r.pbu18_rounded_terms_count,r.pbu18_identity_residual_minor,r.status,r.started_at,r.completed_at,\
+                        COALESCE(a.origin_status, 'LEGACY_V1_UNKNOWN') AS origin_status,\
+                        COALESCE(a.schema_version, 1) AS schema_version,\
+                        a.actor_id,a.intent_key,a.permission_epoch,a.policy_version,a.period_lock_epoch,\
+                        a.budget_version,a.currency_code,a.budget_variance_minor,a.readiness_snapshot_digest,\
+                        a.outcome_kind,a.recorded_at_ms,(a.osv_snapshot_jcs IS NOT NULL) AS has_osv_snapshot \
+                 FROM public.fin_month_close_run r \
+                 LEFT JOIN public.fin_month_close_attempt_receipt a \
+                   ON a.org_id=r.org_id AND a.close_run_id=r.id \
+                 WHERE r.org_id=$1 AND r.book_code=$2 AND r.posting_period=$3 \
+                 ORDER BY r.started_at ASC, r.id ASC"
+            } else {
                 "SELECT id,book_code,posting_period,is_year_reformation,license_admission_epoch,\
                         input_fingerprint,superseded_run_id,precheck_36_report_jcs,completed_stages_jcs,\
                         pbu18_rounded_terms_count,pbu18_identity_residual_minor,status,started_at,completed_at \
                  FROM public.fin_month_close_run \
                  WHERE org_id=$1 AND book_code=$2 AND posting_period=$3 \
-                 ORDER BY started_at ASC, id ASC",
-            )
-            .bind(org)
-            .bind(book_code.as_str())
-            .bind(&posting_period)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(db_err)?;
+                 ORDER BY started_at ASC, id ASC"
+            };
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(org)
+                .bind(book_code.as_str())
+                .bind(&posting_period)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(db_err)?;
             let items: Vec<Value> = rows
                 .iter()
                 .map(|r| {
                     let res: i64 = r.try_get("pbu18_identity_residual_minor").map_err(db_err)?;
-                    Ok(json!({
+                    let mut item = json!({
                         "id": r.try_get::<String, _>("id").map_err(db_err)?,
                         "bookCode": r.try_get::<String, _>("book_code").map_err(db_err)?,
                         "postingPeriod": r.try_get::<String, _>("posting_period").map_err(db_err)?,
@@ -154,7 +173,43 @@ pub(crate) async fn query(
                         "status": r.try_get::<String, _>("status").map_err(db_err)?,
                         "startedAt": r.try_get::<i64, _>("started_at").map_err(db_err)?,
                         "completedAt": r.try_get::<Option<i64>, _>("completed_at").map_err(db_err)?,
-                    }))
+                    });
+                    if has_history && let Some(obj) = item.as_object_mut() {
+                        let origin_status: String = r.try_get("origin_status").map_err(db_err)?;
+                        let schema_version: i64 = r.try_get("schema_version").map_err(db_err)?;
+                        let has_osv: bool = r.try_get("has_osv_snapshot").map_err(db_err)?;
+                        let confirmed = origin_status == "CONFIRMED_V2";
+                        let detail_allowed = confirmed && has_osv && full_access;
+                        obj.insert("originStatus".into(), json!(origin_status));
+                        obj.insert("schemaVersion".into(), json!(schema_version));
+                        obj.insert("originConfirmed".into(), json!(confirmed));
+                        obj.insert("refreshRequired".into(), json!(!confirmed));
+                        obj.insert("detailAllowed".into(), json!(detail_allowed));
+                        if confirmed && full_access {
+                            let budget_cur = r
+                                .try_get::<Option<String>, _>("currency_code")
+                                .map_err(db_err)?
+                                .map(|c| aifina_core::CurrencyCode::parse(&c))
+                                .transpose()
+                                .map_err(db_err)?
+                                .unwrap_or(cur);
+                            let var_money = r
+                                .try_get::<Option<i64>, _>("budget_variance_minor")
+                                .map_err(db_err)?
+                                .map(|m| WireMoney::new(m, budget_cur));
+                            obj.insert("authorId".into(), json!(r.try_get::<Option<String>, _>("actor_id").map_err(db_err)?));
+                            obj.insert("intentKey".into(), json!(r.try_get::<Option<String>, _>("intent_key").map_err(db_err)?));
+                            obj.insert("permissionEpoch".into(), json!(r.try_get::<Option<i64>, _>("permission_epoch").map_err(db_err)?));
+                            obj.insert("policyVersion".into(), json!(r.try_get::<Option<String>, _>("policy_version").map_err(db_err)?));
+                            obj.insert("periodLockEpoch".into(), json!(r.try_get::<Option<i64>, _>("period_lock_epoch").map_err(db_err)?));
+                            obj.insert("budgetVersion".into(), json!(r.try_get::<Option<String>, _>("budget_version").map_err(db_err)?));
+                            obj.insert("budgetVariance".into(), json!(var_money));
+                            obj.insert("readinessSnapshotDigest".into(), json!(r.try_get::<Option<String>, _>("readiness_snapshot_digest").map_err(db_err)?));
+                            obj.insert("outcomeKind".into(), json!(r.try_get::<Option<String>, _>("outcome_kind").map_err(db_err)?));
+                            obj.insert("recordedAtMs".into(), json!(r.try_get::<Option<i64>, _>("recorded_at_ms").map_err(db_err)?));
+                        }
+                    }
+                    Ok(item)
                 })
                 .collect::<Result<_, ProblemDetails>>()?;
             Ok(json!({ "runs": items }))
@@ -163,6 +218,9 @@ pub(crate) async fn query(
             close_run_id,
             vat_period,
         } => {
+            if !can_read_full_close_detail(ctx) {
+                return Err(close_detail_forbidden());
+            }
             let rows = sqlx::query(
                 "SELECT id,close_run_id,vat_period,taxable_revenue_minor,exempt_revenue_149_minor,\
                         direct_exempt_cost_minor,allocated_ohr_exempt_minor,total_aggregate_cost_minor,\
@@ -203,6 +261,9 @@ pub(crate) async fn query(
             Ok(json!({ "snapshots": items }))
         }
         MonthCloseQuery::DeferredBalances { close_run_id } => {
+            if !can_read_full_close_detail(ctx) {
+                return Err(close_detail_forbidden());
+            }
             let rows = sqlx::query(
                 "SELECT id,pbu18_category,pbu18_origin,carrying_bu_minor,carrying_nu_minor,\
                         taxable_td_sum_minor,deductible_td_sum_minor,profit_tax_rate_num,\
@@ -241,6 +302,9 @@ pub(crate) async fn query(
             Ok(json!({ "balances": items }))
         }
         MonthCloseQuery::DeferredItems { close_run_id } => {
+            if !can_read_full_close_detail(ctx) {
+                return Err(close_detail_forbidden());
+            }
             let rows = sqlx::query(
                 "SELECT id,pbu18_category,pbu18_origin,object_kind,balance_nature,object_ulid,\
                         carrying_bu_minor,carrying_nu_minor,opening_td_minor,originated_td_minor,\

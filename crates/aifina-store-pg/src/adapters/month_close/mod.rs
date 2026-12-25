@@ -8,6 +8,7 @@ mod period_bridge;
 mod policy_loader;
 mod reads;
 mod repo;
+pub mod run_snapshot;
 mod snapshots;
 
 pub use confirmed::{
@@ -19,7 +20,12 @@ pub use confirmed::{
 pub use history::{
     LateDocPostingLinkInput, apply_month_close_history_migration, record_late_doc_posting_link,
 };
-pub(crate) use reads::query;
+pub use reads::query;
+pub use run_snapshot::{
+    RunDetailAccess, RunSnapshotDetail, RunSnapshotFilter, RunSourceSnapshotView,
+    load_run_snapshot_by_id, load_run_snapshot_by_intent_key, query_runs_by_scope,
+    require_confirmed_run_snapshot_by_id,
+};
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
 use aifina_ledger::adapters::month_close;
