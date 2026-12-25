@@ -207,7 +207,7 @@ pub const CRATE_NAME: &str = "aifina-store-pg";
 pub mod adapters;
 pub mod edo_repo;
 pub use adapters::journal::apply_journal_migration;
-pub use adapters::month_close::apply_month_close_migration;
+pub use adapters::month_close::{apply_month_close_history_migration, apply_month_close_migration};
 pub use adapters::settlement::apply_settlement_migration;
 
 /// Bank connector transactions and writer fencing.
