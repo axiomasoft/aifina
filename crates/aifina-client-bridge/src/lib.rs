@@ -35,6 +35,14 @@ pub const CRATE_NAME: &str = "aifina-client-bridge";
 mod adapters;
 pub use adapters::with_local_egress_port;
 
+/// Binds a client contract version around a bridge command or recovery query.
+pub fn with_client_version<F: std::future::Future>(
+    version: impl Into<String>,
+    fut: F,
+) -> impl std::future::Future<Output = F::Output> {
+    core::action_recovery::SCOPED_CLIENT_VERSION.scope(version.into(), fut)
+}
+
 #[cfg(test)]
 extern crate self as aifina_client_bridge;
 

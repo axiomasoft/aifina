@@ -220,3 +220,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "draft_version_conflict_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "action_recovery_sqlite"
+required-features = ["test-hooks"]

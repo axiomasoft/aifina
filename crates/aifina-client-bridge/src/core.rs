@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod action_recovery;
 mod authority_files;
 mod bank_import;
 mod bfo;
@@ -410,6 +411,26 @@ impl crate::api::AifinaLocalCore {
             crate::adapters::NativeSemanticQuery(engine.host.clone()),
             engine.local_tenant_context(CommandReceiptId::generate()),
         )
+    }
+
+    /// Reads a B38 `core.action_result.read` envelope using an explicit `TenantCtx` for authz tests.
+    #[doc(hidden)]
+    pub async fn query_action_result_for_ctx(
+        &self,
+        ctx: &TenantCtx,
+        filters_jcs: &str,
+    ) -> Result<String, ProblemDetailsDto> {
+        let has_bank = crate::BANK_CONNECTOR.try_with(|_| ()).is_ok();
+        let has_ukep = crate::UKEP_CONNECTOR.try_with(|_| ()).is_ok();
+        action_recovery::read_action_result(
+            self.engine.host.as_ref(),
+            ctx,
+            filters_jcs,
+            has_bank,
+            has_ukep,
+        )
+        .await
+        .map_err(problem_from_core)
     }
 }
 

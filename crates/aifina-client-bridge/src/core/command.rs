@@ -34,6 +34,11 @@ impl CommandBus for SqliteLocalCommandBus {
                 .unwrap_or_else(|e| e.into_inner())
                 .assert_write_allowed()?;
             receipts::validate_key(&cmd.idempotency_key)?;
+            let client_version = super::action_recovery::active_client_version();
+            super::action_recovery::enforce_write_compatibility(
+                &client_version,
+                &cmd.idempotency_key,
+            )?;
             let (version, payload) = command_envelope::unpack(&cmd.payload)?;
 
             aifina_store_sqlite::engines::ukep::admit(
@@ -129,6 +134,12 @@ impl CommandBus for SqliteLocalCommandBus {
             if let Some(receipt) =
                 receipts::replay(&tx, ctx, &cmd, &receipt_payload_jcs, expected_version)?
             {
+                super::action_recovery::verify_replay_binding(
+                    tx.conn().map_err(write_problem)?,
+                    ctx,
+                    &cmd,
+                    &receipt_payload_jcs,
+                )?;
                 if cmd.command_key == aifina_docs::storage::POST {
                     aifina_docs::workbench::verify_post_replay(
                         &ctx.org_id,
@@ -258,6 +269,16 @@ impl CommandBus for SqliteLocalCommandBus {
                     result_jcs.as_deref(),
                 ],
             ).map_err(write_problem)?;
+            super::action_recovery::record_attempt_meta(
+                conn,
+                ctx,
+                &cmd,
+                &receipt_payload_jcs,
+                expected_version,
+                new_version,
+                &client_version,
+                now_ms,
+            )?;
             self.commit_with_seal(tx)?;
             if let Some(head) = studio_head {
                 overlay_sandbox::committed(ctx, head);

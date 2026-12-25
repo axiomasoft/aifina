@@ -31,6 +31,15 @@ impl LocalCoreEngine {
             return self.mcp_loopback(&request).await;
         }
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+        if key == super::action_recovery::VIEW_KEY {
+            let has_bank = crate::BANK_CONNECTOR.try_with(|_| ()).is_ok();
+            let has_ukep = crate::UKEP_CONNECTOR.try_with(|_| ()).is_ok();
+            return super::action_recovery::read_action_result(
+                &self.host, &ctx, filters, has_bank, has_ukep,
+            )
+            .await
+            .map_err(problem_from_core);
+        }
         if key == super::bank_import::CAPABILITIES_VIEW {
             let has_bank_connector = crate::BANK_CONNECTOR.try_with(|_| ()).is_ok();
             return super::bank_import::capabilities_json(
