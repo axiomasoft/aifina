@@ -8,9 +8,15 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+legacy-ocr-prep = []
+
 [dependencies]
 ed25519-dalek.workspace = true
 aifina-authz.workspace = true
+axioma-authz.workspace = true
+axioma-ocr.workspace = true
 aifina-studio.workspace = true
 aifina-wasm-host.workspace = true
 blake3.workspace = true

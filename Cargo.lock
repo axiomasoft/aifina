@@ -587,6 +587,8 @@ dependencies = [
  "aifina-tax",
  "aifina-testkit",
  "aifina-wasm-host",
+ "axioma-authz",
+ "axioma-ocr",
  "base64 0.23.1",
  "blake3",
  "ed25519-dalek",
@@ -2175,6 +2177,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "axioma-ocr"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-authz",
+ "axioma-core",
+ "axioma-parser-sandbox",
+ "axioma-ports",
+ "base64 0.23.1",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "axioma-olap"
 version = "0.2.0"
 source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
@@ -2198,6 +2218,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "axioma-parser-sandbox"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "axioma-xml-xsd",
+ "image",
+ "libc",
+ "nix",
+ "rxing",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
