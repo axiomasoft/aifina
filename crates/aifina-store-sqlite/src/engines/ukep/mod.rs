@@ -71,6 +71,8 @@ fn conflict() -> ProblemDetails {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Source {
     state: String,
+    #[serde(default)]
+    counterparty: String,
     envelope: EdoEnvelopeRef,
     artifacts: Vec<CustodyBlobRef>,
 }
@@ -79,12 +81,13 @@ async fn source(
     ctx: &TenantCtx,
     id: &DocumentId,
 ) -> Result<Source, ProblemDetails> {
-    let rows=db.rows("SELECT e.box_id,e.message_id,e.entity_id,a.edo_state,a.custody_refs_jcs FROM doc_edo_envelope e JOIN doc_edo_artifact a ON a.org_id=e.org_id AND a.id=e.id WHERE e.org_id=$1 AND e.id=$2 AND e.entity_id IS NOT NULL AND a.edo_state <> 'QUARANTINED_BY_OPERATOR'",vec![ctx.org_id.as_str().into(),id.as_str().into()]).await?;
+    let rows=db.rows("SELECT e.box_id,e.message_id,e.entity_id,e.counterparty_participant_id,a.edo_state,a.custody_refs_jcs FROM doc_edo_envelope e JOIN doc_edo_artifact a ON a.org_id=e.org_id AND a.id=e.id WHERE e.org_id=$1 AND e.id=$2 AND e.entity_id IS NOT NULL AND a.edo_state <> 'QUARANTINED_BY_OPERATOR'",vec![ctx.org_id.as_str().into(),id.as_str().into()]).await?;
     let row = rows.first().ok_or_else(|| {
         ProblemDetails::from_code("aifina.edo.not_found", "envelope absent").with_status(404)
     })?;
     Ok(Source {
         state: row["edo_state"].clone(),
+        counterparty: row["counterparty_participant_id"].clone(),
         envelope: crate::engines::edo_commands::stored_envelope(row),
         artifacts: serde_json::from_str(&row["custody_refs_jcs"]).map_err(invalid)?,
     })
@@ -212,7 +215,7 @@ enum Claim {
     Recovery(Box<recovery::Work>),
 }
 enum Action {
-    Prepare(OneTimeSignChallenge, Vec<u8>),
+    Prepare(OneTimeSignChallenge, Vec<u8>, Value),
     Replay,
     Signature {
         principal: String,
@@ -274,6 +277,13 @@ impl Prepared {
     pub fn pending(&self) -> bool {
         matches!(self.mandate, Some(RegistryCheck::Pending))
     }
+    /// Server-verified signing context derived from stored envelope, custody artifact, and mandate.
+    pub fn signing_context(&self) -> Option<Value> {
+        match &self.action {
+            Action::Prepare(_, _, ctx) => Some(ctx.clone()),
+            _ => None,
+        }
+    }
     /// Canonical receipt data, available to the transport only after successful dispatch.
     pub fn receipt(&self) -> impl Serialize + '_ {
         let mut r = Receipt {
@@ -287,7 +297,7 @@ impl Prepared {
             mandate_id: None,
         };
         match &self.action {
-            Action::Prepare(c, bytes) => {
+            Action::Prepare(c, bytes, _) => {
                 r.challenge = Some(c);
                 r.payload_b64 = Some(STANDARD.encode(bytes));
             }
@@ -360,7 +370,7 @@ pub async fn command(
     if source(db, ctx, &p.envelope_id).await? != p.source {
         return Err(conflict());
     }
-    if let Action::Prepare(c, _) = &p.action {
+    if let Action::Prepare(c, _, _) = &p.action {
         db.execute("INSERT INTO doc_ukep_challenge(org_id,id,envelope_id,actor_id,session_id,challenge_jcs,payload_ref) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![org.into(),c.challenge_id.as_str().into(),id.into(),ctx.actor_id.as_str().into(),ctx.session_id.as_str().into(),p.challenge_jcs(c)?.into(),p.source.artifacts[0].0.as_str().into()]).await?;
     }
     if let (Action::Validate, Some(check)) = (&p.action, &p.mandate) {

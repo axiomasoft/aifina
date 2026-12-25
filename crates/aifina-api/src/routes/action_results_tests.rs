@@ -559,3 +559,182 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
     assert_eq!(state.committed_business_writes.load(Ordering::Acquire), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn pg19_completed_approve_without_in_memory_idempotency_returns_reserved_and_budget_fields()
+-> TestResult {
+    let state = ApiState::new(
+        ApiConfig::default(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let org_a = OrgId::generate();
+    let tenant_a = TenantId::generate();
+    let actor_a = ActorId::generate();
+    let session_1 = SessionId::generate();
+    let q_reserved = PaymentId::generate();
+    let q_cfo = PaymentId::generate();
+
+    grant(&state, &org_a, &actor_a, PersonaId::ChiefAccountant, "g1")?;
+    state.register_bearer_session(
+        "tok_pg_chief",
+        BearerSession {
+            tenant_id: tenant_a,
+            org_id: org_a.clone(),
+            actor_id: actor_a.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: session_1.clone(),
+            active_role_id: PersonaId::ChiefAccountant.as_str().into(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".into(),
+            read_sensitive: true,
+        },
+    );
+
+    // Simulate PG19 path where cmd_receipt is in PostgreSQL (not in-memory state.idempotency -> inspect_state == None),
+    // while ActionAttemptRegistry holds the committed receipt_id and response_jcs.
+    let reserved_key = "att_pg19_approve_reserved_01";
+    let reserved_receipt = CommandReceiptId::generate().to_string();
+    state.action_attempts.record_pending(ActionAttemptRecord {
+        org_id: org_a.to_string(),
+        command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        idempotency_command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        attempt_key: reserved_key.into(),
+        actor_id: actor_a.to_string(),
+        actor_kind: ActorKind::Human,
+        role_id: PersonaId::ChiefAccountant.as_str().into(),
+        session_id: session_1.to_string(),
+        policy_epoch: 1,
+        intent_digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            .into(),
+        receipt_id: Some(reserved_receipt.clone()),
+        object_id: Some(q_reserved.to_string()),
+        client_version: "1.0".into(),
+        response_jcs: Some(
+            json!({
+                "data": {
+                    "aggregateId": q_reserved,
+                    "status": "APPROVED_IN_CALENDAR",
+                    "availableBefore": {"minor": "1000000", "currency": "RUB"},
+                    "overAmount": {"minor": "1000000", "currency": "RUB"},
+                    "reservedAfter": {"minor": "11000000", "currency": "RUB"}
+                }
+            })
+            .to_string(),
+        ),
+    });
+
+    let cfo_key = "att_pg19_approve_cfo_01";
+    let cfo_receipt = CommandReceiptId::generate().to_string();
+    state.action_attempts.record_pending(ActionAttemptRecord {
+        org_id: org_a.to_string(),
+        command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        idempotency_command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        attempt_key: cfo_key.into(),
+        actor_id: actor_a.to_string(),
+        actor_kind: ActorKind::Human,
+        role_id: PersonaId::ChiefAccountant.as_str().into(),
+        session_id: session_1.to_string(),
+        policy_epoch: 1,
+        intent_digest: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+            .into(),
+        receipt_id: Some(cfo_receipt.clone()),
+        object_id: Some(q_cfo.to_string()),
+        client_version: "1.0".into(),
+        response_jcs: Some(
+            json!({
+                "data": {
+                    "aggregateId": q_cfo,
+                    "status": "ESCALATED_CFO",
+                    "availableBefore": {"minor": "500000", "currency": "RUB"},
+                    "overAmount": {"minor": "250000", "currency": "RUB"},
+                    "reservedAfter": {"minor": "500000", "currency": "RUB"}
+                }
+            })
+            .to_string(),
+        ),
+    });
+
+    // Missing receipt_id with idemp_state == None must still fail closed as unknown_outcome.
+    let unknown_key = "att_pg19_approve_unknown_01";
+    state.action_attempts.record_pending(ActionAttemptRecord {
+        org_id: org_a.to_string(),
+        command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        idempotency_command_key: aifina_treasury::adapters::sql::treasury_requests::APPROVE.into(),
+        attempt_key: unknown_key.into(),
+        actor_id: actor_a.to_string(),
+        actor_kind: ActorKind::Human,
+        role_id: PersonaId::ChiefAccountant.as_str().into(),
+        session_id: session_1.to_string(),
+        policy_epoch: 1,
+        intent_digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+            .into(),
+        receipt_id: None,
+        object_id: Some(q_reserved.to_string()),
+        client_version: "1.0".into(),
+        response_jcs: None,
+    });
+
+    let app = build_router(Arc::new(state));
+
+    let (st1, replayed1, rec1) = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1/actions/{reserved_key}/result"))
+            .header("Authorization", "Bearer tok_pg_chief")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st1, StatusCode::OK, "{rec1}");
+    assert_eq!(replayed1.as_deref(), Some("true"));
+    assert_eq!(rec1["receiptId"], json!(reserved_receipt));
+    assert_eq!(rec1["result"], json!("reserved"));
+    assert_eq!(rec1["effects"], json!(1));
+    assert_eq!(rec1["orderState"], json!("draft"));
+    assert_eq!(rec1["paymentState"], json!("unconfirmed"));
+    assert_eq!(rec1["cancelAllowed"], json!(true));
+    assert_eq!(rec1["retryAllowed"], json!(false));
+    assert_eq!(
+        rec1["availableBefore"],
+        json!({"minor": "1000000", "currency": "RUB"})
+    );
+    assert_eq!(rec1["over"], json!({"minor": "1000000", "currency": "RUB"}));
+    assert_eq!(
+        rec1["reservedAfter"],
+        json!({"minor": "11000000", "currency": "RUB"})
+    );
+
+    let (st2, _, rec2) = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1/actions/{cfo_key}/result"))
+            .header("Authorization", "Bearer tok_pg_chief")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st2, StatusCode::OK, "{rec2}");
+    assert_eq!(rec2["receiptId"], json!(cfo_receipt));
+    assert_eq!(rec2["result"], json!("waiting_cfo"));
+    assert_eq!(rec2["orderState"], json!("none"));
+    assert_eq!(rec2["cancelAllowed"], json!(true));
+    assert_eq!(rec2["retryAllowed"], json!(false));
+    assert_eq!(rec2["over"], json!({"minor": "250000", "currency": "RUB"}));
+
+    let (st3, _, rec3) = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1/actions/{unknown_key}/result"))
+            .header("Authorization", "Bearer tok_pg_chief")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st3, StatusCode::OK, "{rec3}");
+    assert_eq!(rec3["result"], json!("unknown_outcome"));
+    assert_eq!(rec3["effects"], json!(0));
+    assert!(rec3["receiptId"].is_null());
+    assert_eq!(rec3["retryAllowed"], json!(false));
+    Ok(())
+}

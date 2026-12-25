@@ -95,7 +95,7 @@ async fn prepare_intent_binds_revision_amount_and_supports_clean_browser_and_rec
             (f.org.as_str(), VAULT, "aa".repeat(32)),
         )?;
         tx.conn()?.execute(
-            "INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box','party','message','entity')",
+            "INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box','party_supplier','message','entity')",
             (f.org.as_str(), id.as_str()),
         )?;
         tx.conn()?.execute(

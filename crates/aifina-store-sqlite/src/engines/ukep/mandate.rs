@@ -29,6 +29,21 @@ impl Mandate {
     pub(super) fn matches_signer(&self, inn: &str, vault: &PrefixedUlid) -> bool {
         self.principal_inn == inn && self.representative_vault_id == *vault
     }
+    pub(super) fn id(&self) -> &str {
+        self.id.as_str()
+    }
+    pub(super) fn guid(&self) -> &str {
+        &self.guid
+    }
+    pub(super) fn document_amount(&self) -> Option<Money> {
+        self.document_amount
+    }
+    pub(super) fn authority_code(&self) -> &str {
+        &self.authority_code
+    }
+    pub(super) fn authority_name(&self) -> &str {
+        &self.authority_name
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

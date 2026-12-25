@@ -132,20 +132,39 @@ async fn run(
         .await
     {
         Ok(p) => p,
-        Err(e) => return jcs_problem_response(&e),
+        Err(e) => {
+            if key == ukep::SUBMIT
+                && let (Some(devices), Some(challenge_id)) = (
+                    s.signing_devices.as_ref(),
+                    c.parsed_body["challenge"]["challengeId"].as_str(),
+                )
+            {
+                devices.invalidate_challenge(challenge_id);
+            }
+            return jcs_problem_response(&e);
+        }
     };
     let status = if p.pending() {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::OK
     };
+    let verified_context = p.signing_context();
     let mut data = json!(p.receipt());
     if let Some(headers) = headers {
         let intent = s
             .signing_devices
             .as_ref()
             .ok_or_else(ukep::unavailable)
-            .and_then(|devices| devices.issue(&c.tenant_ctx, &headers, &c.parsed_body, &data));
+            .and_then(|devices| {
+                devices.issue(
+                    &c.tenant_ctx,
+                    &headers,
+                    &c.parsed_body,
+                    &data,
+                    verified_context.as_ref(),
+                )
+            });
         match intent {
             Ok((jws, summary)) => {
                 data["signingIntent"] = json!(jws);

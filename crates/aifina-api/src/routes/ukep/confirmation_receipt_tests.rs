@@ -192,7 +192,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
     let state = Arc::get_mut(&mut f.state).ok_or("state shared")?;
     state.signing_devices = Some(devices);
     state.ukep = Some(Arc::new(runtime));
-    state.custody = cas;
+    state.custody = cas.clone();
     f.app = build_router(f.state.clone());
 
     let root = format!("/api/v1/edo/envelopes/{ENV}");
@@ -268,14 +268,62 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
     .await?;
     assert_eq!(ambig_cert["code"], DENY);
 
-    // Prepare intent with 2nd certificate (CERT2_THUMB) and full binding.
+    // Server-side binding verification on prepare-sign: mismatched recipient, mandateVersion, or amount -> 422.
     let binding_v1 = json!({
         "documentRevision": "rev-1",
-        "recipient": "party_supplier",
+        "recipient": "party",
         "title": "UPD_BUYER_TITLE",
-        "mandateVersion": "mchd-003-v1",
+        "mandateVersion": "doc_01J00000000000000000000323",
         "amount": {"minor": "10001", "currency": "USD"}
     });
+    for (label, field, bad_value) in [
+        ("recipient", "recipient", json!("party_wrong")),
+        ("mandate", "mandateVersion", json!("mchd-wrong-v9")),
+        (
+            "amount",
+            "amount",
+            json!({"minor": "99999", "currency": "USD"}),
+        ),
+    ] {
+        let mut bad_binding = binding_v1.clone();
+        bad_binding[field] = bad_value;
+        let (_, bad_resp) = send_post(
+            Request::post(format!("{root}/prepare-sign"))
+                .header("authorization", "Bearer signer-p7")
+                .header("idempotency-key", format!("ukep-bad-binding-{label}"))
+                .header("origin", ORIGIN)
+                .header("x-signing-device", key(&cert2))
+                .header("x-human-actor-proof", "signer-p7"),
+            &json!({"binding": bad_binding, "certThumbprint": CERT2_THUMB}),
+            422,
+        )
+        .await?;
+        assert_eq!(bad_resp["code"], "aifina.edo.invalid");
+    }
+    assert_eq!(count_effects().await?, (0, 0));
+
+    let assert_verified_context = |ctx_val: &Value| {
+        assert_eq!(ctx_val["envelopeId"], ENV);
+        assert_eq!(ctx_val["signedOriginalRef"], expected_original_ref);
+        assert_eq!(ctx_val["payloadStreebog256"], DIGEST);
+        assert_eq!(
+            ctx_val["amount"],
+            json!({"minor": "10001", "currency": "USD"})
+        );
+        assert_eq!(ctx_val["orgId"], f.org.as_str());
+        assert_eq!(ctx_val["principalInn"], "7700000001");
+        assert_eq!(ctx_val["recipient"], "party");
+        assert_eq!(ctx_val["actorId"], session.actor_id.as_str());
+        assert_eq!(ctx_val["certThumbprint"], CERT2_THUMB);
+        assert_eq!(ctx_val["requiresMandate"], true);
+        assert_eq!(ctx_val["mandateId"], "doc_01J00000000000000000000323");
+        assert_eq!(ctx_val["mandateGuid"], "mandate");
+        assert_eq!(ctx_val["authorityCode"], "DOC");
+        assert_eq!(ctx_val["authorityName"], "Document");
+        assert_eq!(ctx_val["binding"], binding_v1);
+    };
+
+    // Prepare intent with 2nd certificate (CERT2_THUMB) and server-verified binding.
     let (_, prep_v1) = send_post(
         Request::post(format!("{root}/prepare-sign"))
             .header("authorization", "Bearer signer-p7")
@@ -291,12 +339,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
         .as_str()
         .ok_or("signingIntent")?;
     let challenge_v1 = &prep_v1["data"]["challenge"];
-    assert_eq!(prep_v1["data"]["signingContext"]["orgId"], f.org.as_str());
-    assert_eq!(
-        prep_v1["data"]["signingContext"]["certThumbprint"],
-        CERT2_THUMB
-    );
-    assert_eq!(prep_v1["data"]["signingContext"]["binding"], binding_v1);
+    assert_verified_context(&prep_v1["data"]["signingContext"]);
     assert_eq!(count_effects().await?, (0, 0));
 
     // Z152: local event alone is insufficient; before server commit, signatures view is empty and receipt is 404.
@@ -314,24 +357,28 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
     )
     .await?;
 
-    let signature_v1 = json!({
-        "cmsBytes": [98, 101, 115],
-        "certThumbprintStribog": CERT2_THUMB,
-        "signedAtEpochSeconds": now
-    });
-    let approval_v1 = URL_SAFE_NO_PAD.encode(
-        cert2
-            .sign(&canonicalize_jcs_bytes(
-                &json!({"intent": intent_v1, "signature": signature_v1}),
-            )?)
-            .to_bytes(),
-    );
-    let submit_body_v1 = json!({
-        "challenge": challenge_v1,
-        "signature": signature_v1,
-        "binding": binding_v1,
-        "certThumbprint": CERT2_THUMB
-    });
+    let sign_for = |intent: &str, challenge: &Value| -> Result<(Value, String, Value), Error> {
+        let sig = json!({
+            "cmsBytes": [98, 101, 115],
+            "certThumbprintStribog": CERT2_THUMB,
+            "signedAtEpochSeconds": now
+        });
+        let appr = URL_SAFE_NO_PAD.encode(
+            cert2
+                .sign(&canonicalize_jcs_bytes(
+                    &json!({"intent": intent, "signature": sig}),
+                )?)
+                .to_bytes(),
+        );
+        let body = json!({
+            "challenge": challenge,
+            "signature": sig,
+            "binding": binding_v1,
+            "certThumbprint": CERT2_THUMB
+        });
+        Ok((sig, appr, body))
+    };
+    let (_, approval_v1, submit_body_v1) = sign_for(intent_v1, challenge_v1)?;
 
     // Z151-1: Revoke MChD 003 mandate right before submit -> 403, 0 confirmed signatures, 0 deliveries.
     services.select("revoked");
@@ -352,6 +399,41 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
     assert_eq!(count_effects().await?, (0, 0));
     services.select("");
 
+    // Reusing the pre-revocation intent_v1 after restoring authority MUST fail closed (requires fresh prepare-sign).
+    let (_, stale_after_revoke) = send_post(
+        Request::post(format!("{root}/submit-signature"))
+            .header("authorization", "Bearer signer-p7")
+            .header("idempotency-key", "ukep-submit-stale-v1-after-revoke")
+            .header("origin", ORIGIN)
+            .header("x-signing-device", key(&cert2))
+            .header("x-human-actor-proof", "signer-p7")
+            .header("x-signing-intent", intent_v1)
+            .header("x-signing-approval", &approval_v1),
+        &submit_body_v1,
+        403,
+    )
+    .await?;
+    assert_eq!(stale_after_revoke["code"], DENY);
+    assert_eq!(count_effects().await?, (0, 0));
+
+    // Issue fresh prepare-sign (v1b) for device-refusal, binding-drift, and real storage-replacement checks.
+    let (_, prep_v1b) = send_post(
+        Request::post(format!("{root}/prepare-sign"))
+            .header("authorization", "Bearer signer-p7")
+            .header("idempotency-key", "ukep-prepare-v1b-001")
+            .header("origin", ORIGIN)
+            .header("x-signing-device", key(&cert2))
+            .header("x-human-actor-proof", "signer-p7"),
+        &json!({"binding": binding_v1, "certThumbprint": CERT2_THUMB}),
+        200,
+    )
+    .await?;
+    let intent_v1b = prep_v1b["data"]["signingIntent"]
+        .as_str()
+        .ok_or("signingIntent v1b")?;
+    let challenge_v1b = &prep_v1b["data"]["challenge"];
+    let (_, approval_v1b, submit_body_v1b) = sign_for(intent_v1b, challenge_v1b)?;
+
     // Z151-2: Refuse in signer device (missing X-Signing-Approval) -> 403, 0 effects.
     let (_, refused_resp) = send_post(
         Request::post(format!("{root}/submit-signature"))
@@ -360,16 +442,16 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7")
-            .header("x-signing-intent", intent_v1),
-        &submit_body_v1,
+            .header("x-signing-intent", intent_v1b),
+        &submit_body_v1b,
         403,
     )
     .await?;
     assert_eq!(refused_resp["code"], DENY);
     assert_eq!(count_effects().await?, (0, 0));
 
-    // Z151-3: Replace document (binding drift) -> 403, 0 effects.
-    let mut drifted_body = submit_body_v1.clone();
+    // Z151-3a: Client binding drift -> 403, 0 effects.
+    let mut drifted_body = submit_body_v1b.clone();
     drifted_body["binding"]["documentRevision"] = json!("rev-2");
     let (_, drift_resp) = send_post(
         Request::post(format!("{root}/submit-signature"))
@@ -378,13 +460,73 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7")
-            .header("x-signing-intent", intent_v1)
-            .header("x-signing-approval", &approval_v1),
+            .header("x-signing-intent", intent_v1b)
+            .header("x-signing-approval", &approval_v1b),
         &drifted_body,
         403,
     )
     .await?;
     assert_eq!(drift_resp["code"], DENY);
+    assert_eq!(count_effects().await?, (0, 0));
+
+    // Z151-3b: Real document replacement in CAS / doc_edo_artifact between prepare-sign and submit-signature -> 409, 0 effects.
+    let replaced_blob = cas
+        .put_immutable_blob(
+            &f.org,
+            b"replaced-original-payload-v2\r\n",
+            "application/octet-stream",
+            "replaced-title",
+        )
+        .await?
+        .blob_ref;
+    let replaced_refs_jcs = aifina_core::canonicalize_jcs_string(&[replaced_blob])?;
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        tx.conn()?.execute(
+            "UPDATE doc_edo_artifact SET custody_refs_jcs=?3 WHERE org_id=?1 AND id=?2",
+            (f.org.as_str(), ENV, replaced_refs_jcs.as_str()),
+        )?;
+        tx.commit()?;
+    }
+    let (_, storage_tamper_resp) = send_post(
+        Request::post(format!("{root}/submit-signature"))
+            .header("authorization", "Bearer signer-p7")
+            .header("idempotency-key", "ukep-submit-storage-tamper-001")
+            .header("origin", ORIGIN)
+            .header("x-signing-device", key(&cert2))
+            .header("x-human-actor-proof", "signer-p7")
+            .header("x-signing-intent", intent_v1b)
+            .header("x-signing-approval", &approval_v1b),
+        &submit_body_v1b,
+        409,
+    )
+    .await?;
+    assert_eq!(storage_tamper_resp["code"], "aifina.edo.conflict");
+    assert_eq!(count_effects().await?, (0, 0));
+
+    // Restore original artifact in DB; stale intent_v1b MUST STILL be rejected (403) until fresh prepare-sign.
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        tx.conn()?.execute(
+            "UPDATE doc_edo_artifact SET custody_refs_jcs=?3 WHERE org_id=?1 AND id=?2",
+            (f.org.as_str(), ENV, custody_refs_jcs.as_str()),
+        )?;
+        tx.commit()?;
+    }
+    let (_, stale_after_tamper) = send_post(
+        Request::post(format!("{root}/submit-signature"))
+            .header("authorization", "Bearer signer-p7")
+            .header("idempotency-key", "ukep-submit-stale-v1b-after-tamper")
+            .header("origin", ORIGIN)
+            .header("x-signing-device", key(&cert2))
+            .header("x-human-actor-proof", "signer-p7")
+            .header("x-signing-intent", intent_v1b)
+            .header("x-signing-approval", &approval_v1b),
+        &submit_body_v1b,
+        403,
+    )
+    .await?;
+    assert_eq!(stale_after_tamper["code"], DENY);
     assert_eq!(count_effects().await?, (0, 0));
 
     // Z151-4: Expired request before submit -> 403, 0 effects.
@@ -396,9 +538,9 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7")
-            .header("x-signing-intent", intent_v1)
-            .header("x-signing-approval", &approval_v1),
-        &submit_body_v1,
+            .header("x-signing-intent", intent_v1b)
+            .header("x-signing-approval", &approval_v1b),
+        &submit_body_v1b,
         403,
     )
     .await?;
@@ -414,15 +556,38 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "viewer-p7")
-            .header("x-signing-intent", intent_v1)
-            .header("x-signing-approval", &approval_v1),
-        &submit_body_v1,
+            .header("x-signing-intent", intent_v1b)
+            .header("x-signing-approval", &approval_v1b),
+        &submit_body_v1b,
         403,
     )
     .await?;
     assert_eq!(count_effects().await?, (0, 0));
 
-    // Z151-6: After re-granting active authority, fresh prepare shows full context, then submit succeeds once.
+    // Z151-6: After re-granting active authority and restoring original artifact, fresh prepare-sign (v2)
+    // shows full server-verified context (document, amount, org, recipient, signer, mandate), then submit succeeds once.
+    let (_, prep_v2) = send_post(
+        Request::post(format!("{root}/prepare-sign"))
+            .header("authorization", "Bearer signer-p7")
+            .header("idempotency-key", "ukep-prepare-v2-001")
+            .header("origin", ORIGIN)
+            .header("x-signing-device", key(&cert2))
+            .header("x-human-actor-proof", "signer-p7"),
+        &json!({"binding": binding_v1, "certThumbprint": CERT2_THUMB}),
+        200,
+    )
+    .await?;
+    let intent_v2 = prep_v2["data"]["signingIntent"]
+        .as_str()
+        .ok_or("signingIntent v2")?;
+    let challenge_v2 = &prep_v2["data"]["challenge"];
+    assert_ne!(
+        challenge_v2["challengeId"], challenge_v1["challengeId"],
+        "fresh prepare-sign must issue a new challengeId"
+    );
+    assert_verified_context(&prep_v2["data"]["signingContext"]);
+    let (_, approval_v2, submit_body_v2) = sign_for(intent_v2, challenge_v2)?;
+
     let submit_key = "ukep-submit-ok-0001";
     let (ok_headers, ok_resp) = send_post(
         Request::post(format!("{root}/submit-signature"))
@@ -431,9 +596,9 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7")
-            .header("x-signing-intent", intent_v1)
-            .header("x-signing-approval", &approval_v1),
-        &submit_body_v1,
+            .header("x-signing-intent", intent_v2)
+            .header("x-signing-approval", &approval_v2),
+        &submit_body_v2,
         200,
     )
     .await?;
@@ -510,9 +675,9 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7")
-            .header("x-signing-intent", intent_v1)
-            .header("x-signing-approval", &approval_v1),
-        &submit_body_v1,
+            .header("x-signing-intent", intent_v2)
+            .header("x-signing-approval", &approval_v2),
+        &submit_body_v2,
         200,
     )
     .await?;
@@ -532,9 +697,9 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7")
-            .header("x-signing-intent", intent_v1)
-            .header("x-signing-approval", &approval_v1),
-        &submit_body_v1,
+            .header("x-signing-intent", intent_v2)
+            .header("x-signing-approval", &approval_v2),
+        &submit_body_v2,
         403,
     )
     .await?;
@@ -624,7 +789,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7"),
-        &submit_body_v1,
+        &submit_body_v2,
         426,
     )
     .await?;
@@ -673,7 +838,7 @@ async fn ukep_confirmation_mandate_revocation_receipt_reading_and_compatibility(
             .header("origin", ORIGIN)
             .header("x-signing-device", key(&cert2))
             .header("x-human-actor-proof", "signer-p7"),
-        &submit_body_v1,
+        &submit_body_v2,
         426,
     )
     .await?;

@@ -450,8 +450,8 @@ pub(crate) async fn handle_get_action_result(
             .and_then(|v| v.get("data").cloned()),
     };
 
-    match idemp_state {
-        Some(ReceiptState::Ambiguous { .. } | ReceiptState::Committing { .. }) => {
+    match (idemp_state, record.receipt_id.is_some()) {
+        (Some(ReceiptState::Ambiguous { .. } | ReceiptState::Committing { .. }), _) => {
             env.insert("receiptId".into(), json!(null));
             env.insert("result".into(), json!("unknown_outcome"));
             env.insert("effects".into(), json!(0));
@@ -460,7 +460,7 @@ pub(crate) async fn handle_get_action_result(
             env.insert("cancelAllowed".into(), json!(false));
             env.insert("retryAllowed".into(), json!(false));
         }
-        Some(ReceiptState::InProgress { .. }) => {
+        (Some(ReceiptState::InProgress { .. }), _) => {
             env.insert("receiptId".into(), json!(null));
             env.insert("result".into(), json!("queued"));
             env.insert("effects".into(), json!(0));
@@ -469,7 +469,7 @@ pub(crate) async fn handle_get_action_result(
             env.insert("cancelAllowed".into(), json!(false));
             env.insert("retryAllowed".into(), json!(false));
         }
-        Some(ReceiptState::Completed { .. }) => {
+        (Some(ReceiptState::Completed { .. }), _) | (None, true) => {
             env.insert("receiptId".into(), json!(record.receipt_id));
             env.insert("effects".into(), json!(1));
             env.insert("idempotencyReplayed".into(), json!(true));
@@ -548,40 +548,13 @@ pub(crate) async fn handle_get_action_result(
                 env.insert("result".into(), json!("accepted"));
             }
         }
-        None => {
-            if record.receipt_id.is_some() {
-                env.insert("receiptId".into(), json!(record.receipt_id));
-                env.insert("effects".into(), json!(1));
-                env.insert("idempotencyReplayed".into(), json!(true));
-                env.insert("result".into(), json!("accepted"));
-                if record.command_key == aifina_store_sqlite::engines::ukep::SUBMIT {
-                    env.insert("retryAllowed".into(), json!(false));
-                    if let Some(res) = cached_data.as_ref() {
-                        if let Some(st) = res.get("status").and_then(Value::as_str) {
-                            env.insert("signatureStatus".into(), json!(st));
-                        }
-                        for field in [
-                            "signedOriginalRef",
-                            "payloadStreebog256",
-                            "certThumbprint",
-                            "mandateId",
-                        ] {
-                            if let Some(val) = res.get(field)
-                                && !val.is_null()
-                            {
-                                env.insert(field.into(), val.clone());
-                            }
-                        }
-                    }
-                }
-            } else {
-                env.insert("receiptId".into(), json!(null));
-                env.insert("result".into(), json!("unknown_outcome"));
-                env.insert("effects".into(), json!(0));
-                env.insert("idempotencyReplayed".into(), json!(false));
-                env.insert("cancelAllowed".into(), json!(false));
-                env.insert("retryAllowed".into(), json!(false));
-            }
+        (None, false) => {
+            env.insert("receiptId".into(), json!(null));
+            env.insert("result".into(), json!("unknown_outcome"));
+            env.insert("effects".into(), json!(0));
+            env.insert("idempotencyReplayed".into(), json!(false));
+            env.insert("cancelAllowed".into(), json!(false));
+            env.insert("retryAllowed".into(), json!(false));
         }
     }
 

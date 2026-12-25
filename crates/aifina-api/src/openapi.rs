@@ -221,6 +221,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::ukep::submit,
         crate::routes::ukep::validate,
         crate::routes::ukep::mandates,
+        crate::routes::ukep::signatures,
         crate::routes::ui_schema::shell,
         crate::routes::studio::schema,
         crate::routes::studio::publish,

@@ -1,7 +1,7 @@
 use super::mandate::Mandate;
 use super::*;
 use aifina_authz::{HumanActorProofVerifier, OperationProofBinding, TrustedMfaEvidence};
-use aifina_core::{ActorId, BusinessDate, OrgId};
+use aifina_core::{ActorId, BusinessDate, Money, OrgId};
 use aifina_crypto_gost::{
     SkziCryptoProvider, SkziIdentity,
     detached_signature::{SignatureSubmission, SigningTarget, prepare_signature, submit_signature},
@@ -11,6 +11,7 @@ use aifina_ports::{
     CadesLevel, CmsSignature, CryptoProvider, DetachedCadesBesSignature, EgressPort,
     FileCustodyPort, HumanActorProof, QueryRequest, SemanticQuery, XsdValidator,
 };
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::SigningKey;
 use std::path::PathBuf;
 
@@ -50,6 +51,17 @@ pub struct Runtime {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BindingCheck {
+    #[serde(rename = "documentRevision")]
+    _document_revision: String,
+    recipient: String,
+    #[serde(rename = "title")]
+    _title: String,
+    mandate_version: String,
+    amount: Money,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
     envelope_id: DocumentId,
     challenge: Option<OneTimeSignChallenge>,
@@ -59,9 +71,22 @@ struct Request {
     offline: bool,
     #[serde(rename = "approvalIssuedAt")]
     _approval_issued_at: Option<i64>,
-    #[serde(rename = "binding")]
-    _binding: Option<Value>,
+    binding: Option<BindingCheck>,
     cert_thumbprint: Option<String>,
+}
+fn challenge_matches_digest(challenge: &OneTimeSignChallenge, digest: &[u8; 32]) -> bool {
+    let Some(payload_b64) = challenge.jws_compact.split('.').nth(1) else {
+        return false;
+    };
+    let Ok(raw) = URL_SAFE_NO_PAD.decode(payload_b64) else {
+        return false;
+    };
+    let Ok(claims) = serde_json::from_slice::<Value>(&raw) else {
+        return false;
+    };
+    claims["streebog256"]
+        .as_str()
+        .is_some_and(|hex_digest| hex_digest.eq_ignore_ascii_case(&hex::encode(digest)))
 }
 impl Runtime {
     /// Construct from trusted deployment configuration. Public enrollment never contains a GOST private key.
@@ -253,6 +278,12 @@ impl Runtime {
             )
             .await?;
         let digest = streebog_256(&payload);
+        if key == SUBMIT
+            && let Some(challenge) = &r.challenge
+            && !challenge_matches_digest(challenge, &digest)
+        {
+            return Err(conflict());
+        }
         // Binding is provisioned by the trusted document intake, never selected by the caller.
         let mandate = || -> Result<(Mandate, String), ProblemDetails> {
             let path = self
@@ -286,13 +317,58 @@ impl Runtime {
             {
                 return Err(denied());
             }
+            if let Some(b) = &r.binding {
+                if !source.counterparty.is_empty() && b.recipient != source.counterparty {
+                    return Err(invalid(
+                        "binding recipient does not match stored envelope counterparty",
+                    ));
+                }
+                if let Some((m, _)) = &delegated {
+                    if b.mandate_version != m.id() && b.mandate_version != m.guid() {
+                        return Err(invalid(
+                            "binding mandateVersion does not match stored mandate",
+                        ));
+                    }
+                    if let Some(doc_amount) = m.document_amount()
+                        && b.amount != doc_amount
+                    {
+                        return Err(invalid(
+                            "binding amount does not match stored document amount",
+                        ));
+                    }
+                }
+            }
             binding = Some(hex::encode(body_hash(
                 &json!({"purpose":SUBMIT,"vault":signer.vault_id,"mandate":delegated.as_ref().map(|(_,hash)|hash)}),
             )?));
             if key == PREPARE {
+                let mut verified_ctx = json!({
+                    "orgId": ctx.org_id,
+                    "actorId": ctx.actor_id,
+                    "principalInn": signer.principal_inn,
+                    "envelopeId": r.envelope_id,
+                    "signedOriginalRef": source.artifacts[0].0.as_str(),
+                    "payloadStreebog256": hex::encode(digest),
+                    "recipient": source.counterparty,
+                    "certThumbprint": signer.cert_thumbprint,
+                    "requiresMandate": signer.requires_mandate,
+                });
+                if let Some((m, _)) = &delegated {
+                    verified_ctx["mandateId"] = json!(m.id());
+                    verified_ctx["mandateGuid"] = json!(m.guid());
+                    verified_ctx["authorityCode"] = json!(m.authority_code());
+                    verified_ctx["authorityName"] = json!(m.authority_name());
+                    if let Some(doc_amount) = m.document_amount() {
+                        verified_ctx["amount"] =
+                            serde_json::to_value(doc_amount).map_err(invalid)?;
+                    }
+                } else if let Some(b) = &r.binding {
+                    verified_ctx["amount"] = serde_json::to_value(b.amount).map_err(invalid)?;
+                }
                 Action::Prepare(
                     prepare_signature(&target, &payload, now, &self.issuer)?,
                     payload,
+                    verified_ctx,
                 )
             } else {
                 let (claim, cms, time) = if let Some(id) = r.signature_id {

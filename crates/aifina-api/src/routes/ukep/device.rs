@@ -10,7 +10,8 @@ use axum::http::HeaderMap;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,6 +25,7 @@ pub(crate) struct Enrollment {
 pub(crate) struct Devices {
     issuer: SigningKey,
     entries: Vec<Enrollment>,
+    revoked_challenges: Mutex<HashSet<String>>,
 }
 
 pub(super) fn denied() -> ProblemDetails {
@@ -154,7 +156,27 @@ impl Devices {
                 return Err(denied());
             }
         }
-        Ok(Self { issuer, entries })
+        Ok(Self {
+            issuer,
+            entries,
+            revoked_challenges: Mutex::new(HashSet::new()),
+        })
+    }
+
+    pub(super) fn invalidate_challenge(&self, challenge_id: &str) {
+        if !challenge_id.is_empty() {
+            self.revoked_challenges
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(challenge_id.to_owned());
+        }
+    }
+
+    pub(super) fn is_challenge_invalidated(&self, challenge_id: &str) -> bool {
+        self.revoked_challenges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(challenge_id)
     }
 
     fn enrolled(
@@ -181,6 +203,7 @@ impl Devices {
         headers: &HeaderMap,
         body: &Value,
         data: &Value,
+        verified_context: Option<&Value>,
     ) -> Result<(String, Value), ProblemDetails> {
         let entry = self.enrolled(ctx, headers)?;
         let binding = parse_intent_binding(body)?;
@@ -194,17 +217,21 @@ impl Devices {
             "{input}.{}",
             B64.encode(self.issuer.sign(input.as_bytes()).to_bytes())
         );
-        let mut summary = json!({
-            "orgId": ctx.org_id,
-            "actorId": ctx.actor_id,
-            "envelopeId": data["aggregateId"],
-            "deviceKey": entry.device_key,
-            "ttlSeconds": data["challenge"]["ttlSeconds"],
+        let mut summary = verified_context.cloned().unwrap_or_else(|| {
+            json!({
+                "orgId": ctx.org_id,
+                "actorId": ctx.actor_id,
+                "envelopeId": data["aggregateId"],
+            })
         });
+        summary["deviceKey"] = json!(entry.device_key);
+        summary["ttlSeconds"] = data["challenge"]["ttlSeconds"].clone();
         if let Some(b) = &binding {
             summary["binding"] = serde_json::to_value(b).map_err(|_| denied())?;
         }
-        if let Some(cert) = body.get("certThumbprint").and_then(Value::as_str) {
+        if summary.get("certThumbprint").is_none()
+            && let Some(cert) = body.get("certThumbprint").and_then(Value::as_str)
+        {
             summary["certThumbprint"] = json!(cert);
         }
         Ok((jws, summary))
@@ -236,6 +263,11 @@ pub(crate) fn admit(
     }
     let entry = devices.enrolled(ctx, headers)?;
     if route == SUBMIT {
+        if let Some(challenge_id) = body["challenge"]["challengeId"].as_str()
+            && devices.is_challenge_invalidated(challenge_id)
+        {
+            return Err(denied());
+        }
         if body["signature"].as_object().is_none_or(|fields| {
             fields.keys().any(|key| {
                 !matches!(
