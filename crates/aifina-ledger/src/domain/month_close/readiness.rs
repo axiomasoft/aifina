@@ -12,6 +12,9 @@ pub mod batches;
 pub mod drafts;
 #[path = "readiness/eval.rs"]
 mod eval;
+/// Paged external exchange receipt readiness contract (`J04g`).
+#[path = "readiness/exchange.rs"]
+pub mod exchange;
 /// Paged subledger import reconciliation readiness contract (`J04c`).
 #[path = "readiness/imports.rs"]
 pub mod imports;
