@@ -274,3 +274,116 @@ pub fn load_history_by_intent_key(
     .optional()
     .map_err(db_err)
 }
+
+/// Input for idempotent persistence of a `D1`-bound late-document posting link (`fin_late_doc_posting_link`).
+#[derive(Debug, Clone)]
+pub struct LateDocPostingLinkInput<'a> {
+    /// Link identifier (`mcl_...`).
+    pub id: &'a PrefixedUlid,
+    /// Book scope (`RSBU` / `MGMT`).
+    pub book_code: &'a str,
+    /// Document identifier.
+    pub document_id: &'a PrefixedUlid,
+    /// External part key (e.g. shift key `shift-S`).
+    pub external_part_key: &'a str,
+    /// Authorizing `D1` decision ID (`drf_...`).
+    pub decision_id: &'a PrefixedUlid,
+    /// `sha256:...` digest of the `D1` decision.
+    pub decision_digest: &'a str,
+    /// Separate posting idempotency key (must differ from `D1`'s `intent_key`).
+    pub posting_intent_key: &'a str,
+    /// `sha256:...` digest of the posting request body.
+    pub body_digest: &'a str,
+    /// Sealed `fin_journal_entry.id`.
+    pub entry_id: &'a PrefixedUlid,
+    /// Sealed `fin_journal_entry.posting_group_id`.
+    pub posting_group_id: &'a PrefixedUlid,
+    /// Target posting period (`YYYY-MM`).
+    pub target_period: &'a str,
+    /// Optional associated close run ID (`mcr_...`).
+    pub close_run_id: Option<&'a PrefixedUlid>,
+    /// Origin label (e.g. `shift_import`).
+    pub origin: &'a str,
+    /// Reconciliation bridge code.
+    pub recon_bridge_code: &'a str,
+    /// ISO 4217 currency code.
+    pub currency_code: &'a str,
+    /// Non-zero net amount in minor units matching `D1`.
+    pub net_amount_minor: i64,
+    /// Tax-accounting (NU) amount in minor units.
+    pub nu_amount_minor: i64,
+    /// 64-hex tax pack SHA-256.
+    pub pack_sha256: &'a str,
+    /// 64-hex rule snapshot hash.
+    pub rule_snapshot_hash: &'a str,
+    /// Posting timestamp (UTC epoch ms).
+    pub posted_at_ms: i64,
+}
+
+/// Idempotently binds a late-document posting group to its `D1` decision (`(link_id, replayed)`)
+/// inside the caller's active `BEGIN IMMEDIATE` transaction.
+pub fn record_late_doc_posting_link(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    input: &LateDocPostingLinkInput<'_>,
+) -> Result<(PrefixedUlid, bool), ProblemDetails> {
+    if conn.is_autocommit() {
+        return Err(db_err(
+            "late-document posting link write requires an active BEGIN IMMEDIATE transaction",
+        ));
+    }
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, body_digest FROM fin_late_doc_posting_link \
+             WHERE org_id = ?1 AND posting_intent_key = ?2",
+            params![ctx.org_id.as_str(), input.posting_intent_key],
+            |r| Ok((r.get("id")?, r.get("body_digest")?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    if let Some((stored_id, stored_digest)) = existing {
+        if stored_digest != input.body_digest {
+            return Err(aifina_core::problem_from_code(
+                "aifina.idempotency.payload_mismatch",
+                "reused posting_intent_key carries a different payload",
+            )
+            .with_status(409));
+        }
+        let id = PrefixedUlid::parse(&stored_id).map_err(db_err)?;
+        return Ok((id, true));
+    }
+    conn.execute(
+        "INSERT INTO fin_late_doc_posting_link \
+         (id, org_id, book_code, document_id, external_part_key, decision_id, decision_digest, \
+          posting_intent_key, body_digest, entry_id, posting_group_id, target_period, \
+          close_run_id, origin, recon_bridge_code, currency_code, net_amount_minor, \
+          nu_amount_minor, actor_id, pack_sha256, rule_snapshot_hash, posted_at_ms) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+        params![
+            input.id.as_str(),
+            ctx.org_id.as_str(),
+            input.book_code,
+            input.document_id.as_str(),
+            input.external_part_key,
+            input.decision_id.as_str(),
+            input.decision_digest,
+            input.posting_intent_key,
+            input.body_digest,
+            input.entry_id.as_str(),
+            input.posting_group_id.as_str(),
+            input.target_period,
+            input.close_run_id.map(PrefixedUlid::as_str),
+            input.origin,
+            input.recon_bridge_code,
+            input.currency_code,
+            input.net_amount_minor,
+            input.nu_amount_minor,
+            ctx.actor_id.as_str(),
+            input.pack_sha256,
+            input.rule_snapshot_hash,
+            input.posted_at_ms,
+        ],
+    )
+    .map_err(db_err)?;
+    Ok((input.id.clone(), false))
+}
