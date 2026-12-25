@@ -2,10 +2,12 @@
 import { createApp, h, nextTick } from 'vue';
 import { expect, it, vi } from 'vitest';
 import AxDataGrid from './AxDataGrid.vue';
+import AfFormRenderer from '../ui-schema/AfFormRenderer.vue';
 import { decimal } from './gridEditing';
-import { GridWindowError, type Edit, type FormTransport, type GridRow, type Receipt } from './gridTransport';
+import { GridWindowError, type Edit, type FormTransport, type GridRow, type Receipt, type RefEdit } from './gridTransport';
 import { MoneyInput } from '../ui-schema/AfFormRenderer';
 import type { LookupOption } from '../ui-schema/formLookupController';
+import type { PrefixedUlid, UiSchemaV2 } from '../transport/apiClient';
 
 function setInputValue(el: HTMLInputElement, value: string): void {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
@@ -135,6 +137,7 @@ it('O8/O13: AxDataGrid deduplicates Enter+blur, isolates two documents, handles 
   document.body.append(hostA, hostB);
 
   const sentA: Edit[] = [];
+  const sentARefs: RefEdit[] = [];
   const sentB: Edit[] = [];
   let resolveA1!: (r: Receipt) => void;
   let editMode: 'ok' | 'deny403' | 'conflict409' = 'ok';
@@ -152,6 +155,13 @@ it('O8/O13: AxDataGrid deduplicates Enter+blur, isolates two documents, handles 
 
   const transportA: FormTransport = {
     window: async () => { throw new Error('unused'); },
+    editRef: async (e): Promise<Receipt> => {
+      sentARefs.push(e);
+      return {
+        ackClientOpId: e.clientOpId,
+        patch: [{ path: `/rows/${e.rowId}/${e.field}`, value: e.value }],
+      };
+    },
     edit: async (e): Promise<Receipt> => {
       sentA.push(e);
       if (editMode === 'deny403') {
@@ -260,15 +270,22 @@ it('O8/O13: AxDataGrid deduplicates Enter+blur, isolates two documents, handles 
     expect(a2Input.value).toBe('240,50');
     expect(hostA.querySelector('[aria-label="Итого"]')?.textContent).toContain('340,50 RUB');
 
-    // Late ack for a1 must NOT move cursor away from a2.
+    // Late ack for a1 WITH an older total must NOT overwrite 340,50 RUB or move cursor away from a2.
     a2Cell.focus();
     resolveA1({
       ackClientOpId: sentA[0]!.clientOpId,
-      patch: [{ path: '/rows/row_01J000000000000000000000A1/amount', value: { minor: '10000', currency: 'RUB' } }],
+      sequence: 1,
+      total: { minor: '34000', currency: 'RUB' },
+      patch: [
+        { path: '/pinnedFooterRows/0/amount', value: { minor: '34000', currency: 'RUB' } },
+        { path: '/rows/row_01J000000000000000000000A1/amount', value: { minor: '10000', currency: 'RUB' } },
+      ],
     });
     await Promise.resolve();
     await nextTick();
     expect(document.activeElement).toBe(a2Cell);
+    expect(hostA.querySelector('[aria-label="Итого"]')?.textContent).toContain('340,50 RUB');
+    expect(a2Input.value).toBe('240,50');
 
     // Document B edits b2 independently and receives top-level backend `total`.
     const b2Input = hostB.querySelector<HTMLInputElement>('[data-ui-element-id="row_01J000000000000000000000B2:amount"] input')!;
@@ -302,13 +319,19 @@ it('O8/O13: AxDataGrid deduplicates Enter+blur, isolates two documents, handles 
     expect(hostA.querySelector('[data-af-grid-lookup-dialog]')).toBeNull();
     expect(document.activeElement).toBe(whInput);
 
-    // Open lookup via accessible button and pick option.
+    // Open lookup via accessible button and pick option — must send addressed ref edit with stable key.
     hostA.querySelector<HTMLButtonElement>('[data-af-grid-ref-open="row_01J000000000000000000000A2:warehouse"]')!.click();
     await Promise.resolve();
     await nextTick();
     hostA.querySelector<HTMLButtonElement>('[data-af-grid-lookup-option="wh_1"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
     await nextTick();
     expect(whInput.value).toBe('Краснодар склад');
+    const refEdit = sentARefs.find((e) => e.field === 'warehouse');
+    expect(refEdit).toBeTruthy();
+    expect(refEdit!.documentId).toBe(docA);
+    expect(refEdit!.value).toEqual({ ref: 'wh_1', label: 'Краснодар склад' });
 
     // Validation error announces row and field.
     a2Input.focus();
@@ -343,5 +366,152 @@ it('O8/O13: AxDataGrid deduplicates Enter+blur, isolates two documents, handles 
     height.mockRestore();
     hostA.remove();
     hostB.remove();
+  }
+});
+
+it('A-01/A-02/A-03/A-04: slow typing via AfFormRenderer parent emits one op, forwards context/lookup, and fences stale total', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(560);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const sent: Edit[] = [];
+  const sentRefs: RefEdit[] = [];
+  let resolveA1!: (r: Receipt) => void;
+
+  const docA = 'doc_01J0000000000000000000000A';
+  const a1 = 'row_01J000000000000000000000A1';
+  const a2 = 'row_01J000000000000000000000A2';
+  const rows: GridRow[] = [
+    { key: { sortKey: '1', ulid: a1 }, cells: { amount: { minor: '10000', currency: 'RUB' }, warehouse: '' } },
+    { key: { sortKey: '2', ulid: a2 }, cells: { amount: { minor: '24000', currency: 'RUB' }, warehouse: '' } },
+  ];
+
+  const transport: FormTransport = {
+    window: async () => { throw new Error('unused'); },
+    editRef: async (e): Promise<Receipt> => {
+      sentRefs.push(e);
+      return {
+        ackClientOpId: e.clientOpId,
+        sequence: 3,
+        patch: [{ path: `/rows/${e.rowId}/${e.field}`, value: e.value }],
+      };
+    },
+    edit: async (e): Promise<Receipt> => {
+      sent.push(e);
+      if (e.rowId === a1) {
+        return new Promise((resolve) => { resolveA1 = resolve; });
+      }
+      return {
+        ackClientOpId: e.clientOpId,
+        sequence: 2,
+        total: { minor: '34050', currency: 'RUB' },
+        patch: [{ path: `/rows/${e.rowId}/${e.field}`, value: e.value }],
+      };
+    },
+  };
+
+  const schema: UiSchemaV2 = {
+    schemaVersion: 'aifina.ui/v2',
+    schemaId: 'docs.goods_receipt',
+    revisionId: 'rev_01J00000000000000000000001' as PrefixedUlid,
+    title: 'Поступление',
+    entityRef: 'docs.goods_receipt',
+    brandOklch: ['0.55', '0.1', '240'],
+    root: {
+      id: 'page',
+      component: 'AfPage',
+      children: [
+        {
+          id: 'lines',
+          component: 'AfDataGrid',
+          columns: [
+            { key: 'amount', title: 'Сумма', editable: true, required: true, fieldKind: 'money' } as { key: string; title: string },
+            { key: 'warehouse', title: 'Склад', editable: true, fieldKind: 'ref' } as { key: string; title: string },
+          ],
+        },
+      ],
+    },
+  };
+
+  const lookup = vi.fn(async () => [{ value: 'wh_9', label: 'Новосибирск' }]);
+  const app = createApp(AfFormRenderer, {
+    schema,
+    formSession: 'sess-parent-a',
+    documentId: docA,
+    instanceId: 'tab-parent-a',
+    revision: 1,
+    lookup,
+    transport,
+    bindings: {
+      lines: {
+        rows,
+        currency: 'RUB',
+        pinnedFooterRows: [{ amount: { minor: '34000', currency: 'RUB' } }],
+      },
+    },
+  });
+
+  try {
+    app.mount(host);
+    await nextTick();
+
+    const a1Input = host.querySelector<HTMLInputElement>(`[data-ui-element-id="${a1}:amount"] input`)!;
+    const a2Input = host.querySelector<HTMLInputElement>(`[data-ui-element-id="${a2}:amount"] input`)!;
+
+    // Issue slow a1 first so we can verify out-of-order total fencing via parent form.
+    a1Input.focus();
+    setInputValue(a1Input, '100,00');
+    a1Input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    await nextTick();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.documentId).toBe(docA);
+    expect(sent[0]!.instanceId).toBe('tab-parent-a');
+
+    // Slow typing on a2 at 85ms intervals must NOT send intermediate ops (200 / 2400).
+    a2Input.focus();
+    setInputValue(a2Input, '2');
+    await new Promise((r) => setTimeout(r, 85));
+    setInputValue(a2Input, '24');
+    await new Promise((r) => setTimeout(r, 85));
+    setInputValue(a2Input, '240,50');
+    await new Promise((r) => setTimeout(r, 85));
+    expect(sent).toHaveLength(1);
+
+    // Commit a2 with Enter + blur -> single op 24050, sequence 2, total 340,50.
+    a2Input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    a2Input.dispatchEvent(new Event('blur'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.value).toEqual({ minor: '24050', currency: 'RUB' });
+    expect(sent[1]!.documentId).toBe(docA);
+    expect(sent[1]!.schemaId).toBe('docs.goods_receipt');
+    expect(host.querySelector('[aria-label="Итого"]')?.textContent).toContain('340,50 RUB');
+
+    // Late a1 response with sequence=1 and stale total=34000 must NOT roll back total.
+    resolveA1({
+      ackClientOpId: sent[0]!.clientOpId,
+      sequence: 1,
+      total: { minor: '34000', currency: 'RUB' },
+      patch: [{ path: `/rows/${a1}/amount`, value: { minor: '10000', currency: 'RUB' } }],
+    });
+    await Promise.resolve();
+    await nextTick();
+    expect(host.querySelector('[aria-label="Итого"]')?.textContent).toContain('340,50 RUB');
+
+    // Lookup forwarded through AfFormRenderer parent works and commits stable ref ID.
+    host.querySelector<HTMLButtonElement>(`[data-af-grid-ref-open="${a2}:warehouse"]`)!.click();
+    await Promise.resolve();
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('[data-af-grid-lookup-option="wh_9"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await nextTick();
+    expect(sentRefs).toHaveLength(1);
+    expect(sentRefs[0]!.value).toEqual({ ref: 'wh_9', label: 'Новосибирск' });
+  } finally {
+    app.unmount();
+    height.mockRestore();
+    host.remove();
   }
 });

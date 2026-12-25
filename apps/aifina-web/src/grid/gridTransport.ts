@@ -12,7 +12,18 @@ export type WindowPage = {gridSessionId?: string; rows: GridRow[]; pinnedFooterR
 export type WindowInput = {pinnedWatermark:string|null; cursor: Cursor | null; filters: Filters; limit: number; queryEpoch: number};
 export type Edit = {
   clientOpId: string;
-  value:{currency:string; minor:string};
+  value: {currency:string; minor:string};
+  field: string;
+  rowId: string;
+  documentId?: string;
+  instanceId?: string;
+  schemaId?: string;
+  expectedRevision?: string | number;
+  pinnedWatermark?: string;
+};
+export type RefEdit = {
+  clientOpId: string;
+  value: {ref:string; label:string};
   field: string;
   rowId: string;
   documentId?: string;
@@ -32,6 +43,24 @@ export type PasteEdit = {
   instanceId?: string;
   schemaId?: string;
   expectedRevision?: string | number;
+  capability?: 'legacy' | 'extended';
+};
+export type RangeKeysRequest = {
+  kind: 'ResolveRangeKeys';
+  documentId: string;
+  instanceId: string;
+  schemaId?: string;
+  currency?: string;
+  count: number;
+  startOffset?: number;
+  allocate?: boolean;
+};
+export type RangeKeysResponse = {
+  documentId: string;
+  instanceId: string;
+  schemaId: string;
+  revision: number;
+  rowKeys: string[];
 };
 export type Receipt = {
   ackClientOpId: string;
@@ -40,6 +69,8 @@ export type Receipt = {
   sequence?: number;
   revision?: string | number;
   currentRevision?: string | number;
+  appliedRows?: number;
+  replayed?: boolean;
 };
 
 export type PasteCellError = {
@@ -276,12 +307,14 @@ export class GridWindowError extends Error {
   readonly status: number;
   readonly code: string;
   readonly currentRevision: string | undefined;
+  readonly revision: string | undefined;
   readonly currentValues: Record<string, unknown> | undefined;
   readonly rowIndex: number | undefined;
   readonly rowId: string | undefined;
   readonly column: string | undefined;
   readonly rawCell: string | undefined;
   readonly rawTsv: string | undefined;
+  readonly appliedRows: number | undefined;
 
   constructor(
     message: string,
@@ -289,12 +322,14 @@ export class GridWindowError extends Error {
       status?: number;
       code?: string;
       currentRevision?: string | undefined;
+      revision?: string | undefined;
       currentValues?: Record<string, unknown> | undefined;
       rowIndex?: number | undefined;
       rowId?: string | undefined;
       column?: string | undefined;
       rawCell?: string | undefined;
       rawTsv?: string | undefined;
+      appliedRows?: number | undefined;
     },
   ) {
     super(message);
@@ -302,40 +337,51 @@ export class GridWindowError extends Error {
     this.status = options?.status ?? 0;
     this.code = options?.code ?? '';
     this.currentRevision = options?.currentRevision;
+    this.revision = options?.revision;
     this.currentValues = options?.currentValues;
     this.rowIndex = options?.rowIndex;
     this.rowId = options?.rowId;
     this.column = options?.column;
     this.rawCell = options?.rawCell;
     this.rawTsv = options?.rawTsv;
+    this.appliedRows = options?.appliedRows;
   }
 }
 
 export interface FormTransport {
   window(input: WindowInput, signal?: AbortSignal): Promise<WindowPage>;
   edit(input: Edit): Promise<Receipt>;
+  editRef?(input: RefEdit): Promise<Receipt>;
   paste?(input: PasteEdit): Promise<Receipt>;
+  rangeKeys?(input: RangeKeysRequest): Promise<RangeKeysResponse>;
 }
 
 function problemFromResponse(status: number, rawText: string): GridWindowError {
   let code = '';
   let detail = '';
   let currentRevision: string | undefined;
+  let revision: string | undefined;
   let currentValues: Record<string, unknown> | undefined;
   let rowIndex: number | undefined;
   let rowId: string | undefined;
   let column: string | undefined;
   let rawCell: string | undefined;
   let rawTsv: string | undefined;
+  let appliedRows: number | undefined;
   try {
     const parsed = parseWireJson(rawText) as Record<string, unknown>;
     const problem = (parsed.problem && typeof parsed.problem === 'object' ? parsed.problem : parsed) as Record<string, unknown>;
     if (typeof problem.code === 'string') code = problem.code;
     if (typeof problem.detail === 'string') detail = problem.detail;
+    if (typeof parsed.revision === 'string' || typeof parsed.revision === 'number') {
+      revision = String(parsed.revision);
+    }
     if (typeof parsed.currentRevision === 'string' || typeof parsed.currentRevision === 'number') {
       currentRevision = String(parsed.currentRevision);
-    } else if (typeof parsed.revision === 'string' || typeof parsed.revision === 'number') {
-      currentRevision = String(parsed.revision);
+    } else if (status === 409 && revision !== undefined) {
+      // Only treat `revision` as a conflicting server revision on HTTP 409 —
+      // on HTTP 422 PasteRejection, `revision` is the UNCHANGED base revision.
+      currentRevision = revision;
     }
     if (parsed.currentValues && typeof parsed.currentValues === 'object' && !Array.isArray(parsed.currentValues)) {
       currentValues = parsed.currentValues as Record<string, unknown>;
@@ -345,6 +391,7 @@ function problemFromResponse(status: number, rawText: string): GridWindowError {
     if (typeof parsed.column === 'string') column = parsed.column;
     if (typeof parsed.rawCell === 'string') rawCell = parsed.rawCell;
     if (typeof parsed.rawTsv === 'string') rawTsv = parsed.rawTsv;
+    if (typeof parsed.appliedRows === 'number') appliedRows = parsed.appliedRows;
   } catch {
     // Keep generic message when body is not valid wire JSON.
   }
@@ -356,10 +403,22 @@ function problemFromResponse(status: number, rawText: string): GridWindowError {
         : status === 503
           ? 'Сервис временно недоступен. Правка сохранена — повторите попытку.'
           : detail || `Ошибка запроса (HTTP ${status}).`;
-  return new GridWindowError(message, { status, code, currentRevision, currentValues, rowIndex, rowId, column, rawCell, rawTsv });
+  return new GridWindowError(message, {
+    status,
+    code,
+    currentRevision,
+    revision,
+    currentValues,
+    rowIndex,
+    rowId,
+    column,
+    rawCell,
+    rawTsv,
+    appliedRows,
+  });
 }
 
-async function post<T>(path: string, input: WindowInput | Edit | PasteEdit, signal?: AbortSignal): Promise<T> {
+async function post<T>(path: string, input: WindowInput | Edit | RefEdit | PasteEdit | RangeKeysRequest, signal?: AbortSignal): Promise<T> {
   const res = await bff.request(path, {method: 'POST', ...(signal ? {signal} : {}), credentials: 'same-origin',
     headers: {'Content-Type':'application/json'},
     body: canonicalBody(input)});
@@ -370,10 +429,12 @@ async function post<T>(path: string, input: WindowInput | Edit | PasteEdit, sign
 export const apiTransport: FormTransport = {
   window: (input, signal) => post('/api/v1/analytics/grid-window', input, signal),
   edit: input => post('/api/v1/ui/form-preview', input),
+  editRef: input => post('/api/v1/ui/form-preview', input),
   paste: input => post('/api/v1/ui/form-preview', input),
+  rangeKeys: input => post('/api/v1/ui/form-preview', input),
 };
 export function siblingFormTransport(client: AifinaApiClient): FormTransport {
-  const send = async <T>(path: string, input: WindowInput | Edit | PasteEdit, signal?: AbortSignal): Promise<T> => {
+  const send = async <T>(path: string, input: WindowInput | Edit | RefEdit | PasteEdit | RangeKeysRequest, signal?: AbortSignal): Promise<T> => {
     const response = await client.request(path, { method: 'POST', ...(signal ? {signal} : {}),
       headers: { 'Content-Type': 'application/json' }, body: canonicalBody(input) });
     const text = await response.text();
@@ -383,7 +444,9 @@ export function siblingFormTransport(client: AifinaApiClient): FormTransport {
   return {
     window: (input, signal) => send('/api/v1/analytics/grid-window', input, signal),
     edit: input => send('/api/v1/ui/form-preview', input),
+    editRef: input => send('/api/v1/ui/form-preview', input),
     paste: input => send('/api/v1/ui/form-preview', input),
+    rangeKeys: input => send('/api/v1/ui/form-preview', input),
   };
 }
 export function cellText(value: unknown): string {
@@ -406,6 +469,26 @@ export function parseQty(text: string, scale: 6 | 11 = 11): string {
   const frac = match[3] ?? '';
   const sign = match[1] === '-' || match[1] === '\u2212' ? '-' : '';
   return sign + (frac ? `${whole}.${frac}` : whole);
+}
+
+/**
+ * Replace a single cell `(rowIndex, colIndex)` inside a preserved TSV payload
+ * without modifying any other row or column.
+ */
+export function replaceTsvCell(raw: string, rowIndex: number, colIndex: number, nextValue: string): string {
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const hasTrailingNewline = raw.endsWith('\n');
+  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const body = (bom ? raw.slice(1) : raw).replace(/\r\n?/g, '\n');
+  const trimmedBody = hasTrailingNewline ? body.slice(0, -1) : body;
+  const lines = trimmedBody.split('\n');
+  const targetLine = lines[rowIndex];
+  if (targetLine === undefined) return raw;
+  const cells = targetLine.split('\t');
+  if (colIndex < 0 || colIndex >= cells.length) return raw;
+  cells[colIndex] = nextValue;
+  lines[rowIndex] = cells.join('\t');
+  return bom + lines.join(eol) + (hasTrailingNewline ? eol : '');
 }
 
 /**

@@ -9,7 +9,7 @@ import {type Filters, type FormTransport} from '../grid/gridTransport';
 
 export const MoneyInput = defineComponent((props: {
   node:UiNodeBase; currency:string; rowId:string; transport:FormTransport; nextId:()=>string;
-  required?:boolean;
+  required?:boolean; documentId?:string|undefined; instanceId?:string|undefined; schemaId?:string|undefined;
 }) => {
   const [draftRef,setDraft]=state('');
   const [errorRef,setError]=state('');
@@ -35,7 +35,7 @@ export const MoneyInput = defineComponent((props: {
     const draft = draftRef.value;
     const error = errorRef.value;
     const notice = noticeRef.value;
-    const {node,currency,rowId,transport,nextId,required}=props;
+    const {node,currency,rowId,transport,nextId,required,documentId,instanceId,schemaId}=props;
     const field=node.bind?.slice(1) ?? node.id;
     const errId=`af-money-err-${node.id}`;
     const hintId=`af-money-hint-${node.id}`;
@@ -62,8 +62,15 @@ export const MoneyInput = defineComponent((props: {
       inFlight.value={id, draft:trimmed};
       setNotice('');
       try {
-        const ack=await transport.edit({rowId,field,
-          value:{currency,minor:trimmed},clientOpId:id});
+        const ack=await transport.edit({
+          rowId,
+          field,
+          value:{currency,minor:trimmed},
+          clientOpId:id,
+          ...(documentId ? {documentId} : {}),
+          ...(instanceId ? {instanceId} : {}),
+          ...(schemaId ? {schemaId} : {}),
+        });
         if(inFlight.value?.id===id) inFlight.value=null;
         if(latest.value!==id || ack.ackClientOpId!==id) return;
         const rawPatch=findFieldPatch(ack,rowId,field);
@@ -107,18 +114,20 @@ export const MoneyInput = defineComponent((props: {
       {error && <span id={errId} role="alert">{error}</span>}
     </label>;
   };
-}, {props:['node','currency','rowId','transport','nextId','required']});
+}, {props:['node','currency','rowId','transport','nextId','required','documentId','instanceId','schemaId']});
 
 export const AfFormRenderer = defineComponent((props:{
   route?:string; schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;
+  documentId?:string|undefined; instanceId?:string|undefined; rowId?:string|undefined; required?:boolean|undefined;
 }) => {
   const [selectionRef,setSelection]=state({filters:props.initialFilters,epoch:0});
   return () => {
-  const {schema,transport,initialFilters,route}=props;
+  const {schema,transport,initialFilters,route,documentId,instanceId,rowId,required}=props;
   validateUiSchemaCatalog(schema);
   const selection=selectionRef.value;
   function render(node:UiNodeBase & {
     readonly readOnly?:boolean;
+    readonly required?:boolean;
     readonly proCodeHookRef?:{readonly hookId:string};
   }):import('vue').VNode {
     if(node.component==='AfWebViewSlot') return <AfWebViewSlot key={JSON.stringify([schema.revisionId,node.id,node.extensionId,node.resourceUri])}
@@ -127,7 +136,9 @@ export const AfFormRenderer = defineComponent((props:{
       return <div key={node.id} data-af-component={node.component} role="textbox"
         aria-label={node.label ?? node.id} aria-readonly="true">{node.label ?? node.id}</div>;
     if(node.component==='AfField' && node.fieldKind==='money') return <MoneyInput key={node.id} node={node}
-      currency={selection.filters?.currency ?? 'EUR'} rowId={schema.revisionId.replace(/^.*?_/, 'row_')}
+      currency={selection.filters?.currency ?? 'EUR'} rowId={rowId ?? schema.revisionId.replace(/^.*?_/, 'row_')}
+      required={Boolean(node.required ?? required)}
+      documentId={documentId} instanceId={instanceId} schemaId={schema.schemaId}
       transport={transport} nextId={operationId}/>;
     if(node.component==='AfDataGrid') return <section key={node.id}>
       <form onSubmit={event=>{
@@ -151,4 +162,4 @@ export const AfFormRenderer = defineComponent((props:{
   const form=<>{schema.title && <h1>{schema.title}</h1>}{render(schema.root)}</>;
   return route ? <main data-route={route}>{form}</main> : form;
   };
-}, {props:['schema','transport','initialFilters','route']});
+}, {props:['schema','transport','initialFilters','route','documentId','instanceId','rowId','required']});

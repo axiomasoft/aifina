@@ -22,6 +22,8 @@ import {
   isAccessDeniedError,
   isSnapshotExpiredError,
   LEGACY_MAX_PASTE_ROWS,
+  parseQty,
+  replaceTsvCell,
   rowRevisionOf,
   sameGridScope,
   sortGridRows,
@@ -36,6 +38,7 @@ import {
   type PasteEdit,
   type PendingGridOp,
   type Receipt,
+  type RefEdit,
   type RevisionConflict,
   type RowAbsenceReason,
   type SavedEditorState,
@@ -56,6 +59,7 @@ const props=defineProps<{
   schemaId?:string|undefined;
   lookup?:LookupProvider|undefined;
   maxPasteRows?:number|undefined;
+  rangeRowKeys?:readonly string[]|undefined;
   sortField?:string|undefined;
   sortDir?:'asc'|'desc'|undefined;
   editorStore?:GridEditorStore|undefined;
@@ -105,7 +109,10 @@ function toggle(label:string) {
   if(!collapsed.value.delete(label))collapsed.value.add(label);
 }
 const currency=computed(()=>props.currency ?? effectiveFilters.value?.currency);
-const currentRevision=computed(()=>String(page.value?.pinnedWatermark ?? props.revision ?? props.epoch ?? '0'));
+const localRevision=ref<string|null>(null);
+const currentRevision=computed(()=>localRevision.value ?? String(page.value?.pinnedWatermark ?? props.revision ?? props.epoch ?? '0'));
+watch(()=>props.revision,()=>{ localRevision.value=null; });
+watch(()=>page.value?.pinnedWatermark,(next,prev)=>{ if(next!==prev) localRevision.value=null; });
 const scaler=computed(()=>useVirtualScaler(rows.value.length,height.value,560));
 const physical=ref(0);
 const virtual=useVirtualizer<HTMLElement,HTMLElement>(computed(()=>({
@@ -127,10 +134,13 @@ const shift=computed(()=>physical.value-scaler.value.logical(physical.value));
 const fence=new EditFence();
 // Keep drafts, patches, paste errors, lookup state, and conflict choices outside destroyed virtual rows.
 const drafts=shallowRef<Record<string,string>>({});
+const pasteStaging=shallowRef<Record<string,string>>({});
 const patches=shallowRef<Record<string,unknown>>({});
 const serverTotal=shallowRef<unknown>(undefined);
 const pasteRawText=ref('');
 const pasteErrors=shallowRef<PasteCellError[]>([]);
+const pasteErrorFixes=ref<Record<string,string>>({});
+const pasteTargetRange=shallowRef<{row:number; col:number; rows:readonly string[]}|null>(null);
 const lastPasteCommand=shallowRef<{clientOpId:string; command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}|null>(null);
 const revisionConflicts=ref<Record<string,RevisionConflict>>({});
 const conflictList=computed(()=>Object.values(revisionConflicts.value));
@@ -140,6 +150,9 @@ const committedEdits=new Map<string,string>();
 const pendingOps=shallowRef<Record<string,PendingGridOp>>({});
 const recalcInFlight=new Set<string>();
 const savedEditor=shallowRef<SavedEditorState|null>(null);
+let lastAcceptedTotalSeq=0;
+let lastAcceptedServerSeq=0;
+let accessEpoch=0;
 const rowStatus=shallowRef<{
   reason:RowAbsenceReason;
   rowId:string;
@@ -192,6 +205,7 @@ function hydrateEditorState(scopeKey:string) {
 }
 
 function clearAllScopeData(wipeShared=false) {
+  accessEpoch++;
   activeWindows?.cancelPending();
   loadGen++;
   timers.forEach(t=>clearTimeout(t));
@@ -203,10 +217,16 @@ function clearAllScopeData(wipeShared=false) {
   recalcInFlight.clear();
   page.value=undefined;
   drafts.value={};
+  pasteStaging.value={};
   patches.value={};
   serverTotal.value=undefined;
+  lastAcceptedTotalSeq=0;
+  lastAcceptedServerSeq=0;
+  localRevision.value=null;
   pasteRawText.value='';
   pasteErrors.value=[];
+  pasteErrorFixes.value={};
+  pasteTargetRange.value=null;
   lastPasteCommand.value=null;
   revisionConflicts.value={};
   pendingOps.value={};
@@ -219,6 +239,26 @@ function clearAllScopeData(wipeShared=false) {
     const identity=props.gridSessionId ?? (props.documentId && props.instanceId ? `${props.documentId}::${props.instanceId}` : '');
     if(identity) clearSharedEditorStore(identity);
   }
+}
+
+function acceptServerTotal(localSeq:number, result:Receipt):boolean {
+  const srvSeq=typeof result.sequence==='number' ? result.sequence : undefined;
+  if(srvSeq!==undefined) {
+    if(srvSeq<lastAcceptedServerSeq) return false;
+    if(srvSeq===lastAcceptedServerSeq && localSeq<lastAcceptedTotalSeq) return false;
+    lastAcceptedServerSeq=srvSeq;
+    lastAcceptedTotalSeq=Math.max(lastAcceptedTotalSeq,localSeq);
+  } else {
+    if(localSeq<lastAcceptedTotalSeq) return false;
+    lastAcceptedTotalSeq=localSeq;
+  }
+  if(result.total!==undefined) serverTotal.value=result.total;
+  return true;
+}
+
+function filterFooterPatches(localSeq:number, result:Receipt, list:{path:string; value:unknown}[]) {
+  const allowFooter=acceptServerTotal(localSeq,result);
+  return allowFooter ? list : list.filter(p=>!p.path.startsWith('/pinnedFooterRows/'));
 }
 
 function denyAccess(message:string) {
@@ -616,12 +656,22 @@ function display(value:unknown,editable=false) {
   if(value==null) return '';
   if(typeof value==='string') return value;
   if(typeof value==='object' && 'text' in value && typeof value.text==='string') return value.text;
+  if(typeof value==='object' && 'ref' in value && 'label' in value && typeof (value as {label?:unknown}).label==='string') {
+    return (value as {label:string}).label;
+  }
   const formatted=formatMoneyMinor(parseMoneyDto(value));
   return editable?formatted.slice(0,-4).replace('−','-').replaceAll('\u00a0',''):formatted;
 }
 function cell(row:GridRow,col:Column) {
   const key=row.key.ulid+':'+col.key;
-  return drafts.value[key] ?? display(patches.value[key] ?? row.cells[col.key],col.editable);
+  const staged=pasteStaging.value[key];
+  if(drafts.value[key]!==undefined) return drafts.value[key]!;
+  if(staged!==undefined) return staged;
+  const val=patches.value[key] ?? row.cells[col.key];
+  if(val && typeof val==='object' && 'ref' in val && 'label' in val && typeof (val as {label?:unknown}).label==='string') {
+    return (val as {label:string}).label;
+  }
+  return display(val,col.editable);
 }
 function focusErrorElement(rowId?:string, field?:string) {
   void nextTick(()=>{
@@ -699,6 +749,7 @@ async function recalculateConflict(key:string) {
       ? existingPending.clientOpId
       : operationId();
   const attemptScope=activeScopeKey.value;
+  const attemptAccess=accessEpoch;
   const attemptGen=loadGen;
   const attemptDraft=existing.enteredValue;
   const attemptRev=existing.currentRevision;
@@ -731,18 +782,19 @@ async function recalculateConflict(key:string) {
     const result:Receipt=props.transport?.edit
       ? await props.transport.edit(payload)
       : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
-    if(edits.signal.aborted || activeScopeKey.value!==attemptScope) return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
     if(result.ackClientOpId!==clientOpId) return;
     // Clear stale focus anchor so the recalculated patch visibly updates the cell.
     if(fence.focusAnchor?.rowId===existing.rowId && fence.focusAnchor.field===existing.field) {
       fence.focusAnchor=undefined;
     }
-    if(result.total!==undefined) serverTotal.value=result.total;
     const isCurrentDraft=drafts.value[key]===attemptDraft || drafts.value[key]===undefined;
     const isCurrentConflict=revisionConflicts.value[key]?.currentRevision===attemptRev;
     const update={...patches.value};
     const local={...drafts.value};
-    const patchList=result.patch.map(p=>({path:p.path ?? `/rows/${existing.rowId}/${existing.field}`,value:p.value}));
+    const rawPatchList=result.patch.map(p=>({path:p.path ?? `/rows/${existing.rowId}/${existing.field}`,value:p.value}));
+    const patchList=filterFooterPatches(opSeq,result,rawPatchList);
+    if(result.revision!==undefined) localRevision.value=String(result.revision);
     if(isCurrentDraft && attemptGen===loadGen) {
       fence.accept(opSeq,patchList,(k,v)=>{
         update[k]=v;
@@ -777,13 +829,13 @@ async function recalculateConflict(key:string) {
     }
     persistEditorState();
   } catch(e) {
-    if(edits.signal.aborted || activeScopeKey.value!==attemptScope) return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess) return;
     if(isAccessDeniedError(e)) {
       denyAccess('Недостаточно прав для изменения строк.');
       return;
     }
     const meta=extractErrorMeta(e);
-    if(meta.status===409 || meta.currentRevision!==undefined) {
+    if(meta.status===409 || meta.code==='aifina.studio.revision_conflict' || meta.code==='aifina.studio.stale_edit') {
       const serverRev=meta.currentRevision ?? 'updated';
       const list=buildRevisionConflicts({[key]:attemptDraft},meta.currentValues,attemptRev,serverRev,revisionConflicts.value);
       const map:Record<string,RevisionConflict>={...revisionConflicts.value};
@@ -817,18 +869,75 @@ function returnToConflictVersion() {
 }
 function clearPasteError() {
   pasteErrors.value=[];
+  pasteErrorFixes.value={};
+  pasteTargetRange.value=null;
   pasteRawText.value='';
+  pasteStaging.value={};
   lastPasteCommand.value=null;
   error.value='';
 }
+function updatePasteErrorFix(errKey:string, value:string) {
+  pasteErrorFixes.value={...pasteErrorFixes.value,[errKey]:value};
+  const err=pasteErrors.value.find(e=>`${e.rowId}:${e.column}`===errKey);
+  if(err && pasteRawText.value) {
+    pasteRawText.value=replaceTsvCell(pasteRawText.value,err.rowIndex,err.colIndex,value);
+  }
+}
+async function applyPasteCorrection() {
+  if(denied.value || !currency.value) return;
+  let correctedRaw=pasteRawText.value;
+  for(const err of pasteErrors.value) {
+    const k=`${err.rowId}:${err.column}`;
+    if(k in pasteErrorFixes.value) {
+      correctedRaw=replaceTsvCell(correctedRaw,err.rowIndex,err.colIndex,pasteErrorFixes.value[k]!);
+    }
+  }
+  const target=pasteTargetRange.value;
+  const maxRows=props.maxPasteRows ?? LEGACY_MAX_PASTE_ROWS;
+  const available=target ? target.rows : (props.rangeRowKeys ?? rows.value.slice(0,maxRows).map(r=>r.key.ulid));
+  const cols=props.columns.slice(target?.col ?? 0);
+  const result=validatePasteRange(correctedRaw,available,cols,currency.value,maxRows);
+  if(!result.ok) {
+    pasteRawText.value=result.rawTsv;
+    pasteErrors.value=result.errors;
+    const nextFixes:Record<string,string>={};
+    for(const e of result.errors) nextFixes[`${e.rowId}:${e.column}`]=e.rawValue;
+    pasteErrorFixes.value=nextFixes;
+    lastPasteCommand.value=null;
+    error.value=result.summary;
+    const first=result.errors[0];
+    focusErrorElement(first?.rowId,first?.column);
+    return;
+  }
+  const keys=Object.keys(result.normalizedCells);
+  for(const key of keys) { clearTimeout(timers.get(key)); timers.delete(key); }
+  pasteStaging.value={...pasteStaging.value,...result.normalizedCells};
+  pasteErrors.value=[];
+  pasteErrorFixes.value={};
+  pasteRawText.value=result.rawTsv;
+  error.value='';
+  fence.focusAnchor=undefined;
+  // Fresh corrected paste always receives a NEW clientOpId.
+  await sendPaste(fence.issue(keys),{
+    clientOpId:operationId(),
+    command:result.command,
+    normalizedCells:result.normalizedCells,
+    expectedRevision:currentRevision.value,
+    rawTsv:result.rawTsv,
+  });
+}
 async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<PasteEdit,'clientOpId'>; normalizedCells:Record<string,string>; expectedRevision:string; rawTsv:string}) {
+  if(denied.value) return;
   const clientOpId=payload.clientOpId ?? operationId();
+  const attemptScope=activeScopeKey.value;
+  const attemptAccess=accessEpoch;
   const body:PasteEdit={
     ...payload.command,
     clientOpId,
     ...(props.documentId ? {documentId:props.documentId} : {}),
     ...(props.instanceId ? {instanceId:props.instanceId} : {}),
     ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+    ...(props.maxPasteRows!==undefined && props.maxPasteRows>LEGACY_MAX_PASTE_ROWS ? {capability:'extended' as const} : {}),
     expectedRevision:payload.expectedRevision,
   };
   const keys=Object.keys(payload.normalizedCells);
@@ -837,52 +946,73 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
     const result=props.transport?.paste
       ? await props.transport.paste(body)
       : await request<Delta>('ui/form-preview',body,undefined,edits.signal);
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
     if(result.ackClientOpId!==clientOpId) throw Error('ack_mismatch');
-    const serverRev=
-      'currentRevision' in result && result.currentRevision!==undefined
-        ? String(result.currentRevision)
-        : 'revision' in result && result.revision!==undefined
-          ? String(result.revision)
-          : undefined;
-    if(serverRev!==undefined && serverRev!==payload.expectedRevision) {
-      const serverValues:Record<string,unknown>={};
-      for(const p of result.patch) {
-        if('path' in p && typeof p.path==='string') {
-          const m=/^\/rows\/([^/]+)\/(?:cells\/)?([^/]+)$/.exec(p.path);
-          if(m) serverValues[`${m[1]}:${m[2]}`]=p.value;
-        }
-      }
-      const list=buildRevisionConflicts(payload.normalizedCells,serverValues,payload.expectedRevision,serverRev,revisionConflicts.value);
-      const map:Record<string,RevisionConflict>={...revisionConflicts.value};
-      for(const c of list) map[c.key]=c;
-      revisionConflicts.value=map;
-      error.value=`Конфликт версии строки (${payload.expectedRevision} → ${serverRev}). Выберите значение.`;
-      focusErrorElement();
-      return;
+    // HTTP 200 with matching clientOpId commits the transition (e.g. revision 1 -> 2).
+    // Never treat a successful revision increment as a conflict.
+    if('revision' in result && result.revision!==undefined) {
+      localRevision.value=String(result.revision);
+    } else if('currentRevision' in result && result.currentRevision!==undefined) {
+      localRevision.value=String(result.currentRevision);
     }
-    const update={...patches.value}, local={...drafts.value};
-    if(result.total!==undefined) serverTotal.value=result.total;
-    const patchList=result.patch.map((p,i)=>({
+    const update={...patches.value}, local={...drafts.value}, staged={...pasteStaging.value};
+    const rawPatchList=result.patch.map((p,i)=>({
       path:'path' in p && typeof p.path==='string' ? p.path : (keys[i] ?? ''),
       value:p.value,
     }));
+    const patchList=filterFooterPatches(seq,result,rawPatchList);
     fence.accept(seq,patchList,(key,value)=>{
       update[key]=value;
       delete local[key];
+      delete staged[key];
     });
+    for(const k of keys) delete staged[k];
     patches.value=update;
     drafts.value=local;
+    pasteStaging.value=staged;
     const nextConflicts={...revisionConflicts.value};
     for(const k of keys) delete nextConflicts[k];
     revisionConflicts.value=nextConflicts;
     pasteErrors.value=[];
+    pasteErrorFixes.value={};
+    pasteTargetRange.value=null;
     pasteRawText.value='';
     lastPasteCommand.value=null;
     error.value='';
   } catch(e) {
-    if(edits.signal.aborted)return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess) return;
+    // Priority 1: access denial (401/403) wipes all data & raw TSV before any other branch.
+    if(isAccessDeniedError(e)) {
+      denyAccess('Недостаточно прав для изменения строк.');
+      focusErrorElement();
+      return;
+    }
     const meta=extractErrorMeta(e);
-    if(meta.status===409 || meta.currentRevision!==undefined) {
+    // Priority 2: HTTP 422 addressed PasteRejection preserves raw TSV and reports row/col without opening conflict.
+    if(meta.status===422 && e instanceof Error && 'rowIndex' in e && typeof (e as {rowIndex?:unknown}).rowIndex==='number') {
+      const rej=e as {rowIndex:number; rowId?:string; column?:string; rawCell?:string; rawTsv?:string};
+      const rowIdx0=Math.max(0,rej.rowIndex-1);
+      const rowId=rej.rowId ?? payload.command.rows[rowIdx0] ?? '';
+      const column=rej.column ?? payload.command.columns[0] ?? '';
+      const colIdx0=Math.max(0,payload.command.columns.indexOf(column));
+      pasteRawText.value=rej.rawTsv ?? payload.rawTsv;
+      pasteErrors.value=[{
+        rowIndex:rowIdx0,
+        colIndex:colIdx0,
+        rowId,
+        column,
+        rawValue:rej.rawCell ?? '',
+        reason:meta.message || 'Ошибка проверки вставки',
+      }];
+      pasteErrorFixes.value={[`${rowId}:${column}`]:rej.rawCell ?? ''};
+      pasteTargetRange.value={row:0,col:0,rows:payload.command.rows};
+      lastPasteCommand.value=null;
+      error.value=meta.message || `Вставка отменена: строка ${rej.rowIndex}, колонка ${column}. Применено 0 строк.`;
+      focusErrorElement(rowId,column);
+      return;
+    }
+    // Priority 3: HTTP 409 revision / idempotency / stale conflict.
+    if(meta.status===409 || meta.code==='aifina.studio.revision_conflict' || meta.code==='aifina.studio.idempotency_conflict' || meta.code==='aifina.studio.stale_edit') {
       const serverRev=meta.currentRevision ?? 'updated';
       const list=buildRevisionConflicts(payload.normalizedCells,meta.currentValues,payload.expectedRevision,serverRev,revisionConflicts.value);
       const map:Record<string,RevisionConflict>={...revisionConflicts.value};
@@ -892,30 +1022,7 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
       focusErrorElement();
       return;
     }
-    if(meta.status===401 || meta.status===403) {
-      denyAccess('Недостаточно прав для изменения строк.');
-      focusErrorElement();
-      return;
-    }
-    if(meta.status===422 && e instanceof Error && 'rowIndex' in e && typeof (e as {rowIndex?:unknown}).rowIndex==='number') {
-      const rej=e as {rowIndex:number; rowId?:string; column?:string; rawCell?:string; rawTsv?:string};
-      const rowId=rej.rowId ?? payload.command.rows[rej.rowIndex-1] ?? '';
-      const column=rej.column ?? payload.command.columns[0] ?? '';
-      pasteRawText.value=rej.rawTsv ?? payload.rawTsv;
-      pasteErrors.value=[{
-        rowIndex:Math.max(0,rej.rowIndex-1),
-        colIndex:Math.max(0,payload.command.columns.indexOf(column)),
-        rowId,
-        column,
-        rawValue:rej.rawCell ?? '',
-        reason:meta.message || 'Ошибка проверки вставки',
-      }];
-      lastPasteCommand.value=null;
-      error.value=meta.message || `Вставка отменена: строка ${rej.rowIndex}, колонка ${column}. Применено 0 строк.`;
-      focusErrorElement(rowId,column);
-      return;
-    }
-    // Preserve raw pasted text and drafts on 503/network failure so retry never loses work.
+    // Priority 4: 503 / network failure — keep original expectedRevision, clientOpId, and rawTsv unchanged.
     pasteRawText.value=payload.rawTsv;
     error.value=meta.status===503
       ? 'Сервис временно недоступен. Вставка сохранена — повторите попытку.'
@@ -925,10 +1032,10 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
 }
 async function retryPaste() {
   const payload=lastPasteCommand.value;
-  if(!payload)return;
+  if(!payload || denied.value)return;
   const keys=Object.keys(payload.normalizedCells);
-  // Reuse the same clientOpId for idempotent retry after 503/unknown outcome.
-  await sendPaste(fence.issue(keys),{...payload,clientOpId:payload.clientOpId,expectedRevision:currentRevision.value});
+  // Keep clientOpId AND original expectedRevision unchanged so server idempotency fingerprint matches.
+  await sendPaste(fence.issue(keys),{...payload,clientOpId:payload.clientOpId,expectedRevision:payload.expectedRevision});
 }
 async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'clientOpId'>) {
   if(denied.value) return;
@@ -938,6 +1045,7 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
       ? existingPending.clientOpId
       : operationId();
   const attemptScope=activeScopeKey.value;
+  const attemptAccess=accessEpoch;
   const attemptRev=currentRevision.value;
   const payload:Edit={
     ...body,
@@ -957,18 +1065,26 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
       ? await props.transport.edit(payload)
       : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
     if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
-    if(activeScopeKey.value!==attemptScope) return;
+    if(activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
     if(result.ackClientOpId!==clientOpId) return;
     const nextPending={...pendingOps.value};
     if(nextPending[key]?.clientOpId===clientOpId) delete nextPending[key];
     pendingOps.value=nextPending;
-    if((fence.pendingFieldSeq.get(key)??0)>seq) {
+    const isSupersededOnCell=(fence.pendingFieldSeq.get(key)??0)>seq;
+    // Always fence document-level total & footer patches by sequence, even when the reply is for a different cell.
+    const rawPatchList=result.patch.map(p=>({path:p.path ?? `/rows/${body.rowId}/${body.field}`,value:p.value}));
+    const patchList=filterFooterPatches(seq,result,rawPatchList);
+    if(result.revision!==undefined) {
+      const srvSeq=typeof result.sequence==='number' ? result.sequence : undefined;
+      if(srvSeq===undefined || srvSeq>=lastAcceptedServerSeq) {
+        localRevision.value=String(result.revision);
+      }
+    }
+    if(isSupersededOnCell) {
       persistEditorState();
       return;
     }
-    if(result.total!==undefined) serverTotal.value=result.total;
     const update={...patches.value}, local={...drafts.value};
-    const patchList=result.patch.map(p=>({path:p.path ?? `/rows/${body.rowId}/${body.field}`,value:p.value}));
     fence.accept(seq,patchList,(k,value)=>{
       update[k]=value;
       if(local[k]===rawDraft) delete local[k];
@@ -984,15 +1100,15 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
     persistEditorState();
   } catch(e) {
     if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
-    if(edits.signal.aborted || activeScopeKey.value!==attemptScope)return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess)return;
     const pendingSeq=fence.pendingFieldSeq.get(key);
     if(pendingSeq!==undefined && pendingSeq!==seq)return;
-    const meta=extractErrorMeta(e);
-    if(meta.status===401 || meta.status===403) {
+    if(isAccessDeniedError(e)) {
       denyAccess('Недостаточно прав для изменения строк.');
       return;
     }
-    if(meta.status===409 || meta.currentRevision!==undefined) {
+    const meta=extractErrorMeta(e);
+    if(meta.status===409 || meta.code==='aifina.studio.revision_conflict' || meta.code==='aifina.studio.stale_edit') {
       const serverRev=meta.currentRevision ?? 'updated';
       const list=buildRevisionConflicts({[key]:rawDraft},meta.currentValues,currentRevision.value,serverRev,revisionConflicts.value);
       const map:Record<string,RevisionConflict>={...revisionConflicts.value};
@@ -1019,11 +1135,9 @@ function input(rowId:string,field:string,event:Event) {
   committedEdits.delete(key);
   recordSavedEditor(rowId,field,value);
   clearTimeout(timers.get(key));
-  const seq=fence.issue([key]);
-  if((event as InputEvent).isComposing) { timers.delete(key); return; }
-  const col=props.columns.find(c=>c.key===field);
-  if(col?.fieldKind==='ref') { timers.delete(key); return; }
-  timers.set(key,setTimeout(()=>flush(rowId,field,seq,'debounce'),50));
+  timers.delete(key);
+  // Typing only updates local draft and bumps the fence sequence; it never emits intermediate ops.
+  fence.issue([key]);
 }
 function flush(rowId:string,field:string,seq?:number,reason:'enter'|'blur'|'debounce'='blur') {
   const key=rowId+':'+field;
@@ -1031,19 +1145,33 @@ function flush(rowId:string,field:string,seq?:number,reason:'enter'|'blur'|'debo
   if(hadTimer) { clearTimeout(timers.get(key)); timers.delete(key); }
   const col=props.columns.find(c=>c.key===field);
   if(col?.fieldKind==='ref') return;
+  // Never flush staged paste cells as single-cell edits.
   if(!(key in drafts.value)) return;
   const rawDraft=drafts.value[key]!;
-  if(reason==='debounce' && !hadTimer) return;
+  if(reason==='debounce') return;
   // Coalesce Enter + blur for the exact same unacknowledged or already committed draft into one op.
   const inflight=inFlightEdits.get(key);
-  if(reason!=='debounce' && inflight && inflight.draft===rawDraft) return;
-  if(reason!=='debounce' && committedEdits.get(key)===rawDraft) return;
+  if(inflight && inflight.draft===rawDraft) return;
+  if(committedEdits.get(key)===rawDraft) return;
   if(!rawDraft.trim()) {
     if(col?.required) {
       const msg=`Строка ${rowId}, поле ${col.title}: обязательное поле не заполнено.`;
       cellErrorAnnouncement.value=msg;
       error.value=msg;
       focusErrorElement(rowId,field);
+    }
+    return;
+  }
+  if(col?.fieldKind==='qty_scaled_11' || col?.fieldKind==='qty_micro') {
+    try {
+      parseQty(rawDraft,col.fieldKind==='qty_micro'?6:11);
+      cellErrorAnnouncement.value='';
+      error.value='';
+    } catch(e) {
+      const reasonText=e instanceof Error ? e.message : 'Некорректное количество';
+      const msg=`Строка ${rowId}, поле ${col.title}: ${reasonText}.`;
+      cellErrorAnnouncement.value=msg;
+      error.value=msg;
     }
     return;
   }
@@ -1098,21 +1226,118 @@ function closeGridLookup() {
   activeLookup.value=null;
   void nextTick(()=>trigger?.focus());
 }
+async function sendRefEdit(seq:number, key:string, option:LookupOption, rowId:string, field:string) {
+  if(denied.value) return;
+  const clientOpId=operationId();
+  const attemptScope=activeScopeKey.value;
+  const attemptAccess=accessEpoch;
+  const payload:RefEdit={
+    clientOpId,
+    rowId,
+    field,
+    value:{ref:option.value,label:option.label},
+    ...(props.documentId ? {documentId:props.documentId} : {}),
+    ...(props.instanceId ? {instanceId:props.instanceId} : {}),
+    ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+  };
+  try {
+    const result:Receipt=props.transport?.editRef
+      ? await props.transport.editRef(payload)
+      : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
+    if(result.ackClientOpId!==clientOpId) return;
+    const rawPatchList=result.patch.map(p=>({path:p.path ?? `/rows/${rowId}/${field}`,value:p.value}));
+    const patchList=filterFooterPatches(seq,result,rawPatchList);
+    const update={...patches.value}, local={...drafts.value};
+    fence.accept(seq,patchList,(k,value)=>{
+      update[k]=value;
+      if(local[k]===option.label) delete local[k];
+    });
+    patches.value=update;
+    drafts.value=local;
+    error.value='';
+    persistEditorState();
+  } catch(e) {
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess) return;
+    if(isAccessDeniedError(e)) {
+      denyAccess('Недостаточно прав для изменения строк.');
+      return;
+    }
+    const colTitle=props.columns.find(c=>c.key===field)?.title ?? field;
+    const msg=`Строка ${rowId}, поле ${colTitle}: выбор не подтверждён. Повторите попытку.`;
+    cellErrorAnnouncement.value=msg;
+    error.value=msg;
+    persistEditorState();
+  }
+}
 function pickGridLookupOption(option:LookupOption) {
   const cur=activeLookup.value;
-  if(!cur) return;
+  if(!cur || denied.value) return;
   const key=cur.rowId+':'+cur.field;
+  const seq=fence.issue([key]);
   drafts.value={...drafts.value,[key]:option.label};
-  patches.value={...patches.value,[key]:option.label};
+  patches.value={...patches.value,[key]:{ref:option.value,label:option.label}};
   closeGridLookup();
+  // Persist the stable reference ID to the owner via the addressed ref edit contract.
+  if(props.transport?.editRef || props.documentId) {
+    void sendRefEdit(seq,key,option,cur.rowId,cur.field);
+  }
 }
-function paste(e:ClipboardEvent,row:number,col:number) {
-  if(!currency.value || !e.clipboardData)return;
+function onLookupDialogKeydown(event:KeyboardEvent) {
+  if(event.key==='Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeGridLookup();
+    return;
+  }
+  const dialog=event.currentTarget as HTMLElement;
+  const options=Array.from(dialog.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+  if(!options.length) return;
+  const idx=options.indexOf(document.activeElement as HTMLButtonElement);
+  if(event.key==='ArrowDown') {
+    event.preventDefault();
+    options[(idx+1)%options.length]?.focus();
+  } else if(event.key==='ArrowUp') {
+    event.preventDefault();
+    options[(idx<=0?options.length-1:idx-1)]?.focus();
+  }
+}
+async function paste(e:ClipboardEvent,row:number,col:number) {
+  if(!currency.value || !e.clipboardData || denied.value)return;
   const raw=e.clipboardData.getData('text/plain');
   const maxRows=props.maxPasteRows ?? LEGACY_MAX_PASTE_ROWS;
+  const lineCount=raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n').length;
+  let available:readonly string[];
+  if(props.rangeRowKeys && props.rangeRowKeys.length>=row+lineCount) {
+    available=props.rangeRowKeys.slice(row,row+maxRows);
+  } else if(props.transport?.rangeKeys && props.documentId && props.instanceId && lineCount>rows.value.length-row && lineCount<=maxRows) {
+    try {
+      const resolved=await props.transport.rangeKeys({
+        kind:'ResolveRangeKeys',
+        documentId:props.documentId,
+        instanceId:props.instanceId,
+        ...(props.schemaId ? {schemaId:props.schemaId} : {}),
+        currency:currency.value,
+        startOffset:row,
+        count:lineCount,
+        allocate:true,
+      });
+      if(denied.value) return;
+      available=resolved.rowKeys;
+    } catch(err) {
+      if(isAccessDeniedError(err)) {
+        denyAccess('Недостаточно прав для изменения строк.');
+        return;
+      }
+      available=rows.value.slice(row,row+maxRows).map(r=>r.key.ulid);
+    }
+  } else {
+    available=rows.value.slice(row,row+maxRows).map(r=>r.key.ulid);
+  }
+  pasteTargetRange.value={row,col,rows:available};
   const result=validatePasteRange(
     raw,
-    rows.value.slice(row,row+maxRows).map(r=>r.key.ulid),
+    available,
     props.columns.slice(col),
     currency.value,
     maxRows,
@@ -1121,6 +1346,9 @@ function paste(e:ClipboardEvent,row:number,col:number) {
     // Reject the entire paste atomically: apply zero cells, keep raw text, focus the error.
     pasteRawText.value=result.rawTsv;
     pasteErrors.value=result.errors;
+    const nextFixes:Record<string,string>={};
+    for(const item of result.errors) nextFixes[`${item.rowId}:${item.column}`]=item.rawValue;
+    pasteErrorFixes.value=nextFixes;
     lastPasteCommand.value=null;
     error.value=result.summary;
     const first=result.errors[0];
@@ -1129,9 +1357,11 @@ function paste(e:ClipboardEvent,row:number,col:number) {
   }
   const keys=Object.keys(result.normalizedCells);
   for(const key of keys) { clearTimeout(timers.get(key)); timers.delete(key); }
-  // Store entered drafts outside virtualized row DOM so scroll/remount never drops them.
-  drafts.value={...drafts.value,...result.normalizedCells};
+  // Keep pasted preview values in dedicated pasteStaging (NOT single-cell drafts)
+  // so blurring a cell after 503 never emits single money edits for quantity columns.
+  pasteStaging.value={...pasteStaging.value,...result.normalizedCells};
   pasteErrors.value=[];
+  pasteErrorFixes.value={};
   pasteRawText.value=result.rawTsv;
   error.value='';
   fence.focusAnchor=undefined;
@@ -1269,20 +1499,28 @@ function keys(e:KeyboardEvent) {
           type="button" data-af-dismiss-deleted @click="dismissDeletedOrStatus()">Отменить правку</button>
       </div>
     </section>
-    <section v-if="pasteErrors.length || pasteRawText" ref="errorPanelEl" role="alert" aria-label="Ошибка вставки"
+    <section v-if="!denied && (pasteErrors.length || pasteRawText)" ref="errorPanelEl" role="alert" aria-label="Ошибка вставки"
       data-af-paste-error-panel class="af-paste-panel">
       <ul v-if="pasteErrors.length" data-af-paste-errors>
         <li v-for="err in pasteErrors" :key="`${err.rowId}:${err.column}`" :data-af-paste-error-cell="`${err.rowId}:${err.column}`">
           Строка {{err.rowIndex + 1}}, колонка {{err.column}}: «{{err.rawValue}}» — {{err.reason}}
+          <input type="text" :aria-label="`Исправить строку ${err.rowIndex + 1}, ${err.column}`"
+            :data-af-paste-fix-input="`${err.rowId}:${err.column}`"
+            :value="pasteErrorFixes[`${err.rowId}:${err.column}`] ?? err.rawValue"
+            @input="updatePasteErrorFix(`${err.rowId}:${err.column}`,($event.target as HTMLInputElement).value)">
           <button type="button" :data-af-paste-jump="`${err.rowId}:${err.column}`" @click="focusErrorElement(err.rowId,err.column)">
             Перейти к ячейке
           </button>
         </li>
       </ul>
       <label v-if="pasteRawText">Исходный текст вставки
-        <textarea readonly data-af-paste-raw :value="pasteRawText"/>
+        <textarea data-af-paste-raw :value="pasteRawText"
+          @input="pasteRawText=($event.target as HTMLTextAreaElement).value"/>
       </label>
       <div class="af-paste-actions">
+        <button v-if="pasteRawText && pasteErrors.length" type="button" data-af-paste-apply-fix @click="applyPasteCorrection">
+          Применить исправленную вставку
+        </button>
         <button v-if="canRetryPaste" type="button" data-af-paste-retry @click="retryPaste">Повторить вставку</button>
         <button v-if="conflictList.length" type="button" data-af-conflict-return @click="returnToConflictVersion">
           Вернуться к выбору версии
@@ -1305,8 +1543,8 @@ function keys(e:KeyboardEvent) {
         </div>
       </article>
     </section>
-    <section v-if="activeLookup" role="dialog" :aria-label="`Выбор: ${activeLookup.colTitle}`"
-      data-af-grid-lookup-dialog class="af-paste-panel" @keydown.esc.stop.prevent="closeGridLookup">
+    <section v-if="activeLookup && !denied" role="dialog" :aria-label="`Выбор: ${activeLookup.colTitle}`"
+      data-af-grid-lookup-dialog class="af-paste-panel" @keydown="onLookupDialogKeydown">
       <label>Поиск: {{activeLookup.colTitle}}
         <input ref="lookupSearchEl" type="search" data-af-grid-lookup-search :value="activeLookup.query"
           @input="runGridLookup(($event.target as HTMLInputElement).value)">
@@ -1330,7 +1568,7 @@ function keys(e:KeyboardEvent) {
       <div ref="viewport" class="viewport">
         <div :style="{height:scaler.pixels+'px',position:'relative',overflow:'clip'}">
           <div v-for="(row,i) in displayed" :key="row.id" role="row" :aria-rowindex="items[i]!.index+2"
-            v-memo="[row.original,items[i]!.start,shift,height,drafts,patches,columns]"
+            v-memo="[row.original,items[i]!.start,shift,height,drafts,pasteStaging,patches,columns]"
             :style="{position:'absolute',top:(items[i]!.start+shift)+'px',height:height+'px'}">
             <div v-for="(col,j) in columns" :key="col.key" role="gridcell" tabindex="-1"
               v-element="row.id+':'+col.key" :data-ui-element-id="row.id+':'+col.key">

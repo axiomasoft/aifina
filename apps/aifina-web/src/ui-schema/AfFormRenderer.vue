@@ -1,17 +1,20 @@
 <script lang="ts">
 import type {UiNodeBase,UiSchemaV2} from '../transport/apiClient';
-import type {GridRow,Filters} from '../grid/gridTransport';
+import type {GridRow,Filters,FormTransport} from '../grid/gridTransport';
 import type {Column} from '../grid/gridEditing';
 import type {FormErrorItem,LookupOption,LookupProvider,LookupRequest} from './formLookupController';
 export type {FormErrorItem,LookupOption,LookupProvider,LookupRequest};
 type Node=UiNodeBase & {
-  readOnly?:boolean; readonlyIf?:string; options?:{label:string;value:string}[];
+  readOnly?:boolean; readonlyIf?:string; required?:boolean; options?:{label:string;value:string}[];
   actions?:{actionId:string;label:string;command:string}[];
   dependsOn?:string; disclosureLevel?:'L1'|'L2';
 };
 export type Binding={
   value?:unknown; text?:string; intent?:string; rows?:GridRow[]; currency?:string;
   filters?:Filters; gridSessionId?:string; epoch?:number; pinnedFooterRows?:Record<string,unknown>[];
+  documentId?:string; instanceId?:string; schemaId?:string; revision?:string|number;
+  rowId?:string; maxPasteRows?:number; rangeRowKeys?:readonly string[];
+  lookup?:LookupProvider; transport?:FormTransport;
 };
 </script>
 
@@ -30,6 +33,10 @@ const MAX_HEADER_FIELDS=8;
 const props=defineProps<{
   schema:UiSchemaV2; formSession:string; node?:Node; bindings?:Record<string,Binding>|undefined;
   rowHeightPx?:number|undefined; lookup?:LookupProvider|undefined; errors?:readonly FormErrorItem[]|undefined;
+  documentId?:string|undefined; instanceId?:string|undefined; revision?:string|number|undefined;
+  rowId?:string|undefined; required?:boolean|undefined;
+  maxPasteRows?:number|undefined; rangeRowKeys?:readonly string[]|undefined;
+  transport?:FormTransport|undefined;
 }>();
 const emit=defineEmits<{action:[command:string,id:string];change:[field:string,value:string|boolean]}>();
 const registry=props.node?inject(registryKey)!:new UiDirectiveRegistry(props.formSession);
@@ -88,8 +95,26 @@ function restoreFilters(next:Filters) {
   }
 }
 const gridProps=computed(()=>{
-  const {rows,filters:remote,currency,epoch:version,pinnedFooterRows,gridSessionId}=binding.value;
-  return {rows,filters:filters.value??remote,currency,epoch:epoch.value||version,pinnedFooterRows,gridSessionId};
+  const {
+    rows,filters:remote,currency,epoch:version,pinnedFooterRows,gridSessionId,
+    documentId,instanceId,schemaId,revision,maxPasteRows,rangeRowKeys,lookup,transport,
+  }=binding.value;
+  return {
+    rows,
+    filters:filters.value??remote,
+    currency,
+    epoch:epoch.value||version,
+    pinnedFooterRows,
+    gridSessionId,
+    documentId:documentId??props.documentId,
+    instanceId:instanceId??props.instanceId,
+    schemaId:schemaId??props.schema.schemaId,
+    revision:revision??props.revision,
+    maxPasteRows:maxPasteRows??props.maxPasteRows,
+    rangeRowKeys:rangeRowKeys??props.rangeRowKeys,
+    lookup:lookup??props.lookup,
+    transport:transport??props.transport,
+  };
 });
 const label=computed(()=>n.value.label ?? n.value.title ?? n.value.id);
 const frozen=computed(()=>n.value.readOnly || n.value.readonlyIf==='true');
@@ -314,7 +339,10 @@ defineExpose({
       <button v-for="a in n.actions" :key="a.actionId" @click="emit('action',a.command,a.actionId)">{{a.label}}</button>
     </div>
     <MoneyInput v-else-if="account && n.component==='AfField' && !frozen && n.fieldKind==='money'" :node="n"
-      :currency="selectedCurrency" :row-id="schema.revisionId.replace(/^.*?_/, 'row_')" :transport="apiTransport" :next-id="operationId"/>
+      :currency="selectedCurrency" :row-id="binding.rowId ?? props.rowId ?? schema.revisionId.replace(/^.*?_/, 'row_')"
+      :required="Boolean(n.required ?? props.required)" :document-id="binding.documentId ?? props.documentId"
+      :instance-id="binding.instanceId ?? props.instanceId" :schema-id="binding.schemaId ?? schema.schemaId"
+      :transport="binding.transport ?? props.transport ?? apiTransport" :next-id="operationId"/>
     <template v-else-if="n.component==='AfField'">
       <label>{{label}}
         <output v-if="frozen" :data-field-kind="n.fieldKind">{{text}}</output>
@@ -384,12 +412,18 @@ defineExpose({
       <AfFormRenderer v-for="(child,i) in formPartition.primary" v-show="n.component!=='AfTabs'||tab===i"
         :key="child.id" :schema="schema" :node="child" :form-session="formSession" :bindings="bindings"
         :row-height-px="rowHeightPx" :errors="errors" :lookup="lookup"
+        :document-id="documentId" :instance-id="instanceId" :revision="revision"
+        :row-id="rowId" :required="required" :max-paste-rows="maxPasteRows"
+        :range-row-keys="rangeRowKeys" :transport="transport"
         @action="(cmd,id)=>emit('action',cmd,id)" @change="(field,v)=>emit('change',field,v)"/>
       <details v-if="formPartition.overflow.length" :open="moreOpen" data-af-form-more @toggle="onMoreToggle">
         <summary>Дополнительные поля ({{formPartition.overflow.length}})</summary>
         <AfFormRenderer v-for="child in formPartition.overflow"
           :key="child.id" :schema="schema" :node="child" :form-session="formSession" :bindings="bindings"
           :row-height-px="rowHeightPx" :errors="errors" :lookup="lookup"
+          :document-id="documentId" :instance-id="instanceId" :revision="revision"
+          :row-id="rowId" :required="required" :max-paste-rows="maxPasteRows"
+          :range-row-keys="rangeRowKeys" :transport="transport"
           @action="(cmd,id)=>emit('action',cmd,id)" @change="(field,v)=>emit('change',field,v)"/>
       </details>
     </component>
