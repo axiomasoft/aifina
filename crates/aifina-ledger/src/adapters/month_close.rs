@@ -13,6 +13,9 @@ use crate::domain::month_close::finding_lookup::{
 };
 use crate::domain::month_close::month_close_err;
 use crate::domain::month_close::precheck::PrecheckReport;
+use crate::domain::month_close::readiness::{
+    AggregatedMonthCloseReadiness, ReadinessAggregationInput, aggregate_month_close_readiness,
+};
 use crate::ports::month_close::{
     ConfigureMonthClosePolicyCommand, MonthCloseRepository, RunMonthCloseCommand,
     SetMonthCloseInputsCommand,
@@ -170,6 +173,13 @@ pub fn attach_preflight_origin(
         book_code.as_str(),
         include_copilot_translation,
     )
+}
+
+/// Evaluates read-only multi-source month-close readiness (`J05b`) without launching the DAG.
+pub fn evaluate_preflight_readiness(
+    input: ReadinessAggregationInput<'_>,
+) -> Result<AggregatedMonthCloseReadiness, ProblemDetails> {
+    aggregate_month_close_readiness(input)
 }
 
 /// Dispatches a registered month-close write command inside the caller's open transaction.

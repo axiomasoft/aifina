@@ -13,6 +13,9 @@ use crate::domain::dimensions::HotDimensionSlots;
 use crate::domain::fx::FxRevalTrigger;
 use crate::domain::month_close::deferred_tax::{Pbu18BalanceService, Pbu18ReconciliationInput};
 use crate::domain::month_close::precheck::{PrecheckAuditEngine, PrecheckReport};
+use crate::domain::month_close::readiness::{
+    AggregatedMonthCloseReadiness, ReadinessAggregationInput, aggregate_month_close_readiness,
+};
 use crate::domain::month_close::stages_ops::{
     evaluate_stage_4_normative_expenses, plan_stage_1a_assets, plan_stage_1b_prepaid_deferred,
     plan_stage_1c_vacation_reserve, plan_stage_1d_avco_true_up, plan_stage_3_doubtful_debt,
@@ -114,6 +117,25 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
             b.live_precheck,
             &sd.assets,
         ))
+    }
+
+    /// Read-only multi-source readiness check (`J05b`): never launches the DAG or approves exceptions.
+    pub async fn readiness_readonly(
+        &mut self,
+        mut input: ReadinessAggregationInput<'_>,
+    ) -> Result<AggregatedMonthCloseReadiness, ProblemDetails> {
+        if !input.permissions.can_view {
+            return Err(month_close_err(
+                "aifina.auth.permission_denied",
+                "ERR_READINESS_VIEW_DENIED",
+                403,
+            ));
+        }
+        let report = self
+            .preflight(input.book_code, input.posting_period)
+            .await?;
+        input.ledger_precheck = report;
+        aggregate_month_close_readiness(input)
     }
 
     /// Executes the full idempotent `MonthCloseDAG` inside the caller's admitted TX.

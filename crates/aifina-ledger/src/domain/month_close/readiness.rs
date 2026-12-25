@@ -4,6 +4,9 @@
 //! version conflicts, and unknown external outcomes. Warning acknowledgements never waive
 //! blocking findings and never carry across snapshot or policy revisions.
 
+/// Multi-source read-only month-close readiness aggregator (`J05b`).
+#[path = "readiness/aggregate.rs"]
+pub mod aggregate;
 /// Paged confirmed posting batch readiness contract (`J04e`).
 #[path = "readiness/batches.rs"]
 pub mod batches;
@@ -25,6 +28,11 @@ pub mod originals;
 #[path = "readiness/shifts.rs"]
 pub mod shifts;
 
+pub use aggregate::{
+    AggregatedMonthCloseReadiness, BOUNDARY_DATE_MISMATCH, DuplicateFindingLink,
+    FOREIGN_ORG_RESPONSE_DROPPED, LEGACY_FINDING_ORIGIN_UNKNOWN, MandatorySourcePorts,
+    ReadinessAggregationInput, ReadinessSourceError, aggregate_month_close_readiness,
+};
 pub use eval::{
     apply_warning_acknowledgement, compute_readiness_digest, evaluate_readiness,
     legacy_precheck_to_readiness_v2, validate_readiness_v2,
