@@ -15,6 +15,9 @@ mod eval;
 /// Paged subledger import reconciliation readiness contract (`J04c`).
 #[path = "readiness/imports.rs"]
 pub mod imports;
+/// Paged original/duplicate pair resolution readiness contract (`J04f`).
+#[path = "readiness/originals.rs"]
+pub mod originals;
 /// Paged expected shift handover readiness contract (`J04d`).
 #[path = "readiness/shifts.rs"]
 pub mod shifts;
