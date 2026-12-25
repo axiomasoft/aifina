@@ -142,7 +142,7 @@ pub fn parse_host_session_cookie(hdrs: &H) -> Res<Option<String>> {
     }
     Ok(vals.into_iter().next().filter(|v| !v.is_empty()))
 }
-fn bff_origin_allowed_with_list(origin: Option<&str>, allowlist: Option<&str>) -> bool {
+pub(crate) fn bff_origin_allowed_with_list(origin: Option<&str>, allowlist: Option<&str>) -> bool {
     let Some(origin) = origin.map(str::trim) else {
         return false;
     };

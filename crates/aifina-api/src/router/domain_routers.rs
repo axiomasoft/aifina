@@ -138,6 +138,7 @@ pub(super) fn treasury_and_banking_router() -> OpenApiRouter<Arc<ApiState>> {
             .merge(crate::routes::bank_statements::router())
             .merge(crate::routes::scenario::router())
             .merge(crate::routes::bank_acquiring::router())
+            .merge(crate::routes::action_results::router())
             .merge(crate::routes::treasury::router()),
     )
 }

@@ -30,6 +30,16 @@ pub(super) async fn execute_barriers_2_to_9(
         return response;
     }
 
+    if let Err(prob) =
+        crate::routes::action_results::check_admission_client_version(req.headers(), &method, &path)
+    {
+        return jcs_problem_response(
+            &prob
+                .with_instance(path)
+                .with_correlation_id(correlation_id.to_string()),
+        );
+    }
+
     let (mut parts, body) = req.into_parts();
     let preserved_fenced_claim = parts
         .extensions

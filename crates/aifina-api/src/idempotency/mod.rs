@@ -386,6 +386,25 @@ impl IdempotencyCoordinator {
         }
     }
 
+    /// Read-only inspection of the current receipt state (for B38 `action_result` recovery).
+    #[must_use]
+    pub fn inspect_state(
+        &self,
+        org_id: &str,
+        command_key: &str,
+        idempotency_key: &str,
+    ) -> Option<ReceiptState> {
+        self.records.lock().ok().and_then(|guard| {
+            guard
+                .get(&(
+                    org_id.to_owned(),
+                    command_key.to_owned(),
+                    idempotency_key.to_owned(),
+                ))
+                .map(|r| r.state.clone())
+        })
+    }
+
     /// Releases a pre-dispatch `InProgress` claim only (strictly refuses to delete `Committing`,
     /// `Ambiguous`, or `Completed` claims so post-dispatch side effects can never be duplicated).
     pub fn release_lease(

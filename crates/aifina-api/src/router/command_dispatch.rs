@@ -107,6 +107,28 @@ where
     }
 
     let data = build_data(&pctx.parsed_body);
+    let object_id = data
+        .get("aggregateId")
+        .or_else(|| pctx.parsed_body.get("id"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    state
+        .action_attempts
+        .record_pending(crate::routes::action_results::ActionAttemptRecord {
+            org_id: pctx.tenant_ctx.org_id.to_string(),
+            command_key: logical_cmd.to_owned(),
+            attempt_key: claim.idempotency_key.clone(),
+            actor_id: pctx.tenant_ctx.actor_id.to_string(),
+            actor_kind: pctx.tenant_ctx.actor_kind,
+            role_id: pctx.tenant_ctx.active_role_id.clone(),
+            session_id: pctx.tenant_ctx.session_id.to_string(),
+            policy_epoch: pctx.tenant_ctx.policy_epoch,
+            intent_digest: crate::routes::action_results::payload_intent_digest(&pctx.parsed_body),
+            receipt_id: None,
+            object_id: object_id.clone(),
+            client_version: crate::routes::action_results::CORE_VERSION.to_owned(),
+            response_jcs: None,
+        });
     let orig_env = SuccessEnvelope {
         data,
         meta: ResponseMeta {
@@ -301,6 +323,13 @@ where
 
         tx_guard.disarm();
         drop(tx_guard);
+        state.action_attempts.mark_committed(
+            pctx.tenant_ctx.org_id.as_str(),
+            &claim.idempotency_key,
+            claim.cmd_receipt_id.to_string(),
+            frozen_jcs.clone(),
+            object_id,
+        );
         state
             .committed_business_writes
             .fetch_add(1, Ordering::AcqRel);
@@ -408,9 +437,16 @@ where
     );
 
     match commit_res {
-        Ok(_receipt_id) => {
+        Ok(receipt_id) => {
             tx_guard.disarm();
             drop(tx_guard);
+            state.action_attempts.mark_committed(
+                pctx.tenant_ctx.org_id.as_str(),
+                &claim.idempotency_key,
+                receipt_id.to_string(),
+                frozen_jcs.clone(),
+                object_id,
+            );
             state
                 .committed_business_writes
                 .fetch_add(1, Ordering::AcqRel);

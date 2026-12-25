@@ -166,6 +166,8 @@ pub struct ApiState {
     pub pii_vault: Arc<PiiVaultRuntime>,
     /// `cmd_receipt` idempotency coordinator (`TX1` + `TX2` CAS).
     pub idempotency: IdempotencyCoordinator,
+    /// B38 action attempt binding metadata for `GET /api/v1/actions/{attemptKey}/result`.
+    pub(crate) action_attempts: Arc<crate::routes::action_results::ActionAttemptRegistry>,
     /// WebSocket `/ws/v1/intents` ticket & `RingBuffer` hub.
     pub ws_hub: Arc<WsIntentHub>,
     pub(crate) sibling: crate::production::sibling::SiblingHost,
