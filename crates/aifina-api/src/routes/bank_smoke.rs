@@ -464,6 +464,8 @@ mod acquiring;
 mod notifications;
 #[path = "payment_order_handoff_tests.rs"]
 mod payment_order_handoff;
+#[path = "payment_order_status_tests.rs"]
+mod payment_order_status;
 #[path = "payment_order_smoke.rs"]
 mod payment_orders;
 #[path = "statement_smoke.rs"]

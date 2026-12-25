@@ -1,6 +1,8 @@
 //! Tenant-scoped payment form commands and projections.
 #[path = "bank_payment_orders_handoff.rs"]
 pub(crate) mod handoff;
+#[path = "bank_payment_orders_status.rs"]
+pub(crate) mod status;
 
 use super::personas::query_response;
 use crate::{
@@ -21,10 +23,12 @@ use std::sync::Arc;
 
 pub(crate) const ORDERS: &str = "/api/v1/bank/payment-orders";
 pub(crate) const ORDER: &str = "/api/v1/bank/payment-orders/{orderId}";
+pub(crate) const RECONCILE_STATUS: &str = "/api/v1/bank/payment-orders/{orderId}/reconcile-status";
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(ORDERS, post(create))
         .route(ORDER, get(get_order))
+        .route(RECONCILE_STATUS, post(reconcile_status))
 }
 #[utoipa::path(post,path="/api/v1/bank/payment-orders", operation_id="bank_payment_order_create",tag="bank",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="accountId, payeePartyId and form with 58n requisites"),responses((status=201,description="Local draft saved")))]
 pub(crate) async fn create(
@@ -54,14 +58,99 @@ pub(crate) async fn get_order(
     };
     let mut result = s.semantic_query.execute(&c.tenant_ctx, query).await;
     if let Ok(page) = &mut result
-        && let Ok(guard) = s.draft_handoffs.lock()
-        && let Some(handoff) = guard.lookup_by_order(&c.tenant_ctx.org_id, &id)
-        && let Some(obj) = page.data.as_object_mut()
-        && let Ok(val) = serde_json::to_value(handoff)
+        && let Ok(mut guard) = s.draft_handoffs.lock()
     {
-        obj.insert("handoff".into(), val);
+        if let Some(ext_ref) = page.data.get("externalDraftId").and_then(|v| v.as_str()) {
+            guard.sync_external_ref(&c.tenant_ctx.org_id, &id, ext_ref);
+        }
+        if let Some(handoff) = guard.lookup_by_order(&c.tenant_ctx.org_id, &id)
+            && let Some(obj) = page.data.as_object_mut()
+            && let Ok(val) = serde_json::to_value(handoff)
+        {
+            obj.insert("handoff".into(), val);
+        }
     }
     query_response(&c, result)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReconcileStatusRequest {
+    job_id: String,
+    attempt_key: String,
+    order_version: i64,
+    poll: status::BankStatusPollResult,
+}
+
+/// Reconcile bank draft status by saved order, ignoring stale/foreign events and never re-uploading.
+pub(crate) async fn reconcile_status(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<PaymentId>,
+) -> Response {
+    use crate::wire::{jcs_json_response, jcs_problem_response};
+    if c.tenant_ctx.actor_kind != aifina_core::ActorKind::Human {
+        return jcs_problem_response(
+            &aifina_core::ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "Only a human operator may reconcile bank draft status",
+            )
+            .with_status(403)
+            .with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+        );
+    }
+    let query = aifina_ports::QueryRequest {
+        view_key: payment_orders::VIEW.into(),
+        filters: json!({"orderId": id}),
+        cursor: None,
+        limit: 1,
+    };
+    if let Err(prob) = s.semantic_query.execute(&c.tenant_ctx, query).await {
+        return jcs_problem_response(
+            &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+        );
+    }
+    let req: ReconcileStatusRequest = match serde_json::from_value(c.parsed_body.clone()) {
+        Ok(v) => v,
+        Err(e) => {
+            return jcs_problem_response(
+                &aifina_core::ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    format!("invalid reconcile-status payload: {e}"),
+                )
+                .with_status(422)
+                .with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let outcome = match s.draft_handoffs.lock() {
+        Ok(mut guard) => guard.apply_bank_status_poll(
+            &c.tenant_ctx.org_id,
+            &id,
+            &req.attempt_key,
+            &req.job_id,
+            req.order_version,
+            req.poll,
+        ),
+        Err(_) => Err(aifina_core::ProblemDetails::from_code(
+            "aifina.infra.upstream_unavailable",
+            "draft handoff coordinator lock poisoned",
+        )
+        .with_status(503)),
+    };
+    match outcome {
+        Ok(res) => jcs_json_response(
+            StatusCode::OK,
+            &json!({
+                "data": res,
+                "meta": { "correlationId": c.tenant_ctx.correlation_id.to_string() }
+            }),
+            &[],
+        ),
+        Err(prob) => {
+            jcs_problem_response(&prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()))
+        }
+    }
 }
 
 /// Rebuild the PDP amount and account from the same immutable order used by the store.

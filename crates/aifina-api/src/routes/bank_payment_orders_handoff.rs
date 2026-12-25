@@ -1,10 +1,20 @@
 //! Binds unsigned payment-order draft handoffs to saved order versions,
 //! execution-limit reserves, single queue job links, and unknown-outcome locks.
 
+use super::status::{
+    BankResponseEvent, BankResponseKind, BankStatusJournal, BankStatusPollResult,
+    BankStatusReconcileResult, EventDisposition, ExpectedHandoffBinding,
+};
+#[cfg(test)]
+use aifina_core::PrefixedUlid;
 use aifina_core::{
     ActorKind, Money, OrgId, PaymentId, ProblemDetails, TenantCtx, canonicalize_jcs_bytes,
 };
+#[cfg(test)]
+use aifina_ports::BankStatementEntryStatus;
 use aifina_ports::ValidatedPaymentOrder58n;
+#[cfg(test)]
+use aifina_treasury::execution_limit_guard::SettlementReceipt;
 use aifina_treasury::execution_limit_guard::{
     ExecutionLimitGuard, HandoffOutcome, HandoffRecord, HandoffRequest,
 };
@@ -37,16 +47,22 @@ pub(crate) struct DraftHandoffView {
     pub policy_epoch: u64,
     pub actor_id: String,
     pub outcome: HandoffOutcome,
+    pub status_kind: BankResponseKind,
     pub job_id: Option<String>,
+    pub external_ref: Option<String>,
     pub payment: &'static str,
+    pub paid: Money,
     pub paid_minor: String,
     pub currency: String,
     pub reconcile_required: bool,
+    pub manual_reconcile_required: bool,
+    pub reserve_owner_notified: bool,
     pub can_cancel: bool,
     pub can_retry_push: bool,
     pub reason: Option<String>,
     pub replaces_order_id: Option<String>,
     pub superseded_by: Option<String>,
+    pub event_log: Vec<BankResponseEvent>,
 }
 
 /// Decision produced before enqueueing the unsigned draft job.
@@ -79,6 +95,7 @@ pub(crate) struct DraftHandoffCoordinator {
     approvals: BTreeMap<(String, String), ApprovedOrderVersion>,
     order_to_guard: BTreeMap<(String, String), String>,
     intents: BTreeMap<(String, String), DraftHandoffView>,
+    status_journal: BankStatusJournal,
     stop_after_reserve: BTreeSet<(String, String)>,
     drop_queue_response: BTreeSet<(String, String)>,
 }
@@ -371,16 +388,22 @@ impl DraftHandoffCoordinator {
                 policy_epoch: ctx.policy_epoch,
                 actor_id: ctx.actor_id.as_str().to_owned(),
                 outcome,
+                status_kind: BankResponseKind::NoResult,
                 job_id: Some(job_id.to_owned()),
+                external_ref: None,
                 payment: "unconfirmed",
+                paid: Money::zero(order.amount.currency),
                 paid_minor: "0".to_owned(),
                 currency: order.amount.currency.as_str().to_owned(),
                 reconcile_required: drop_response,
+                manual_reconcile_required: false,
+                reserve_owner_notified: false,
                 can_cancel: false,
                 can_retry_push: false,
                 reason: drop_response.then(|| "queue_response_dropped".to_owned()),
                 replaces_order_id: None,
                 superseded_by: None,
+                event_log: Vec::new(),
             },
         );
         Ok(if drop_response {
@@ -454,6 +477,254 @@ impl DraftHandoffCoordinator {
         Ok(rec)
     }
 
+    /// Sync an external bank reference read from durable storage into the status journal.
+    pub(crate) fn sync_external_ref(
+        &mut self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+        external_ref: &str,
+    ) {
+        let key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        if let Some(view) = self.intents.get_mut(&key)
+            && let Some(job_id) = view.job_id.as_deref()
+        {
+            self.status_journal
+                .link_external_ref(org_id, job_id, external_ref);
+            view.external_ref = self.status_journal.external_ref(org_id, job_id);
+        }
+    }
+
+    /// Reconcile a bank status poll result against the active handoff binding.
+    ///
+    /// - Never re-submits the draft.
+    /// - Ignores stale/foreign events (`job_id`, `attempt_key`, `order_version` mismatch).
+    /// - On `Unavailable`, marks `ManualReconcileRequired` without releasing reserves.
+    /// - On verified `TerminalRejected`, releases the execution reserve once and notifies owner.
+    pub(crate) fn apply_bank_status_poll(
+        &mut self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+        attempt_key: &str,
+        job_id: &str,
+        order_version: i64,
+        poll: BankStatusPollResult,
+    ) -> Result<BankStatusReconcileResult, ProblemDetails> {
+        let order_key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        let current = self.intents.get(&order_key).cloned().ok_or_else(|| {
+            ProblemDetails::from_code("aifina.treasury.handoff_not_found", "Unknown order handoff")
+                .with_status(404)
+        })?;
+        let active_job = current.job_id.clone().ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.treasury.handoff_state_conflict",
+                "Handoff has no linked queue job ID",
+            )
+            .with_status(409)
+        })?;
+        let zero = Money::zero(current.paid.currency);
+        let binding = ExpectedHandoffBinding {
+            org_id,
+            order_id,
+            job_id: &active_job,
+            attempt_key: &current.attempt_key,
+            order_version: current.order_version,
+            current_outcome: current.outcome,
+        };
+
+        let mut replayed_event = false;
+        let mut ignored_stale_event = false;
+        let mut reserve_released_once = false;
+
+        match poll {
+            BankStatusPollResult::Unavailable { reason } => {
+                if job_id != active_job
+                    || attempt_key != current.attempt_key
+                    || order_version != current.order_version
+                {
+                    ignored_stale_event = true;
+                } else {
+                    self.status_journal
+                        .record_manual_reconcile(&binding, &reason, 0);
+                    if let Some(view) = self.intents.get_mut(&order_key) {
+                        view.reconcile_required = true;
+                        view.manual_reconcile_required = true;
+                        view.status_kind = self.status_journal.last_kind(org_id, order_id);
+                        view.reason = Some(reason);
+                        view.event_log = self.status_journal.events(org_id, order_id);
+                    }
+                }
+            }
+            BankStatusPollResult::NoResult {
+                event_id,
+                observed_at_ms,
+            } => {
+                let disp = self.status_journal.record_event(
+                    &binding,
+                    BankResponseEvent {
+                        event_id,
+                        job_id: job_id.to_owned(),
+                        external_ref: None,
+                        attempt_key: attempt_key.to_owned(),
+                        order_id: order_id.as_str().to_owned(),
+                        order_version,
+                        kind: BankResponseKind::NoResult,
+                        reason: None,
+                        observed_at_ms,
+                    },
+                );
+                replayed_event = disp == EventDisposition::Replayed;
+                ignored_stale_event = disp == EventDisposition::IgnoredStale;
+            }
+            BankStatusPollResult::DraftAccepted {
+                event_id,
+                external_ref,
+                observed_at_ms,
+            } => {
+                let disp = self.status_journal.record_event(
+                    &binding,
+                    BankResponseEvent {
+                        event_id,
+                        job_id: job_id.to_owned(),
+                        external_ref: Some(external_ref.clone()),
+                        attempt_key: attempt_key.to_owned(),
+                        order_id: order_id.as_str().to_owned(),
+                        order_version,
+                        kind: BankResponseKind::DraftAccepted,
+                        reason: None,
+                        observed_at_ms,
+                    },
+                );
+                replayed_event = disp == EventDisposition::Replayed;
+                ignored_stale_event = disp == EventDisposition::IgnoredStale;
+                if disp == EventDisposition::Applied
+                    && let Some(guard_key) = self.order_to_guard.get(&order_key).cloned()
+                    && let Some(guard) = self.guards.get_mut(&guard_key)
+                {
+                    let rec = guard.record_queued(&current.attempt_key, &active_job)?;
+                    if let Some(approval) = self.approvals.get(&order_key) {
+                        self.intents
+                            .insert(order_key.clone(), build_view(&rec, approval));
+                    }
+                }
+            }
+            BankStatusPollResult::TerminalRejected {
+                event_id,
+                external_ref,
+                reason,
+                observed_at_ms,
+            } => {
+                let disp = self.status_journal.record_event(
+                    &binding,
+                    BankResponseEvent {
+                        event_id,
+                        job_id: job_id.to_owned(),
+                        external_ref,
+                        attempt_key: attempt_key.to_owned(),
+                        order_id: order_id.as_str().to_owned(),
+                        order_version,
+                        kind: BankResponseKind::TerminalRejected,
+                        reason: Some(reason.clone()),
+                        observed_at_ms,
+                    },
+                );
+                replayed_event = disp == EventDisposition::Replayed;
+                ignored_stale_event = disp == EventDisposition::IgnoredStale;
+                if disp == EventDisposition::Applied
+                    && let Some(guard_key) = self.order_to_guard.get(&order_key).cloned()
+                    && let Some(guard) = self.guards.get_mut(&guard_key)
+                {
+                    let was_terminal = current.outcome == HandoffOutcome::TerminalRejected;
+                    let rec =
+                        guard.release_after_confirmed_rejection(&current.attempt_key, &reason)?;
+                    reserve_released_once = !was_terminal;
+                    self.status_journal
+                        .mark_reserve_owner_notified(org_id, order_id);
+                    if let Some(approval) = self.approvals.get(&order_key) {
+                        self.intents
+                            .insert(order_key.clone(), build_view(&rec, approval));
+                    }
+                }
+            }
+        }
+
+        let status_kind = self.status_journal.last_kind(org_id, order_id);
+        let external_ref = self.status_journal.external_ref(org_id, &active_job);
+        let reserve_owner_notified = self
+            .status_journal
+            .is_reserve_owner_notified(org_id, order_id);
+        let event_log = self.status_journal.events(org_id, order_id);
+        let view = self.intents.get_mut(&order_key).ok_or_else(|| {
+            ProblemDetails::from_code("aifina.treasury.handoff_not_found", "Unknown order handoff")
+                .with_status(404)
+        })?;
+        view.status_kind = status_kind;
+        view.external_ref = external_ref.clone();
+        view.reserve_owner_notified = reserve_owner_notified;
+        view.manual_reconcile_required = status_kind == BankResponseKind::ManualReconcileRequired;
+        view.event_log = event_log.clone();
+        Ok(BankStatusReconcileResult {
+            kind: status_kind,
+            job_id: active_job,
+            external_ref,
+            attempt_key: view.attempt_key.clone(),
+            order_version: view.order_version,
+            reconcile_required: view.reconcile_required,
+            manual_reconcile_required: view.manual_reconcile_required,
+            replayed_event,
+            ignored_stale_event,
+            reserve_released_once,
+            reserve_owner_notified,
+            payment: "unconfirmed",
+            paid: zero,
+            reason: view.reason.clone(),
+            event_log,
+        })
+    }
+
+    /// Settle a confirmed B31 bank debit against both reserves; rejects unconfirmed movements.
+    #[cfg(test)]
+    pub(crate) fn settle_confirmed_debit(
+        &mut self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+        attempt_key: &str,
+        statement_row_id: &PrefixedUlid,
+        status: BankStatementEntryStatus,
+        amount: Money,
+    ) -> Result<SettlementReceipt, ProblemDetails> {
+        let order_key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        let guard_key = self
+            .order_to_guard
+            .get(&order_key)
+            .cloned()
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.treasury.handoff_not_found",
+                    "Unknown order handoff",
+                )
+                .with_status(404)
+            })?;
+        let guard = self.guards.get_mut(&guard_key).ok_or_else(|| {
+            ProblemDetails::from_code("aifina.treasury.handoff_not_found", "Unknown guard")
+                .with_status(404)
+        })?;
+        let receipt = guard.settle_debit(attempt_key, statement_row_id, status, amount)?;
+        let settled = guard
+            .settled_amount(attempt_key)
+            .unwrap_or_else(|| Money::zero(amount.currency));
+        if let Some(view) = self.intents.get_mut(&order_key) {
+            view.outcome = receipt.outcome;
+            view.paid = settled;
+            view.paid_minor = settled.minor.to_string();
+            view.payment = if receipt.outcome == HandoffOutcome::Settled {
+                "settled"
+            } else {
+                "partially_settled"
+            };
+        }
+        Ok(receipt)
+    }
+
     /// Lookup the current handoff view by `(org_id, order_id)`.
     /// Remains available even when background bank workers are stopped.
     pub(crate) fn lookup_by_order(
@@ -461,9 +732,21 @@ impl DraftHandoffCoordinator {
         org_id: &OrgId,
         order_id: &PaymentId,
     ) -> Option<DraftHandoffView> {
-        self.intents
+        let mut view = self
+            .intents
             .get(&(org_id.as_str().to_owned(), order_id.as_str().to_owned()))
-            .cloned()
+            .cloned()?;
+        view.status_kind = self.status_journal.last_kind(org_id, order_id);
+        if let Some(job_id) = view.job_id.as_deref() {
+            view.external_ref = self.status_journal.external_ref(org_id, job_id);
+        }
+        view.manual_reconcile_required =
+            view.status_kind == BankResponseKind::ManualReconcileRequired;
+        view.reserve_owner_notified = self
+            .status_journal
+            .is_reserve_owner_notified(org_id, order_id);
+        view.event_log = self.status_journal.events(org_id, order_id);
+        Some(view)
     }
 }
 
@@ -483,15 +766,21 @@ fn build_view(record: &HandoffRecord, approval: &ApprovedOrderVersion) -> DraftH
         policy_epoch: record.policy_epoch,
         actor_id: record.actor_id.as_str().to_owned(),
         outcome: record.outcome,
+        status_kind: BankResponseKind::NoResult,
         job_id: record.job_id.clone(),
+        external_ref: None,
         payment: "unconfirmed",
+        paid: Money::zero(record.amount.currency),
         paid_minor: "0".to_owned(),
         currency: record.amount.currency.as_str().to_owned(),
         reconcile_required: record.reconcile_required,
+        manual_reconcile_required: false,
+        reserve_owner_notified: false,
         can_cancel,
         can_retry_push,
         reason: record.reason.clone(),
         replaces_order_id: approval.replaces_order_id.as_ref().map(ToString::to_string),
         superseded_by: approval.superseded_by.as_ref().map(ToString::to_string),
+        event_log: Vec::new(),
     }
 }
