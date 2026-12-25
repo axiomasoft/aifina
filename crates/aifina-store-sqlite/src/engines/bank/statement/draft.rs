@@ -23,6 +23,53 @@ struct Categorize {
     tx_id: PaymentId,
 }
 
+/// Persisted draft link for a bank statement transaction.
+pub(super) struct DraftLink {
+    pub(super) draft_id: DocumentId,
+    pub(super) status: String,
+    pub(super) revision: i64,
+    pub(super) journal_entry_id: Option<String>,
+    pub(super) proposed_fields: Value,
+}
+
+/// Read the unique `BANK_STATEMENT` draft linked to `tx`, failing closed on duplicates.
+pub(super) async fn read_draft_link(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    tx: &str,
+) -> Result<Option<DraftLink>, ProblemDetails> {
+    let rows = db
+        .rows(
+            "SELECT id,status,CAST(revision AS TEXT) AS revision,journal_entry_id,proposed_fields
+             FROM doc_draft_entry
+             WHERE org_id=$1 AND source='BANK_STATEMENT' AND deal_fingerprint=$2",
+            vec![org.into(), tx.into()],
+        )
+        .await?;
+    match rows.as_slice() {
+        [] => Ok(None),
+        [r] => {
+            let draft_id: DocumentId = r["id"].parse().map_err(invalid)?;
+            let revision: i64 = r["revision"].parse().map_err(invalid)?;
+            let proposed_fields: Value =
+                serde_json::from_str(&r["proposed_fields"]).map_err(invalid)?;
+            let journal_entry_id = r.get("journal_entry_id").filter(|s| !s.is_empty()).cloned();
+            Ok(Some(DraftLink {
+                draft_id,
+                status: r["status"].clone(),
+                revision,
+                journal_entry_id,
+                proposed_fields,
+            }))
+        }
+        _ => Err(ProblemDetails::from_code(
+            "aifina.bank.ambiguous_draft_link",
+            "Multiple accounting drafts exist for this statement row",
+        )
+        .with_status(409)),
+    }
+}
+
 pub(crate) async fn categorize(
     db: &mut impl StatementStore,
     ctx: &TenantCtx,
@@ -160,28 +207,9 @@ impl Source {
             let form = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
             treasury_shield::order(db, ctx, bank, &o["payee_party_id"], &form, Some(entry)).await?;
         }
-        let prior_rows = db
-            .rows(
-                "SELECT id,proposed_fields FROM doc_draft_entry
-                 WHERE org_id=$1 AND source='BANK_STATEMENT' AND deal_fingerprint=$2",
-                vec![org.into(), tx.into()],
-            )
-            .await?;
-        let prior = match prior_rows.as_slice() {
-            [] => None,
-            [r] => Some(
-                serde_json::from_str::<Value>(&r["proposed_fields"])
-                    .map(|draft| json!({"aggregateId":r["id"],"draft":draft}))
-                    .map_err(invalid)?,
-            ),
-            _ => {
-                return Err(ProblemDetails::from_code(
-                    "aifina.bank.ambiguous_draft_link",
-                    "Multiple accounting drafts exist for this statement row",
-                )
-                .with_status(409));
-            }
-        };
+        let prior = read_draft_link(db, org, tx)
+            .await?
+            .map(|link| json!({"aggregateId": link.draft_id, "draft": link.proposed_fields}));
         let evidence = db.rows("SELECT id,CAST(value_json AS TEXT) AS facts FROM info_register_version
             WHERE org_id=$1 AND resource_id=$2 AND valid_from<=$3 AND (valid_to IS NULL OR valid_to>$3)
             AND superseded_at IS NULL",vec![org.into(),tx.into(),date.as_str().into()]).await?;
