@@ -592,6 +592,41 @@ class AfOwnerCockpitView extends StatelessWidget {
   }
 }
 
+/// Immutable bank-vs-book reconciliation and commitment basis shown in the owner breakdown.
+/// Money stays strictly in `MoneyDto` (zero floating-point math).
+final class OwnerBankReconciliationBasis {
+  const OwnerBankReconciliationBasis({
+    this.bankClosing,
+    this.bookClosing,
+    this.restrictedAmount,
+    this.remainingRent,
+    this.futureOutflowsTotal,
+    this.movementVariance,
+    this.bookVariance,
+    this.continuityGapMessage = '',
+    this.lastConfirmedVersion = '',
+  });
+
+  final MoneyDto? bankClosing;
+  final MoneyDto? bookClosing;
+  final MoneyDto? restrictedAmount;
+  final MoneyDto? remainingRent;
+  final MoneyDto? futureOutflowsTotal;
+  final MoneyDto? movementVariance;
+  final MoneyDto? bookVariance;
+  final String continuityGapMessage;
+  final String lastConfirmedVersion;
+
+  bool get hasMovementVariance =>
+      movementVariance != null && movementVariance!.minorString != '0';
+
+  bool get hasBookVariance =>
+      bookVariance != null && bookVariance!.minorString != '0';
+
+  bool get needsReconciliation =>
+      hasMovementVariance || hasBookVariance || continuityGapMessage.isNotEmpty;
+}
+
 /// Read-only day breakdown card rendering one exact snapshot day without mixing versions or days.
 class AfOwnerDayPaymentsView extends StatelessWidget {
   const AfOwnerDayPaymentsView({
@@ -606,6 +641,11 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
     this.dayMissing = false,
     this.authDenied = false,
     this.originPeriod = '',
+    this.reconciliationBasis,
+    this.showBreakdown = true,
+    this.lastConfirmedVersion = '',
+    this.onOpenBasis,
+    this.onRequestAccess,
     this.onRefreshDay,
     this.onRefreshAll,
     this.onBackToSignal,
@@ -622,6 +662,11 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
   final bool dayMissing;
   final bool authDenied;
   final String originPeriod;
+  final OwnerBankReconciliationBasis? reconciliationBasis;
+  final bool showBreakdown;
+  final String lastConfirmedVersion;
+  final ValueChanged<OwnerDayFlowLine>? onOpenBasis;
+  final VoidCallback? onRequestAccess;
   final VoidCallback? onRefreshDay;
   final VoidCallback? onRefreshAll;
   final VoidCallback? onBackToSignal;
@@ -634,12 +679,21 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
     final snapId = snapshot?.id.isNotEmpty == true
         ? snapshot!.id
         : (target?.snapshotId.isNotEmpty == true ? target!.snapshotId : '');
+    final confirmedVersion = lastConfirmedVersion.isNotEmpty
+        ? lastConfirmedVersion
+        : (reconciliationBasis?.lastConfirmedVersion ?? '');
     final dayPoint = !snapshotMismatch && !authDenied && snapshot != null && activeDay.isNotEmpty
         ? snapshot!.findDay(activeDay)
         : null;
-    final flows = !snapshotMismatch && !authDenied && snapshot != null && activeDay.isNotEmpty && dayPoint != null
+    final flows = showBreakdown &&
+            !snapshotMismatch &&
+            !authDenied &&
+            snapshot != null &&
+            activeDay.isNotEmpty &&
+            dayPoint != null
         ? snapshot!.flowsForDay(activeDay)
         : const <OwnerDayFlowLine>[];
+    final basis = !snapshotMismatch && !authDenied ? reconciliationBasis : null;
 
     return AfCard(
       key: ValueKey('${keyPrefix}_payments_card'),
@@ -652,6 +706,12 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
             Text('Аргумент дня: $activeDay', key: ValueKey('${keyPrefix}_arg'), softWrap: true),
           if (snapId.isNotEmpty && !authDenied)
             Text('Снимок: $snapId', key: ValueKey('${keyPrefix}_snapshot_id'), softWrap: true),
+          if (confirmedVersion.isNotEmpty && (authDenied || snapshotMismatch))
+            Text(
+              'Последняя подтверждённая версия: $confirmedVersion',
+              key: ValueKey('${keyPrefix}_last_confirmed_version'),
+              softWrap: true,
+            ),
           if (snapshot != null && !snapshotMismatch && !authDenied) ...[
             Text('На дату расчёта: ${snapshot!.asOfDay}', key: ValueKey('${keyPrefix}_as_of'), softWrap: true),
             Text('Валюта: ${snapshot!.currency}', softWrap: true),
@@ -665,45 +725,122 @@ class AfOwnerDayPaymentsView extends StatelessWidget {
             if (errorSupportRef.isNotEmpty)
               Text('Код обращения · $errorSupportRef', key: ValueKey('${keyPrefix}_support_ref'), softWrap: true),
           ] else if (snapshot != null && dayPoint != null) ...[
-            Text('Начало горизонта: ${snapshot!.freeCashB0.formatDisplay()}', softWrap: true),
-            Text('Резерв ЕНС: ${snapshot!.ensUpcomingReserve.formatDisplay()}', softWrap: true),
-            Text('Минимум (p50): ${snapshot!.minBalanceP50.formatDisplay()}', softWrap: true),
-            if (snapshot!.firstGapP50Day.isNotEmpty)
+            if (!showBreakdown) ...[
               Text(
-                'Первый дефицит (p50): ${formatDayShortRu(snapshot!.firstGapP50Day)} (${snapshot!.firstGapP50Day})',
-                key: ValueKey('${keyPrefix}_first_gap'),
+                basis?.needsReconciliation == true
+                    ? 'Требуется сверка банка и учёта на $dayLabel.'
+                    : 'Разрешённый итог на $dayLabel: ${dayPoint.p50.formatDisplay()}',
+                key: ValueKey('${keyPrefix}_rollback_summary'),
                 softWrap: true,
               ),
-            Text(
-              'Остаток на конец дня ($dayLabel): ${dayPoint.p50.formatDisplay()}',
-              key: ValueKey('${keyPrefix}_closing'),
-              softWrap: true,
-            ),
-            if (flows.isEmpty)
-              Text('На $dayLabel платежей нет.', key: ValueKey('${keyPrefix}_empty_flows'), softWrap: true)
-            else
-              for (var i = 0; i < flows.length; i++)
-                AfCard(
-                  key: ValueKey('${keyPrefix}_flow_$i'),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      Text(flows[i].reasonLabel, softWrap: true),
-                      if (flows[i].sourceId.isNotEmpty) Text(flows[i].sourceId, softWrap: true),
-                      Text(flows[i].amount.formatDisplay(), softWrap: true),
-                    ],
-                  ),
+            ] else ...[
+              Text('Начало горизонта: ${snapshot!.freeCashB0.formatDisplay()}', softWrap: true),
+              Text('Резерв ЕНС: ${snapshot!.ensUpcomingReserve.formatDisplay()}', softWrap: true),
+              if (basis?.bankClosing != null)
+                Text(
+                  'Остаток банка: ${basis!.bankClosing!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_bank_closing'),
+                  softWrap: true,
                 ),
-            const Text(
-              'Чтение не создаёт снимков и не отправляет черновик на подпись.',
-              softWrap: true,
-            ),
+              if (basis?.bookClosing != null)
+                Text(
+                  'Остаток по книге: ${basis!.bookClosing!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_book_closing'),
+                  softWrap: true,
+                ),
+              if (basis?.restrictedAmount != null)
+                Text(
+                  'Ограничения: ${basis!.restrictedAmount!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_restricted'),
+                  softWrap: true,
+                ),
+              if (basis?.remainingRent != null)
+                Text(
+                  'Остаток аренды: ${basis!.remainingRent!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_remaining_rent'),
+                  softWrap: true,
+                ),
+              if (basis?.futureOutflowsTotal != null)
+                Text(
+                  'Будущий расход: ${basis!.futureOutflowsTotal!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_future_outflows'),
+                  softWrap: true,
+                ),
+              if (basis?.movementVariance != null)
+                Text(
+                  'Расхождение оборота: ${basis!.movementVariance!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_movement_variance'),
+                  softWrap: true,
+                ),
+              if (basis?.bookVariance != null)
+                Text(
+                  'Расхождение с книгой: ${basis!.bookVariance!.formatDisplay()}',
+                  key: ValueKey('${keyPrefix}_book_variance'),
+                  softWrap: true,
+                ),
+              if (basis != null && basis.continuityGapMessage.isNotEmpty)
+                Text(
+                  'Разрыв последовательности: ${basis.continuityGapMessage}',
+                  key: ValueKey('${keyPrefix}_continuity_gap'),
+                  softWrap: true,
+                ),
+              if (basis?.needsReconciliation == true)
+                Text(
+                  'Уверенный прогноз недоступен до завершения сверки.',
+                  key: ValueKey('${keyPrefix}_reconciliation_warning'),
+                  softWrap: true,
+                ),
+              Text('Минимум (p50): ${snapshot!.minBalanceP50.formatDisplay()}', softWrap: true),
+              if (snapshot!.firstGapP50Day.isNotEmpty)
+                Text(
+                  'Первый дефицит (p50): ${formatDayShortRu(snapshot!.firstGapP50Day)} (${snapshot!.firstGapP50Day})',
+                  key: ValueKey('${keyPrefix}_first_gap'),
+                  softWrap: true,
+                ),
+              Text(
+                'Остаток на конец дня ($dayLabel): ${dayPoint.p50.formatDisplay()}',
+                key: ValueKey('${keyPrefix}_closing'),
+                softWrap: true,
+              ),
+              if (flows.isEmpty)
+                Text('На $dayLabel платежей нет.', key: ValueKey('${keyPrefix}_empty_flows'), softWrap: true)
+              else
+                for (var i = 0; i < flows.length; i++)
+                  AfCard(
+                    key: ValueKey('${keyPrefix}_flow_$i'),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Text(flows[i].reasonLabel, softWrap: true),
+                        if (flows[i].sourceId.isNotEmpty) Text(flows[i].sourceId, softWrap: true),
+                        Text(flows[i].amount.formatDisplay(), softWrap: true),
+                        if (onOpenBasis != null && flows[i].sourceId.isNotEmpty)
+                          AfButton(
+                            key: ValueKey('${keyPrefix}_open_basis_$i'),
+                            onPressed: () => onOpenBasis!(flows[i]),
+                            child: const Text('Открыть основание', softWrap: true),
+                          ),
+                      ],
+                    ),
+                  ),
+              const Text(
+                'Чтение не создаёт снимков и не отправляет черновик на подпись.',
+                softWrap: true,
+              ),
+            ],
           ],
           Wrap(
             spacing: 8,
             runSpacing: 6,
             children: [
+              if (authDenied && onRequestAccess != null)
+                AfButton(
+                  key: ValueKey('${keyPrefix}_request_access_btn'),
+                  primary: true,
+                  onPressed: onRequestAccess,
+                  child: const Text('Запросить доступ', softWrap: true),
+                ),
               if (snapshotMismatch && onRefreshAll != null)
                 AfButton(
                   key: ValueKey('${keyPrefix}_refresh_all_btn'),
