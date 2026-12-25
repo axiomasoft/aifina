@@ -268,7 +268,7 @@ pub(super) async fn load_period_rows(
     Ok(map)
 }
 
-fn bucket_totals<'a>(
+pub(super) fn bucket_totals<'a>(
     items: impl Iterator<Item = (&'a str, bool, i64)>,
 ) -> Result<BTreeMap<String, CurrencyBucketTotals>, ProblemDetails> {
     let mut acc: BTreeMap<String, BucketAcc> = BTreeMap::new();
@@ -304,7 +304,7 @@ fn canonical_snapshot_digest(
     .map_err(invalid)
 }
 
-fn normalize_proposals(
+pub(super) fn normalize_proposals(
     proposals: &[RowProposalInput],
 ) -> Result<BTreeMap<PrefixedUlid, &RowProposalInput>, ProblemDetails> {
     let mut map = BTreeMap::new();
@@ -316,7 +316,10 @@ fn normalize_proposals(
     Ok(map)
 }
 
-fn classify_reason(row: &StatementRow, prop: Option<&RowProposalInput>) -> Option<String> {
+pub(super) fn classify_reason(
+    row: &StatementRow,
+    prop: Option<&RowProposalInput>,
+) -> Option<String> {
     if row.expired || !row.needs_posting() || row.entry.amount.minor <= 0 {
         return Some("row_ineligible".to_owned());
     }

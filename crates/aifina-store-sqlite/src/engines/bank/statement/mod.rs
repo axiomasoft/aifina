@@ -8,6 +8,7 @@ pub(crate) mod intent;
 pub(crate) mod lineage;
 pub mod model;
 pub(super) mod resolution;
+pub(crate) mod selection_accept;
 pub(crate) mod selection_review;
 pub(crate) mod stage;
 /// Persisted bank statement row codecs and SQL loaders.
