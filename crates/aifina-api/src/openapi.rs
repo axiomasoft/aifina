@@ -214,6 +214,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::edo::envelopes,
         crate::routes::edo::deliveries,
         crate::routes::edo::delivery,
+        crate::routes::edo::history,
         crate::routes::edo::sync,
         crate::routes::edo::reply,
         crate::routes::ukep::prepare,

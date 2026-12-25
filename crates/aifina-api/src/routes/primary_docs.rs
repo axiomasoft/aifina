@@ -70,7 +70,8 @@ pub(crate) fn admit(
         | super::ukep::SIGNATURES
         | super::edo::LIST
         | super::edo::DELIVERIES
-        | super::edo::DELIVERY => "edo.envelope.read",
+        | super::edo::DELIVERY
+        | super::edo::HISTORY => "edo.envelope.read",
         super::edo::SYNC | super::edo::REPLY => "edo.envelope.stage_reply",
         super::migration::CONFIRM
         | super::migration::OPEN

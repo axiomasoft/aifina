@@ -22,7 +22,8 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
 }
 /// Required capability for mailbox reads.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    matches!(key, ENVELOPES | DELIVERIES).then_some("edo.envelope.read")
+    matches!(key, ENVELOPES | DELIVERIES | super::edo_history::HISTORY)
+        .then_some("edo.envelope.read")
 }
 pub(crate) fn invalid(error: impl ToString) -> ProblemDetails {
     ProblemDetails::from_code("aifina.edo.invalid", error.to_string()).with_status(422)
@@ -464,17 +465,22 @@ pub async fn transition(
         }
         let previous = db
             .rows(
-                "SELECT custody_refs_jcs FROM doc_edo_artifact WHERE org_id=$1 AND id=$2",
+                "SELECT edo_state,custody_refs_jcs FROM doc_edo_artifact WHERE org_id=$1 AND id=$2",
                 vec![org.into(), id.as_str().into()],
             )
             .await?;
+        let prev_state = previous
+            .first()
+            .and_then(|r| r.get("edo_state"))
+            .map(String::as_str);
+        let next_state = super::edo_history::resolve_next_state(prev_state, &event.state)?;
         let mut refs = custody_refs(previous.first().map(|r| r["custody_refs_jcs"].as_str()))?;
         for blob in event.custody_refs {
             if !refs.contains(&blob) {
                 refs.push(blob)
             }
         }
-        db.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,id) DO UPDATE SET edo_state=excluded.edo_state,custody_refs_jcs=excluded.custody_refs_jcs",vec![org.into(),id.as_str().into(),event.state.into(),jcs(&refs)?.into()]).await?;
+        db.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,id) DO UPDATE SET edo_state=excluded.edo_state,custody_refs_jcs=excluded.custody_refs_jcs",vec![org.into(),id.as_str().into(),next_state.into(),jcs(&refs)?.into()]).await?;
     }
     if let Some(token) = next {
         db.execute("INSERT INTO doc_edo_sync_cursor(org_id,id,operator_code,box_id,cursor_token) VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,operator_code,box_id) DO UPDATE SET cursor_token=excluded.cursor_token",vec![org.into(),DocumentId::generate().as_str().into(),operator.into(),box_id.into(),token.into()]).await?;

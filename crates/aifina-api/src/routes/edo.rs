@@ -29,6 +29,7 @@ use std::{
 pub(super) const LIST: &str = "/api/v1/edo/envelopes";
 pub(super) const DELIVERIES: &str = "/api/v1/edo/deliveries";
 pub(super) const DELIVERY: &str = "/api/v1/edo/deliveries/{deliveryKey}";
+pub(super) const HISTORY: &str = "/api/v1/edo/history";
 pub(super) const SYNC: &str = "/api/v1/edo/sync/trigger";
 pub(super) const REPLY: &str = "/api/v1/edo/envelopes/{envId}/universal-message";
 pub(crate) fn router() -> Router<Arc<ApiState>> {
@@ -36,6 +37,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(LIST, get(envelopes))
         .route(DELIVERIES, get(deliveries))
         .route(DELIVERY, get(delivery))
+        .route(HISTORY, get(history))
         .route(SYNC, post(sync))
         .route(REPLY, post(reply))
 }
@@ -73,6 +75,30 @@ pub(crate) async fn deliveries(
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
     super::personas::execute_query_view(s, c, commands::DELIVERIES, json!({})).await
+}
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryQuery {
+    #[serde(default)]
+    document_id: Option<String>,
+}
+#[utoipa::path(get,path="/api/v1/edo/history",tag="edo",params(("documentId"=Option<String>,Query,description="Optional primary document ID filter")),responses((status=200,description="Reconstructed monotonic operator event history, titles, and receipts"),(status=403,description="History requires organization-wide visibility")))]
+pub(crate) async fn history(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    axum::extract::Query(query): axum::extract::Query<HistoryQuery>,
+) -> Response {
+    let filters = match query.document_id {
+        Some(doc_id) => json!({"documentId": doc_id}),
+        None => json!({}),
+    };
+    super::personas::execute_query_view(
+        s,
+        c,
+        aifina_store_sqlite::engines::edo_history::HISTORY,
+        filters,
+    )
+    .await
 }
 #[utoipa::path(get,path="/api/v1/edo/deliveries/{deliveryKey}",tag="edo",params(("deliveryKey"=String,Path)),responses((status=200,description="Read single delivery job by deliveryKey without resending content"),(status=404,description="Delivery job not found")))]
 pub(crate) async fn delivery(

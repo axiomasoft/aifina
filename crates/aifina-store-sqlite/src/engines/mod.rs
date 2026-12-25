@@ -9,6 +9,7 @@ pub mod catering;
 pub mod diadoc_v8_adapter;
 pub mod eaeu;
 pub mod edo_commands;
+pub mod edo_history;
 pub mod edo_sync_worker;
 mod gis_epd_adapter;
 pub mod marketplaces;

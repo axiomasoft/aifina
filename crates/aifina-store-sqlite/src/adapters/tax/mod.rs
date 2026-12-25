@@ -247,6 +247,9 @@ pub async fn query_in_tx(
     if edo::query_ability(key).is_some() {
         return match key {
             edo::DELIVERIES => edo::deliveries(tx, ctx, filters).await,
+            crate::engines::edo_history::HISTORY => {
+                crate::engines::edo_history::reconstruct(tx, ctx, filters).await
+            }
             _ => edo::envelopes(tx, ctx).await,
         };
     }
