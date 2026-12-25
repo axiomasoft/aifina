@@ -109,6 +109,16 @@ impl LocalCoreEngine {
 
         let ctx = self.local_tenant_context(correlation_id)?;
 
+        let import_policy = super::bank_import::active_policy();
+        let has_bank_connector = crate::BANK_CONNECTOR.try_with(|_| ()).is_ok();
+        super::bank_import::guard_command(
+            &envelope.command_type,
+            &payload_val,
+            &import_policy,
+            has_bank_connector,
+        )
+        .map_err(problem_from_core)?;
+
         if envelope.command_type == "lic.envelope.override" {
             let proof_ok = envelope.actor_proof.as_ref().is_some_and(|p| {
                 !p.challenge_id.trim().is_empty() && !p.signature_b64.trim().is_empty()
@@ -211,6 +221,7 @@ impl LocalCoreEngine {
             envelope.command_type.as_str(),
             aifina_treasury::adapters::bank::QR
                 | aifina_treasury::adapters::bank::statement::SYNC
+                | aifina_treasury::statement_import::REQUEST_SYNC_COMMAND
                 | aifina_treasury::adapters::bank::DRAFT
         ) && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(std::sync::Arc::clone)
         {

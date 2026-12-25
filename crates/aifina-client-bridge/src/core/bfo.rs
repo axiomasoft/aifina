@@ -21,11 +21,22 @@ pub(super) fn aggregate_id(result: &str) -> Result<String, ProblemDetails> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Receipt {
-        aggregate_id: String,
+        aggregate_id: Option<String>,
+        receipt_id: Option<String>,
+        attempt_id: Option<String>,
     }
-    serde_json::from_str::<Receipt>(result)
-        .map(|r| r.aggregate_id)
-        .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))
+    let parsed: Receipt = serde_json::from_str(result)
+        .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))?;
+    parsed
+        .aggregate_id
+        .or(parsed.receipt_id)
+        .or(parsed.attempt_id)
+        .ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.tax.invalid_receipt",
+                "receipt missing aggregateId, receiptId, or attemptId",
+            )
+        })
 }
 
 #[cfg(feature = "test-hooks")]

@@ -148,6 +148,10 @@ pub fn command(
         Dispatch::Signature => super::ukep_mchd::command(conn, ctx, key, payload, now)?,
     };
     let item: Value = serde_json::from_str(&result).map_err(failure)?;
+    let aggregate_id = item["aggregateId"]
+        .as_str()
+        .or_else(|| item["receiptId"].as_str())
+        .or_else(|| item["attemptId"].as_str());
     conn.execute(
         include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
         rusqlite::params![
@@ -156,7 +160,7 @@ pub fn command(
             now,
             idempotency,
             key,
-            item["aggregateId"].as_str(),
+            aggregate_id,
             result
         ],
     )

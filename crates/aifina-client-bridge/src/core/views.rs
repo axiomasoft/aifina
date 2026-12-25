@@ -31,10 +31,24 @@ impl LocalCoreEngine {
             return self.mcp_loopback(&request).await;
         }
         let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
+        if key == super::bank_import::CAPABILITIES_VIEW {
+            let has_bank_connector = crate::BANK_CONNECTOR.try_with(|_| ()).is_ok();
+            return super::bank_import::capabilities_json(
+                &super::bank_import::active_policy(),
+                has_bank_connector,
+            )
+            .map_err(problem_from_core);
+        }
+        let filters = super::bank_import::guard_and_normalize_query(
+            &key,
+            filters,
+            &super::bank_import::active_policy(),
+        )
+        .map_err(problem_from_core)?;
         let export = matches!(key.as_str(), "reports.osv.pdf" | "reports.osv.xlsx");
         let (view, shape) = ResponseShape::split(if export { "reports.osv" } else { &key });
         let report = aifina_store_sqlite::adapters::reports::registered(view);
-        let query = crate::adapters::native_request(view.to_owned(), filters, report)
+        let query = crate::adapters::native_request(view.to_owned(), &filters, report)
             .map_err(|e| invalid(e.to_string()))?;
         let page = crate::adapters::NativeSemanticQuery(self.host.clone())
             .execute(&ctx, query)

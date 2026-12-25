@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod authority_files;
+mod bank_import;
 mod bfo;
 mod command;
 mod command_envelope;

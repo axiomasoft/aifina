@@ -44,6 +44,11 @@ tokio::task_local! {
 }
 
 tokio::task_local! {
+    /// Optional rollback/announcement policy overriding the default interactive v2 bank import contract.
+    pub static BANK_IMPORT_POLICY: aifina_treasury::statement_import::ImportContractPolicy;
+}
+
+tokio::task_local! {
     /// Native EDO operator configuration for the current host dispatch.
     pub static EDO_CONNECTOR: std::sync::Arc<aifina_store_sqlite::engines::edo_sync_worker::EdoRuntime>;
 }
