@@ -247,6 +247,8 @@ const SECTION_LABELS:Record<string,string>={
   movements:'Движения',
   stocktakes:'Инвентаризация',
   sellers:'Площадки',
+  statements:'Выписки',
+  bank_statements:'Выписки',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
 const navSectionLabel=(key:string):string=>
