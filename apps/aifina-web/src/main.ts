@@ -6,13 +6,14 @@ import ui from '@nuxt/ui/vue-plugin';
 import {themeplyPlugin} from '@themeply/vue';
 import AuthCallbackView from './shell/AuthCallbackView.vue';
 import AuthEntryGate from './shell/AuthEntryGate.vue';
+import {readPortalEntryConfig} from './transport/session';
 import './style.css';
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     {path: '/auth/callback', component: AuthCallbackView},
-    {path: '/:pathMatch(.*)*', component: AuthEntryGate},
+    {path: '/:pathMatch(.*)*', component: AuthEntryGate, props: () => readPortalEntryConfig()},
   ],
 });
 const queryClient = new QueryClient({defaultOptions:{queries:{gcTime:180_000}}});

@@ -185,6 +185,56 @@ describe('W02 pre-Vue boot guard and HTML-instead-of-JSON shell handling', () =>
     }
   });
 
+  it('strips one-time auth params from saved boot target and reload URL on callback failure', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/auth/callback?code=once_secret_tok&state=xyz&bearer=leak_me&next=%2Fdocs%2Fprimary%2Fdoc_01J%3Ftab%3Dlines%26code%3Dnested_secret#access_token=frag_secret',
+    );
+    const reload = vi.fn();
+    const dispose = installBootGuard({ reload, watchdogMs: 0 });
+    try {
+      const script = document.createElement('script');
+      script.setAttribute('src', '/assets/app-missing.js');
+      const evt = new Event('error');
+      Object.defineProperty(evt, 'target', { value: script });
+      window.dispatchEvent(evt);
+
+      document.querySelector('[role="alert"] button')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const saved = sessionStorage.getItem('aifina:boot-target') ?? '';
+      expect(saved).toBe('/auth/callback?next=%2Fdocs%2Fprimary%2Fdoc_01J%3Ftab%3Dlines');
+      expect(saved).not.toContain('once_secret_tok');
+      expect(saved).not.toContain('leak_me');
+      expect(saved).not.toContain('nested_secret');
+      expect(saved).not.toContain('frag_secret');
+      expect(saved).not.toContain('state=');
+      expect(reload).toHaveBeenCalledWith('/auth/callback?next=%2Fdocs%2Fprimary%2Fdoc_01J%3Ftab%3Dlines');
+    } finally {
+      dispose();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('keeps non-auth deep-link query and hash while stripping auth params on normal routes', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/docs/primary/doc_01J00000000000000000000001?tab=lines&code=drop_me&token=drop_too#top',
+    );
+    const reload = vi.fn();
+    const dispose = installBootGuard({ reload, watchdogMs: 0 });
+    try {
+      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }));
+      document.querySelector('[role="alert"] button')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const saved = sessionStorage.getItem('aifina:boot-target') ?? '';
+      expect(saved).toBe('/docs/primary/doc_01J00000000000000000000001?tab=lines#top');
+      expect(reload).toHaveBeenCalledWith('/docs/primary/doc_01J00000000000000000000001?tab=lines#top');
+    } finally {
+      dispose();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('keeps index.html CSP-safe with noscript fallback and vite base set to /', () => {
     const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);

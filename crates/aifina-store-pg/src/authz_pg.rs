@@ -406,15 +406,23 @@ pub async fn commit_audited_pg_read<T>(
     Ok(payload)
 }
 
-/// Persisted `public.authz_user_role` joined with `public.authz_role.key` for boot hydration.
+/// Persisted `public.authz_user_role` joined with `public.authz_role` identity and origin fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedUserRoleRow {
     /// Assignment ID (`asn_...`).
     pub id: String,
     /// User ID (`usr_...`).
     pub user_id: String,
+    /// Role definition primary key (`rol_...` or `builtin.*`).
+    pub role_id: String,
+    /// Role owner organization (`None` for global built-in roles, `Some(org_id)` for custom).
+    pub role_org_id: Option<String>,
+    /// Role origin kind from `public.authz_role.kind` (`builtin` or `custom`).
+    pub role_kind: String,
     /// Role key (`builtin.*` or org-scoped custom key).
     pub role_key: String,
+    /// `true` when multiple active `authz_role` definitions share `(org_id, key)`.
+    pub role_ambiguous: bool,
     /// Assignment activation timestamp (epoch seconds).
     pub valid_from_secs: i64,
     /// Optional expiry timestamp (epoch seconds).
@@ -431,7 +439,14 @@ pub async fn query_active_user_role_assignments_in_tx(
     org_id: &str,
 ) -> Result<Vec<PersistedUserRoleRow>, PgStoreError> {
     let rows = sqlx::query(
-        "SELECT ur.id, ur.user_id, r.key AS role_key, ur.valid_from, ur.valid_to, \
+        "SELECT ur.id, ur.user_id, r.id AS role_id, r.org_id AS role_org_id, \
+                r.kind AS role_kind, r.key AS role_key, \
+                (SELECT COUNT(DISTINCT d.id) > 1 \
+                   FROM public.authz_role d \
+                  WHERE d.key = r.key \
+                    AND d.org_id IS NOT DISTINCT FROM r.org_id \
+                    AND UPPER(d.status) = 'ACTIVE') AS role_ambiguous, \
+                ur.valid_from, ur.valid_to, \
                 ur.granted_by, ur.grant_reason \
          FROM public.authz_user_role ur \
          JOIN public.authz_role r \
@@ -451,7 +466,11 @@ pub async fn query_active_user_role_assignments_in_tx(
         .map(|r| PersistedUserRoleRow {
             id: r.get("id"),
             user_id: r.get("user_id"),
+            role_id: r.get("role_id"),
+            role_org_id: r.get("role_org_id"),
+            role_kind: r.get("role_kind"),
             role_key: r.get("role_key"),
+            role_ambiguous: r.get("role_ambiguous"),
             valid_from_secs: r.get("valid_from"),
             valid_to_secs: r.get("valid_to"),
             granted_by: r.get("granted_by"),

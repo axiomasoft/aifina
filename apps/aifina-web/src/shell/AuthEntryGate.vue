@@ -8,8 +8,11 @@ import Shell from '../Shell.vue';
 import {
   clearReturnTarget,
   extractTargetOrg,
+  fetchPortalInstances,
+  isDocumentDeepLink,
   probeActiveSession,
   resolveTargetForInstance,
+  sanitizePortalUrl,
   sanitizeReturnTarget,
   saveReturnTarget,
   type EntryState,
@@ -25,12 +28,16 @@ import {
 
 const props = withDefaults(defineProps<{
   instances?: InstanceOption[];
+  instancesUrl?: string;
+  loadInstances?: (signal?: AbortSignal) => Promise<InstanceOption[]>;
+  confirmInstance?: (instance: InstanceOption, signal?: AbortSignal) => Promise<SessionProbeResult>;
   initialTarget?: string;
   loginUrl?: string;
   registerUrl?: string;
   personaApi?: PersonaTransport;
   probe?: (signal?: AbortSignal) => Promise<SessionProbeResult>;
 }>(), {
+  instancesUrl: '',
   loginUrl: '',
   registerUrl: '',
 });
@@ -80,7 +87,21 @@ const mismatchedTargetOrg = ref('');
 const writeWarning = shallowRef<WriteWarning | null>(null);
 const retryWriteBusy = ref(false);
 const pendingTarget = ref('/');
+const loadedInstances = shallowRef<InstanceOption[] | null>(null);
+const confirmingInstance = ref(false);
 let abortController: AbortController | undefined;
+
+function availableInstances(): InstanceOption[] | undefined {
+  return props.instances ?? loadedInstances.value ?? undefined;
+}
+
+function safeLoginUrl(): string {
+  return sanitizePortalUrl(props.loginUrl);
+}
+
+function safeRegisterUrl(): string {
+  return sanitizePortalUrl(props.registerUrl);
+}
 
 function currentTarget(): string {
   return sanitizeReturnTarget(props.initialTarget ?? route.fullPath);
@@ -121,6 +142,35 @@ async function runCheck() {
     return;
   }
 
+  if (props.loadInstances || props.instancesUrl) {
+    try {
+      const list = props.loadInstances
+        ? await props.loadInstances(controller.signal)
+        : await fetchPortalInstances(props.instancesUrl, controller.signal);
+      if (controller.signal.aborted) return;
+      loadedInstances.value = list;
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof HttpProblem) {
+        requestId.value = error.requestId;
+        errorCode.value = error.code;
+        if (error.status === 401) {
+          saveReturnTarget(pendingTarget.value);
+          state.value = 'login';
+          return;
+        }
+        if (error.status === 403) {
+          state.value = 'forbidden';
+          return;
+        }
+      } else {
+        errorCode.value = 'aifina.transport.network_error';
+      }
+      state.value = 'error';
+      return;
+    }
+  }
+
   const probe = props.probe ?? probeActiveSession;
   const result = await probe(controller.signal);
   if (controller.signal.aborted) return;
@@ -143,6 +193,12 @@ async function runCheck() {
       confirmedOrgId.value = serverOrg;
       orgConfirmedByServer.value = true;
       clearOtherOrgDrafts(serverOrg);
+    } else if (isDocumentDeepLink(pendingTarget.value) && !targetOrg) {
+      confirmedOrgId.value = '';
+      orgConfirmedByServer.value = false;
+      notice.value = 'Не удалось подтвердить компанию для документа. Выберите установку вручную.';
+      state.value = loadedInstances.value && loadedInstances.value.length > 0 ? 'select' : 'mismatch';
+      return;
     } else {
       confirmedOrgId.value = targetOrg ?? '';
       orgConfirmedByServer.value = false;
@@ -166,8 +222,17 @@ async function runCheck() {
     state.value = 'empty';
     return;
   }
+  if (result.status === 'forbidden') {
+    state.value = 'forbidden';
+    return;
+  }
   if (result.status === 'unauthenticated') {
     saveReturnTarget(pendingTarget.value);
+    const list = availableInstances();
+    if (list && list.length > 0 && !safeLoginUrl()) {
+      state.value = 'select';
+      return;
+    }
     state.value = 'login';
     return;
   }
@@ -201,9 +266,99 @@ async function retryWriteRestore() {
 function startSignIn() {
   saveReturnTarget(pendingTarget.value);
   emit('signIn', pendingTarget.value);
-  if (props.loginUrl) {
-    window.location.assign(props.loginUrl);
+  const target = safeLoginUrl();
+  if (target) {
+    window.location.assign(target);
   }
+}
+
+async function confirmAndEnter(instance: InstanceOption, destinationPath: string) {
+  abortController?.abort();
+  const controller = new AbortController();
+  abortController = controller;
+  confirmingInstance.value = true;
+  errorCode.value = '';
+  requestId.value = '';
+  notice.value = '';
+  state.value = 'checking';
+
+  let result: SessionProbeResult;
+  try {
+    result = props.confirmInstance
+      ? await props.confirmInstance(instance, controller.signal)
+      : await (props.probe ?? probeActiveSession)(controller.signal);
+  } catch {
+    if (controller.signal.aborted) return;
+    confirmingInstance.value = false;
+    errorCode.value = 'aifina.transport.network_error';
+    notice.value = 'Не удалось подтвердить выбранную установку. Предыдущая компания не открыта.';
+    state.value = 'select';
+    return;
+  }
+  confirmingInstance.value = false;
+  if (controller.signal.aborted) return;
+
+  requestId.value = result.requestId;
+  errorCode.value = result.code;
+
+  if (result.status === 'unauthenticated') {
+    selected.value = null;
+    saveReturnTarget(destinationPath);
+    state.value = 'login';
+    return;
+  }
+  if (result.status === 'forbidden') {
+    selected.value = null;
+    confirmedOrgId.value = '';
+    orgConfirmedByServer.value = false;
+    state.value = 'forbidden';
+    return;
+  }
+  if (result.status === 'error') {
+    selected.value = null;
+    notice.value = 'Ошибка подтверждения установки на сервере. Повторите выбор.';
+    state.value = 'select';
+    return;
+  }
+  if (result.status === 'empty' || instance.empty) {
+    const serverOrg = result.orgId?.trim() ?? '';
+    if (serverOrg && serverOrg !== instance.orgId) {
+      selected.value = null;
+      notice.value = 'Поставщик вернул другую компанию. Переход отменён.';
+      state.value = 'select';
+      return;
+    }
+    selected.value = instance;
+    confirmedOrgId.value = instance.orgId;
+    orgConfirmedByServer.value = true;
+    clearOtherOrgDrafts(instance.orgId);
+    clearReturnTarget();
+    applyWriteWarningFromResult(result);
+    emit('selectInstance', instance, sanitizeReturnTarget(instance.homePath ?? '/'));
+    state.value = 'empty';
+    return;
+  }
+  const serverOrg = result.orgId?.trim() ?? '';
+  if (!serverOrg || serverOrg !== instance.orgId) {
+    selected.value = null;
+    confirmedOrgId.value = '';
+    orgConfirmedByServer.value = false;
+    notice.value = 'Поставщик не подтвердил выбранную компанию. Документ не открыт.';
+    state.value = 'select';
+    return;
+  }
+  selected.value = instance;
+  confirmedOrgId.value = serverOrg;
+  orgConfirmedByServer.value = true;
+  clearOtherOrgDrafts(serverOrg);
+  clearReturnTarget();
+  applyWriteWarningFromResult(result);
+  emit('selectInstance', instance, destinationPath);
+  channel?.postMessage({type: 'scope-changed', orgId: serverOrg});
+  if (route.fullPath !== destinationPath) {
+    await router.replace(destinationPath);
+  }
+  state.value = 'ready';
 }
 
 async function chooseInstance(instance: InstanceOption) {
@@ -214,23 +369,7 @@ async function chooseInstance(instance: InstanceOption) {
     notice.value = check.reason;
     return;
   }
-  selected.value = instance;
-  confirmedOrgId.value = instance.orgId;
-  orgConfirmedByServer.value = true;
-  clearOtherOrgDrafts(instance.orgId);
-  if (instance.empty) {
-    clearReturnTarget();
-    state.value = 'empty';
-    emit('selectInstance', instance, instance.homePath ?? '/');
-    return;
-  }
-  clearReturnTarget();
-  emit('selectInstance', instance, check.path);
-  channel?.postMessage({type:'scope-changed', orgId: instance.orgId});
-  if (route.fullPath !== check.path) {
-    await router.replace(check.path);
-  }
-  state.value = 'ready';
+  await confirmAndEnter(instance, check.path);
 }
 
 async function openConfirmedHome() {
@@ -247,27 +386,17 @@ async function openInstanceHome() {
   const instance = selected.value;
   if (!instance) return;
   const home = sanitizeReturnTarget(instance.homePath ?? '/');
-  notice.value = '';
-  clearReturnTarget();
-  confirmedOrgId.value = instance.orgId;
-  orgConfirmedByServer.value = true;
-  clearOtherOrgDrafts(instance.orgId);
-  if (instance.empty) {
-    state.value = 'empty';
-    emit('selectInstance', instance, home);
-    return;
-  }
-  emit('selectInstance', instance, home);
-  channel?.postMessage({type:'scope-changed', orgId: instance.orgId});
-  await router.replace(home);
-  state.value = 'ready';
+  await confirmAndEnter(instance, home);
 }
 
 function cancelChoice() {
+  abortController?.abort();
+  confirmingInstance.value = false;
   selected.value = null;
   notice.value = '';
   emit('cancelSelection');
-  if (props.instances && props.instances.length > 0) {
+  const list = availableInstances();
+  if (list && list.length > 0) {
     state.value = 'select';
     return;
   }
@@ -344,6 +473,7 @@ function onReturn(event: PageTransitionEvent) {
 
 function returnToCompanies() {
   abortController?.abort();
+  confirmingInstance.value = false;
   selected.value = null;
   confirmedOrgId.value = '';
   orgConfirmedByServer.value = false;
@@ -352,7 +482,8 @@ function returnToCompanies() {
   notice.value = '';
   errorCode.value = '';
   requestId.value = '';
-  if (props.instances && props.instances.length > 0) {
+  const list = availableInstances();
+  if (list && list.length > 0) {
     state.value = 'select';
     return;
   }
@@ -408,7 +539,7 @@ onBeforeUnmount(() => {
     :org-id="selected?.orgId ?? (confirmedOrgId || undefined)"
     :org-title="selected?.title ?? (orgConfirmedByServer && confirmedOrgId ? confirmedOrgId : undefined)"
     :persona-api="personaApi"
-    :show-company-switch="Boolean(instances && instances.length > 1)"
+    :show-company-switch="Boolean((availableInstances()?.length ?? 0) > 1)"
     @return-to-companies="returnToCompanies" />
   <section v-else class="entry-gate" aria-label="Вход и выбор установки">
     <template v-if="state === 'checking'">
@@ -421,9 +552,12 @@ onBeforeUnmount(() => {
       <p v-if="notice" role="alert">{{notice}}</p>
       <p>Для открытия рабочей области требуется действующий сеанс.</p>
       <p v-if="errorCode" class="entry-code">Код: {{errorCode}}</p>
-      <button v-if="loginUrl" type="button" @click="startSignIn">Войти через кабинет</button>
+      <button v-if="safeLoginUrl()" type="button" @click="startSignIn">Войти через кабинет</button>
       <button v-else type="button" @click="runCheck">Проверить сеанс снова</button>
-      <a v-if="registerUrl" :href="registerUrl">Нет аккаунта? Зарегистрироваться</a>
+      <button v-if="(availableInstances()?.length ?? 0) > 0" type="button" @click="returnToCompanies">
+        Выбрать установку
+      </button>
+      <a v-if="safeRegisterUrl()" :href="safeRegisterUrl()">Нет аккаунта? Зарегистрироваться</a>
     </template>
 
     <template v-else-if="state === 'mismatch'">
@@ -446,16 +580,31 @@ onBeforeUnmount(() => {
       <h1>Выберите установку</h1>
       <p v-if="notice" role="alert">{{notice}}</p>
       <ul class="instance-list">
-        <li v-for="inst in (instances ?? [])" :key="inst.id">
+        <li v-for="inst in (availableInstances() ?? [])" :key="inst.id">
           <span>{{inst.title}}</span>
-          <button type="button" @click="chooseInstance(inst)">Открыть</button>
+          <button type="button" :disabled="confirmingInstance" @click="chooseInstance(inst)">Открыть</button>
         </li>
       </ul>
       <div class="entry-actions">
-        <button v-if="selected && notice" type="button" @click="openInstanceHome">
+        <button v-if="selected && notice" type="button" :disabled="confirmingInstance" @click="openInstanceHome">
           Открыть главную выбранной установки
         </button>
         <button type="button" @click="cancelChoice">Отмена</button>
+      </div>
+    </template>
+
+    <template v-else-if="state === 'forbidden'">
+      <h1>Недостаточно прав доступа</h1>
+      <p role="alert" data-af-forbidden="1">
+        Доступ к выбранной компании или разделу запрещён. {{errorCode || 'aifina.auth.permission_denied'}}
+        <template v-if="requestId"> · Код обращения: {{requestId}}</template>
+      </p>
+      <div class="entry-actions">
+        <button v-if="(availableInstances()?.length ?? 0) > 0" type="button" @click="returnToCompanies">
+          К списку установок
+        </button>
+        <button type="button" @click="runCheck">Проверить снова</button>
+        <button v-if="safeLoginUrl()" type="button" @click="startSignIn">Войти под другой учётной записью</button>
       </div>
     </template>
 
@@ -467,10 +616,10 @@ onBeforeUnmount(() => {
       <p v-if="errorCode" class="entry-code">Код: {{errorCode}}</p>
       <div class="entry-actions">
         <button type="button" @click="runCheck">Проверить снова</button>
-        <button v-if="instances && instances.length > 0" type="button" @click="cancelChoice">
+        <button v-if="(availableInstances()?.length ?? 0) > 0" type="button" @click="cancelChoice">
           К списку установок
         </button>
-        <a v-if="registerUrl" :href="registerUrl">Создать компанию или зарегистрироваться</a>
+        <a v-if="safeRegisterUrl()" :href="safeRegisterUrl()">Создать компанию или зарегистрироваться</a>
       </div>
     </template>
 

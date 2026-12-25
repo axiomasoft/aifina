@@ -5,8 +5,12 @@ import { themeplyPlugin } from '@themeply/vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AuthEntryGate from './AuthEntryGate.vue';
 import {
+  isValidShellPayload,
+  probeActiveSession,
+  readPortalEntryConfig,
   readReturnTarget,
   resolveTargetForInstance,
+  sanitizePortalUrl,
   sanitizeReturnTarget,
   type InstanceOption,
 } from '../transport/session';
@@ -151,6 +155,111 @@ describe('W04a AuthEntryGate and session target safety', () => {
       expect(host.textContent).not.toContain('Доступных установок');
     } finally {
       app.unmount();
+    }
+  });
+
+  it('rejects org-less document deep links, malformed empty JSON shell, and distinguishes 403 forbidden from empty', async () => {
+    expect(resolveTargetForInstance('/docs/primary/doc_01J', INSTANCES[1]!).ok).toBe(false);
+    expect(resolveTargetForInstance('/docs/primary/doc_01J', INSTANCES[1]!, INSTANCES[1]!.orgId).ok).toBe(true);
+    expect(isValidShellPayload({})).toBe(false);
+    expect(isValidShellPayload({ active: null, destinations: [] })).toBe(true);
+
+    const fetchMock = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({}, { status: 200, headers: { 'X-Request-Id': 'req_empty_obj' } }))
+      .mockResolvedValueOnce(Response.json(
+        { status: 403, code: 'aifina.auth.permission_denied' },
+        { status: 403, headers: { 'Content-Type': 'application/problem+json', 'X-Request-Id': 'req_403' } },
+      ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const emptyObjRes = await probeActiveSession();
+    expect(emptyObjRes.status).toBe('error');
+    expect(emptyObjRes.code).toBe('aifina.transport.invalid_shell_payload');
+    expect(emptyObjRes.requestId).toBe('req_empty_obj');
+
+    const forbiddenRes = await probeActiveSession();
+    expect(forbiddenRes.status).toBe('forbidden');
+    expect(forbiddenRes.code).toBe('aifina.auth.permission_denied');
+    expect(forbiddenRes.requestId).toBe('req_403');
+  });
+
+  it('requires provider confirmation matching orgId before mounting Shell and shows forbidden distinctly', async () => {
+    const confirmInstance = vi.fn()
+      .mockResolvedValueOnce({ status: 'authenticated', orgId: INSTANCES[0]!.orgId, requestId: 'req_wrong_org', code: '' })
+      .mockResolvedValueOnce({ status: 'forbidden', requestId: 'req_denied', code: 'aifina.auth.permission_denied' });
+    const onSelect = vi.fn();
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/:pathMatch(.*)*',
+        component: AuthEntryGate,
+        props: {
+          instances: INSTANCES,
+          initialTarget: '/home',
+          confirmInstance,
+          onSelectInstance: onSelect,
+        },
+      }],
+    });
+    await router.push('/home');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(RouterView).use(router).use(themeplyPlugin, { storageKey: null });
+    app.component('UButton', { template: '<button><slot/></button>' });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Выберите установку'));
+      // Choose Company B while provider confirms Company A -> blocked!
+      (host.querySelectorAll('.instance-list button')[1] as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('не подтвердил выбранную компанию'));
+      expect(host.querySelector('header')).toBeNull();
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Choose Company B and provider returns 403 -> distinct forbidden view with return to list!
+      (host.querySelectorAll('.instance-list button')[1] as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-forbidden="1"]')).not.toBeNull());
+      expect(host.textContent).toContain('Недостаточно прав доступа');
+      expect(host.textContent).not.toContain('Это не ошибка подключения.');
+      expect(host.querySelector('header')).toBeNull();
+      expect(onSelect).not.toHaveBeenCalled();
+
+      const backBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('К списку установок'));
+      backBtn?.click();
+      await nextTick();
+      expect(host.textContent).toContain('Выберите установку');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('reads CSP-safe portal entry config from meta tags and rejects unsafe URLs', () => {
+    expect(sanitizePortalUrl('javascript:alert(1)')).toBe('');
+    expect(sanitizePortalUrl('//evil.example/login')).toBe('');
+    expect(sanitizePortalUrl('http://evil.example/login')).toBe('');
+    expect(sanitizePortalUrl('/portal/login')).toBe('/portal/login');
+    expect(sanitizePortalUrl('https://portal.aifina.ru/login')).toBe('https://portal.aifina.ru/login');
+
+    const m1 = document.createElement('meta');
+    m1.name = 'aifina-login-url';
+    m1.content = 'https://portal.aifina.ru/login';
+    const m2 = document.createElement('meta');
+    m2.name = 'aifina-register-url';
+    m2.content = 'javascript:bad()';
+    const m3 = document.createElement('meta');
+    m3.name = 'aifina-instances-url';
+    m3.content = '/api/v1/auth/instances';
+    document.head.append(m1, m2, m3);
+    try {
+      const cfg = readPortalEntryConfig();
+      expect(cfg).toEqual({
+        loginUrl: 'https://portal.aifina.ru/login',
+        registerUrl: '',
+        instancesUrl: '/api/v1/auth/instances',
+      });
+    } finally {
+      m1.remove();
+      m2.remove();
+      m3.remove();
     }
   });
 });

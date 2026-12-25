@@ -1,30 +1,98 @@
 //! PostgreSQL boot hydration of persisted `authz_user_role` assignments into [`AuthzRuntime`].
 
 use super::*;
+use aifina_authz::RoleKind;
 use aifina_store_pg::{
     PersistedUserRoleRow, PlacementRouter, TenantPrologueCtx, begin_read_tx,
     query_active_user_role_assignments_in_tx,
 };
 
-/// Inserts persisted PG role assignments into `registry`, skipping unknown roles and
-/// already-loaded assignment IDs so repeated hydration is idempotent.
+/// Inserts persisted PG role assignments into `registry`, strictly verifying role origin,
+/// owning organization, and non-ambiguity so an org-scoped role can never escalate to a
+/// built-in definition with the same key. Repeated hydration is idempotent.
 pub(crate) fn hydrate_assignments_into_registry(
     registry: &mut PersonaRoleRegistry,
     modes: &BTreeMap<String, SodGovernanceMode>,
     org_id: &OrgId,
     rows: Vec<PersistedUserRoleRow>,
 ) -> usize {
+    let mut ids_by_scope_key: BTreeMap<(Option<String>, String), BTreeSet<String>> =
+        BTreeMap::new();
+    for row in &rows {
+        ids_by_scope_key
+            .entry((row.role_org_id.clone(), row.role_key.clone()))
+            .or_default()
+            .insert(row.role_id.clone());
+    }
+
     let mut loaded = 0_usize;
     for row in rows {
-        if registry.get_role(&row.role_key).is_none() {
+        if row.role_ambiguous
+            || ids_by_scope_key
+                .get(&(row.role_org_id.clone(), row.role_key.clone()))
+                .is_some_and(|ids| ids.len() > 1)
+        {
             tracing::warn!(
                 org_id = %org_id,
                 assignment_id = %row.id,
+                role_id = %row.role_id,
                 role_key = %row.role_key,
-                "skipping persisted authz_user_role with unknown role key"
+                "skipping ambiguous persisted authz_user_role sharing (org_id, key)"
             );
             continue;
         }
+        let resolved_role_id = match (row.role_org_id.as_deref(), row.role_kind.as_str()) {
+            (None, kind) if kind.eq_ignore_ascii_case("builtin") => {
+                match registry.get_role(&row.role_key) {
+                    Some(role) if role.kind == RoleKind::Builtin && role.org_id.is_none() => {
+                        row.role_key.clone()
+                    }
+                    _ => {
+                        tracing::warn!(
+                            org_id = %org_id,
+                            assignment_id = %row.id,
+                            role_id = %row.role_id,
+                            role_key = %row.role_key,
+                            "skipping persisted builtin authz_user_role with unknown or non-builtin key"
+                        );
+                        continue;
+                    }
+                }
+            }
+            (Some(role_org), _) if role_org == org_id.as_str() => {
+                // Org-scoped roles MUST match by exact role_id and owning org, NEVER by key.
+                match registry.get_role(&row.role_id) {
+                    Some(role)
+                        if role.kind == RoleKind::Custom
+                            && role.org_id.as_ref() == Some(org_id) =>
+                    {
+                        row.role_id.clone()
+                    }
+                    _ => {
+                        tracing::warn!(
+                            org_id = %org_id,
+                            assignment_id = %row.id,
+                            role_id = %row.role_id,
+                            role_key = %row.role_key,
+                            "skipping persisted org-scoped authz_user_role without matching custom role definition"
+                        );
+                        continue;
+                    }
+                }
+            }
+            _ => {
+                tracing::warn!(
+                    org_id = %org_id,
+                    assignment_id = %row.id,
+                    role_id = %row.role_id,
+                    role_org_id = ?row.role_org_id,
+                    role_kind = %row.role_kind,
+                    role_key = %row.role_key,
+                    "skipping persisted authz_user_role with mismatched role origin or org"
+                );
+                continue;
+            }
+        };
         if registry.has_assignment_id(org_id, &row.id) {
             continue;
         }
@@ -36,7 +104,7 @@ pub(crate) fn hydrate_assignments_into_registry(
             id: row.id.clone(),
             org_id: org_id.clone(),
             user_id: row.user_id.clone(),
-            role_id: row.role_key.clone(),
+            role_id: resolved_role_id,
             valid_from_secs: row.valid_from_secs,
             valid_to_secs: row.valid_to_secs,
             granted_by: row.granted_by,
@@ -134,6 +202,30 @@ pub async fn hydrate_authz_from_pg(
 mod tests {
     use super::*;
 
+    fn row(
+        id: &str,
+        user_id: &str,
+        role_id: &str,
+        role_org_id: Option<&str>,
+        role_kind: &str,
+        role_key: &str,
+        role_ambiguous: bool,
+    ) -> PersistedUserRoleRow {
+        PersistedUserRoleRow {
+            id: id.to_owned(),
+            user_id: user_id.to_owned(),
+            role_id: role_id.to_owned(),
+            role_org_id: role_org_id.map(str::to_owned),
+            role_kind: role_kind.to_owned(),
+            role_key: role_key.to_owned(),
+            role_ambiguous,
+            valid_from_secs: 1_000,
+            valid_to_secs: None,
+            granted_by: "usr_01J00000000000000000000099".to_owned(),
+            grant_reason: "seed".to_owned(),
+        }
+    }
+
     #[test]
     fn hydrate_assignments_is_idempotent_skips_unknown_roles_and_isolates_orgs() {
         let mut registry = PersonaRoleRegistry::with_seeded_builtins();
@@ -141,30 +233,29 @@ mod tests {
         let org_a = OrgId::parse("org_01J00000000000000000000001").unwrap();
         let org_b = OrgId::parse("org_01J00000000000000000000002").unwrap();
         let rows = vec![
-            PersistedUserRoleRow {
-                id: "asn_01J00000000000000000000001".to_owned(),
-                user_id: "usr_01J00000000000000000000001".to_owned(),
-                role_key: "builtin.chief_accountant".to_owned(),
-                valid_from_secs: 1_000,
-                valid_to_secs: None,
-                granted_by: "usr_01J00000000000000000000099".to_owned(),
-                grant_reason: "seed".to_owned(),
-            },
-            PersistedUserRoleRow {
-                id: "asn_01J00000000000000000000002".to_owned(),
-                user_id: "usr_01J00000000000000000000001".to_owned(),
-                role_key: "builtin.nonexistent".to_owned(),
-                valid_from_secs: 1_000,
-                valid_to_secs: None,
-                granted_by: "usr_01J00000000000000000000099".to_owned(),
-                grant_reason: "unknown".to_owned(),
-            },
+            row(
+                "asn_01J00000000000000000000001",
+                "usr_01J00000000000000000000001",
+                "rol_01J00000000000000000000001",
+                None,
+                "builtin",
+                "builtin.chief_accountant",
+                false,
+            ),
+            row(
+                "asn_01J00000000000000000000002",
+                "usr_01J00000000000000000000001",
+                "rol_01J00000000000000000000002",
+                None,
+                "builtin",
+                "builtin.nonexistent",
+                false,
+            ),
         ];
         assert_eq!(
             hydrate_assignments_into_registry(&mut registry, &modes, &org_a, rows.clone()),
             1
         );
-        // Repeating hydration must not duplicate the loaded assignment.
         assert_eq!(
             hydrate_assignments_into_registry(&mut registry, &modes, &org_a, rows),
             0
@@ -180,5 +271,88 @@ mod tests {
                 .allowed_personas(&org_b, "usr_01J00000000000000000000001", 2_000)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn hydrate_rejects_org_role_colliding_with_builtin_key_and_ambiguous_or_cross_org_rows() {
+        let mut registry = PersonaRoleRegistry::with_seeded_builtins();
+        let modes = BTreeMap::new();
+        let org_a = OrgId::parse("org_01J00000000000000000000001").unwrap();
+        let org_b = OrgId::parse("org_01J00000000000000000000002").unwrap();
+        let rows = vec![
+            // Org-scoped role reusing builtin key must NEVER escalate to builtin.chief_accountant.
+            row(
+                "asn_01J00000000000000000000011",
+                "usr_01J00000000000000000000011",
+                "rol_01J00000000000000000000011",
+                Some(org_a.as_str()),
+                "builtin",
+                "builtin.chief_accountant",
+                false,
+            ),
+            // Global role marked custom must NOT match built-in definition.
+            row(
+                "asn_01J00000000000000000000012",
+                "usr_01J00000000000000000000012",
+                "rol_01J00000000000000000000012",
+                None,
+                "custom",
+                "builtin.chief_accountant",
+                false,
+            ),
+            // Cross-org role must be rejected.
+            row(
+                "asn_01J00000000000000000000013",
+                "usr_01J00000000000000000000013",
+                "rol_01J00000000000000000000013",
+                Some(org_b.as_str()),
+                "custom",
+                "builtin.chief_accountant",
+                false,
+            ),
+            // SQL-flagged ambiguous definition must be rejected.
+            row(
+                "asn_01J00000000000000000000014",
+                "usr_01J00000000000000000000014",
+                "rol_01J00000000000000000000014",
+                None,
+                "builtin",
+                "builtin.owner",
+                true,
+            ),
+        ];
+        assert_eq!(
+            hydrate_assignments_into_registry(&mut registry, &modes, &org_a, rows),
+            0
+        );
+        // Two distinct role_ids sharing (None, builtin.chief_accountant) in the same batch must both be rejected.
+        let dup_batch = vec![
+            row(
+                "asn_01J00000000000000000000021",
+                "usr_01J00000000000000000000021",
+                "rol_01J00000000000000000000021",
+                None,
+                "builtin",
+                "builtin.chief_accountant",
+                false,
+            ),
+            row(
+                "asn_01J00000000000000000000022",
+                "usr_01J00000000000000000000022",
+                "rol_01J00000000000000000000022",
+                None,
+                "builtin",
+                "builtin.chief_accountant",
+                false,
+            ),
+        ];
+        assert_eq!(
+            hydrate_assignments_into_registry(&mut registry, &modes, &org_a, dup_batch),
+            0
+        );
+        for suffix in ["11", "12", "13", "14", "21", "22"] {
+            let uid = format!("usr_01J000000000000000000000{suffix}");
+            assert!(registry.allowed_personas(&org_a, &uid, 2_000).is_empty());
+        }
     }
 }

@@ -61,12 +61,70 @@ export function markAppMounted(doc: Document = document, rootId = 'root'): void 
   doc.defaultView?.dispatchEvent(new Event('aifina:app-mounted'));
 }
 
+const AUTH_PARAM_KEYS = new Set([
+  'code',
+  'bearer',
+  'token',
+  'access_token',
+  'id_token',
+  'refresh_token',
+  'state',
+  'session_state',
+  'assertion',
+  'auth',
+  'otp',
+  'secret',
+  'password',
+  'csrf',
+]);
+
+function isCallbackPath(pathname: string): boolean {
+  return pathname === '/auth/callback' || pathname.startsWith('/auth/callback/');
+}
+
+function hashContainsAuthParam(hash: string): boolean {
+  const body = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!body || !body.includes('=')) return false;
+  const params = new URLSearchParams(body);
+  for (const key of params.keys()) {
+    if (AUTH_PARAM_KEYS.has(key.toLowerCase())) return true;
+  }
+  return false;
+}
+
+export function sanitizeBootTarget(raw: string, allowCallback = true): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || /[\u0000-\u001f\u007f\\]/.test(raw)) {
+    return '/';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw, 'https://local.invalid');
+  } catch {
+    return '/';
+  }
+  if (parsed.origin !== 'https://local.invalid') return '/';
+
+  if (isCallbackPath(parsed.pathname)) {
+    if (!allowCallback) return '/';
+    const rawNext = parsed.searchParams.get('next') ?? parsed.searchParams.get('returnTo') ?? '';
+    const safeNext = rawNext ? sanitizeBootTarget(rawNext, false) : '/';
+    return safeNext !== '/'
+      ? `${parsed.pathname}?next=${encodeURIComponent(safeNext)}`
+      : parsed.pathname;
+  }
+
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (AUTH_PARAM_KEYS.has(key.toLowerCase())) {
+      parsed.searchParams.delete(key);
+    }
+  }
+  const safeHash = hashContainsAuthParam(parsed.hash) ? '' : parsed.hash;
+  return `${parsed.pathname}${parsed.search}${safeHash}`;
+}
+
 function readSafeTarget(win: Window): string {
   const current = `${win.location.pathname}${win.location.search}${win.location.hash}`;
-  if (current.startsWith('/') && !current.startsWith('//')) {
-    return current;
-  }
-  return '/';
+  return sanitizeBootTarget(current, true);
 }
 
 function readRetries(win: Window, targetPath: string): number {

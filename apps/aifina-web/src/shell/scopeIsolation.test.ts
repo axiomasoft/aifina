@@ -264,9 +264,17 @@ describe('W07 scope isolation and stale response rejection', () => {
       {id: 'inst_b', title: 'Компания Б', orgId: ORG_B},
     ];
     const target = `/docs/primary/${DOC_A.id}?org=${ORG_A}&filter=open`;
-    const fetchMock = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
-      Response.json({active: null, destinations: [], orgId: ORG_A}),
-    );
+    const fetchMock = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/auth/bff/session')) {
+        return Response.json({sessionId: 'ses_test', csrfToken: 'csrf_test', expiresAtEpochSeconds: 4102444800});
+      }
+      return Response.json({
+        active: {...CHIEF, navSections: ['docs'], rowHeightPx: 36},
+        destinations: [{...CHIEF, navSections: ['docs'], rowHeightPx: 36}],
+        orgId: ORG_A,
+      });
+    });
     vi.stubGlobal('fetch', fetchMock);
     const router = createRouter({
       history: createMemoryHistory(),
