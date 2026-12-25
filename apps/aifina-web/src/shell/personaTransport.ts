@@ -589,15 +589,50 @@ function parsePostedDraftSnapshot(raw: unknown, expectedDocId: string): Draft | 
   };
 }
 
-function parseActionReceiptId(raw: unknown, expectedDocId: string): string | undefined {
-  if (!isRecord(raw)) return undefined;
+interface ParsedActionResult {
+  readonly isEnvelope: boolean;
+  readonly result: string;
+  readonly receiptId?: string | undefined;
+  readonly objectId?: string | undefined;
+  readonly orgId?: string | undefined;
+  readonly attemptKey?: string | undefined;
+  readonly effects?: number | undefined;
+  readonly revision?: number | undefined;
+}
+
+function parseActionResultEnvelope(raw: unknown): ParsedActionResult | null {
+  if (!isRecord(raw)) return null;
   const payload = isRecord(raw['data']) ? raw['data'] : raw;
-  const result = typeof payload['result'] === 'string' ? payload['result'] : '';
-  if (result && result !== 'accepted') return undefined;
-  const objectId = typeof payload['objectId'] === 'string' ? payload['objectId'] : '';
-  if (objectId && objectId !== expectedDocId) return undefined;
-  const receiptId = typeof payload['receiptId'] === 'string' ? payload['receiptId'] : '';
-  return CMD_RECEIPT_RE.test(receiptId) ? receiptId : undefined;
+  const isEnvelope = payload['envelopeKind'] === 'action_result' || typeof payload['result'] === 'string';
+  if (!isEnvelope) return null;
+  const receiptId = typeof payload['receiptId'] === 'string' && CMD_RECEIPT_RE.test(payload['receiptId'])
+    ? payload['receiptId']
+    : undefined;
+  const objectId = typeof payload['objectId'] === 'string' && payload['objectId']
+    ? payload['objectId']
+    : undefined;
+  const orgId = typeof payload['orgId'] === 'string' && payload['orgId']
+    ? payload['orgId']
+    : undefined;
+  const attemptKey = typeof payload['attemptKey'] === 'string' && payload['attemptKey']
+    ? payload['attemptKey']
+    : undefined;
+  const effects = typeof payload['effects'] === 'number' && Number.isSafeInteger(payload['effects'])
+    ? payload['effects']
+    : undefined;
+  const revision = typeof payload['revision'] === 'number' && Number.isSafeInteger(payload['revision'])
+    ? payload['revision']
+    : undefined;
+  return {
+    isEnvelope: true,
+    result: typeof payload['result'] === 'string' ? payload['result'] : '',
+    ...(receiptId !== undefined ? {receiptId} : {}),
+    ...(objectId !== undefined ? {objectId} : {}),
+    ...(orgId !== undefined ? {orgId} : {}),
+    ...(attemptKey !== undefined ? {attemptKey} : {}),
+    ...(effects !== undefined ? {effects} : {}),
+    ...(revision !== undefined ? {revision} : {}),
+  };
 }
 
 export const personaTransport:PersonaTransport={
@@ -814,35 +849,24 @@ export const personaTransport:PersonaTransport={
       cmdReceiptId,
     };
   },
-  reconcilePost:async (docId,_expectedRevision,idempotencyKey,signal)=>{
+  reconcilePost:async (docId,expectedRevision,idempotencyKey,signal)=>{
     try{
+      const key = idempotencyKey.trim();
       const raw=await request<unknown>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
         if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
         return null;
       });
-      if(raw){
-        const parsed=parseJournalLookupResponse(raw);
-        if(parsed.status==='found' && parsed.journalEntryId){
-          let cmdReceiptId=parsed.cmdReceiptId;
-          const journalDraft=isRecord(raw)
-            ? parsePostedDraftSnapshot(
-              isRecord(raw['data']) && 'draft' in raw['data'] ? raw['data']['draft'] : raw['draft'],
-              docId,
-            )
-            : undefined;
+      const parsed = raw ? parseJournalLookupResponse(raw) : null;
+      const journalDraft = raw && isRecord(raw)
+        ? parsePostedDraftSnapshot(
+          isRecord(raw['data']) && 'draft' in raw['data'] ? raw['data']['draft'] : raw['draft'],
+          docId,
+        )
+        : undefined;
+
+      if(!key){
+        if(parsed && parsed.status==='found' && parsed.journalEntryId){
           let draft=journalDraft;
-          if(!cmdReceiptId && idempotencyKey){
-            const actionRaw=await request<unknown>(
-              'actions/'+encodeURIComponent(idempotencyKey)+'/result',
-              undefined,
-              undefined,
-              signal,
-            ).catch(e=>{
-              if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
-              return null;
-            });
-            cmdReceiptId=parseActionReceiptId(actionRaw, docId);
-          }
           if(!draft){
             const docRaw=await request<unknown>(
               'docs/primary/'+encodeURIComponent(docId),
@@ -858,26 +882,144 @@ export const personaTransport:PersonaTransport={
           return {
             outcome:'posted',
             journalEntryId:parsed.journalEntryId,
-            ...(cmdReceiptId?{cmdReceiptId}:{}),
+            ...(parsed.cmdReceiptId?{cmdReceiptId:parsed.cmdReceiptId}:{}),
             ...(draft?{draft}:{}),
           };
         }
+        return {
+          outcome:'unknown',
+          reason:'Исход операции пока не подтверждён квитанцией сервера. Повтор заблокирован.',
+        };
       }
+
+      // Specific attempt reconciliation: NEVER infer `posted` from journal presence alone
+      // and NEVER infer `draft` (no effect) from queue presence alone.
+      let actionConflict=false;
+      let actionRaw:unknown=null;
+      try{
+        actionRaw=await request<unknown>(
+          'actions/'+encodeURIComponent(key)+'/result?commandKey=docs.post_primary',
+          undefined,
+          undefined,
+          signal,
+        );
+      }catch(e){
+        if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+        if(e instanceof HttpProblem && e.status===409){
+          actionConflict=true;
+        }
+      }
+      if(actionConflict){
+        return {
+          outcome:'unknown',
+          reason:'Ключ попытки привязан к другой операции или параметрам. Повтор заблокирован.',
+        };
+      }
+      const action=parseActionResultEnvelope(actionRaw);
+
+      // Independently read the primary document snapshot to verify org/doc/revision.
+      const docRaw=await request<unknown>(
+        'docs/primary/'+encodeURIComponent(docId),
+        undefined,
+        undefined,
+        signal,
+      ).catch(e=>{
+        if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+        return null;
+      });
+      const docDraft=parsePostedDraftSnapshot(docRaw, docId);
+      const finalDraft=docDraft ?? journalDraft;
+
+      if(action){
+        if(action.attemptKey && action.attemptKey!==key){
+          return {outcome:'unknown',reason:'Ключ квитанции не совпадает с исходной попыткой. Повтор заблокирован.'};
+        }
+        if(action.objectId && action.objectId!==docId){
+          return {outcome:'unknown',reason:'Квитанция относится к другому документу. Повтор заблокирован.'};
+        }
+        if(action.orgId && finalDraft?.orgId && action.orgId!==finalDraft.orgId){
+          return {outcome:'unknown',reason:'Организация квитанции не совпадает с документом. Повтор заблокирован.'};
+        }
+        if(journalDraft?.orgId && docDraft?.orgId && journalDraft.orgId!==docDraft.orgId){
+          return {outcome:'unknown',reason:'Организация документа не совпадает с журналом. Повтор заблокирован.'};
+        }
+        if(expectedRevision>0 && action.revision!==undefined && action.revision>0 && action.revision!==expectedRevision){
+          return {outcome:'unknown',reason:`Редакция квитанции не совпадает с исходной попыткой (ожидалась r${expectedRevision}, получена r${action.revision}). Повтор заблокирован.`};
+        }
+        if(expectedRevision>0 && docDraft && docDraft.revision>0 && docDraft.revision!==expectedRevision){
+          return {outcome:'unknown',reason:`Редакция документа не совпадает с исходной попыткой (ожидалась r${expectedRevision}, получена r${docDraft.revision}). Повтор заблокирован.`};
+        }
+
+        if(
+          action.result==='accepted'
+          && action.receiptId
+          && (action.effects===undefined || action.effects===1)
+        ){
+          if(parsed?.cmdReceiptId && parsed.cmdReceiptId!==action.receiptId){
+            return {outcome:'unknown',reason:'Квитанция журнала не совпадает с квитанцией исходной попытки. Повтор заблокирован.'};
+          }
+          const journalEntryId=parsed?.status==='found'?parsed.journalEntryId:null;
+          return {
+            outcome:'posted',
+            journalEntryId,
+            cmdReceiptId:action.receiptId,
+            ...(finalDraft?{draft:finalDraft}:{}),
+          };
+        }
+
+        if(action.result==='rejected_no_effect' && action.effects===0){
+          const page=await request<Page>('ui/screens/studio.chief_workbench?after='+encodeURIComponent('='+docId),undefined,undefined,signal);
+          validateUiSchemaCatalog(page.screen.document.schemaJson);
+          const draft=(page.drafts??[]).find(d=>d.id===docId);
+          if(draft){
+            if(expectedRevision>0 && draft.revision!==expectedRevision){
+              return {
+                outcome:'unknown',
+                reason:`Редакция черновика изменилась (ожидалась r${expectedRevision}, получена r${draft.revision}). Проверьте документ перед повтором.`,
+              };
+            }
+            return {outcome:'draft',revision:draft.revision,draft};
+          }
+          return {
+            outcome:'unknown',
+            reason:'Операция отклонена без эффекта, но актуальный черновик не найден.',
+          };
+        }
+
+        return {
+          outcome:'unknown',
+          reason:action.result==='queued'
+            ?'Команда ещё выполняется на сервере. Повтор заблокирован до подтверждения.'
+            :'Исход попытки не подтверждён квитанцией сервера. Повтор заблокирован.',
+        };
+      }
+
+      if(parsed && parsed.status==='found' && parsed.journalEntryId){
+        return {
+          outcome:'unknown',
+          reason:'В журнале найдена проводка, но квитанция исходной попытки не подтверждена. Повтор заблокирован.',
+        };
+      }
+
       const page=await request<Page>('ui/screens/studio.chief_workbench?after='+encodeURIComponent('='+docId),undefined,undefined,signal);
       validateUiSchemaCatalog(page.screen.document.schemaJson);
       const draft=(page.drafts??[]).find(d=>d.id===docId);
       if(draft){
-        return {outcome:'draft',revision:draft.revision,draft};
+        if(expectedRevision>0 && draft.revision!==expectedRevision){
+          return {
+            outcome:'unknown',
+            reason:`Редакция черновика изменилась (ожидалась r${expectedRevision}, получена r${draft.revision}). Исход прежней попытки не доказан — повтор заблокирован.`,
+          };
+        }
+        return {
+          outcome:'unknown',
+          reason:'Документ виден в черновиках, но окончательный отказ исходной попытки ещё не подтверждён. Повтор заблокирован.',
+        };
       }
-      // Document left DRAFT queue but journal entry is not visible yet: never assume safe to retry.
-      const doc=await request<unknown>('docs/primary/'+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
-        if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
-        return null;
-      });
       return {
         outcome:'unknown',
-        reason:doc
-          ?'Документ отсутствует в очереди черновиков, но проводка ещё не подтверждена. Повторите проверку.'
+        reason:docRaw
+          ?'Документ отсутствует в очереди черновиков, но квитанция попытки ещё не подтверждена. Повторите проверку.'
           :'Исход операции пока не подтверждён сервером. Повторите проверку.',
       };
     }catch(e){

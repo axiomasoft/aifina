@@ -35,6 +35,7 @@ import {
   warehouseErrorForLine,
 } from './lineDimensions';
 import {
+  CMD_RECEIPT_RE,
   attemptStatusText,
   clearAllStoredAttempts,
   isDefinitivePostRejection,
@@ -183,6 +184,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   });
   const [seatBusyRef,setSeatBusy]=state(false);
   const [seatConfirmRef,setSeatConfirm]=state(false);
+  const [seatRecoveryLockRef,setSeatRecoveryLock]=state(false);
+  const [staleBlockedDocIdsRef,setStaleBlockedDocIds]=state<Record<string,boolean>>({});
   const [seatNoticeRef,setSeatNotice]=state('');
   const chord=shallowRef(false),searchEpoch=shallowRef(0),queueEpoch=shallowRef(0);
   let accessEpoch=0;
@@ -256,12 +259,19 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setAttempts(next);
     saveStoredAttempts(props.orgId??'', next);
   }
+  function handleSeatSnapshot(s:SeatSnapshot){
+    if(disposed)return;
+    setSeat(s);
+    if(isSeatBlockedStatus(s.status)){
+      setSeatRecoveryLock(true);
+    }
+  }
   let seatManager = props.api.seats
-    ? createSeatLeaseManager({api:props.api.seats, onChange:s=>{if(!disposed)setSeat(s);}})
+    ? createSeatLeaseManager({api:props.api.seats, onChange:handleSeatSnapshot})
     : null;
   function releaseSeat(){
     void seatManager?.release();
-    if(!disposed){setSeatConfirm(false);setSeatNotice('');}
+    if(!disposed){setSeatConfirm(false);setSeatRecoveryLock(false);setStaleBlockedDocIds({});setSeatNotice('');}
   }
   const onReleaseEvent = () => releaseSeat();
   const onSessionExpired = (event:Event) => {
@@ -625,9 +635,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   watch(() => props.api.seats, nextSeats => {
     void seatManager?.release();
     seatManager = nextSeats
-      ? createSeatLeaseManager({api:nextSeats, onChange:s=>{if(!disposed)setSeat(s);}})
+      ? createSeatLeaseManager({api:nextSeats, onChange:handleSeatSnapshot})
       : null;
     setSeatConfirm(false);
+    setSeatRecoveryLock(false);
+    setStaleBlockedDocIds({});
     setSeatNotice('');
     if(!seatManager){
       setSeat({status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,errorCode:'',requestId:''});
@@ -732,6 +744,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const seat = seatRef.value;
     const seatBusy = seatBusyRef.value;
     const seatNeedsConfirm = seatConfirmRef.value;
+    const seatRecoveryLock = seatRecoveryLockRef.value;
+    const staleBlockedDocIds = staleBlockedDocIdsRef.value;
     const seatNotice = seatNoticeRef.value;
     const seatBlocked = Boolean(seatManager) && isSeatBlockedStatus(seat.status);
   const {page,api,active}=props;
@@ -742,6 +756,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const attemptEntries = Object.values(attempts);
   const blockingAttemptCount = countBlockingAttempts(attempts);
   const currentBlockedByAttempt = Boolean(current && attempts[current.id]);
+  const currentBlockedByRecovery = Boolean(seatManager) && (seatRecoveryLock || Boolean(current && staleBlockedDocIds[current.id]));
   const selectedResult = !isAuthError && selectedResultId ? attempts[selectedResultId] : undefined;
   const selectedPostedDraft = selectedResult && selectedResult.state==='posted'
     ? postedDraftsRef.value[selectedResult.docId]
@@ -1365,21 +1380,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(api.reconcilePost){
       return api.reconcilePost(attempt.docId, attempt.revision, attempt.idempotencyKey);
     }
-    const journalEntryId = api.lookupJournal
-      ? await api.lookupJournal(attempt.docId).catch(()=>null)
-      : null;
-    if(journalEntryId){
-      return {outcome:'posted', journalEntryId};
-    }
-    try{
-      const refreshed = await api.screen(schema.schemaId, '='+attempt.docId);
-      const found = (refreshed.drafts??[]).find(d=>d.id===attempt.docId);
-      if(found) return {outcome:'draft', revision:found.revision, draft:found};
-      return {outcome:'unknown', reason:'Документ отсутствует в очереди черновиков, но проводка ещё не подтверждена.'};
-    }catch(e){
-      if(isAccessOrSchemaError(e))throw e;
-      return {outcome:'unknown', reason:'Не удалось подтвердить исход на сервере.'};
-    }
+    return {
+      outcome:'unknown',
+      reason:'Сервис проверки квитанции исходной попытки недоступен. Повтор заблокирован.',
+    };
   }
   async function reconcileAttempt(docId:string){
     const attempt = attemptsRef.value[docId];
@@ -1398,8 +1402,23 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
           return;
         }
+        const incomingReceipt = result.cmdReceiptId ?? '';
+        if(incomingReceipt && !CMD_RECEIPT_RE.test(incomingReceipt)){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Получена неполная квитанция сверки. Повтор заблокирован.'},
+          }));
+          return;
+        }
+        const cmdReceiptId = incomingReceipt || attempt.cmdReceiptId;
+        if(attempt.idempotencyKey && (!cmdReceiptId || !CMD_RECEIPT_RE.test(cmdReceiptId))){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Исход не подтверждён квитанцией исходной попытки. Повтор заблокирован.'},
+          }));
+          return;
+        }
         const journalEntryId = result.journalEntryId ?? attempt.journalEntryId ?? null;
-        const cmdReceiptId = result.cmdReceiptId ?? attempt.cmdReceiptId;
         const restoredDraft = result.draft ?? attemptDrafts.get(docId);
         attemptDrafts.delete(docId);
         if(restoredDraft){
@@ -1417,9 +1436,19 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         }));
         setStatuses(s=>({...s,[docId]:['POSTED', journalEntryId].filter(Boolean).join(' ')}));
       } else if(result.outcome==='draft'){
-        const local = attemptDrafts.get(docId);
-        clearAttempt(docId);
         const serverDraft = result.draft;
+        if(serverDraft && serverDraft.revision !== attempt.revision){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{
+              ...attempt,
+              state:'uncertain',
+              reason:`Редакция документа изменилась (была r${attempt.revision}, стала r${serverDraft.revision}). Исход прежней попытки не доказан — повтор заблокирован.`,
+            },
+          }));
+          return;
+        }
+        const local = attemptDrafts.get(docId);
         if(serverDraft){
           if(org && serverDraft.orgId && serverDraft.orgId!==org){
             clearScopedData(true);
@@ -1427,19 +1456,20 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
             setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
             return;
           }
-          const sameRev = serverDraft.revision === attempt.revision;
-          const restored:Draft = sameRev
-            ? {...mergeDraftResources(serverDraft, local), idempotencyKey: attempt.idempotencyKey, cmdId: attempt.cmdId}
-            : mergeDraftResources(serverDraft, local);
+          clearAttempt(docId);
+          const restored:Draft = {...mergeDraftResources(serverDraft, local), idempotencyKey: attempt.idempotencyKey, cmdId: attempt.cmdId};
           restoreDraftToQueue(restored);
-          if(!sameRev){
-            setSeatNotice(`Редакция документа изменилась (была r${attempt.revision}, стала r${serverDraft.revision}). Проверьте изменения перед новой отправкой.`);
-          } else {
-            setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
-          }
+          setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
         } else if(local){
+          clearAttempt(docId);
           restoreDraftToQueue(local);
           setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
+        } else {
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Отказ подтверждён, но черновик не найден. Повтор заблокирован.'},
+          }));
+          return;
         }
         setStatuses(s=>{const copy={...s};delete copy[docId];return copy;});
       } else {
@@ -1549,6 +1579,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       if(seatManager && isSeatError(e)){
         clearAttempt(draft.id);
+        setSeatRecoveryLock(true);
         void seatManager.handleWriteProblem(e);
         setSeatConfirm(true);
         setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
@@ -1594,14 +1625,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(!manager || seatBusyRef.value)return;
     const targetDraft = current;
     const org = props.orgId;
+    const sentAccessEpoch = accessEpoch;
     setSeatBusy(true);
+    setSeatRecoveryLock(true);
     setError('');
     setSeatNotice('');
     try{
       await manager.acquire();
-      if(disposed || props.orgId!==org)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       const nav = await api.shell();
-      if(disposed || props.orgId!==org)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       const allowed = nav.destinations.some(d=>d.role==='chief_accountant' || d.screenKey===schema.schemaId);
       if(!allowed){
         releaseSeat();
@@ -1611,15 +1644,18 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         return;
       }
       if(!targetDraft){
+        setSeatRecoveryLock(false);
         setSeatNotice('Рабочее место получено.');
         return;
       }
       const refreshed = await api.screen(schema.schemaId, '='+targetDraft.id);
-      if(disposed || props.orgId!==org)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       const serverDoc = (refreshed.drafts??[]).find(d=>d.id===targetDraft.id);
       if(!serverDoc){
-        setSeatNotice(`Документ ${targetDraft.id} больше не в очереди черновиков. Сверьте исход перед повтором.`);
-        setSeatConfirm(false);
+        setStaleBlockedDocIds(prev=>({...prev,[targetDraft.id]:true}));
+        setSeatRecoveryLock(true);
+        setSeatConfirm(true);
+        setSeatNotice(`Документ ${targetDraft.id} больше не в очереди черновиков. Отправка устаревшего черновика заблокирована; сверьте исход перед повтором.`);
         return;
       }
       if(org && serverDoc.orgId && serverDoc.orgId!==org){
@@ -1634,6 +1670,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setSelectedId(merged.id);
       setHighlightedId(merged.id);
       setInDetailView(true);
+      setStaleBlockedDocIds(prev=>{
+        if(!(merged.id in prev))return prev;
+        const copy={...prev};
+        delete copy[merged.id];
+        return copy;
+      });
+      setSeatRecoveryLock(false);
       setSeatConfirm(true);
       if(serverDoc.revision !== targetDraft.revision){
         setSeatNotice(`Редакция документа изменилась на сервере (была r${targetDraft.revision}, стала r${serverDoc.revision}). Черновик обновлён с сохранением ваших правок; требуется новое подтверждение проведения.`);
@@ -1641,14 +1684,18 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setSeatNotice(`Место получено, права и редакция r${serverDoc.revision} сверены. Локальный черновик восстановлен; подтвердите проведение заново.`);
       }
     }catch(e){
-      if(isAbortError(e)||disposed)return;
+      if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isAccessOrSchemaError(e)){
         releaseSeat();
         clearScopedData(true);
         setErrorKind(isAuthProblem(e)?'auth':'other');
         setError(String(e));
-      } else if(!isSeatError(e)){
-        setError(String(e));
+      } else {
+        setSeatRecoveryLock(true);
+        setSeatConfirm(true);
+        if(!isSeatError(e)){
+          setError(`Не удалось сверить права и редакцию документа. Отправка заблокирована до повторной сверки: ${String(e)}`);
+        }
       }
     }finally{
       if(!disposed)setSeatBusy(false);
@@ -1660,20 +1707,29 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       dispatchPost(current, undefined);
       return;
     }
-    if(isSeatBlockedStatus(seatRef.value.status))return;
+    if(isSeatBlockedStatus(seatRef.value.status)||seatRecoveryLockRef.value||staleBlockedDocIdsRef.value[current.id])return;
     if(seatConfirmRef.value && !explicitConfirm)return;
     const draft = current;
     const org = props.orgId;
+    const sentAccessEpoch = accessEpoch;
     setSeatBusy(true);
     setError('');
     void seatManager.ensureForWrite().then(grant=>{
-      if(disposed || props.orgId!==org)return;
+      if(
+        disposed
+        || sentAccessEpoch!==accessEpoch
+        || props.orgId!==org
+        || seatRecoveryLockRef.value
+        || staleBlockedDocIdsRef.value[draft.id]
+        || isSeatBlockedStatus(seatRef.value.status)
+      )return;
       const live = queueRef.value.find(d=>d.id===draft.id && d.revision===draft.revision);
       if(!live)return;
       dispatchPost(live, grant);
     }).catch(e=>{
-      if(isAbortError(e)||disposed)return;
+      if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isSeatError(e)){
+        setSeatRecoveryLock(true);
         setSeatConfirm(true);
       } else {
         setError(String(e));
@@ -1747,8 +1803,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   }
   if(!active)return null;
   const seatBannerText = seatMessage(seat);
+  const showSeatRecoveryBanner = Boolean(seatBannerText) || currentBlockedByRecovery;
   const postLabel = seatNeedsConfirm ? 'Подтвердить проведение' : 'Post document';
-  const postButton=<button disabled={seatBlocked||seatBusy||currentBlockedByAttempt} onClick={()=>post(true)}>{postLabel}</button>;
+  const postButton=<button disabled={seatBlocked||seatBusy||currentBlockedByAttempt||currentBlockedByRecovery} onClick={()=>post(true)}>{postLabel}</button>;
   return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title} data-af-queue-state={queueState}>
     <h2>{schema.title}</h2>
     <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
@@ -1762,8 +1819,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     </p>
     {loading&&<p role="status" data-af-queue-loading="1">Загрузка очереди…</p>}
     {seatManager&&seat.status==='active'&&seat.expiresAtSecs&&<p role="status" data-af-seat-status="active">Место активно до {formatSeatExpiry(seat.expiresAtSecs)}</p>}
-    {seatBannerText&&<div role="alert" data-af-seat-status={seat.status}>
-      <p>{seatBannerText}</p>
+    {showSeatRecoveryBanner&&<div role="alert" data-af-seat-status={seatBannerText?seat.status:'reconcile_required'}>
+      <p>{seatBannerText || 'Требуется сверка прав, редакции и исхода документа перед отправкой.'}</p>
       <button type="button" disabled={seatBusy} onClick={()=>void recoverSeatAndDraft()}>Проверить место и обновить черновик</button>
     </div>}
     {seatNotice&&<p role="status" data-af-seat-notice="1">{seatNotice}</p>}

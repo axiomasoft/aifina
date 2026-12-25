@@ -217,14 +217,30 @@ describe('F11b journal read separation and multi-book scoping (K9, K12)', () => 
   });
 
   it('reconcilePost recognizes multi-book entries and rethrows 403 instead of falling through', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
-      postingGroupId: GRP_1,
-      cmdReceiptId: CMD_1,
-      entries: [
-        {journalEntryId: JRN_RSBU, bookCode: 'RSBU'},
-        {journalEntryId: JRN_MGMT, bookCode: 'MGMT'},
-      ],
-    })));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/actions/')) {
+        return jsonResponse({
+          envelopeKind: 'action_result',
+          objectId: DOC_1,
+          attemptKey: 'idem-f11b-34050',
+          receiptId: CMD_1,
+          result: 'accepted',
+          effects: 1,
+        });
+      }
+      if (url.includes(`/api/v1/docs/primary/${DOC_1}`)) {
+        return jsonResponse({code: 'not_found'}, 404);
+      }
+      return jsonResponse({
+        postingGroupId: GRP_1,
+        cmdReceiptId: CMD_1,
+        entries: [
+          {journalEntryId: JRN_RSBU, bookCode: 'RSBU'},
+          {journalEntryId: JRN_MGMT, bookCode: 'MGMT'},
+        ],
+      });
+    }));
     const rec = await personaTransport.reconcilePost!(DOC_1, 1, 'idem-f11b-34050');
     expect(rec).toEqual({outcome: 'posted', journalEntryId: JRN_RSBU, cmdReceiptId: CMD_1});
 

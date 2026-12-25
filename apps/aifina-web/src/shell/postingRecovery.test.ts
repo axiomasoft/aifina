@@ -4,6 +4,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {
   PersonaProblem,
+  personaTransport,
   type Ack,
   type Draft,
   type Page,
@@ -85,6 +86,13 @@ describe('W10 posting outcome recovery (V7)', () => {
     expect(isDefinitivePostRejection(await problem(422, 'aifina.validation.invalid_payload', false))).toBe(true);
     expect(isDefinitivePostRejection(await problem(403, 'aifina.auth.permission_denied', false))).toBe(true);
     expect(isDefinitivePostRejection(await problem(409, 'aifina.docs.revision_conflict', false))).toBe(true);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.ledger.draft_revision_conflict', false))).toBe(true);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.ledger.missing_posting_group', false))).toBe(true);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.idempotency.command_in_progress', false))).toBe(false);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.idempotency.fingerprint_mismatch', false))).toBe(false);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.idempotency.payload_mismatch', false))).toBe(false);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.sys.placement_fenced', false))).toBe(false);
+    expect(isDefinitivePostRejection(await problem(409, 'aifina.unknown.conflict', false))).toBe(false);
     expect(isDefinitivePostRejection(await problem(422, 'aifina.validation.invalid_payload', true))).toBe(false);
     expect(isDefinitivePostRejection(await problem(503, 'aifina.infra.upstream_unavailable', true))).toBe(false);
     expect(isDefinitivePostRejection(await problem(401, 'aifina.auth.session_expired', false))).toBe(false);
@@ -99,6 +107,7 @@ describe('W10 posting outcome recovery (V7)', () => {
     });
     const reconcilePost = vi.fn(async (): Promise<ReconcileResult> => ({
       outcome: 'posted',
+      cmdReceiptId: CMD_1,
       journalEntryId: JRN_1,
     }));
     const lookupJournal = vi.fn(async () => JRN_1);
@@ -397,6 +406,210 @@ describe('W10 posting outcome recovery (V7)', () => {
       expect(loadStoredAttempts(ORG_B)[DOC_D]?.idempotencyKey).toBe('post-b');
     } finally {
       app.unmount();
+    }
+  });
+
+  it('W10-01: real reconcilePost requires matching attempt receipt and never confirms posted from journal alone', async () => {
+    const key1 = 'idem-w10-key-1';
+    const key2 = 'idem-w10-key-2';
+    const jsonRes = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      status,
+      headers: {'content-type': 'application/json'},
+    });
+    let actionMode: 'valid' | 'not_found' | 'bad_receipt' | 'wrong_doc' | 'wrong_key' | 'unknown_outcome' | 'conflict_409' = 'valid';
+    let journalReceipt: string | undefined;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/ui/screens/studio.journal')) {
+        return jsonRes(journalReceipt
+          ? {journalEntryId: JRN_1, cmdReceiptId: journalReceipt}
+          : {journalEntryId: JRN_1});
+      }
+      if (url.includes(`/api/v1/docs/primary/${DOC_D}`)) {
+        return jsonRes({
+          data: {
+            header: {id: DOC_D, orgId: ORG_A, economic_date: '2026-04-15'},
+            lines: [{id: 'l1', amount: {minor: '34050', currency: 'RUB'}}],
+          },
+        });
+      }
+      if (url.includes('/api/v1/actions/')) {
+        if (actionMode === 'not_found') return jsonRes({code: 'aifina.action_result.not_found'}, 404);
+        if (actionMode === 'conflict_409') return jsonRes({code: 'aifina.idempotency.payload_mismatch'}, 409);
+        if (actionMode === 'bad_receipt') {
+          return jsonRes({envelopeKind: 'action_result', orgId: ORG_A, objectId: DOC_D, attemptKey: key1, receiptId: 'bad', result: 'accepted', effects: 1});
+        }
+        if (actionMode === 'wrong_doc') {
+          return jsonRes({envelopeKind: 'action_result', orgId: ORG_A, objectId: 'doc_01J00000000000000000000099', attemptKey: key1, receiptId: CMD_1, result: 'accepted', effects: 1});
+        }
+        if (actionMode === 'wrong_key') {
+          return jsonRes({envelopeKind: 'action_result', orgId: ORG_A, objectId: DOC_D, attemptKey: key1, receiptId: CMD_1, result: 'accepted', effects: 1});
+        }
+        if (actionMode === 'unknown_outcome') {
+          return jsonRes({envelopeKind: 'action_result', orgId: ORG_A, objectId: DOC_D, attemptKey: key1, receiptId: null, result: 'unknown_outcome', effects: 0});
+        }
+        return jsonRes({envelopeKind: 'action_result', orgId: ORG_A, objectId: DOC_D, attemptKey: key1, receiptId: CMD_1, result: 'accepted', effects: 1});
+      }
+      return jsonRes({code: 'not_found'}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Exact matching attempt receipt + journal + independent doc read -> posted.
+    const ok = await personaTransport.reconcilePost!(DOC_D, 1, key1);
+    expect(ok.outcome).toBe('posted');
+    if (ok.outcome === 'posted') {
+      expect(ok.cmdReceiptId).toBe(CMD_1);
+      expect(ok.journalEntryId).toBe(JRN_1);
+      expect(ok.draft?.id).toBe(DOC_D);
+    }
+
+    // Second key with no matching receipt -> MUST stay unknown despite journal entry presence.
+    actionMode = 'not_found';
+    const other = await personaTransport.reconcilePost!(DOC_D, 1, key2);
+    expect(other.outcome).toBe('unknown');
+
+    // Invalid receipt / foreign doc / mismatched key / unknown_outcome / 409 conflict / journal receipt mismatch -> MUST stay unknown.
+    for (const [mode, k, jrnCmd] of [
+      ['bad_receipt', key1, undefined],
+      ['wrong_doc', key1, undefined],
+      ['wrong_key', key2, undefined],
+      ['unknown_outcome', key1, undefined],
+      ['conflict_409', key1, undefined],
+      ['valid', key1, 'cmd_01J00000000000000000000099'],
+    ] as const) {
+      actionMode = mode;
+      journalReceipt = jrnCmd;
+      const res = await personaTransport.reconcilePost!(DOC_D, 1, k);
+      expect(res.outcome, `mode=${mode} jrnCmd=${jrnCmd}`).toBe('unknown');
+    }
+  });
+
+  it('W10-02: never treats DRAFT queue presence or changed revision as proof of no effect', async () => {
+    const draftR1 = makeDraft(1, ORG_A);
+    const draftR2 = makeDraft(2, ORG_A);
+    const jsonRes = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      status,
+      headers: {'content-type': 'application/json'},
+    });
+    let actionResp: {status: number; body: unknown} = {status: 404, body: {code: 'aifina.action_result.not_found'}};
+    let queueDraft: Draft = draftR2;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/ui/screens/studio.journal')) return jsonRes({journalEntryId: null});
+      if (url.includes('/api/v1/actions/')) return jsonRes(actionResp.body, actionResp.status);
+      if (url.includes(`/api/v1/docs/primary/${DOC_D}`)) return jsonRes({data: {header: {id: DOC_D, orgId: ORG_A}, lines: draftR1.lines}});
+      if (url.includes('/api/v1/ui/screens/studio.chief_workbench')) return jsonRes(makePage(queueDraft));
+      return jsonRes({code: 'not_found'}, 404);
+    }));
+
+    // 404 action + doc present in queue (r2 vs expected r1) -> MUST stay unknown.
+    expect((await personaTransport.reconcilePost!(DOC_D, 1, draftR1.idempotencyKey)).outcome).toBe('unknown');
+
+    // Queued action + doc present in queue (same r1) -> MUST stay unknown.
+    queueDraft = draftR1;
+    actionResp = {status: 200, body: {envelopeKind: 'action_result', orgId: ORG_A, objectId: DOC_D, attemptKey: draftR1.idempotencyKey, result: 'queued', effects: 0}};
+    expect((await personaTransport.reconcilePost!(DOC_D, 1, draftR1.idempotencyKey)).outcome).toBe('unknown');
+
+    // Terminal rejected_no_effect with changed revision (r2 vs expected r1) -> MUST stay unknown.
+    queueDraft = draftR2;
+    actionResp = {status: 200, body: {envelopeKind: 'action_result', orgId: ORG_A, objectId: DOC_D, attemptKey: draftR1.idempotencyKey, result: 'rejected_no_effect', effects: 0}};
+    expect((await personaTransport.reconcilePost!(DOC_D, 1, draftR1.idempotencyKey)).outcome).toBe('unknown');
+
+    // Terminal rejected_no_effect with matching revision r1 -> safe to return draft.
+    queueDraft = draftR1;
+    const confirmedDraft = await personaTransport.reconcilePost!(DOC_D, 1, draftR1.idempotencyKey);
+    expect(confirmedDraft.outcome).toBe('draft');
+
+    // UI guard: even if an adapter returns {outcome:'draft', draft: r2} for attempt r1, workbench keeps attempt locked.
+    const post = vi.fn(async (): Promise<Ack> => { throw new DOMException('Timeout', 'AbortError'); });
+    const api: PersonaTransport = {
+      shell: async () => ({active: null, destinations: [], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makePage(draftR2),
+      search: async () => [],
+      post,
+      reconcilePost: vi.fn(async (): Promise<ReconcileResult> => ({outcome: 'draft', revision: 2, draft: draftR2})),
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {page: makePage(draftR1), api, active: true, orgId: ORG_A, bookmark: () => {}});
+    app.mount(host);
+    try {
+      await nextTick();
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Post document')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)?.getAttribute('data-af-attempt-state')).toBe('uncertain'));
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат')!.click();
+      await vi.waitFor(() => expect(host.textContent).toContain('Исход прежней попытки не доказан'));
+      expect(host.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)?.getAttribute('data-af-attempt-state')).toBe('uncertain');
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('W10-03: preserves uncertain attempt across 401 session expiry between send and response while isolating Company B', async () => {
+    const draft = makeDraft(1, ORG_A);
+    let rejectPost: ((e: unknown) => void) | undefined;
+    const post = vi.fn(() => new Promise<Ack>((_res, rej) => { rejectPost = rej; }));
+    const reconcilePost = vi.fn(async (): Promise<ReconcileResult> => ({
+      outcome: 'posted',
+      cmdReceiptId: CMD_1,
+      journalEntryId: JRN_1,
+    }));
+    const api: PersonaTransport = {
+      shell: async () => ({active: null, destinations: [], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makePage(draft),
+      search: async () => [],
+      post,
+      reconcilePost,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {page: makePage(draft), api, active: true, orgId: ORG_A, bookmark: () => {}});
+    app.mount(host);
+    try {
+      await nextTick();
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Post document')!.click();
+      await nextTick();
+      expect(post).toHaveBeenCalledTimes(1);
+
+      // Session expires while post is in flight -> UI clears, minimal attempt key stays in sessionStorage.
+      window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'expired'}}));
+      await nextTick();
+      expect(host.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)).toBeNull();
+      const stored = sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`) ?? '';
+      expect(stored).toContain(draft.idempotencyKey);
+      expect(stored).not.toContain('34050');
+      expect(stored).not.toContain('Счёт Д-340');
+
+      // Late error from expired session is ignored.
+      rejectPost?.(new TypeError('Dropped during 401'));
+      await nextTick();
+      expect(host.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)).toBeNull();
+    } finally {
+      app.unmount();
+    }
+
+    // Company B does not see Company A's pending attempt.
+    expect(loadStoredAttempts(ORG_B)).toEqual({});
+
+    // Re-login into Company A restores attempt strictly as uncertain and reconciles with 0 duplicate posts.
+    const hostA = document.createElement('div');
+    document.body.append(hostA);
+    const appA = createApp(DetailSplitDocWorkbench, {page: makePage(draft), api, active: true, orgId: ORG_A, bookmark: () => {}});
+    appA.mount(hostA);
+    try {
+      await nextTick();
+      expect(hostA.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)?.getAttribute('data-af-attempt-state')).toBe('uncertain');
+      [...hostA.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат')!.click();
+      await vi.waitFor(() => expect(hostA.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)?.getAttribute('data-af-attempt-state')).toBe('posted'));
+      expect(reconcilePost).toHaveBeenCalledWith(DOC_D, 1, draft.idempotencyKey);
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+      appA.unmount();
     }
   });
 });

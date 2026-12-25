@@ -213,6 +213,7 @@ export function createSeatLeaseManager(options: {
   let current: SeatLeaseGrant | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
+  let inFlightRenew: {version: number; promise: Promise<SeatLeaseGrant>} | null = null;
   let snapshot: SeatSnapshot = initialSnapshot();
 
   function emit(next: SeatSnapshot) {
@@ -259,15 +260,19 @@ export function createSeatLeaseManager(options: {
   }
 
   async function applyFailure(error: unknown, version: number, isRenewal: boolean) {
+    if (version !== generation) return;
+    // Immediately invalidate the generation BEFORE any await so concurrent/late responses cannot revive the lease.
+    const failVersion = ++generation;
+    current = null;
+    inFlightRenew = null;
+    stopTimer();
     const kind = classifySeatError(error);
     const errorCode = error instanceof HttpProblem ? error.code : 'SEAT_UNAVAILABLE';
     const requestId = error instanceof HttpProblem ? error.requestId : '';
     const occupancy = kind === 'pool_exhausted'
-      ? await loadOccupancy(version)
+      ? await loadOccupancy(failVersion)
       : {count: 0, earliest: null};
-    if (version !== generation) return;
-    current = null;
-    stopTimer();
+    if (failVersion !== generation) return;
     emit({
       status: statusForError(kind, isRenewal),
       expiresAtSecs: null,
@@ -279,35 +284,52 @@ export function createSeatLeaseManager(options: {
     });
   }
 
-  async function renew(grant: SeatLeaseGrant, version: number, signal?: AbortSignal): Promise<SeatLeaseGrant> {
-    try {
-      const next = await options.api.heartbeat(grant, signal);
-      if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
-      current = next;
-      emit({
-        status: 'active',
-        expiresAtSecs: next.expiresAtSecs,
-        heartbeatAfterSec: next.heartbeatAfterSec,
-        occupiedCount: 0,
-        earliestExpirySecs: null,
-        errorCode: '',
-        requestId: '',
-      });
-      scheduleHeartbeat(next, version);
-      return next;
-    } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+  function renew(grant: SeatLeaseGrant, version: number, signal?: AbortSignal): Promise<SeatLeaseGrant> {
+    if (version !== generation) {
+      return Promise.reject(new DOMException('Seat session changed', 'AbortError'));
+    }
+    if (inFlightRenew && inFlightRenew.version === version) {
+      return inFlightRenew.promise;
+    }
+    stopTimer();
+    const task = (async () => {
+      try {
+        const next = await options.api.heartbeat(grant, signal);
+        if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
+        current = next;
+        emit({
+          status: 'active',
+          expiresAtSecs: next.expiresAtSecs,
+          heartbeatAfterSec: next.heartbeatAfterSec,
+          occupiedCount: 0,
+          earliestExpirySecs: null,
+          errorCode: '',
+          requestId: '',
+        });
+        scheduleHeartbeat(next, version);
+        return next;
+      } catch (error) {
+        if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+          throw error;
+        }
+        if (version === generation) {
+          await applyFailure(error, version, true);
+        }
         throw error;
       }
-      if (version === generation) {
-        await applyFailure(error, version, true);
-      }
-      throw error;
-    }
+    })();
+    const tracked = {version, promise: task};
+    inFlightRenew = tracked;
+    const clearTracked = () => {
+      if (inFlightRenew === tracked) inFlightRenew = null;
+    };
+    task.then(clearTracked, clearTracked);
+    return task;
   }
 
   async function acquire(signal?: AbortSignal): Promise<SeatLeaseGrant> {
     const version = ++generation;
+    inFlightRenew = null;
     stopTimer();
     emit({...snapshot, status: 'acquiring', errorCode: '', requestId: ''});
     try {
@@ -350,6 +372,7 @@ export function createSeatLeaseManager(options: {
   function release(): Promise<void> {
     const grant = current;
     generation++;
+    inFlightRenew = null;
     current = null;
     stopTimer();
     emit(initialSnapshot());
@@ -361,6 +384,7 @@ export function createSeatLeaseManager(options: {
 
   function invalidate() {
     generation++;
+    inFlightRenew = null;
     current = null;
     stopTimer();
     emit(initialSnapshot());

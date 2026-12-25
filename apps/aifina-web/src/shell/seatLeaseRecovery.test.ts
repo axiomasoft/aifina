@@ -5,6 +5,7 @@ import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import AfPersonaShell from './AfPersonaShell.vue';
 import {
   PersonaProblem,
+  personaTransport,
   type Destination,
   type Draft,
   type Page,
@@ -440,5 +441,200 @@ describe('W09 seat lease recovery (V6)', () => {
     } finally {
       app.unmount();
     }
+  });
+
+  it('W09-01: AfPersonaShell forwards X-Seat-Grant end-to-end through real personaTransport.post after exhaustion and release', async () => {
+    const draft = makeDraft(1, ORG_A);
+    const grant = makeGrant();
+    let poolFree = false;
+    let capturedSeatGrantHeader = '';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(`/api/v1/docs/primary/${draft.id}/post`)) {
+        const hdrs = new Headers(init?.headers);
+        capturedSeatGrantHeader = hdrs.get('X-Seat-Grant') ?? '';
+        return new Response(JSON.stringify({
+          data: {aggregateId: draft.id, orgId: ORG_A, revision: draft.revision},
+          meta: {cmdReceiptId: RECEIPT_1, requestId: 'req-post-ok', idempotencyReplayed: false, policyEpoch: 1, nextCursor: null},
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url.includes('/api/v1/ui/screens/studio.journal')) {
+        return new Response(JSON.stringify({journalEntryId: 'jrn_01J00000000000000000000001'}), {
+          status: 200,
+          headers: {'content-type': 'application/json'},
+        });
+      }
+      return new Response(JSON.stringify({code: 'not_found'}), {status: 404, headers: {'content-type': 'application/problem+json'}});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const seats: SeatLeaseApi = {
+      active: vi.fn(async () => poolFree ? [] : [{leaseId: LEASE_2, clientKind: 'web_browser', expiresAtSecs: grant.expiresAtSecs}]),
+      acquire: vi.fn(async () => {
+        if (!poolFree) throw await problem(429, 'SEAT_POOL_EXHAUSTED');
+        return grant;
+      }),
+      heartbeat: vi.fn(async g => g),
+      release: vi.fn(async () => {}),
+    };
+    const api: PersonaTransport = {
+      shell: vi.fn(async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A})),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async () => makePage(draft)),
+      search: vi.fn(async () => []),
+      post: personaTransport.post,
+      seats,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    app.mount(host);
+    try {
+      const postBtn = () => [...host.querySelectorAll('button')].find(
+        b => b.textContent === 'Post document' || b.textContent === 'Подтвердить проведение',
+      )!;
+      await vi.waitFor(() => expect(postBtn()).toBeTruthy());
+      postBtn().click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-seat-status="exhausted"]')).toBeTruthy());
+      expect(capturedSeatGrantHeader).toBe('');
+
+      poolFree = true;
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Проверить место и обновить черновик')!.click();
+      await vi.waitFor(() => {
+        const btn = postBtn();
+        expect(btn.textContent).toBe('Подтвердить проведение');
+        expect(btn.disabled).toBe(false);
+      });
+      postBtn().click();
+
+      await vi.waitFor(() => expect(capturedSeatGrantHeader).not.toBe(''));
+      expect(capturedSeatGrantHeader).toBe(seatGrantHeader(grant));
+      expect(host.textContent).not.toContain(SECRET_TOKEN);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('W09-02: keeps write locked when document disappears or screen re-read fails after acquire until re-verified', async () => {
+    const draft = makeDraft(1, ORG_A);
+    let poolFree = false;
+    let screenMode: 'empty' | '503' | 'found' = 'empty';
+    const seats: SeatLeaseApi = {
+      active: vi.fn(async () => []),
+      acquire: vi.fn(async () => {
+        if (!poolFree) throw await problem(429, 'SEAT_POOL_EXHAUSTED');
+        return makeGrant();
+      }),
+      heartbeat: vi.fn(async g => g),
+      release: vi.fn(async () => {}),
+    };
+    const post = vi.fn(async () => ({aggregateId: draft.id, cmdReceiptId: RECEIPT_1}));
+    const api: PersonaTransport = {
+      shell: vi.fn(async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A})),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async () => {
+        if (screenMode === '503') throw await problem(503, 'aifina.infra.upstream_unavailable');
+        if (screenMode === 'empty') return {...makePage(draft), drafts: []};
+        return makePage(draft);
+      }),
+      search: vi.fn(async () => []),
+      post,
+      seats,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makePage(draft),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      await nextTick();
+      const postBtn = () => [...host.querySelectorAll('button')].find(
+        b => b.textContent === 'Post document' || b.textContent === 'Подтвердить проведение',
+      )!;
+      const recoverBtn = () => [...host.querySelectorAll('button')].find(
+        b => b.textContent === 'Проверить место и обновить черновик',
+      )!;
+      postBtn().click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-seat-status="exhausted"]')).toBeTruthy());
+
+      // Acquire succeeds, but document disappeared -> stale write MUST remain disabled (0 dispatches).
+      poolFree = true;
+      screenMode = 'empty';
+      recoverBtn().click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-seat-notice="1"]')?.textContent).toContain('заблокирована'));
+      expect(postBtn().disabled).toBe(true);
+      postBtn().click();
+      host.querySelector<HTMLElement>('section')!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true}));
+      await nextTick();
+      expect(post).not.toHaveBeenCalled();
+
+      // Re-check fails with 503 after acquire -> write MUST remain disabled (0 dispatches).
+      screenMode = '503';
+      recoverBtn().click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error]')?.textContent).toContain('заблокирована'));
+      expect(postBtn().disabled).toBe(true);
+      expect(post).not.toHaveBeenCalled();
+
+      // Finally server returns D again -> write unlocks ONLY with explicit confirmation.
+      screenMode = 'found';
+      recoverBtn().click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-seat-notice="1"]')?.textContent).toContain('подтвердите проведение заново'));
+      expect(postBtn().disabled).toBe(false);
+      expect(post).not.toHaveBeenCalled();
+      postBtn().click();
+      await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('W09-03: deduplicates concurrent heartbeat renewals and prevents late success from overriding revocation', async () => {
+    const grant = makeGrant({heartbeatAfterSec: 10});
+    let resolveHb: ((g: SeatLeaseGrant) => void) | undefined;
+    let rejectHb: ((e: unknown) => void) | undefined;
+    const heartbeat = vi.fn(() => new Promise<SeatLeaseGrant>((res, rej) => {
+      resolveHb = res;
+      rejectHb = rej;
+    }));
+    const seats: SeatLeaseApi = {
+      active: vi.fn(async () => []),
+      acquire: vi.fn(async () => grant),
+      heartbeat,
+      release: vi.fn(async () => {}),
+    };
+
+    // Order 1: in-flight renewal is invalidated by revocation -> late 200 OK MUST NOT restore active.
+    const manager = createSeatLeaseManager({api: seats});
+    await manager.acquire();
+    const pendingWrite = manager.ensureForWrite();
+    const pendingWrite2 = manager.ensureForWrite();
+    // Deduplicated: only 1 heartbeat HTTP call issued for the same generation.
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+
+    await manager.handleWriteProblem(await problem(403, 'SEAT_LEASE_INVALID'));
+    expect(manager.getSnapshot().status).toBe('revoked');
+    expect(manager.hasActiveGrant()).toBe(false);
+
+    // Late success resolves -> rejected as AbortError and state remains revoked.
+    resolveHb?.({...grant, expiresAtSecs: grant.expiresAtSecs + 60});
+    await expect(pendingWrite).rejects.toMatchObject({name: 'AbortError'});
+    await expect(pendingWrite2).rejects.toMatchObject({name: 'AbortError'});
+    expect(manager.getSnapshot().status).toBe('revoked');
+    expect(manager.hasActiveGrant()).toBe(false);
+
+    // Order 2: heartbeat fails first -> subsequent handleWriteProblem does not flip state or revive lease.
+    await manager.acquire();
+    const failingWrite = manager.ensureForWrite();
+    rejectHb?.(await problem(403, 'SEAT_LEASE_INVALID'));
+    await expect(failingWrite).rejects.toMatchObject({code: 'SEAT_LEASE_INVALID'});
+    expect(manager.getSnapshot().status).toBe('revoked');
+    expect(manager.hasActiveGrant()).toBe(false);
   });
 });

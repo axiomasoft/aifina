@@ -45,14 +45,23 @@ export function isValidPostReceipt(draft: Draft, ack: unknown): ack is Ack {
   return true;
 }
 
+const DEFINITIVE_CONFLICT_CODES = new Set([
+  'aifina.ledger.draft_revision_conflict',
+  'aifina.ledger.missing_posting_group',
+  'aifina.docs.revision_conflict',
+]);
+
 /**
- * Only a non-retryable 400/403/409/422 HttpProblem proves the command was rejected
- * before commit. Network drops, timeouts, 5xx, 401, and malformed bodies are uncertain.
+ * Only a non-retryable 400/403/422 or an explicit semantic revision/precondition 409
+ * proves the command was rejected before commit. Idempotency conflicts, placement fencing,
+ * generic 409, network drops, timeouts, 5xx, 401, and malformed bodies remain uncertain.
  */
 export function isDefinitivePostRejection(error: unknown): boolean {
   if (!(error instanceof HttpProblem)) return false;
   if (error.retryable) return false;
-  return error.status === 400 || error.status === 403 || error.status === 409 || error.status === 422;
+  if (error.status === 400 || error.status === 403 || error.status === 422) return true;
+  if (error.status === 409) return DEFINITIVE_CONFLICT_CODES.has(error.code);
+  return false;
 }
 
 export function loadStoredAttempts(
