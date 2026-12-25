@@ -182,9 +182,14 @@ pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -
     let (mut sess, pol, stf, csrf, _) = sessions::read(st, h, &cid, now).await?;
     st.apply_session_persona_override(&mut sess);
     let safe = matches!(*m, M::GET | M::HEAD | M::OPTIONS);
-    let ok = safe || (same_origin(h) && eq_ct(hdr(h, BFF_CSRF_HEADER_NAME).unwrap_or(""), &csrf));
-    ok.then_some(())
-        .ok_or_else(|| pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403))?;
+    if !safe {
+        if !same_origin(h) {
+            return Err(pr("aifina.auth.csrf_rejected", "ORIGIN_MISMATCH", 403));
+        }
+        if !eq_ct(hdr(h, BFF_CSRF_HEADER_NAME).unwrap_or(""), &csrf) {
+            return Err(pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403));
+        }
+    }
     Ok((sess, Some((pol, stf)), None))
 }
 /// Computes SHA-256 hex over RFC 8785 JCS of Step-Up binding fields.
@@ -271,7 +276,7 @@ pub(crate) async fn handle_bff_create_session(State(st): AppSt, h: H) -> Respons
         let cookie = parse_host_session_cookie(&h)?;
         let now = current_epoch_secs(&st);
         if !same_origin(&h) {
-            return Err(pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403));
+            return Err(pr("aifina.auth.csrf_rejected", "ORIGIN_MISMATCH", 403));
         }
         if !h.contains_key(header::AUTHORIZATION) && hdr(&h, "X-Aifina-Restore") == Some("1") {
             let cid =

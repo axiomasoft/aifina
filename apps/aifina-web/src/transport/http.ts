@@ -71,6 +71,7 @@ export class HttpProblem extends Error {
     readonly retryable: boolean,
     readonly requestId: string = '',
     readonly violations: readonly ProblemViolation[] = [],
+    readonly reason: string = '',
   ) {
     super(code || 'HTTP ' + status);
     this.name = 'HttpProblem';
@@ -84,6 +85,10 @@ export class HttpProblem extends Error {
     const data: unknown = await response.json().catch(() => null);
     const requestId = readRequestId(response, data);
     const violations = parseViolations(data);
+    const rawDetail = data && typeof data === 'object' && 'detail' in data && typeof data.detail === 'string'
+      ? data.detail.trim()
+      : '';
+    const reason = rawDetail === 'ORIGIN_MISMATCH' || rawDetail === 'CSRF_REJECTED' ? rawDetail : '';
     if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
       && /^(?:(?:aifina|axioma)\.[a-z0-9_.-]{1,96}|[A-Z][A-Z0-9_]{2,63})$/.test(data.code)) {
       return new HttpProblem(
@@ -92,8 +97,9 @@ export class HttpProblem extends Error {
         'retryable' in data && data.retryable === true,
         requestId,
         violations,
+        reason,
       );
     }
-    return new HttpProblem(response.status, '', false, requestId, violations);
+    return new HttpProblem(response.status, '', false, requestId, violations, reason);
   }
 }

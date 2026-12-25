@@ -1,5 +1,5 @@
 // Same-origin sign-in host exchanges its short-lived bearer without navigating the form.
-import {bff} from './bffClient';
+import {bff, classifyBffFailure, type BffFailureKind, type BffWriteBlocked} from './bffClient';
 import {HttpProblem, isJsonContentType, readRequestId} from './http';
 import {parseWireJson} from '../money/wireMoney';
 
@@ -17,6 +17,11 @@ export interface SessionProbeResult {
   readonly status: 'authenticated' | 'unauthenticated' | 'empty' | 'error';
   readonly requestId: string;
   readonly code: string;
+  readonly orgId?: string;
+  readonly writeBlocked?: BffWriteBlocked;
+  readonly writeFailureKind?: BffFailureKind;
+  readonly writeErrorCode?: string;
+  readonly writeRequestId?: string;
 }
 
 const RETURN_TARGET_KEY = 'aifina:return-target';
@@ -167,15 +172,28 @@ export function clearReturnTarget(storage: Storage | undefined = globalThis.sess
   }
 }
 
+export function extractTargetOrg(targetPath: string): string | null {
+  const safe = sanitizeReturnTarget(targetPath);
+  const parsed = new URL(safe, 'https://local.invalid');
+  const queryOrg = (parsed.searchParams.get('org') ?? parsed.searchParams.get('orgId') ?? '').trim();
+  const pathOrgMatch = /^\/orgs\/([^/]+)/.exec(parsed.pathname);
+  let pathOrg = '';
+  if (pathOrgMatch?.[1]) {
+    try {
+      pathOrg = decodeURIComponent(pathOrgMatch[1]).trim();
+    } catch {
+      pathOrg = '';
+    }
+  }
+  return queryOrg || pathOrg || null;
+}
+
 export function resolveTargetForInstance(
   targetPath: string,
   instance: InstanceOption,
 ): { ok: true; path: string } | { ok: false; reason: string } {
   const safe = sanitizeReturnTarget(targetPath);
-  const parsed = new URL(safe, 'https://local.invalid');
-  const queryOrg = parsed.searchParams.get('org') ?? parsed.searchParams.get('orgId');
-  const pathOrgMatch = /^\/orgs\/([^/]+)/.exec(parsed.pathname);
-  const targetOrg = queryOrg ?? pathOrgMatch?.[1] ?? null;
+  const targetOrg = extractTargetOrg(safe);
   if (targetOrg && targetOrg !== instance.orgId) {
     return {
       ok: false,
@@ -198,16 +216,54 @@ export async function probeActiveSession(signal?: AbortSignal): Promise<SessionP
       return { status: 'error', requestId, code: 'aifina.transport.unexpected_content_type' };
     }
     const payload: unknown = parseWireJson(await response.text());
-    await bff.restore(signal);
-    if (
+    const headerOrgId = (response.headers.get('x-aifina-org-id') ?? '').trim();
+    const bodyOrgId = payload && typeof payload === 'object' && 'orgId' in payload && typeof payload.orgId === 'string'
+      ? payload.orgId.trim()
+      : '';
+    const orgId = bodyOrgId || headerOrgId;
+    let writeBlocked: BffWriteBlocked | undefined;
+    let writeFailureKind: BffFailureKind | undefined;
+    let writeErrorCode: string | undefined;
+    let writeRequestId: string | undefined;
+    try {
+      await bff.restore(signal);
+    } catch (restoreErr) {
+      if (signal?.aborted) {
+        return { status: 'error', requestId, code: 'aifina.transport.aborted' };
+      }
+      const kind = classifyBffFailure(restoreErr);
+      if (kind === 'reauth_required') {
+        return {
+          status: 'unauthenticated',
+          requestId: restoreErr instanceof HttpProblem ? restoreErr.requestId || requestId : requestId,
+          code: restoreErr instanceof HttpProblem ? restoreErr.code : 'aifina.auth.unauthenticated',
+        };
+      }
+      if (kind !== 'aborted') {
+        writeFailureKind = kind;
+        writeBlocked = bff.writeState().blocked;
+        writeErrorCode = restoreErr instanceof HttpProblem
+          ? restoreErr.code
+          : (kind === 'origin_misconfigured' ? 'aifina.auth.origin_mismatch' : 'aifina.transport.network_error');
+        writeRequestId = restoreErr instanceof HttpProblem ? restoreErr.requestId : '';
+      }
+    }
+    const isEmpty = Boolean(
       payload && typeof payload === 'object'
       && 'destinations' in payload && Array.isArray(payload.destinations)
       && payload.destinations.length === 0
-      && (!('active' in payload) || payload.active === null)
-    ) {
-      return { status: 'empty', requestId, code: '' };
-    }
-    return { status: 'authenticated', requestId, code: '' };
+      && (!('active' in payload) || payload.active === null),
+    );
+    return {
+      status: isEmpty ? 'empty' : 'authenticated',
+      requestId,
+      code: '',
+      ...(orgId ? { orgId } : {}),
+      ...(writeFailureKind ? { writeFailureKind } : {}),
+      ...(writeBlocked && writeBlocked !== 'none' ? { writeBlocked } : {}),
+      ...(writeErrorCode ? { writeErrorCode } : {}),
+      ...(writeRequestId ? { writeRequestId } : {}),
+    };
   } catch (error) {
     if (error instanceof HttpProblem) {
       if (error.status === 401) {

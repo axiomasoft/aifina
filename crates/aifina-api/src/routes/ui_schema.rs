@@ -86,7 +86,7 @@ pub(crate) async fn shell(
 ) -> Response {
     let ctx = &c.tenant_ctx;
     let now = current_epoch_secs(&state);
-    response(state.authz.with_lock(|s| {
+    let mut resp = response(state.authz.with_lock(|s| {
         let roles = s
             .registry
             .allowed_personas(&ctx.org_id, ctx.actor_id.as_str(), now);
@@ -101,7 +101,14 @@ pub(crate) async fn shell(
             active,
             destinations,
         })
-    }))
+    }));
+    if resp.status().is_success()
+        && let Ok(hv) = axum::http::HeaderValue::from_str(ctx.org_id.as_str())
+    {
+        resp.headers_mut()
+            .insert(axum::http::HeaderName::from_static("x-aifina-org-id"), hv);
+    }
+    resp
 }
 #[derive(Default, Deserialize)]
 pub(crate) struct Page {

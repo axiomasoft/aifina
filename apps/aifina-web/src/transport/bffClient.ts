@@ -7,12 +7,19 @@ export type BffFailureKind =
   | 'reauth_required'
   | 'permission_denied'
   | 'origin_misconfigured'
+  | 'csrf_rejected'
   | 'unavailable'
   | 'protocol_error'
   | 'aborted'
   | 'unknown';
 
-export type BffWriteBlocked = 'none' | 'reauth_required' | 'permission_denied' | 'origin_misconfigured';
+export type BffWriteBlocked =
+  | 'none'
+  | 'reauth_required'
+  | 'permission_denied'
+  | 'origin_misconfigured'
+  | 'csrf_rejected'
+  | 'unavailable';
 
 export function classifyBffFailure(error: unknown): BffFailureKind {
   if ((error instanceof DOMException && error.name === 'AbortError')
@@ -22,9 +29,12 @@ export function classifyBffFailure(error: unknown): BffFailureKind {
   if (error instanceof HttpProblem) {
     if (error.status === 401) return 'reauth_required';
     if (error.status === 403) {
-      return error.code === 'aifina.auth.csrf_rejected'
-        ? 'origin_misconfigured'
-        : 'permission_denied';
+      if (error.code === 'aifina.auth.csrf_rejected') {
+        return error.reason === 'ORIGIN_MISMATCH'
+          ? 'origin_misconfigured'
+          : 'csrf_rejected';
+      }
+      return 'permission_denied';
     }
     if (error.status === 503) return 'unavailable';
     if (error.code === 'aifina.transport.unexpected_content_type') return 'protocol_error';
@@ -97,8 +107,12 @@ export function createBffClient(expired: () => void) {
           expired();
         } else if (kind === 'origin_misconfigured') {
           blocked = 'origin_misconfigured';
+        } else if (kind === 'csrf_rejected') {
+          blocked = 'csrf_rejected';
         } else if (kind === 'permission_denied') {
           blocked = 'permission_denied';
+        } else if (kind === 'unavailable' && url.pathname === '/api/v1/auth/bff/session') {
+          blocked = 'unavailable';
         }
       }
       throw error;
@@ -156,4 +170,6 @@ export function createBffClient(expired: () => void) {
   };
 }
 
-export const bff = createBffClient(() => window.dispatchEvent(new Event('aifina:session-expired')));
+export const bff = createBffClient(() =>
+  window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'expired'}})),
+);

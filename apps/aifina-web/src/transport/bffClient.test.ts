@@ -148,10 +148,12 @@ it('distinguishes reauth (401), role denial (403), origin mismatch (csrf_rejecte
     .mockResolvedValueOnce(Response.json({code:'aifina.auth.permission_denied'}, {status:403, headers:{'Content-Type':'application/problem+json'}}))
     // GET read still works after 403.
     .mockResolvedValueOnce(Response.json({id:'doc_1'}))
-    // Misconfigured Origin/CSRF on write returns csrf_rejected without expiring session.
-    .mockResolvedValueOnce(Response.json({code:'aifina.auth.csrf_rejected'}, {status:403, headers:{'Content-Type':'application/problem+json'}}))
+    // Confirmed Origin/placement mismatch on write returns origin_misconfigured without expiring session.
+    .mockResolvedValueOnce(Response.json({code:'aifina.auth.csrf_rejected', detail:'ORIGIN_MISMATCH'}, {status:403, headers:{'Content-Type':'application/problem+json'}}))
     // GET read still works after misconfigured Origin.
     .mockResolvedValueOnce(Response.json({id:'doc_1'}))
+    // Indeterminate CSRF rejection (no ORIGIN_MISMATCH detail) classifies distinctly as csrf_rejected.
+    .mockResolvedValueOnce(Response.json({code:'aifina.auth.csrf_rejected', detail:'CSRF_REJECTED'}, {status:403, headers:{'Content-Type':'application/problem+json'}}))
     // Restored configuration re-enables write.
     .mockResolvedValueOnce(Response.json({data:{revision:2}}))
     // 401 requires reauth and clears CSRF.
@@ -173,6 +175,11 @@ it('distinguishes reauth (401), role denial (403), origin mismatch (csrf_rejecte
 
   await client.request('/api/v1/ui/shell');
 
+  const errCsrf = await client.request('/api/v1/docs/primary/doc_1/post', {method:'POST'}).catch((e:unknown)=>e);
+  expect(classifyBffFailure(errCsrf)).toBe('csrf_rejected');
+  expect(client.writeState()).toEqual({ready:false, blocked:'csrf_rejected'});
+  expect(expired).not.toHaveBeenCalled();
+
   // Off-origin call is rejected locally without touching fetch.
   const callsBeforeOffOrigin = fetch.mock.calls.length;
   const errOff = await client.request('https://evil.example/api/v1/docs').catch((e:unknown)=>e);
@@ -181,7 +188,7 @@ it('distinguishes reauth (401), role denial (403), origin mismatch (csrf_rejecte
 
   // After configuration is fixed, explicit write succeeds with the CSRF header still intact.
   await client.request('/api/v1/docs/primary/doc_1/post', {method:'POST'});
-  expect(new Headers(fetch.mock.calls[5]?.[1]?.headers).get('X-Axioma-CSRF')).toBe('csrf-1');
+  expect(new Headers(fetch.mock.calls[6]?.[1]?.headers).get('X-Axioma-CSRF')).toBe('csrf-1');
   expect(client.writeState()).toEqual({ready:true, blocked:'none'});
 
   // 401 triggers reauth and clears CSRF.
@@ -216,5 +223,79 @@ it('re-restores CSRF if cached expiry elapsed and never retries writes on 503', 
     expect(new Headers(fetch.mock.calls[2]?.[1]?.headers).get('X-Axioma-CSRF')).toBe('renewed');
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('keeps read access open in AuthEntryGate when restore fails with ORIGIN_MISMATCH or CSRF_REJECTED and recovers on explicit retry', async () => {
+  const {createApp, nextTick} = await import('vue');
+  const {createMemoryHistory, createRouter, RouterView} = await import('vue-router');
+  const {themeplyPlugin} = await import('@themeply/vue');
+  const {default: AuthEntryGate} = await import('../shell/AuthEntryGate.vue');
+  const {bff} = await import('./bffClient');
+  const {PersonaProblem} = await import('../shell/personaTransport');
+
+  const ORG_A = 'org_01J00000000000000000000001';
+  const fetchMock = vi.fn<typeof globalThis.fetch>()
+    // probeActiveSession: GET /api/v1/ui/shell succeeds with X-Aifina-Org-Id
+    .mockResolvedValueOnce(Response.json(
+      {active: {role: 'chief_accountant', screenKey: 'studio.chief_workbench', title: 'Главбух', navSections: [], rowHeightPx: 36}, destinations: []},
+      {status: 200, headers: {'X-Aifina-Org-Id': ORG_A}},
+    ))
+    // probeActiveSession: bff.restore() fails with 403 ORIGIN_MISMATCH
+    .mockResolvedValueOnce(Response.json(
+      {code: 'aifina.auth.csrf_rejected', detail: 'ORIGIN_MISMATCH'},
+      {status: 403, headers: {'Content-Type': 'application/problem+json', 'X-Request-Id': 'req_orig'}},
+    ))
+    // Explicit user retry after config fix succeeds
+    .mockResolvedValueOnce(Response.json(
+      {sessionId: 's_ok', expiresAtEpochSeconds: 4102444800, csrfToken: 'csrf-fixed'},
+      {status: 200},
+    ))
+    // Single explicit write after fix uses restored CSRF token
+    .mockResolvedValueOnce(Response.json({data: {revision: 2}}, {status: 200}));
+
+  bff.clear();
+  vi.stubGlobal('fetch', fetchMock);
+  const personaApi = {
+    shell: async () => ({active: null, destinations: [], orgId: ORG_A}),
+    activate: async () => {},
+    screen: async () => { throw await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403})); },
+    search: async () => [],
+    post: async () => { throw new Error('unexpected'); },
+  };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{path: '/:pathMatch(.*)*', component: AuthEntryGate, props: {personaApi}}],
+  });
+  await router.push('/');
+  const host = document.createElement('div');
+  document.body.append(host);
+  const app = createApp(RouterView).use(router).use(themeplyPlugin, {storageKey: null});
+  app.component('UButton', {template: '<button><slot/></button>'});
+  app.mount(host);
+  try {
+    // Read shell MUST be mounted despite restore 403!
+    await vi.waitFor(() => expect(host.querySelector('[data-af-write-blocked="origin_misconfigured"]')).toBeTruthy());
+    expect(host.querySelector('header')).not.toBeNull();
+    expect(host.querySelector('[data-af-scope-org]')?.getAttribute('data-af-scope-org')).toBe(ORG_A);
+    expect(host.textContent).not.toContain('Ошибка подключения к службе');
+    expect(host.textContent).toContain('req_orig');
+    expect(bff.writeState().ready).toBe(false);
+    // No automatic write retries occurred.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Explicit click on retry after config fix restores write readiness.
+    host.querySelector<HTMLButtonElement>('[data-af-retry-write-restore]')!.click();
+    await vi.waitFor(() => expect(host.querySelector('[data-af-write-blocked]')).toBeNull());
+    await nextTick();
+    expect(bff.writeState()).toEqual({ready: true, blocked: 'none'});
+
+    await bff.request('/api/v1/docs/primary/d1/post', {method: 'POST', headers: {'Idempotency-Key': 'k-1'}});
+    expect(new Headers(fetchMock.mock.calls[3]?.[1]?.headers).get('X-Axioma-CSRF')).toBe('csrf-fixed');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  } finally {
+    app.unmount();
+    host.remove();
+    bff.clear();
   }
 });

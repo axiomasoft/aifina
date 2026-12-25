@@ -495,7 +495,12 @@ export function classifyJournalReadError(error: unknown): JournalReadResult {
 }
 
 export const personaTransport:PersonaTransport={
-  shell:signal=>request('ui/shell',undefined,undefined,signal),
+  shell:async signal=>{
+    const {data,response}=await requestWithResponse<Navigation>('ui/shell',undefined,undefined,signal);
+    const headerOrgId=(response.headers.get('x-aifina-org-id')??'').trim();
+    if(!data.orgId && headerOrgId)return {...data,orgId:headerOrgId};
+    return data;
+  },
   activate:async(role,signal)=>{await request('personas/activate',{targetPersona:role},crypto.randomUUID(),signal);},
   screen:async(key,after='',signal)=>{
     const page=await request<Page>('ui/screens/'+encodeURIComponent(key)+'?after='+encodeURIComponent(after),undefined,undefined,signal);
@@ -772,11 +777,19 @@ export function writeRoleRoute(next: { role?: string }, mode: 'replace' | 'push'
   }
 }
 
+function safeDecodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return '';
+  }
+}
+
 export function readQueueRoute(search = window.location.search, pathname = window.location.pathname): { docId: string; filter: string } {
   const params = new URLSearchParams(search);
   const queryDoc = params.get('doc')?.trim() ?? '';
   const pathMatch = /^\/docs\/primary\/([^/]+)/.exec(pathname);
-  const rawDoc = queryDoc || (pathMatch?.[1] ? decodeURIComponent(pathMatch[1]) : '');
+  const rawDoc = queryDoc || (pathMatch?.[1] ? safeDecodePathSegment(pathMatch[1]) : '');
   const docId = SAFE_DOC_ID_RE.test(rawDoc) ? rawDoc : '';
   const rawFilter = (params.get('filter') ?? '').trim();
   const filter = rawFilter.length <= 160 ? rawFilter : rawFilter.slice(0, 160);

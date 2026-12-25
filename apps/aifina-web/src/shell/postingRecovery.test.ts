@@ -383,8 +383,13 @@ describe('W10 posting outcome recovery (V7)', () => {
       mode = '403';
       clickPost();
       await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('Недостаточно прав для проведения'));
+      expect(host.querySelector<HTMLInputElement>('#axf-doc_number')).toBeNull();
 
       mode = 'ok-null-journal';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_D}"]`)).toBeTruthy());
+      host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_D}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт Д-340'));
       clickPost();
       await vi.waitFor(() => expect(host.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)?.getAttribute('data-af-attempt-state')).toBe('posted'));
       expect(host.textContent).toContain('проводки обновляются');

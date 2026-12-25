@@ -331,4 +331,263 @@ describe('W07 scope isolation and stale response rejection', () => {
       app2.unmount();
     }
   });
+
+  it('blocks cross-company deep links through real AuthEntryGate with server org header and with legacy shell response', async () => {
+    // 1) Server confirms ORG_A via X-Aifina-Org-Id header while URL asks for ORG_B & DOC_A.
+    const screenSpy = vi.fn();
+    const personaApi: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF]}),
+      activate: async () => {},
+      screen: screenSpy,
+      search: async () => [],
+      post: async () => { throw new Error('unexpected'); },
+    };
+    const target = `/docs/primary/${DOC_A.id}?org=${ORG_B}&filter=open`;
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/:pathMatch(.*)*',
+        component: AuthEntryGate,
+        props: {
+          personaApi,
+          probe: async () => ({status: 'authenticated', requestId: 'req_1', code: '', orgId: ORG_A}),
+        },
+      }],
+    });
+    await router.push(target);
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(RouterView).use(router).use(themeplyPlugin, {storageKey: null});
+    app.component('UButton', {template: '<button><slot/></button>'});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-org-mismatch="1"]')).toBeTruthy());
+      expect(screenSpy).not.toHaveBeenCalled();
+      expect(host.textContent).not.toContain('Секретный А-99');
+      expect(host.textContent).not.toContain('340,50');
+      // Return to confirmed company home opens Company A cleanly.
+      host.querySelector<HTMLButtonElement>('[data-af-open-confirmed-home]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-scope-org]')?.getAttribute('data-af-scope-org')).toBe(ORG_A));
+      expect(router.currentRoute.value.fullPath).toBe('/');
+    } finally {
+      app.unmount();
+    }
+
+    // 2) Legacy server response WITHOUT orgId in shell: AuthEntryGate passes URL target ORG_B so screen DOC_A is still rejected.
+    const personaLegacy: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF]}),
+      activate: async () => {},
+      screen: async () => CHIEF_PAGE([DOC_A]),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected'); },
+    };
+    const router2 = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/:pathMatch(.*)*',
+        component: AuthEntryGate,
+        props: {
+          personaApi: personaLegacy,
+          probe: async () => ({status: 'authenticated', requestId: 'req_legacy', code: ''}),
+        },
+      }],
+    });
+    await router2.push(target);
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(RouterView).use(router2).use(themeplyPlugin, {storageKey: null});
+    app2.component('UButton', {template: '<button><slot/></button>'});
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.querySelector('[role="alert"]')?.textContent).toContain('не совпадает с выбранной областью'));
+      expect(host2.textContent).not.toContain('Секретный А-99');
+      expect(host2.textContent).not.toContain('340,50');
+    } finally {
+      app2.unmount();
+    }
+  });
+
+  it('does not resurrect a hidden document when a delayed write 403 arrives after a page 403', async () => {
+    const {DetailSplitDocWorkbench} = await import('../workbench/DetailSplitDocWorkbench');
+    let rejectWrite!: (err: Error) => void;
+    let screenCalls = 0;
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => {
+        screenCalls++;
+        throw await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403}));
+      },
+      search: async () => [],
+      post: () => new Promise((_, reject) => { rejectWrite = reject; }),
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: {...CHIEF_PAGE([DOC_A, {...DOC_A, id: 'doc_01J00000000000000000000098', number: 'Секретный А-98'}]), orgId: ORG_A},
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Секретный А-99'));
+      const postBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Post document'))!;
+      postBtn.click();
+      // Page fetch returns 403 first -> queue must clear.
+      await vi.waitFor(() => expect(screenCalls).toBe(1));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      expect(host.textContent).not.toContain('Секретный А-99');
+
+      // Delayed write 403 arrives second -> hidden document MUST NOT reappear, and stale pending entry is cleared.
+      rejectWrite(await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403})));
+      await nextTick();
+      await Promise.resolve();
+      expect(host.querySelector<HTMLInputElement>('#axf-doc_number')).toBeNull();
+      expect(host.textContent).not.toContain('Секретный А-99');
+      expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toBeNull();
+    } finally {
+      app.unmount();
+    }
+
+    // Reverse order: direct write 403 with no page 403 must also keep document hidden.
+    const apiDirect: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => ({...CHIEF_PAGE([DOC_A]), orgId: ORG_A}),
+      search: async () => [],
+      post: async () => {
+        throw await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403}));
+      },
+    };
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(DetailSplitDocWorkbench, {
+      page: {...CHIEF_PAGE([DOC_A]), orgId: ORG_A},
+      api: apiDirect,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Секретный А-99'));
+      const postBtn = [...host2.querySelectorAll('button')].find(b => b.textContent?.includes('Post document'))!;
+      postBtn.click();
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      expect(host2.textContent).not.toContain('Секретный А-99');
+    } finally {
+      app2.unmount();
+    }
+  });
+
+  it('preserves unsaved draft and reconciles pending command across AuthEntryGate 401 re-login in same org, clearing on other org', async () => {
+    const {clearAllStoredAttempts, saveStoredAttempts} = await import('../workbench/postAttempts');
+    const {clearAllDraftSnapshots} = await import('../transport/sessionDraftRecovery');
+    clearAllStoredAttempts();
+    clearAllDraftSnapshots();
+    let authedOrg = ORG_A;
+    let authed = true;
+    let postCalls = 0;
+    const personaApi: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: authedOrg}),
+      activate: async () => {},
+      screen: async () => ({
+        ...CHIEF_PAGE([]),
+        orgId: authedOrg,
+        queueCount: 0,
+        queueEmptyConfirmed: true,
+        queueComplete: true,
+        canCreateDraft: true,
+      }),
+      search: async () => [],
+      post: async () => {
+        postCalls++;
+        throw new Error('must not duplicate post on recovery');
+      },
+      reconcilePost: async () => ({
+        outcome: 'posted',
+        journalEntryId: 'jrn_01J00000000000000000000077',
+        cmdReceiptId: 'cmd_01J00000000000000000000077',
+      }),
+    };
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{
+        path: '/:pathMatch(.*)*',
+        component: AuthEntryGate,
+        props: {
+          personaApi,
+          probe: async () => authed
+            ? {status: 'authenticated', requestId: 'req_ok', code: '', orgId: authedOrg}
+            : {status: 'unauthenticated', requestId: 'req_401', code: 'aifina.auth.unauthenticated'},
+        },
+      }],
+    });
+    await router.push('/?filter=open');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(RouterView).use(router).use(themeplyPlugin, {storageKey: null});
+    app.component('UButton', {template: '<button><slot/></button>'});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+      await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')).toBeTruthy());
+      const numInput = host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!;
+      numInput.value = 'ЧЕРНОВИК-340';
+      numInput.dispatchEvent(new Event('input'));
+      await nextTick();
+
+      // Seed an uncertain post attempt for ORG_A.
+      saveStoredAttempts(ORG_A, {
+        [DOC_A.id]: {
+          docId: DOC_A.id,
+          orgId: ORG_A,
+          revision: 1,
+          idempotencyKey: 'idem-a-99',
+          cmdId: 'cmd_01J00000000000000000000001',
+          state: 'uncertain',
+          cmdReceiptId: '',
+          journalEntryId: null,
+          reason: 'Ответ потерян',
+          requestId: '',
+        },
+      });
+
+      // Trigger 401 expiry (not explicit logout) -> Shell MUST hide during login!
+      authed = false;
+      window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'expired'}}));
+      await vi.waitFor(() => expect(host.textContent).toContain('Вход в AiFina'));
+      expect(host.querySelector('header')).toBeNull();
+      expect(host.textContent).not.toContain('ЧЕРНОВИК-340');
+
+      // Re-login into the SAME org -> draft, route filter, and attempt reconciliation survive with 0 duplicate posts!
+      authed = true;
+      window.dispatchEvent(new Event('aifina:session-ready'));
+      await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('ЧЕРНОВИК-340'));
+      expect(router.currentRoute.value.fullPath).toBe('/?filter=open');
+      const checkBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Проверить результат'))!;
+      expect(checkBtn).toBeTruthy();
+      checkBtn.click();
+      await vi.waitFor(() => expect(host.textContent).toContain('jrn_01J00000000000000000000077'));
+      expect(postCalls).toBe(0);
+
+      // Now expire and re-login into Company B -> Company A's draft MUST NOT be visible in Company B!
+      authed = false;
+      window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'expired'}}));
+      await vi.waitFor(() => expect(host.textContent).toContain('Вход в AiFina'));
+      authedOrg = ORG_B;
+      authed = true;
+      window.dispatchEvent(new Event('aifina:session-ready'));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-scope-org]')?.getAttribute('data-af-scope-org')).toBe(ORG_B));
+      expect(host.textContent).not.toContain('ЧЕРНОВИК-340');
+      expect(host.textContent).not.toContain('jrn_01J00000000000000000000077');
+    } finally {
+      app.unmount();
+      clearAllStoredAttempts();
+      clearAllDraftSnapshots();
+    }
+  });
 });

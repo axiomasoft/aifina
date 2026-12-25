@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import {onBeforeUnmount, onMounted, ref, shallowRef} from 'vue';
 import {useRoute, useRouter} from 'vue-router';
-import {bff} from '../transport/bffClient';
+import {bff, classifyBffFailure, type BffFailureKind} from '../transport/bffClient';
 import {HttpProblem} from '../transport/http';
+import type {PersonaTransport} from './personaTransport';
 import Shell from '../Shell.vue';
 import {
   clearReturnTarget,
+  extractTargetOrg,
   probeActiveSession,
   resolveTargetForInstance,
   sanitizeReturnTarget,
@@ -14,12 +16,19 @@ import {
   type InstanceOption,
   type SessionProbeResult,
 } from '../transport/session';
+import {
+  clearAllDraftSnapshots,
+  clearOtherOrgDrafts,
+  consumeExpiredReturnTarget,
+  markSessionExpiredContext,
+} from '../transport/sessionDraftRecovery';
 
 const props = withDefaults(defineProps<{
   instances?: InstanceOption[];
   initialTarget?: string;
   loginUrl?: string;
   registerUrl?: string;
+  personaApi?: PersonaTransport;
   probe?: (signal?: AbortSignal) => Promise<SessionProbeResult>;
 }>(), {
   loginUrl: '',
@@ -32,18 +41,63 @@ const emit = defineEmits<{
   cancelSelection: [];
 }>();
 
+interface WriteWarning {
+  readonly kind: BffFailureKind;
+  readonly code: string;
+  readonly requestId: string;
+  readonly message: string;
+}
+
+function describeWriteFailure(kind: BffFailureKind, code: string): string {
+  if (kind === 'origin_misconfigured') {
+    return 'Ошибка настроек адреса (Origin/размещения). Чтение доступно, запись заблокирована. Верните согласованную конфигурацию и повторите подготовку записи.';
+  }
+  if (kind === 'csrf_rejected') {
+    return 'Не удалось подтвердить CSRF-защиту записи (неподтверждённый отказ проверки источника или токена). Чтение доступно, запись заблокирована.';
+  }
+  if (kind === 'permission_denied') {
+    return 'Недостаточно прав для подготовки записи. Чтение доступно.';
+  }
+  if (kind === 'unavailable') {
+    return 'Служба сеансов временно недоступна для подготовки записи. Чтение доступно.';
+  }
+  if (kind === 'protocol_error') {
+    return 'Получен некорректный ответ при подготовке записи. Чтение доступно.';
+  }
+  return `Не удалось подготовить запись (${code || kind}). Чтение доступно.`;
+}
+
 const route = useRoute();
 const router = useRouter();
-const state = ref<EntryState>('checking');
+const state = ref<EntryState | 'mismatch'>('checking');
 const errorCode = ref('');
 const requestId = ref('');
 const notice = ref('');
 const selected = shallowRef<InstanceOption | null>(null);
+const confirmedOrgId = ref('');
+const orgConfirmedByServer = ref(false);
+const mismatchedTargetOrg = ref('');
+const writeWarning = shallowRef<WriteWarning | null>(null);
+const retryWriteBusy = ref(false);
 const pendingTarget = ref('/');
 let abortController: AbortController | undefined;
 
 function currentTarget(): string {
   return sanitizeReturnTarget(props.initialTarget ?? route.fullPath);
+}
+
+function applyWriteWarningFromResult(result: SessionProbeResult) {
+  if (!result.writeFailureKind || result.writeFailureKind === 'aborted') {
+    writeWarning.value = null;
+    return;
+  }
+  const code = result.writeErrorCode ?? '';
+  writeWarning.value = {
+    kind: result.writeFailureKind,
+    code,
+    requestId: result.writeRequestId ?? '',
+    message: describeWriteFailure(result.writeFailureKind, code),
+  };
 }
 
 async function runCheck() {
@@ -54,6 +108,8 @@ async function runCheck() {
   errorCode.value = '';
   requestId.value = '';
   notice.value = '';
+  mismatchedTargetOrg.value = '';
+  writeWarning.value = null;
   pendingTarget.value = currentTarget();
 
   if (props.instances !== undefined) {
@@ -73,11 +129,40 @@ async function runCheck() {
   errorCode.value = result.code;
 
   if (result.status === 'authenticated') {
+    const targetOrg = extractTargetOrg(pendingTarget.value);
+    const serverOrg = result.orgId?.trim() ?? '';
+    if (serverOrg) {
+      if (targetOrg && targetOrg !== serverOrg) {
+        confirmedOrgId.value = serverOrg;
+        orgConfirmedByServer.value = true;
+        mismatchedTargetOrg.value = targetOrg;
+        notice.value = 'Ссылка относится к другой компании. Документ не открыт.';
+        state.value = 'mismatch';
+        return;
+      }
+      confirmedOrgId.value = serverOrg;
+      orgConfirmedByServer.value = true;
+      clearOtherOrgDrafts(serverOrg);
+    } else {
+      confirmedOrgId.value = targetOrg ?? '';
+      orgConfirmedByServer.value = false;
+      if (targetOrg) clearOtherOrgDrafts(targetOrg);
+    }
+    const restoredTarget = consumeExpiredReturnTarget(confirmedOrgId.value || undefined);
     clearReturnTarget();
+    if (restoredTarget && route.fullPath !== restoredTarget) {
+      await router.replace(restoredTarget);
+    }
+    applyWriteWarningFromResult(result);
     state.value = 'ready';
     return;
   }
   if (result.status === 'empty') {
+    if (result.orgId) {
+      confirmedOrgId.value = result.orgId;
+      orgConfirmedByServer.value = true;
+    }
+    applyWriteWarningFromResult(result);
     state.value = 'empty';
     return;
   }
@@ -87,6 +172,30 @@ async function runCheck() {
     return;
   }
   state.value = 'error';
+}
+
+async function retryWriteRestore() {
+  if (retryWriteBusy.value) return;
+  retryWriteBusy.value = true;
+  try {
+    await bff.restore();
+    writeWarning.value = null;
+  } catch (error) {
+    const kind = classifyBffFailure(error);
+    if (kind === 'reauth_required') {
+      return;
+    }
+    const code = error instanceof HttpProblem ? error.code : '';
+    const reqId = error instanceof HttpProblem ? error.requestId : '';
+    writeWarning.value = {
+      kind,
+      code,
+      requestId: reqId,
+      message: describeWriteFailure(kind, code),
+    };
+  } finally {
+    retryWriteBusy.value = false;
+  }
 }
 
 function startSignIn() {
@@ -106,6 +215,9 @@ async function chooseInstance(instance: InstanceOption) {
     return;
   }
   selected.value = instance;
+  confirmedOrgId.value = instance.orgId;
+  orgConfirmedByServer.value = true;
+  clearOtherOrgDrafts(instance.orgId);
   if (instance.empty) {
     clearReturnTarget();
     state.value = 'empty';
@@ -121,12 +233,25 @@ async function chooseInstance(instance: InstanceOption) {
   state.value = 'ready';
 }
 
+async function openConfirmedHome() {
+  notice.value = '';
+  mismatchedTargetOrg.value = '';
+  clearReturnTarget();
+  clearOtherOrgDrafts(confirmedOrgId.value || undefined);
+  await router.replace('/');
+  pendingTarget.value = '/';
+  state.value = 'ready';
+}
+
 async function openInstanceHome() {
   const instance = selected.value;
   if (!instance) return;
   const home = sanitizeReturnTarget(instance.homePath ?? '/');
   notice.value = '';
   clearReturnTarget();
+  confirmedOrgId.value = instance.orgId;
+  orgConfirmedByServer.value = true;
+  clearOtherOrgDrafts(instance.orgId);
   if (instance.empty) {
     state.value = 'empty';
     emit('selectInstance', instance, home);
@@ -156,14 +281,34 @@ function handleSessionReady() {
 }
 
 let channel: BroadcastChannel | undefined;
-function onExpired() {
-  if (state.value !== 'checking') endSession();
+function onExpired(event: Event) {
+  if (state.value === 'checking') return;
+  const detail = (event as CustomEvent<{reason?: string}>).detail;
+  if (detail?.reason === 'expired') {
+    const activeOrg = selected.value?.orgId ?? confirmedOrgId.value;
+    const savedPath = sanitizeReturnTarget(route.fullPath);
+    markSessionExpiredContext(activeOrg, savedPath);
+    saveReturnTarget(savedPath);
+    abortController?.abort();
+    bff.clear();
+    writeWarning.value = null;
+    errorCode.value = requestId.value = notice.value = '';
+    pendingTarget.value = savedPath;
+    state.value = 'login';
+    return;
+  }
+  endSession();
 }
 
 function endSession() {
   abortController?.abort();
   bff.clear();
+  clearAllDraftSnapshots();
   selected.value = null;
+  confirmedOrgId.value = '';
+  orgConfirmedByServer.value = false;
+  mismatchedTargetOrg.value = '';
+  writeWarning.value = null;
   pendingTarget.value = '/';
   clearReturnTarget();
   errorCode.value = requestId.value = notice.value = '';
@@ -174,7 +319,8 @@ async function logout() {
   if (!window.confirm('Выйти из AiFina? Несохранённые изменения будут потеряны.')) return;
   window.dispatchEvent(new Event('aifina:seat-release-requested'));
   const pending = bff.logout();
-  window.dispatchEvent(new Event('aifina:session-expired'));
+  clearAllDraftSnapshots();
+  window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'logout'}}));
   channel?.postMessage('logout');
   state.value = 'checking';
   try {
@@ -199,6 +345,10 @@ function onReturn(event: PageTransitionEvent) {
 function returnToCompanies() {
   abortController?.abort();
   selected.value = null;
+  confirmedOrgId.value = '';
+  orgConfirmedByServer.value = false;
+  mismatchedTargetOrg.value = '';
+  writeWarning.value = null;
   notice.value = '';
   errorCode.value = '';
   requestId.value = '';
@@ -215,12 +365,13 @@ onMounted(() => {
     channel.onmessage = (event: MessageEvent<unknown>) => {
       if (event.data === 'logout') {
         endSession();
-        window.dispatchEvent(new Event('aifina:session-expired'));
+        window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'logout'}}));
         return;
       }
       if (event.data && typeof event.data === 'object' && 'type' in event.data && event.data.type === 'scope-changed') {
         const nextOrgId = 'orgId' in event.data && typeof event.data.orgId === 'string' ? event.data.orgId : '';
-        if (!selected.value?.orgId || nextOrgId !== selected.value.orgId) {
+        const activeOrg = selected.value?.orgId ?? confirmedOrgId.value;
+        if (!activeOrg || nextOrgId !== activeOrg) {
           window.dispatchEvent(new CustomEvent('aifina:scope-changed', {detail: {orgId: nextOrgId}}));
         }
       }
@@ -243,8 +394,20 @@ onBeforeUnmount(() => {
 
 <template>
   <button v-if="state === 'ready'" type="button" @click="logout">Выйти</button>
-  <Shell v-if="state === 'ready'" :key="selected?.orgId ?? 'default'"
-    :org-id="selected?.orgId" :org-title="selected?.title"
+  <div v-if="state === 'ready' && writeWarning" role="alert" :data-af-write-blocked="writeWarning.kind" class="write-warning">
+    <p>
+      {{writeWarning.message}}
+      <template v-if="writeWarning.code"> ({{writeWarning.code}})</template>
+      <template v-if="writeWarning.requestId"> · Код обращения: {{writeWarning.requestId}}</template>
+    </p>
+    <button type="button" data-af-retry-write-restore :disabled="retryWriteBusy" @click="retryWriteRestore">
+      Повторить подготовку записи
+    </button>
+  </div>
+  <Shell v-if="state === 'ready'" :key="(selected?.orgId ?? confirmedOrgId) || 'default'"
+    :org-id="selected?.orgId ?? (confirmedOrgId || undefined)"
+    :org-title="selected?.title ?? (orgConfirmedByServer && confirmedOrgId ? confirmedOrgId : undefined)"
+    :persona-api="personaApi"
     :show-company-switch="Boolean(instances && instances.length > 1)"
     @return-to-companies="returnToCompanies" />
   <section v-else class="entry-gate" aria-label="Вход и выбор установки">
@@ -261,6 +424,22 @@ onBeforeUnmount(() => {
       <button v-if="loginUrl" type="button" @click="startSignIn">Войти через кабинет</button>
       <button v-else type="button" @click="runCheck">Проверить сеанс снова</button>
       <a v-if="registerUrl" :href="registerUrl">Нет аккаунта? Зарегистрироваться</a>
+    </template>
+
+    <template v-else-if="state === 'mismatch'">
+      <h1>Компания не совпадает</h1>
+      <p role="alert" data-af-org-mismatch="1">
+        {{notice || 'Ссылка относится к другой компании. Документ не открыт.'}}
+        <template v-if="mismatchedTargetOrg && confirmedOrgId">
+          (запрошена {{mismatchedTargetOrg}}, подтверждена {{confirmedOrgId}})
+        </template>
+      </p>
+      <div class="entry-actions">
+        <button type="button" data-af-open-confirmed-home @click="openConfirmedHome">
+          Открыть главную подтверждённой компании
+        </button>
+        <button type="button" @click="returnToCompanies">Вернуться к списку компаний</button>
+      </div>
     </template>
 
     <template v-else-if="state === 'select'">
@@ -312,4 +491,5 @@ onBeforeUnmount(() => {
 .instance-list { list-style: none; padding: 0; margin: 1rem 0; }
 .instance-list li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0; }
 .entry-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+.write-warning { padding: 0.75rem 1rem; margin: 0.5rem 0; border: 1px solid currentColor; }
 </style>

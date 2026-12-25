@@ -135,12 +135,104 @@ describe('W08 queue route recovery beyond the first page', () => {
     }
   });
 
-  it('shows non-blocking notice when requested deep-link doc is missing while keeping queue accessible', async () => {
-    window.history.replaceState(null, '', '/?doc=doc_01J00000000000000000000099');
+  it('reloads available queue preserving filter when missing D returns empty or neighbor, and handles 403 without substituting', async () => {
+    // Case 1: server returns empty drafts for after==D (where D > all available docs).
+    window.history.replaceState(null, '', '/?doc=doc_01J00000000000000000000099&filter=01');
+    const calls: string[] = [];
+    const apiEmpty: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async (_key, after = '') => {
+        calls.push(after);
+        if (after === '=doc_01J00000000000000000000099') {
+          return {orgId: ORG_A, screen: fixture.chiefAccountant as unknown as Page['screen'], drafts: []};
+        }
+        return makePage('');
+      },
+      search: async () => [DRAFTS[0]].filter(Boolean).map(d => ({id: d!.id, label: d!.number})),
+      post: async () => { throw new Error('unexpected'); },
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {api: apiEmpty, orgId: ORG_A});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).toContain('не найден в доступной очереди'));
+      expect(calls).toEqual(['=doc_01J00000000000000000000099', '']);
+      expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-01');
+      expect(window.location.search).toContain('filter=01');
+    } finally {
+      app.unmount();
+    }
+
+    // Case 2: server returns neighboring doc (id > D) instead of exact D -> reload base queue and do NOT pretend neighbor is D.
+    calls.length = 0;
+    window.history.replaceState(null, '', '/?doc=doc_01J00000000000000000000004&filter=04');
+    const apiNeighbor: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async (_key, after = '') => {
+        calls.push(after);
+        if (after === '=doc_01J00000000000000000000004') {
+          return {orgId: ORG_A, screen: fixture.chiefAccountant as unknown as Page['screen'], drafts: [DRAFTS[4]!]};
+        }
+        return makePage('');
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected'); },
+    };
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(AfPersonaShell, {api: apiNeighbor, orgId: ORG_A});
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.querySelector('[role="status"]')?.textContent).toContain('doc_01J00000000000000000000004 не найден'));
+      expect(calls).toEqual(['=doc_01J00000000000000000000004', '']);
+      expect(host2.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-01');
+      expect(window.location.search).toContain('filter=04');
+    } finally {
+      app2.unmount();
+    }
+
+    // Case 3: server returns 403 for requested D -> clears view and shows refusal without substituting neighbor.
+    window.history.replaceState(null, '', '/?doc=doc_01J00000000000000000000005');
+    const api403: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async (_key, after = '') => {
+        if (after === '=doc_01J00000000000000000000005') {
+          throw await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403}));
+        }
+        return makePage('');
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected'); },
+    };
+    const host3 = document.createElement('div');
+    document.body.append(host3);
+    const app3 = createApp(AfPersonaShell, {api: api403, orgId: ORG_A});
+    app3.mount(host3);
+    try {
+      await vi.waitFor(() => expect(host3.querySelector('[role="alert"]')?.textContent).toContain('aifina.auth.permission_denied'));
+      expect(host3.textContent).not.toContain('Счёт А-01');
+      expect(host3.textContent).not.toContain('Счёт А-05');
+    } finally {
+      app3.unmount();
+    }
+  });
+
+  it('safely ignores malformed percent-encoding in queue URLs without crashing shell startup', async () => {
+    expect(readQueueRoute('', '/docs/primary/%')).toEqual({docId: '', filter: ''});
+    expect(readQueueRoute('', '/docs/primary/%E0%A4%A')).toEqual({docId: '', filter: ''});
+    window.history.replaceState(null, '', '/docs/primary/%');
+    const screenCalls: string[] = [];
     const api: PersonaTransport = {
       shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
       activate: async () => {},
-      screen: async () => makePage(''),
+      screen: async (_key, after = '') => {
+        screenCalls.push(after);
+        return makePage(after);
+      },
       search: async () => [],
       post: async () => { throw new Error('unexpected'); },
     };
@@ -149,10 +241,22 @@ describe('W08 queue route recovery beyond the first page', () => {
     const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
     app.mount(host);
     try {
-      await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).toContain('не найден в доступной очереди'));
-      expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-01');
+      await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-01'));
+      expect(screenCalls).toEqual(['']);
     } finally {
       app.unmount();
+    }
+
+    // Subsequent valid deep link works normally.
+    window.history.replaceState(null, '', `/?doc=${DOC_BEYOND_PAGE1.id}&filter=05`);
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-05'));
+    } finally {
+      app2.unmount();
     }
   });
 

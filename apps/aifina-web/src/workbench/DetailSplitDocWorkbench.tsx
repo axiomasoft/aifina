@@ -44,6 +44,11 @@ import {
   type PostAttempt,
 } from './postAttempts';
 import {
+  clearAllDraftSnapshots,
+  consumeUnsavedReceiptSnapshot,
+  saveUnsavedReceiptSnapshot,
+} from '../transport/sessionDraftRecovery';
+import {
   canCreateReceipt,
   classifyReadError,
   countBlockingAttempts,
@@ -151,8 +156,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [canCreateFlagRef,setCanCreateFlag]=state<boolean|undefined>(props.page.canCreateDraft);
   const [asOfRef,setAsOf]=state<string>(props.page.asOf ?? props.page.freshness ?? (Array.isArray(props.page.drafts) ? new Date().toISOString() : ''));
   const [hasDraftsArrayRef,setHasDraftsArray]=state<boolean>(Array.isArray(props.page.drafts));
-  const [unsavedOpenRef,setUnsavedOpen]=state(false);
-  const [unsavedDraftRef,setUnsavedDraft]=state<UnsavedReceiptDraft>(createEmptyReceiptDraft());
+  const restoredUnsaved = consumeUnsavedReceiptSnapshot(props.orgId??'');
+  const [unsavedOpenRef,setUnsavedOpen]=state(Boolean(restoredUnsaved));
+  const [unsavedDraftRef,setUnsavedDraft]=state<UnsavedReceiptDraft>(restoredUnsaved ?? createEmptyReceiptDraft());
   const [unsavedLookupRef,setUnsavedLookup]=state(false);
   const [unsavedFocusedLineIdRef,setUnsavedFocusedLineId]=state('');
   const [unsavedLineErrorsRef,setUnsavedLineErrors]=state<Record<string,string>>({});
@@ -179,6 +185,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [seatConfirmRef,setSeatConfirm]=state(false);
   const [seatNoticeRef,setSeatNotice]=state('');
   const chord=shallowRef(false),searchEpoch=shallowRef(0),queueEpoch=shallowRef(0);
+  let accessEpoch=0;
   const userSelectedDocRef=shallowRef(Boolean(readQueueRoute().docId));
   const sent=shallowRef(new Set<string>(Object.keys(initialAttempts))),host=shallowRef<HTMLElement|null>(null);
   const attemptDrafts = new Map<string,Draft>();
@@ -205,6 +212,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   function clearScopedData(clearUnsaved:boolean){
     ++queueEpoch.value;
     ++searchEpoch.value;
+    if(clearUnsaved)++accessEpoch;
     userSelectedDocRef.value=false;
     setQueue([]);
     setItems([]);
@@ -255,11 +263,36 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(!disposed){setSeatConfirm(false);setSeatNotice('');}
   }
   const onReleaseEvent = () => releaseSeat();
-  const onSessionExpired = () => {
+  const onSessionExpired = (event:Event) => {
+    const reason = (event as CustomEvent<{reason?:string}>).detail?.reason;
+    if(reason==='expired'){
+      if(hasUnsavedContent(unsavedDraftRef.value)){
+        saveUnsavedReceiptSnapshot(props.orgId??'', unsavedDraftRef.value);
+      }
+      releaseSeat();
+      if(!disposed){
+        ++accessEpoch;
+        ++supplierEpoch.value;
+        attemptDrafts.clear();
+        rejectedPostKeys.clear();
+        sent.value = new Set();
+        setAttempts({});
+        setSelectedResult('');
+        setLineErrors({});
+        setDirtyDraftIds({});
+        clearScopedData(true);
+        setError('');
+        setErrorKind('auth');
+        setLastFailedOp(null);
+      }
+      return;
+    }
+    clearAllDraftSnapshots();
     clearAllStoredAttempts();
     clearAllStoredSupplierAttempts();
     releaseSeat();
     if(!disposed){
+      ++accessEpoch;
       ++supplierEpoch.value;
       attemptDrafts.clear();
       rejectedPostKeys.clear();
@@ -1289,6 +1322,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(targetId)focusLineById(targetId);
   }
   function restoreDraftToQueue(draft:Draft){
+    if(disposed || errorKindRef.value==='auth' || (props.orgId && draft.orgId && draft.orgId!==props.orgId))return;
     setQueue(q=>[draft,...q.filter(d=>d.id!==draft.id)].slice(0,3));
     setSelectedId(draft.id);
     setHighlightedId(draft.id);
@@ -1473,9 +1507,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setLookup(false);host.value?.focus();
     const tail = queueRef.value.at(-1);
     if(tail)void fetchPage(tail.id,false);
+    const sentAccessEpoch = accessEpoch;
+    const sentOrg = props.orgId;
     const requestPromise = grant ? api.post(draft, grant) : api.post(draft);
     void requestPromise.then(ack=>{
-      if(disposed)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth')return;
       if(isValidPostReceipt(draft, ack)){
         attemptDrafts.delete(draft.id);
         clearDocEditState(draft.id);
@@ -1500,7 +1536,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         markUncertain(draft, 'Получена неполная или несогласованная квитанция. Сверьте результат перед повтором.');
       }
     }).catch(e=>{
-      if(disposed)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth'){
+        if(!disposed && props.orgId===sentOrg && isDefinitivePostRejection(e) && isAuthProblem(e)){
+          clearAttempt(draft.id);
+        }
+        return;
+      }
       if(seatManager && isSeatError(e)){
         clearAttempt(draft.id);
         void seatManager.handleWriteProblem(e);
@@ -1511,6 +1552,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       if(isDefinitivePostRejection(e)){
         clearAttempt(draft.id);
+        const ref = e instanceof PersonaProblem && e.requestId ? ` · Код обращения: ${e.requestId}` : '';
+        if(isAuthProblem(e)){
+          clearScopedData(true);
+          setErrorKind('auth');
+          setError(`Недостаточно прав для проведения (${e instanceof PersonaProblem ? (e.code||'HTTP 403') : 'HTTP 403'})${ref}.`);
+          setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
+          return;
+        }
         const fieldErrors = extractLineFieldErrors(e);
         const fieldErrKeys = Object.keys(fieldErrors);
         if(fieldErrKeys.length > 0){
@@ -1518,12 +1567,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           setDirtyDraftIds(prev=>prev[draft.id]?prev:{...prev, [draft.id]:true});
           rejectedPostKeys.set(draft.id, draft.idempotencyKey);
         }
-        const ref = e instanceof PersonaProblem && e.requestId ? ` · Код обращения: ${e.requestId}` : '';
         const msg = e instanceof PersonaProblem && e.status===409
           ? `Конфликт редакции документа (${e.code||'HTTP 409'})${ref}. Обновите черновик перед повтором.`
-          : e instanceof PersonaProblem && e.status===403
-            ? `Недостаточно прав для проведения (${e.code||'HTTP 403'})${ref}.`
-            : `${String(e)}${ref}`;
+          : `${String(e)}${ref}`;
         setError(msg);
         setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
         restoreDraftToQueue(draft);
