@@ -3,7 +3,10 @@
 library;
 
 import 'dart:async';
+import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io' show IOException;
+
+import 'package:crypto/crypto.dart' show sha256;
 
 import '../transport/aifina_transport.dart';
 
@@ -640,4 +643,87 @@ List<PersonaJson> extractQueueDrafts(PersonaJson payload) {
   final raw = payload['drafts'];
   if (raw is List<Object?>) return raw.whereType<PersonaJson>().toList(growable: false);
   return const <PersonaJson>[];
+}
+
+PersonaJson cloneWorkbenchJson(PersonaJson value) =>
+    jsonDecode(jsonEncode(value)) as PersonaJson;
+
+String _canonicalJcsValue(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    final buf = StringBuffer('{');
+    for (var i = 0; i < keys.length; i++) {
+      if (i > 0) buf.write(',');
+      buf
+        ..write(jsonEncode(keys[i]))
+        ..write(':')
+        ..write(_canonicalJcsValue(value[keys[i]]));
+    }
+    buf.write('}');
+    return buf.toString();
+  }
+  if (value is List) {
+    final buf = StringBuffer('[');
+    for (var i = 0; i < value.length; i++) {
+      if (i > 0) buf.write(',');
+      buf.write(_canonicalJcsValue(value[i]));
+    }
+    buf.write(']');
+    return buf.toString();
+  }
+  return jsonEncode(value);
+}
+
+/// Canonical `urn:sha256:...` binding matching Rust `PostBinding::new`
+/// (`crates/aifina-docs/src/workbench.rs:193`):
+/// `jcs_sha256_hex(&("docs.post_primary", org, key, body_jcs))`.
+String postAttemptRequestInstance({
+  required String orgId,
+  required String idempotencyKey,
+  required String docId,
+  required Object? expectedDraftRevision,
+  required Object? resources,
+}) {
+  final bodyJcs = _canonicalJcsValue(<String, Object?>{
+    'docId': docId,
+    'expectedDraftRevision': expectedDraftRevision,
+    'resources': resources ?? const <String, Object?>{},
+  });
+  final tupleJcs = _canonicalJcsValue(<Object?>[
+    'docs.post_primary',
+    orgId,
+    idempotencyKey,
+    bodyJcs,
+  ]);
+  return 'urn:sha256:${sha256.convert(utf8.encode(tupleJcs))}';
+}
+
+/// Holds chief workbench sent/posted/retired/rejected-draft state outside the
+/// disposable [DetailSplitDocWorkbench] widget across close, resize, and recreate.
+final class ChiefWorkbenchSessionState {
+  int epoch = 0;
+  int admissionEpoch = 0;
+  final Set<String> sentIds = <String>{};
+  final Set<String> postedIds = <String>{};
+  final Map<String, Set<String>> retiredKeysByDoc = <String, Set<String>>{};
+  final Set<String> needsFreshAttempt = <String>{};
+  final Map<String, PersonaJson> rejectedDraftsByDoc = <String, PersonaJson>{};
+  final Map<String, Map<String, String>> lineErrorsByDoc = <String, Map<String, String>>{};
+
+  void revokeAdmission() {
+    admissionEpoch++;
+    rejectedDraftsByDoc.clear();
+    lineErrorsByDoc.clear();
+  }
+
+  void clear() {
+    epoch++;
+    admissionEpoch++;
+    sentIds.clear();
+    postedIds.clear();
+    retiredKeysByDoc.clear();
+    needsFreshAttempt.clear();
+    rejectedDraftsByDoc.clear();
+    lineErrorsByDoc.clear();
+  }
 }

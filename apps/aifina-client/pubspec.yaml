@@ -25,6 +25,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   ulid: ^2.2.0
+  crypto: ^3.0.8
   flutter:
     sdk: flutter
   aifina_contracts: any

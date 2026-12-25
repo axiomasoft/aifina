@@ -471,6 +471,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, OwnerDayDrilldownTarget?> _roleDayTargets = <String, OwnerDayDrilldownTarget?>{};
   final Map<String, List<OwnerNavBackEntry>> _roleBackStacks = <String, List<OwnerNavBackEntry>>{};
   final Set<String> _chiefSentIds = <String>{};
+  final ChiefWorkbenchSessionState _chiefSession = ChiefWorkbenchSessionState();
   PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
@@ -1503,6 +1504,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _roleDayTargets.clear();
     _roleBackStacks.clear();
     _chiefSentIds.clear();
+    _chiefSession.clear();
     _pendingRoleSwitch = null;
     _showAllowedWorkspaces = false;
     _switchSaving = false;
@@ -4010,6 +4012,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 preferredDocId:
                     _palettePreferredDocId.isNotEmpty ? _palettePreferredDocId : null,
                 knownSentIds: _chiefSentIds,
+                sessionState: _chiefSession,
                 onSentIdAdded: (id) => _chiefSentIds.add(id),
                 onSentIdRemoved: (id) => _chiefSentIds.remove(id),
                 bookmark: (id) {

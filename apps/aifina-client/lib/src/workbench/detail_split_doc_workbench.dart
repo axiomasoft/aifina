@@ -10,6 +10,8 @@ import 'queue_helpers.dart';
 import 'supplier_picker.dart';
 import 'unsaved_receipt_form.dart';
 
+export 'queue_helpers.dart' show ChiefWorkbenchSessionState, postAttemptRequestInstance;
+
 enum _PostAttemptStatus { pending, uncertain, posted }
 
 final class _PostAttempt {
@@ -137,6 +139,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.preferredDocId,
     this.onFilterChange,
     this.knownSentIds = const <String>{},
+    this.sessionState,
     this.onSentIdAdded,
     this.onSentIdRemoved,
   });
@@ -153,6 +156,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final String? preferredDocId;
   final ValueChanged<String>? onFilterChange;
   final Set<String> knownSentIds;
+  final ChiefWorkbenchSessionState? sessionState;
   final ValueChanged<String>? onSentIdAdded;
   final ValueChanged<String>? onSentIdRemoved;
 
@@ -161,8 +165,10 @@ class DetailSplitDocWorkbench extends StatefulWidget {
 }
 
 class _Workbench extends State<DetailSplitDocWorkbench> {
+  final ChiefWorkbenchSessionState _localSession = ChiefWorkbenchSessionState();
+  ChiefWorkbenchSessionState get _session => widget.sessionState ?? _localSession;
   late List<PersonaJson> queue;
-  final sent = <String>{};
+  Set<String> get sent => _session.sentIds;
   final statuses = <String, String>{};
   final attempts = <String, _PostAttempt>{};
   final host = FocusNode(), date = FocusNode(), number = FocusNode();
@@ -188,9 +194,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   final _tsvOpenByDocRev = <String, bool>{};
   final _tsvTextByDocRev = <String, String>{};
   final _dirtyDraftIds = <String>{};
-  final _lineErrors = <String, Map<String, String>>{};
-  final _retiredKeysByDoc = <String, Set<String>>{};
-  final _needsFreshAttempt = <String>{};
+  Map<String, Map<String, String>> get _lineErrors => _session.lineErrorsByDoc;
+  Map<String, Set<String>> get _retiredKeysByDoc => _session.retiredKeysByDoc;
+  Set<String> get _needsFreshAttempt => _session.needsFreshAttempt;
   final _refreshingAttempt = <String>{};
   bool loading = false, unsavedOpen = false, hasDraftsArray = false;
   bool supplierPickerOpen = false;
@@ -286,12 +292,54 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
   }
 
-  bool _isDefinitiveFieldRejection(Object failure) =>
-      failure is ProblemDetails &&
-      failure.status == 422 &&
-      failure.code == 'aifina.validation.invalid_payload' &&
-      !failure.retryable &&
-      failure.fieldErrors.isNotEmpty;
+  bool _isDefinitiveFieldRejection(
+    Object failure, {
+    required PersonaJson snapshot,
+    required String expectedInstance,
+  }) {
+    if (failure is! ProblemDetails ||
+        failure.status != 422 ||
+        failure.code != 'aifina.validation.invalid_payload' ||
+        failure.retryable ||
+        failure.fieldErrors.isEmpty) {
+      return false;
+    }
+    final instance = failure.instance.trim();
+    if (instance.isEmpty || instance != expectedInstance) {
+      return false;
+    }
+    final lineIds = draftLinesOf(snapshot)
+        .map((line) => (line['id'] as String?) ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    var matchedTarget = false;
+    for (final v in failure.fieldErrors) {
+      final ptr = v.fieldPointer.trim();
+      if (ptr == '/resources') {
+        matchedTarget = true;
+      } else if (ptr.startsWith('/resources/')) {
+        final lineId = ptr.substring('/resources/'.length);
+        if (lineId.isEmpty || lineId.contains('/') || !lineIds.contains(lineId)) {
+          return false;
+        }
+        matchedTarget = true;
+      } else {
+        return false;
+      }
+    }
+    return matchedTarget;
+  }
+
+  void _revokeAdmission(String message, {Object? failure}) {
+    _session.revokeAdmission();
+    ++queueEpoch;
+    ++searchEpoch;
+    loading = false;
+    _clearScopedData(clearUnsaved: true);
+    errorKind = QueueErrorKind.auth;
+    errorSupportRef = failure == null ? '' : safeQueueSupportRef(failure);
+    error = message;
+  }
 
   bool _isIdempotencyConflict(Object failure) =>
       failure is ProblemDetails &&
@@ -305,22 +353,24 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   }) async {
     if (!_refreshingAttempt.add(docId)) return false;
     final org = widget.orgId;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     final expectedRev = draft['revision'];
     final startEpoch = queueEpoch;
     final retired = _retiredKeysByDoc[docId] ?? const <String>{};
     try {
       final data = await widget.api.load('studio.chief_workbench', '=$docId');
-      if (!mounted || widget.orgId != org || queueEpoch != startEpoch) return false;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return false;
       if (!matchesExpectedOrg(data, org)) {
-        ++queueEpoch;
-        ++searchEpoch;
+        if (_session.admissionEpoch != startAdmissionEpoch) return false;
         setState(() {
-          _clearScopedData(clearUnsaved: true);
-          errorKind = QueueErrorKind.auth;
-          error = 'Контекст компании не совпадает с выбранной областью. Документ закрыт.';
+          _revokeAdmission(
+            'Контекст компании не совпадает с выбранной областью. Документ закрыт.',
+          );
         });
         return false;
       }
+      if (queueEpoch != startEpoch || _session.admissionEpoch != startAdmissionEpoch) return false;
       final fresh = extractQueueDrafts(data)
           .where((item) => item['id'] == docId && item['revision'] == expectedRev)
           .firstOrNull;
@@ -331,24 +381,27 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       if (newCmd.isEmpty || candidateKey.isEmpty || retired.contains(candidateKey)) {
         return false;
       }
-      if (!mounted || widget.orgId != org || queueEpoch != startEpoch) return false;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          queueEpoch != startEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return false;
+      }
       final idx = queue.indexWhere((item) => item['id'] == docId && item['revision'] == expectedRev);
       if (idx < 0) return false;
       setState(() {
         queue[idx] = {...queue[idx], 'cmdId': newCmd, 'idempotencyKey': candidateKey};
         _needsFreshAttempt.remove(docId);
+        _session.rejectedDraftsByDoc.remove(docId);
       });
       return true;
     } catch (e) {
-      if (!mounted || widget.orgId != org || queueEpoch != startEpoch) return false;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return false;
       if (classifyQueueError(e) == QueueErrorKind.auth) {
-        ++queueEpoch;
-        ++searchEpoch;
+        if (_session.admissionEpoch != startAdmissionEpoch) return false;
         setState(() {
-          _clearScopedData(clearUnsaved: true);
-          errorKind = QueueErrorKind.auth;
-          errorSupportRef = safeQueueSupportRef(e);
-          error = describeQueueError(e);
+          _revokeAdmission(describeQueueError(e), failure: e);
         });
       }
       return false;
@@ -617,14 +670,22 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _syncMeta(page);
     queue = extractQueueDrafts(page).where((d) {
       final id = d['id'];
-      if (id is String && sent.contains(id)) return false;
+      if (id is String && (sent.contains(id) || _session.postedIds.contains(id))) return false;
       if (id is String && attempts.containsKey(id)) return false;
       return widget.orgId == null || widget.orgId!.isEmpty || d['orgId'] == null || d['orgId'] == widget.orgId;
     }).map((d) {
+      final id = d['id'];
       final saved = previous
           .where((v) => v['id'] == d['id'] && v['orgId'] == d['orgId'] && v['revision'] == d['revision'])
           .firstOrNull;
-      return mergeDraftResources(d, saved);
+      final recovered = saved ??
+          (id is String ? _session.rejectedDraftsByDoc[id] : null);
+      if (recovered != null &&
+          recovered['orgId'] == d['orgId'] &&
+          recovered['revision'] == d['revision']) {
+        return mergeDraftResources(cloneWorkbenchJson(d), cloneWorkbenchJson(recovered));
+      }
+      return cloneWorkbenchJson(d);
     }).toList();
     if (queue.isNotEmpty) {
       final preferred = widget.preferredDocId?.trim() ?? '';
@@ -670,7 +731,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       ++_orgEpoch;
       ++queueEpoch;
       ++searchEpoch;
-      sent.clear();
+      _session.clear();
       statuses.clear();
       attempts.clear();
       historyBack.clear();
@@ -981,10 +1042,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   void _handleReadError(Object failure, _FailedQueueOp op) {
     final kind = classifyQueueError(failure);
     if (kind == QueueErrorKind.auth) {
-      ++queueEpoch;
-      ++searchEpoch;
-      loading = false;
-      _clearScopedData(clearUnsaved: true);
+      _revokeAdmission(describeQueueError(failure), failure: failure);
+      lastFailedOp = op;
+      return;
     }
     errorKind = kind;
     errorSupportRef = safeQueueSupportRef(failure);
@@ -997,20 +1057,22 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     if (_filterController.text != q) _filterController.text = q;
     if (syncRoute) widget.onFilterChange?.call(q);
     final epoch = ++searchEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     final org = widget.orgId;
     try {
       final r = await widget.api.load('studio.palette', q);
-      if (!mounted || epoch != searchEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       if (!matchesExpectedOrg(r, org)) {
-        ++queueEpoch;
-        ++searchEpoch;
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() {
-          _clearScopedData(clearUnsaved: true);
-          errorKind = QueueErrorKind.auth;
-          error = 'Контекст компании не совпадает с выбранной областью. Поиск очищен.';
+          _revokeAdmission(
+            'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+          );
         });
         return;
       }
+      if (epoch != searchEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       setState(() {
         results = (r['items'] as List<Object?>? ?? const <Object?>[])
             .whereType<PersonaJson>()
@@ -1025,7 +1087,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
       });
     } catch (e) {
-      if (!mounted || epoch != searchEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() => _handleReadError(e, _FailedSearch(q)));
+        return;
+      }
+      if (epoch != searchEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       setState(() => _handleReadError(e, _FailedSearch(q)));
     }
   }
@@ -1036,6 +1104,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     bool pushHistory = true,
   }) async {
     final epoch = ++queueEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     final org = widget.orgId;
     final prevRoute = QueueRouteState(docId: inDetailView ? selectedId : '', filter: filter);
     setState(() {
@@ -1048,18 +1118,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     });
     try {
       final data = await widget.api.load('studio.chief_workbench', '=$docId');
-      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       if (!matchesExpectedOrg(data, org)) {
-        ++queueEpoch;
-        ++searchEpoch;
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() {
-          loading = false;
-          _clearScopedData(clearUnsaved: true);
-          errorKind = QueueErrorKind.auth;
-          error = 'Контекст компании не совпадает с выбранной областью. Документ не открыт.';
+          _revokeAdmission(
+            'Контекст компании не совпадает с выбранной областью. Документ не открыт.',
+          );
         });
         return;
       }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       final incoming = extractQueueDrafts(data);
       final found = incoming.where((d) => d['id'] == docId).firstOrNull;
       if (found == null) {
@@ -1162,7 +1231,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         target.requestFocus();
       });
     } catch (e) {
-      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() => _handleReadError(e, _FailedOpen(docId, label)));
+        return;
+      }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       setState(() => _handleReadError(e, _FailedOpen(docId, label)));
     } finally {
       if (mounted && epoch == queueEpoch) setState(() => loading = false);
@@ -1171,6 +1246,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   Future<void> refreshQueue() async {
     final epoch = ++queueEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     final org = widget.orgId;
     final prevOpenId = inDetailView ? selectedId : '';
     final prevOpenDraft = prevOpenId.isEmpty
@@ -1186,18 +1263,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     });
     try {
       final data = await widget.api.load('studio.chief_workbench', '');
-      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       if (!matchesExpectedOrg(data, org)) {
-        ++queueEpoch;
-        ++searchEpoch;
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() {
-          loading = false;
-          _clearScopedData(clearUnsaved: true);
-          errorKind = QueueErrorKind.auth;
-          error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+          _revokeAdmission(
+            'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+          );
         });
         return;
       }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       final incoming = extractQueueDrafts(data);
       final nextQueue = incoming
           .where((d) => !sent.contains(d['id']) && !attempts.containsKey(d['id']))
@@ -1259,7 +1335,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         });
       }
     } catch (e) {
-      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() => _handleReadError(e, const _FailedRefresh()));
+        return;
+      }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       setState(() => _handleReadError(e, const _FailedRefresh()));
     } finally {
       if (mounted && epoch == queueEpoch) setState(() => loading = false);
@@ -1268,20 +1350,37 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   Future<void> fetch(String after, bool replace) async {
     final epoch = ++queueEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     final org = widget.orgId;
     try {
       final r = await widget.api.load('studio.chief_workbench', after);
-      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
-      if (!matchesExpectedOrg(r, org)) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!matchesExpectedOrg(r, org)) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() {
+          _revokeAdmission(
+            'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+          );
+        });
+        return;
+      }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       setState(() {
         if (replace) queue.clear();
-        final seen = {...sent, ...queue.map((d) => d['id'])};
+        final seen = {...sent, ..._session.postedIds, ...queue.map((d) => d['id'])};
         queue.addAll(
           extractQueueDrafts(r).where((d) => seen.add(d['id'])).take((3 - queue.length).clamp(0, 3)),
         );
       });
     } catch (e) {
-      if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() => _handleReadError(e, const _FailedRefresh()));
+        return;
+      }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
       setState(() => _handleReadError(e, const _FailedRefresh()));
     }
   }
@@ -1366,9 +1465,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   Future<void> post() async {
     var d = _currentDraft;
-    if (d == null || !canPost) return;
+    if (d == null || !canPost || errorKind == QueueErrorKind.auth) return;
     final id = d['id'] as String;
-    if (attempts.containsKey(id)) return;
+    if (attempts.containsKey(id) || _session.postedIds.contains(id)) return;
     final currentKey = draftAttemptKey(d);
     final retired = _retiredKeysByDoc[id] ?? const <String>{};
     final expectedRev = d['revision'];
@@ -1387,12 +1486,23 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       }
     }
     if (!sent.add(id)) return;
+    final session = _session;
+    final startSessionEpoch = session.epoch;
+    final startAdmissionEpoch = session.admissionEpoch;
+    final onSentIdRemoved = widget.onSentIdRemoved;
     widget.onSentIdAdded?.call(id);
     final attemptKey = draftAttemptKey(d);
     final last = queue.last['id'] as String;
     final org = widget.orgId;
     final startOrgEpoch = _orgEpoch;
-    final snapshot = d;
+    final snapshot = cloneWorkbenchJson(d);
+    final expectedInstance = postAttemptRequestInstance(
+      orgId: (snapshot['orgId'] as String?) ?? org ?? '',
+      idempotencyKey: attemptKey,
+      docId: id,
+      expectedDraftRevision: snapshot['revision'],
+      resources: snapshot['resources'],
+    );
     setState(() {
       queue.removeWhere((item) => item['id'] == id);
       statuses[id] = 'PENDING_SERVER_ACK';
@@ -1412,13 +1522,26 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     unawaited(fetch(last, false));
     try {
       final ack = await widget.api.postDraft(snapshot);
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (session.epoch != startSessionEpoch) return;
       final ackOrg = ack['orgId'];
       final foreignOrg = ackOrg is String &&
           ackOrg.isNotEmpty &&
           org != null &&
           org.isNotEmpty &&
           ackOrg != org;
+      if (!foreignOrg && isValidQueuePostReceipt(ack, id)) {
+        session.postedIds.add(id);
+        session.retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
+        session.rejectedDraftsByDoc.remove(id);
+        session.lineErrorsByDoc.remove(id);
+        session.needsFreshAttempt.remove(id);
+      }
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (foreignOrg || !isValidQueuePostReceipt(ack, id)) {
         setState(() {
           errorKind = QueueErrorKind.other;
@@ -1453,16 +1576,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         );
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (session.epoch != startSessionEpoch) return;
       final kind = classifyQueueError(e);
       if (kind == QueueErrorKind.auth) {
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
         setState(() {
-          ++queueEpoch;
-          ++searchEpoch;
-          _clearScopedData(clearUnsaved: true);
-          errorKind = QueueErrorKind.auth;
-          errorSupportRef = safeQueueSupportRef(e);
-          error = describeQueueError(e);
+          _revokeAdmission(describeQueueError(e), failure: e);
           attempts[id] = _PostAttempt(
             status: _PostAttemptStatus.uncertain,
             attemptKey: attemptKey,
@@ -1478,6 +1602,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           kind == QueueErrorKind.delayed ||
           kind == QueueErrorKind.server ||
           _isIdempotencyConflict(e)) {
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
         final isConflict = _isIdempotencyConflict(e);
         setState(() {
           errorKind = isConflict ? QueueErrorKind.other : kind;
@@ -1498,8 +1628,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         });
         return;
       }
-      final definitive = _isDefinitiveFieldRejection(e);
+      final definitive = _isDefinitiveFieldRejection(
+        e,
+        snapshot: snapshot,
+        expectedInstance: expectedInstance,
+      );
       if (!definitive) {
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
         setState(() {
           errorKind = QueueErrorKind.other;
           errorSupportRef = safeQueueSupportRef(e);
@@ -1517,22 +1657,35 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       }
       final fieldErrs = _extractLineFieldErrors(e);
       final rotatedDraft = <String, Object?>{
-        ...snapshot,
+        ...cloneWorkbenchJson(snapshot),
         'cmdId': '',
         'idempotencyKey': '',
       };
-      setState(() {
-        if (fieldErrs.isNotEmpty) {
-          _lineErrors[id] = fieldErrs;
+      // Always persist the rejection outcome outside the disposable widget so
+      // close-before-response cannot strand the document in sentIds or lose edits.
+      session.sentIds.remove(id);
+      onSentIdRemoved?.call(id);
+      session.retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
+      session.needsFreshAttempt.add(id);
+      if (session.admissionEpoch != startAdmissionEpoch) {
+        // Scope was revoked while this request was in flight: never restore data
+        // or re-enable posting before a newly admitted read, and clear the stale
+        // pending attempt marker so a future re-admission can show the doc cleanly.
+        if (mounted && widget.orgId == org && _orgEpoch == startOrgEpoch) {
+          attempts.remove(id);
         }
+        return;
+      }
+      session.rejectedDraftsByDoc[id] = cloneWorkbenchJson(rotatedDraft);
+      if (fieldErrs.isNotEmpty) {
+        session.lineErrorsByDoc[id] = Map<String, String>.from(fieldErrs);
+      }
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      setState(() {
         error = e.toString();
         errorKind = QueueErrorKind.other;
         if (statuses[id] == 'PENDING_SERVER_ACK') {
-          sent.remove(id);
-          widget.onSentIdRemoved?.call(id);
           attempts.remove(id);
-          _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
-          _needsFreshAttempt.add(id);
           statuses[id] = 'Posting failed';
           queue = [rotatedDraft, ...queue.where((item) => item['id'] != id)].take(3).toList();
           selectedId = id;

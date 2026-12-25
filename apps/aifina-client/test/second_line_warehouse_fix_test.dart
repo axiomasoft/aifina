@@ -252,14 +252,21 @@ void main() {
       onPost: (draft) async {
         calls++;
         if (calls == 1) {
-          throw const ProblemDetails(
+          throw ProblemDetails(
             type: 'urn:axioma:problem:validation:invalid-payload',
             status: 422,
             code: 'aifina.validation.invalid_payload',
             title: 'Invalid dimension',
             detail: 'resource required for second line',
+            instance: postAttemptRequestInstance(
+              orgId: draft['orgId'] as String,
+              idempotencyKey: draft['idempotencyKey'] as String,
+              docId: draft['id'] as String,
+              expectedDraftRevision: draft['revision'],
+              resources: draft['resources'],
+            ),
             traceId: 'trace-422',
-            fieldErrors: [
+            fieldErrors: const [
               FieldViolationDto(
                 fieldPointer: '/resources/$_line2',
                 code: 'invalid_dimension',
@@ -520,14 +527,21 @@ void main() {
       onPost: (draft) async {
         postCalls++;
         if (postCalls == 1) {
-          throw const ProblemDetails(
+          throw ProblemDetails(
             type: 'urn:axioma:problem:validation:invalid-payload',
             status: 422,
             code: 'aifina.validation.invalid_payload',
             title: 'Invalid dimension',
             detail: 'bad warehouse on rev 1',
+            instance: postAttemptRequestInstance(
+              orgId: draft['orgId'] as String,
+              idempotencyKey: draft['idempotencyKey'] as String,
+              docId: draft['id'] as String,
+              expectedDraftRevision: draft['revision'],
+              resources: draft['resources'],
+            ),
             traceId: 'trace-422-rev1',
-            fieldErrors: [
+            fieldErrors: const [
               FieldViolationDto(
                 fieldPointer: '/resources/$_line2',
                 code: 'invalid_dimension',
@@ -584,14 +598,21 @@ void main() {
         return _page(drafts: [draft]);
       },
       onPost: (d) async {
-        throw const ProblemDetails(
+        throw ProblemDetails(
           type: 'urn:axioma:problem:validation:invalid-payload',
           status: 422,
           code: 'aifina.validation.invalid_payload',
           title: 'Invalid dimension',
           detail: 'bad warehouse',
+          instance: postAttemptRequestInstance(
+            orgId: d['orgId'] as String,
+            idempotencyKey: d['idempotencyKey'] as String,
+            docId: d['id'] as String,
+            expectedDraftRevision: d['revision'],
+            resources: d['resources'],
+          ),
           traceId: 'trace-422-to-403',
-          fieldErrors: [
+          fieldErrors: const [
             FieldViolationDto(
               fieldPointer: '/resources/$_line2',
               code: 'invalid_dimension',
@@ -633,19 +654,14 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('F03a-04: definitive 422 clears parent sent set for recovery, then POSTED blocks duplicate write', (t) async {
+  testWidgets('F03a-04: close before bound 422 restores edited line 2 from session with old key blocked', (t) async {
     var postCalls = 0;
     var allowFreshKey = false;
-    final initialDraft = _twoLineDraft(
+    final rejectGate = Completer<void>();
+    PersonaJson supplierDraft() => _twoLineDraft(
+      cmdId: allowFreshKey ? _cmdId2 : _cmdId,
       resources: {
         _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
-      },
-    );
-    final editedDraft = _twoLineDraft(
-      cmdId: _cmdId2,
-      resources: {
-        _line1: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_main', 'itemVariantId': 'sku_one'},
-        _line2: {'scopeKind': 'STOCK_SKU', 'warehouseId': 'whs_second', 'itemVariantId': 'sku_two'},
       },
     );
     final api = _FakeTransport(
@@ -653,19 +669,27 @@ void main() {
         if (screen == 'studio.journal') {
           return {'journalEntryId': 'jrn_01J00000000000000000000077'};
         }
-        return _page(drafts: [allowFreshKey ? editedDraft : initialDraft]);
+        return _page(drafts: [supplierDraft()]);
       },
       onPost: (draft) async {
         postCalls++;
         if (postCalls == 1) {
-          throw const ProblemDetails(
+          await rejectGate.future;
+          throw ProblemDetails(
             type: 'urn:axioma:problem:validation:invalid-payload',
             status: 422,
             code: 'aifina.validation.invalid_payload',
             title: 'Invalid dimension',
             detail: 'second warehouse rejected',
+            instance: postAttemptRequestInstance(
+              orgId: draft['orgId'] as String,
+              idempotencyKey: draft['idempotencyKey'] as String,
+              docId: draft['id'] as String,
+              expectedDraftRevision: draft['revision'],
+              resources: draft['resources'],
+            ),
             traceId: 'trace-422-recovery',
-            fieldErrors: [
+            fieldErrors: const [
               FieldViolationDto(
                 fieldPointer: '/resources/$_line2',
                 code: 'invalid_dimension',
@@ -678,8 +702,9 @@ void main() {
       },
     );
 
-    // Session 1: edit line 2 via F4, send, receive targeted 422 -> parent sentIds MUST remove _docId.
+    // Session 1: edit line 2 via F4, send, CLOSE widget BEFORE bound 422 arrives.
     final sentIds = <String>{};
+    final session = ChiefWorkbenchSessionState();
     await t.binding.setSurfaceSize(const Size(1366, 768));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(
@@ -687,11 +712,12 @@ void main() {
         home: AfPage(
           body: DetailSplitDocWorkbench(
             key: const ValueKey('wb_session_1'),
-            page: _page(drafts: [initialDraft]),
+            page: _page(drafts: [supplierDraft()]),
             api: api,
             orgId: _orgA,
             active: true,
             knownSentIds: sentIds,
+            sessionState: session,
             onSentIdAdded: sentIds.add,
             onSentIdRemoved: sentIds.remove,
             bookmark: (_) {},
@@ -708,23 +734,33 @@ void main() {
     expect(t.widget<Text>(find.byKey(const ValueKey('chief_detail_total'))).data, 'Итого: 340,50 RUB');
 
     await t.tap(find.text('Post document'));
-    await t.pumpAndSettle();
+    await t.pump();
     expect(postCalls, 1);
-    expect(sentIds, isNot(contains(_docId)));
+    expect(session.sentIds, contains(_docId));
 
-    // Session 2 (recreate screen under same role & org after definitive 422):
-    // document MUST still be accessible with both lines/warehouses, and send succeeds with new key.
-    allowFreshKey = true;
+    // Close/dispose the screen BEFORE the 422 response returns.
+    await t.pumpWidget(const AfAppRoot(home: AfPage(body: SizedBox.shrink())));
+    await t.pump();
+
+    // Now the bound definitive 422 arrives for the closed screen.
+    rejectGate.complete();
+    await t.pumpAndSettle();
+    expect(session.sentIds, isNot(contains(_docId)));
+    expect(sentIds, isNot(contains(_docId)));
+    expect(session.retiredKeysByDoc[_docId], contains('post-$_cmdId'));
+
+    // Session 2: recreate with a SEPARATE unmodified supplier draft still carrying the OLD key.
     await t.pumpWidget(
       AfAppRoot(
         home: AfPage(
           body: DetailSplitDocWorkbench(
             key: const ValueKey('wb_session_2'),
-            page: _page(drafts: [editedDraft]),
+            page: _page(drafts: [supplierDraft()]),
             api: api,
             orgId: _orgA,
             active: true,
             knownSentIds: sentIds,
+            sessionState: session,
             onSentIdAdded: sentIds.add,
             onSentIdRemoved: sentIds.remove,
             bookmark: (_) {},
@@ -736,24 +772,36 @@ void main() {
     expect(find.byKey(const ValueKey('chief_detail_title')), findsOneWidget);
     expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line1'))).data, 'Selected whs_main / sku_one');
     expect(t.widget<Text>(find.byKey(const ValueKey('chief_line_selected_$_line2'))).data, 'Selected whs_second / sku_two');
+
+    // Attempt to send while supplier still returns the RETIRED key -> MUST be blocked.
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(postCalls, 1);
+
+    // Once supplier issues a fresh key (still with unmodified supplier draft!), repost sends BOTH warehouses once.
+    allowFreshKey = true;
     await t.tap(find.text('Post document'));
     await t.pumpAndSettle();
     expect(postCalls, 2);
     expect(api.postedPayloads[0]['idempotencyKey'], 'post-$_cmdId');
     expect(api.postedPayloads[1]['idempotencyKey'], 'post-$_cmdId2');
-    expect(sentIds, contains(_docId));
+    final sentRes = api.postedPayloads[1]['resources'] as PersonaJson;
+    expect((sentRes[_line1] as PersonaJson)['warehouseId'], 'whs_main');
+    expect((sentRes[_line2] as PersonaJson)['warehouseId'], 'whs_second');
+    expect(session.postedIds, contains(_docId));
 
-    // Session 3 (rollback / recreate after POSTED): must NOT show as writable or re-post.
+    // Session 3 (recreate after POSTED): must NOT show as writable or re-post.
     await t.pumpWidget(
       AfAppRoot(
         home: AfPage(
           body: DetailSplitDocWorkbench(
             key: const ValueKey('wb_session_3'),
-            page: _page(drafts: [editedDraft]),
+            page: _page(drafts: [supplierDraft()]),
             api: api,
             orgId: _orgA,
             active: true,
             knownSentIds: sentIds,
+            sessionState: session,
             onSentIdAdded: sentIds.add,
             onSentIdRemoved: sentIds.remove,
             bookmark: (_) {},
@@ -764,6 +812,273 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Post document'), findsNothing);
     expect(postCalls, 2);
+    expect(t.takeException(), isNull);
+  });
+
+  test('F03a-02 vector: postAttemptRequestInstance matches Rust workbench_recovery FIRST digest', () {
+    final instance = postAttemptRequestInstance(
+      orgId: 'org_00000000000000000000000001',
+      idempotencyKey: 'post-cmd_00000000000000000000000001',
+      docId: 'doc_00000000000000000000000001',
+      expectedDraftRevision: 1,
+      resources: const <String, Object?>{},
+    );
+    expect(instance, 'urn:sha256:f95b64aab6f92d378411e5c309b5ddf9c073be459bd251860e4c619481abe374');
+  });
+
+  testWidgets('F03a-02e/f/g: 422 with missing instance, foreign instance, or foreign line keeps attempt uncertain', (t) async {
+    for (final mode in ['missing-instance', 'foreign-instance', 'foreign-line']) {
+      var postCalls = 0;
+      var keyRefreshCalls = 0;
+      final session = ChiefWorkbenchSessionState();
+      final api = _FakeTransport(
+        onLoad: (screen, term) async {
+          if (screen == 'studio.chief_workbench' && term == '=$_docId') {
+            keyRefreshCalls++;
+          }
+          return _page();
+        },
+        onPost: (draft) async {
+          postCalls++;
+          final validInstance = postAttemptRequestInstance(
+            orgId: draft['orgId'] as String,
+            idempotencyKey: draft['idempotencyKey'] as String,
+            docId: draft['id'] as String,
+            expectedDraftRevision: draft['revision'],
+            resources: draft['resources'],
+          );
+          throw ProblemDetails(
+            type: 'urn:axioma:problem:validation:invalid-payload',
+            status: 422,
+            code: 'aifina.validation.invalid_payload',
+            title: 'Invalid dimension',
+            detail: 'mode=$mode',
+            instance: switch (mode) {
+              'missing-instance' => '',
+              'foreign-instance' => 'urn:sha256:${'0' * 64}',
+              _ => validInstance,
+            },
+            traceId: 'trace-422-$mode',
+            fieldErrors: [
+              FieldViolationDto(
+                fieldPointer: mode == 'foreign-line'
+                    ? '/resources/lin_99999999999999999999999999'
+                    : '/resources/$_line2',
+                code: 'invalid_dimension',
+                message: 'Ошибка',
+              ),
+            ],
+          );
+        },
+      );
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      await t.pumpWidget(
+        AfAppRoot(
+          home: AfPage(
+            body: DetailSplitDocWorkbench(
+              key: ValueKey('wb_bind_$mode'),
+              page: _page(draft: _twoLineDraft()),
+              api: api,
+              orgId: _orgA,
+              active: true,
+              sessionState: session,
+              bookmark: (_) {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Post document'));
+      await t.pumpAndSettle();
+      expect(postCalls, 1, reason: mode);
+      expect(keyRefreshCalls, 0, reason: mode);
+      expect(session.sentIds, contains(_docId), reason: mode);
+      expect(find.byKey(const ValueKey('chief_attempt_uncertain_$_docId')), findsOneWidget, reason: mode);
+      expect(find.textContaining('post-$_cmdId'), findsOneWidget, reason: mode);
+      expect(find.text('Post document'), findsNothing, reason: mode);
+      expect(t.takeException(), isNull, reason: mode);
+    }
+  });
+
+  testWidgets('F03a-03c: late 403 from key refresh is not ignored after queueEpoch advances with 503', (t) async {
+    final refreshKey403 = Completer<PersonaJson>();
+    var firstKeyRefresh = true;
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.chief_workbench' && term == '=$_docId' && firstKeyRefresh) {
+          firstKeyRefresh = false;
+          return refreshKey403.future;
+        }
+        throw const ProblemDetails(
+          type: 'urn:axioma:problem:infra:unavailable',
+          status: 503,
+          code: 'aifina.infra.unavailable',
+          title: 'Unavailable',
+          detail: 'queue temporarily unavailable',
+          retryable: true,
+          traceId: 'trace-503-interleave',
+        );
+      },
+      onPost: (draft) async {
+        throw ProblemDetails(
+          type: 'urn:axioma:problem:validation:invalid-payload',
+          status: 422,
+          code: 'aifina.validation.invalid_payload',
+          title: 'Invalid dimension',
+          detail: 'bad warehouse',
+          instance: postAttemptRequestInstance(
+            orgId: draft['orgId'] as String,
+            idempotencyKey: draft['idempotencyKey'] as String,
+            docId: draft['id'] as String,
+            expectedDraftRevision: draft['revision'],
+            resources: draft['resources'],
+          ),
+          traceId: 'trace-422-order-a',
+          fieldErrors: const [
+            FieldViolationDto(
+              fieldPointer: '/resources/$_line2',
+              code: 'invalid_dimension',
+              message: 'Склад второй строки не найден',
+            ),
+          ],
+        );
+      },
+    );
+    await _pumpWorkbench(t, page: _page(draft: _twoLineDraft()), api: api);
+    await t.tap(find.text('Post document'));
+    await t.pump();
+
+    // Another queue read advances queueEpoch and fails with 503.
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+
+    // Late 403 from the earlier key refresh MUST still revoke admission and wipe data.
+    refreshKey403.completeError(
+      const ProblemDetails(
+        type: 'urn:axioma:problem:auth:forbidden',
+        status: 403,
+        code: 'aifina.auth.forbidden',
+        title: 'Forbidden',
+        detail: 'late revocation',
+        traceId: 'trace-403-late',
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_error_banner')), findsOneWidget);
+    expect(find.textContaining('403'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsNothing);
+    expect(find.textContaining('340,50'), findsNothing);
+    expect(find.text('Post document'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-03d: late bound 422 on doc1 cannot restore draft after 403 clears scope', (t) async {
+    final doc1Post = Completer<void>();
+    final doc1 = _twoLineDraft(docId: _docId, line1: _line1, line2: _line2, cmdId: _cmdId);
+    final doc2 = _twoLineDraft(docId: _docId2, line1: _doc2Line1, line2: _doc2Line2, cmdId: _doc2CmdId);
+    final api = _FakeTransport(
+      onLoad: (screen, term) async => throw const ProblemDetails(
+        type: 'urn:axioma:problem:auth:forbidden',
+        status: 403,
+        code: 'aifina.auth.forbidden',
+        title: 'Forbidden',
+        detail: 'revoked during doc1 post',
+        traceId: 'trace-403-order-b',
+      ),
+      onPost: (draft) async {
+        await doc1Post.future;
+        throw ProblemDetails(
+          type: 'urn:axioma:problem:validation:invalid-payload',
+          status: 422,
+          code: 'aifina.validation.invalid_payload',
+          title: 'Invalid dimension',
+          detail: 'late doc1 rejection',
+          instance: postAttemptRequestInstance(
+            orgId: draft['orgId'] as String,
+            idempotencyKey: draft['idempotencyKey'] as String,
+            docId: draft['id'] as String,
+            expectedDraftRevision: draft['revision'],
+            resources: draft['resources'],
+          ),
+          traceId: 'trace-422-late-doc1',
+          fieldErrors: const [
+            FieldViolationDto(
+              fieldPointer: '/resources/$_line2',
+              code: 'invalid_dimension',
+              message: 'Склад второй строки не найден',
+            ),
+          ],
+        );
+      },
+    );
+    await _pumpWorkbench(t, page: _page(drafts: [doc1, doc2]), api: api);
+    await t.tap(find.text('Post document'));
+    await t.pump();
+
+    // Refresh on doc2 hits 403 and clears scoped data.
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsNothing);
+    expect(find.text('Post document'), findsNothing);
+
+    // Late bound 422 on doc1 arrives: must NOT re-insert doc1 or enable posting.
+    doc1Post.complete();
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsNothing);
+    expect(find.textContaining('340,50'), findsNothing);
+    expect(find.text('Post document'), findsNothing);
+    expect(find.byKey(const ValueKey('chief_error_banner')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('F03a-05: studio.journal 422 after confirmed receipt preserves POSTED and retries read only', (t) async {
+    var postCalls = 0;
+    var journalCalls = 0;
+    const entryId = 'jrn_01J00000000000000000000088';
+    final api = _FakeTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.journal') {
+          journalCalls++;
+          if (journalCalls == 1) {
+            throw const ProblemDetails(
+              type: 'urn:axioma:problem:validation:invalid-payload',
+              status: 422,
+              code: 'aifina.validation.invalid_payload',
+              title: 'Journal read rejected',
+              detail: 'read error without field errors',
+              traceId: 'trace-journal-422',
+            );
+          }
+          return {'journalEntryId': entryId};
+        }
+        return _page();
+      },
+      onPost: (draft) async {
+        postCalls++;
+        return {'aggregateId': draft['id'], 'cmdReceiptId': _cmdId};
+      },
+    );
+    await _pumpWorkbench(t, page: _page(draft: _twoLineDraft()), api: api);
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+
+    expect(postCalls, 1);
+    expect(journalCalls, 1);
+    expect(find.byKey(const ValueKey('chief_attempt_posted_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_attempt_uncertain_$_docId')), findsNothing);
+    expect(find.byKey(const ValueKey('chief_journal_error_$_docId')), findsOneWidget);
+    expect(
+      t.widget<Text>(find.byKey(const ValueKey('chief_attempt_receipt_$_docId'))).data,
+      'Квитанция · $_cmdId',
+    );
+
+    // Retry ONLY the journal read; postCalls MUST remain 1.
+    await t.tap(find.byKey(const ValueKey('chief_journal_retry_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(postCalls, 1);
+    expect(journalCalls, 2);
+    expect(find.textContaining(entryId), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
