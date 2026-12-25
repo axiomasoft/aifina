@@ -224,4 +224,78 @@ fn f1_delegated_read_binding_enforces_method_target_body_and_rejects_crm_tickets
             .unwrap()
             .is_none()
     );
+
+    // Z259 / C15C-B1: unknown or zero policy versions in F1 tokens fail closed with 401.
+    let valid_f1 = || {
+        let mut c = claims("f1-valid-base", 100);
+        c["iss"] = json!(flexcrm::ISSUER);
+        c["sibling_policy_epoch"] = json!(4);
+        c["aifina_policy_epoch"] = json!(7);
+        c["request_binding"] = json!({
+            "profile": DELEGATED_READ_PROFILE_V1,
+            "method": "GET",
+            "operation": "deals.invoices.list",
+            "target": deal_path,
+            "body_sha256": body_sha256_hex(b""),
+            "mapping_version": 3,
+            "assignment_epoch": 7,
+            "seat_allocation_id": "seat_s6",
+            "seat_epoch": 6
+        });
+        c
+    };
+
+    let mut zero_c = valid_f1();
+    zero_c["sibling_policy_epoch"] = json!(0);
+    let mut zero_p = valid_f1();
+    zero_p["aifina_policy_epoch"] = json!(0);
+    let mut missing_p = valid_f1();
+    missing_p
+        .as_object_mut()
+        .unwrap()
+        .remove("aifina_policy_epoch");
+    let mut min_p = valid_f1();
+    min_p.as_object_mut().unwrap().remove("aifina_policy_epoch");
+    min_p["aifina_epoch_min"] = json!(7);
+
+    // C15C-B3: invalid request_binding fields fail closed with 401.
+    let mut null_binding = valid_f1();
+    null_binding["request_binding"] = json!(null);
+    let mut bad_profile = valid_f1();
+    bad_profile["request_binding"]["profile"] = json!("f2_read_v1");
+    let mut zero_mapping = valid_f1();
+    zero_mapping["request_binding"]["mapping_version"] = json!(0);
+    let mut zero_assignment = valid_f1();
+    zero_assignment["request_binding"]["assignment_epoch"] = json!(0);
+    let mut zero_seat = valid_f1();
+    zero_seat["request_binding"]["seat_epoch"] = json!(0);
+    let mut blank_seat_id = valid_f1();
+    blank_seat_id["request_binding"]["seat_allocation_id"] = json!("   ");
+    let mut bad_hash = valid_f1();
+    bad_hash["request_binding"]["body_sha256"] = json!("NOT-A-VALID-SHA256");
+    let mut upper_hash = valid_f1();
+    upper_hash["request_binding"]["body_sha256"] = json!(body_sha256_hex(b"").to_uppercase());
+
+    for invalid_case in [
+        zero_c,
+        zero_p,
+        missing_p,
+        min_p,
+        null_binding,
+        bad_profile,
+        zero_mapping,
+        zero_assignment,
+        zero_seat,
+        blank_seat_id,
+        bad_hash,
+        upper_hash,
+    ] {
+        let err = verify(&sign("old", 7, &invalid_case).unwrap(), &keys, &policy, 110)
+            .err()
+            .unwrap();
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (401, "axioma.auth.unauthenticated")
+        );
+    }
 }

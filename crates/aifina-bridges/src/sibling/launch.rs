@@ -247,8 +247,18 @@ pub fn verify(
         .transpose()?;
     if let Some(binding) = request_binding.as_ref() {
         validate_delegated_read_binding(binding)?;
-        if claims.aifina_policy_epoch.is_none() || minimum.is_some() {
-            return Err(invalid("delegated read requires exact aifina_policy_epoch"));
+        if claims.sibling_policy_epoch == 0 {
+            return Err(invalid(
+                "delegated read requires positive sibling_policy_epoch",
+            ));
+        }
+        match claims.aifina_policy_epoch {
+            Some(ep) if ep > 0 && minimum.is_none() => {}
+            _ => {
+                return Err(invalid(
+                    "delegated read requires positive exact aifina_policy_epoch",
+                ));
+            }
         }
     }
     let actor_kind = validate_claim_window_and_actor(

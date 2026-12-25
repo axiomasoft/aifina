@@ -274,12 +274,15 @@ impl ApiState {
             .map_err(|_| unavailable("sibling policy epoch lock poisoned"))?
             .get(&(scope.account_id.clone(), scope.company_id.clone()))
             .copied();
-        if let Some(expected_c) = expected_c {
-            launch.check_sibling_epoch(expected_c)?;
-        }
         let Some(binding) = launch.request_binding() else {
             if self.sibling.f1_require_binding.load(Ordering::Acquire) {
                 return Err(denied());
+            }
+            if let Some(expected_c) = expected_c {
+                if expected_c == 0 {
+                    return Err(unavailable("unknown sibling policy epoch"));
+                }
+                launch.check_sibling_epoch(expected_c)?;
             }
             return Ok(());
         };
@@ -289,6 +292,10 @@ impl ApiState {
         if !self.sibling.resolver_available.load(Ordering::Acquire) {
             return Err(unavailable("sibling resolver unavailable"));
         }
+        let Some(expected_c) = expected_c.filter(|&e| e > 0) else {
+            return Err(unavailable("unknown sibling policy epoch"));
+        };
+        launch.check_sibling_epoch(expected_c)?;
         let key = (
             scope.account_id.clone(),
             scope.company_id.clone(),
@@ -304,6 +311,53 @@ impl ApiState {
             .cloned()
             .ok_or_else(denied)?;
         validate_grant_against_binding(binding, &grant, launch, now_secs)
+    }
+
+    async fn resolve_live_policy_epoch(
+        &self,
+        org_id: &aifina_core::OrgId,
+        cp: Option<&aifina_store_pg::PgPool>,
+        require_known: bool,
+    ) -> Result<(u64, u64), ProblemDetails> {
+        let local = self.explicit_policy_epoch(org_id);
+        if require_known && local == Some(0) {
+            return Err(unavailable("unknown local policy epoch"));
+        }
+        if let Some(cp) = cp {
+            let cp_pair = aifina_store_pg::cp_get_auth_epoch(cp, "policy", org_id.as_str())
+                .await
+                .map_err(unavailable)?;
+            self.auth_epochs
+                .observe_epoch("policy", org_id.as_str(), cp_pair);
+            if require_known && local.is_none() && cp_pair == aifina_store_pg::EpochPair::default()
+            {
+                return Err(unavailable("unknown local policy epoch"));
+            }
+            let effective = local.unwrap_or(1).max(cp_pair.counter);
+            return Ok((cp_pair.generation, effective));
+        }
+        match local {
+            Some(v) if v > 0 => Ok((1, v)),
+            None if !require_known => Ok((1, 1)),
+            _ => Err(unavailable("unknown local policy epoch")),
+        }
+    }
+
+    async fn resolve_live_staff_epoch(
+        &self,
+        actor_id: &ActorId,
+        cp: Option<&aifina_store_pg::PgPool>,
+    ) -> Result<(u64, u64), ProblemDetails> {
+        let local = self.current_staff_epoch(actor_id);
+        if let Some(cp) = cp {
+            let cp_pair = aifina_store_pg::cp_get_auth_epoch(cp, "staff", actor_id.as_str())
+                .await
+                .map_err(unavailable)?;
+            self.auth_epochs
+                .observe_epoch("staff", actor_id.as_str(), cp_pair);
+            return Ok((cp_pair.generation, local.max(cp_pair.counter)));
+        }
+        Ok((1, local))
     }
 }
 
@@ -389,8 +443,9 @@ impl SiblingAdmission for ApiState {
             p.actor_id == actor && p.actor_kind == launch.actor_kind() && p.role == c.active_role_id
         });
         let grant = principals.next().ok_or_else(denied)?;
-        let staff_epoch = self.current_staff_epoch(&actor);
-        if principals.next().is_some() || staff_epoch != grant.staff_epoch {
+        let cp = router.and_then(|r| r.cp_pool());
+        let (staff_gen, staff_epoch) = self.resolve_live_staff_epoch(&actor, cp).await?;
+        if principals.next().is_some() || staff_gen > 1 || staff_epoch != grant.staff_epoch {
             return Err(denied());
         }
         let session_id = SessionId::generate();
@@ -403,15 +458,25 @@ impl SiblingAdmission for ApiState {
             &grant.persona,
             now_secs,
         )?;
+        let is_f1 = launch.request_binding().is_some();
         self.check_live_delegated_read_state(scope, &actor, &launch, now_secs)?;
-        let policy_epoch = self.current_policy_epoch(&scope.org_id);
+        let (policy_gen, policy_epoch) = self
+            .resolve_live_policy_epoch(&scope.org_id, cp, is_f1)
+            .await?;
+        if policy_gen > 1 {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "policy epoch generation changed",
+            )
+            .with_status(409));
+        }
         launch.check_epoch(policy_epoch)?;
         let claim = Claim {
             jti: &c.jti,
             sibling_policy_epoch: c.sibling_policy_epoch,
             correlation_id: &correlation_id,
         };
-        if let Some(cp) = router.and_then(|r| r.cp_pool()) {
+        if let Some(cp) = cp {
             pg::claim(cp, &claim, now_ms).await?;
         } else if let Some(host) = local {
             sqlite::claim(host, &claim, now_ms).await?;
@@ -419,19 +484,25 @@ impl SiblingAdmission for ApiState {
             return Err(unavailable("missing sibling replay store"));
         }
         // Re-verify live staff, policy, and delegated-read grant state after async replay claim so no stale TenantCtx escapes.
-        if self.current_staff_epoch(&actor) != staff_epoch {
+        let (post_staff_gen, post_staff_epoch) = self.resolve_live_staff_epoch(&actor, cp).await?;
+        if post_staff_gen != staff_gen || post_staff_epoch != staff_epoch {
             return Err(denied());
         }
-        self.check_live_delegated_read_state(scope, &actor, &launch, now_secs)?;
-        let post_policy_epoch = self.current_policy_epoch(&scope.org_id);
-        launch.check_epoch(post_policy_epoch)?;
-        if post_policy_epoch != policy_epoch {
+        let post_now_secs = self
+            .clock_override_epoch_secs()
+            .unwrap_or_else(|| jiff::Timestamp::now().as_second());
+        self.check_live_delegated_read_state(scope, &actor, &launch, post_now_secs)?;
+        let (post_policy_gen, post_policy_epoch) = self
+            .resolve_live_policy_epoch(&scope.org_id, cp, is_f1)
+            .await?;
+        if post_policy_gen != policy_gen || post_policy_epoch != policy_epoch {
             return Err(ProblemDetails::from_code(
                 "axioma.auth.policy_epoch_stale",
                 "policy epoch changed during sibling admission",
             )
             .with_status(409));
         }
+        launch.check_epoch(post_policy_epoch)?;
         tracing::info!(%correlation_id, sibling_policy_epoch=c.sibling_policy_epoch, policy_epoch, org_id=%scope.org_id, actor_id=%actor,"Sibling launch admitted");
         Ok((
             TenantCtx {

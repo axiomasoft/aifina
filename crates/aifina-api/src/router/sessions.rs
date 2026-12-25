@@ -243,6 +243,20 @@ impl ApiState {
         self.ws_hub.notify_partner_invalidation();
     }
 
+    /// Clears the active in-memory `policy_epoch` for `org_id` (marking local policy version unknown).
+    pub fn clear_policy_epoch(&self, org_id: &OrgId) {
+        if let Ok(mut g) = self.policy_epochs.lock() {
+            g.remove(org_id.as_str());
+        }
+    }
+
+    pub(crate) fn explicit_policy_epoch(&self, org_id: &OrgId) -> Option<u64> {
+        self.policy_epochs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(org_id.as_str()).copied())
+    }
+
     /// Returns the active `policy_epoch` for `org_id` (defaults to `1`).
     #[must_use]
     pub fn current_policy_epoch(&self, org_id: &OrgId) -> u64 {

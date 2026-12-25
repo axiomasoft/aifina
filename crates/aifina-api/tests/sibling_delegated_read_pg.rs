@@ -257,6 +257,14 @@ async fn run_multi_replica_scenario() -> Result {
         .as_deref()
         .and_then(|r| r.cp_pool())
         .ok_or("cp_a")?;
+    // Seed shared PG19 Control Plane policy epoch for ORG to (1, 7) matching p7.
+    for _ in 1..7 {
+        pg::cp_bump_auth_epoch(cp_a, "policy", ORG, false).await?;
+    }
+    assert_eq!(
+        pg::cp_get_auth_epoch(cp_a, "policy", ORG).await?,
+        pg::EpochPair::new(1, 7)
+    );
 
     let base_grant = DelegatedReadGrant {
         account_id: ACCOUNT_EXT.into(),
@@ -435,15 +443,157 @@ async fn run_multi_replica_scenario() -> Result {
     assert_eq!(jti_count(cp_a).await?, 2);
     assert_eq!(write_effect_counts(&a).await?, (0, 0, 0));
 
-    // === Z259: Change ONLY p7 -> p8, then ONLY c4 -> c5, resolver outage, grant revocation, key rotation ===
+    // === C15C-B1: Unknown policy versions fail closed on PG19 (0 new JTI) ===
+    let mut zero_c = make_f1_claims("z259-zero-c", NOW, 45, 0, 7, DEAL_PATH);
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign("old", 7, &zero_c)?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (401, Some("axioma.auth.unauthenticated"))
+    );
+    zero_c["sibling_policy_epoch"] = json!(4);
+    zero_c["aifina_policy_epoch"] = json!(0);
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign("old", 7, &zero_c)?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (401, Some("axioma.auth.unauthenticated"))
+    );
+    b.state.clear_sibling_policy_epoch(ACCOUNT_EXT, COMPANY_EXT);
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign(
+                "old",
+                7,
+                &make_f1_claims("z259-unknown-c", NOW, 45, 4, 7, DEAL_PATH),
+            )?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (503, Some("axioma.infra.upstream_unavailable"))
+    );
+    b.state
+        .set_sibling_policy_epoch(ACCOUNT_EXT, COMPANY_EXT, 4);
     let org_id = OrgId::parse(ORG)?;
-    for r in [&a, &b] {
-        r.state.set_policy_epoch(&org_id, 8);
+    b.state.set_policy_epoch(&org_id, 0);
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign(
+                "old",
+                7,
+                &make_f1_claims("z259-unknown-p0", NOW, 45, 4, 7, DEAL_PATH),
+            )?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (503, Some("axioma.infra.upstream_unavailable"))
+    );
+    b.state.set_policy_epoch(&org_id, 7);
+
+    // === C15C-B3: C14 grant boundaries on PG19 (mapping, assignment, seat, expiry T) -> 403, 0 JTI ===
+    let mut bad_map = make_f1_claims("z259-bad-map", NOW, 45, 4, 7, DEAL_PATH);
+    bad_map["request_binding"]["mapping_version"] = json!(4);
+    let mut bad_assign = make_f1_claims("z259-bad-assign", NOW, 45, 4, 7, DEAL_PATH);
+    bad_assign["request_binding"]["assignment_epoch"] = json!(8);
+    let mut bad_seat = make_f1_claims("z259-bad-seat", NOW, 45, 4, 7, DEAL_PATH);
+    bad_seat["request_binding"]["seat_epoch"] = json!(7);
+    for c in [bad_map, bad_assign, bad_seat] {
+        let (st, body, _) = b
+            .send_raw("GET", DEAL_PATH, None, &launch::sign("old", 7, &c)?, &[])
+            .await?;
+        assert_eq!(
+            (st, body["code"].as_str()),
+            (403, Some("axioma.auth.permission_denied"))
+        );
     }
+    let mut expired_grant = base_grant.clone();
+    expired_grant.expires_at_secs = NOW;
+    b.state.upsert_delegated_read_grant(expired_grant);
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign(
+                "old",
+                7,
+                &make_f1_claims("z259-grant-expired", NOW, 45, 4, 7, DEAL_PATH),
+            )?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (403, Some("axioma.auth.permission_denied"))
+    );
+    b.state.upsert_delegated_read_grant(base_grant.clone());
+    assert_eq!(jti_count(cp_a).await?, 2);
+
+    // === Z259 (clean copy): change ONLY c4 -> c5 while p7 stays 7 ===
+    let stop_c = CancellationToken::new();
+    let mut c_clean = Replica::start(stop_c.clone()).await?;
+    c_clean.seat = a.seat.clone();
+    let mut grant_c5 = base_grant.clone();
+    grant_c5.sibling_policy_epoch = 5;
+    c_clean.state.set_f1_delegated_read_enabled(true);
+    c_clean
+        .state
+        .set_sibling_policy_epoch(ACCOUNT_EXT, COMPANY_EXT, 5);
+    c_clean.state.upsert_delegated_read_grant(grant_c5.clone());
+    let stale_c = launch::sign(
+        "old",
+        7,
+        &make_f1_claims("z259-c4-clean", NOW, 45, 4, 7, DEAL_PATH),
+    )?;
+    let (st, body, _) = c_clean
+        .send_raw("GET", DEAL_PATH, None, &stale_c, &[])
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (409, Some("axioma.auth.policy_epoch_stale"))
+    );
+    assert_eq!(jti_count(cp_a).await?, 2);
+    stop_c.cancel();
+    if let Some(router) = c_clean.state.placement_router.as_ref() {
+        if let Some(cp) = router.cp_pool() {
+            cp.close().await;
+        }
+        if let Some(dp) = router.rw_pool_for_pod("sibling") {
+            dp.close().await;
+        }
+    }
+
+    // === Z259 / C15C-B2: Cross-replica p7 -> p8 via shared PG19 Control Plane WITHOUT mutating Replica B RAM ===
+    let bumped_p = pg::cp_bump_auth_epoch(cp_a, "policy", ORG, false).await?;
+    assert_eq!(bumped_p, pg::EpochPair::new(1, 8));
     let stale_p = launch::sign(
         "old",
         7,
-        &make_f1_claims("z259-p7", NOW, 45, 4, 7, DEAL_PATH),
+        &make_f1_claims("z259-p7-cp", NOW, 45, 4, 7, DEAL_PATH),
     )?;
     let (st, body, hdrs) = b.send_raw("GET", DEAL_PATH, None, &stale_p, &[]).await?;
     assert_eq!(
@@ -453,26 +603,12 @@ async fn run_multi_replica_scenario() -> Result {
     assert_eq!(hdrs["X-Axioma-Current-Policy-Epoch"], "8");
     assert_eq!(jti_count(cp_a).await?, 2);
 
-    // Restore p7=7, change ONLY c4 -> c5.
-    let mut grant_c5 = base_grant.clone();
-    grant_c5.sibling_policy_epoch = 5;
+    // Advance c4 -> c5 on Replica A & B for subsequent outage, revocation, and key rotation checks.
     for r in [&a, &b] {
-        r.state.set_policy_epoch(&org_id, 7);
         r.state
             .set_sibling_policy_epoch(ACCOUNT_EXT, COMPANY_EXT, 5);
         r.state.upsert_delegated_read_grant(grant_c5.clone());
     }
-    let stale_c = launch::sign(
-        "old",
-        7,
-        &make_f1_claims("z259-c4", NOW, 45, 4, 7, DEAL_PATH),
-    )?;
-    let (st, body, _) = a.send_raw("GET", DEAL_PATH, None, &stale_c, &[]).await?;
-    assert_eq!(
-        (st, body["code"].as_str()),
-        (409, Some("axioma.auth.policy_epoch_stale"))
-    );
-    assert_eq!(jti_count(cp_a).await?, 2);
 
     // Disable resolver -> 503 on both replicas.
     for r in [&a, &b] {
@@ -486,7 +622,7 @@ async fn run_multi_replica_scenario() -> Result {
             &launch::sign(
                 "old",
                 7,
-                &make_f1_claims("z259-res-off", NOW, 45, 5, 7, DEAL_PATH),
+                &make_f1_claims("z259-res-off", NOW, 45, 5, 8, DEAL_PATH),
             )?,
             &[],
         )
@@ -517,7 +653,7 @@ async fn run_multi_replica_scenario() -> Result {
             &launch::sign(
                 "old",
                 7,
-                &make_f1_claims("z259-revoked", NOW, 45, 5, 7, DEAL_PATH),
+                &make_f1_claims("z259-revoked", NOW, 45, 5, 8, DEAL_PATH),
             )?,
             &[],
         )
@@ -527,10 +663,9 @@ async fn run_multi_replica_scenario() -> Result {
         (403, Some("axioma.auth.permission_denied"))
     );
 
-    // Rotate key to "rot-3" (seed 11), revoke "old", restore grant with c5 and p8 -> old key 401, foreign company 403, org O 200.
+    // Rotate key to "rot-3" (seed 11), revoke "old", restore grant with c5 (p8 stays in shared PG19 CP without touching Replica B RAM).
     let rot_key = SigningKey::from_bytes(&[11; 32]).verifying_key();
     for r in [&a, &b] {
-        r.state.set_policy_epoch(&org_id, 8);
         r.state.upsert_delegated_read_grant(grant_c5.clone());
         r.state.rotate_sibling_verifying_key("rot-3", rot_key);
         r.state.revoke_sibling_verifying_key("old");
@@ -616,6 +751,49 @@ async fn run_multi_replica_scenario() -> Result {
         )
         .await?;
     assert_eq!(st, 200, "{body}");
+    assert_eq!(jti_count(cp_a).await?, 4);
+
+    // === C15C-B2: Cross-replica PITR policy generation bump (2, 1) and staff_epoch bump (1, 2) via PG19 CP ===
+    let pitr_p = pg::cp_bump_auth_epoch(cp_a, "policy", ORG, true).await?;
+    assert_eq!(pitr_p, pg::EpochPair::new(2, 1));
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign(
+                "rot-3",
+                11,
+                &make_f1_claims("z259-pitr-gen2", NOW, 45, 5, 8, DEAL_PATH),
+            )?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (409, Some("axioma.auth.policy_epoch_stale"))
+    );
+    assert_eq!(jti_count(cp_a).await?, 4);
+
+    let bumped_staff = pg::cp_bump_auth_epoch(cp_a, "staff", USER, false).await?;
+    assert_eq!(bumped_staff, pg::EpochPair::new(1, 2));
+    let (st, body, _) = b
+        .send_raw(
+            "GET",
+            DEAL_PATH,
+            None,
+            &launch::sign(
+                "rot-3",
+                11,
+                &make_f1_claims("z259-staff-revoked-cp", NOW, 45, 5, 8, DEAL_PATH),
+            )?,
+            &[],
+        )
+        .await?;
+    assert_eq!(
+        (st, body["code"].as_str()),
+        (403, Some("axioma.auth.permission_denied"))
+    );
     assert_eq!(jti_count(cp_a).await?, 4);
 
     // === Replay journal outage on Replica B: closing CP pool fails closed with 503 ===

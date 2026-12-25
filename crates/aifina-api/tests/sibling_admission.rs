@@ -651,7 +651,112 @@ async fn f1_delegated_read_verifies_binding_grant_both_policies_and_rollback() -
     .await?;
     f.counts(2).await?;
 
-    // 7. Strict F1 mode rejects legacy tokens without request_binding; rollback disables F1 while preserving legacy path.
+    // 7. C15C-B1 unknown policy versions fail closed with 503/401 (0 JTI claimed).
+    f.state.clear_sibling_policy_epoch(account_id, company_id);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-unknown-c-cleared", 5, 8, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.state.set_sibling_policy_epoch(account_id, company_id, 0);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-unknown-c-zero", 5, 8, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.state.set_sibling_policy_epoch(account_id, company_id, 5);
+    let mut g_zero_c = grant.clone();
+    g_zero_c.sibling_policy_epoch = 0;
+    f.state.upsert_delegated_read_grant(g_zero_c);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-grant-zero-c", 5, 8, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    let mut g_c5_live = grant.clone();
+    g_c5_live.sibling_policy_epoch = 5;
+    f.state.upsert_delegated_read_grant(g_c5_live.clone());
+
+    f.state.clear_policy_epoch(&org);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-unknown-p-cleared", 5, 1, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.state.set_policy_epoch(&org, 0);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-unknown-p-zero", 5, 8, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.state.set_policy_epoch(&org, 8);
+    f.counts(2).await?;
+
+    // 8. C15C-B3 C14 grant boundaries (T-1 allowed vs T/T+1 denied, mapping/assignment/seat mismatch, missing grant, invalid binding).
+    let mut g_exp = g_c5_live.clone();
+    g_exp.expires_at_secs = NOW + 1; // now == T - 1 -> allowed
+    f.state.upsert_delegated_read_grant(g_exp.clone());
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-exp-t-minus-1", 5, 8, DEAL))?,
+        OK,
+    )
+    .await?;
+    f.counts(3).await?;
+
+    g_exp.expires_at_secs = NOW; // now == T -> denied
+    f.state.upsert_delegated_read_grant(g_exp.clone());
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-exp-at-t", 5, 8, DEAL))?,
+        DENIED,
+    )
+    .await?;
+    g_exp.expires_at_secs = NOW - 1; // now > T -> denied
+    f.state.upsert_delegated_read_grant(g_exp);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-exp-past-t", 5, 8, DEAL))?,
+        DENIED,
+    )
+    .await?;
+    f.state.upsert_delegated_read_grant(g_c5_live.clone());
+
+    let mut bad_mapping = make_f1("f1-bad-mapping", 5, 8, DEAL);
+    bad_mapping["request_binding"]["mapping_version"] = json!(4);
+    let mut bad_assignment = make_f1("f1-bad-assignment", 5, 8, DEAL);
+    bad_assignment["request_binding"]["assignment_epoch"] = json!(8);
+    let mut bad_seat_id = make_f1("f1-bad-seat-id", 5, 8, DEAL);
+    bad_seat_id["request_binding"]["seat_allocation_id"] = json!("seat_s9");
+    let mut bad_seat_epoch = make_f1("f1-bad-seat-epoch", 5, 8, DEAL);
+    bad_seat_epoch["request_binding"]["seat_epoch"] = json!(7);
+    for case in [bad_mapping, bad_assignment, bad_seat_id, bad_seat_epoch] {
+        f.check(Invoices, &sign("rot-2", 9, &case)?, DENIED).await?;
+    }
+
+    // Missing grant for an otherwise valid actor/role fails closed with 403 (0 JTI).
+    let mut missing_grant = make_f1("f1-missing-grant", 5, 8, DEAL);
+    missing_grant["active_role_id"] = json!("role_org_admin");
+    f.check(Invoices, &sign("rot-2", 9, &missing_grant)?, DENIED)
+        .await?;
+
+    // Invalid request_binding fails closed at router boundary with 401 (0 JTI).
+    let mut bad_profile = make_f1("f1-bad-profile", 5, 8, DEAL);
+    bad_profile["request_binding"]["profile"] = json!("wrong_profile");
+    let mut null_binding = make_f1("f1-null-binding", 5, 8, DEAL);
+    null_binding["request_binding"] = json!(null);
+    for case in [bad_profile, null_binding] {
+        f.check(Invoices, &sign("rot-2", 9, &case)?, INVALID)
+            .await?;
+    }
+    f.counts(3).await?;
+
+    // 9. Strict F1 mode rejects legacy tokens without request_binding; rollback disables F1 while preserving legacy path.
     f.state.set_f1_require_request_binding(true);
     let mut legacy_c = claims("legacy-blocked-in-strict", NOW);
     legacy_c["sibling_policy_epoch"] = json!(5);
@@ -667,7 +772,7 @@ async fn f1_delegated_read_verifies_binding_grant_both_policies_and_rollback() -
     )
     .await?;
     f.check(Invoices, &sign("rot-2", 9, &legacy_c)?, OK).await?;
-    f.counts(3).await
+    f.counts(4).await
 }
 
 #[path = "sibling_admission/history.rs"]
