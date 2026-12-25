@@ -13,6 +13,8 @@ pub mod hitl;
 pub mod holding;
 #[cfg(test)]
 mod holding_smoke;
+/// Snapshot-pinned multi-currency consolidation detail reader over SQLite `STRICT`.
+pub mod holding_snapshot;
 pub mod journal;
 #[cfg(test)]
 #[macro_use]
