@@ -237,6 +237,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setLineErrors({});
       setDirtyDraftIds({});
       setPostedDrafts({});
+      setReconciling({});
       rejectedPostKeys.clear();
       setUnsavedOpen(false);
       setUnsavedDraft(createEmptyReceiptDraft());
@@ -277,6 +278,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         rejectedPostKeys.clear();
         sent.value = new Set();
         setAttempts({});
+        setReconciling({});
         setSelectedResult('');
         setLineErrors({});
         setDirtyDraftIds({});
@@ -298,6 +300,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       rejectedPostKeys.clear();
       sent.value = new Set();
       setAttempts({});
+      setReconciling({});
       setSelectedResult('');
       setLineErrors({});
       setDirtyDraftIds({});
@@ -1381,12 +1384,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   async function reconcileAttempt(docId:string){
     const attempt = attemptsRef.value[docId];
     if(!attempt || reconcilingRef.value[docId])return;
+    const sentAccessEpoch = accessEpoch;
     const org = props.orgId;
     setReconciling(prev=>({...prev,[docId]:true}));
     setError('');
     try{
       const result = await defaultReconcile(attempt);
-      if(disposed || props.orgId!==org)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       if(result.outcome==='posted'){
         if(org && result.draft?.orgId && result.draft.orgId!==org){
           clearScopedData(true);
@@ -1445,7 +1449,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         }));
       }
     }catch(e){
-      if(isAbortError(e)||disposed)return;
+      if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isAccessOrSchemaError(e)){
         clearScopedData(true);
         setErrorKind(isAuthProblem(e)?'auth':'other');
@@ -1456,7 +1460,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         [docId]:{...attempt, state:'uncertain', reason:'Не удалось подтвердить исход на сервере. Повтор остановлен.'},
       }));
     }finally{
-      if(!disposed){
+      if(!disposed && sentAccessEpoch===accessEpoch && props.orgId===org){
         setReconciling(prev=>{const copy={...prev};delete copy[docId];return copy;});
       }
     }
@@ -1465,10 +1469,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setSelectedResult(docId);
     const attempt = attemptsRef.value[docId];
     if(!attempt || attempt.state!=='posted' || !api.lookupJournal)return;
+    const sentAccessEpoch = accessEpoch;
     const org = props.orgId;
     try{
       const journalEntryId = await api.lookupJournal(docId);
-      if(disposed || props.orgId!==org)return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       if(journalEntryId && journalEntryId!==attempt.journalEntryId){
         updateAttempts(prev=>({
           ...prev,
@@ -1477,7 +1482,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setStatuses(s=>({...s,[docId]:['POSTED',journalEntryId].filter(Boolean).join(' ')}));
       }
     }catch(e){
-      if(!isAbortError(e)&&!disposed)setError(String(e));
+      if(!isAbortError(e)&&!disposed&&sentAccessEpoch===accessEpoch&&props.orgId===org)setError(String(e));
     }
   }
   function dispatchPost(draft:Draft, grant:SeatLeaseGrant|undefined){

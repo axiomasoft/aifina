@@ -2,7 +2,8 @@ import {parseWireJson} from '../money/wireMoney';
 import {canonicalBody} from '../transport/canonicalBody';
 import {bff} from '../transport/bffClient';
 import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
-import {validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
+import {parseMoneyDto, validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
+import {CMD_RECEIPT_RE} from '../workbench/postAttempts';
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 import type {ApprovalAttempt, ApprovalStatusCheckResult} from './approvalAttempts';
 import {
@@ -494,6 +495,111 @@ export function classifyJournalReadError(error: unknown): JournalReadResult {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseResourceMap(raw: unknown): Record<string, Resource> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, Resource> = {};
+  for (const [lineId, entry] of Object.entries(raw)) {
+    if (!isRecord(entry)) continue;
+    const scopeKind = typeof entry['scopeKind'] === 'string' ? entry['scopeKind'] : '';
+    const warehouseId = typeof entry['warehouseId'] === 'string' ? entry['warehouseId'] : '';
+    const itemVariantId = typeof entry['itemVariantId'] === 'string' ? entry['itemVariantId'] : '';
+    if (scopeKind && warehouseId && itemVariantId) {
+      out[lineId] = {scopeKind, warehouseId, itemVariantId};
+    }
+  }
+  return out;
+}
+
+function parsePostedDraftSnapshot(raw: unknown, expectedDocId: string): Draft | undefined {
+  if (!isRecord(raw)) return undefined;
+  const unwrapped = isRecord(raw['data']) ? raw['data'] : raw;
+  const header = isRecord(unwrapped['header']) ? unwrapped['header'] : null;
+  const docId = typeof unwrapped['id'] === 'string'
+    ? unwrapped['id']
+    : (header && typeof header['id'] === 'string' ? header['id'] : '');
+  if (!docId || docId !== expectedDocId) return undefined;
+  if (!Array.isArray(unwrapped['lines'])) return undefined;
+  const lines: DraftLine[] = [];
+  for (const item of unwrapped['lines']) {
+    if (!isRecord(item)) continue;
+    const id = typeof item['id'] === 'string' ? item['id'] : '';
+    if (!id) continue;
+    const rawAmount = 'amount' in item
+      ? item['amount']
+      : (isRecord(item['totals']) ? item['totals']['gross'] : undefined);
+    if (!rawAmount) return undefined;
+    let amount: unknown;
+    try {
+      amount = parseMoneyDto(rawAmount);
+    } catch {
+      return undefined;
+    }
+    const line: DraftLine = {
+      id,
+      amount,
+      ...(typeof item['description'] === 'string' ? {description: item['description']} : {}),
+      ...(typeof item['lineNo'] === 'number' && Number.isSafeInteger(item['lineNo']) ? {lineNo: item['lineNo']} : {}),
+      ...(typeof item['issueReason'] === 'string' ? {issueReason: item['issueReason']} : {}),
+    };
+    lines.push(line);
+  }
+  if (lines.length === 0) return undefined;
+  const ext = isRecord(unwrapped['ext']) ? unwrapped['ext'] : null;
+  const rawResources = 'resources' in unwrapped
+    ? unwrapped['resources']
+    : (ext ? ext['resources'] : undefined);
+  const sellerTitle = ext && isRecord(ext['sellerTitle']) ? ext['sellerTitle'] : null;
+  const orgId = typeof unwrapped['orgId'] === 'string'
+    ? unwrapped['orgId']
+    : (header && typeof header['orgId'] === 'string'
+      ? header['orgId']
+      : (typeof raw['orgId'] === 'string' ? raw['orgId'] : ''));
+  const date = typeof unwrapped['date'] === 'string'
+    ? unwrapped['date']
+    : (header && typeof header['economic_date'] === 'string' ? header['economic_date'] : '');
+  const number = typeof unwrapped['number'] === 'string'
+    ? unwrapped['number']
+    : (sellerTitle && typeof sellerTitle['number'] === 'string' ? sellerTitle['number'] : '');
+  const revision = typeof unwrapped['revision'] === 'number' && Number.isSafeInteger(unwrapped['revision'])
+    ? unwrapped['revision']
+    : (typeof unwrapped['draftRevision'] === 'number' && Number.isSafeInteger(unwrapped['draftRevision'])
+      ? unwrapped['draftRevision']
+      : 0);
+  const cmdId = typeof unwrapped['cmdId'] === 'string' ? unwrapped['cmdId'] : '';
+  const idempotencyKey = typeof unwrapped['idempotencyKey'] === 'string' ? unwrapped['idempotencyKey'] : '';
+  const ocrBoxes = Array.isArray(unwrapped['ocrBoxes'])
+    ? unwrapped['ocrBoxes'].filter((b): b is {field:string; label:string; lineId?:string} =>
+      isRecord(b) && typeof b['field'] === 'string' && typeof b['label'] === 'string')
+    : [];
+  return {
+    id: docId,
+    orgId,
+    cmdId,
+    revision,
+    idempotencyKey,
+    date,
+    number,
+    ocrBoxes,
+    lines,
+    resources: parseResourceMap(rawResources),
+  };
+}
+
+function parseActionReceiptId(raw: unknown, expectedDocId: string): string | undefined {
+  if (!isRecord(raw)) return undefined;
+  const payload = isRecord(raw['data']) ? raw['data'] : raw;
+  const result = typeof payload['result'] === 'string' ? payload['result'] : '';
+  if (result && result !== 'accepted') return undefined;
+  const objectId = typeof payload['objectId'] === 'string' ? payload['objectId'] : '';
+  if (objectId && objectId !== expectedDocId) return undefined;
+  const receiptId = typeof payload['receiptId'] === 'string' ? payload['receiptId'] : '';
+  return CMD_RECEIPT_RE.test(receiptId) ? receiptId : undefined;
+}
+
 export const personaTransport:PersonaTransport={
   shell:async signal=>{
     const {data,response}=await requestWithResponse<Navigation>('ui/shell',undefined,undefined,signal);
@@ -708,7 +814,7 @@ export const personaTransport:PersonaTransport={
       cmdReceiptId,
     };
   },
-  reconcilePost:async (docId,_expectedRevision,_idempotencyKey,signal)=>{
+  reconcilePost:async (docId,_expectedRevision,idempotencyKey,signal)=>{
     try{
       const raw=await request<unknown>('ui/screens/studio.journal?after='+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
         if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
@@ -717,10 +823,43 @@ export const personaTransport:PersonaTransport={
       if(raw){
         const parsed=parseJournalLookupResponse(raw);
         if(parsed.status==='found' && parsed.journalEntryId){
+          let cmdReceiptId=parsed.cmdReceiptId;
+          const journalDraft=isRecord(raw)
+            ? parsePostedDraftSnapshot(
+              isRecord(raw['data']) && 'draft' in raw['data'] ? raw['data']['draft'] : raw['draft'],
+              docId,
+            )
+            : undefined;
+          let draft=journalDraft;
+          if(!cmdReceiptId && idempotencyKey){
+            const actionRaw=await request<unknown>(
+              'actions/'+encodeURIComponent(idempotencyKey)+'/result',
+              undefined,
+              undefined,
+              signal,
+            ).catch(e=>{
+              if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+              return null;
+            });
+            cmdReceiptId=parseActionReceiptId(actionRaw, docId);
+          }
+          if(!draft){
+            const docRaw=await request<unknown>(
+              'docs/primary/'+encodeURIComponent(docId),
+              undefined,
+              undefined,
+              signal,
+            ).catch(e=>{
+              if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+              return null;
+            });
+            draft=parsePostedDraftSnapshot(docRaw, docId);
+          }
           return {
             outcome:'posted',
             journalEntryId:parsed.journalEntryId,
-            ...(parsed.cmdReceiptId?{cmdReceiptId:parsed.cmdReceiptId}:{}),
+            ...(cmdReceiptId?{cmdReceiptId}:{}),
+            ...(draft?{draft}:{}),
           };
         }
       }
@@ -731,7 +870,10 @@ export const personaTransport:PersonaTransport={
         return {outcome:'draft',revision:draft.revision,draft};
       }
       // Document left DRAFT queue but journal entry is not visible yet: never assume safe to retry.
-      const doc=await request<unknown>('docs/primary/'+encodeURIComponent(docId),undefined,undefined,signal).catch(()=>null);
+      const doc=await request<unknown>('docs/primary/'+encodeURIComponent(docId),undefined,undefined,signal).catch(e=>{
+        if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+        return null;
+      });
       return {
         outcome:'unknown',
         reason:doc
