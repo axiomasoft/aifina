@@ -14,6 +14,8 @@ pub mod inputs;
 pub mod inputs_tax;
 /// Stage 0: MC-01..MC-36 read-only precheck audit.
 pub mod precheck;
+/// Versioned (`v2`) month-close readiness and exception-action contract.
+pub mod readiness;
 /// Pure calculators for Stages 1A..1D, 3..4, and 5..7.
 pub mod stages_ops;
 /// Pure calculators for Stages 6V, 8, and 11.
