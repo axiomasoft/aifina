@@ -4,6 +4,9 @@
 //! version conflicts, and unknown external outcomes. Warning acknowledgements never waive
 //! blocking findings and never carry across snapshot or policy revisions.
 
+/// Paged primary-document draft readiness adapter contract (`J04b`).
+#[path = "readiness/drafts.rs"]
+pub mod drafts;
 #[path = "readiness/eval.rs"]
 mod eval;
 
