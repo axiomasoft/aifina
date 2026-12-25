@@ -40,6 +40,14 @@ impl LocalCoreEngine {
             .await
             .map_err(problem_from_core);
         }
+        if key == super::holding_snapshot::VIEW_KEY || key == super::holding_snapshot::PAGE_VIEW_KEY
+        {
+            return super::holding_snapshot::read_holding_consolidated(
+                &self.host, &ctx, filters, &self.dek,
+            )
+            .await
+            .map_err(problem_from_core);
+        }
         if key == super::bank_import::CAPABILITIES_VIEW {
             let has_bank_connector = crate::BANK_CONNECTOR.try_with(|_| ()).is_ok();
             return super::bank_import::capabilities_json(

@@ -21,6 +21,7 @@ mod command;
 mod command_envelope;
 mod documents;
 mod finbridge_archive;
+pub(crate) mod holding_snapshot;
 mod initialize;
 mod intake;
 mod licensing;

@@ -28,6 +28,7 @@ test-hooks = []
 [dependencies]
 tempfile.workspace = true
 aifina-treasury.workspace = true
+aifina-analytics.workspace = true
 axioma-client-bridge.workspace = true
 aifina-api.workspace = true
 aifina-parser-worker.workspace = true
