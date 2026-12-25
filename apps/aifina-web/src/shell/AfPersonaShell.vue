@@ -154,6 +154,27 @@ import {
   type SellerReportStatus,
   type SellerReportSummary,
 } from './warehouseSellers';
+import {
+  MONTH_CLOSE_EXPORT_REVOKED_MESSAGE,
+  MONTH_CLOSE_FORBIDDEN_MESSAGE,
+  MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
+  MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE,
+  findingRowKey,
+  parsePreflightPayload,
+  readMonthCloseRoute,
+  writeMonthCloseRoute,
+  type McBookOption,
+  type McCandidateItem,
+  type McDrilldownDetail,
+  type McDrilldownStatus,
+  type McExportArtifact,
+  type McExportStatus,
+  type McFindingItem,
+  type McReadinessSnapshot,
+  type McReadinessStatus,
+  type McSourceFilter,
+} from './monthCloseReadiness';
+import {MonthCloseReadinessPanel} from './MonthCloseReadinessPanel';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -1950,6 +1971,7 @@ function lockProtectedView(
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetMonthCloseState(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -2839,6 +2861,368 @@ function formatApprovalMoney(raw:unknown):string {
   catch{return '';}
 }
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
+const monthCloseActive=computed(()=>section.value==='close' && Boolean(active.value?.navSections?.includes('close')));
+const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
+  {code:'RSBU',title:'РСБУ (RSBU)'},
+  {code:'MGMT',title:'Управленческая (MGMT)'},
+];
+const mcStatus=ref<McReadinessStatus>('idle');
+const mcBookCode=ref('RSBU');
+const mcPeriod=ref('');
+const mcSourceFilter=ref<McSourceFilter>('all');
+const mcSearchQuery=ref('');
+const mcSnapshot=shallowRef<McReadinessSnapshot|null>(null);
+const mcError=ref('');
+const mcSupportRef=ref('');
+const mcNotice=ref('');
+const mcDrilldownStatus=ref<McDrilldownStatus>('none');
+const mcDrilldown=shallowRef<McDrilldownDetail|null>(null);
+const mcDrilldownError=ref('');
+const mcSelectedCandidateId=ref('');
+const mcFocusFindingKey=ref('');
+const mcReturnFindingKey=ref('');
+const mcScrollPosition=ref(0);
+const mcExportStatus=ref<McExportStatus>('idle');
+const mcExportArtifact=shallowRef<McExportArtifact|null>(null);
+const mcExportError=ref('');
+let mcRequestSeq=0;
+let mcDrilldownSeq=0;
+let mcExportSeq=0;
+let mcAbort:AbortController|null=null;
+let mcDrilldownAbort:AbortController|null=null;
+let mcExportAbort:AbortController|null=null;
+function resetMonthCloseState(clearUrl=false){
+  mcAbort?.abort();
+  mcAbort=null;
+  mcDrilldownAbort?.abort();
+  mcDrilldownAbort=null;
+  mcExportAbort?.abort();
+  mcExportAbort=null;
+  mcRequestSeq++;
+  mcDrilldownSeq++;
+  mcExportSeq++;
+  mcStatus.value='idle';
+  mcSnapshot.value=null;
+  mcError.value='';
+  mcSupportRef.value='';
+  mcNotice.value='';
+  mcDrilldownStatus.value='none';
+  mcDrilldown.value=null;
+  mcDrilldownError.value='';
+  mcSelectedCandidateId.value='';
+  mcFocusFindingKey.value='';
+  mcReturnFindingKey.value='';
+  mcScrollPosition.value=0;
+  mcExportStatus.value='idle';
+  mcExportArtifact.value=null;
+  mcExportError.value='';
+  if(clearUrl){
+    mcSourceFilter.value='all';
+    mcSearchQuery.value='';
+    writeMonthCloseRoute({section:'',book:'',period:'',tab:'readiness',filter:'all',query:'',findingKey:'',pos:null,runId:''},'replace');
+  }
+}
+async function loadMonthCloseReadiness(opts:{requestedFindingKey?:string;preserveFilters?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  if(!props.api.loadMonthCloseReadiness){
+    mcStatus.value='unconfigured';
+    mcSnapshot.value=null;
+    mcError.value='';
+    mcSupportRef.value='';
+    return;
+  }
+  const period=(mcPeriod.value||activePeriod.value).trim();
+  if(!period){
+    mcStatus.value='idle';
+    mcNotice.value='Выберите период и книгу для проверки готовности.';
+    return;
+  }
+  mcPeriod.value=period;
+  mcAbort?.abort();
+  const controller=new AbortController();
+  mcAbort=controller;
+  const reqSeq=++mcRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const perms=activePermissionsVersion.value;
+  const book=mcBookCode.value||'RSBU';
+  mcStatus.value='loading';
+  mcError.value='';
+  mcSupportRef.value='';
+  mcNotice.value='';
+  if(!opts.preserveFilters){
+    mcDrilldownStatus.value='none';
+    mcDrilldown.value=null;
+    mcDrilldownError.value='';
+  }
+  writeMonthCloseRoute({
+    section:'close',
+    book,
+    period,
+    filter:mcSourceFilter.value,
+    query:mcSearchQuery.value,
+    findingKey:opts.requestedFindingKey??mcReturnFindingKey.value,
+    pos:mcScrollPosition.value>0?mcScrollPosition.value:null,
+  },'replace');
+  try{
+    const raw=await props.api.loadMonthCloseReadiness(
+      {orgId:org,bookCode:book,postingPeriod:period},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==mcRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const checked=parsePreflightPayload(raw,{orgId:org,bookCode:book,postingPeriod:period});
+    if(!checked.ok){
+      if(checked.status===403){
+        resetMonthCloseState(true);
+        mcStatus.value='forbidden';
+        mcError.value=checked.message||MONTH_CLOSE_FOREIGN_ORG_MESSAGE;
+        return;
+      }
+      mcStatus.value='error';
+      mcError.value=checked.message;
+      return;
+    }
+    const snap=checked.snapshot;
+    if(org && snap.orgId && snap.orgId!==org){
+      resetMonthCloseState(true);
+      mcStatus.value='forbidden';
+      mcError.value=MONTH_CLOSE_FOREIGN_ORG_MESSAGE;
+      return;
+    }
+    if(perms && snap.permissionsVersion && snap.permissionsVersion!==perms){
+      resetMonthCloseState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    mcSnapshot.value=snap;
+    mcStatus.value=snap.findings.length===0 && snap.unmappedLedgerBlockers.length===0 && snap.sourceErrors.length===0?'empty':'ready';
+    if(opts.requestedFindingKey){
+      const all=[...snap.findings,...snap.unmappedLedgerBlockers];
+      const match=all.find(f=>findingRowKey(f)===opts.requestedFindingKey);
+      if(match){
+        await openMonthCloseFinding(match,{pushRoute:false});
+      } else {
+        mcDrilldownStatus.value='missing';
+        mcDrilldown.value=null;
+        mcDrilldownError.value=MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==mcRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      mcSnapshot.value=null;
+      mcDrilldownStatus.value='none';
+      mcDrilldown.value=null;
+      mcExportArtifact.value=null;
+      mcExportStatus.value='idle';
+      mcStatus.value='forbidden';
+      mcError.value=e instanceof PersonaProblem?e.message:MONTH_CLOSE_FORBIDDEN_MESSAGE;
+      mcSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      return;
+    }
+    mcStatus.value='error';
+    mcError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить проверку готовности закрытия месяца.';
+    mcSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+  }finally{
+    if(mcAbort===controller)mcAbort=null;
+  }
+}
+async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean;candidateId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  const key=findingRowKey(item);
+  mcReturnFindingKey.value=key;
+  const listEl=document.querySelector<HTMLElement>('[data-af-mc-findings-list]');
+  if(listEl)mcScrollPosition.value=listEl.scrollTop;
+  mcSelectedCandidateId.value=opts.candidateId??'';
+  if(opts.pushRoute!==false){
+    writeMonthCloseRoute({
+      section:'close',
+      book:mcBookCode.value,
+      period:mcPeriod.value||activePeriod.value,
+      filter:mcSourceFilter.value,
+      query:mcSearchQuery.value,
+      findingKey:key,
+      pos:item.listPosition??(mcScrollPosition.value>0?mcScrollPosition.value:null),
+    },'push');
+  }
+  const refV2=item.findingRef;
+  if(!props.api.loadMonthCloseDrilldown){
+    mcDrilldown.value={
+      findingKey:key,
+      originConfirmed:item.originConfirmed,
+      sourceCode:item.ruleCode,
+      displayCode:item.displayCode,
+      objectKind:refV2?.origin.objectKind??'object',
+      objectId:item.objectRef,
+      actionRoute:refV2?.actionRoute??'readonly.unconfirmed',
+      title:`${item.ruleCode} · ${item.objectRef}`,
+      subtitle:item.message,
+      ...(item.listPosition!==undefined?{listPosition:item.listPosition}:{}),
+      ...(item.listLength!==undefined?{listLength:item.listLength}:{}),
+      candidates:item.candidates,
+      readonlyOnly:true,
+      ...(item.value?{value:item.value}:{}),
+    };
+    mcDrilldownStatus.value='open';
+    mcDrilldownError.value='';
+    return;
+  }
+  mcDrilldownAbort?.abort();
+  const controller=new AbortController();
+  mcDrilldownAbort=controller;
+  const dSeq=++mcDrilldownSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  mcDrilldownStatus.value='loading';
+  mcDrilldownError.value='';
+  try{
+    const detail=await props.api.loadMonthCloseDrilldown(
+      {
+        orgId:org,
+        bookCode:mcBookCode.value,
+        postingPeriod:mcPeriod.value||activePeriod.value,
+        findingKey:key,
+        actionRoute:refV2?.actionRoute??'readonly.unconfirmed',
+        objectKind:refV2?.origin.objectKind??'object',
+        objectId:item.objectRef,
+        ...(opts.candidateId?{candidateId:opts.candidateId}:{}),
+        ...(item.listPosition!==undefined?{position:item.listPosition}:{}),
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||dSeq!==mcDrilldownSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    mcDrilldown.value={
+      ...detail,
+      readonlyOnly:detail.readonlyOnly || !item.originConfirmed,
+    };
+    mcDrilldownStatus.value='open';
+  }catch(e){
+    if(controller.signal.aborted||dSeq!==mcDrilldownSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    mcDrilldown.value=null;
+    if(isAuthFailure(e)){
+      mcDrilldownStatus.value='forbidden';
+      mcDrilldownError.value=e instanceof PersonaProblem?e.message:MONTH_CLOSE_FORBIDDEN_MESSAGE;
+      return;
+    }
+    if(e instanceof PersonaProblem && e.status===404){
+      mcDrilldownStatus.value='missing';
+      mcDrilldownError.value=e.message||MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+      return;
+    }
+    mcDrilldownStatus.value='error';
+    mcDrilldownError.value=e instanceof PersonaProblem?e.message:'Не удалось открыть основание.';
+  }finally{
+    if(mcDrilldownAbort===controller)mcDrilldownAbort=null;
+  }
+}
+function selectMonthCloseCandidate(candidate:McCandidateItem){
+  mcSelectedCandidateId.value=candidate.id;
+  if(mcDrilldown.value){
+    mcDrilldown.value={
+      ...mcDrilldown.value,
+      selectedCandidateId:candidate.id,
+      ...(candidate.docId?{primaryDocId:candidate.docId,primaryDocLabel:`Открыть документ ${candidate.label}`}:{}),
+      ...(candidate.position!==undefined?{listPosition:candidate.position}:{}),
+    };
+  }
+}
+function openMonthClosePrimaryDoc(docId:string){
+  if(!docId)return;
+  mcNotice.value=`Открыт первичный документ ${docId}. После возврата сохранены фильтр и позиция.`;
+  emit('action','open_primary_doc',docId);
+}
+function closeMonthCloseDrilldown(){
+  mcDrilldownAbort?.abort();
+  mcDrilldownAbort=null;
+  mcDrilldownSeq++;
+  const prevKey=mcReturnFindingKey.value;
+  mcDrilldownStatus.value='none';
+  mcDrilldown.value=null;
+  mcDrilldownError.value='';
+  mcSelectedCandidateId.value='';
+  writeMonthCloseRoute({
+    section:'close',
+    book:mcBookCode.value,
+    period:mcPeriod.value||activePeriod.value,
+    filter:mcSourceFilter.value,
+    query:mcSearchQuery.value,
+    findingKey:'',
+    pos:mcScrollPosition.value>0?mcScrollPosition.value:null,
+  },'replace');
+  if(prevKey){
+    mcFocusFindingKey.value='';
+    void nextTick(()=>{mcFocusFindingKey.value=prevKey;});
+  }
+}
+function updateMonthCloseFilter(filter:McSourceFilter){
+  mcSourceFilter.value=filter;
+  writeMonthCloseRoute({filter},'replace');
+}
+function updateMonthCloseQuery(q:string){
+  mcSearchQuery.value=q;
+  writeMonthCloseRoute({query:q},'replace');
+}
+function resetMonthCloseFilters(){
+  mcSourceFilter.value='all';
+  mcSearchQuery.value='';
+  writeMonthCloseRoute({filter:'all',query:''},'replace');
+}
+async function exportMonthClose(format:'pdf'|'xlsx'){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  if(!mcSnapshot.value)return;
+  if(!props.api.exportMonthClose){
+    mcExportStatus.value='error';
+    mcExportArtifact.value=null;
+    mcExportError.value='Выгрузка PDF/XLSX не подключена для этой установки.';
+    return;
+  }
+  mcExportAbort?.abort();
+  const controller=new AbortController();
+  mcExportAbort=controller;
+  const eSeq=++mcExportSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const snap=mcSnapshot.value;
+  mcExportStatus.value='exporting';
+  mcExportArtifact.value=null;
+  mcExportError.value='';
+  try{
+    const artifact=await props.api.exportMonthClose(
+      {
+        orgId:org,
+        bookCode:snap.bookCode,
+        postingPeriod:snap.postingPeriod,
+        checkVersion:snap.checkVersion,
+        format,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||eSeq!==mcExportSeq||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value){
+      mcExportArtifact.value=null;
+      return;
+    }
+    mcExportArtifact.value=artifact;
+    mcExportStatus.value='complete';
+  }catch(e){
+    if(controller.signal.aborted||eSeq!==mcExportSeq||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value){
+      mcExportArtifact.value=null;
+      return;
+    }
+    // Always discard any partial export artifact on error/revocation.
+    mcExportArtifact.value=null;
+    if(isAuthFailure(e)){
+      mcExportStatus.value='revoked';
+      mcExportError.value=MONTH_CLOSE_EXPORT_REVOKED_MESSAGE;
+      return;
+    }
+    mcExportStatus.value='error';
+    mcExportError.value=e instanceof PersonaProblem?e.message:'Ошибка выгрузки файла.';
+  }finally{
+    if(mcExportAbort===controller)mcExportAbort=null;
+  }
+}
 const localRegistry=shallowRef(new ContributionRegistry());
 const registry=computed(()=>props.registry??localRegistry.value);
 const conditions=computed(()=>new Set(page.value?.catalogue?.conditions));
@@ -3767,6 +4151,7 @@ function reset(clearOrgState=false) {
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetMonthCloseState(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -4025,6 +4410,22 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
+      }
+    }
+    if(d.navSections?.includes('close')){
+      const mcRoute=readMonthCloseRoute();
+      if(mcRoute.section==='close'){
+        section.value='close';
+        if(mcRoute.book)mcBookCode.value=mcRoute.book;
+        if(mcRoute.period)mcPeriod.value=mcRoute.period;
+        else if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
+        mcSourceFilter.value=mcRoute.filter;
+        mcSearchQuery.value=mcRoute.query;
+        if(mcRoute.pos!==null)mcScrollPosition.value=mcRoute.pos;
+        void loadMonthCloseReadiness({
+          ...(mcRoute.findingKey?{requestedFindingKey:mcRoute.findingKey}:{}),
+          preserveFilters:true,
+        });
       }
     }
     if(d.role==='owner'){
@@ -4813,6 +5214,36 @@ function onPopState(){
       resetWarehouseSellersState(false);
     }
   }
+  if(active.value?.navSections?.includes('close')){
+    const mcRoute=readMonthCloseRoute();
+    if(mcRoute.section==='close'){
+      section.value='close';
+      if(mcRoute.book)mcBookCode.value=mcRoute.book;
+      if(mcRoute.period)mcPeriod.value=mcRoute.period;
+      else if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
+      mcSourceFilter.value=mcRoute.filter;
+      mcSearchQuery.value=mcRoute.query;
+      if(mcRoute.findingKey){
+        if(mcSnapshot.value){
+          const all=[...mcSnapshot.value.findings,...mcSnapshot.value.unmappedLedgerBlockers];
+          const found=all.find(f=>findingRowKey(f)===mcRoute.findingKey);
+          if(found)void openMonthCloseFinding(found,{pushRoute:false});
+          else{
+            mcDrilldownStatus.value='missing';
+            mcDrilldown.value=null;
+            mcDrilldownError.value=MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+          }
+        } else {
+          void loadMonthCloseReadiness({requestedFindingKey:mcRoute.findingKey,preserveFilters:true});
+        }
+      } else {
+        closeMonthCloseDrilldown();
+        if(!mcSnapshot.value)void loadMonthCloseReadiness({preserveFilters:true});
+      }
+    } else if(section.value==='close'){
+      resetMonthCloseState(false);
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -4973,6 +5404,23 @@ function navigate(name:string) {
     }
     resetWarehouseStockState(false);
     resetWarehouseSellersState(false);
+  }
+  if(name==='close' && active.value?.navSections?.includes('close')){
+    if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
+    writeMonthCloseRoute({
+      section:'close',
+      book:mcBookCode.value,
+      period:mcPeriod.value||activePeriod.value,
+      filter:mcSourceFilter.value,
+      query:mcSearchQuery.value,
+      findingKey:'',
+    },'push');
+    void loadMonthCloseReadiness({preserveFilters:true});
+    return;
+  }
+  if(name!=='close' && mcStatus.value!=='idle'){
+    resetMonthCloseState(false);
+    writeMonthCloseRoute({section:'',findingKey:'',pos:null},'replace');
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -5588,6 +6036,39 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-close-report="closeSellerReport"
           :on-open-help="()=>{helpOpen=true;}"
         />
+        <MonthCloseReadinessPanel
+          v-else-if="page && monthCloseActive"
+          :status="mcStatus"
+          :book-code="mcBookCode"
+          :books="DEFAULT_MC_BOOKS"
+          :period="mcPeriod || activePeriod"
+          :source-filter="mcSourceFilter"
+          :search-query="mcSearchQuery"
+          :snapshot="mcSnapshot"
+          :error="mcError"
+          :support-ref="mcSupportRef"
+          :notice="mcNotice"
+          :drilldown-status="mcDrilldownStatus"
+          :drilldown="mcDrilldown"
+          :drilldown-error="mcDrilldownError"
+          :selected-candidate-id="mcSelectedCandidateId"
+          :focus-finding-key="mcFocusFindingKey"
+          :scroll-position="mcScrollPosition"
+          :export-status="mcExportStatus"
+          :export-artifact="mcExportArtifact"
+          :export-error="mcExportError"
+          :on-select-book="code=>{mcBookCode=code;writeMonthCloseRoute({book:code},'replace');}"
+          :on-select-period="p=>{mcPeriod=p;writeMonthCloseRoute({period:p},'replace');}"
+          :on-check-readiness="()=>void loadMonthCloseReadiness({preserveFilters:true})"
+          :on-filter-change="updateMonthCloseFilter"
+          :on-query-change="updateMonthCloseQuery"
+          :on-reset-filter="resetMonthCloseFilters"
+          :on-open-finding="item=>void openMonthCloseFinding(item)"
+          :on-select-candidate="selectMonthCloseCandidate"
+          :on-open-primary-doc="openMonthClosePrimaryDoc"
+          :on-close-drilldown="closeMonthCloseDrilldown"
+          :on-export="fmt=>void exportMonthClose(fmt)"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -5705,7 +6186,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
-          :active="active?.role==='chief_accountant' && !report && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">

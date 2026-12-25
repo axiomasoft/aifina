@@ -50,6 +50,15 @@ import type {
   SellerReportReadRequest,
   SellerReportSummary,
 } from './warehouseSellers';
+import {
+  parsePreflightPayload,
+  type McDrilldownDetail,
+  type McExportArtifact,
+  type McReadinessSnapshot,
+  type MonthCloseDrilldownRequest,
+  type MonthCloseExportRequest,
+  type MonthCloseReadinessRequest,
+} from './monthCloseReadiness';
 
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
 export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; installationId?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
@@ -188,6 +197,9 @@ export interface PersonaTransport {
   listStockLotMoves?(req:StockLotMovesRequest,signal?:AbortSignal):Promise<StockLotMovesResponse>;
   listSellerReports?(req:SellerReportListRequest,signal?:AbortSignal):Promise<SellerReportListResponse>;
   readSellerReport?(req:SellerReportReadRequest,signal?:AbortSignal):Promise<SellerReportSummary>;
+  loadMonthCloseReadiness?(req:MonthCloseReadinessRequest,signal?:AbortSignal):Promise<McReadinessSnapshot>;
+  loadMonthCloseDrilldown?(req:MonthCloseDrilldownRequest,signal?:AbortSignal):Promise<McDrilldownDetail>;
+  exportMonthClose?(req:MonthCloseExportRequest,signal?:AbortSignal):Promise<McExportArtifact>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
@@ -558,6 +570,27 @@ export const personaTransport:PersonaTransport={
     const qs=buildForecastQueryString(query);
     const raw=await request<unknown>('treasury/forecast?'+qs,undefined,undefined,signal);
     return parseForecastSnapshot(raw);
+  },
+  loadMonthCloseReadiness:async (req,signal)=>{
+    const qs=new URLSearchParams({bookCode:req.bookCode}).toString();
+    const raw=await request<unknown>(
+      'ledger/periods/'+encodeURIComponent(req.postingPeriod)+'/preflight?'+qs,
+      undefined,
+      undefined,
+      signal,
+    );
+    const parsed=parsePreflightPayload(raw,{
+      orgId:req.orgId,
+      bookCode:req.bookCode,
+      postingPeriod:req.postingPeriod,
+    });
+    if(!parsed.ok){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code: parsed.status===403?'aifina.auth.permission_denied':'aifina.ledger.preflight_invalid', detail: parsed.message}),
+        {status: parsed.status, headers: {'Content-Type': 'application/json'}},
+      ));
+    }
+    return parsed.snapshot;
   },
   matchSuppliers:async (input,signal)=>{
     const body:Record<string,unknown>={
