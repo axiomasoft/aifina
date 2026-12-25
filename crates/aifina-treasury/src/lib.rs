@@ -10,6 +10,7 @@ pub mod categorization_memory;
 pub mod categorizer;
 mod connector_router;
 pub mod dedup;
+pub mod execution_limit_guard;
 pub mod financial_contracts;
 pub mod forecast;
 mod models;

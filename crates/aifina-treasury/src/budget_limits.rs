@@ -24,6 +24,7 @@ pub struct BudgetLimitPool {
     period: String,
     line_id: PrefixedUlid,
     policy: LimitPolicy,
+    execution_policy: LimitPolicy,
     request_limit: Money,
     request_reserved: Money,
     execution_limit: Money,
@@ -59,12 +60,63 @@ impl BudgetLimitPool {
             period,
             line_id,
             policy,
+            execution_policy: policy,
             request_limit,
             request_reserved: zero,
             execution_limit,
             execution_reserved: zero,
             executed: zero,
         })
+    }
+
+    /// Override the execution-stage policy independently from the request-stage policy.
+    pub fn set_execution_policy(&mut self, policy: LimitPolicy) {
+        self.execution_policy = policy;
+    }
+
+    /// Return the configured execution-stage policy.
+    pub fn execution_policy(&self) -> LimitPolicy {
+        self.execution_policy
+    }
+
+    /// Seed persisted opening balances in the pool's currency.
+    pub fn with_opening_balances(
+        mut self,
+        request_reserved: Money,
+        execution_reserved: Money,
+        executed: Money,
+    ) -> Result<Self, ProblemDetails> {
+        let cur = self.request_limit.currency;
+        if [request_reserved, execution_reserved, executed]
+            .iter()
+            .any(|m| m.minor < 0 || m.currency != cur)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_currency_mismatch",
+                "Opening balances must be nonnegative and match budget currency",
+            )
+            .with_status(422));
+        }
+        execution_reserved.checked_add(executed).map_err(invalid)?;
+        self.request_reserved = request_reserved;
+        self.execution_reserved = execution_reserved;
+        self.executed = executed;
+        Ok(self)
+    }
+
+    /// Compute execution overrun for `amount` without mutating balances.
+    pub fn execution_overrun(&self, amount: Money) -> Result<Money, ProblemDetails> {
+        self.validate_amount(amount)?;
+        let next_reserved = self
+            .execution_reserved
+            .checked_add(amount)
+            .map_err(invalid)?;
+        let total = self.executed.checked_add(next_reserved).map_err(invalid)?;
+        let overrun = total
+            .minor
+            .saturating_sub(self.execution_limit.minor)
+            .max(0);
+        Money::new(overrun, self.execution_limit.currency).map_err(invalid)
     }
 
     /// Return `(request_reserved, request_limit)`.
@@ -112,7 +164,7 @@ impl BudgetLimitPool {
             .map_err(invalid)?;
         let total = self.executed.checked_add(next_reserved).map_err(invalid)?;
         let over = total.minor > self.execution_limit.minor;
-        if over && self.policy == LimitPolicy::BlockingEscalate {
+        if over && self.execution_policy == LimitPolicy::BlockingEscalate {
             return Ok(Reservation::EscalatedCfo);
         }
         self.execution_reserved = next_reserved;
@@ -152,8 +204,15 @@ impl BudgetLimitPool {
     }
 
     fn validate_amount(&self, amount: Money) -> Result<(), ProblemDetails> {
-        if amount.minor <= 0 || amount.currency != self.request_limit.currency {
+        if amount.minor <= 0 {
             return Err(invalid("Amount must be positive and match budget currency"));
+        }
+        if amount.currency != self.request_limit.currency {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.budget_currency_mismatch",
+                "Amount currency does not match budget currency",
+            )
+            .with_status(422));
         }
         Ok(())
     }
