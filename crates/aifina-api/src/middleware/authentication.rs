@@ -33,7 +33,7 @@ pub(super) async fn authenticate_and_verify_persona(
             return Err(aifina_bridges::sibling::denied()
                 .with_hint("Use the registered Sibling seam for writes."));
         }
-        let ctx = wire::sibling(state, parts, correlation_id).await?;
+        let ctx = wire::sibling(state, parts, path, raw_body, correlation_id).await?;
         return Ok((ctx, None, None));
     }
 

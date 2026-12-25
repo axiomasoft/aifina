@@ -4,10 +4,10 @@ mod launch;
 #[path = "support/sibling_host.rs"]
 mod sibling_host;
 
-use aifina_api::{ApiState, build_router};
+use aifina_api::{ApiState, DelegatedReadGrant, build_router};
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_bridges::sibling::{
-    Placement, SiblingAdmission,
+    DELEGATED_READ_PROFILE_V1, Placement, SiblingAdmission, body_sha256_hex,
     saga::{Plan, Step},
     verify,
 };
@@ -475,6 +475,199 @@ async fn aborted_admission_and_subsequent_org_b_stay_clean() -> Result<(), Error
     f.check(Current, &sign("new", 8, &unlinked_b)?, DENIED)
         .await?;
     f.counts(1).await
+}
+
+#[tokio::test]
+async fn f1_delegated_read_verifies_binding_grant_both_policies_and_rollback() -> Result<(), Error>
+{
+    let f = Fixture::new(|_| {}).await?;
+    let org = OrgId::parse(ORG)?;
+    let actor = aifina_core::ActorId::parse(USER)?;
+    f.state.set_policy_epoch(&org, 7);
+    let account_id = "01963a80-7c10-7000-8000-112233445566";
+    let company_id = "01963a80-7c10-7000-8000-aabbccddeeff";
+    f.state.set_sibling_policy_epoch(account_id, company_id, 4);
+
+    let grant = DelegatedReadGrant {
+        account_id: account_id.into(),
+        company_id: company_id.into(),
+        actor_id: actor.clone(),
+        active_role_id: "role_chief_accountant".into(),
+        mapping_version: 3,
+        assignment_epoch: 7,
+        seat_allocation_id: "seat_s6".into(),
+        seat_epoch: 6,
+        sibling_policy_epoch: 4,
+        expires_at_secs: NOW + 900,
+        revoked: false,
+    };
+    f.state.upsert_delegated_read_grant(grant.clone());
+
+    let make_f1 = |jti: &str, c_epoch: u64, p_epoch: u64, target: &str| {
+        let mut c = claims(jti, NOW);
+        c["sibling_policy_epoch"] = json!(c_epoch);
+        c["aifina_policy_epoch"] = json!(p_epoch);
+        c["request_binding"] = json!({
+            "profile": DELEGATED_READ_PROFILE_V1,
+            "method": "GET",
+            "operation": "deals.invoices.list",
+            "target": target,
+            "body_sha256": body_sha256_hex(b""),
+            "mapping_version": 3,
+            "assignment_epoch": 7,
+            "seat_allocation_id": "seat_s6",
+            "seat_epoch": 6
+        });
+        c
+    };
+
+    // 1. Default-disabled F1 profile fails closed with 503 (0 JTI, 0 writes).
+    let tok_disabled = sign("old", 7, &make_f1("f1-disabled", 4, 7, DEAL))?;
+    f.check(
+        Invoices,
+        &tok_disabled,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.counts(0).await?;
+
+    // 2. Enable F1 profile: fresh bound GET succeeds once; replay is rejected with 401.
+    f.state.set_f1_delegated_read_enabled(true);
+    let tok_ok = sign("old", 7, &make_f1("f1-ok-1", 4, 7, DEAL))?;
+    f.check(Invoices, &tok_ok, OK).await?;
+    f.check(Invoices, &tok_ok, REPLAY).await?;
+    f.counts(1).await?;
+
+    // 3. F1 token cannot invoke accounting writes (POST create) or /mcp/v1 or /api/v1/org/current (0 JTI claimed).
+    let mut write_c = make_f1("f1-write", 4, 7, DEAL);
+    write_c["request_binding"]["method"] = json!("POST");
+    write_c["request_binding"]["body_sha256"] = json!(body_sha256_hex(&canonicalize_jcs_bytes(
+        &json!({"directionId":DIR})
+    )?));
+    f.check(Write, &sign("old", 7, &write_c)?, DENIED).await?;
+    f.check(
+        Mcp,
+        &sign("old", 7, &make_f1("f1-mcp", 4, 7, "/mcp/v1"))?,
+        DENIED,
+    )
+    .await?;
+    f.check(
+        Current,
+        &sign(
+            "old",
+            7,
+            &make_f1("f1-current", 4, 7, "/api/v1/org/current"),
+        )?,
+        DENIED,
+    )
+    .await?;
+    f.counts(1).await?;
+
+    // 4. Target mismatch fails closed before JTI claim.
+    let bad_target = make_f1(
+        "f1-bad-target",
+        4,
+        7,
+        "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+    );
+    f.check(Invoices, &sign("old", 7, &bad_target)?, DENIED)
+        .await?;
+    f.counts(1).await?;
+
+    // 5. Z259 dual-policy: p7 -> p8 only (409), then c4 -> c5 only (409), then resolver outage (503).
+    f.state.set_policy_epoch(&org, 8);
+    let stale_p = sign("old", 7, &make_f1("f1-stale-p7", 4, 7, DEAL))?;
+    let resp = f
+        .app
+        .clone()
+        .oneshot(
+            Request::get(DEAL)
+                .header("X-Axioma-Sibling-Token", stale_p)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.headers()["X-Axioma-Current-Policy-Epoch"], "8");
+    f.counts(1).await?;
+
+    f.state.set_policy_epoch(&org, 7);
+    f.state.set_sibling_policy_epoch(account_id, company_id, 5);
+    let mut g_c5 = grant.clone();
+    g_c5.sibling_policy_epoch = 5;
+    f.state.upsert_delegated_read_grant(g_c5);
+    let stale_c = sign("old", 7, &make_f1("f1-stale-c4", 4, 7, DEAL))?;
+    let resp = f
+        .app
+        .clone()
+        .oneshot(
+            Request::get(DEAL)
+                .header("X-Axioma-Sibling-Token", stale_c)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), 409);
+    f.counts(1).await?;
+
+    // Resolver outage -> 503.
+    f.state.set_sibling_resolver_available(false);
+    f.check(
+        Invoices,
+        &sign("old", 7, &make_f1("f1-resolver-down", 5, 7, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.state.set_sibling_resolver_available(true);
+    f.counts(1).await?;
+
+    // 6. C14 grant revocation + key rotation/revocation -> old key rejected (401), new key with restored grant succeeds (200).
+    f.state
+        .revoke_delegated_read_grant(account_id, company_id, &actor, "role_chief_accountant");
+    f.check(
+        Invoices,
+        &sign("old", 7, &make_f1("f1-revoked-grant", 5, 7, DEAL))?,
+        DENIED,
+    )
+    .await?;
+    f.counts(1).await?;
+
+    f.state.set_policy_epoch(&org, 8);
+    let mut g_restored = grant.clone();
+    g_restored.sibling_policy_epoch = 5;
+    f.state.upsert_delegated_read_grant(g_restored);
+    f.state
+        .rotate_sibling_verifying_key("rot-2", SigningKey::from_bytes(&[9; 32]).verifying_key());
+    f.state.revoke_sibling_verifying_key("old");
+    f.check(
+        Invoices,
+        &sign("old", 7, &make_f1("f1-old-key", 5, 8, DEAL))?,
+        INVALID,
+    )
+    .await?;
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-new-key", 5, 8, DEAL))?,
+        OK,
+    )
+    .await?;
+    f.counts(2).await?;
+
+    // 7. Strict F1 mode rejects legacy tokens without request_binding; rollback disables F1 while preserving legacy path.
+    f.state.set_f1_require_request_binding(true);
+    let mut legacy_c = claims("legacy-blocked-in-strict", NOW);
+    legacy_c["sibling_policy_epoch"] = json!(5);
+    legacy_c["aifina_policy_epoch"] = json!(8);
+    f.check(Invoices, &sign("rot-2", 9, &legacy_c)?, DENIED)
+        .await?;
+    f.state.set_f1_require_request_binding(false);
+    f.state.set_f1_delegated_read_enabled(false);
+    f.check(
+        Invoices,
+        &sign("rot-2", 9, &make_f1("f1-after-rollback", 5, 8, DEAL))?,
+        (503, "axioma.infra.upstream_unavailable"),
+    )
+    .await?;
+    f.check(Invoices, &sign("rot-2", 9, &legacy_c)?, OK).await?;
+    f.counts(3).await
 }
 
 #[path = "sibling_admission/history.rs"]

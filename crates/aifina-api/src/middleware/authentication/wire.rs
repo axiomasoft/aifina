@@ -38,6 +38,8 @@ pub(in crate::middleware) fn extract_sibling_token_header(
 pub(super) async fn sibling(
     state: &ApiState,
     parts: &mut axum::http::request::Parts,
+    path: &str,
+    raw_body: &[u8],
     correlation_id: CommandReceiptId,
 ) -> Result<TenantCtx, ProblemDetails> {
     let token = extract_sibling_token_header(&parts.headers)?.ok_or_else(|| {
@@ -51,12 +53,13 @@ pub(super) async fn sibling(
         || jiff::Timestamp::now().as_millisecond(),
         |s| s.saturating_mul(1000),
     );
-    let launch = verify(
-        token,
-        &state.sibling_verifying_keys,
-        &state.sibling.policy,
-        now_ms.div_euclid(1000),
-    )?;
+    let keys = state.effective_sibling_verifying_keys();
+    let launch = verify(token, &keys, &state.sibling.policy, now_ms.div_euclid(1000))?;
+    let target = match parts.uri.query() {
+        None => std::borrow::Cow::Borrowed(path),
+        Some(query) => std::borrow::Cow::Owned(format!("{path}?{query}")),
+    };
+    launch.verify_request_binding(parts.method.as_str(), path, &target, raw_body)?;
     let (mut ctx, subject) = state.admit(launch, now_ms, correlation_id).await?;
     ctx.visible_direction_ids = state
         .authz
@@ -120,7 +123,7 @@ pub(super) async fn authenticate(
         return Ok(ctx);
     }
     if path.starts_with("/api/v1/seams/sibling/") {
-        return sibling(state, parts, correlation_id).await;
+        return sibling(state, parts, path, raw_body, correlation_id).await;
     }
     // FinBridge and all other wire seams strictly require `X-Axioma-Wire-Signature` over JCS!
     let target = match parts.uri.query() {

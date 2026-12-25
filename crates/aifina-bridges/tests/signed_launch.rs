@@ -1,8 +1,12 @@
 //! Signed launch profile and key rotation.
 #[path = "support/launch.rs"]
 mod launch;
-use aifina_bridges::{flexcrm, sibling::verify};
-use ed25519_dalek::SigningKey;
+use aifina_bridges::{
+    flexcrm,
+    sibling::{DELEGATED_READ_PROFILE_V1, body_sha256_hex, verify},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signer, SigningKey};
 use launch::{claims, sign};
 use serde_json::json;
 
@@ -73,4 +77,151 @@ fn profile_admits_only_current_keys_and_trusted_issuer() {
             assert_eq!(result.err().unwrap().code, "axioma.auth.unauthenticated");
         }
     }
+}
+
+#[test]
+fn f1_delegated_read_binding_enforces_method_target_body_and_rejects_crm_tickets() {
+    let keys = [(
+        "old".into(),
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+    )]
+    .into();
+    let policy = flexcrm::policy();
+    let deal_path = "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000da/invoices";
+    let empty_hash = body_sha256_hex(b"");
+
+    let mut f1 = claims("f1-get-1", 100);
+    f1["iss"] = json!(flexcrm::ISSUER);
+    f1["sibling_policy_epoch"] = json!(4);
+    f1["aifina_policy_epoch"] = json!(7);
+    f1["request_binding"] = json!({
+        "profile": DELEGATED_READ_PROFILE_V1,
+        "method": "GET",
+        "operation": "deals.invoices.list",
+        "target": deal_path,
+        "body_sha256": empty_hash,
+        "mapping_version": 3,
+        "assignment_epoch": 7,
+        "seat_allocation_id": "seat_alloc_s6",
+        "seat_epoch": 6
+    });
+    let token = sign("old", 7, &f1).unwrap();
+    let launch = verify(&token, &keys, &policy, 110).unwrap();
+    assert!(launch.request_binding().is_some());
+    launch.check_epoch(7).unwrap();
+    launch.check_sibling_epoch(4).unwrap();
+    assert_eq!(
+        launch.check_sibling_epoch(5).unwrap_err().code,
+        "axioma.auth.policy_epoch_stale"
+    );
+    launch
+        .verify_request_binding("GET", deal_path, deal_path, b"")
+        .unwrap();
+
+    // Method, target, query, body, and write/MCP mismatches fail closed with 403.
+    for (method, path, target, body) in [
+        ("POST", deal_path, deal_path, b"" as &[u8]),
+        (
+            "GET",
+            deal_path,
+            "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000da/invoices?cursor=x",
+            b"",
+        ),
+        (
+            "GET",
+            "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+            "/api/v1/seams/sibling/deals/01963a80-7c10-7000-8000-0000000000db/invoices",
+            b"",
+        ),
+        ("GET", deal_path, deal_path, b"{\"tampered\":true}"),
+        ("POST", "/mcp/v1", "/mcp/v1", b"{}"),
+    ] {
+        let err = launch
+            .verify_request_binding(method, path, target, body)
+            .unwrap_err();
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (403, "axioma.auth.permission_denied")
+        );
+    }
+
+    // Even a token explicitly signed for POST create-invoice is rejected in F1 profile.
+    let mut f1_write = f1.clone();
+    f1_write["jti"] = json!("f1-post-create");
+    f1_write["request_binding"]["method"] = json!("POST");
+    f1_write["request_binding"]["body_sha256"] = json!(body_sha256_hex(b"{}"));
+    let write_launch = verify(&sign("old", 7, &f1_write).unwrap(), &keys, &policy, 110).unwrap();
+    let err = write_launch
+        .verify_request_binding("POST", deal_path, deal_path, b"{}")
+        .unwrap_err();
+    assert_eq!(
+        (err.status, err.code.as_str()),
+        (403, "axioma.auth.permission_denied")
+    );
+
+    // Allowlisted read-only POST (grid-window) matches exact body hash and rejects tampered body.
+    let grid_path = "/api/v1/seams/sibling/invoice/grid-window";
+    let grid_body = br#"{"dealUuid":"01963a80-7c10-7000-8000-0000000000da","limit":50}"#;
+    let mut f1_grid = f1.clone();
+    f1_grid["jti"] = json!("f1-grid-1");
+    f1_grid["request_binding"]["method"] = json!("POST");
+    f1_grid["request_binding"]["operation"] = json!("invoice.grid_window");
+    f1_grid["request_binding"]["target"] = json!(grid_path);
+    f1_grid["request_binding"]["body_sha256"] = json!(body_sha256_hex(grid_body));
+    let grid_launch = verify(&sign("old", 7, &f1_grid).unwrap(), &keys, &policy, 110).unwrap();
+    grid_launch
+        .verify_request_binding("POST", grid_path, grid_path, grid_body)
+        .unwrap();
+    assert_eq!(
+        grid_launch
+            .verify_request_binding("POST", grid_path, grid_path, b"{}")
+            .unwrap_err()
+            .code,
+        "axioma.auth.permission_denied"
+    );
+
+    // Direct CRM launch ticket (60s, flexcrm.sibling.launch+jwt) and OBO token (900s, at+jwt) are rejected.
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    for (typ, ttl, aud) in [
+        (
+            "flexcrm.sibling.launch+jwt",
+            60,
+            "https://aifina.internal.flex1.ru",
+        ),
+        ("at+jwt", 900, "https://aifina.internal.flex1.ru"),
+    ] {
+        let header = json!({"alg": "EdDSA", "kid": "old", "typ": typ});
+        let payload = json!({
+            "iss": "https://identity.flex1.ru",
+            "sub": "01963a80-7c10-7000-8000-998877665544",
+            "aud": aud,
+            "jti": format!("direct-{ttl}"),
+            "iat": 100,
+            "exp": 100 + ttl
+        });
+        let signing_input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
+        );
+        let sig = URL_SAFE_NO_PAD.encode(signer.sign(signing_input.as_bytes()).to_bytes());
+        let raw_jwt = format!("{signing_input}.{sig}");
+        let err = verify(&raw_jwt, &keys, &policy, 110).err().unwrap();
+        assert_eq!(
+            (err.status, err.code.as_str()),
+            (401, "axioma.auth.unauthenticated")
+        );
+    }
+
+    // Legacy non-F1 confirmation stays unaffected (request_binding = None).
+    let mut legacy = claims("legacy-1", 100);
+    legacy["iss"] = json!(flexcrm::ISSUER);
+    let legacy_launch = verify(&sign("old", 7, &legacy).unwrap(), &keys, &policy, 110).unwrap();
+    assert!(legacy_launch.request_binding().is_none());
+    assert!(
+        legacy_launch
+            .verify_request_binding("POST", deal_path, deal_path, b"{}")
+            .unwrap()
+            .is_none()
+    );
 }

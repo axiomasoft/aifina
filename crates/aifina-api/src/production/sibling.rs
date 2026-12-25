@@ -1,18 +1,53 @@
 //! Sibling trust configuration and admission shared by REST and MCP.
 use crate::ApiState;
 use aifina_bridges::sibling::{
-    Claim, Identity, Placement, SiblingAdmission, VerifiedLaunch, denied, unavailable, uuid_v7,
+    Claim, DelegatedReadBinding, Identity, Placement, SiblingAdmission, VerifiedLaunch, denied,
+    unavailable, uuid_v7,
 };
-use aifina_core::{CommandReceiptId, ProblemDetails, SessionId, TenantCtx, scan_json_strict};
+use aifina_core::{
+    ActorId, CommandReceiptId, ProblemDetails, SessionId, TenantCtx, scan_json_strict,
+};
 use aifina_store_pg::adapters::sibling as pg;
 use aifina_store_sqlite::{adapters::sibling as sqlite, standalone_db_opener::SqliteLifecycleHost};
+use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-#[derive(Default)]
+/// Active C14 delegated-read grant verified on every F1 read-only sibling request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegatedReadGrant {
+    /// External tenant/account identifier (UUIDv7 or local `ten_`).
+    pub account_id: String,
+    /// External company/org identifier (UUIDv7 or local `org_`).
+    pub company_id: String,
+    /// Resolved internal actor identifier in Aifina.
+    pub actor_id: ActorId,
+    /// Active role identifier bound to the delegated read.
+    pub active_role_id: String,
+    /// Confirmed company link mapping version (`m`).
+    pub mapping_version: u64,
+    /// Confirmed resource placement assignment epoch (`7 -> 8`).
+    pub assignment_epoch: u64,
+    /// Active personal seat allocation identifier (`s6`).
+    pub seat_allocation_id: String,
+    /// Active personal seat allocation epoch (`s6`).
+    pub seat_epoch: u64,
+    /// Live external policy epoch (`c4`).
+    pub sibling_policy_epoch: u64,
+    /// Upper access validity limit `T` (Unix epoch seconds, exclusive).
+    pub expires_at_secs: i64,
+    /// Explicit revocation flag (closes access immediately even before `expires_at_secs`).
+    pub revoked: bool,
+}
+
+type GrantKey = (String, String, String, String);
+
 pub(crate) struct SiblingHost {
     pub(crate) policy: aifina_bridges::sibling::SiblingPolicy,
     pub(crate) procurement: crate::routes::procurement::Host,
@@ -20,6 +55,33 @@ pub(crate) struct SiblingHost {
     pub(crate) catering: super::catering::Host,
     placements: Vec<Placement>,
     pub(crate) sqlite: Option<Arc<SqliteLifecycleHost>>,
+    f1_read_enabled: AtomicBool,
+    f1_require_binding: AtomicBool,
+    resolver_available: AtomicBool,
+    sibling_policy_epochs: Mutex<HashMap<(String, String), u64>>,
+    delegated_read_grants: Mutex<HashMap<GrantKey, DelegatedReadGrant>>,
+    dynamic_verifying_keys: Mutex<HashMap<String, VerifyingKey>>,
+    revoked_key_ids: Mutex<HashSet<String>>,
+}
+
+impl Default for SiblingHost {
+    fn default() -> Self {
+        Self {
+            policy: aifina_bridges::sibling::SiblingPolicy::default(),
+            procurement: crate::routes::procurement::Host::default(),
+            attendance: crate::routes::attendance::Host::default(),
+            catering: super::catering::Host::default(),
+            placements: Vec::new(),
+            sqlite: None,
+            f1_read_enabled: AtomicBool::new(false),
+            f1_require_binding: AtomicBool::new(false),
+            resolver_available: AtomicBool::new(true),
+            sibling_policy_epochs: Mutex::new(HashMap::new()),
+            delegated_read_grants: Mutex::new(HashMap::new()),
+            dynamic_verifying_keys: Mutex::new(HashMap::new()),
+            revoked_key_ids: Mutex::new(HashSet::new()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,6 +156,178 @@ impl ApiState {
         self.sibling.placements = config.placements;
         Ok(())
     }
+
+    /// Enables or disables the F1 delegated-read profile (`false` by default for safe rollback).
+    pub fn set_f1_delegated_read_enabled(&self, enabled: bool) {
+        self.sibling
+            .f1_read_enabled
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Requires every sibling launch on this host to carry a verified F1 [`DelegatedReadBinding`].
+    pub fn set_f1_require_request_binding(&self, required: bool) {
+        self.sibling
+            .f1_require_binding
+            .store(required, Ordering::Release);
+    }
+
+    /// Toggles external sibling resolver availability (when `false`, F1 admission fails closed with `503`).
+    pub fn set_sibling_resolver_available(&self, available: bool) {
+        self.sibling
+            .resolver_available
+            .store(available, Ordering::Release);
+    }
+
+    /// Sets the live external sibling policy epoch (`c4`) for `(account_id, company_id)`.
+    pub fn set_sibling_policy_epoch(&self, account_id: &str, company_id: &str, epoch: u64) {
+        if let Ok(mut map) = self.sibling.sibling_policy_epochs.lock() {
+            map.insert((account_id.to_owned(), company_id.to_owned()), epoch);
+        }
+    }
+
+    /// Clears the live external sibling policy epoch for `(account_id, company_id)`.
+    pub fn clear_sibling_policy_epoch(&self, account_id: &str, company_id: &str) {
+        if let Ok(mut map) = self.sibling.sibling_policy_epochs.lock() {
+            map.remove(&(account_id.to_owned(), company_id.to_owned()));
+        }
+    }
+
+    /// Registers or updates an active C14 [`DelegatedReadGrant`].
+    pub fn upsert_delegated_read_grant(&self, grant: DelegatedReadGrant) {
+        let key = (
+            grant.account_id.clone(),
+            grant.company_id.clone(),
+            grant.actor_id.as_str().to_owned(),
+            grant.active_role_id.clone(),
+        );
+        if let Ok(mut map) = self.sibling.delegated_read_grants.lock() {
+            map.insert(key, grant);
+        }
+    }
+
+    /// Immediately revokes an active C14 [`DelegatedReadGrant`] without deleting company links.
+    pub fn revoke_delegated_read_grant(
+        &self,
+        account_id: &str,
+        company_id: &str,
+        actor_id: &ActorId,
+        active_role_id: &str,
+    ) {
+        let key = (
+            account_id.to_owned(),
+            company_id.to_owned(),
+            actor_id.as_str().to_owned(),
+            active_role_id.to_owned(),
+        );
+        if let Ok(mut map) = self.sibling.delegated_read_grants.lock()
+            && let Some(grant) = map.get_mut(&key)
+        {
+            grant.revoked = true;
+        }
+    }
+
+    /// Adds or replaces a verifying key in the live sibling key ring (and clears any prior revocation for `kid`).
+    pub fn rotate_sibling_verifying_key(&self, kid: impl Into<String>, key: VerifyingKey) {
+        let kid = kid.into();
+        if let Ok(mut revoked) = self.sibling.revoked_key_ids.lock() {
+            revoked.remove(&kid);
+        }
+        if let Ok(mut keys) = self.sibling.dynamic_verifying_keys.lock() {
+            keys.insert(kid, key);
+        }
+    }
+
+    /// Revokes a sibling verifying key ID (`kid`) so tokens signed by it fail closed with `401`.
+    pub fn revoke_sibling_verifying_key(&self, kid: &str) {
+        if let Ok(mut revoked) = self.sibling.revoked_key_ids.lock() {
+            revoked.insert(kid.to_owned());
+        }
+    }
+
+    pub(crate) fn effective_sibling_verifying_keys(&self) -> HashMap<String, VerifyingKey> {
+        let mut keys = self.sibling_verifying_keys.clone();
+        if let Ok(dynamic) = self.sibling.dynamic_verifying_keys.lock() {
+            for (kid, key) in dynamic.iter() {
+                keys.insert(kid.clone(), *key);
+            }
+        }
+        if let Ok(revoked) = self.sibling.revoked_key_ids.lock() {
+            for kid in revoked.iter() {
+                keys.remove(kid);
+            }
+        }
+        keys
+    }
+
+    fn check_live_delegated_read_state(
+        &self,
+        scope: &Placement,
+        actor: &ActorId,
+        launch: &VerifiedLaunch,
+        now_secs: i64,
+    ) -> Result<(), ProblemDetails> {
+        let c = launch.claims();
+        let expected_c = self
+            .sibling
+            .sibling_policy_epochs
+            .lock()
+            .map_err(|_| unavailable("sibling policy epoch lock poisoned"))?
+            .get(&(scope.account_id.clone(), scope.company_id.clone()))
+            .copied();
+        if let Some(expected_c) = expected_c {
+            launch.check_sibling_epoch(expected_c)?;
+        }
+        let Some(binding) = launch.request_binding() else {
+            if self.sibling.f1_require_binding.load(Ordering::Acquire) {
+                return Err(denied());
+            }
+            return Ok(());
+        };
+        if !self.sibling.f1_read_enabled.load(Ordering::Acquire) {
+            return Err(unavailable("delegated read profile is disabled"));
+        }
+        if !self.sibling.resolver_available.load(Ordering::Acquire) {
+            return Err(unavailable("sibling resolver unavailable"));
+        }
+        let key = (
+            scope.account_id.clone(),
+            scope.company_id.clone(),
+            actor.as_str().to_owned(),
+            c.active_role_id.clone(),
+        );
+        let grant = self
+            .sibling
+            .delegated_read_grants
+            .lock()
+            .map_err(|_| unavailable("delegated read grant lock poisoned"))?
+            .get(&key)
+            .cloned()
+            .ok_or_else(denied)?;
+        validate_grant_against_binding(binding, &grant, launch, now_secs)
+    }
+}
+
+fn validate_grant_against_binding(
+    binding: &DelegatedReadBinding,
+    grant: &DelegatedReadGrant,
+    launch: &VerifiedLaunch,
+    now_secs: i64,
+) -> Result<(), ProblemDetails> {
+    if grant.sibling_policy_epoch == 0 {
+        return Err(unavailable("unknown sibling policy epoch"));
+    }
+    if grant.revoked || now_secs >= grant.expires_at_secs {
+        return Err(denied());
+    }
+    launch.check_sibling_epoch(grant.sibling_policy_epoch)?;
+    if binding.mapping_version != grant.mapping_version
+        || binding.assignment_epoch != grant.assignment_epoch
+        || binding.seat_allocation_id != grant.seat_allocation_id
+        || binding.seat_epoch != grant.seat_epoch
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 fn validate(placements: &[Placement]) -> Result<(), ProblemDetails> {
@@ -132,6 +366,16 @@ impl SiblingAdmission for ApiState {
         if scopes.next().is_some() {
             return Err(denied());
         }
+        if launch.request_binding().is_some() {
+            if !self.sibling.f1_read_enabled.load(Ordering::Acquire) {
+                return Err(unavailable("delegated read profile is disabled"));
+            }
+            if !self.sibling.resolver_available.load(Ordering::Acquire) {
+                return Err(unavailable("sibling resolver unavailable"));
+            }
+        } else if self.sibling.f1_require_binding.load(Ordering::Acquire) {
+            return Err(denied());
+        }
         let router = self.placement_router.as_deref();
         let local = self.sibling.sqlite.as_deref();
         let actor = if let Some(router) = router {
@@ -150,14 +394,16 @@ impl SiblingAdmission for ApiState {
             return Err(denied());
         }
         let session_id = SessionId::generate();
+        let now_secs = now_ms.div_euclid(1000);
         let (persona, read_sensitive) = self.authz.resolve_session_persona_rights(
             &scope.org_id,
             actor.as_str(),
             launch.actor_kind(),
             session_id.as_str(),
             &grant.persona,
-            now_ms.div_euclid(1000),
+            now_secs,
         )?;
+        self.check_live_delegated_read_state(scope, &actor, &launch, now_secs)?;
         let policy_epoch = self.current_policy_epoch(&scope.org_id);
         launch.check_epoch(policy_epoch)?;
         let claim = Claim {
@@ -172,10 +418,11 @@ impl SiblingAdmission for ApiState {
         } else {
             return Err(unavailable("missing sibling replay store"));
         }
-        // Re-verify live staff and policy epochs after async replay claim so no stale TenantCtx escapes.
+        // Re-verify live staff, policy, and delegated-read grant state after async replay claim so no stale TenantCtx escapes.
         if self.current_staff_epoch(&actor) != staff_epoch {
             return Err(denied());
         }
+        self.check_live_delegated_read_state(scope, &actor, &launch, now_secs)?;
         let post_policy_epoch = self.current_policy_epoch(&scope.org_id);
         launch.check_epoch(post_policy_epoch)?;
         if post_policy_epoch != policy_epoch {

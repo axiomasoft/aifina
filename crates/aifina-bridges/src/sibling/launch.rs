@@ -6,10 +6,71 @@ use std::collections::HashMap;
 use aifina_core::{ActorKind, ProblemDetails};
 use axioma_integrations::sibling::{
     self as generic, ClaimWindowCheck, Identity, check_policy_epoch, classify_launch_identity,
-    invalid, validate_claim_window_and_actor, verify_jws_envelope,
+    denied, invalid, validate_claim_window_and_actor, verify_jws_envelope,
 };
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Canonical delegated-read profile identifier (`F1`).
+pub const DELEGATED_READ_PROFILE_V1: &str = "f1_read_v1";
+
+/// Per-request cryptographic binding for read-only delegated sibling operations (`F1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegatedReadBinding {
+    /// Explicit read-only profile identifier (must equal [`DELEGATED_READ_PROFILE_V1`]).
+    pub profile: String,
+    /// Exact HTTP method bound to this single-use confirmation (`GET` or allowlisted read-only `POST`).
+    pub method: String,
+    /// Logical read operation identifier matched against `(method, path)`.
+    pub operation: String,
+    /// Exact request target (`path` or `path?query`) bound to this confirmation.
+    pub target: String,
+    /// Lowercase hex SHA-256 digest of the exact request body bytes.
+    pub body_sha256: String,
+    /// Confirmed company link mapping version (`m`).
+    pub mapping_version: u64,
+    /// Confirmed resource placement assignment epoch.
+    pub assignment_epoch: u64,
+    /// Active personal seat allocation identifier (`s6`).
+    pub seat_allocation_id: String,
+    /// Active personal seat allocation epoch (`s6`).
+    pub seat_epoch: u64,
+}
+
+/// Maps an allowlisted F1 read-only `(method, path)` pair to its canonical operation name.
+///
+/// Any write endpoint (including `POST /api/v1/seams/sibling/deals/{D}/invoices` and `/mcp/v1`)
+/// returns `None` and is rejected fail-closed.
+#[must_use]
+pub fn delegated_read_operation(method: &str, path: &str) -> Option<&'static str> {
+    let rest = path.strip_prefix("/api/v1/seams/sibling/")?;
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == "..")
+    {
+        return None;
+    }
+    match (method, segments.as_slice()) {
+        ("GET", ["deals", _deal_uuid, "invoices"]) => Some("deals.invoices.list"),
+        ("GET", ["deals", _deal_uuid, "invoices", _invoice_id]) => Some("deals.invoices.get"),
+        ("GET", ["deals", _deal_uuid, "invoices", _invoice_id, "pdf"]) => {
+            Some("deals.invoices.pdf")
+        }
+        ("GET", ["screens", "invoice"]) => Some("screens.invoice"),
+        ("POST", ["invoice", "grid-window"]) => Some("invoice.grid_window"),
+        ("POST", ["invoice", "form-preview"]) => Some("invoice.form_preview"),
+        _ => None,
+    }
+}
+
+/// Computes the lowercase hex SHA-256 digest of a request body for [`DelegatedReadBinding`].
+#[must_use]
+pub fn body_sha256_hex(raw_body: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(raw_body))
+}
 
 /// Claims payload inside `X-Sibling-Token` / `X-Axioma-Sibling-Token` (`TTL <= 45s`, `±5s` skew).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +107,7 @@ pub struct SiblingJwsClaims<E = u64> {
 pub struct VerifiedLaunch {
     claims: SiblingJwsClaims<Option<u64>>,
     minimum: Option<u64>,
+    request_binding: Option<DelegatedReadBinding>,
     identity: Identity,
     actor_kind: ActorKind,
 }
@@ -66,6 +128,11 @@ impl VerifiedLaunch {
         &self.claims
     }
 
+    /// Optional F1 delegated-read request binding authenticated by the pinned key.
+    pub fn request_binding(&self) -> Option<&DelegatedReadBinding> {
+        self.request_binding.as_ref()
+    }
+
     /// Evaluate the signed precondition against current local policy.
     pub fn check_epoch(&self, current: u64) -> Result<(), ProblemDetails> {
         check_policy_epoch(
@@ -74,6 +141,44 @@ impl VerifiedLaunch {
             current,
             "aifina_policy_epoch",
         )
+    }
+
+    /// Evaluate the signed sibling policy epoch against the live external policy epoch.
+    pub fn check_sibling_epoch(&self, current: u64) -> Result<(), ProblemDetails> {
+        check_policy_epoch(
+            Some(self.claims.sibling_policy_epoch),
+            None,
+            current,
+            "sibling_policy_epoch",
+        )
+    }
+
+    /// Verify that a delegated-read confirmation matches the actual HTTP method, target, and body.
+    ///
+    /// Returns `Ok(None)` when the token does not carry an F1 request binding (legacy profile).
+    /// When `request_binding` is present, any mismatch or non-allowlisted route fails closed with `403`.
+    pub fn verify_request_binding(
+        &self,
+        method: &str,
+        path: &str,
+        target: &str,
+        raw_body: &[u8],
+    ) -> Result<Option<&DelegatedReadBinding>, ProblemDetails> {
+        let Some(binding) = self.request_binding.as_ref() else {
+            return Ok(None);
+        };
+        let Some(expected_op) = delegated_read_operation(method, path) else {
+            return Err(denied().with_hint("Delegated read profile permits read-only operations."));
+        };
+        if binding.method != method || binding.operation != expected_op || binding.target != target
+        {
+            return Err(denied());
+        }
+        let actual_hash = body_sha256_hex(raw_body);
+        if binding.body_sha256 != actual_hash {
+            return Err(denied());
+        }
+        Ok(Some(binding))
     }
 
     /// Recover the original mandatory exact-epoch DTO.
@@ -136,6 +241,16 @@ pub fn verify(
     if epoch.is_some() && (claims.aifina_policy_epoch.is_none() || minimum.is_some()) {
         return Err(invalid("invalid epoch conditions"));
     }
+    let request_binding = json
+        .get("request_binding")
+        .map(|v| serde_json::from_value::<DelegatedReadBinding>(v.clone()).map_err(invalid))
+        .transpose()?;
+    if let Some(binding) = request_binding.as_ref() {
+        validate_delegated_read_binding(binding)?;
+        if claims.aifina_policy_epoch.is_none() || minimum.is_some() {
+            return Err(invalid("delegated read requires exact aifina_policy_epoch"));
+        }
+    }
     let actor_kind = validate_claim_window_and_actor(
         &policy.to_generic(),
         &ClaimWindowCheck {
@@ -160,7 +275,33 @@ pub fn verify(
     Ok(VerifiedLaunch {
         claims,
         minimum,
+        request_binding,
         identity,
         actor_kind,
     })
+}
+
+fn validate_delegated_read_binding(binding: &DelegatedReadBinding) -> Result<(), ProblemDetails> {
+    if binding.profile != DELEGATED_READ_PROFILE_V1 {
+        return Err(invalid("unsupported delegated read profile"));
+    }
+    if binding.mapping_version == 0 || binding.assignment_epoch == 0 || binding.seat_epoch == 0 {
+        return Err(invalid("delegated read versions must be positive"));
+    }
+    if binding.seat_allocation_id.trim().is_empty()
+        || binding.method.trim().is_empty()
+        || binding.operation.trim().is_empty()
+        || binding.target.trim().is_empty()
+    {
+        return Err(invalid("missing delegated read binding fields"));
+    }
+    if binding.body_sha256.len() != 64
+        || !binding
+            .body_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid("invalid delegated read body_sha256"));
+    }
+    Ok(())
 }
