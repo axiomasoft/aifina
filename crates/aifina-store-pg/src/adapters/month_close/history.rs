@@ -253,3 +253,112 @@ pub async fn load_history_by_intent_key(
         .map_err(db_err)?;
     row.as_ref().map(map_history_row).transpose()
 }
+
+/// Input for idempotent persistence of a `D1`-bound late-document posting link (`fin_late_doc_posting_link`).
+#[derive(Debug, Clone)]
+pub struct LateDocPostingLinkInput<'a> {
+    /// Link identifier (`mcl_...`).
+    pub id: &'a PrefixedUlid,
+    /// Book scope (`RSBU` / `MGMT`).
+    pub book_code: &'a str,
+    /// Document identifier.
+    pub document_id: &'a PrefixedUlid,
+    /// External part key (e.g. shift key `shift-S`).
+    pub external_part_key: &'a str,
+    /// Authorizing `D1` decision ID (`drf_...`).
+    pub decision_id: &'a PrefixedUlid,
+    /// `sha256:...` digest of the `D1` decision.
+    pub decision_digest: &'a str,
+    /// Separate posting idempotency key (must differ from `D1`'s `intent_key`).
+    pub posting_intent_key: &'a str,
+    /// `sha256:...` digest of the posting request body.
+    pub body_digest: &'a str,
+    /// Sealed `fin_journal_entry.id`.
+    pub entry_id: &'a PrefixedUlid,
+    /// Sealed `fin_journal_entry.posting_group_id`.
+    pub posting_group_id: &'a PrefixedUlid,
+    /// Target posting period (`YYYY-MM`).
+    pub target_period: &'a str,
+    /// Optional associated close run ID (`mcr_...`).
+    pub close_run_id: Option<&'a PrefixedUlid>,
+    /// Origin label (e.g. `shift_import`).
+    pub origin: &'a str,
+    /// Reconciliation bridge code.
+    pub recon_bridge_code: &'a str,
+    /// ISO 4217 currency code.
+    pub currency_code: &'a str,
+    /// Non-zero net amount in minor units matching `D1`.
+    pub net_amount_minor: i64,
+    /// Tax-accounting (NU) amount in minor units.
+    pub nu_amount_minor: i64,
+    /// 64-hex tax pack SHA-256.
+    pub pack_sha256: &'a str,
+    /// 64-hex rule snapshot hash.
+    pub rule_snapshot_hash: &'a str,
+    /// Posting timestamp (UTC epoch ms).
+    pub posted_at_ms: i64,
+}
+
+/// Idempotently binds a late-document posting group to its `D1` decision (`(link_id, replayed)`).
+pub async fn record_late_doc_posting_link(
+    conn: &mut PgConnection,
+    ctx: &TenantCtx,
+    input: &LateDocPostingLinkInput<'_>,
+) -> Result<(PrefixedUlid, bool), ProblemDetails> {
+    if let Some(existing) = sqlx::query(
+        "SELECT id, body_digest FROM public.fin_late_doc_posting_link \
+         WHERE org_id = $1 AND posting_intent_key = $2",
+    )
+    .bind(ctx.org_id.as_str())
+    .bind(input.posting_intent_key)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?
+    {
+        let stored_digest: String = existing.try_get("body_digest").map_err(db_err)?;
+        if stored_digest != input.body_digest {
+            return Err(aifina_core::problem_from_code(
+                "aifina.idempotency.payload_mismatch",
+                "reused posting_intent_key carries a different payload",
+            )
+            .with_status(409));
+        }
+        let id = PrefixedUlid::parse(&existing.try_get::<String, _>("id").map_err(db_err)?)
+            .map_err(db_err)?;
+        return Ok((id, true));
+    }
+    sqlx::query(
+        "INSERT INTO public.fin_late_doc_posting_link \
+         (id, org_id, book_code, document_id, external_part_key, decision_id, decision_digest, \
+          posting_intent_key, body_digest, entry_id, posting_group_id, target_period, \
+          close_run_id, origin, recon_bridge_code, currency_code, net_amount_minor, \
+          nu_amount_minor, actor_id, pack_sha256, rule_snapshot_hash, posted_at_ms) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)",
+    )
+    .bind(input.id.as_str())
+    .bind(ctx.org_id.as_str())
+    .bind(input.book_code)
+    .bind(input.document_id.as_str())
+    .bind(input.external_part_key)
+    .bind(input.decision_id.as_str())
+    .bind(input.decision_digest)
+    .bind(input.posting_intent_key)
+    .bind(input.body_digest)
+    .bind(input.entry_id.as_str())
+    .bind(input.posting_group_id.as_str())
+    .bind(input.target_period)
+    .bind(input.close_run_id.map(PrefixedUlid::as_str))
+    .bind(input.origin)
+    .bind(input.recon_bridge_code)
+    .bind(input.currency_code)
+    .bind(input.net_amount_minor)
+    .bind(input.nu_amount_minor)
+    .bind(ctx.actor_id.as_str())
+    .bind(input.pack_sha256)
+    .bind(input.rule_snapshot_hash)
+    .bind(input.posted_at_ms)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok((input.id.clone(), false))
+}

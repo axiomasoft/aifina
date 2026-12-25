@@ -1,6 +1,7 @@
 //! PostgreSQL 19 transaction-bound month-close repository, migration, and query dispatch.
 
 mod assets_repo;
+pub mod confirmed;
 pub mod history;
 mod ledger_facts;
 mod period_bridge;
@@ -9,7 +10,15 @@ mod reads;
 mod repo;
 mod snapshots;
 
-pub use history::apply_month_close_history_migration;
+pub use confirmed::{
+    BudgetVerificationBinding, LateDocDateDecisionInput, PgConfirmedCloseRequest,
+    PgConfirmedCloseResult, VerifiedBudgetRevision, compute_close_financial_fingerprint_pg,
+    compute_close_readiness_pg, execute_confirmed_month_close_pg, load_receipt_v2_by_intent_key,
+    load_receipt_v2_by_run_id, record_late_doc_date_decision,
+};
+pub use history::{
+    LateDocPostingLinkInput, apply_month_close_history_migration, record_late_doc_posting_link,
+};
 pub(crate) use reads::query;
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex};
