@@ -406,6 +406,7 @@ where
         );
     }
     let (frozen_jcs, object_id) = if logical_cmd == aifina_docs::storage::POST
+        || logical_cmd == "ledger.month_close.run"
         || aifina_migration::opening::command(logical_cmd)
         || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(
@@ -431,7 +432,8 @@ where
         ) {
         let updated_object_id = receipt
             .data
-            .get("aggregateId")
+            .get("closeRunId")
+            .or_else(|| receipt.data.get("aggregateId"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .or(object_id);

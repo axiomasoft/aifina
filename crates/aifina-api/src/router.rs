@@ -250,6 +250,8 @@ pub struct ApiState {
     pub committed_business_writes: AtomicU64,
     /// Optional artificial handler delay (ms) used to test deadline/CAS/shutdown drain.
     pub simulated_handler_delay_ms: AtomicU64,
+    /// Rollback gate for `POST /api/v1/ledger/month-close/run`; reads and replay remain available when `false`.
+    pub month_close_write_enabled: AtomicBool,
     pg_tx_slow_hold: Mutex<Option<(String, u32)>>,
     active_slow_org_pg_tx: AtomicUsize,
     peak_slow_org_pg_tx: AtomicUsize,
