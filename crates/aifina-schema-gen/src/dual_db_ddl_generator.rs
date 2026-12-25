@@ -50,6 +50,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
         out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
         out.push_str(crate::month_close_tables::foreign_keys(t.name));
         crate::month_close_tables::append_table_checks(t.name, out);
+        crate::month_close_history_tables::append_constraints(t.name, out);
         out.push_str(crate::payroll_tables::foreign_keys(t.name));
         out.push_str(crate::payroll_tables::table_checks(t.name));
         out.push_str(crate::tax_tables::constraints(t));
@@ -90,6 +91,7 @@ impl DdlCompilerHooks for AifinaDdlHooks {
         out.push_str(crate::fx_revaluation_tables::table_checks(t.name));
         out.push_str(crate::month_close_tables::foreign_keys(t.name));
         crate::month_close_tables::append_table_checks(t.name, out);
+        crate::month_close_history_tables::append_constraints(t.name, out);
         out.push_str(crate::payroll_tables::foreign_keys(t.name));
         out.push_str(crate::payroll_tables::table_checks(t.name));
         out.push_str(crate::tax_tables::constraints(t));
