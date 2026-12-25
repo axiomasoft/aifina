@@ -118,3 +118,133 @@ Recovered: #req.tag
     assert_eq!(artifact.page_count, 1);
     Ok(())
 }
+
+#[cfg(not(feature = "legacy-typst-world"))]
+#[test]
+fn h10_two_page_cyrillic_matches_legacy_world_and_cancels_queued_task() -> Result<(), RenderError> {
+    let two_page_tpl = r#"
+#set page(paper: "a4", margin: 18mm)
+#set text(font: "Liberation Sans", size: 10pt, lang: "ru")
+#let req = json("/__data/request.json")
+= Акт выполненных работ № #req.doc_no
+Поставщик: ООО «Пример» — Строка с длинным переносом текста для проверки разбиения строк и кириллических шрифтов Liberation Sans.
+#table(
+  columns: (1fr, auto),
+  [Позиция 1: Услуги по настройке учёта], [#req.line1_rub],
+  [Итого к оплате], [#req.total_rub],
+)
+#pagebreak()
+== Страница 2 — Продолжение акта № #req.doc_no
+Основание: договор поставки, итоговая сумма прописью и реквизиты сторон сохранены на второй странице.
+Контрольная сумма: #req.total_rub
+"#;
+    let prev_tpl = r#"
+#set page(paper: "a4", margin: 18mm)
+#set text(font: "Liberation Serif", size: 10pt, lang: "ru")
+#let req = json("/__data/request.json")
+= Предыдущий шаблон № #req.doc_no
+Итого: #req.total_rub
+"#;
+    let payload = br#"{"doc_no":"ACT-42","line1_rub":"100,00 RUB","total_rub":"100,00 RUB"}"#;
+    let det_date = typst::foundations::Datetime::from_ymd(2026, 12, 25)
+        .ok_or_else(|| RenderError::TypstCompileFailed("invalid deterministic date".to_owned()))?;
+
+    // Compare compiled 2-page Cyrillic PagedDocument directly between SDK and legacy worlds.
+    let sdk_doc = crate::pdfa_compiler::compile_world_sdk(
+        two_page_tpl,
+        &BTreeMap::new(),
+        payload,
+        None,
+        det_date,
+        DataInjectionMode::StrictJsonVirtualFile,
+    )?;
+    let leg_doc = crate::pdfa_compiler::compile_world_legacy(
+        two_page_tpl,
+        &BTreeMap::new(),
+        payload,
+        None,
+        det_date,
+        DataInjectionMode::StrictJsonVirtualFile,
+    )?;
+    assert_eq!(sdk_doc.pages().len(), 2);
+    assert_eq!(sdk_doc.pages().len(), leg_doc.pages().len());
+
+    let pool = TypstWorkerPool::new(TypstWorkerPoolConfig {
+        max_workers: 1,
+        hard_timeout: Duration::from_secs(5),
+        max_quarantined_workers: 4,
+        data_mode: DataInjectionMode::StrictJsonVirtualFile,
+    })?;
+    let sdk_artifact = pool.compile_pdfa(make_req(two_page_tpl, payload))?;
+    assert_eq!(sdk_artifact.page_count, 2);
+
+    // Inspect PDF structure and embedded fonts with lopdf.
+    let parsed_pdf = lopdf::Document::load_mem(&sdk_artifact.pdf_bytes)
+        .map_err(|e| RenderError::PdfaConformanceFailed(format!("lopdf load failed: {e}")))?;
+    assert_eq!(parsed_pdf.get_pages().len(), 2);
+    let pdf_raw = String::from_utf8_lossy(&sdk_artifact.pdf_bytes);
+    assert!(
+        pdf_raw.contains("LiberationSans") || pdf_raw.contains("Liberation Sans"),
+        "expected Liberation Sans font metadata in PDF"
+    );
+
+    // Compare deterministic PDF output of SDK world vs legacy world.
+    let pdf_opts = typst_pdf::PdfOptions {
+        timestamp: Some(typst_pdf::Timestamp::new_utc(det_date)),
+        ..typst_pdf::PdfOptions::default()
+    };
+    let sdk_pdf = typst_pdf::pdf(&sdk_doc, &pdf_opts)
+        .map_err(|e| RenderError::PdfaConformanceFailed(format!("sdk pdf export: {e:?}")))?;
+    let leg_pdf = typst_pdf::pdf(&leg_doc, &pdf_opts)
+        .map_err(|e| RenderError::PdfaConformanceFailed(format!("legacy pdf export: {e:?}")))?;
+    assert_eq!(
+        blake3::hash(&sdk_pdf).to_hex().as_str(),
+        blake3::hash(&leg_pdf).to_hex().as_str(),
+        "SDK and legacy TypstWorld must produce identical 2-page Cyrillic PDF bytes"
+    );
+
+    // Queue a slow task on worker 1, cancel/time out queued task 2, then run task 3 once.
+    let slow_tpl = r#"
+#let acc = 0
+#for i in range(4000) {
+  for j in range(4000) {
+    acc = acc + 1
+  }
+}
+#acc
+"#;
+    let pool_shared = std::sync::Arc::new(pool);
+    let p1 = std::sync::Arc::clone(&pool_shared);
+    let t1 = std::thread::spawn(move || {
+        p1.compile_pdfa_with_timeout(make_req(slow_tpl, payload), Duration::from_millis(200))
+    });
+    // Wait until task 1 actually occupies the single worker slot.
+    let wait_start = Instant::now();
+    while pool_shared.stats().active_workers == 0 && wait_start.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let queued_err = pool_shared
+        .compile_pdfa_with_timeout(make_req(two_page_tpl, payload), Duration::from_millis(20));
+    assert!(
+        matches!(
+            queued_err,
+            Err(RenderError::TypstTimeout { timeout_ms: 20 })
+        ),
+        "expected queued second task to fail with TypstTimeout(20), got {queued_err:?}"
+    );
+    let t1_res = t1
+        .join()
+        .map_err(|_| RenderError::TypstCompileFailed("t1 panicked".to_owned()))?;
+    assert!(
+        matches!(t1_res, Err(RenderError::TypstTimeout { timeout_ms: 200 })),
+        "expected task 1 timeout, got {t1_res:?}"
+    );
+
+    // Re-open the previous template once after cancellation and verify determinism + zero active leaks.
+    let prev_first = pool_shared.compile_pdfa(make_req(prev_tpl, payload))?;
+    let prev_second = pool_shared.compile_pdfa(make_req(prev_tpl, payload))?;
+    assert_eq!(prev_first.page_count, 1);
+    assert_eq!(prev_first.blake3_hex, prev_second.blake3_hex);
+    assert_eq!(pool_shared.stats().active_workers, 0);
+    Ok(())
+}

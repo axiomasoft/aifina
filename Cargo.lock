@@ -1036,6 +1036,7 @@ version = "0.1.0"
 dependencies = [
  "aifina-core",
  "aifina-ports",
+ "axioma-render",
  "blake3",
  "calamine",
  "flate2",
@@ -2241,6 +2242,29 @@ dependencies = [
  "url",
  "utoipa",
  "zeroize",
+]
+
+[[package]]
+name = "axioma-render"
+version = "0.2.0"
+source = "git+https://github.com/axiomasoft/erp-sdk.git?rev=4f8a044b08d43077ac7f4514da4ce864873b2046#4f8a044b08d43077ac7f4514da4ce864873b2046"
+dependencies = [
+ "axioma-core",
+ "axioma-ports",
+ "blake3",
+ "hex",
+ "qrcode",
+ "rust_decimal",
+ "rust_xlsxwriter",
+ "rustix",
+ "rxing",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "typst",
+ "typst-layout",
+ "typst-pdf",
 ]
 
 [[package]]

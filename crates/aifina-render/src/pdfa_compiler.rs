@@ -14,9 +14,9 @@ use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
 
 use crate::RenderError;
 use crate::signature_guard::{DocKind, RenderSignaturePolicyGuard, StampMode};
-use crate::typst_world::{
-    AifinaTypstWorld, DataInjectionMode, FontBlob, normalize_safe_virtual_path,
-};
+#[cfg(any(test, feature = "legacy-typst-world"))]
+use crate::typst_world::AifinaTypstWorld;
+use crate::typst_world::{DataInjectionMode, FontBlob, normalize_safe_virtual_path};
 
 mod sha2_or_blake3_helper {
     pub(super) fn blake3_hex(bytes: &[u8]) -> String {
@@ -302,6 +302,105 @@ pub(crate) fn compile_with_mode(
 }
 
 fn compile_world(
+    main_typ: &str,
+    virtual_files: &BTreeMap<String, Vec<u8>>,
+    inputs_jcs: &[u8],
+    custom_fonts: Option<&[FontBlob]>,
+    det_datetime: Datetime,
+    data_mode: DataInjectionMode,
+) -> Result<PagedDocument, RenderError> {
+    #[cfg(feature = "legacy-typst-world")]
+    {
+        compile_world_legacy(
+            main_typ,
+            virtual_files,
+            inputs_jcs,
+            custom_fonts,
+            det_datetime,
+            data_mode,
+        )
+    }
+    #[cfg(not(feature = "legacy-typst-world"))]
+    {
+        compile_world_sdk(
+            main_typ,
+            virtual_files,
+            inputs_jcs,
+            custom_fonts,
+            det_datetime,
+            data_mode,
+        )
+    }
+}
+
+#[cfg(not(feature = "legacy-typst-world"))]
+fn map_sdk_render_error(err: axioma_render::RenderError) -> RenderError {
+    match err {
+        axioma_render::RenderError::InvalidJcsInput(m) => RenderError::InvalidJcsInput(m),
+        axioma_render::RenderError::InvalidUtf8(m) => RenderError::InvalidUtf8(m),
+        axioma_render::RenderError::SandboxAccessDenied(m) => RenderError::SandboxAccessDenied(m),
+        axioma_render::RenderError::TypstCompileFailed(m) => RenderError::TypstCompileFailed(m),
+        axioma_render::RenderError::TypstTimeout { timeout_ms } => {
+            RenderError::TypstTimeout { timeout_ms }
+        }
+        axioma_render::RenderError::TypstPoolExhausted(m) => RenderError::TypstPoolExhausted(m),
+        axioma_render::RenderError::PdfaConformanceFailed(m) => {
+            RenderError::PdfaConformanceFailed(m)
+        }
+        axioma_render::RenderError::FacsimileForbiddenOnStatutoryDoc { .. } => {
+            RenderError::PdfaConformanceFailed(err.to_string())
+        }
+        axioma_render::RenderError::InvalidStampMetadata(m) => RenderError::InvalidStampMetadata(m),
+        axioma_render::RenderError::InvalidBarcodeInput(m) => RenderError::InvalidBarcodeInput(m),
+        axioma_render::RenderError::XlsxStreamIoFailed(m) => RenderError::XlsxStreamIoFailed(m),
+        axioma_render::RenderError::XlsxLimitExceeded(m) => RenderError::XlsxLimitExceeded(m),
+    }
+}
+
+#[cfg(not(feature = "legacy-typst-world"))]
+pub(crate) fn compile_world_sdk(
+    main_typ: &str,
+    virtual_files: &BTreeMap<String, Vec<u8>>,
+    inputs_jcs: &[u8],
+    custom_fonts: Option<&[FontBlob]>,
+    det_datetime: Datetime,
+    data_mode: DataInjectionMode,
+) -> Result<PagedDocument, RenderError> {
+    let sdk_mode = match data_mode {
+        DataInjectionMode::StrictJsonVirtualFile => {
+            axioma_render::DataInjectionMode::StrictJsonVirtualFile
+        }
+        DataInjectionMode::LegacyCompatInputs => {
+            axioma_render::DataInjectionMode::LegacyCompatInputs
+        }
+    };
+    let sdk_fonts_vec: Option<Vec<axioma_render::FontBlob>> = custom_fonts.map(|blobs| {
+        blobs
+            .iter()
+            .map(|b| axioma_render::FontBlob {
+                name: b.name.clone(),
+                bytes: b.bytes.clone(),
+            })
+            .collect()
+    });
+    let world = axioma_render::AxiomaTypstWorld::with_mode(
+        main_typ,
+        virtual_files,
+        inputs_jcs,
+        sdk_fonts_vec.as_deref(),
+        det_datetime,
+        sdk_mode,
+    )
+    .map_err(map_sdk_render_error)?;
+    let warned = typst::compile::<PagedDocument>(&world);
+    match warned.output {
+        Ok(doc) => Ok(doc),
+        Err(diagnostics) => Err(classify_typst_diagnostics(&diagnostics)),
+    }
+}
+
+#[cfg(any(test, feature = "legacy-typst-world"))]
+pub(crate) fn compile_world_legacy(
     main_typ: &str,
     virtual_files: &BTreeMap<String, Vec<u8>>,
     inputs_jcs: &[u8],
