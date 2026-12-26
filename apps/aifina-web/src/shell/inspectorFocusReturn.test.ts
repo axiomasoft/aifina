@@ -2,6 +2,7 @@
 import {createApp, nextTick} from 'vue';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import AfPersonaShell from './AfPersonaShell.vue';
+import AfHitlApprovalDrawer from '../renderers/AfHitlApprovalDrawer.vue';
 import {
   PersonaProblem,
   type Destination,
@@ -427,6 +428,117 @@ describe('Y13b nested panel single layer, initiator focus return and approval st
       persistentReconcile.click();
       await vi.waitFor(() => expect(reconcilePost).toHaveBeenCalledWith(draft.id, 1, draft.idempotencyKey));
       await vi.waitFor(() => expect(host.querySelector('[data-af-pending-status-bar]')).toBeNull());
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('captures live MCP planId receipt, keeps supportRef on persistent check failure, and enforces single layer on popstate', async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({detail: 'upstream-504'}), {
+          status: 504,
+          headers: {'content-type': 'application/problem+json', 'x-request-id': 'req_504_persist'},
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          result: {
+            resultType: 'completed',
+            decision: 'approve',
+            planId: 'pln_01J00000000000000000000077',
+            revision: 1,
+          },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const checkApprovalStatus = vi.fn<NonNullable<PersonaTransport['checkApprovalStatus']>>()
+      .mockRejectedValueOnce(Object.assign(new Error('unavailable'), {status: 503, requestId: 'req_503_check'}));
+
+    const api: PersonaTransport = {
+      shell: async () => ({active: OWNER, destinations: [OWNER], orgId: ORG_A, selectedDay: '2026-12-28'}),
+      activate: async () => {},
+      screen: async () => makeOwnerPage(ORG_A),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      checkApprovalStatus,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy());
+
+      // Popstate opening detail panel while Local Help is open must keep strictly 1 active layer.
+      const dayBtn = host.querySelector<HTMLButtonElement>('[data-af-day="2026-12-28"]')!;
+      host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+      await nextTick();
+      expect(visibleLayerCount(host)).toBe(1);
+      expect(host.querySelector('[data-af-local-help]')).toBeTruthy();
+
+      dayBtn.focus();
+      window.history.replaceState(null, '', '/?detail=inspector');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      expect(visibleLayerCount(host)).toBe(1);
+      expect(host.querySelector('[data-af-local-help]')).toBeNull();
+      expect(host.querySelector('aside[aria-label="inspector"]')).toBeTruthy();
+
+      // Popstate closing detail panel returns focus to captured initiator.
+      window.history.replaceState(null, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      expect(visibleLayerCount(host)).toBe(0);
+      expect(document.activeElement).toBe(dayBtn);
+
+      // Persistent status check throwing 503 preserves requestId supportRef.
+      host.querySelector<HTMLButtonElement>('[data-af-open-panel="review"]')!.click();
+      await nextTick();
+      host.querySelector<HTMLButtonElement>('[data-af-approval-confirm]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-approval-state="uncertain"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-approval-cancel]')!.click();
+      await nextTick();
+      host.querySelector<HTMLButtonElement>('[data-af-persistent-check-status]')!.click();
+      await vi.waitFor(() => {
+        expect(checkApprovalStatus).toHaveBeenCalledTimes(1);
+        expect(host.querySelector('[data-af-pending-status-bar]')?.textContent).toContain('req_503_check');
+      });
+
+      // Live MCP commit response with `planId` (without `receiptId`) records `planId` as receiptRef.
+      const savedAttempts: ApprovalAttempt[] = [];
+      const host2 = document.createElement('div');
+      document.body.append(host2);
+      const app2 = createApp(AfHitlApprovalDrawer, {
+        queue: [
+          {
+            requestState: 'req_state_live_plan_78',
+            arguments: {cost_account: 'services'},
+            bucket: 'urgent' as const,
+            proposal: {
+              targetId: 'doc_01J00000000000000000000078',
+              preview: {
+                before: {minor: '10000', currency: 'RUB' as const},
+                after: {minor: '20000', currency: 'RUB' as const},
+              },
+            },
+          },
+        ],
+        orgId: ORG_A,
+        role: 'owner',
+        saveAttempt: (att: ApprovalAttempt) => { savedAttempts.push(att); },
+      });
+      app2.mount(host2);
+      try {
+        host2.querySelector<HTMLButtonElement>('[data-af-approval-confirm]')!.click();
+        await vi.waitFor(() => expect(host2.querySelector('[data-af-approval-output]')?.textContent).toBe('Подтверждено'));
+        const committed = savedAttempts.find(a => a.status === 'committed');
+        expect(committed?.receiptRef).toBe('pln_01J00000000000000000000077');
+      } finally {
+        app2.unmount();
+      }
     } finally {
       app.unmount();
     }
