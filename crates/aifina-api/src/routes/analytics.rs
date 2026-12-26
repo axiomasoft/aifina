@@ -74,6 +74,13 @@ pub(crate) struct FormSessions {
 }
 
 type ScopedInstanceKey = (SessionOwner, String, String);
+type AttemptOutcomeKey = (
+    aifina_core::TenantId,
+    aifina_core::OrgId,
+    aifina_core::ActorId,
+    String,
+    aifina_core::PrefixedUlid,
+);
 
 const MAX_SCOPED_INSTANCES: usize = 1024;
 
@@ -84,6 +91,31 @@ struct ScopedFormRegistry {
     doc_schemas: std::collections::BTreeMap<String, (String, aifina_core::CurrencyCode)>,
     row_owners:
         std::collections::BTreeMap<(aifina_core::TenantId, aifina_core::OrgId, String), String>,
+    /// Session-independent committed operation receipts for cross-session recovery reconciliation.
+    op_outcomes: std::collections::BTreeMap<AttemptOutcomeKey, (u64, u64, serde_json::Value)>,
+}
+
+fn record_attempt_outcome(
+    reg: &mut ScopedFormRegistry,
+    ctx: &aifina_core::TenantCtx,
+    document_id: &str,
+    op: &aifina_core::PrefixedUlid,
+    receipt: &serde_json::Value,
+) {
+    let mut stored = receipt.clone();
+    if let Some(obj) = stored.as_object_mut() {
+        obj.insert("status".to_owned(), serde_json::json!("applied"));
+    }
+    reg.op_outcomes.insert(
+        (
+            ctx.tenant_id.clone(),
+            ctx.org_id.clone(),
+            ctx.actor_id.clone(),
+            document_id.to_owned(),
+            op.clone(),
+        ),
+        (ctx.policy_epoch, ctx.staff_epoch, stored),
+    );
 }
 
 enum FormHandleError {
@@ -560,6 +592,34 @@ impl FormSessions {
             })?;
             return Ok(form.snapshot(&document_id, &instance_id)?);
         }
+        if kind == Some("QueryAttemptOutcome") {
+            ensure_registered_document(&reg, ctx, &document_id)?;
+            let op_str = body
+                .get("clientOpId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| invalid("missing operation"))?;
+            let op =
+                aifina_core::PrefixedUlid::parse(op_str).map_err(|e| invalid(&e.to_string()))?;
+            let outcome_key = (
+                ctx.tenant_id.clone(),
+                ctx.org_id.clone(),
+                ctx.actor_id.clone(),
+                document_id.clone(),
+                op.clone(),
+            );
+            let Some((policy_epoch, staff_epoch, receipt)) = reg.op_outcomes.get(&outcome_key)
+            else {
+                return Ok(serde_json::json!({
+                    "status": "unknown",
+                    "ackClientOpId": op.to_string(),
+                    "documentId": document_id,
+                }));
+            };
+            if *policy_epoch != ctx.policy_epoch || *staff_epoch != ctx.staff_epoch {
+                return Err(aifina_studio::adapters::pending_recovery::safe_access_denied().into());
+            }
+            return Ok(receipt.clone());
+        }
         if kind == Some("ResolveRangeKeys") {
             let schema_id = body
                 .get("schemaId")
@@ -810,7 +870,7 @@ impl FormSessions {
             }
             let sequence = form.sequence;
             let total = form.compute_total()?;
-            return Ok(serde_json::json!({
+            let receipt = serde_json::json!({
                 "ackClientOpId": outcome.client_op_id.to_string(),
                 "documentId": document_id,
                 "instanceId": instance_id,
@@ -825,7 +885,9 @@ impl FormSessions {
                     "minor": total.minor.to_string(),
                     "currency": total.currency.as_str(),
                 },
-            }));
+            });
+            record_attempt_outcome(&mut reg, ctx, &document_id, &outcome.client_op_id, &receipt);
+            return Ok(receipt);
         }
         // Single-cell edit: enforce trusted document owner, schema contract, field kind, and row owner.
         let (doc_schema, doc_currency) = ensure_registered_document(&reg, ctx, &document_id)?;
@@ -911,7 +973,7 @@ impl FormSessions {
             form.sequence += 1;
             form.latest_op = Some(op.clone());
             let total = form.compute_total()?;
-            return Ok(serde_json::json!({
+            let receipt = serde_json::json!({
                 "ackClientOpId": op.to_string(),
                 "documentId": document_id,
                 "instanceId": instance_id,
@@ -928,7 +990,9 @@ impl FormSessions {
                     "minor": total.minor.to_string(),
                     "currency": total.currency.as_str(),
                 },
-            }));
+            });
+            record_attempt_outcome(&mut reg, ctx, &document_id, &op, &receipt);
+            return Ok(receipt);
         }
         if field_kind != "money" {
             return Err(invalid("unsupported value kind for single-cell edit").into());
@@ -997,7 +1061,7 @@ impl FormSessions {
             minor: total,
             currency: money.currency,
         });
-        Ok(serde_json::json!({
+        let receipt = serde_json::json!({
             "ackClientOpId": op.to_string(),
             "documentId": document_id,
             "instanceId": instance_id,
@@ -1017,7 +1081,9 @@ impl FormSessions {
                 "minor": final_total.minor.to_string(),
                 "currency": final_total.currency.as_str(),
             },
-        }))
+        });
+        record_attempt_outcome(&mut reg, ctx, &document_id, &op, &receipt);
+        Ok(receipt)
     }
 }
 
@@ -1989,6 +2055,177 @@ mod tests {
             snap_a["refs"][format!("{}:warehouse", rows_a[0])],
             json!({"ref": "wh_1", "label": "Краснодар склад"})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn query_attempt_outcome_recovers_across_sessions_and_isolates_revocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use aifina_core::{
+            ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
+        };
+        let forms = FormSessions::default();
+        let tenant = TenantId::generate();
+        let org_a = OrgId::generate();
+        let org_b = OrgId::generate();
+        let actor_a = ActorId::generate();
+        let actor_other = ActorId::generate();
+        let mk_ctx = |org: OrgId, actor: ActorId, policy_epoch: u64, staff_epoch: u64| TenantCtx {
+            tenant_id: tenant.clone(),
+            org_id: org,
+            actor_id: actor,
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "chief_accountant".to_owned(),
+            policy_epoch,
+            staff_epoch,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+            operational_unit_id: None,
+            scope_attrs: std::collections::BTreeMap::new(),
+        };
+        let ctx_s1 = mk_ctx(org_a.clone(), actor_a.clone(), 3, 1);
+        let ctx_s2 = mk_ctx(org_a.clone(), actor_a.clone(), 3, 1);
+        let ctx_org_b = mk_ctx(org_b, actor_a, 3, 1);
+        let ctx_other_actor = mk_ctx(org_a.clone(), actor_other, 3, 1);
+        let ctx_revoked = mk_ctx(org_a, ctx_s1.actor_id.clone(), 4, 1);
+        let doc = "doc_01J0000000000000000000000A";
+        let row = "row_01J000000000000000000000A1";
+        let op1 = "cmd_00000000000000000000000001";
+        let op2 = "cmd_00000000000000000000000002";
+        let op_missing = "cmd_00000000000000000000000099";
+
+        forms
+            .handle(
+                &ctx_s1,
+                json!({
+                    "kind": "RegisterDocument",
+                    "documentId": doc,
+                    "instanceId": "tab-a",
+                    "schemaId": "docs.goods_receipt",
+                    "currency": "RUB",
+                    "rows": [row],
+                }),
+            )
+            .map_err(|_| "register failed")?;
+
+        let r1 = forms
+            .handle(
+                &ctx_s1,
+                json!({
+                    "documentId": doc,
+                    "instanceId": "tab-a",
+                    "schemaId": "docs.goods_receipt",
+                    "rowId": row,
+                    "field": "amount",
+                    "clientOpId": op1,
+                    "value": { "minor": "24050", "currency": "RUB" },
+                }),
+            )
+            .map_err(|_| "edit 1 failed")?;
+        assert_eq!(r1["sequence"], 1);
+        assert_eq!(r1["cascadeGen"], 1);
+
+        let r2 = forms
+            .handle(
+                &ctx_s1,
+                json!({
+                    "documentId": doc,
+                    "instanceId": "tab-a",
+                    "schemaId": "docs.goods_receipt",
+                    "rowId": row,
+                    "field": "amount",
+                    "clientOpId": op2,
+                    "value": { "minor": "30000", "currency": "RUB" },
+                }),
+            )
+            .map_err(|_| "edit 2 failed")?;
+        assert_eq!(r2["sequence"], 2);
+        assert_eq!(r2["cascadeGen"], 2);
+
+        // Session 2 gets 404 reading Session 1's instance, proving session isolation stays intact.
+        match forms.handle(
+            &ctx_s2,
+            json!({ "kind": "ReadInstance", "documentId": doc, "instanceId": "tab-a" }),
+        ) {
+            Err(FormHandleError::Problem(p)) => assert_eq!(p.status, 404),
+            _ => return Err("expected 404 from ReadInstance across sessions".into()),
+        }
+
+        // Session 2 reconciles op1 & op2 via session-independent QueryAttemptOutcome (cascadeGen == sequence).
+        let q1 = forms
+            .handle(
+                &ctx_s2,
+                json!({ "kind": "QueryAttemptOutcome", "documentId": doc, "instanceId": "tab-new", "clientOpId": op1 }),
+            )
+            .map_err(|_| "query op1 failed")?;
+        assert_eq!(q1["status"], "applied");
+        assert_eq!(q1["sequence"], 1);
+        assert_eq!(q1["cascadeGen"], 1);
+        assert_eq!(q1["patch"][0]["value"]["minor"], "24050");
+
+        let q2 = forms
+            .handle(
+                &ctx_s2,
+                json!({ "kind": "QueryAttemptOutcome", "documentId": doc, "instanceId": "tab-new", "clientOpId": op2 }),
+            )
+            .map_err(|_| "query op2 failed")?;
+        assert_eq!(q2["status"], "applied");
+        assert_eq!(q2["sequence"], 2);
+        assert_eq!(q2["cascadeGen"], 2);
+
+        // Missing receipt stays unknown (never guessed not_applied).
+        let qm = forms
+            .handle(
+                &ctx_s2,
+                json!({ "kind": "QueryAttemptOutcome", "documentId": doc, "instanceId": "tab-new", "clientOpId": op_missing }),
+            )
+            .map_err(|_| "query missing failed")?;
+        assert_eq!(qm["status"], "unknown");
+
+        // Foreign org gets 403; other actor in same org sees unknown; revoked policy epoch gets 403 with decisionRef.
+        match forms.handle(
+            &ctx_org_b,
+            json!({ "kind": "QueryAttemptOutcome", "documentId": doc, "instanceId": "tab-b", "clientOpId": op1 }),
+        ) {
+            Err(FormHandleError::Problem(p)) => assert_eq!(p.status, 403),
+            _ => return Err("expected 403 for foreign org".into()),
+        }
+        let other = forms
+            .handle(
+                &ctx_other_actor,
+                json!({ "kind": "QueryAttemptOutcome", "documentId": doc, "instanceId": "tab-a", "clientOpId": op1 }),
+            )
+            .map_err(|_| "other actor query failed")?;
+        assert_eq!(other["status"], "unknown");
+        match forms.handle(
+            &ctx_revoked,
+            json!({ "kind": "QueryAttemptOutcome", "documentId": doc, "instanceId": "tab-a", "clientOpId": op1 }),
+        ) {
+            Err(FormHandleError::Problem(p)) => {
+                assert_eq!(p.status, 403);
+                assert!(p.decision_ref.as_deref().is_some_and(|s| s.starts_with("dec_")));
+            }
+            _ => return Err("expected 403 for revoked epoch".into()),
+        }
+
+        // Duplicate send of op1 on Session 1's instance fails with 409 (no duplicate effect).
+        match forms.handle(
+            &ctx_s1,
+            json!({
+                "documentId": doc,
+                "instanceId": "tab-a",
+                "schemaId": "docs.goods_receipt",
+                "rowId": row,
+                "field": "amount",
+                "clientOpId": op1,
+                "value": { "minor": "24050", "currency": "RUB" },
+            }),
+        ) {
+            Err(FormHandleError::Problem(p)) => assert_eq!(p.status, 409),
+            _ => return Err("expected 409 on replay".into()),
+        }
         Ok(())
     }
 }
