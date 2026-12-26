@@ -530,8 +530,8 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
     assert_eq!(ver_err.status, 422);
     assert_eq!(ver_err.code, "aifina.ledger.unsupported_close_version");
 
-    // Z167 / Z161: reconciliation-only change with equal financial fingerprint stops stale action
-    // BEFORE fast return.
+    // Z167 / Z161: reconciliation-only change with equal financial fingerprint stops stale
+    // confirmations before fast return while allowing fresh v2 confirmations to supersede.
     let perms = ReadinessPermissions::from_abilities(&[
         "ledger.entry.read",
         "ledger.month_close.run",
@@ -563,6 +563,35 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
         vec![entry_id(1)],
         0,
     )?;
+    // (a) Stale confirmation carrying r1 against live r2 is stopped before fast return (409).
+    let cmd_stale_r1 = build_confirmation(
+        "C1-stale-r1",
+        &org_a,
+        &actor_a,
+        "p7",
+        Some(m1.clone()),
+        &r1.snapshot_digest,
+        FP_1,
+        "v1",
+        10_000_000,
+        6_000_000,
+    );
+    let stale_err = validate_close_confirmation(
+        &cmd_stale_r1,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m1),
+        None,
+        Some(&rec1),
+    )
+    .expect_err("stale confirmation carrying r1 against live r2 must fail before fast return");
+    assert_eq!(stale_err.status, 409);
+    assert_eq!(stale_err.code, "aifina.ledger.readiness_stale");
+
+    // (b) Fresh confirmation carrying r2 supersedes M1 instead of false noop or deadlock.
     let cmd_reconciled_only = build_confirmation(
         "C1-retry-new-recon",
         &org_a,
@@ -575,7 +604,7 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
         10_000_000,
         6_000_000,
     );
-    let drift_err = validate_close_confirmation(
+    let recon_decision = validate_close_confirmation(
         &cmd_reconciled_only,
         &r2,
         org_a.as_str(),
@@ -586,15 +615,51 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
         None,
         Some(&rec1),
     )
-    .expect_err("reconciliation drift with equal financial fingerprint must stop fast return");
-    assert_eq!(drift_err.status, 409);
-    assert_eq!(drift_err.code, "aifina.ledger.readiness_changed_since_run");
+    .expect("fresh confirmation with r2 must proceed to ExecuteNew");
+    assert!(matches!(
+        recon_decision,
+        CloseAdmissionDecision::ExecuteNew {
+            predecessor_run_id: Some(ref pred),
+            ..
+        } if pred == &m1
+    ));
 
-    // Legacy v1 active receipt also blocks fast return until fresh verification.
+    // Legacy v1 receipt: replay by existing_by_key fails closed (409 legacy_origin_unknown),
+    // while a fresh v2 confirmation replaces the legacy active run via ExecuteNew.
     let mut legacy_rec = rec1;
     legacy_rec.origin_confirmed = false;
     legacy_rec.readiness_snapshot_digest = None;
-    let legacy_err = validate_close_confirmation(
+    let cmd_legacy_replay = build_confirmation(
+        "C1",
+        &org_a,
+        &actor_a,
+        "p7",
+        None,
+        &r2.snapshot_digest,
+        FP_1,
+        "v1",
+        10_000_000,
+        6_000_000,
+    );
+    let legacy_replay_err = validate_close_confirmation(
+        &cmd_legacy_replay,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m1),
+        Some(&legacy_rec),
+        Some(&legacy_rec),
+    )
+    .expect_err("replay write by existing_by_key against legacy v1 origin must fail closed");
+    assert_eq!(legacy_replay_err.status, 409);
+    assert_eq!(
+        legacy_replay_err.code,
+        "aifina.ledger.legacy_origin_unknown"
+    );
+
+    let legacy_replace_decision = validate_close_confirmation(
         &cmd_reconciled_only,
         &r2,
         org_a.as_str(),
@@ -605,9 +670,14 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
         None,
         Some(&legacy_rec),
     )
-    .expect_err("legacy v1 origin unknown must block fast return");
-    assert_eq!(legacy_err.status, 409);
-    assert_eq!(legacy_err.code, "aifina.ledger.legacy_origin_unknown");
+    .expect("fresh v2 confirmation must supersede active legacy v1 run");
+    assert!(matches!(
+        legacy_replace_decision,
+        CloseAdmissionDecision::ExecuteNew {
+            predecessor_run_id: Some(ref pred),
+            ..
+        } if pred == &m1
+    ));
     Ok(())
 }
 
