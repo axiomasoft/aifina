@@ -40,9 +40,15 @@ impl CommandBus for SqliteLocalCommandBus {
                 &cmd.idempotency_key,
             )?;
             let (version, payload) = command_envelope::unpack(&cmd.payload)?;
-            if cmd.command_key == "ledger.month_close.run"
-                && payload.get("schemaVersion").and_then(Value::as_str) == Some("2")
+            if cmd.command_key == "ledger.month_close.run" && payload.get("schemaVersion").is_some()
             {
+                let schema_ver = payload
+                    .get("schemaVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                aifina_ledger::domain::month_close::consent::reject_incompatible_write_version(
+                    schema_ver,
+                )?;
                 let body_intent = payload
                     .get("intentKey")
                     .and_then(Value::as_str)

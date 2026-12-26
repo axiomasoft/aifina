@@ -150,7 +150,7 @@ impl CommandBus for AuthzCommandBus {
     fn dispatch<'a>(
         &'a self,
         ctx: &'a TenantCtx,
-        cmd: CommandEnvelope,
+        mut cmd: CommandEnvelope,
     ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
         Box::pin(async move {
             if !matches!(
@@ -158,6 +158,15 @@ impl CommandBus for AuthzCommandBus {
                 "org.switch" | "authority.claim_dr_writer"
             ) {
                 BoundaryFreePayloadValidator::validate_json(&cmd.payload, "")?;
+            }
+            // After boundary validation rejects any client-supplied orgId/actorId, inject the
+            // authenticated session's trusted identity for v2 month-close confirmations.
+            if cmd.command_key == "ledger.month_close.run"
+                && cmd.payload.get("schemaVersion").and_then(Value::as_str) == Some("2")
+                && let Some(obj) = cmd.payload.as_object_mut()
+            {
+                obj.insert("orgId".into(), Value::String(ctx.org_id.to_string()));
+                obj.insert("actorId".into(), Value::String(ctx.actor_id.to_string()));
             }
             let now_secs = (self.clock_fn)();
             let proof = current_human_proof();

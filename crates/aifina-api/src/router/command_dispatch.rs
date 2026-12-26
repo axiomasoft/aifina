@@ -246,16 +246,18 @@ where
         let mut frozen_jcs = frozen_jcs;
         let mut object_id = object_id;
         let post_commit_lsn = if let Some(committed) = bridge.take_committed() {
-            if matches!(
-                logical_cmd,
-                aifina_store_sqlite::engines::edo_commands::SYNC
-                    | aifina_store_sqlite::engines::edo_commands::REPLY
-            ) {
+            if logical_cmd == "ledger.month_close.run"
+                || matches!(
+                    logical_cmd,
+                    aifina_store_sqlite::engines::edo_commands::SYNC
+                        | aifina_store_sqlite::engines::edo_commands::REPLY
+                )
+            {
                 object_id = serde_json::from_str::<Value>(&committed.body_jcs)
                     .ok()
                     .and_then(|v| {
                         v.get("data")
-                            .and_then(|d| d.get("aggregateId"))
+                            .and_then(|d| d.get("closeRunId").or_else(|| d.get("aggregateId")))
                             .and_then(Value::as_str)
                             .map(ToOwned::to_owned)
                     })
