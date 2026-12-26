@@ -1,5 +1,7 @@
 //! Forecast evidence through the production SQLite command and query adapters.
 #![forbid(unsafe_code)]
+#[path = "forecast_sources/cockpit_adapter.rs"]
+mod cockpit_adapter;
 #[path = "forecast_sources/commitments.rs"]
 mod commitments;
 #[path = "forecast_sources/completeness_and_lineage.rs"]
