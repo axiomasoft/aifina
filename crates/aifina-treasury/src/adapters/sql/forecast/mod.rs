@@ -9,8 +9,8 @@ use super::helpers::{
     Row, encode, encode_value, field, full_scope, invalid, optional_row, parsed, scope,
 };
 use crate::forecast::{
-    CashGapForecastEngine, CashGapForecastQuery, query::WorkCalendar,
-    tax_piggy_bank::ScheduledOutflow,
+    CashGapForecastEngine, CashGapForecastQuery, query::CashGapForecastReadQuery,
+    query::WorkCalendar, tax_piggy_bank::ScheduledOutflow,
 };
 use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx, WireMoney};
 use aifina_ports::{DualDbSqlTx, QueryRequest};
@@ -115,7 +115,36 @@ pub async fn generate(
     encode_value(&json!({"aggregateId":id}))
 }
 
-/// Read the latest persisted forecast snapshot matching `raw`.
+fn validate_read(raw: &str) -> Result<CashGapForecastReadQuery, ProblemDetails> {
+    let query = serde_json::from_str::<CashGapForecastReadQuery>(raw).map_err(invalid)?;
+    QueryRequest::try_from(&query)?;
+    Ok(query)
+}
+
+fn minimum_day_from_series(series: &Value) -> Option<String> {
+    let items = series.as_array()?;
+    let mut best: Option<(i64, String)> = None;
+    for row in items {
+        let day = row.get("day").and_then(Value::as_str)?;
+        let minor = row
+            .pointer("/p50/minor")
+            .and_then(Value::as_str)?
+            .parse::<i64>()
+            .ok()?;
+        let replace = match &best {
+            None => true,
+            Some((best_minor, best_day)) => {
+                minor < *best_minor || (minor == *best_minor && day < best_day.as_str())
+            }
+        };
+        if replace {
+            best = Some((minor, day.to_owned()));
+        }
+    }
+    best.map(|(_, day)| day)
+}
+
+/// Read the latest or pinned persisted forecast snapshot matching `raw`.
 pub async fn read(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
@@ -123,36 +152,47 @@ pub async fn read(
 ) -> Result<String, ProblemDetails> {
     authorized(ctx)?;
     scope(db, ctx).await?;
-    let q = validate(raw)?;
-    let row = optional_row(
-        db,
+    let q = validate_read(raw)?;
+    let (sql, mut params) = (
         "SELECT id, CAST(free_cash_b0_minor AS TEXT) AS opening, CAST(ens_upcoming_reserve_minor AS TEXT) AS reserve,
          CAST(min_balance_p10_minor AS TEXT) AS low,CAST(min_balance_p50_minor AS TEXT) AS median,
          CAST(min_balance_p90_minor AS TEXT) AS high,first_gap_p10_day,first_gap_p50_day,first_gap_p90_day,
          daily_series_jcs,narrative_summary_ru,drilldown_trace_jcs,gap_cover_plan_jcs
-         FROM trs_cash_forecast_snap WHERE org_id=$1 AND currency_code=$2 AND as_of_day=$3 AND horizon_days=$4
-         ORDER BY id DESC LIMIT 1",
+         FROM trs_cash_forecast_snap WHERE org_id=$1 AND currency_code=$2 AND as_of_day=$3 AND horizon_days=$4",
         vec![
             ctx.org_id.as_str().into(),
             q.currency.as_str().into(),
             q.as_of_day.to_string().into(),
             i64::from(q.horizon_days).into(),
         ],
-    )
-    .await?
-    .map(|r| r.to_text_map())
-    .ok_or_else(|| {
-        ProblemDetails::from_code(
-            "aifina.treasury.forecast_missing",
-            "No forecast for these filters",
-        )
-        .with_status(404)
-    })?;
+    );
+    let sql = if let Some(snapshot_id) = q.snapshot_id.as_deref() {
+        params.push(snapshot_id.into());
+        format!("{sql} AND id=$5 LIMIT 1")
+    } else {
+        format!("{sql} ORDER BY id DESC LIMIT 1")
+    };
+    let row = optional_row(db, &sql, params)
+        .await?
+        .map(|r| r.to_text_map())
+        .ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.treasury.forecast_missing",
+                "No forecast for these filters",
+            )
+            .with_status(404)
+        })?;
     let money =
         |key| -> Result<_, ProblemDetails> { Ok(WireMoney::new(number(&row, key)?, q.currency)) };
     let json = |key| serde_json::from_str::<Value>(field(&row, key)?).map_err(invalid);
-    encode_value(&json!({
+    let daily_series = json("daily_series_jcs")?;
+    let minimum_day = minimum_day_from_series(&daily_series);
+    let mut out = json!({
         "id": field(&row, "id")?,
+        "orgId": ctx.org_id,
+        "permissionsVersion": format!("p{}", ctx.policy_epoch),
+        "policyEpoch": ctx.policy_epoch,
+        "freshness": format!("{}T23:59:59Z", q.as_of_day),
         "asOfDay": q.as_of_day,
         "horizonDays": q.horizon_days,
         "currency": q.currency,
@@ -160,11 +200,15 @@ pub async fn read(
         "ensUpcomingReserve": money("reserve")?,
         "minBalance": {"p10": money("low")?, "p50": money("median")?, "p90": money("high")?},
         "firstGapDays": [row.get("first_gap_p10_day"), row.get("first_gap_p50_day"), row.get("first_gap_p90_day")],
-        "dailySeries": json("daily_series_jcs")?,
+        "dailySeries": daily_series,
         "narrativeSummaryRu": field(&row, "narrative_summary_ru")?,
         "drilldownTrace": json("drilldown_trace_jcs")?,
         "gapCoverPlan": json("gap_cover_plan_jcs")?
-    }))
+    });
+    if let (Some(obj), Some(day)) = (out.as_object_mut(), minimum_day) {
+        obj.insert("minimumDay".into(), json!(day));
+    }
+    encode_value(&out)
 }
 
 pub use day_composition::{

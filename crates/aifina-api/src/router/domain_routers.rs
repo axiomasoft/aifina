@@ -138,6 +138,10 @@ pub(super) fn treasury_and_banking_router() -> OpenApiRouter<Arc<ApiState>> {
                 "/api/v1/treasury/forecast",
                 get(forecast::read).post(forecast::generate),
             )
+            .route(
+                "/api/v1/treasury/forecast/day-composition",
+                get(forecast::day_composition),
+            )
             .merge(crate::routes::bank_connections::router())
             .merge(crate::routes::bank_payment_orders::router())
             .merge(crate::routes::bank_statements::router())

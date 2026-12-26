@@ -136,6 +136,7 @@ class AfOwnerSectionView extends StatelessWidget {
     this.reconciliationBasis,
     this.lastConfirmedVersion = '',
     this.allowDeferralRequest = false,
+    this.onOpenBasis,
     this.onRequestDeferral,
     this.deferralRowFocusNodes,
     this.deferralSlot,
@@ -192,6 +193,7 @@ class AfOwnerSectionView extends StatelessWidget {
   final OwnerBankReconciliationBasis? reconciliationBasis;
   final String lastConfirmedVersion;
   final bool allowDeferralRequest;
+  final ValueChanged<OwnerDayFlowLine>? onOpenBasis;
   final ValueChanged<OwnerDayFlowLine>? onRequestDeferral;
   final Map<String, FocusNode>? deferralRowFocusNodes;
   final Widget? deferralSlot;
@@ -574,6 +576,7 @@ class AfOwnerSectionView extends StatelessWidget {
                 reconciliationBasis: reconciliationBasis,
                 lastConfirmedVersion: lastConfirmedVersion,
                 allowDeferralRequest: allowDeferralRequest,
+                onOpenBasis: onOpenBasis,
                 onRequestDeferral: onRequestDeferral,
                 rowFocusNodes: deferralRowFocusNodes,
                 deferralSlot: deferralSlot,

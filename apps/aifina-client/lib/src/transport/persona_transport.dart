@@ -14,15 +14,34 @@ abstract interface class SupplierPartyApi {
 
 /// Read-only forecast snapshot port (`GET /api/v1/treasury/forecast`).
 ///
-/// The live backend `CashGapForecastQuery` enforces `#[serde(deny_unknown_fields)]`
-/// with only `asOfDay`, `horizonDays` (30 or 90), and `currency`, so callers must
-/// verify the returned snapshot `id` client-side against [expectedSnapshotId].
+/// Bound to `CashGapForecastReadQuery`, which accepts `asOfDay`, `horizonDays`
+/// (30 or 90), `currency`, and optional pinned `snapshotId`. Callers still
+/// validate the returned snapshot `id` client-side against [expectedSnapshotId].
 abstract interface class ForecastSnapshotApi {
   Future<PersonaJson> loadForecastSnapshot({
     required String asOfDay,
     required String currency,
     int horizonDays = 30,
     String? expectedSnapshotId,
+  });
+}
+
+/// Read-only pinned day composition port
+/// (`GET /api/v1/treasury/forecast/day-composition`).
+abstract interface class DayCompositionApi {
+  Future<PersonaJson> loadDayComposition({
+    required String asOfDay,
+    required String currency,
+    required String day,
+    int horizonDays = 30,
+    String? snapshotId,
+    String? expectedOrgId,
+    int? expectedPolicyEpoch,
+    String? expectedScope,
+    String? expectedPurpose = 'cash_day_composition',
+    String? expectedScenario = 'p50',
+    int offset = 0,
+    int limit = 50,
   });
 }
 
@@ -161,6 +180,7 @@ class HttpPersonaTransport
         PersonaTransport,
         SupplierPartyApi,
         ForecastSnapshotApi,
+        DayCompositionApi,
         OwnerApprovalsApi,
         ActionResultApi,
         BankStatementsV2Api,
@@ -222,12 +242,54 @@ class HttpPersonaTransport
     required String currency,
     int horizonDays = 30,
     String? expectedSnapshotId,
-  }) => request(
-    'treasury/forecast'
-    '?asOfDay=${Uri.encodeQueryComponent(asOfDay)}'
-    '&horizonDays=$horizonDays'
-    '&currency=${Uri.encodeQueryComponent(currency)}',
-  );
+  }) {
+    final pin = expectedSnapshotId?.trim() ?? '';
+    return request(
+      'treasury/forecast'
+      '?asOfDay=${Uri.encodeQueryComponent(asOfDay)}'
+      '&horizonDays=$horizonDays'
+      '&currency=${Uri.encodeQueryComponent(currency)}'
+      '${pin.isNotEmpty ? '&snapshotId=${Uri.encodeQueryComponent(pin)}' : ''}',
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadDayComposition({
+    required String asOfDay,
+    required String currency,
+    required String day,
+    int horizonDays = 30,
+    String? snapshotId,
+    String? expectedOrgId,
+    int? expectedPolicyEpoch,
+    String? expectedScope,
+    String? expectedPurpose = 'cash_day_composition',
+    String? expectedScenario = 'p50',
+    int offset = 0,
+    int limit = 50,
+  }) {
+    final params = <String>[
+      'asOfDay=${Uri.encodeQueryComponent(asOfDay)}',
+      'horizonDays=$horizonDays',
+      'currency=${Uri.encodeQueryComponent(currency)}',
+      'day=${Uri.encodeQueryComponent(day)}',
+      if (snapshotId != null && snapshotId.trim().isNotEmpty)
+        'snapshotId=${Uri.encodeQueryComponent(snapshotId.trim())}',
+      if (expectedOrgId != null && expectedOrgId.trim().isNotEmpty)
+        'expectedOrgId=${Uri.encodeQueryComponent(expectedOrgId.trim())}',
+      if (expectedPolicyEpoch != null)
+        'expectedPolicyEpoch=$expectedPolicyEpoch',
+      if (expectedScope != null && expectedScope.trim().isNotEmpty)
+        'expectedScope=${Uri.encodeQueryComponent(expectedScope.trim())}',
+      if (expectedPurpose != null && expectedPurpose.trim().isNotEmpty)
+        'expectedPurpose=${Uri.encodeQueryComponent(expectedPurpose.trim())}',
+      if (expectedScenario != null && expectedScenario.trim().isNotEmpty)
+        'expectedScenario=${Uri.encodeQueryComponent(expectedScenario.trim())}',
+      'offset=$offset',
+      'limit=$limit',
+    ];
+    return request('treasury/forecast/day-composition?${params.join('&')}');
+  }
 
   @override
   Future<PersonaJson> loadApprovals() => request('personas/approvals');

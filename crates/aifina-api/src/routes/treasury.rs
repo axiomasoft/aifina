@@ -35,6 +35,7 @@ pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
             CALENDAR
             | LIMITS
             | "/api/v1/treasury/forecast"
+            | "/api/v1/treasury/forecast/day-composition"
             | LIMITS_HISTORY
             | LIMITS_PLAN_FACT
             | DEFERRAL_LOOKUP,

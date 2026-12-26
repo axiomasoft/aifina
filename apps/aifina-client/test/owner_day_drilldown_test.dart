@@ -997,7 +997,7 @@ void main() {
     expect(api.writes, 0);
   });
 
-  test('HttpPersonaTransport sends only legal CashGapForecastQuery params (GET, no snapshotId leak)', () async {
+  test('HttpPersonaTransport forwards optional pinned snapshotId to CashGapForecastReadQuery', () async {
     String? seenMethod;
     Uri? seenUri;
     final transport = HttpPersonaTransport(
@@ -1022,9 +1022,16 @@ void main() {
       'asOfDay': '2026-12-21',
       'horizonDays': '30',
       'currency': 'RUB',
+      'snapshotId': 's7',
     });
-    expect(seenUri?.queryParameters.containsKey('snapshotId'), isFalse);
     final snap = OwnerCashDaySnapshot.fromForecastJson(raw);
     expect(snap.id, 's7');
+
+    await transport.loadForecastSnapshot(
+      asOfDay: '2026-12-21',
+      currency: 'RUB',
+      horizonDays: 30,
+    );
+    expect(seenUri?.queryParameters.containsKey('snapshotId'), isFalse);
   });
 }

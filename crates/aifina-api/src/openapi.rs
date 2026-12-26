@@ -258,6 +258,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::treasury::limits,
         crate::routes::treasury::calendar,
         crate::router::forecast::read,
+        crate::router::forecast::day_composition,
         crate::router::forecast::generate,
         crate::routes::bank_statements::sync, crate::routes::bank_statements::import_file, crate::routes::bank_statements::transactions,
         crate::routes::bank_statements::categorize,

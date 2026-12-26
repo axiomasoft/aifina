@@ -456,6 +456,8 @@ class AfDualPersonaShell extends StatefulWidget {
     this.calendarDeferralTransport,
     this.allowDeferralRequest = true,
     this.canActAsTreasurer = false,
+    this.reconciliationBasis,
+    this.onOpenBasis,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -504,6 +506,8 @@ class AfDualPersonaShell extends StatefulWidget {
   final CalendarDeferralTransport? calendarDeferralTransport;
   final bool allowDeferralRequest;
   final bool canActAsTreasurer;
+  final OwnerBankReconciliationBasis? reconciliationBasis;
+  final ValueChanged<OwnerDayFlowLine>? onOpenBasis;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -4714,8 +4718,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             dayMissing: _dayMissingInSnapshot,
             authDenied: _dayAuthDenied,
             originPeriod: period,
+            reconciliationBasis: widget.reconciliationBasis,
             lastConfirmedVersion: _deferralController.lastConfirmedVersion,
             allowDeferralRequest: _canShowDeferralRequest,
+            onOpenBasis: widget.onOpenBasis,
             onRequestDeferral: _openDeferralForFlow,
             rowFocusNodes: _currentDeferralRowFocusNodes(),
             deferralSlot: _buildDeferralSlot(),
@@ -6102,8 +6108,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onRefreshDay: _refreshActiveDay,
     onRefreshAll: _refreshAllOwner,
     onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
+    reconciliationBasis: widget.reconciliationBasis,
     lastConfirmedVersion: _deferralController.lastConfirmedVersion,
     allowDeferralRequest: _canShowDeferralRequest,
+    onOpenBasis: widget.onOpenBasis,
     onRequestDeferral: _openDeferralForFlow,
     deferralRowFocusNodes: _currentDeferralRowFocusNodes(),
     deferralSlot: _buildDeferralSlot(),

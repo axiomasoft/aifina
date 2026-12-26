@@ -1,9 +1,10 @@
 //! Snapshot-pinned, paginated day composition read and reconciled export.
 use super::super::helpers::{field, invalid, optional_row, scope};
+use super::cockpit::DAY_COMPOSITION_VIEW;
 use super::{authorized, number, read};
 use aifina_core::{BusinessDate, CurrencyCode, ProblemDetails, TenantCtx, WireMoney};
-use aifina_ports::DualDbSqlTx;
-use serde::Deserialize;
+use aifina_ports::{DualDbSqlTx, QueryRequest};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const PURPOSE_DAY_COMPOSITION: &str = "cash_day_composition";
@@ -32,7 +33,7 @@ pub async fn read_for_profile(
 }
 
 /// Request for a snapshot-pinned, paginated day composition read.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DayCompositionQuery {
     /// Last actual value date of the target forecast snapshot.
@@ -67,6 +68,25 @@ pub struct DayCompositionQuery {
     /// Maximum trace entries to return in one page (`1..=500`).
     #[serde(default = "default_page_limit")]
     pub limit: usize,
+}
+
+impl TryFrom<&DayCompositionQuery> for QueryRequest {
+    type Error = ProblemDetails;
+
+    fn try_from(query: &DayCompositionQuery) -> Result<Self, Self::Error> {
+        if !matches!(query.horizon_days, 30 | 90) {
+            return Err(invalid("Expected a 30 or 90 day forecast"));
+        }
+        if query.limit == 0 || query.limit > 500 {
+            return Err(invalid("Expected page limit between 1 and 500"));
+        }
+        Ok(Self {
+            view_key: DAY_COMPOSITION_VIEW.into(),
+            filters: serde_json::to_value(query).map_err(invalid)?,
+            cursor: None,
+            limit: query.limit.min(u32::MAX as usize) as u32,
+        })
+    }
 }
 
 const fn default_page_limit() -> usize {
@@ -336,6 +356,8 @@ pub async fn read_day_composition(
 
     super::super::helpers::encode_value(&json!({
         "snapshotId": returned_id,
+        "orgId": ctx.org_id,
+        "permissionsVersion": format!("p{}", ctx.policy_epoch),
         "asOfDay": q.as_of_day,
         "horizonDays": q.horizon_days,
         "currency": q.currency,
