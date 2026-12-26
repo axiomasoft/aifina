@@ -148,17 +148,37 @@ pub(super) async fn dispatch(
                 .await
             {
                 Err(PgStoreError::IdempotencyPayloadMismatch) => {
-                    let prob = ProblemDetails::from_code(
+                    let mut prob = ProblemDetails::from_code(
                         "aifina.idempotency.fingerprint_mismatch",
                         "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
                     )
                     .with_instance(path)
                     .with_correlation_id(tenant_ctx.correlation_id.to_string());
+                    if route_template == crate::routes::sibling_deals::PATH
+                        && ctx.parsed_body.get("schemaVersion").and_then(Value::as_str)
+                            == Some(crate::routes::sibling_deals::v2::RECEIPT_SCHEMA_V2)
+                    {
+                        prob = prob.with_status(409);
+                    }
                     return jcs_problem_response(&prob);
                 }
                 Ok(Some(rec)) if rec.status == "COMPLETED" => {
                     let status_u16 = u16::try_from(rec.status_code.unwrap_or(200)).unwrap_or(200);
-                    let stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
+                    let mut stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
+                    if route_template == crate::routes::sibling_deals::PATH {
+                        stored_str = match crate::routes::sibling_deals::v2::rewrite_replayed_jcs_if_v2(
+                            &stored_str,
+                        ) {
+                            Ok(rewritten) => rewritten,
+                            Err(prob) => {
+                                return jcs_problem_response(
+                                    &prob
+                                        .with_instance(path)
+                                        .with_correlation_id(tenant_ctx.correlation_id.to_string()),
+                                );
+                            }
+                        };
+                    }
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, stored_str);
                     reconcile(status_u16, &idemp_key);
                     return build_replayed_response(

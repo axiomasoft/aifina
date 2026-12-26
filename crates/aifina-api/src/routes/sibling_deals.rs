@@ -702,10 +702,25 @@ pub(crate) async fn form_preview(
     };
     super::personas::query_response(&c, s.semantic_query.execute(&c.tenant_ctx, request).await)
 }
+#[path = "sibling_deals_v2.rs"]
+pub(crate) mod v2;
+
 pub(crate) fn receipt_response(
     ctx: &TenantCtx,
     mut receipt: aifina_ports::CommandReceipt,
 ) -> Response {
+    if let Some(version) = receipt.data.get("schemaVersion") {
+        if version.as_str() != Some(v2::RECEIPT_SCHEMA_V2) {
+            return jcs_problem_response(&deal::unsupported_schema_version(format!(
+                "unsupported sibling receipt schemaVersion; expected {}",
+                v2::RECEIPT_SCHEMA_V2
+            )));
+        }
+        if let Err(prob) = v2::validate_and_sync_receipt_v2(&mut receipt) {
+            return jcs_problem_response(&prob);
+        }
+        return command_response(ctx, receipt);
+    }
     let invoice = match serde_json::from_value::<aifina_core::DocumentId>(
         receipt.data["invoiceId"].clone(),
     ) {
@@ -715,16 +730,32 @@ pub(crate) fn receipt_response(
     receipt.data = json!({"invoiceId":invoice});
     command_response(ctx, receipt)
 }
-pub(crate) fn command_response(ctx: &TenantCtx, receipt: aifina_ports::CommandReceipt) -> Response {
+pub(crate) fn command_response(
+    ctx: &TenantCtx,
+    mut receipt: aifina_ports::CommandReceipt,
+) -> Response {
+    let is_v2 = receipt
+        .data
+        .get("schemaVersion")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == v2::RECEIPT_SCHEMA_V2);
+    if is_v2 && let Err(prob) = v2::validate_and_sync_receipt_v2(&mut receipt) {
+        return jcs_problem_response(&prob);
+    }
     let status =
         StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let meta_replayed = if is_v2 {
+        receipt.idempotency_replayed
+    } else {
+        false
+    };
     let env = SuccessEnvelope {
         data: receipt.data,
         meta: ResponseMeta {
             request_id: receipt.cmd_receipt_id.to_string(),
             cmd_receipt_id: Some(receipt.cmd_receipt_id.to_string()),
             policy_epoch: ctx.policy_epoch,
-            idempotency_replayed: false,
+            idempotency_replayed: meta_replayed,
             next_cursor: None,
         },
     };
