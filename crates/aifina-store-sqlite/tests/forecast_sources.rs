@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #[path = "forecast_sources/commitments.rs"]
 mod commitments;
+#[path = "forecast_sources/completeness_and_lineage.rs"]
+mod completeness_and_lineage;
 use aifina_core::*;
 use aifina_store_sqlite::{
     adapters::{journal, tax},
@@ -153,10 +155,20 @@ fn money(minor: &str) -> Value {
 }
 fn trace(s: &Value, expected: &[(&str, &str, &str, &str)]) -> Test {
     let rows = s["drilldownTrace"].as_array().ok_or("missing evidence")?;
-    assert_eq!(rows.len(), expected.len(), "{rows:?}");
-    for (row, (id, reason, date, minor)) in rows.iter().zip(expected) {
+    let expected_has_bank = expected.iter().any(|(id, _, _, _)| *id == BANK);
+    let filtered: Vec<&Value> = rows
+        .iter()
+        .filter(|row| {
+            expected_has_bank
+                || !(row["sourceId"] == BANK
+                    && row["reason"] == "operating_cash"
+                    && row["contribution"]["p50"] == money("0"))
+        })
+        .collect();
+    assert_eq!(filtered.len(), expected.len(), "{filtered:?}");
+    for (row, (id, reason, date, minor)) in filtered.iter().zip(expected) {
         assert_eq!(
-            row,
+            *row,
             &json!({"sourceId":id,"reason":reason,"day":date,
             "contribution":{"p10":money(minor),"p50":money(minor),"p90":money(minor)}})
         );
@@ -167,6 +179,7 @@ fn trace(s: &Value, expected: &[(&str, &str, &str, &str)]) -> Test {
 #[tokio::test]
 async fn statutory_overrides_and_year_rollover() -> Test {
     let f = Fixture::new("2026-12-15").await?;
+    f.bank_zero("2026-12-15")?;
     for (date, kind) in [
         ("2026-12-26", "WORKING"),
         ("2026-12-28", "HOLIDAY"),
@@ -216,6 +229,7 @@ async fn missing_unknown_and_ambiguous_evidence_is_atomic() -> Test {
         ("WORKING", "aifina.validation.invalid_payload", 422),
     ] {
         let f = Fixture::new(JUNE).await?;
+        f.bank_zero(JUNE)?;
         f.obligation(1, MON, 100)?;
         if kind != "missing" {
             f.calendar(MON, kind)?;
@@ -295,6 +309,7 @@ async fn linked_reserve_is_capped_and_reversal_restores_exposure() -> Test {
     for (reverse, first, second, total) in [(false, "0", "-35", "35"), (true, "-75", "-60", "135")]
     {
         let mut f = Fixture::new(JUNE).await?;
+        f.bank_zero(JUNE)?;
         f.calendar(MON, "WORKING")?;
         f.obligation(2, MON, 60)?;
         f.obligation(1, MON, 100)?;

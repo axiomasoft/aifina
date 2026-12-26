@@ -81,6 +81,31 @@ SELECT 'source_status',b.id,CAST(COALESCE(b.balance_date,b.latest_balance_date,b
        NULL
 FROM balances b LEFT JOIN dated_terms t ON t.resource_id=b.id
 UNION ALL
+SELECT 'source_status',b.id,CAST(COALESCE(b.balance_date,b.latest_balance_date,b.latest_import_end) AS TEXT),NULL,'bank_account',
+       'MISSING',CAST(b.latest_import_end AS TEXT),'LOADING',NULL
+FROM balances b
+WHERE b.code IS NOT NULL AND b.status='GAP_DETECTED' AND b.sync_pending=1
+UNION ALL
+SELECT 'source_status',b.id,CAST(COALESCE(b.balance_date,b.latest_balance_date,b.latest_import_end) AS TEXT),NULL,'bank_account',
+       'MISSING',CAST(b.latest_import_end AS TEXT),'DISCONNECTED',NULL
+FROM balances b
+WHERE b.code IS NOT NULL AND COALESCE(b.status,'')<>'RECONCILED' AND b.conn_unavailable=1
+  AND (b.status='GAP_DETECTED' OR b.sync_pending=1)
+UNION ALL
+SELECT 'source_status',b.id,CAST(COALESCE(b.balance_date,b.latest_balance_date,b.latest_import_end) AS TEXT),NULL,'bank_account',
+       'MISSING',CAST(b.latest_import_end AS TEXT),'STALE',NULL
+FROM balances b
+WHERE b.code IS NOT NULL AND COALESCE(b.status,'')<>'RECONCILED'
+  AND b.latest_balance_date IS NOT NULL AND b.latest_balance_date<$4
+  AND (b.status='GAP_DETECTED' OR b.sync_pending=1 OR b.conn_unavailable=1)
+UNION ALL
+SELECT 'source_status',b.id,CAST(COALESCE(b.balance_date,b.latest_balance_date,b.latest_import_end) AS TEXT),NULL,'bank_account',
+       'MISSING',CAST(b.latest_import_end AS TEXT),'INCOMPLETE_PERIOD',NULL
+FROM balances b
+WHERE b.code IS NOT NULL AND b.latest_import_end IS NOT NULL AND b.latest_import_end<$4
+  AND (b.status='RECONCILED' OR b.status='GAP_DETECTED' OR b.sync_pending=1 OR b.conn_unavailable=1
+       OR (b.latest_balance_date IS NOT NULL AND b.latest_balance_date<$4))
+UNION ALL
 SELECT 'source_status',c.id,NULL,NULL,'bank_connection',
        CASE
            WHEN c.refresh_pending=1 OR (c.expires_at_ms>0 AND c.expires_at_ms<$7) THEN 'MISSING'

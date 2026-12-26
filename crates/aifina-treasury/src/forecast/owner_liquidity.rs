@@ -7,7 +7,7 @@ use super::{
 use crate::bdds_guard::invalid;
 use aifina_core::{BusinessDate, CurrencyCode, Money, OrgId, ProblemDetails, WireMoney};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Treasury figures behind the owner's financial signals.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -122,9 +122,16 @@ pub fn evaluate_buffer(
     let mut seen_tax_sources = BTreeSet::new();
     let mut tax_from_trace = 0_i128;
     let mut protected_payroll = 0_i128;
+    let mut daily_flows: BTreeMap<BusinessDate, i128> = BTreeMap::new();
     for entry in &forecast.drilldown_trace {
         if entry.contribution.p50.currency != currency {
             return Err(invalid("Trace currency mismatch"));
+        }
+        if entry.day > as_of_day {
+            let slot = daily_flows.entry(entry.day).or_insert(0);
+            *slot = slot
+                .checked_add(i128::from(entry.contribution.p50.minor))
+                .ok_or_else(|| invalid("Daily flow reconciliation overflow"))?;
         }
         match entry.reason {
             "ens_reserve" => {
@@ -151,19 +158,44 @@ pub fn evaluate_buffer(
         )));
     }
 
+    let mut running = i128::from(opening.free_cash_b0.minor);
+    let mut prev_day = as_of_day;
+    let mut flow_iter = daily_flows.into_iter().peekable();
     let (minimum_date, series_min) = forecast.daily_series.iter().try_fold(
         (None, None::<i128>),
         |(min_day, min_val), point| {
             if point.balance.p50.currency != currency {
                 return Err(invalid("Daily series currency mismatch"));
             }
-            let val = i128::from(point.balance.p50.minor);
+            if point.day <= prev_day {
+                return Err(invalid(
+                    "Daily series dates must strictly increase after as_of_day",
+                ));
+            }
+            while let Some((_flow_day, delta)) = flow_iter.next_if(|(d, _)| *d <= point.day) {
+                running = running
+                    .checked_add(delta)
+                    .ok_or_else(|| invalid("Daily closing reconciliation overflow"))?;
+            }
+            let reported = i128::from(point.balance.p50.minor);
+            if reported != running {
+                return Err(double_deduction(format!(
+                    "Daily closing mismatch on {}: expected_close={running}, reported_close={reported}, opening={}, tax_reserve={}",
+                    point.day, opening.free_cash_b0.minor, forecast.ens_upcoming_reserve.minor
+                )));
+            }
+            prev_day = point.day;
             Ok::<_, ProblemDetails>(match min_val {
-                Some(best) if val >= best => (min_day, Some(best)),
-                _ => (Some(point.day), Some(val)),
+                Some(best) if reported >= best => (min_day, Some(best)),
+                _ => (Some(point.day), Some(reported)),
             })
         },
     )?;
+    if forecast.daily_series.is_empty() && flow_iter.peek().is_some() {
+        return Err(double_deduction(
+            "Daily series is empty while trace contains projected flows".to_owned(),
+        ));
+    }
     if let Some(actual_min) = series_min
         && actual_min != i128::from(forecast.min_balance.p50.minor)
     {
@@ -336,6 +368,33 @@ mod tests {
             .expect_err("double-deducted min rejected");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.treasury.double_deduction_detected");
+        forecast.min_balance.p50 = orig_min;
+
+        // Consistently subtract 180 000 from BOTH daily_series (on/after Dec 28) AND min_balance.p50
+        // while keeping drilldown_trace intact: independent daily-close reconciliation MUST reject.
+        let dec28 = BusinessDate::new(2026, 12, 28).expect("valid date");
+        for point in &mut forecast.daily_series {
+            if point.day >= dec28 {
+                point.balance.p50 =
+                    WireMoney::new(point.balance.p50.minor - 18_000_000, CurrencyCode::RUB);
+            }
+        }
+        forecast.min_balance.p50 = WireMoney::new(-30_000_000, CurrencyCode::RUB);
+        let err_consistent = evaluate_buffer(q.as_of_day, &opening, &forecast, money(10_000_000))
+            .expect_err("consistently double-deducted series and min rejected");
+        assert_eq!(err_consistent.status, 409);
+        assert_eq!(
+            err_consistent.code,
+            "aifina.treasury.double_deduction_detected"
+        );
+        assert!(err_consistent.detail.contains("-12000000"));
+        assert!(err_consistent.detail.contains("-30000000"));
+        for point in &mut forecast.daily_series {
+            if point.day >= dec28 {
+                point.balance.p50 =
+                    WireMoney::new(point.balance.p50.minor + 18_000_000, CurrencyCode::RUB);
+            }
+        }
         forecast.min_balance.p50 = orig_min;
 
         // Inject a double-deducted opening (370 000 instead of 420 000).

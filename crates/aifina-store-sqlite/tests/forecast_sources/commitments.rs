@@ -104,6 +104,7 @@ async fn pending_debits_and_unsettled_batches() -> Test {
 #[tokio::test]
 async fn payroll_uses_dated_uncovered_net_only() -> Test {
     let f = Fixture::new(JUNE).await?;
+    f.bank_zero(JUNE)?;
     let db = f.db()?;
     let org = f.org();
     db.execute("INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at)
@@ -137,6 +138,7 @@ async fn aggregate_and_sql_sum_fail_before_snapshot_or_outbox() -> Test {
         if sql_sum {
             f.bank()?;
         } else {
+            f.bank_zero(JUNE)?;
             f.calendar(MON, "WORKING")?;
         }
         // 9223 whole chunks plus a remainder give 2^63.
