@@ -13,7 +13,7 @@ pub use admission::{
     PRIORITY_THRESHOLD, RDSH_IDLE_EVICT_SEC, can_admit_seat, is_borrow_active, is_fencing_current,
     is_lru_evict_eligible, is_priority_eligible, with_seat_grant,
 };
-pub(crate) use admission::{dispatch, list, verify_write_admission};
+pub(crate) use admission::{dispatch, list, verify_seat_grant_on_conn, verify_write_admission};
 
 struct Seats<'a, 'b> {
     tx: &'a mut TenantTx<'b>,
@@ -173,33 +173,7 @@ impl Seats<'_, '_> {
         g: &SeatLeaseGrant,
         heartbeat: bool,
     ) -> Result<(), ProblemDetails> {
-        let lock = if heartbeat {
-            " FOR UPDATE OF l"
-        } else {
-            " FOR SHARE OF p,l"
-        };
-        let sql=format!("SELECT 1 FROM lic_seat_leases l JOIN lic_seat_pools p USING(tenant_id,instance_id,product_code)
-          JOIN lic_scope_state s ON s.account_id=p.tenant_id AND coalesce(s.instance_id,'cloud-global')=p.instance_id
-          JOIN lic_org_scope_binding b ON b.scope_key=s.scope_key AND b.org_id=$1 AND b.account_id=p.tenant_id
-          WHERE l.lease_id=$2 AND l.principal_id=$3 AND l.tenant_id=$4 AND l.product_code=$5
-          AND l.fencing_seq=$6 AND p.pool_epoch=$7 AND current_setting('axioma.placement_epoch')::bigint=$8
-          AND l.lease_token_hash=$9 AND p.envelope_seq=s.last_accepted_envelope_seq
-          AND l.status='active' AND l.expires_at>now(){lock}");
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(self.ctx.org_id.as_str())
-            .bind(g.lease_id.as_str())
-            .bind(self.ctx.actor_id.as_str())
-            .bind(self.ctx.tenant_id.as_str())
-            .bind(PRODUCT_CODE)
-            .bind(g.fencing_seq)
-            .bind(g.pool_epoch)
-            .bind(g.placement_epoch)
-            .bind(Sha256::digest(g.lease_token.as_bytes()).to_vec())
-            .fetch_optional(self.tx.conn())
-            .await
-            .map_err(backend)?
-            .ok_or_else(invalid)?;
-        Ok(())
+        lock_holder_on_conn(self.tx.conn(), self.ctx, g, heartbeat).await
     }
 
     async fn remove(
@@ -219,6 +193,43 @@ impl Seats<'_, '_> {
             .bind(lease.as_str()).bind(status).fetch_optional(self.tx.conn()).await.map_err(backend)?.ok_or_else(invalid)?;
         self.audit(lease, status).await
     }
+}
+
+pub(super) async fn lock_holder_on_conn(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+    g: &SeatLeaseGrant,
+    heartbeat: bool,
+) -> Result<(), ProblemDetails> {
+    let lock = if heartbeat {
+        " FOR UPDATE OF l"
+    } else {
+        " FOR SHARE OF p,l"
+    };
+    let sql = format!(
+        "SELECT 1 FROM lic_seat_leases l JOIN lic_seat_pools p USING(tenant_id,instance_id,product_code)
+          JOIN lic_scope_state s ON s.account_id=p.tenant_id AND coalesce(s.instance_id,'cloud-global')=p.instance_id
+          JOIN lic_org_scope_binding b ON b.scope_key=s.scope_key AND b.org_id=$1 AND b.account_id=p.tenant_id
+          WHERE l.lease_id=$2 AND l.principal_id=$3 AND l.tenant_id=$4 AND l.product_code=$5
+          AND l.fencing_seq=$6 AND p.pool_epoch=$7 AND current_setting('axioma.placement_epoch')::bigint=$8
+          AND l.lease_token_hash=$9 AND p.envelope_seq=s.last_accepted_envelope_seq
+          AND l.status='active' AND l.expires_at>now(){lock}"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ctx.org_id.as_str())
+        .bind(g.lease_id.as_str())
+        .bind(ctx.actor_id.as_str())
+        .bind(ctx.tenant_id.as_str())
+        .bind(PRODUCT_CODE)
+        .bind(g.fencing_seq)
+        .bind(g.pool_epoch)
+        .bind(g.placement_epoch)
+        .bind(Sha256::digest(g.lease_token.as_bytes()).to_vec())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(backend)?
+        .ok_or_else(invalid)?;
+    Ok(())
 }
 
 pub(super) async fn active_count(

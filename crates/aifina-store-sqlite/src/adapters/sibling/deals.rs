@@ -86,7 +86,7 @@ pub async fn create<T: PrimaryTransaction + IdentityRepository>(
     canonicalize_jcs_string(&json!({"invoiceId":doc,"aggregateId":doc})).map_err(failure)
 }
 
-const ROWS: &str = "SELECT d.id,d.number,d.status,
+const ROWS: &str = "SELECT d.id,d.number,d.status,d.doc_type,d.currency,CAST(d.total_minor AS TEXT) AS total_minor,CAST(d.total_tax_minor AS TEXT) AS total_tax_minor,
  (SELECT CAST(COALESCE(-SUM(l.delta_amount_minor),0) AS TEXT)
  FROM fin_open_item i JOIN fin_settlement_leg l ON l.org_id=i.org_id AND l.open_item_id=i.id
  JOIN fin_settlement_batch b ON b.org_id=l.org_id AND b.id=l.batch_id
@@ -154,13 +154,40 @@ pub async fn query(
     for r in rows {
         let field = |k: &str| r.get(k).ok_or_else(|| failure(format!("missing {k}")));
         let id = field("id")?;
-        let print = crate::engines::primary_print::query(db, ctx, storage::PRINT, Some(id), now)
-            .await?
-            .data;
-        let header = &print["document"]["header"];
-        let gross: WireMoney =
-            serde_json::from_value(header["totals"]["gross"].clone()).map_err(failure)?;
         let paid: i64 = field("paid")?.parse().map_err(failure)?;
+        let (kind, gross, vat, sbp_qr_payload) = if r.get("doc_type").map(String::as_str)
+            == Some("commercial_invoice_draft")
+        {
+            let currency = aifina_core::CurrencyCode::parse(field("currency")?).map_err(failure)?;
+            let gross_minor: i64 = field("total_minor")?.parse().map_err(failure)?;
+            let tax_minor: i64 = field("total_tax_minor")?.parse().map_err(failure)?;
+            (
+                "commercial_invoice_draft".to_owned(),
+                WireMoney::new(gross_minor, currency),
+                WireMoney::new(tax_minor, currency),
+                None,
+            )
+        } else {
+            let print =
+                crate::engines::primary_print::query(db, ctx, storage::PRINT, Some(id), now)
+                    .await?
+                    .data;
+            let header = &print["document"]["header"];
+            let gross: WireMoney =
+                serde_json::from_value(header["totals"]["gross"].clone()).map_err(failure)?;
+            let vat: WireMoney =
+                serde_json::from_value(header["totals"]["vat"].clone()).map_err(failure)?;
+            let kind = if print["renderData"]["form"] == "invoice" {
+                "INVOICE".into()
+            } else {
+                serde_json::from_value(header["kind"].clone()).map_err(failure)?
+            };
+            let sbp = print
+                .pointer("/renderData/sbp")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            (kind, gross, vat, sbp)
+        };
         let status = field("status")?.as_str();
         let status = match status {
             "POSTED" if paid > 0 && paid >= gross.minor => "PAID",
@@ -170,20 +197,13 @@ pub async fn query(
         invoices.push(InvoiceRow {
             invoice_id: DocumentId::parse(id).map_err(failure)?,
             number: r.get("number").cloned().unwrap_or_default(),
-            kind: if print["renderData"]["form"] == "invoice" {
-                "INVOICE".into()
-            } else {
-                serde_json::from_value(header["kind"].clone()).map_err(failure)?
-            },
+            kind,
             status: status.into(),
             total_gross: gross,
-            vat: serde_json::from_value(header["totals"]["vat"].clone()).map_err(failure)?,
+            vat,
             paid: WireMoney::new(paid, gross.currency),
             vaulter_ref: r.get("pdf").cloned(),
-            sbp_qr_payload: print
-                .pointer("/renderData/sbp")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            sbp_qr_payload,
         });
     }
     let next_cursor = invoices

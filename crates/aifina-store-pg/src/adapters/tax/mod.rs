@@ -55,7 +55,7 @@ pub async fn command(
                 )
                 .await;
             }
-            super::sibling_draft_tx::guard_legacy_write(conn, ctx, idempotency).await?;
+            super::sibling_draft_tx::guard_legacy_write(conn, ctx, idempotency, payload).await?;
             let mut repo = super::metadata::Repository {
                 conn,
                 ctx,
