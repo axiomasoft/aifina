@@ -23,6 +23,7 @@ import 'org_admin_plugins_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
 import 'warehouse_stock_view.dart';
+import 'hr_orders_view.dart';
 import 'hr_pii_cards_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
@@ -54,7 +55,7 @@ const _kSectionLabels = <String, String>{
   'movements': 'Движения',
   'stocktakes': 'Инвентаризация',
   'sellers': 'Площадки',
-  'hr_orders': 'Кадровые приказы',
+  'hr_orders': 'Кадровые документы',
   'timesheets': 'Табели',
   'payroll_runs': 'Расчёт зарплаты',
   'pii_cards': 'Сотрудники',
@@ -403,6 +404,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.instancePluginsSource,
     this.auditorOsvSource,
     this.warehouseStockSource,
+    this.hrOrdersSource,
     this.hrPiiSource,
     this.monthCloseSource,
     this.bankStatementsSource,
@@ -426,6 +428,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
+  final HrOrdersDataSource? hrOrdersSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
   final BankStatementImportDataSource? bankStatementsSource;
@@ -462,6 +465,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
+  final FocusNode _hrNewOrderFocus = FocusNode(debugLabel: 'hr_new_order');
+  final TextEditingController _hrOrderDateController = TextEditingController();
+  final TextEditingController _hrOrderDurationController =
+      TextEditingController(text: '1000');
   final Map<String, FocusNode> _hrPiiRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _monthCloseRowFocusNodes = <String, FocusNode>{};
   final TextEditingController _monthCloseFilterController = TextEditingController();
@@ -474,6 +482,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       InstanceAdminPluginsController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
+  final HrOrdersController _hrOrdersController = HrOrdersController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
   final BankStatementImportController _bankImportController = BankStatementImportController();
   BankStatementImportDataSource? _derivedBankSource;
@@ -791,6 +800,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _warehouseStockRowFocusNodes.clear();
+    for (final node in _hrOrderRowFocusNodes.values) {
+      node.dispose();
+    }
+    _hrOrderRowFocusNodes.clear();
+    _hrNewOrderFocus.dispose();
+    _hrOrderDateController.dispose();
+    _hrOrderDurationController.dispose();
     for (final node in _hrPiiRowFocusNodes.values) {
       node.dispose();
     }
@@ -1591,6 +1607,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       warehouseId: widget.warehouseId,
       permissionsVersion: '',
     );
+    _hrOrdersController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _hrOrderDateController.clear();
+    _hrOrderDurationController.text = '1000';
     _hrPiiController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
@@ -3579,6 +3602,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         }
         if (_isBankStatementsSection(section) && _effectiveBankStatementsSource != null) {
           _bindAndLoadBankStatements();
+        } else if (active == 'hr_payroll' && section == 'hr_orders') {
+          _loadHrOrders();
         } else if (active == 'chief_accountant' &&
             section == 'close' &&
             widget.monthCloseSource != null) {
@@ -3798,6 +3823,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadAuditorOsv();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
               _loadWarehouseStock();
+            } else if (active == 'hr_payroll' && name == 'hr_orders') {
+              _loadHrOrders();
             } else if (active == 'hr_payroll' && name == 'pii_cards') {
               _loadHrEmployees();
             } else if (_isBankStatementsSection(name)) {
@@ -4367,6 +4394,93 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  FocusNode _hrOrderRowFocus(String orderId) =>
+      _hrOrderRowFocusNodes.putIfAbsent(
+        orderId,
+        () => FocusNode(debugLabel: 'hr_order_$orderId'),
+      );
+
+  void _loadHrOrders({bool loadMore = false}) {
+    if (active != 'hr_payroll' || _isProtectedViewClosed) return;
+    unawaited(
+      _hrOrdersController.loadOrders(
+        widget.hrOrdersSource,
+        orgId: widget.orgId ?? '',
+        period: period,
+        permissionsVersion: _permissionsVersion,
+        employeeId: _hrOrdersController.selectedEmployeeId,
+        contractId: _hrOrdersController.selectedContractId,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeHrOrderPanel() {
+    final mode = _hrOrdersController.panelMode;
+    final orderId = _hrOrdersController.focusReturnOrderId;
+    final target = mode == HrOrderPanelMode.detail && orderId.isNotEmpty
+        ? _hrOrderRowFocusNodes[orderId]
+        : _hrNewOrderFocus;
+    setState(() => _hrOrdersController.closePanel());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restoreFocusNode(target, fallback: contentFocus);
+    });
+  }
+
+  Widget _hrOrdersView() => HrOrdersView(
+    controller: _hrOrdersController,
+    newOrderFocus: _hrNewOrderFocus,
+    rowFocusFor: _hrOrderRowFocus,
+    effectiveDateController: _hrOrderDateController,
+    durationController: _hrOrderDurationController,
+    onEffectiveDateChanged: (v) => setState(() => _hrOrdersController.updateDraftDate(v)),
+    onDurationChanged: (v) => setState(() => _hrOrdersController.updateDraftDuration(v)),
+    onReload: _loadHrOrders,
+    onLoadMore: () => _loadHrOrders(loadMore: true),
+    onOpenPrepare: () => setState(() {
+      _hrOrdersController.openPreparePanel();
+      if (_hrOrderDateController.text.isEmpty &&
+          _hrOrdersController.draftEffectiveDate.isNotEmpty) {
+        _hrOrderDateController.text = _hrOrdersController.draftEffectiveDate;
+      }
+      if (_hrOrderDurationController.text.isEmpty) {
+        _hrOrderDurationController.text = _hrOrdersController.draftDurationDaysMilli;
+      }
+    }),
+    onSelectContract: (contract) => setState(() => _hrOrdersController.selectContract(contract)),
+    onSubmitPrepare: () {
+      unawaited(
+        _hrOrdersController.submitPrepareOrder(
+          widget.hrOrdersSource,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onRereadPending: () {
+      unawaited(
+        _hrOrdersController.rereadPendingOrder(
+          widget.hrOrdersSource,
+          orgId: widget.orgId ?? '',
+          orderId: _hrOrdersController.draftOrderId,
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onOpenOrder: (order) => setState(() => _hrOrdersController.openOrderDetail(order)),
+    onClosePanel: _closeHrOrderPanel,
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   FocusNode _hrPiiRowFocus(String employeeId) =>
       _hrPiiRowFocusNodes.putIfAbsent(
         employeeId,
@@ -4435,6 +4549,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
     },
     onCloseCard: _closeHrCard,
+    onOpenHrOrders: () {
+      setState(() {
+        section = 'hr_orders';
+        chat?.epoch++;
+      });
+      _loadHrOrders();
+    },
     onOpenPiiSection: () {
       setState(() {
         section = 'pii_cards';
@@ -4933,8 +5054,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : _warehouseStockView()
       else if (active == 'hr_payroll')
         wrapOwnerScroll
-            ? SingleChildScrollView(child: _hrPiiView())
-            : _hrPiiView()
+            ? SingleChildScrollView(
+                child: section == 'hr_orders' ? _hrOrdersView() : _hrPiiView(),
+              )
+            : (section == 'hr_orders' ? _hrOrdersView() : _hrPiiView())
       else if (_isBankStatementsSection(section) &&
           (active == 'bank_treasury_operator' || active == 'primary_accountant'))
         wrapOwnerScroll
@@ -5060,6 +5183,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             _warehouseStockController.hasMovesOpen &&
             !_isProtectedViewClosed) ||
         (active == 'hr_payroll' &&
+            section == 'hr_orders' &&
+            _hrOrdersController.hasDetailOpen &&
+            !_isProtectedViewClosed) ||
+        (active == 'hr_payroll' &&
             _hrPiiController.hasCardOpen &&
             !_isProtectedViewClosed) ||
         (active == 'chief_accountant' &&
@@ -5081,6 +5208,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 _warehouseStockController.hasMovesOpen &&
                 !_isProtectedViewClosed) {
               _closeWarehouseMoves();
+            } else if (active == 'hr_payroll' &&
+                section == 'hr_orders' &&
+                _hrOrdersController.hasDetailOpen &&
+                !_isProtectedViewClosed) {
+              _closeHrOrderPanel();
             } else if (active == 'hr_payroll' &&
                 _hrPiiController.hasCardOpen &&
                 !_isProtectedViewClosed) {

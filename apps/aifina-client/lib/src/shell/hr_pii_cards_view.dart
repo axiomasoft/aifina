@@ -485,6 +485,7 @@ final class HrPiiCardsView extends StatelessWidget {
     required this.onCloseCard,
     required this.onOpenPiiSection,
     required this.onOpenHelp,
+    this.onOpenHrOrders,
   });
 
   final HrPiiCardsController controller;
@@ -498,12 +499,13 @@ final class HrPiiCardsView extends StatelessWidget {
   final VoidCallback onCloseCard;
   final VoidCallback onOpenPiiSection;
   final VoidCallback onOpenHelp;
+  final VoidCallback? onOpenHrOrders;
 
   @override
   Widget build(BuildContext context) {
     if (section != 'pii_cards') {
       final label = switch (section) {
-        'hr_orders' => 'Кадровые приказы (только чтение)',
+        'hr_orders' => 'Кадровые документы',
         'timesheets' => 'Табели (только чтение)',
         'payroll_runs' => 'Расчёт зарплаты (только чтение)',
         _ => 'Раздел «Кадры и расчёт»',
@@ -516,6 +518,13 @@ final class HrPiiCardsView extends StatelessWidget {
           children: [
             Text(label, softWrap: true),
             const Text(kHrPiiReadOnlyNote, softWrap: true),
+            if (onOpenHrOrders != null && section != 'hr_orders')
+              AfButton(
+                key: const ValueKey('hr_go_orders_btn'),
+                primary: section == 'payroll_runs',
+                onPressed: onOpenHrOrders,
+                child: const Text('Перейти к «Кадровые документы»'),
+              ),
             AfButton(
               key: const ValueKey('hr_go_pii_cards_btn'),
               onPressed: onOpenPiiSection,
