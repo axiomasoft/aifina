@@ -1,8 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
-import 'package:aifina_client/src/shell/owner_navigation.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
@@ -170,10 +170,12 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('owner_selected_badge_overdue_receivables')), findsOneWidget);
 
-      // Follow another deep link (taxes via nav) -> then Back -> restores filter AND selected row!
+      // Follow another deep link (taxes via nav) -> verify S03: NO foreign selection or false missing-row notice in taxes!
       await t.tap(find.byKey(const ValueKey('shell_nav_taxes')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('owner_section_taxes')), findsOneWidget);
+      expect(find.byKey(const ValueKey('owner_selected_badge_overdue_receivables')), findsNothing);
+      expect(find.byKey(const ValueKey('owner_missing_row_notice')), findsNothing);
       await t.tap(find.byKey(const ValueKey('owner_back_btn')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('owner_section_cash')), findsOneWidget);
@@ -181,6 +183,17 @@ void main() {
       expect(find.byKey(const ValueKey('owner_selected_badge_overdue_receivables')), findsOneWidget);
       final selectBtn = t.widget<AfButton>(find.byKey(const ValueKey('owner_select_row_overdue_receivables')));
       expect(selectBtn.selected, isTrue);
+
+      // S03: _openOwnerDay preserves selectedRowId across navigation and Back.
+      await t.tap(find.byKey(const ValueKey('shell_nav_cockpit')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('owner_missing_row_notice')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('owner_primary_open_risk')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('owner_section_cash')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('owner_back_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('owner_section_cockpit')), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );
@@ -294,32 +307,63 @@ void main() {
   );
 
   testWidgets(
-    'Negative: disappeared selected row offers filter reset without auto-substitution; org switch and 403 clear selection',
+    'S01+S02: Alt+P prompts on dirty draft (including after committed), and role switch isolates pending/uncertain/committed attempts',
     (t) async {
       await t.binding.setSurfaceSize(const Size(1366, 768));
       addTearDown(() => t.binding.setSurfaceSize(null));
 
-      bool includeA = true;
-      bool denyActivate = false;
+      int activations = 0;
+      int writes = 0;
+      String activeRole = 'owner';
+      String postMode = 'timeout';
+      final seenKeys = <String?>[];
+      Completer<({int statusCode, Map<String, Object?> body})>? delayedPost;
 
       final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
         if (uri.path == '/api/v1/ui/shell') {
-          return (statusCode: 200, body: _shellPayload(orgId: _orgA));
+          final payload = _shellPayload();
+          final dests = payload['destinations'] as List<PersonaJson>;
+          payload['active'] = dests.firstWhere((d) => d['role'] == activeRole);
+          return (statusCode: 200, body: payload);
+        }
+        if (uri.path == '/api/v1/personas/activate') {
+          activations++;
+          final decoded = bodyJson != null ? jsonDecode(bodyJson) as PersonaJson : const <String, Object?>{};
+          activeRole = decoded['targetPersona'] as String? ?? decoded['role'] as String? ?? 'chief_accountant';
+          return (statusCode: 200, body: {'role': activeRole});
         }
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (
             statusCode: 200,
-            body: {
-              'orgId': _orgA,
-              'screen': _ownerScreen(),
-              'approvals': _approvalsList(includeA: includeA),
-            },
+            body: {'orgId': _orgA, 'screen': _ownerScreen(), 'approvals': _approvalsList()},
           );
         }
-        if (uri.path == '/api/v1/personas/activate' && denyActivate) {
+        if (uri.path == '/api/v1/ui/screens/studio.chief_workbench') {
           return (
-            statusCode: 403,
-            body: {'code': 'aifina.auth.permission_denied', 'traceId': 'req-y12a-403'},
+            statusCode: 200,
+            body: {'orgId': _orgA, 'screen': _chiefScreen(), 'drafts': <Object?>[]},
+          );
+        }
+        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+          writes++;
+          seenKeys.add(headers['Idempotency-Key']);
+          if (postMode == 'delayed') {
+            delayedPost = Completer<({int statusCode, Map<String, Object?> body})>();
+            return delayedPost!.future;
+          }
+          if (postMode == 'timeout') {
+            throw const ProblemDetails(
+              type: 'urn:aifina:problem:network:timeout',
+              code: 'aifina.network.timeout',
+              status: 504,
+              title: 'Timeout',
+              detail: 'Request timed out',
+              retryable: true,
+            );
+          }
+          return (
+            statusCode: 200,
+            body: {'cmdReceiptId': headers['Idempotency-Key'], 'aggregateId': 'jrn_01J0K0000000000000000001'},
           );
         }
         return (statusCode: 404, body: {'code': 'aifina.not_found'});
@@ -328,22 +372,236 @@ void main() {
       await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
       await t.pumpAndSettle();
 
-      // Open approvals and select row A.
+      // Enter draft, move focus out of EditableText, press Alt+P -> prompts with 0 activations!
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), 'jrn_01J000000000000000000060');
+      await t.enterText(fields.at(1), '2026-12-28');
+      await t.enterText(fields.at(2), 'Сбой с изоляцией роли');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+      expect(activations, 0);
+      await t.tap(find.byKey(const ValueKey('shell_switch_stay_btn')));
+      await t.pumpAndSettle();
+
+      // Submit -> uncertain in owner. Switch to chief_accountant -> chief MUST NOT see owner's pending bar or notice!
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(writes, 1);
+      final ownerUncertainKey = seenKeys.single!;
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      expect(find.text('Роль · Главный бухгалтер'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_notice_toast')), findsNothing);
+      expect(find.textContaining(ownerUncertainKey), findsNothing);
+
+      // Return to owner -> owner's uncertain attempt and exact same key are restored (0 extra writes).
+      await t.tap(find.text('Руководитель'));
+      await t.pumpAndSettle();
+      expect(find.text('Роль · Руководитель'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+      expect(find.textContaining(ownerUncertainKey), findsOneWidget);
+      expect(writes, 1);
+
+      // Also test committed isolation + NEW draft prompt after committed (S01).
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      postMode = 'ok';
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final chiefFields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(chiefFields.at(0), 'jrn_01J000000000000000000061');
+      await t.enterText(chiefFields.at(1), '2026-12-28');
+      await t.enterText(chiefFields.at(2), 'Успешное сторно');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(writes, 2);
+      expect(find.byKey(const ValueKey('shell_notice_toast')), findsOneWidget);
+
+      // Enter a NEW draft while previous status is committed -> Alt+P MUST prompt!
+      final newDraftFields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(newDraftFields.at(0), 'jrn_01J000000000000000000062');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      final activationsBeforePrompt = activations;
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+      expect(activations, activationsBeforePrompt);
+
+      // Discard new draft -> switch to owner (chief's committed notice is hidden in owner).
+      await t.tap(find.byKey(const ValueKey('shell_switch_discard_btn')));
+      await t.pumpAndSettle();
+      expect(find.text('Роль · Руководитель'), findsOneWidget);
+      expect(find.textContaining('jrn_01J0K0000000000000000001'), findsNothing);
+
+      // Also verify delayed pending POST in chief isolates cleanly during switch.
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      postMode = 'delayed';
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final pf = find.descendant(of: find.byType(CorrectionPanel), matching: find.byType(EditableText));
+      await t.enterText(pf.at(0), 'jrn_01J000000000000000000063');
+      await t.enterText(pf.at(1), '2026-12-28');
+      await t.enterText(pf.at(2), 'В полёте');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pump();
+      expect(writes, 3);
+      await t.tap(find.text('Руководитель'));
+      await t.pumpAndSettle();
+      expect(find.text('Роль · Руководитель'), findsOneWidget);
+      // Owner still sees ONLY owner's uncertain attempt, NOT chief's delayed key.
+      expect(find.textContaining(seenKeys.last!), findsNothing);
+      delayedPost!.complete((
+        statusCode: 200,
+        body: {'cmdReceiptId': seenKeys.last, 'aggregateId': 'jrn_01J0K0000000000000000003'},
+      ));
+      await t.pumpAndSettle();
+      // Owner still does not see chief's committed receipt.
+      expect(find.textContaining('jrn_01J0K0000000000000000003'), findsNothing);
+      // Switching back to chief shows chief's resolved receipt with 0 extra writes.
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      expect(find.textContaining(seenKeys.last!), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('jrn_01J0K0000000000000000003'), findsOneWidget);
+      expect(writes, 3);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Negative + V01: disappeared selected row offers working filter reset inside shell; 403 clears pre-existing selection; old vs new payload',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      bool includeA = true;
+      bool denyActivate = false;
+      bool legacyMinimalPayload = false;
+      String activeRole = 'owner';
+
+      final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          final payload = _shellPayload(orgId: _orgA);
+          final dests = payload['destinations'] as List<PersonaJson>;
+          payload['active'] = dests.firstWhere((d) => d['role'] == activeRole);
+          if (legacyMinimalPayload) {
+            payload.remove('period');
+            payload.remove('freshness');
+          }
+          return (statusCode: 200, body: payload);
+        }
+        if (uri.path == '/api/v1/personas/activate') {
+          if (denyActivate) {
+            return (
+              statusCode: 403,
+              body: {'code': 'aifina.auth.permission_denied', 'traceId': 'req-y12a-403'},
+            );
+          }
+          final decoded = bodyJson != null ? jsonDecode(bodyJson) as PersonaJson : const <String, Object?>{};
+          activeRole = decoded['targetPersona'] as String? ?? decoded['role'] as String? ?? 'chief_accountant';
+          return (statusCode: 200, body: {'role': activeRole});
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (
+            statusCode: 200,
+            body: {
+              'orgId': _orgA,
+              'screen': _ownerScreen(),
+              if (!legacyMinimalPayload) 'approvals': _approvalsList(includeA: includeA),
+            },
+          );
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.chief_workbench') {
+          return (
+            statusCode: 200,
+            body: {'orgId': _orgA, 'screen': _chiefScreen(), 'drafts': <Object?>[]},
+          );
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+
+      await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+      await t.pumpAndSettle();
+
+      // V01: Apply filter and select approvalA inside the live shell.
       await t.tap(find.byKey(const ValueKey('shell_nav_approvals')));
       await t.pumpAndSettle();
       await t.tap(find.byKey(const ValueKey('owner_select_row_$_approvalA')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalA')), findsOneWidget);
 
-      // Navigate away and back, then simulate row A disappearing on server reload.
+      // Simulate server reload removing approvalA via role round-trip inside the SAME shell.
       includeA = false;
-      await t.tap(find.byKey(const ValueKey('shell_nav_taxes')));
+      await t.tap(find.text('Главный бухгалтер'));
       await t.pumpAndSettle();
-      await t.tap(find.byKey(const ValueKey('owner_back_btn')));
+      await t.tap(find.text('Руководитель'));
       await t.pumpAndSettle();
 
-      // Reload shell with row A removed via org switch? Wait: keep same org by refreshing via retry/re-activate.
-      // Simulate org switch to orgB first verifies selection clears completely!
+      // Disappeared row notice appears, NO auto-substitution to approvalB, and reset button WORKS!
+      expect(find.byKey(const ValueKey('owner_missing_row_notice')), findsOneWidget);
+      expect(find.byKey(const ValueKey('owner_missing_row_reset_filter')), findsOneWidget);
+      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('owner_missing_row_reset_filter')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('owner_missing_row_notice')), findsNothing);
+      expect(find.byKey(const ValueKey('owner_filter_bar')), findsNothing);
+      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsNothing);
+
+      // V01: 403 on role switch in the SAME shell with pre-existing selection clears selection immediately!
+      await t.tap(find.byKey(const ValueKey('owner_select_row_$_approvalB')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsOneWidget);
+      denyActivate = true;
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      expect(find.text('aifina.auth.permission_denied'), findsOneWidget);
+      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsNothing);
+      expect(find.byKey(const ValueKey('owner_section_approvals')), findsNothing);
+
+      // V01: Old (minimal) response shape vs new response shape.
+      denyActivate = false;
+      legacyMinimalPayload = true;
+      await t.tap(find.byKey(const ValueKey('shell_retry_btn')));
+      await t.pumpAndSettle();
+      expect(find.text('Роль · Руководитель'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_nav_approvals')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalA')), findsNothing);
+      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsNothing);
+
+      // Org switch to orgB clears stale selection cleanly.
+      legacyMinimalPayload = false;
+      includeA = true;
       final apiB = _httpApi(({required method, required uri, required headers, bodyJson}) async {
         if (uri.path == '/api/v1/ui/shell') {
           return (statusCode: 200, body: _shellPayload(orgId: _orgB, orgTitle: 'ООО «Бета»'));
@@ -351,11 +609,7 @@ void main() {
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (
             statusCode: 200,
-            body: {
-              'orgId': _orgB,
-              'screen': _ownerScreen(),
-              'approvals': _approvalsList(includeA: false),
-            },
+            body: {'orgId': _orgB, 'screen': _ownerScreen(), 'approvals': _approvalsList(includeA: false)},
           );
         }
         return (statusCode: 404, body: {'code': 'aifina.not_found'});
@@ -366,51 +620,6 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalA')), findsNothing);
       expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsNothing);
-
-      // Also verify missing-row notice + filter reset directly when selected row is hidden/absent.
-      final searchCtrl = TextEditingController();
-      addTearDown(searchCtrl.dispose);
-      await t.pumpWidget(
-        AfAppRoot(
-          home: AfPage(
-            body: SingleChildScrollView(
-              child: AfOwnerSectionView(
-                screen: _ownerScreen(),
-                approvals: _approvalsList(includeA: false),
-                activeKey: OwnerRouteKey.approvals,
-                filter: 'pending_payments',
-                activeDay: '',
-                searchController: searchCtrl,
-                searchQuery: '',
-                searchResults: const [],
-                navNotice: '',
-                canGoBack: false,
-                selectedRowId: _approvalA,
-                onSearchChanged: (_) {},
-                onSearchSubmit: () {},
-                onSelectSearch: (_) {},
-                onBack: () {},
-                onClearFilter: () {},
-                onPrimary: () {},
-                onRecover: () {},
-              ),
-            ),
-          ),
-        ),
-      );
-      await t.pumpAndSettle();
-      expect(find.byKey(const ValueKey('owner_missing_row_notice')), findsOneWidget);
-      expect(find.byKey(const ValueKey('owner_missing_row_reset_filter')), findsOneWidget);
-      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalB')), findsNothing);
-
-      // 403 on role switch clears snapshot and selection.
-      denyActivate = true;
-      await t.pumpWidget(AfDualPersonaShell(key: const ValueKey('s403'), api: api, orgId: _orgA, account: const SizedBox()));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Главный бухгалтер'));
-      await t.pumpAndSettle();
-      expect(find.text('aifina.auth.permission_denied'), findsOneWidget);
-      expect(find.byKey(const ValueKey('owner_selected_badge_$_approvalA')), findsNothing);
       expect(t.takeException(), isNull);
     },
   );

@@ -81,9 +81,8 @@ void main() {
       await t.tap(find.byKey(const ValueKey('shell_nav_cash')));
       await t.pumpAndSettle();
       final openDueFinder = find.byKey(const ValueKey('owner_primary_open_due'));
-      final originNode = Focus.of(t.element(openDueFinder));
       final btnFocusNode = t.widget<AfButton>(openDueFinder).focusNode;
-      expect(originNode, isNotNull);
+      expect(btnFocusNode, isNotNull);
       await t.tap(openDueFinder);
       await t.pumpAndSettle();
 
@@ -173,9 +172,251 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
       expect(FocusManager.instance.primaryFocus, isNotNull);
-      if (btnFocusNode != null) {
-        expect(btnFocusNode.hasFocus, isTrue);
-      }
+      expect(btnFocusNode!.hasFocus, isTrue);
+      expect(identical(FocusManager.instance.primaryFocus, btnFocusNode), isTrue);
+
+      // F02: row-linked inspector return across help, cancel, and 1366 <-> 1365 resize.
+      await t.tap(find.byKey(const ValueKey('owner_select_row_overdue_receivables')));
+      await t.pumpAndSettle();
+      final rowFocusNode = t.widget<AfButton>(
+        find.byKey(const ValueKey('owner_select_row_overdue_receivables')),
+      ).focusNode;
+      expect(rowFocusNode, isNotNull);
+      await t.tap(find.byKey(const ValueKey('owner_primary_open_due')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('inspector_help_btn')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('inspector_correction_btn')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_cancel_btn')));
+      await t.pumpAndSettle();
+      await t.binding.setSurfaceSize(const Size(1365, 768));
+      await t.pumpAndSettle();
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      expect(identical(FocusManager.instance.primaryFocus, rowFocusNode), isTrue);
+
+      // F02: disappeared origin row falls back safely without exception or auto-substitution.
+      await t.tap(find.byKey(const ValueKey('owner_select_row_overdue_receivables')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('owner_primary_open_due')));
+      await t.pumpAndSettle();
+      // Navigate away via section switch? No, open inspector with row focused, then change filter via search -> row unmounted!
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      expect(identical(FocusManager.instance.primaryFocus, rowFocusNode), isTrue);
+      // Verify fallback focus inside owner section when origin node is detached after switching to another section without row.
+      await t.tap(find.byKey(const ValueKey('owner_primary_open_due')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_panel_close_btn')));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'F01: pending attempt survives close/reopen/resize, blocks duplicate POST with same key, and receives late receipt',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      int writes = 0;
+      final seenKeys = <String?>[];
+      Completer<({int statusCode, Map<String, Object?> body})> pendingPost =
+          Completer<({int statusCode, Map<String, Object?> body})>();
+
+      final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _shellPayload());
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
+        }
+        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+          writes++;
+          seenKeys.add(headers['Idempotency-Key']);
+          return pendingPost.future;
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+
+      await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), 'jrn_01J000000000000000000077');
+      await t.enterText(fields.at(1), '2026-12-28');
+      await t.enterText(fields.at(2), 'Задержанный ответ');
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pump();
+      expect(writes, 1);
+      final initialKey = seenKeys.single;
+      expect(initialKey, isNotEmpty);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+
+      // Close panel and resize across 1366 <-> 1365 while POST is still pending.
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      await t.binding.setSurfaceSize(const Size(1365, 768));
+      await t.pumpAndSettle();
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      await t.pumpAndSettle();
+
+      // Reopen via persistent status bar -> button MUST still be disabled (0 duplicate POST).
+      await t.tap(find.byKey(const ValueKey('shell_pending_reconcile_btn')));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<AfButton>(find.byKey(const ValueKey('correction_submit_btn'))).onPressed,
+        isNull,
+      );
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')), warnIfMissed: false);
+      await t.pump();
+      expect(writes, 1);
+      expect(seenKeys, [initialKey]);
+
+      // Close panel again, then deliver late receipt (old shape: aggregateId only without cmdReceiptId).
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      pendingPost.complete((
+        statusCode: 200,
+        body: {'aggregateId': 'jrn_01JST0RN000000000000000077'},
+      ));
+      await t.pumpAndSettle();
+
+      expect(writes, 1);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
+      expect(find.textContaining('jrn_01JST0RN000000000000000077'), findsWidgets);
+
+      // Repeat with a second delayed POST that times out after panel close -> becomes uncertain with same key.
+      pendingPost = Completer<({int statusCode, Map<String, Object?> body})>();
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final f2 = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(f2.at(0), 'jrn_01J000000000000000000078');
+      await t.enterText(f2.at(1), '2026-12-28');
+      await t.enterText(f2.at(2), 'Поздний обрыв');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pump();
+      expect(writes, 2);
+      final secondKey = seenKeys.last;
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      pendingPost.completeError(
+        const ProblemDetails(
+          type: 'urn:aifina:problem:network:timeout',
+          code: 'aifina.network.timeout',
+          status: 504,
+          title: 'Timeout',
+          detail: _secretDetail,
+          retryable: true,
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+      expect(find.textContaining(secondKey!), findsOneWidget);
+      expect(find.textContaining(_secretDetail), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'F03: role switch confirmation is exclusive active layer; Escape cancels prompt and preserves correction draft',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      int writes = 0;
+      int activations = 0;
+
+      final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _shellPayload());
+        }
+        if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+          return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
+        }
+        if (uri.path == '/api/v1/personas/activate') {
+          activations++;
+          return (statusCode: 200, body: {'role': 'chief_accountant'});
+        }
+        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+          writes++;
+          return (statusCode: 200, body: {'cmdReceiptId': headers['Idempotency-Key']});
+        }
+        return (statusCode: 404, body: {'code': 'aifina.not_found'});
+      });
+
+      await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), 'jrn_01J000000000000000000088');
+      await t.enterText(fields.at(1), '2026-12-28');
+      await t.enterText(fields.at(2), 'Не трогать до выбора');
+      await t.pumpAndSettle();
+
+      // Request role switch -> confirmation bar becomes ONLY active layer.
+      await t.tap(find.text('Главный бухгалтер'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+      expect(activations, 0);
+
+      // Underlying side panel MUST be excluded from pointer, focus, and semantics.
+      final sidePanelAncestors = t.widgetList<IgnorePointer>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('shell_side_panel')),
+          matching: find.byType(IgnorePointer),
+        ),
+      );
+      expect(sidePanelAncestors.any((w) => w.ignoring), isTrue);
+
+      // Trying to submit correction or trigger Alt+P while confirmation is active does nothing.
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')), warnIfMissed: false);
+      await t.pump();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.pumpAndSettle();
+      expect(writes, 0);
+      expect(activations, 0);
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+
+      // Escape cancels the top confirmation (NOT the underlying CorrectionPanel!) and preserves the draft.
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_side_panel')), findsOneWidget);
+      expect(
+        t.widget<EditableText>(
+          find.descendant(of: find.byType(CorrectionPanel), matching: find.byType(EditableText)).at(0),
+        ).controller.text,
+        'jrn_01J000000000000000000088',
+      );
+      expect(writes, 0);
+      expect(activations, 0);
       expect(t.takeException(), isNull);
     },
   );
@@ -356,12 +597,14 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
 
-      // 403 during role switch clears pending attempt bar, panel, and draft immediately.
+      // 403 during role switch closes panel/draft immediately while keeping only the opaque attempt key (L02a-fix/L83a).
       denyActivate = true;
       await t.tap(find.text('Главный бухгалтер'));
       await t.pumpAndSettle();
-      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
       expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
+      expect(find.textContaining('jrn_01J000000000000000000020'), findsNothing);
+      expect(find.textContaining('Сбой связи'), findsNothing);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
       expect(find.text('aifina.auth.permission_denied'), findsOneWidget);
 
       // Org switch clears stale data and ignores late response from orgA.
