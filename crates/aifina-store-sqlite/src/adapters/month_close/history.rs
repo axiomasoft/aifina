@@ -111,11 +111,7 @@ pub fn record_confirmed_attempt_receipt(
     ctx: &TenantCtx,
     input: &ConfirmedAttemptReceiptInput<'_>,
 ) -> Result<(), ProblemDetails> {
-    if conn.is_autocommit() {
-        return Err(db_err(
-            "month-close history write requires an active BEGIN IMMEDIATE transaction",
-        ));
-    }
+    crate::adapters::settlement::locks::verify_writer_lock(conn)?;
     let variance = input
         .budget_actual_minor
         .checked_sub(input.budget_plan_minor)
@@ -327,11 +323,7 @@ pub fn record_late_doc_posting_link(
     ctx: &TenantCtx,
     input: &LateDocPostingLinkInput<'_>,
 ) -> Result<(PrefixedUlid, bool), ProblemDetails> {
-    if conn.is_autocommit() {
-        return Err(db_err(
-            "late-document posting link write requires an active BEGIN IMMEDIATE transaction",
-        ));
-    }
+    crate::adapters::settlement::locks::verify_writer_lock(conn)?;
     let existing: Option<(String, String)> = conn
         .query_row(
             "SELECT id, body_digest FROM fin_late_doc_posting_link \

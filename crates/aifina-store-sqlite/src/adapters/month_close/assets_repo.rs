@@ -12,11 +12,11 @@ use aifina_ledger::{
 };
 use rusqlite::{OptionalExtension, params};
 impl SqliteSettlementRepository<'_> {
-    pub(super) async fn active_run(
+    pub(super) async fn accrue_assets_for_admitted_run(
         &mut self,
         book: BookScope,
         period: &str,
-    ) -> Result<Option<MonthCloseRunRecord>, ProblemDetails> {
+    ) -> Result<(), ProblemDetails> {
         if book == BookScope::Rsbu {
             let end = period_end_date(period)?;
             let mut db = Transaction(self.conn);
@@ -30,6 +30,14 @@ impl SqliteSettlementRepository<'_> {
             )
             .await?;
         }
+        Ok(())
+    }
+
+    pub(super) async fn active_run(
+        &mut self,
+        book: BookScope,
+        period: &str,
+    ) -> Result<Option<MonthCloseRunRecord>, ProblemDetails> {
         let mut stmt = self
             .conn
             .prepare(

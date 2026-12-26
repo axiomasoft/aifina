@@ -15,6 +15,7 @@ use aifina_core::{
     PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, domain::temporal::TemporalSlice,
     jcs_sha256_hex,
 };
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
 use aifina_ledger::adapters::periods::SOFT_POST;
 use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
 use aifina_ledger::application::month_close_admission::{CloseAdmissionOutcome, CloseIntakeGate};
@@ -67,6 +68,8 @@ const PERIOD_DEC: &str = "2026-12";
 const AS_OF_DEC: &str = "2026-12-31";
 /// 2026-12-31T12:00:00Z
 const DEC_AS_OF_MS: i64 = 1_798_718_400_000;
+/// 2027-01-03T12:00:00Z (January date after month rollover)
+const JAN_AS_OF_MS: i64 = 1_798_977_600_000;
 const NOW_MS: i64 = 1_798_720_000_000;
 const PACK_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const RULE_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1297,6 +1300,304 @@ async fn z162_late_shift_d1_decision_single_posting_and_reclose_m2() -> Res {
         &regular_sales,
     )
     .map_err(|e| format!("verify_supersede_entry_sets: {e:?}"))?;
+
+    // Second-amount Z162 replay on Org B (base 1_450_000 + late shift S2 310_000 -> M2 1_760_000).
+    let org_b = org_id(202);
+    let ctx_b = chief_ctx(&org_b, TENANT_B, 2)?;
+    let dir_b = ulid("dir", 202)?;
+    let art_b = ulid("art", 202)?;
+    seed_runnable_org(&host, &org_b, TENANT_B, &ctx_b, &dir_b, &art_b).await?;
+    let (sale_b1, _) = {
+        let tx = host.begin_immediate_write().await?;
+        let id = post_revenue_entry(
+            tx.conn()?,
+            &ctx_b,
+            "2026-12-12",
+            1_450_000,
+            &dir_b,
+            &art_b,
+            "sale-b-orig",
+            None,
+        )
+        .await?;
+        tx.commit()?;
+        id
+    };
+    let (fp_b1, rd_b1, ep_b1) =
+        compute_readiness_and_fp(&host, &ctx_b, "p7", "snap-z162-b1").await?;
+    let m1_b_res = {
+        let tx = host.begin_immediate_write().await?;
+        let res = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_b,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx_b,
+                    "C1-Z162-B",
+                    "p7",
+                    None,
+                    "v1",
+                    20_000_000,
+                    14_000_000,
+                    rd_b1,
+                    fp_b1,
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_b1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org_b.as_str(), "p7", "snap-z162-b1", Vec::new()),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 300,
+            },
+        )
+        .map_err(|e| format!("M1-B execute: {e:?}"))?;
+        tx.commit()?;
+        res
+    };
+    let m1_b_id = match m1_b_res.outcome {
+        CloseAdmissionOutcome::Executed { ref receipt, .. } => receipt.close_run_id.clone(),
+        _ => return Err("expected Executed for M1-B".into()),
+    };
+    assert_eq!(
+        osv_regular_credit(
+            m1_b_res.osv_snapshot_jcs.as_deref().ok_or("M1-B osv")?,
+            "90.01.1"
+        )?,
+        1_450_000
+    );
+    let doc_b = ulid("doc", 202)?;
+    let d1_b = ulid("drf", 202)?;
+    let link_b = ulid("mcl", 202)?;
+    let grp_b = ulid("grp", 202)?;
+    let d1_b_body = jcs_sha256_hex(&json!({"shift": "shift-S2", "amount": "310000"}))?;
+    let d1_b_dec =
+        jcs_sha256_hex(&json!({"decision": d1_b.as_str(), "selectedDate": "2026-12-30"}))?;
+    let sale_b2 = {
+        let tx = host.begin_immediate_write().await?;
+        let d_in = LateDocDateDecisionInput {
+            id: &d1_b,
+            book_code: "RSBU",
+            document_id: &doc_b,
+            external_part_key: "shift-S2",
+            economic_date: "2026-12-30",
+            received_on: "2027-01-03",
+            selected_date: "2026-12-30",
+            target_period: PERIOD_DEC,
+            intent_key: "D1-SHIFT-S2",
+            body_digest: &d1_b_body,
+            policy_version: "p7",
+            reason: "Late shift S2 admitted to December",
+            expected_period_epoch: ep_b1,
+            expected_document_version: "docv1",
+            currency_code: "RUB",
+            amount_minor: 310_000,
+            resolution: "admit_original_period",
+            reopen_approval_id: None,
+            decision_digest: &d1_b_dec,
+            decided_at_ms: NOW_MS + 310,
+        };
+        let (id1, rep1) = record_late_doc_date_decision(tx.conn()?, &ctx_b, &d_in)
+            .map_err(|e| format!("D1-B first: {e:?}"))?;
+        let (id2, rep2) = record_late_doc_date_decision(tx.conn()?, &ctx_b, &d_in)
+            .map_err(|e| format!("D1-B replay: {e:?}"))?;
+        assert_eq!(id1, id2);
+        assert!(!rep1 && rep2);
+        let (s2_entry, _) = post_revenue_entry(
+            tx.conn()?,
+            &ctx_b,
+            "2026-12-30",
+            310_000,
+            &dir_b,
+            &art_b,
+            "sale-b-s2",
+            Some("D1 late shift S2"),
+        )
+        .await?;
+        let s2_entry_ulid = PrefixedUlid::parse(s2_entry.as_str())?;
+        let d1_b_dec_prefixed = format!("sha256:{d1_b_dec}");
+        let post_b_body = format!(
+            "sha256:{}",
+            jcs_sha256_hex(&json!({"entry": s2_entry.as_str()}))?
+        );
+        record_late_doc_posting_link(
+            tx.conn()?,
+            &ctx_b,
+            &LateDocPostingLinkInput {
+                id: &link_b,
+                book_code: "RSBU",
+                document_id: &doc_b,
+                external_part_key: "shift-S2",
+                decision_id: &d1_b,
+                decision_digest: &d1_b_dec_prefixed,
+                posting_intent_key: "POST-SHIFT-S2",
+                body_digest: &post_b_body,
+                entry_id: &s2_entry_ulid,
+                posting_group_id: &grp_b,
+                target_period: PERIOD_DEC,
+                close_run_id: None,
+                origin: "POS_SHIFT_HANDOVER",
+                recon_bridge_code: "IDENTICAL",
+                currency_code: "RUB",
+                net_amount_minor: 310_000,
+                nu_amount_minor: 310_000,
+                pack_sha256: PACK_SHA,
+                rule_snapshot_hash: RULE_SHA,
+                posted_at_ms: NOW_MS + 320,
+            },
+        )
+        .map_err(|e| format!("link B: {e:?}"))?;
+        tx.commit()?;
+        s2_entry
+    };
+    let (fp_b2, rd_b2, ep_b2) =
+        compute_readiness_and_fp(&host, &ctx_b, "p7", "snap-z162-b2").await?;
+    let m2_b_res = {
+        let tx = host.begin_immediate_write().await?;
+        let res = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_b,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx_b,
+                    "C2-Z162-B",
+                    "p7",
+                    Some(m1_b_id.clone()),
+                    "v1",
+                    20_000_000,
+                    14_000_000,
+                    rd_b2,
+                    fp_b2,
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_b2,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org_b.as_str(), "p7", "snap-z162-b2", Vec::new()),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 330,
+            },
+        )
+        .map_err(|e| format!("M2-B execute: {e:?}"))?;
+        tx.commit()?;
+        res
+    };
+    let m2_b_id = match m2_b_res.outcome {
+        CloseAdmissionOutcome::Executed { ref receipt, .. } => receipt.close_run_id.clone(),
+        _ => return Err("expected Executed for M2-B".into()),
+    };
+    let m2_b_rev = osv_regular_credit(
+        m2_b_res.osv_snapshot_jcs.as_deref().ok_or("M2-B osv")?,
+        "90.01.1",
+    )?;
+    assert_eq!(m2_b_rev, 1_760_000);
+    assert_eq!(m2_b_rev - 1_450_000, 310_000);
+    assert_eq!(m2_b_res.linked_late_posting_ids.len(), 1);
+    assert_supersede_entry_sets_and_legacy_reader(
+        &host,
+        &ctx_b,
+        &m1_b_id,
+        &m2_b_id,
+        &[sale_b1, sale_b2],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn assert_supersede_entry_sets_and_legacy_reader(
+    host: &SqliteLifecycleHost,
+    ctx: &TenantCtx,
+    m1_id: &PrefixedUlid,
+    m2_id: &PrefixedUlid,
+    regular_sales: &[JournalEntryId],
+) -> Res {
+    let org_s = ctx.org_id.as_str().to_owned();
+    let m1_s = m1_id.as_str().to_owned();
+    let m2_s = m2_id.as_str().to_owned();
+    let ctx_c = ctx.clone();
+    let (prior_close, rev_targets, fresh_close, succ_cnt, sup_cnt, total_cnt) =
+        read_on(host, move |r| {
+            let mut stmt = r.prepare(
+                "SELECT id, reversal_of_id, close_run_id FROM fin_journal_entry \
+                 WHERE org_id = ?1 AND book_code = 'RSBU' AND posting_period = ?2 ORDER BY id",
+            )?;
+            let mut prior = Vec::new();
+            let mut rev = Vec::new();
+            let mut fresh = Vec::new();
+            let rows = stmt.query_map(params![&org_s, PERIOD_DEC], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, rev_of, run_id) = row?;
+                let eid = JournalEntryId::parse(&id)?;
+                if run_id.as_deref() == Some(m1_s.as_str()) && rev_of.is_none() {
+                    prior.push(eid);
+                } else if run_id.as_deref() == Some(m2_s.as_str()) {
+                    if let Some(target) = rev_of {
+                        rev.push(JournalEntryId::parse(&target)?);
+                    } else {
+                        fresh.push(eid);
+                    }
+                }
+            }
+            let succ: i64 = r.query_row(
+                "SELECT COUNT(*) FROM fin_month_close_run WHERE org_id = ?1 AND status = 'SUCCEEDED'",
+                params![&org_s],
+                |row| row.get(0),
+            )?;
+            let sup: i64 = r.query_row(
+                "SELECT COUNT(*) FROM fin_month_close_run WHERE org_id = ?1 AND status = 'SUPERSEDED'",
+                params![&org_s],
+                |row| row.get(0),
+            )?;
+            let tot: i64 = r.query_row(
+                "SELECT COUNT(*) FROM fin_month_close_run WHERE org_id = ?1",
+                params![&org_s],
+                |row| row.get(0),
+            )?;
+            // Legacy compatible reader: MonthCloseQuery::Runs must return both M1 and M2.
+            let runs_val = month_close::query(
+                r,
+                &ctx_c,
+                MonthCloseQuery::Runs {
+                    book_code: BookScope::Rsbu,
+                    posting_period: PERIOD_DEC.to_owned(),
+                },
+            )
+            .map_err(|e| format!("MonthCloseQuery::Runs: {e:?}"))?;
+            let runs = runs_val["runs"].as_array().ok_or("missing runs array")?;
+            let r_m1 = runs
+                .iter()
+                .find(|x| x["id"] == m1_s)
+                .ok_or("MonthCloseQuery::Runs missing M1")?;
+            let r_m2 = runs
+                .iter()
+                .find(|x| x["id"] == m2_s)
+                .ok_or("MonthCloseQuery::Runs missing M2")?;
+            assert_eq!(r_m1["status"], "SUPERSEDED");
+            assert_eq!(r_m2["status"], "SUCCEEDED");
+            assert_eq!(
+                runs.iter().filter(|x| x["status"] == "SUCCEEDED").count(),
+                1
+            );
+            Ok((prior, rev, fresh, succ, sup, tot))
+        })
+        .await?;
+    assert_eq!(succ_cnt, 1, "must have exactly 1 SUCCEEDED run");
+    assert_eq!(sup_cnt, 1, "must have exactly 1 SUPERSEDED run");
+    assert_eq!(total_cnt, 2, "must have exactly 2 total runs");
+    verify_supersede_entry_sets(&prior_close, &rev_targets, &fresh_close, regular_sales)
+        .map_err(|e| format!("verify_supersede_entry_sets: {e:?}"))?;
     Ok(())
 }
 
@@ -1330,9 +1631,9 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
     )
     .await?;
 
-    {
+    let sale_z164_1 = {
         let tx = host.begin_immediate_write().await?;
-        post_revenue_entry(
+        let id = post_revenue_entry(
             tx.conn()?,
             &ctx,
             "2026-12-15",
@@ -1344,7 +1645,8 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
         )
         .await?;
         tx.commit()?;
-    }
+        id
+    };
 
     // Confirm M1.
     let (fp1, rd1, ep1) = compute_readiness_and_fp(&host, &ctx, "p7", "snap-z164-m1").await?;
@@ -1382,9 +1684,9 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
     };
 
     // Post late shift S (124_000) so C2 has a new fingerprint.
-    {
+    let sale_z164_s = {
         let tx = host.begin_immediate_write().await?;
-        post_revenue_entry(
+        let id = post_revenue_entry(
             tx.conn()?,
             &ctx,
             "2026-12-30",
@@ -1396,7 +1698,8 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
         )
         .await?;
         tx.commit()?;
-    }
+        id
+    };
 
     let (fp2, rd2, ep2) = compute_readiness_and_fp(&host, &ctx, "p7", "snap-z164-m2").await?;
 
@@ -1489,6 +1792,8 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
                            c: TenantCtx,
                            intent: &'static str,
                            m1_id: PrefixedUlid,
+                           snap_ver: &'static str,
+                           exp_ep: i64,
                            rd: String,
                            fp: String,
                            bar: Arc<tokio::sync::Barrier>| {
@@ -1514,14 +1819,9 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
                     ),
                     current_policy_version: "p7",
                     permissions: chief_full_perms(),
-                    expected_period_epoch: ep2,
+                    expected_period_epoch: exp_ep,
                     confirmed_import_boundary: None,
-                    readiness_input: readiness_input(
-                        c.org_id.as_str(),
-                        "p7",
-                        "snap-z164-m2",
-                        Vec::new(),
-                    ),
+                    readiness_input: readiness_input(c.org_id.as_str(), "p7", snap_ver, Vec::new()),
                     budget_binding: None,
                     license_admission_epoch: Some(1),
                     permission_epoch: 1,
@@ -1551,6 +1851,8 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
         ctx.clone(),
         "C2-RACE-A",
         m1_receipt.close_run_id.clone(),
+        "snap-z164-m2",
+        ep2,
         rd2.clone(),
         fp2.clone(),
         Arc::clone(&barrier),
@@ -1560,6 +1862,8 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
         ctx.clone(),
         "C2-RACE-B",
         m1_receipt.close_run_id.clone(),
+        "snap-z164-m2",
+        ep2,
         rd2.clone(),
         fp2.clone(),
         Arc::clone(&barrier),
@@ -1708,6 +2012,172 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
         assert_eq!(by_key.close_run_id, m2_id.as_str());
         Ok(())
     })
+    .await?;
+
+    // Verify 1-to-1 reversal entry sets, exact run counts (1 SUCCEEDED + 1 SUPERSEDED),
+    // and legacy MonthCloseQuery::Runs reader compatibility.
+    assert_supersede_entry_sets_and_legacy_reader(
+        &host,
+        &ctx,
+        &m1_receipt.close_run_id,
+        &m2_run_id,
+        &[sale_z164_1.0, sale_z164_s.0],
+    )
+    .await?;
+
+    // Second-amount Z164 replay on Org B (base 1_800_000 + late 275_000):
+    // abort before commit + 2-contender race + verify_supersede_entry_sets + MonthCloseQuery::Runs.
+    let org_b = org_id(302);
+    let ctx_b = chief_ctx(&org_b, TENANT_B, 2)?;
+    let dir_b = ulid("dir", 302)?;
+    let art_b = ulid("art", 302)?;
+    seed_runnable_org(&host, &org_b, TENANT_B, &ctx_b, &dir_b, &art_b).await?;
+    let (sale_b1, _) = {
+        let tx = host.begin_immediate_write().await?;
+        let id = post_revenue_entry(
+            tx.conn()?,
+            &ctx_b,
+            "2026-12-14",
+            1_800_000,
+            &dir_b,
+            &art_b,
+            "sale-z164-b1",
+            None,
+        )
+        .await?;
+        tx.commit()?;
+        id
+    };
+    let (fp_b1, rd_b1, ep_b1) =
+        compute_readiness_and_fp(&host, &ctx_b, "p7", "snap-z164-b1").await?;
+    let m1_b_id = {
+        let tx = host.begin_immediate_write().await?;
+        let res = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_b,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx_b,
+                    "C1-Z164-B",
+                    "p7",
+                    None,
+                    "v1",
+                    22_000_000,
+                    15_000_000,
+                    rd_b1,
+                    fp_b1,
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_b1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org_b.as_str(), "p7", "snap-z164-b1", Vec::new()),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 410,
+            },
+        )
+        .map_err(|e| format!("M1-B: {e:?}"))?;
+        tx.commit()?;
+        match res.outcome {
+            CloseAdmissionOutcome::Executed { receipt, .. } => receipt.close_run_id,
+            _ => return Err("expected Executed for M1-B".into()),
+        }
+    };
+    let (sale_b2, _) = {
+        let tx = host.begin_immediate_write().await?;
+        let id = post_revenue_entry(
+            tx.conn()?,
+            &ctx_b,
+            "2026-12-30",
+            275_000,
+            &dir_b,
+            &art_b,
+            "sale-z164-b2",
+            Some("D1 late shift B"),
+        )
+        .await?;
+        tx.commit()?;
+        id
+    };
+    let (fp_b2, rd_b2, ep_b2) =
+        compute_readiness_and_fp(&host, &ctx_b, "p7", "snap-z164-b2").await?;
+    // Abort before commit on second amount -> M1-B remains SUCCEEDED.
+    {
+        let tx = host.begin_immediate_write().await?;
+        let ab = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_b,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx_b,
+                    "C2-Z164-B-ABORT",
+                    "p7",
+                    Some(m1_b_id.clone()),
+                    "v1",
+                    22_000_000,
+                    15_000_000,
+                    rd_b2.clone(),
+                    fp_b2.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_b2,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org_b.as_str(), "p7", "snap-z164-b2", Vec::new()),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 420,
+            },
+        )
+        .map_err(|e| format!("C2-Z164-B-ABORT: {e:?}"))?;
+        assert!(matches!(ab.outcome, CloseAdmissionOutcome::Executed { .. }));
+        drop(tx);
+    }
+    let shared_b = Arc::new(host);
+    let bar_b = Arc::new(tokio::sync::Barrier::new(2));
+    let tb1 = spawn_contender(
+        Arc::clone(&shared_b),
+        ctx_b.clone(),
+        "C2-Z164-B-RACE-A",
+        m1_b_id.clone(),
+        "snap-z164-b2",
+        ep_b2,
+        rd_b2.clone(),
+        fp_b2.clone(),
+        Arc::clone(&bar_b),
+    );
+    let tb2 = spawn_contender(
+        Arc::clone(&shared_b),
+        ctx_b.clone(),
+        "C2-Z164-B-RACE-B",
+        m1_b_id.clone(),
+        "snap-z164-b2",
+        ep_b2,
+        rd_b2,
+        fp_b2,
+        Arc::clone(&bar_b),
+    );
+    let m2_b_id = match (
+        tb1.await.map_err(|_| "race B1 panicked")?,
+        tb2.await.map_err(|_| "race B2 panicked")?,
+    ) {
+        (Ok(id), Err(409)) | (Err(409), Ok(id)) => id,
+        other => return Err(format!("expected 1 winner + 409 loser on B, got {other:?}").into()),
+    };
+    drop(shared_b);
+    let host = open_host(&db_path)?;
+    assert_supersede_entry_sets_and_legacy_reader(
+        &host,
+        &ctx_b,
+        &m1_b_id,
+        &m2_b_id,
+        &[sale_b1, sale_b2],
+    )
     .await?;
     Ok(())
 }
@@ -1961,5 +2431,939 @@ async fn z167_legacy_v1_upgrade_readiness_drift_and_incompatible_write() -> Res 
         Ok(())
     })
     .await?;
+
+    // Second-amount Z167 replay on Org C (revenue 2_250_000, plan 18_000_000, actual 11_500_000):
+    // readiness-only drift with identical fingerprint stops before fast-return, and v1 write -> 422.
+    let org_c = org_id(403);
+    let ctx_c = chief_ctx(&org_c, TENANT_A, 3)?;
+    let dir_c = ulid("dir", 403)?;
+    let art_c = ulid("art", 403)?;
+    seed_runnable_org(&host, &org_c, TENANT_A, &ctx_c, &dir_c, &art_c).await?;
+    {
+        let tx = host.begin_immediate_write().await?;
+        post_revenue_entry(
+            tx.conn()?,
+            &ctx_c,
+            "2026-12-18",
+            2_250_000,
+            &dir_c,
+            &art_c,
+            "sale-z167-c",
+            None,
+        )
+        .await?;
+        tx.commit()?;
+    }
+    let (fp_c, rd_c, ep_c) = compute_readiness_and_fp(&host, &ctx_c, "p7", "snap-z167-c").await?;
+    let m1_c = {
+        let tx = host.begin_immediate_write().await?;
+        let res = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_c,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx_c,
+                    "C1-Z167-C",
+                    "p7",
+                    None,
+                    "v1",
+                    18_000_000,
+                    11_500_000,
+                    rd_c.clone(),
+                    fp_c.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_c,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org_c.as_str(), "p7", "snap-z167-c", Vec::new()),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 40,
+            },
+        )
+        .map_err(|e| format!("C1-Z167-C: {e:?}"))?;
+        tx.commit()?;
+        match res.outcome {
+            CloseAdmissionOutcome::Executed { receipt, .. } => receipt,
+            other => return Err(format!("expected Executed, got {other:?}").into()),
+        }
+    };
+    let blocking_exc_c = ReadinessException {
+        exception_id: "exc-draft-c".to_owned(),
+        provider: ReadinessProviderKind::DocumentDrafts,
+        severity: PrecheckSeverity::Blocking,
+        code: "DRAFT-OPEN".to_owned(),
+        object_ref: "doc_late_draft_c".to_owned(),
+        assignee_role: "accountant".to_owned(),
+        case_ref: Some("drafts/doc_late_draft_c".to_owned()),
+        finding_ref: None,
+        status: ExceptionStatus::Open,
+        resolution_note: None,
+    };
+    {
+        let tx = host.begin_immediate_write().await?;
+        let drift_c = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_c,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx_c,
+                    "C1-Z167-C-DRIFT",
+                    "p7",
+                    Some(m1_c.close_run_id.clone()),
+                    "v1",
+                    18_000_000,
+                    11_500_000,
+                    rd_c.clone(),
+                    fp_c.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_c,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(
+                    org_c.as_str(),
+                    "p7",
+                    "snap-z167-c",
+                    vec![blocking_exc_c],
+                ),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 50,
+            },
+        )
+        .err()
+        .ok_or("second-amount readiness drift must stop before fast-return")?;
+        assert!(matches!(drift_c.problem.status, 409 | 422));
+        drop(tx);
+    }
+    {
+        let mut v1_c = make_confirmation(
+            &ctx_c,
+            "C1-Z167-C-V1",
+            "p7",
+            Some(m1_c.close_run_id.clone()),
+            "v1",
+            18_000_000,
+            11_500_000,
+            rd_c,
+            fp_c,
+        );
+        v1_c.schema_version = LEGACY_CLOSE_SCHEMA_V1.to_owned();
+        let tx = host.begin_immediate_write().await?;
+        let err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx_c,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: v1_c,
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_c,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org_c.as_str(), "p7", "snap-z167-c", Vec::new()),
+                budget_binding: None,
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 60,
+            },
+        )
+        .err()
+        .ok_or("v1 write on second amount must be rejected")?;
+        assert_eq!(err.problem.status, 422);
+        drop(tx);
+    }
+    let ctx_c_r = ctx_c.clone();
+    let m1_c_id = m1_c.close_run_id.clone();
+    read_on(&host, move |r| {
+        let rec = load_receipt_v2_by_intent_key(r, &ctx_c_r, "C1-Z167-C")
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("Org C historical receipt missing")?;
+        assert_eq!(rec.close_run_id, m1_c_id);
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
+fn table_counts_for_org(conn: &Connection, org_id: &str) -> Res<(i64, i64, i64, i64)> {
+    let dep: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fa_depreciation_entry WHERE org_id = ?1",
+        params![org_id],
+        |r| r.get(0),
+    )?;
+    let usn: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ru_usn_kudir_entry WHERE org_id = ?1",
+        params![org_id],
+        |r| r.get(0),
+    )?;
+    let je: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fin_journal_entry WHERE org_id = ?1",
+        params![org_id],
+        |r| r.get(0),
+    )?;
+    let runs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fin_month_close_run WHERE org_id = ?1",
+        params![org_id],
+        |r| r.get(0),
+    )?;
+    Ok((dep, usn, je, runs))
+}
+
+#[tokio::test]
+async fn j06e_writer_lock_fail_closed_budget_guards_zero_side_effects_and_savepoint() -> Res {
+    let dir = TempDir::new()?;
+    let db_path = dir.path().join("j06e_guards.sqlite");
+    let host = setup_db(&db_path, true).await?;
+
+    let org = org_id(501);
+    let org_other = org_id(502);
+    let ctx = chief_ctx(&org, TENANT_A, 1)?;
+    let mut cfo_ctx = chief_ctx(&org, TENANT_A, 2)?;
+    cfo_ctx.active_role_id = "builtin.cfo".to_owned();
+    let other_org_ctx = chief_ctx(&org_other, TENANT_B, 3)?;
+
+    let dir_id = ulid("dir", 501)?;
+    let art_id = ulid("art", 501)?;
+    let limit_id = ulid("lim", 501)?;
+    let rev_v1 = ulid("brv", 501)?;
+    seed_runnable_org(&host, &org, TENANT_A, &ctx, &dir_id, &art_id).await?;
+    seed_budget_revision(
+        &host,
+        &org,
+        &limit_id,
+        &dir_id,
+        &art_id,
+        &rev_v1,
+        1,
+        PERIOD_DEC,
+        "2026-12-01",
+        "2026-12-31",
+        10_000_000,
+        &ctx.actor_id,
+        "pub-j06e-v1",
+    )
+    .await?;
+
+    // Seed an active FA asset + revision so any accidental close_period() call during
+    // replay/noop/rejection would insert into fa_depreciation_entry.
+    let asset_id = ulid("ast", 501)?;
+    let asset_rev_id = ulid("arv", 501)?;
+    {
+        let tx = host.begin_immediate_write().await?;
+        tx.conn()?.execute(
+            "INSERT INTO fa_asset (org_id, id, asset_class, currency_code) VALUES (?1, ?2, 'FIXED', 'RUB')",
+            params![org.as_str(), asset_id.as_str()],
+        )?;
+        tx.conn()?.execute(
+            "INSERT INTO fa_asset_revision \
+             (org_id, asset_id, id, valid_from, valid_to, recorded_at, opening_minor, salvage_minor, \
+              life_months, method, nu_start, nu_basis_minor, nu_life_months, nu_amort_bonus_bps) \
+             VALUES (?1, ?2, ?3, '2026-11-01', NULL, ?4, 1200000, 0, 12, 'LINEAR', '2026-11-01', 1200000, 12, 0)",
+            params![org.as_str(), asset_id.as_str(), asset_rev_id.as_str(), NOW_MS],
+        )?;
+        post_revenue_entry(
+            tx.conn()?,
+            &ctx,
+            "2026-12-15",
+            900_000,
+            &dir_id,
+            &art_id,
+            "sale-guard-1",
+            None,
+        )
+        .await?;
+        tx.commit()?;
+    }
+
+    let (fp1, rd1, ep1) = compute_readiness_and_fp(&host, &ctx, "p7", "snap-j06e-1").await?;
+    let valid_binding = BudgetVerificationBinding {
+        limit_id: limit_id.clone(),
+        revision_no: Some(1),
+        as_of_epoch_ms: Some(DEC_AS_OF_MS),
+        org_tz_offset_minutes: Some(180),
+    };
+
+    // 1. J06E-02: BEGIN DEFERRED must be rejected by all write entry points before reads/writes.
+    {
+        let ctx_c = ctx.clone();
+        let org_s = org.as_str().to_owned();
+        let rd_c = rd1.clone();
+        let fp_c = fp1.clone();
+        let doc_id = ulid("doc", 501)?;
+        let dec_id = ulid("drf", 501)?;
+        let link_id = ulid("mcl", 501)?;
+        let entry_id = ulid("ent", 501)?;
+        let grp_id = ulid("grp", 501)?;
+        read_on(&host, move |r| {
+            r.execute_batch("BEGIN DEFERRED")?;
+            let exec_err = execute_confirmed_month_close_sqlite(
+                r,
+                &ctx_c,
+                SqliteConfirmedCloseRequest {
+                    intake_gate: CloseIntakeGate::Open,
+                    confirmation: make_confirmation(
+                        &ctx_c,
+                        "C-DEFERRED",
+                        "p7",
+                        None,
+                        "v1",
+                        10_000_000,
+                        6_000_000,
+                        rd_c,
+                        fp_c,
+                    ),
+                    current_policy_version: "p7",
+                    permissions: chief_full_perms(),
+                    expected_period_epoch: ep1,
+                    confirmed_import_boundary: None,
+                    readiness_input: readiness_input(&org_s, "p7", "snap-j06e-1", Vec::new()),
+                    budget_binding: None,
+                    license_admission_epoch: Some(1),
+                    permission_epoch: 1,
+                    now_ms: NOW_MS + 1,
+                },
+            );
+            assert!(exec_err.is_err(), "BEGIN DEFERRED must be rejected by execute_confirmed");
+
+            let d1_err = record_late_doc_date_decision(
+                r,
+                &ctx_c,
+                &LateDocDateDecisionInput {
+                    id: &dec_id,
+                    book_code: "RSBU",
+                    document_id: &doc_id,
+                    external_part_key: "shift-def",
+                    economic_date: "2026-12-30",
+                    received_on: "2027-01-03",
+                    selected_date: "2026-12-30",
+                    target_period: PERIOD_DEC,
+                    intent_key: "D1-DEFERRED",
+                    body_digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    policy_version: "p7",
+                    reason: "deferred test",
+                    expected_period_epoch: ep1,
+                    expected_document_version: "v1",
+                    currency_code: "RUB",
+                    amount_minor: 1000,
+                    resolution: "admit_original_period",
+                    reopen_approval_id: None,
+                    decision_digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    decided_at_ms: NOW_MS + 2,
+                },
+            );
+            assert!(d1_err.is_err(), "BEGIN DEFERRED must be rejected by record_late_doc_date_decision");
+
+            let link_err = record_late_doc_posting_link(
+                r,
+                &ctx_c,
+                &LateDocPostingLinkInput {
+                    id: &link_id,
+                    book_code: "RSBU",
+                    document_id: &doc_id,
+                    external_part_key: "shift-def",
+                    decision_id: &dec_id,
+                    decision_digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    posting_intent_key: "LINK-DEFERRED",
+                    body_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    entry_id: &entry_id,
+                    posting_group_id: &grp_id,
+                    target_period: PERIOD_DEC,
+                    close_run_id: None,
+                    origin: "POS_SHIFT_HANDOVER",
+                    recon_bridge_code: "IDENTICAL",
+                    currency_code: "RUB",
+                    net_amount_minor: 1000,
+                    nu_amount_minor: 1000,
+                    pack_sha256: PACK_SHA,
+                    rule_snapshot_hash: RULE_SHA,
+                    posted_at_ms: NOW_MS + 3,
+                },
+            );
+            assert!(link_err.is_err(), "BEGIN DEFERRED must be rejected by record_late_doc_posting_link");
+            r.execute_batch("ROLLBACK")?;
+            Ok(())
+        })
+        .await?;
+    }
+
+    // 2. J06E-02 + J06E-04: Fail-closed order BEFORE budget query with budget_binding: Some(...)
+    //    (Closed -> 503, schema v1 -> 422, cfo without can_run_close -> 403, foreign org -> 403)
+    //    using an intentionally invalid January budget binding so any premature budget query would fail with 409!
+    let jan_binding = BudgetVerificationBinding {
+        limit_id: limit_id.clone(),
+        revision_no: Some(1),
+        as_of_epoch_ms: Some(JAN_AS_OF_MS),
+        org_tz_offset_minutes: Some(180),
+    };
+    {
+        let tx = host.begin_immediate_write().await?;
+        let closed_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Closed {
+                    reason: "maintenance".to_owned(),
+                },
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-CLOSED-BUDGET",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(jan_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 10,
+            },
+        )
+        .err()
+        .ok_or("closed gate must fail before budget")?;
+        assert_eq!(closed_err.problem.status, 503);
+
+        let mut v1_conf = make_confirmation(
+            &ctx,
+            "C-V1-BUDGET",
+            "p7",
+            None,
+            "v1",
+            10_000_000,
+            6_000_000,
+            rd1.clone(),
+            fp1.clone(),
+        );
+        v1_conf.schema_version = LEGACY_CLOSE_SCHEMA_V1.to_owned();
+        let v1_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: v1_conf,
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(jan_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 11,
+            },
+        )
+        .err()
+        .ok_or("v1 schema must fail before budget")?;
+        assert_eq!(v1_err.problem.status, 422);
+
+        let mut cfo_perms = chief_full_perms();
+        cfo_perms.can_run_close = false;
+        let cfo_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &cfo_ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &cfo_ctx,
+                    "C-CFO-NO-RUN",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: cfo_perms,
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(jan_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 12,
+            },
+        )
+        .err()
+        .ok_or("cfo without can_run_close must get 403")?;
+        assert_eq!(cfo_err.problem.status, 403);
+
+        let foreign_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &other_org_ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-FOREIGN-ORG",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(jan_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 13,
+            },
+        )
+        .err()
+        .ok_or("foreign org must get 403")?;
+        assert_eq!(foreign_err.problem.status, 403);
+
+        // 3. J06E-02: Strict budget revision & as-of validation negative cases.
+        let ver_mismatch = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-BUD-VER-MISMATCH",
+                    "p7",
+                    None,
+                    "v99",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(valid_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 14,
+            },
+        )
+        .err()
+        .ok_or("v99 vs revision_no=1 must be rejected")?;
+        assert_eq!(ver_mismatch.problem.status, 409);
+
+        let bad_ver_fmt = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-BUD-VER-BADFMT",
+                    "p7",
+                    None,
+                    "jan-v2",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(BudgetVerificationBinding {
+                    limit_id: limit_id.clone(),
+                    revision_no: None,
+                    as_of_epoch_ms: Some(DEC_AS_OF_MS),
+                    org_tz_offset_minutes: Some(180),
+                }),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 15,
+            },
+        )
+        .err()
+        .ok_or("non-canonical budget_version must be rejected with 422")?;
+        assert_eq!(bad_ver_fmt.problem.status, 422);
+
+        let plan_mismatch = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-BUD-PLAN-MISMATCH",
+                    "p7",
+                    None,
+                    "v1",
+                    9_999_999,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(valid_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 16,
+            },
+        )
+        .err()
+        .ok_or("plan mismatch must be rejected with 409")?;
+        assert_eq!(plan_mismatch.problem.status, 409);
+
+        let jan_fresh_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-BUD-JAN-FRESH",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(jan_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 17,
+            },
+        )
+        .err()
+        .ok_or("January as_of on fresh December close must fail with 409")?;
+        assert_eq!(jan_fresh_err.problem.status, 409);
+
+        let unpaired_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C-BUD-UNPAIRED",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(BudgetVerificationBinding {
+                    limit_id: limit_id.clone(),
+                    revision_no: Some(1),
+                    as_of_epoch_ms: Some(DEC_AS_OF_MS),
+                    org_tz_offset_minutes: None,
+                }),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 18,
+            },
+        )
+        .err()
+        .ok_or("unpaired as_of_epoch_ms must fail with 422")?;
+        assert_eq!(unpaired_err.problem.status, 422);
+
+        // J06E-03: After all rejections above (including active FA asset present), 0 depreciation rows!
+        let (dep_before, usn_before, _, runs_before) =
+            table_counts_for_org(tx.conn()?, org.as_str())?;
+        assert_eq!(
+            dep_before, 0,
+            "rejected calls must not insert fa_depreciation_entry"
+        );
+        assert_eq!(
+            usn_before, 0,
+            "rejected calls must not insert ru_usn_kudir_entry"
+        );
+        assert_eq!(
+            runs_before, 0,
+            "rejected calls must not insert fin_month_close_run"
+        );
+        drop(tx);
+    }
+
+    // 4. Execute M1 with valid December budget binding -> commits 1 run + 1 depreciation entry.
+    let m1_id = {
+        let tx = host.begin_immediate_write().await?;
+        let res = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C1-GUARD",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(valid_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 20,
+            },
+        )
+        .map_err(|e| format!("M1 guard execute: {e:?}"))?;
+        let (dep_after_m1, _, _, runs_after_m1) = table_counts_for_org(tx.conn()?, org.as_str())?;
+        assert_eq!(
+            dep_after_m1, 1,
+            "admitted RSBU run must accrue FA depreciation"
+        );
+        assert_eq!(runs_after_m1, 1);
+        tx.commit()?;
+        match res.outcome {
+            CloseAdmissionOutcome::Executed { receipt, .. } => receipt.close_run_id,
+            other => return Err(format!("expected Executed, got {other:?}").into()),
+        }
+    };
+
+    // 5. J06E-02 + J06E-03: Replay C1 with January as_of_epoch_ms -> ReplayedStored with 0 new rows;
+    //    NoopCurrent with C1-ALT -> 0 new rows; 409 tamper -> 0 new rows.
+    let counts_after_m1 = {
+        let org_s = org.as_str().to_owned();
+        read_on(&host, move |r| table_counts_for_org(r, &org_s)).await?
+    };
+    {
+        let tx = host.begin_immediate_write().await?;
+        let rep = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C1-GUARD",
+                    "p7",
+                    None,
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(jan_binding),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 30,
+            },
+        )
+        .map_err(|e| format!("January replay of C1 must succeed: {e:?}"))?;
+        assert!(matches!(
+            rep.outcome,
+            CloseAdmissionOutcome::ReplayedStored { receipt: ref r } if r.close_run_id == m1_id
+        ));
+        assert_eq!(
+            table_counts_for_org(tx.conn()?, org.as_str())?,
+            counts_after_m1
+        );
+        tx.commit()?;
+    }
+    let (_, _, ep_after_m1) = compute_readiness_and_fp(&host, &ctx, "p7", "snap-j06e-1").await?;
+    {
+        let tx = host.begin_immediate_write().await?;
+        let noop = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C1-GUARD-ALT",
+                    "p7",
+                    Some(m1_id.clone()),
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd1.clone(),
+                    fp1.clone(),
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_after_m1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(valid_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 35,
+            },
+        )
+        .map_err(|e| format!("NoopCurrent C1-GUARD-ALT: {e:?}"))?;
+        assert!(matches!(
+            noop.outcome,
+            CloseAdmissionOutcome::NoopCurrent { .. }
+        ));
+        assert_eq!(
+            table_counts_for_org(tx.conn()?, org.as_str())?,
+            counts_after_m1
+        );
+        tx.commit()?;
+    }
+    {
+        let tx = host.begin_immediate_write().await?;
+        let tamper = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx, "C1-GUARD", "p7", None, "v1", 10_000_000, 6_111_111, rd1, fp1,
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep_after_m1,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-1", Vec::new()),
+                budget_binding: Some(valid_binding.clone()),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 38,
+            },
+        )
+        .err()
+        .ok_or("tampered replay must return 409")?;
+        assert_eq!(tamper.problem.status, 409);
+        assert_eq!(
+            table_counts_for_org(tx.conn()?, org.as_str())?,
+            counts_after_m1
+        );
+        tx.commit()?;
+    }
+
+    // 6. J06E-03: SAVEPOINT rollback inside an open BEGIN IMMEDIATE transaction when receipt
+    //    persistence fails after M1 was marked SUPERSEDED and M2 was executed.
+    {
+        let tx = host.begin_immediate_write().await?;
+        post_revenue_entry(
+            tx.conn()?,
+            &ctx,
+            "2026-12-30",
+            150_000,
+            &dir_id,
+            &art_id,
+            "sale-guard-late",
+            Some("late entry for savepoint test"),
+        )
+        .await?;
+        tx.commit()?;
+    }
+    let (fp2, rd2, ep2) = compute_readiness_and_fp(&host, &ctx, "p7", "snap-j06e-2").await?;
+    let counts_before_sp = {
+        let org_s = org.as_str().to_owned();
+        read_on(&host, move |r| table_counts_for_org(r, &org_s)).await?
+    };
+    {
+        let tx = host.begin_immediate_write().await?;
+        tx.conn()?.execute_batch(
+            "CREATE TEMP TRIGGER fail_receipt_insert \
+             BEFORE INSERT ON fin_month_close_attempt_receipt \
+             BEGIN SELECT RAISE(ABORT, 'simulated_receipt_failure'); END;",
+        )?;
+        let sp_err = execute_confirmed_month_close_sqlite(
+            tx.conn()?,
+            &ctx,
+            SqliteConfirmedCloseRequest {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: make_confirmation(
+                    &ctx,
+                    "C2-SAVEPOINT-FAIL",
+                    "p7",
+                    Some(m1_id.clone()),
+                    "v1",
+                    10_000_000,
+                    6_000_000,
+                    rd2,
+                    fp2,
+                ),
+                current_policy_version: "p7",
+                permissions: chief_full_perms(),
+                expected_period_epoch: ep2,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(org.as_str(), "p7", "snap-j06e-2", Vec::new()),
+                budget_binding: Some(valid_binding),
+                license_admission_epoch: Some(1),
+                permission_epoch: 1,
+                now_ms: NOW_MS + 50,
+            },
+        );
+        assert!(
+            sp_err.is_err(),
+            "simulated receipt write failure must error"
+        );
+        tx.conn()?
+            .execute_batch("DROP TRIGGER temp.fail_receipt_insert;")?;
+        // Caller commits the outer transaction: SAVEPOINT must have rolled back ALL partial writes!
+        tx.commit()?;
+    }
+    {
+        let org_s = org.as_str().to_owned();
+        let m1_s = m1_id.as_str().to_owned();
+        read_on(&host, move |r| {
+            assert_eq!(table_counts_for_org(r, &org_s)?, counts_before_sp);
+            let m1_st: String = r.query_row(
+                "SELECT status FROM fin_month_close_run WHERE org_id = ?1 AND id = ?2",
+                params![&org_s, &m1_s],
+                |row| row.get(0),
+            )?;
+            assert_eq!(m1_st, "SUCCEEDED", "M1 must remain SUCCEEDED after SAVEPOINT rollback");
+            let rev_cnt: i64 = r.query_row(
+                "SELECT COUNT(*) FROM fin_journal_entry WHERE org_id = ?1 AND reversal_of_id IS NOT NULL",
+                params![&org_s],
+                |row| row.get(0),
+            )?;
+            assert_eq!(rev_cnt, 0, "0 reversal entries after SAVEPOINT rollback");
+            Ok(())
+        })
+        .await?;
+    }
     Ok(())
 }

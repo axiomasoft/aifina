@@ -152,6 +152,8 @@ impl MonthCloseRepository for SqliteSettlementRepository<'_> {
     }
 
     async fn admit_close_run(&mut self, run: &MonthCloseRunRecord) -> Result<(), ProblemDetails> {
+        self.accrue_assets_for_admitted_run(run.book_code, &run.posting_period)
+            .await?;
         self.conn
             .execute(
                 "INSERT INTO fin_month_close_run \

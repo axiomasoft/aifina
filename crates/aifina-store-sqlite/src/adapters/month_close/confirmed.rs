@@ -13,6 +13,7 @@ use aifina_ledger::application::month_close_dag::MonthCloseDagOrchestrator;
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::month_close::consent::{
     CloseConfirmationV2, CloseReceiptV2, LEGACY_CLOSE_SCHEMA_V1, LEGACY_ORIGIN_UNKNOWN,
+    reject_incompatible_write_version,
 };
 use aifina_ledger::domain::month_close::readiness::{
     AggregatedMonthCloseReadiness, ProviderReadinessSnapshot, ProviderState, ReadBoundary,
@@ -241,25 +242,54 @@ fn verify_budget_revision_as_of_date(
     confirmation: &CloseConfirmationV2,
     binding: &BudgetVerificationBinding,
 ) -> Result<VerifiedBudgetRevision, ProblemDetails> {
-    let parsed_rev = binding.revision_no.or_else(|| {
-        confirmation
-            .budget
-            .budget_version
-            .strip_prefix('v')
-            .and_then(|s| s.parse::<i64>().ok())
-    });
+    let confirmed_rev_no = confirmation
+        .budget
+        .budget_version
+        .strip_prefix('v')
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&n| n >= 1 && format!("v{n}") == confirmation.budget.budget_version)
+        .ok_or_else(|| {
+            aifina_core::problem_from_code(
+                "aifina.ledger.invalid_budget_version",
+                format!(
+                    "budget_version `{}` must follow canonical `v<N>` format (N >= 1)",
+                    confirmation.budget.budget_version
+                ),
+            )
+            .with_status(422)
+        })?;
+    if let Some(bound_no) = binding.revision_no
+        && bound_no != confirmed_rev_no
+    {
+        return Err(aifina_core::problem_from_code(
+            "aifina.ledger.budget_version_mismatch",
+            format!(
+                "budget binding revision v{bound_no} does not match confirmed budgetVersion `{}`",
+                confirmation.budget.budget_version
+            ),
+        )
+        .with_status(409));
+    }
     let mut filters = serde_json::Map::new();
     filters.insert("limitId".into(), json!(binding.limit_id.as_str()));
     filters.insert(
         "periodMonth".into(),
         json!(confirmation.posting_period.as_str()),
     );
-    if let Some(rev_no) = parsed_rev {
-        filters.insert("revisionNo".into(), json!(rev_no));
-    }
-    if let (Some(ms), Some(off)) = (binding.as_of_epoch_ms, binding.org_tz_offset_minutes) {
-        filters.insert("asOfEpochMs".into(), json!(ms));
-        filters.insert("orgTzOffsetMinutes".into(), json!(off));
+    filters.insert("revisionNo".into(), json!(confirmed_rev_no));
+    match (binding.as_of_epoch_ms, binding.org_tz_offset_minutes) {
+        (Some(ms), Some(off)) => {
+            filters.insert("asOfEpochMs".into(), json!(ms));
+            filters.insert("orgTzOffsetMinutes".into(), json!(off));
+        }
+        (None, None) => {}
+        _ => {
+            return Err(aifina_core::problem_from_code(
+                "aifina.validation.invalid_payload",
+                "asOfEpochMs and orgTzOffsetMinutes must both be provided or both omitted",
+            )
+            .with_status(422));
+        }
     }
     filters.insert(
         "confirmedFact".into(),
@@ -278,18 +308,6 @@ fn verify_budget_revision_as_of_date(
     .now_or_never()
     .ok_or_else(|| db_err("SQLite budget plan-fact query yielded"))??;
     let payload: Value = serde_json::from_str(&raw).map_err(db_err)?;
-    if let Some(as_of_date) = payload.get("asOfLocalDate").and_then(Value::as_str)
-        && !as_of_date.starts_with(&confirmation.posting_period)
-    {
-        return Err(aifina_core::problem_from_code(
-            "aifina.ledger.budget_period_mismatch",
-            format!(
-                "budget as-of local date `{as_of_date}` does not belong to posting period `{}`",
-                confirmation.posting_period
-            ),
-        )
-        .with_status(409));
-    }
     let Some(sel) = payload.get("selectedRevision").filter(|v| !v.is_null()) else {
         return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_revision_not_found",
@@ -300,6 +318,31 @@ fn verify_budget_revision_as_of_date(
         )
         .with_status(409));
     };
+    if let Some(as_of_date) = payload.get("asOfLocalDate").and_then(Value::as_str) {
+        if !as_of_date.starts_with(&confirmation.posting_period) {
+            return Err(aifina_core::problem_from_code(
+                "aifina.ledger.budget_period_mismatch",
+                format!(
+                    "budget as-of local date `{as_of_date}` does not belong to posting period `{}`",
+                    confirmation.posting_period
+                ),
+            )
+            .with_status(409));
+        }
+        if let (Some(start_day), Some(end_day)) = (
+            sel.get("periodStartDay").and_then(Value::as_str),
+            sel.get("periodEndDay").and_then(Value::as_str),
+        ) && (as_of_date < start_day || as_of_date > end_day)
+        {
+            return Err(aifina_core::problem_from_code(
+                "aifina.ledger.budget_as_of_out_of_range",
+                format!(
+                    "budget as-of local date `{as_of_date}` is outside revision window [{start_day}, {end_day}]"
+                ),
+            )
+            .with_status(409));
+        }
+    }
     let plan_minor: i64 = sel
         .pointer("/planLimit/minor")
         .and_then(Value::as_str)
@@ -329,6 +372,26 @@ fn verify_budget_revision_as_of_date(
         plan_limit_minor: plan_minor,
         currency_code,
     };
+    if format!("v{}", rev.revision_no) != confirmation.budget.budget_version {
+        return Err(aifina_core::problem_from_code(
+            "aifina.ledger.budget_version_mismatch",
+            format!(
+                "loaded budget revision v{} does not match confirmed `{}`",
+                rev.revision_no, confirmation.budget.budget_version
+            ),
+        )
+        .with_status(409));
+    }
+    if rev.period_month != confirmation.posting_period {
+        return Err(aifina_core::problem_from_code(
+            "aifina.ledger.budget_period_mismatch",
+            format!(
+                "budget revision period `{}` does not match posting period `{}`",
+                rev.period_month, confirmation.posting_period
+            ),
+        )
+        .with_status(409));
+    }
     if rev.currency_code != confirmation.functional_currency.as_str() {
         return Err(aifina_core::problem_from_code(
             "aifina.ledger.budget_currency_mismatch",
@@ -556,14 +619,107 @@ pub fn execute_confirmed_month_close_sqlite(
     ctx: &TenantCtx,
     req: SqliteConfirmedCloseRequest<'_>,
 ) -> Result<SqliteConfirmedCloseResult, CloseAdmissionRejection> {
-    if conn.is_autocommit() {
-        return Err(
-            db_err("confirmed month-close requires an active BEGIN IMMEDIATE transaction").into(),
-        );
+    crate::adapters::settlement::locks::verify_writer_lock(conn)?;
+
+    if let CloseIntakeGate::Closed { reason } = &req.intake_gate {
+        return Err(CloseAdmissionRejection::from_problem(
+            aifina_core::problem_from_code(
+                "aifina.ledger.close_intake_closed",
+                format!("month-close command intake is closed: {reason}"),
+            )
+            .with_status(503),
+        ));
     }
+    reject_incompatible_write_version(&req.confirmation.schema_version)?;
+
     let org = ctx.org_id.as_str();
+    if req.confirmation.org_id != org || req.confirmation.actor_id != ctx.actor_id.as_str() {
+        return Err(aifina_core::problem_from_code(
+            "aifina.auth.permission_denied",
+            "ERR_CLOSE_ACTOR_OR_ORG_MISMATCH",
+        )
+        .with_status(403)
+        .into());
+    }
+    if !req.permissions.can_run_close {
+        return Err(aifina_core::problem_from_code(
+            "aifina.auth.permission_denied",
+            "ERR_CLOSE_RUN_PERMISSION_REQUIRED",
+        )
+        .with_status(403)
+        .into());
+    }
+
     let book = req.confirmation.book_code;
     let period = req.confirmation.posting_period.clone();
+    if !matches!(book, BookScope::Rsbu | BookScope::Mgmt) {
+        return Err(aifina_core::problem_from_code(
+            "aifina.ledger.invalid_book_scope",
+            "RSBU/MGMT only",
+        )
+        .with_status(422)
+        .into());
+    }
+    if req.confirmation.is_year_reformation && !period.ends_with("-12") {
+        return Err(aifina_core::problem_from_code(
+            "aifina.ledger.year_reformation_requires_december",
+            "Dec only",
+        )
+        .with_status(422)
+        .into());
+    }
+    if req.confirmation.intent_key.trim().is_empty() {
+        return Err(aifina_core::problem_from_code(
+            "aifina.validation.invalid_payload",
+            "intentKey must be non-empty",
+        )
+        .with_status(422)
+        .into());
+    }
+    let _ = period_end_date(&period)?;
+    let body_digest_raw = req.confirmation.body_digest()?;
+
+    // Exact replay by intent_key runs BEFORE budget/as-of verification and BEFORE the DAG
+    // so post-commit retries after month rollover return ReplayedStored with 0 DB mutations.
+    if let Some(existing) = load_receipt_v2_by_intent_key(conn, ctx, &req.confirmation.intent_key)?
+    {
+        if existing.org_id != org {
+            return Err(aifina_core::problem_from_code(
+                "aifina.auth.permission_denied",
+                "ERR_CLOSE_RECEIPT_ORG_MISMATCH",
+            )
+            .with_status(403)
+            .into());
+        }
+        if !existing.origin_confirmed {
+            return Err(aifina_core::problem_from_code(
+                "aifina.ledger.legacy_origin_unknown",
+                "historical v1 run lacks verified metadata; read-only receipt remains available",
+            )
+            .with_status(409)
+            .into());
+        }
+        if existing.body_digest != body_digest_raw {
+            return Err(aifina_core::problem_from_code(
+                "aifina.idempotency.payload_mismatch",
+                "reused intentKey carries a different confirmation payload",
+            )
+            .with_status(409)
+            .into());
+        }
+        let mut replayed = existing;
+        replayed.replayed_without_new_run = true;
+        return Ok(SqliteConfirmedCloseResult {
+            outcome: CloseAdmissionOutcome::ReplayedStored {
+                receipt: Box::new(replayed),
+            },
+            attempt_receipt_id: None,
+            reversed_entry_ids: Vec::new(),
+            osv_snapshot_jcs: None,
+            linked_late_posting_ids: Vec::new(),
+            verified_budget: None,
+        });
+    }
 
     let verified_budget = match &req.budget_binding {
         Some(binding) => Some(verify_budget_revision_as_of_date(
@@ -575,9 +731,42 @@ pub fn execute_confirmed_month_close_sqlite(
         None => None,
     };
 
-    let existing_by_key = load_receipt_v2_by_intent_key(conn, ctx, &req.confirmation.intent_key)?;
+    conn.execute_batch("SAVEPOINT aifina_mc_confirmed")
+        .map_err(db_err)?;
+    match execute_confirmed_month_close_sqlite_write(
+        conn,
+        ctx,
+        req,
+        book,
+        period,
+        body_digest_raw,
+        verified_budget,
+    ) {
+        Ok(val) => {
+            conn.execute_batch("RELEASE SAVEPOINT aifina_mc_confirmed")
+                .map_err(db_err)?;
+            Ok(val)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT aifina_mc_confirmed; RELEASE SAVEPOINT aifina_mc_confirmed;",
+            );
+            Err(err)
+        }
+    }
+}
+
+fn execute_confirmed_month_close_sqlite_write(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    req: SqliteConfirmedCloseRequest<'_>,
+    book: BookScope,
+    period: String,
+    body_digest_raw: String,
+    verified_budget: Option<VerifiedBudgetRevision>,
+) -> Result<SqliteConfirmedCloseResult, CloseAdmissionRejection> {
+    let org = ctx.org_id.as_str();
     let active_receipt = load_active_v2_receipt(conn, ctx, book, &period)?;
-    let body_digest_raw = req.confirmation.body_digest()?;
     let intent_key = req.confirmation.intent_key.clone();
     let warning_acks_jcs = (!req.confirmation.warning_acknowledgements.is_empty())
         .then(|| canonicalize_jcs_string(&req.confirmation.warning_acknowledgements))
@@ -595,7 +784,7 @@ pub fn execute_confirmed_month_close_sqlite(
         current_policy_version: req.current_policy_version,
         permissions: req.permissions,
         expected_period_epoch: req.expected_period_epoch,
-        existing_by_key: existing_by_key.as_ref(),
+        existing_by_key: None,
         active_receipt: active_receipt.as_ref(),
         confirmed_import_boundary: req.confirmed_import_boundary,
         readiness_input: req.readiness_input,
@@ -810,11 +999,7 @@ pub fn record_late_doc_date_decision(
     ctx: &TenantCtx,
     input: &LateDocDateDecisionInput<'_>,
 ) -> Result<(PrefixedUlid, bool), ProblemDetails> {
-    if conn.is_autocommit() {
-        return Err(db_err(
-            "late-document date decision write requires an active BEGIN IMMEDIATE transaction",
-        ));
-    }
+    crate::adapters::settlement::locks::verify_writer_lock(conn)?;
     let body_digest = ensure_sha256_prefix(input.body_digest);
     let decision_digest = ensure_sha256_prefix(input.decision_digest);
     let existing: Option<(String, String)> = conn
