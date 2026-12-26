@@ -75,6 +75,9 @@ pub(crate) fn data_plane_registers() -> impl Iterator<Item = aifina_schema_gen::
         .chain(aifina_schema_gen::seller_report_tables::tables())
         .chain(aifina_schema_gen::construction_tables::tables())
         .chain(aifina_schema_gen::holding_tables::tables())
+        .chain(std::iter::once(
+            aifina_schema_gen::sibling_basis::basis_table_spec(),
+        ))
         .chain(
             aifina_schema_gen::reghub_tables::tables()
                 .into_iter()

@@ -33,6 +33,7 @@ pub(crate) mod schema_upgrade;
 pub mod settlement;
 pub mod sibling;
 pub mod sibling_basis;
+pub mod sibling_draft_tx;
 /// Signed tax pack storage and upgrades.
 pub mod tax;
 mod temporal;

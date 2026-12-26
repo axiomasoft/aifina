@@ -45,6 +45,17 @@ pub async fn command(
     match pending {
         Dispatch::Complete(receipt) => Ok(receipt),
         Dispatch::Deal => {
+            if payload.get("schemaVersion").and_then(Value::as_str) == Some("2.0") {
+                return super::sibling_draft_tx::dispatch_deal_v2_in_tx(
+                    conn,
+                    ctx,
+                    payload,
+                    idempotency,
+                    now,
+                )
+                .await;
+            }
+            super::sibling_draft_tx::guard_legacy_write(conn, ctx, idempotency).await?;
             let mut repo = super::metadata::Repository {
                 conn,
                 ctx,
