@@ -221,6 +221,14 @@ import {
   type BankStatementImportClient,
 } from '../bank/bankStatementImport';
 import {useBankStatementImportShell} from '../bank/useBankStatementImportShell';
+import {AfPaymentOrderHandoffPanel} from '../bank/AfPaymentOrderHandoffPanel';
+import {
+  httpPaymentOrderHandoffClient,
+  readPaymentOrderHandoffRoute,
+  writePaymentOrderHandoffRoute,
+  type PaymentOrderHandoffClient,
+} from '../bank/paymentOrderHandoff';
+import {usePaymentOrderHandoffShell} from '../bank/usePaymentOrderHandoffShell';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -229,7 +237,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>();
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -317,6 +325,11 @@ const SECTION_LABELS:Record<string,string>={
   sellers:'Площадки',
   statements:'Выписки',
   bank_statements:'Выписки',
+  treasury:'Казначейство',
+  payment_drafts:'Поручения к передаче',
+  requests:'Заявки',
+  calendar:'Календарь',
+  bdds:'БДДС',
   hr_orders:'Кадровые документы',
   timesheets:'Табели',
   payroll_runs:'Расчёт зарплаты',
@@ -2534,6 +2547,7 @@ function lockProtectedView(
     resetHrOrdersState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
+    paymentHandoff.reset(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -3540,6 +3554,21 @@ const bankImport=useBankStatementImportShell({
   getOrgId:()=>activeOrg.value||props.orgId||'',
   getRole:()=>active.value?.role??'',
   getPeriod:()=>activePeriod.value,
+});
+const paymentHandoffActive=computed(()=>
+  (section.value==='treasury' || section.value==='payment_drafts')
+  && Boolean(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')));
+const paymentHandoff=usePaymentOrderHandoffShell({
+  getClient:()=>props.paymentOrderHandoffClient??httpPaymentOrderHandoffClient,
+  getOrgId:()=>activeOrg.value||props.orgId||'',
+  getRole:()=>active.value?.role??'',
+  getPolicyEpoch:()=>{
+    const parsed=Number(String(activePermissionsVersion.value).replace(/\D+/g,''));
+    return Number.isFinite(parsed) && parsed>0 ? parsed : 0;
+  },
+  isAssistantActor:()=>props.isAssistantActor===true,
+  allowDraftHandoff:()=>props.allowDraftHandoff!==false,
+  ...(props.clock?{nowMs:props.clock}:{}),
 });
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
   {code:'RSBU',title:'РСБУ (RSBU)'},
@@ -5118,6 +5147,7 @@ function reset(clearOrgState=false) {
     resetHrOrdersState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
+    paymentHandoff.reset(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -5431,6 +5461,13 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       if(bankRoute.section==='statements'||bankRoute.section==='bank_statements'){
         section.value=bankRoute.section;
         void bankImport.openSection(bankRoute.section,{route:bankRoute});
+      }
+    }
+    if(d.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
+      const handoffRoute=readPaymentOrderHandoffRoute();
+      if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
+        section.value=handoffRoute.section;
+        void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
       }
     }
     if(d.role==='owner'){
@@ -6363,6 +6400,15 @@ function onPopState(event?:PopStateEvent){
       bankImport.reset(false);
     }
   }
+  if(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
+    const handoffRoute=readPaymentOrderHandoffRoute();
+    if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
+      section.value=handoffRoute.section;
+      void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
+    } else if(section.value==='treasury'||section.value==='payment_drafts'){
+      paymentHandoff.reset(false);
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -6579,6 +6625,14 @@ function navigate(name:string) {
   if(name!=='statements' && name!=='bank_statements' && (bankImport.attempt.value||bankImport.receipt.value||bankImport.authDenied.value)){
     bankImport.reset(false);
     writeBankImportRoute({section:'',accountId:'',intentKey:'',view:''},'replace');
+  }
+  if((name==='treasury'||name==='payment_drafts') && active.value?.navSections?.includes(name)){
+    void paymentHandoff.openSection(name,{pushRoute:true});
+    return;
+  }
+  if(name!=='treasury' && name!=='payment_drafts' && (paymentHandoff.state.selectedOrder||paymentHandoff.state.authDenied)){
+    paymentHandoff.reset(false);
+    writePaymentOrderHandoffRoute({section:'',orderId:'',attemptKey:'',tab:'order'},'replace');
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -7314,6 +7368,24 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-back-to-accounts="bankImport.backToAccounts"
           :on-request-access="bankImport.requestAccess"
         />
+        <AfPaymentOrderHandoffPanel
+          v-else-if="page && paymentHandoffActive"
+          :state="paymentHandoff.state"
+          :is-assistant-actor="props.isAssistantActor===true"
+          :allow-draft-handoff="props.allowDraftHandoff!==false"
+          :can-push="paymentHandoff.canPushDraft()"
+          :can-cancel="paymentHandoff.canCancelHandoff()"
+          :narrow="!wide"
+          :on-select-order="id=>void paymentHandoff.selectOrder(id,true)"
+          :on-switch-tab="tab=>paymentHandoff.setTab(tab,true)"
+          :on-push-draft="(k,t)=>void paymentHandoff.pushDraft(k,t)"
+          :on-reconcile="()=>void paymentHandoff.reconcileStatus({status:'NO_RESULT',eventId:'manual-poll-'+Date.now(),observedAtMs:nowEpochMs()})"
+          :on-cancel-attempt="reason=>void paymentHandoff.cancelAttempt(reason)"
+          :on-draft-note-change="paymentHandoff.setDraftNote"
+          :on-narrow-back="paymentHandoff.clearSelectionForNarrowBack"
+          :on-request-access="paymentHandoff.requestAccess"
+          :on-retry-load="()=>void paymentHandoff.openSection(section||'payment_drafts')"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -7431,7 +7503,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
