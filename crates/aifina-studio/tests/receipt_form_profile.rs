@@ -2,13 +2,17 @@
 #![forbid(unsafe_code)]
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-
 use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, SessionId, TenantCtx, TenantId,
+    ActorId, ActorKind, CommandReceiptId, CurrencyCode, Money, OrgId, PrefixedUlid, QtyScaled11,
+    SessionId, TenantCtx, TenantId,
 };
-use aifina_studio::adapters::receipt_profile::{
-    FormProfileKind, ProfileRegistry, RECEIPT_FORM_PROFILE_JSON, resolve_profile,
+use aifina_studio::adapters::{
+    OrderedEditAck, OrderedEditChange, OrderedEditQueue, SubmitStatus,
+    receipt_profile::{
+        FormProfileKind, ProfileRegistry, RECEIPT_FORM_PROFILE_JSON, RECEIPT_POST_COMMAND,
+        RECEIPT_POST_PERMISSION, RECEIPT_POST_RECIPIENT, RECEIPT_READ_PERMISSION, resolve_profile,
+        validate_edit_field,
+    },
 };
 use serde_json::{Value, json};
 
@@ -28,6 +32,10 @@ fn ctx(role: &str) -> TenantCtx {
         operational_unit_id: None,
         scope_attrs: Default::default(),
     }
+}
+
+fn known_handler(key: &str) -> bool {
+    matches!(key, RECEIPT_POST_COMMAND | RECEIPT_POST_RECIPIENT)
 }
 
 #[tokio::test]
@@ -50,7 +58,7 @@ async fn separates_technical_minor_units_field_from_primary_receipt_profile()
         "e954d5d56f88a77e1cfeeaacc66f7d974a630b675aa14fb5fa1e560bc898ca7a"
     );
 
-    // Primary goods receipt declares capabilities and explicit action recipient.
+    // Primary goods receipt declares capabilities and real registered action recipient.
     let receipt = registry
         .active("docs.goods_receipt")
         .expect("receipt profile present");
@@ -62,10 +70,32 @@ async fn separates_technical_minor_units_field_from_primary_receipt_profile()
     assert!(receipt.capabilities.line_id_anchoring);
     assert!(receipt.capabilities.major_unit_input);
     let target = receipt.action_target.as_ref().expect("action target");
-    assert_eq!(target.command, "docs.post_primary");
-    assert_eq!(target.recipient, "command_bus.docs.primary");
-    assert_eq!(target.required_permission, "doc.primary.post");
-    assert_eq!(target.read_permission, "doc.primary.read");
+    assert_eq!(target.command, RECEIPT_POST_COMMAND);
+    assert_eq!(target.recipient, RECEIPT_POST_RECIPIENT);
+    assert_eq!(target.required_permission, RECEIPT_POST_PERMISSION);
+    assert_eq!(target.read_permission, RECEIPT_READ_PERMISSION);
+
+    // Shared field validation contract distinguishes allowed columns from arbitrary keys.
+    assert_eq!(
+        validate_edit_field("docs.goods_receipt", "amount")?,
+        "money"
+    );
+    assert_eq!(validate_edit_field("docs.goods_receipt", "price")?, "money");
+    assert_eq!(
+        validate_edit_field("docs.goods_receipt", "qty")?,
+        "qty_scaled_11"
+    );
+    assert_eq!(
+        validate_edit_field("docs.goods_receipt", "warehouse")?,
+        "ref"
+    );
+    assert_eq!(
+        validate_edit_field("ledger.manual_memo", "amount")?,
+        "money"
+    );
+    assert!(validate_edit_field("docs.goods_receipt", "invented_field").is_err());
+    assert!(validate_edit_field("ledger.manual_memo", "price").is_err());
+    assert!(validate_edit_field("docs.unknown", "amount").is_err());
     Ok(())
 }
 
@@ -90,7 +120,7 @@ async fn distinct_refusal_causes_keep_working_version_and_allow_clean_retry()
             &user,
             "docs.goods_receipt",
             &bad_version,
-            &|_| true,
+            &known_handler,
             &|_| true,
         )
         .await
@@ -109,11 +139,66 @@ async fn distinct_refusal_causes_keep_working_version_and_allow_clean_retry()
     let mut bad_field = base.clone();
     bad_field["root"]["children"][1]["children"][0]["fieldKind"] = json!("unknown_tensor_v3");
     let err = registry
-        .stage_contract(&user, "docs.goods_receipt", &bad_field, &|_| true, &|_| {
-            true
-        })
+        .stage_contract(
+            &user,
+            "docs.goods_receipt",
+            &bad_field,
+            &known_handler,
+            &|_| true,
+        )
         .await
         .expect_err("unknown fieldKind must fail");
+    assert_eq!(err.status, 422);
+    assert_eq!(err.code, "aifina.studio.upgrade_required");
+
+    // 1c. Removing lines_grid from BOTH root AND requiredNodes must still fail (T01-02).
+    let mut truncated_grid = base.clone();
+    truncated_grid["requiredNodes"] = json!(["page_root", "posting_toolbar", "header_form"]);
+    if let Some(children) = truncated_grid["root"]["children"][1]["children"].as_array_mut() {
+        children.retain(|node| node["id"] != "lines_grid");
+    }
+    let err = registry
+        .stage_contract(
+            &user,
+            "docs.goods_receipt",
+            &truncated_grid,
+            &known_handler,
+            &|_| true,
+        )
+        .await
+        .expect_err("removing lines_grid together with its declaration must fail");
+    assert_eq!(err.status, 422);
+    assert_eq!(err.code, "aifina.studio.upgrade_required");
+
+    // 1d. Downgrading primary receipt capabilities to preview-only must fail (T01-02).
+    let mut downgraded = base.clone();
+    downgraded["capabilities"]["draftPreviewOnly"] = json!(true);
+    let err = registry
+        .stage_contract(
+            &user,
+            "docs.goods_receipt",
+            &downgraded,
+            &known_handler,
+            &|_| true,
+        )
+        .await
+        .expect_err("downgraded capabilities must fail");
+    assert_eq!(err.status, 422);
+    assert_eq!(err.code, "aifina.studio.upgrade_required");
+
+    // 1e. Weakening actionTarget.requiredPermission or recipient must fail (T01-01/T01-02).
+    let mut spoofed_target = base.clone();
+    spoofed_target["actionTarget"]["recipient"] = json!("command_bus.docs.primary");
+    let err = registry
+        .stage_contract(
+            &user,
+            "docs.goods_receipt",
+            &spoofed_target,
+            &|_| true,
+            &|_| true,
+        )
+        .await
+        .expect_err("unregistered recipient must fail");
     assert_eq!(err.status, 422);
     assert_eq!(err.code, "aifina.studio.upgrade_required");
 
@@ -131,7 +216,7 @@ async fn distinct_refusal_causes_keep_working_version_and_allow_clean_retry()
             .contains("not connected")
     );
 
-    // 3. Denied permission -> 403 permission_denied with safe support reference and no data leak.
+    // 3a. Denied read permission -> 403 permission_denied with safe support ref and no data leak.
     let mut with_sensitive = base.clone();
     with_sensitive["title"] = json!("SECRET_SUPPLIER_999999");
     let err = registry
@@ -139,11 +224,11 @@ async fn distinct_refusal_causes_keep_working_version_and_allow_clean_retry()
             &user,
             "docs.goods_receipt",
             &with_sensitive,
-            &|_| true,
+            &known_handler,
             &|_| false,
         )
         .await
-        .expect_err("denied permission must fail");
+        .expect_err("denied read permission must fail");
     assert_eq!(err.status, 403);
     assert_eq!(err.code, "aifina.auth.permission_denied");
     assert_eq!(
@@ -152,10 +237,32 @@ async fn distinct_refusal_causes_keep_working_version_and_allow_clean_retry()
     );
     let serialized = serde_json::to_string(&err)?;
     assert!(!serialized.contains("SECRET_SUPPLIER_999999"));
-    assert!(!serialized.contains("docs.post_primary"));
-    assert!(!serialized.contains("command_bus.docs.primary"));
+    assert!(!serialized.contains(RECEIPT_POST_COMMAND));
+    assert!(!serialized.contains(RECEIPT_POST_RECIPIENT));
 
-    // Working version stayed untouched and all 4 rejected candidates are preserved for rollback inspection.
+    // 3b. Granted read permission + denied doc.primary.post -> 403 with zero data leak (T01-01).
+    let err = registry
+        .stage_contract(
+            &user,
+            "docs.goods_receipt",
+            &with_sensitive,
+            &known_handler,
+            &|perm| perm == RECEIPT_READ_PERMISSION,
+        )
+        .await
+        .expect_err("granted read without doc.primary.post must deny posting profile");
+    assert_eq!(err.status, 403);
+    assert_eq!(err.code, "aifina.auth.permission_denied");
+    assert_eq!(
+        err.decision_ref.as_deref(),
+        Some(user.correlation_id.as_str())
+    );
+    let serialized = serde_json::to_string(&err)?;
+    assert!(!serialized.contains("SECRET_SUPPLIER_999999"));
+    assert!(!serialized.contains(RECEIPT_POST_COMMAND));
+    assert!(!serialized.contains(RECEIPT_POST_RECIPIENT));
+
+    // Working version stayed untouched and all 8 rejected candidates are preserved for rollback audit.
     assert_eq!(
         registry
             .active("docs.goods_receipt")
@@ -164,58 +271,141 @@ async fn distinct_refusal_causes_keep_working_version_and_allow_clean_retry()
             .schema_sha256,
         initial_sha
     );
-    assert_eq!(registry.rejected().len(), 4);
+    assert_eq!(registry.rejected().len(), 8);
 
-    // Retry with valid version, connected handler, and granted permission succeeds.
+    // Retry with valid version, connected real handler, and both permissions succeeds.
     let retried = registry
-        .stage_contract(&user, "docs.goods_receipt", &base, &|_| true, &|_| true)
+        .stage_contract(
+            &user,
+            "docs.goods_receipt",
+            &base,
+            &known_handler,
+            &|perm| matches!(perm, RECEIPT_READ_PERMISSION | RECEIPT_POST_PERMISSION),
+        )
         .await?;
     assert_eq!(retried.document.schema_sha256, initial_sha);
     assert_eq!(
         retried.action_target.as_ref().expect("target").recipient,
-        "command_bus.docs.primary"
+        RECEIPT_POST_RECIPIENT
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn control_pair_documents_share_profile_without_cross_key_leakage()
+async fn control_pair_through_consumer_retains_working_version_on_refusal_and_rollback()
 -> Result<(), Box<dyn std::error::Error>> {
     let user = ctx("chief_accountant");
-    let profile = resolve_profile(&user, "docs.goods_receipt", None, &|_| true, &|_| true).await?;
-    assert_eq!(profile.form_kind, FormProfileKind::PrimaryReceiptDocument);
+    let mut registry = ProfileRegistry::with_builtins(&user).await?;
+    let active_profile = registry
+        .active("docs.goods_receipt")
+        .expect("active receipt profile")
+        .clone();
+    assert_eq!(
+        active_profile.form_kind,
+        FormProfileKind::PrimaryReceiptDocument
+    );
+    let initial_sha = active_profile.document.schema_sha256.clone();
 
+    // Consumer binds two distinct document instances to the resolved profile.
     let doc_a = PrefixedUlid::from_parts("doc", 1, 0, 1)?;
     let doc_b = PrefixedUlid::from_parts("doc", 1, 0, 2)?;
-    let a1 = PrefixedUlid::from_parts("row", 1, 0, 101)?;
     let a2 = PrefixedUlid::from_parts("row", 1, 0, 102)?;
-    let b1 = PrefixedUlid::from_parts("row", 1, 0, 201)?;
     let b2 = PrefixedUlid::from_parts("row", 1, 0, 202)?;
+    let rub = |minor: i64| Money::new(minor, CurrencyCode::RUB);
 
-    let mut store: BTreeMap<PrefixedUlid, BTreeMap<PrefixedUlid, i64>> = BTreeMap::from([
-        (
-            doc_a.clone(),
-            BTreeMap::from([(a1.clone(), 10_000), (a2.clone(), 24_000)]),
-        ),
-        (
-            doc_b.clone(),
-            BTreeMap::from([(b1.clone(), 700), (b2.clone(), 800)]),
-        ),
-    ]);
+    let mut consumer_a = OrderedEditQueue::new(
+        doc_a.clone(),
+        a2.clone(),
+        1,
+        1,
+        QtyScaled11(100_000_000_000),
+        rub(24_000)?,
+    )
+    .map_err(|e| e.detail)?;
+    let consumer_b = OrderedEditQueue::new(
+        doc_b.clone(),
+        b2.clone(),
+        1,
+        1,
+        QtyScaled11(100_000_000_000),
+        rub(800)?,
+    )
+    .map_err(|e| e.detail)?;
 
-    // Edit doc_a row a2 and confirm doc_b remains untouched when re-read by identifiers.
-    *store
-        .get_mut(&doc_a)
-        .expect("doc_a")
-        .get_mut(&a2)
-        .expect("a2") = 24_050;
-    assert_eq!(store[&doc_a][&a1], 10_000);
-    assert_eq!(store[&doc_a][&a2], 24_050);
-    assert_eq!(store[&doc_b][&b1], 700);
-    assert_eq!(store[&doc_b][&b2], 800);
+    // Edit doc A row a2 -> 240.50 RUB through the consumer while validating field via contract.
+    assert_eq!(
+        validate_edit_field(&active_profile.form_key, "price")?,
+        "money"
+    );
+    let op1 = PrefixedUlid::from_parts("cmd", 1, 0, 1)?;
+    let dispatch = match consumer_a
+        .submit(op1.clone(), OrderedEditChange::Price(rub(24_050)?))
+        .map_err(|e| e.detail)?
+    {
+        SubmitStatus::Dispatched(d) => d,
+        other => panic!("expected Dispatched, got {other:?}"),
+    };
+    consumer_a
+        .confirm_in_flight(OrderedEditAck {
+            attempt_key: op1,
+            base_revision: dispatch.expected_revision,
+            applied_revision: dispatch.expected_revision + 1,
+            recalc_gen: dispatch.recalc_gen,
+            change: dispatch.change,
+        })
+        .map_err(|e| e.detail)?;
+
+    // Attempt incompatible upgrades, missing handler, and denied posting on the active consumer.
+    let base: Value = serde_json::from_str(RECEIPT_FORM_PROFILE_JSON)?;
+    let mut bad = base.clone();
+    bad["root"]["children"][1]["children"][0]["fieldKind"] = json!("future_kind_v9");
+    assert_eq!(
+        registry
+            .stage_contract(&user, "docs.goods_receipt", &bad, &known_handler, &|_| true)
+            .await
+            .expect_err("unknown component")
+            .status,
+        422
+    );
+    assert_eq!(
+        registry
+            .stage_contract(&user, "docs.goods_receipt", &base, &|_| false, &|_| true)
+            .await
+            .expect_err("missing handler")
+            .status,
+        501
+    );
+    assert_eq!(
+        registry
+            .stage_contract(
+                &user,
+                "docs.goods_receipt",
+                &base,
+                &known_handler,
+                &|perm| perm == RECEIPT_READ_PERMISSION,
+            )
+            .await
+            .expect_err("denied post")
+            .status,
+        403
+    );
+
+    // Consumer retains working version SHA and re-reads both documents cleanly by identifiers.
+    let retained = registry
+        .active("docs.goods_receipt")
+        .expect("retained profile");
+    assert_eq!(retained.document.schema_sha256, initial_sha);
+    let snap_a = consumer_a.snapshot();
+    let snap_b = consumer_b.snapshot();
+    assert_eq!((snap_a.document_id, snap_a.row_id), (doc_a, a2));
+    assert_eq!(snap_a.price, rub(24_050)?);
+    assert_eq!(snap_a.line_total, rub(24_050)?);
+    assert_eq!((snap_b.document_id, snap_b.row_id), (doc_b, b2));
+    assert_eq!(snap_b.price, rub(800)?);
+    assert_eq!(snap_b.line_total, rub(800)?);
 
     // Reject an unknown schema key with 404.
-    let unknown = resolve_profile(&user, "docs.missing", None, &|_| true, &|_| true)
+    let unknown = resolve_profile(&user, "docs.missing", None, &known_handler, &|_| true)
         .await
         .expect_err("unknown schema");
     assert_eq!(unknown.status, 404);
