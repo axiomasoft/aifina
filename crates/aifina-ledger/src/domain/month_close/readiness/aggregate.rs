@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use aifina_core::ProblemDetails;
+use aifina_core::{ProblemDetails, jcs_sha256_hex};
 use serde::{Deserialize, Serialize};
 
 use super::batches::{PostingBatchPort, evaluate_batch_readiness};
@@ -249,6 +249,54 @@ fn record_boundary_date_drift(
     }
 }
 
+fn source_error_provider(source: &str) -> ReadinessProviderKind {
+    match source {
+        "DocumentDrafts" => ReadinessProviderKind::DocumentDrafts,
+        "SubledgerImport" => ReadinessProviderKind::SubledgerImport,
+        "ShiftHandover" => ReadinessProviderKind::ShiftHandover,
+        "PostingBatch" => ReadinessProviderKind::PostingBatch,
+        "OriginalMatching" => ReadinessProviderKind::OriginalMatching,
+        "ExternalExchange" => ReadinessProviderKind::ExternalExchange,
+        _ => ReadinessProviderKind::LedgerPrecheck,
+    }
+}
+
+fn push_blocking_source_error_exceptions(
+    source_errors: &[ReadinessSourceError],
+    readonly_legacy_findings: &[ReadOnlyLegacyFinding],
+    exceptions: &mut Vec<ReadinessException>,
+) -> Result<(), ProblemDetails> {
+    for (i, err) in source_errors.iter().enumerate() {
+        if !err.blocks_close {
+            continue;
+        }
+        let note = if err.reason_code == LEGACY_FINDING_ORIGIN_UNKNOWN {
+            let legacy_digest = jcs_sha256_hex(&readonly_legacy_findings).map_err(|e| {
+                month_close_err("aifina.ledger.readiness_digest_failed", e.to_string(), 500)
+            })?;
+            format!(
+                "legacy v1 findings require fresh v2 check (count={}, sha256={legacy_digest})",
+                readonly_legacy_findings.len()
+            )
+        } else {
+            format!("source error `{}` blocks close", err.reason_code)
+        };
+        exceptions.push(ReadinessException {
+            exception_id: format!("source-err-{i}-{}", err.reason_code),
+            provider: source_error_provider(&err.source),
+            severity: PrecheckSeverity::Blocking,
+            code: err.reason_code.clone(),
+            object_ref: err.source.clone(),
+            assignee_role: err.assignee_role.clone(),
+            case_ref: None,
+            finding_ref: None,
+            status: ExceptionStatus::Open,
+            resolution_note: Some(note),
+        });
+    }
+    Ok(())
+}
+
 /// Evaluates read-only month-close readiness across `J02` and applicable `J04` providers.
 ///
 /// Guarantees:
@@ -267,6 +315,16 @@ pub fn aggregate_month_close_readiness(
             "aifina.auth.permission_denied",
             "ERR_READINESS_VIEW_DENIED",
             403,
+        ));
+    }
+    if input.ledger_precheck.posting_period != input.posting_period {
+        return Err(month_close_err(
+            "aifina.ledger.readiness_context_mismatch",
+            format!(
+                "ledger precheck period `{}` does not match requested period `{}`",
+                input.ledger_precheck.posting_period, input.posting_period
+            ),
+            409,
         ));
     }
 
@@ -514,6 +572,11 @@ pub fn aggregate_month_close_readiness(
     );
 
     exceptions.extend(input.extra_exceptions);
+    push_blocking_source_error_exceptions(
+        &source_errors,
+        &readonly_legacy_findings,
+        &mut exceptions,
+    )?;
 
     let mut readiness = evaluate_readiness(
         input.org_id,
@@ -527,16 +590,22 @@ pub fn aggregate_month_close_readiness(
         input.permissions,
     )?;
 
-    if source_errors.iter().any(|e| e.blocks_close) || !readonly_legacy_findings.is_empty() {
+    let has_blocking_source_error = source_errors.iter().any(|e| e.blocks_close);
+    let has_refresh_required = source_errors.iter().any(|e| e.refresh_required);
+    let has_readonly_legacy = !readonly_legacy_findings.is_empty();
+    if has_blocking_source_error || has_refresh_required || has_readonly_legacy {
         readiness.can_execute_close = false;
         readiness
             .allowed_actions
             .retain(|a| *a != ReadinessAction::RunMonthClose);
     }
-    if source_errors.iter().any(|e| e.refresh_required) || !readonly_legacy_findings.is_empty() {
+    if has_blocking_source_error || has_readonly_legacy {
+        readiness.all_required_complete = false;
+    }
+    if has_refresh_required || has_readonly_legacy {
         readiness.refresh_required = true;
     }
-    if !readonly_legacy_findings.is_empty() {
+    if has_readonly_legacy {
         readiness.origin_confirmed = false;
     }
 

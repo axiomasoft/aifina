@@ -4,11 +4,17 @@
 //! checks, all six `J04b..g` source ports, and `J05a` confirmation/receipt guards across
 //! `Z157`, `Z158`, `Z159`, `Z160`, repeated reads, rollback JCS preservation, and second amounts.
 
+#[path = "support/month_close_policy.rs"]
+mod close_policy;
+#[path = "month_close_admission/mem_repo.rs"]
+mod mem_repo;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use aifina_core::{BusinessDate, CurrencyCode, PrefixedUlid, ProblemDetails, WireMoney};
 use aifina_ledger::adapters::month_close::evaluate_preflight_readiness;
+use aifina_ledger::application::month_close_dag::MonthCloseDagOrchestrator;
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::month_close::CloseRunStatus;
 use aifina_ledger::domain::month_close::consent::{
@@ -49,12 +55,14 @@ use aifina_ledger::domain::month_close::readiness::shifts::{
     ShiftHandoverPage, ShiftHandoverPort, ShiftPointKey, ShiftTransition,
 };
 use aifina_ledger::domain::month_close::readiness::{
-    ExceptionStatus, FOREIGN_ORG_RESPONSE_DROPPED, LEGACY_FINDING_ORIGIN_UNKNOWN,
-    MandatorySourcePorts, ProviderState, ReadinessAction, ReadinessAggregationInput,
-    ReadinessException, ReadinessPermissions, ReadinessProviderKind, ReadinessSourceError,
-    WarningAcknowledgement, apply_warning_acknowledgement,
+    BOUNDARY_DATE_MISMATCH, ExceptionStatus, FOREIGN_ORG_RESPONSE_DROPPED,
+    LEGACY_FINDING_ORIGIN_UNKNOWN, MandatorySourcePorts, ProviderState, ReadinessAction,
+    ReadinessAggregationInput, ReadinessException, ReadinessPermissions, ReadinessProviderKind,
+    ReadinessSourceError, WarningAcknowledgement, apply_warning_acknowledgement,
+    validate_readiness_v2,
 };
 use aifina_ledger::ports::month_close::CloseRunOutcomeKind;
+use mem_repo::{MemCloseRepo, block_ready};
 
 const ORG_A: &str = "org_01JTESTA";
 const ORG_B: &str = "org_01JTESTB";
@@ -1135,4 +1143,539 @@ fn z160_persona_separation_policy_drift_warning_ack_repeated_reads_and_j05a_guar
     let replayed = read_stored_receipt(&prior_receipt, ORG_A, cfo_perms()).expect("read receipt");
     assert!(replayed.replayed_without_new_run);
     assert!(start.elapsed().as_secs_f64() < 5.0);
+}
+
+fn mc36_warning() -> ReadinessException {
+    ReadinessException {
+        exception_id: "warn-mc36".to_owned(),
+        provider: ReadinessProviderKind::LedgerPrecheck,
+        severity: PrecheckSeverity::Warning,
+        code: "MC-36".to_owned(),
+        object_ref: PERIOD.to_owned(),
+        assignee_role: "chief_accountant".to_owned(),
+        case_ref: Some("ledger.precheck.mc36".to_owned()),
+        finding_ref: None,
+        status: ExceptionStatus::Open,
+        resolution_note: Some("minor presentation note".to_owned()),
+    }
+}
+
+fn make_close_cmd(digest: String, intent_key: &str) -> CloseConfirmationV2 {
+    CloseConfirmationV2 {
+        schema_version: CLOSE_CONSENT_SCHEMA_V2.to_owned(),
+        intent_key: intent_key.to_owned(),
+        org_id: ORG_A.to_owned(),
+        actor_id: "usr_cfo".to_owned(),
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD.to_owned(),
+        functional_currency: CurrencyCode::RUB,
+        is_year_reformation: false,
+        expected_policy_version: "p7".to_owned(),
+        expected_predecessor_run_id: None,
+        budget: BudgetSliceRef {
+            budget_version: "v1".to_owned(),
+            plan_amount: WireMoney {
+                currency: CurrencyCode::RUB,
+                minor: 10_000_000,
+            },
+            actual_amount: WireMoney {
+                currency: CurrencyCode::RUB,
+                minor: 6_000_000,
+            },
+        },
+        readiness_snapshot_digest: digest,
+        financial_fingerprint: "f".repeat(64),
+        warning_acknowledgements: Vec::new(),
+        audit_reason: Some("attempt blocked close".to_owned()),
+    }
+}
+
+#[test]
+fn blocking_source_errors_and_legacy_findings_prevent_ack_bypass_and_bind_digest() {
+    let clean = PrecheckAuditEngine::evaluate(PERIOD, end_date(), 2, &PrecheckFacts::default());
+
+    // 1. Mismatched ledger_precheck.posting_period must fail closed with 409.
+    let wrong_period = PrecheckAuditEngine::evaluate(
+        "2026-11",
+        BusinessDate::new(2026, 11, 30).expect("valid date"),
+        2,
+        &PrecheckFacts::default(),
+    );
+    let period_err = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: wrong_period,
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: None,
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: Vec::new(),
+        permissions: full_operator_perms(),
+    })
+    .expect_err("mismatched precheck period must be rejected");
+    assert_eq!(period_err.status, 409);
+
+    let baseline = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: None,
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("baseline clean + MC-36");
+
+    let assert_ack_cannot_bypass =
+        |mut out: aifina_ledger::domain::month_close::readiness::AggregatedMonthCloseReadiness,
+         expected_code: &str,
+         label: &str| {
+            assert!(
+                !out.readiness.all_required_complete,
+                "{label}: all_required_complete must be false"
+            );
+            assert!(
+                !out.readiness.can_execute_close,
+                "{label}: can_execute_close must be false"
+            );
+            assert!(
+                !out.readiness
+                    .allowed_actions
+                    .contains(&ReadinessAction::RunMonthClose),
+                "{label}: RunMonthClose must be withheld"
+            );
+            assert_ne!(
+                out.readiness.snapshot_digest, baseline.readiness.snapshot_digest,
+                "{label}: snapshot_digest must bind source error/legacy state"
+            );
+
+            let blocking_exc_id = out
+                .readiness
+                .exceptions
+                .iter()
+                .find(|e| e.code == expected_code && e.severity == PrecheckSeverity::Blocking)
+                .unwrap_or_else(|| panic!("{label}: missing blocking exception {expected_code}"))
+                .exception_id
+                .clone();
+            let snapshot_digest = out.readiness.snapshot_digest.clone();
+            let waive_err = apply_warning_acknowledgement(
+                &mut out.readiness,
+                WarningAcknowledgement {
+                    exception_id: blocking_exc_id,
+                    author_id: "usr_chief".to_owned(),
+                    policy_version: "p7".to_owned(),
+                    snapshot_digest: snapshot_digest.clone(),
+                    reason: "attempt waive blocking source error".to_owned(),
+                    recorded_at_ms: EVAL_AT_MS,
+                },
+                full_operator_perms(),
+            )
+            .expect_err("cannot waive blocking source error");
+            assert_eq!(waive_err.status, 409, "{label}: waive must return 409");
+
+            // Acknowledging MC-36 must NOT flip can_execute_close to true.
+            apply_warning_acknowledgement(
+                &mut out.readiness,
+                WarningAcknowledgement {
+                    exception_id: "warn-mc36".to_owned(),
+                    author_id: "usr_chief".to_owned(),
+                    policy_version: "p7".to_owned(),
+                    snapshot_digest,
+                    reason: "reviewed warning note".to_owned(),
+                    recorded_at_ms: EVAL_AT_MS,
+                },
+                full_operator_perms(),
+            )
+            .expect("ack MC-36 allowed");
+            assert!(!out.readiness.all_required_complete, "{label}: post-ack");
+            assert!(!out.readiness.can_execute_close, "{label}: post-ack");
+            assert!(
+                !out.readiness
+                    .allowed_actions
+                    .contains(&ReadinessAction::RunMonthClose),
+                "{label}: post-ack action"
+            );
+            validate_readiness_v2(&out.readiness, ORG_A, "RSBU", PERIOD)
+                .expect("readiness digest remains valid after warning ack");
+
+            let reject = validate_close_confirmation(
+                &make_close_cmd(out.readiness.snapshot_digest.clone(), label),
+                &out.readiness,
+                ORG_A,
+                "usr_cfo",
+                "p7",
+                full_operator_perms(),
+                None,
+                None,
+                None,
+            )
+            .expect_err("J05a must reject close confirmation with 409");
+            assert_eq!(reject.status, 409, "{label}: J05a confirm must return 409");
+            out.readiness.snapshot_digest
+        };
+
+    // 2A. copilot_source_error with blocks_close=true and refresh_required=false.
+    let err_a = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: Some(ReadinessSourceError {
+            source: "analytics_copilot".to_owned(),
+            reason_code: "copilot_tax_inputs_missing".to_owned(),
+            refresh_required: false,
+            blocks_close: true,
+            assignee_role: "chief_accountant".to_owned(),
+        }),
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("copilot error A");
+    let digest_a = assert_ack_cannot_bypass(err_a, "copilot_tax_inputs_missing", "copilot-a");
+
+    let err_b = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: Some(ReadinessSourceError {
+            source: "analytics_copilot".to_owned(),
+            reason_code: "copilot_timeout".to_owned(),
+            refresh_required: false,
+            blocks_close: true,
+            assignee_role: "chief_accountant".to_owned(),
+        }),
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("copilot error B");
+    let digest_b = assert_ack_cannot_bypass(err_b, "copilot_timeout", "copilot-b");
+    assert_ne!(
+        digest_a, digest_b,
+        "changing source error must change snapshot_digest"
+    );
+
+    // 2B. FOREIGN_ORG_RESPONSE_DROPPED (without leaking foreign org or object ID).
+    let foreign = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: vec![FindingReferenceV2 {
+            schema_version: FINDING_REF_SCHEMA_V2.to_owned(),
+            origin: FindingOriginKey {
+                org_id: ORG_B.to_owned(),
+                book_code: "RSBU".to_owned(),
+                posting_period: PERIOD.to_owned(),
+                check_version: "cop-v1".to_owned(),
+                catalog: COPILOT_ANALYTICS_CATALOG.to_owned(),
+                revision: COPILOT_ANALYTICS_REVISION.to_owned(),
+                source_code: "MC-07".to_owned(),
+                object_kind: "party".to_owned(),
+                object_id: "pty_FOREIGN_SECRET".to_owned(),
+            },
+            translation: None,
+            severity: PrecheckSeverity::Blocking,
+            source: FindingSourceKind::CopilotPredicate,
+            action_route: "ledger.ar.advances".to_owned(),
+        }],
+        copilot_source_error: None,
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("foreign org dropped");
+    let foreign_json = serde_json::to_string(&foreign).expect("serialize foreign");
+    assert!(!foreign_json.contains("pty_FOREIGN_SECRET"));
+    assert!(!foreign_json.contains(ORG_B));
+    assert_ack_cannot_bypass(foreign, FOREIGN_ORG_RESPONSE_DROPPED, "foreign-org");
+
+    // 2C. unknown_finding_catalog.
+    let unknown_rev = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: vec![FindingReferenceV2 {
+            schema_version: FINDING_REF_SCHEMA_V2.to_owned(),
+            origin: FindingOriginKey {
+                org_id: ORG_A.to_owned(),
+                book_code: "RSBU".to_owned(),
+                posting_period: PERIOD.to_owned(),
+                check_version: "cop-v99".to_owned(),
+                catalog: LEDGER_PRECHECK_CATALOG.to_owned(),
+                revision: "mc-unknown-r99".to_owned(),
+                source_code: "MC-01".to_owned(),
+                object_kind: "account".to_owned(),
+                object_id: "C".to_owned(),
+            },
+            translation: None,
+            severity: PrecheckSeverity::Blocking,
+            source: FindingSourceKind::LedgerPrecheck,
+            action_route: "ledger.account.entries".to_owned(),
+        }],
+        copilot_source_error: None,
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("unknown catalog");
+    assert_ack_cannot_bypass(
+        unknown_rev,
+        "aifina.ledger.unknown_finding_catalog",
+        "unknown-rev",
+    );
+
+    // 2D. BOUNDARY_DATE_MISMATCH on required provider.
+    let drifted_drafts = StubDrafts(
+        DraftQueuePage {
+            items: Vec::new(),
+            next_cursor: None,
+            watermark: "d-old".to_owned(),
+            snapshot_version: "S1".to_owned(),
+            expected_total: Some(0),
+            as_of_date: "2026-12-30".to_owned(),
+        },
+        AtomicU64::new(0),
+    );
+    let required_drafts = [ReadinessProviderKind::DocumentDrafts];
+    let boundary_drift = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: None,
+        legacy_unversioned_findings: Vec::new(),
+        sources: MandatorySourcePorts {
+            required_external_providers: &required_drafts,
+            max_pages: 4,
+            evaluated_at_ms: EVAL_AT_MS,
+            max_receipt_age_secs: MAX_AGE_SECS,
+            drafts: Some(&drifted_drafts),
+            ..Default::default()
+        },
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("boundary drift");
+    assert_ack_cannot_bypass(boundary_drift, BOUNDARY_DATE_MISMATCH, "boundary-drift");
+
+    // 2E. legacy_unversioned_findings (and varying them changes snapshot_digest).
+    let legacy_1 = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean.clone(),
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: None,
+        legacy_unversioned_findings: vec![PrecheckFinding {
+            rule_code: "MC-01".to_owned(),
+            severity: PrecheckSeverity::Blocking,
+            object_ref: "C".to_owned(),
+            message: "legacy finding 1".to_owned(),
+            finding_ref: None,
+        }],
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("legacy 1");
+    assert!(!legacy_1.readiness.origin_confirmed);
+    let legacy_digest_1 =
+        assert_ack_cannot_bypass(legacy_1, LEGACY_FINDING_ORIGIN_UNKNOWN, "legacy-1");
+
+    let legacy_2 = evaluate_preflight_readiness(ReadinessAggregationInput {
+        org_id: ORG_A,
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD,
+        policy_version: "p7",
+        snapshot_version: "S1",
+        as_of_date: AS_OF,
+        ledger_precheck: clean,
+        include_copilot_translation: true,
+        copilot_findings: Vec::new(),
+        copilot_source_error: None,
+        legacy_unversioned_findings: vec![
+            PrecheckFinding {
+                rule_code: "MC-01".to_owned(),
+                severity: PrecheckSeverity::Blocking,
+                object_ref: "C".to_owned(),
+                message: "legacy finding 1".to_owned(),
+                finding_ref: None,
+            },
+            PrecheckFinding {
+                rule_code: "MC-02".to_owned(),
+                severity: PrecheckSeverity::Blocking,
+                object_ref: "D".to_owned(),
+                message: "legacy finding 2".to_owned(),
+                finding_ref: None,
+            },
+        ],
+        sources: MandatorySourcePorts::default(),
+        acknowledgements: Vec::new(),
+        extra_exceptions: vec![mc36_warning()],
+        permissions: full_operator_perms(),
+    })
+    .expect("legacy 2");
+    let legacy_digest_2 =
+        assert_ack_cannot_bypass(legacy_2, LEGACY_FINDING_ORIGIN_UNKNOWN, "legacy-2");
+    assert_ne!(
+        legacy_digest_1, legacy_digest_2,
+        "changing readonly_legacy_findings must change snapshot_digest"
+    );
+}
+
+#[test]
+fn readiness_readonly_enforces_403_before_preflight_and_repeats_without_side_effects() {
+    let mut repo = MemCloseRepo::new(close_policy::policy(), 900_000);
+    let empty_precheck =
+        PrecheckAuditEngine::evaluate(PERIOD, end_date(), 2, &PrecheckFacts::default());
+
+    // Passing an invalid period with can_view=false must return 403 BEFORE preflight runs (which would return 422).
+    let denied = block_ready(
+        MonthCloseDagOrchestrator::new(&mut repo).readiness_readonly(ReadinessAggregationInput {
+            org_id: ORG_A,
+            book_code: BookScope::Rsbu,
+            posting_period: "INVALID",
+            policy_version: "p7",
+            snapshot_version: "S1",
+            as_of_date: AS_OF,
+            ledger_precheck: empty_precheck.clone(),
+            include_copilot_translation: true,
+            copilot_findings: Vec::new(),
+            copilot_source_error: None,
+            legacy_unversioned_findings: Vec::new(),
+            sources: MandatorySourcePorts::default(),
+            acknowledgements: Vec::new(),
+            extra_exceptions: Vec::new(),
+            permissions: ReadinessPermissions::from_abilities(&[]),
+        }),
+    )
+    .expect_err("must deny 403 before preflight");
+    assert_eq!(denied.status, 403);
+    assert_eq!(denied.detail, "ERR_READINESS_VIEW_DENIED");
+    assert_eq!(repo.dag_admit_count, 0);
+    assert!(repo.runs.is_empty());
+    assert!(repo.groups.is_empty());
+
+    // With can_view=true, preflight IS reached and rejects the invalid period with 422.
+    let bad_period = block_ready(
+        MonthCloseDagOrchestrator::new(&mut repo).readiness_readonly(ReadinessAggregationInput {
+            org_id: ORG_A,
+            book_code: BookScope::Rsbu,
+            posting_period: "INVALID",
+            policy_version: "p7",
+            snapshot_version: "S1",
+            as_of_date: AS_OF,
+            ledger_precheck: empty_precheck.clone(),
+            include_copilot_translation: true,
+            copilot_findings: Vec::new(),
+            copilot_source_error: None,
+            legacy_unversioned_findings: Vec::new(),
+            sources: MandatorySourcePorts::default(),
+            acknowledgements: Vec::new(),
+            extra_exceptions: Vec::new(),
+            permissions: chief_accountant_perms(),
+        }),
+    )
+    .expect_err("preflight must reject invalid period");
+    assert_eq!(bad_period.status, 422);
+
+    // Three repeated reads over valid period produce identical digest with 0 DAG launches and 0 writes.
+    let fp_before = repo.compute_live_fingerprint(BookScope::Rsbu, PERIOD);
+    assert_eq!(repo.total_sealed_entries(), 0);
+    let mut prev_digest = None;
+    for _ in 0..3 {
+        let out = block_ready(
+            MonthCloseDagOrchestrator::new(&mut repo).readiness_readonly(
+                ReadinessAggregationInput {
+                    org_id: ORG_A,
+                    book_code: BookScope::Rsbu,
+                    posting_period: PERIOD,
+                    policy_version: "p7",
+                    snapshot_version: "S1",
+                    as_of_date: AS_OF,
+                    ledger_precheck: empty_precheck.clone(),
+                    include_copilot_translation: true,
+                    copilot_findings: Vec::new(),
+                    copilot_source_error: None,
+                    legacy_unversioned_findings: Vec::new(),
+                    sources: MandatorySourcePorts::default(),
+                    acknowledgements: Vec::new(),
+                    extra_exceptions: vec![mc36_warning()],
+                    permissions: chief_accountant_perms(),
+                },
+            ),
+        )
+        .expect("readiness_readonly");
+        assert!(!out.dag_executed);
+        assert!(!out.exceptions_auto_approved);
+        assert!(out.readiness.acknowledgements.is_empty());
+        assert_eq!(out.readiness.exceptions[0].status, ExceptionStatus::Open);
+        assert_eq!(repo.dag_admit_count, 0);
+        assert!(repo.runs.is_empty());
+        assert!(repo.groups.is_empty());
+        assert_eq!(repo.total_sealed_entries(), 0);
+        assert_eq!(
+            repo.compute_live_fingerprint(BookScope::Rsbu, PERIOD),
+            fp_before
+        );
+        if let Some(d) = &prev_digest {
+            assert_eq!(&out.readiness.snapshot_digest, d);
+        }
+        prev_digest = Some(out.readiness.snapshot_digest);
+    }
 }

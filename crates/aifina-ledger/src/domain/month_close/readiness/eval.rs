@@ -262,6 +262,7 @@ pub fn apply_warning_acknowledgement(
         .any(|p| matches!(p.state, ProviderState::UnknownOutcome { .. }));
     report.can_execute_close = report.all_required_complete
         && !report.refresh_required
+        && report.origin_confirmed
         && !has_blocking_exc
         && !has_open_warn
         && !has_blocking_provider;
