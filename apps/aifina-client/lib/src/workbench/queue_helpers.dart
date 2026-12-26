@@ -385,12 +385,14 @@ bool matchesExpectedOrg(PersonaJson source, String? expectedOrgId) {
   if (expected.isEmpty) return true;
   final actual = source['orgId'];
   if (actual is String && actual.isNotEmpty && actual != expected) return false;
-  final drafts = source['drafts'];
-  if (drafts is List<Object?>) {
-    for (final item in drafts) {
-      if (item is PersonaJson) {
-        final draftOrg = item['orgId'];
-        if (draftOrg is String && draftOrg.isNotEmpty && draftOrg != expected) return false;
+  for (final listKey in const ['drafts', 'items']) {
+    final list = source[listKey];
+    if (list is List<Object?>) {
+      for (final item in list) {
+        if (item is PersonaJson) {
+          final itemOrg = item['orgId'];
+          if (itemOrg is String && itemOrg.isNotEmpty && itemOrg != expected) return false;
+        }
       }
     }
   }
@@ -520,10 +522,17 @@ JournalLookupResult parseJournalLookupResponse(
   final hasIdemp = rawIdemp != null && (rawIdemp is! String || rawIdemp.trim().isNotEmpty);
   var verifiedReceiptId = '';
   if (hasReceipt || hasIdemp) {
+    final normalizedAttemptCmd =
+        attemptKey.startsWith('post-') && _kCmdReceiptRe.hasMatch(attemptKey.substring(5))
+            ? attemptKey.substring(5)
+            : '';
     final receiptOk = !hasReceipt ||
         (rawReceipt is String &&
             ((expectedCmdReceiptId.isNotEmpty && rawReceipt == expectedCmdReceiptId) ||
-                (expectedCmdReceiptId.isEmpty && attemptKey.isNotEmpty && rawReceipt == attemptKey)));
+                (expectedCmdReceiptId.isEmpty &&
+                    ((attemptKey.isNotEmpty && rawReceipt == attemptKey) ||
+                        (normalizedAttemptCmd.isNotEmpty &&
+                            rawReceipt == normalizedAttemptCmd)))));
     final idempOk = !hasIdemp ||
         (rawIdemp is String && attemptKey.isNotEmpty && rawIdemp == attemptKey);
     final atLeastOneMatched = (hasReceipt && receiptOk) || (hasIdemp && idempOk);
@@ -807,6 +816,14 @@ final class ChiefWorkbenchSessionState {
   final Map<String, Map<String, String>> lineErrorsByDoc = <String, Map<String, String>>{};
   UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
   bool unsavedOpen = false;
+  String filter = '';
+  String? searchedFilter;
+  List<PersonaJson> results = <PersonaJson>[];
+  String selectedId = '';
+  String highlightedId = '';
+  bool inDetailView = false;
+  final List<QueueRouteState> historyBack = <QueueRouteState>[];
+  final List<QueueRouteState> historyForward = <QueueRouteState>[];
 
   bool get hasUnsavedDraft => unsavedDraft.hasContent;
 
@@ -815,10 +832,22 @@ final class ChiefWorkbenchSessionState {
     unsavedOpen = false;
   }
 
+  void clearNavigation() {
+    filter = '';
+    searchedFilter = null;
+    results = <PersonaJson>[];
+    selectedId = '';
+    highlightedId = '';
+    inDetailView = false;
+    historyBack.clear();
+    historyForward.clear();
+  }
+
   void revokeAdmission() {
     admissionEpoch++;
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    clearNavigation();
   }
 
   void clear() {
@@ -832,6 +861,7 @@ final class ChiefWorkbenchSessionState {
     needsFreshAttempt.clear();
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    clearNavigation();
     clearUnsavedDraft();
   }
 }

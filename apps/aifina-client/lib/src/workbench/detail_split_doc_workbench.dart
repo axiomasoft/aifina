@@ -48,6 +48,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.period = '',
     this.initialFilter = '',
     this.preferredDocId,
+    this.expectExactDocOnRestore = false,
     this.onFilterChange,
     this.knownSentIds = const <String>{},
     this.sessionState,
@@ -65,6 +66,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final String period;
   final String initialFilter;
   final String? preferredDocId;
+  final bool expectExactDocOnRestore;
   final ValueChanged<String>? onFilterChange;
   final Set<String> knownSentIds;
   final ChiefWorkbenchSessionState? sessionState;
@@ -97,10 +99,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   final _supplierName = TextEditingController();
   final _supplierFingerprint = TextEditingController();
 
-  List<PersonaJson> results = [];
-  String? searchedFilter;
-  String selectedId = '', highlightedId = '', _activeTsvKey = '';
-  bool inDetailView = false, palette = false, lookup = false, chord = false;
+  List<PersonaJson> get results => _session.results;
+  set results(List<PersonaJson> value) => _session.results = value;
+  String? get searchedFilter => _session.searchedFilter;
+  set searchedFilter(String? value) => _session.searchedFilter = value;
+  String get selectedId => _session.selectedId;
+  set selectedId(String value) => _session.selectedId = value;
+  String get highlightedId => _session.highlightedId;
+  set highlightedId(String value) => _session.highlightedId = value;
+  bool get inDetailView => _session.inDetailView;
+  set inDetailView(bool value) => _session.inDetailView = value;
+  String _activeTsvKey = '';
+  bool palette = false, lookup = false, chord = false;
   final _focusedLineByDocRev = <String, String>{};
   final _tsvOpenByDocRev = <String, bool>{};
   final _tsvTextByDocRev = <String, String>{};
@@ -121,11 +131,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   String section = '', error = '', errorSupportRef = '', missingNotice = '';
   QueueErrorKind errorKind = QueueErrorKind.none;
   _FailedQueueOp? lastFailedOp;
-  String filter = '';
+  String get filter => _session.filter;
+  set filter(String value) => _session.filter = value;
   UnsavedReceiptDraft get unsavedDraft => _session.unsavedDraft;
   set unsavedDraft(UnsavedReceiptDraft value) => _session.unsavedDraft = value;
-  final historyBack = <QueueRouteState>[];
-  final historyForward = <QueueRouteState>[];
+  List<QueueRouteState> get historyBack => _session.historyBack;
+  List<QueueRouteState> get historyForward => _session.historyForward;
   int searchEpoch = 0, queueEpoch = 0, _orgEpoch = 0;
 
   PersonaJson get screen => widget.page['screen'] as PersonaJson;
@@ -249,7 +260,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     ++queueEpoch;
     ++searchEpoch;
     loading = false;
-    _clearScopedData(clearUnsaved: true);
+    _clearScopedData(clearUnsaved: true, clearNavigation: true);
+    lastFailedOp = const _FailedRefresh();
     errorKind = QueueErrorKind.auth;
     errorSupportRef = failure == null ? '' : safeQueueSupportRef(failure);
     error = message;
@@ -536,12 +548,22 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     unsavedDraft = const UnsavedReceiptDraft();
   }
 
-  void _clearScopedData({required bool clearUnsaved, bool clearRetired = false}) {
+  void _clearScopedData({
+    required bool clearUnsaved,
+    bool clearRetired = false,
+    bool clearNavigation = false,
+  }) {
     queue = <PersonaJson>[];
     results = <PersonaJson>[];
     searchedFilter = null;
     selectedId = '';
     highlightedId = '';
+    if (clearNavigation) {
+      filter = '';
+      _filterController.clear();
+      historyBack.clear();
+      historyForward.clear();
+    }
     _activeTsvKey = '';
     _focusedLineByDocRev.clear();
     _tsvOpenByDocRev.clear();
@@ -574,9 +596,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
   }
 
+  String? _pendingRestoreMissingDocId;
+  bool _pendingRestoreReloadBase = false;
+
   void _hydrateFromPage(PersonaJson page, {required List<PersonaJson> previous}) {
     if (!matchesExpectedOrg(page, widget.orgId)) {
-      _clearScopedData(clearUnsaved: true);
+      _clearScopedData(clearUnsaved: true, clearNavigation: true);
       error = 'Контекст компании не совпадает с выбранной областью. Документы не открыты.';
       errorKind = QueueErrorKind.auth;
       return;
@@ -601,19 +626,36 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       }
       return cloneWorkbenchJson(d);
     }).toList();
-    if (queue.isNotEmpty) {
-      final preferred = widget.preferredDocId?.trim() ?? '';
-      if (preferred.isNotEmpty) {
-        final target = queue.where((d) => d['id'] == preferred).firstOrNull;
-        if (target != null) {
-          selectedId = target['id'] as String;
-          highlightedId = selectedId;
-          inDetailView = true;
-          unsavedOpen = false;
-        } else {
-          selectedId = '';
-          inDetailView = false;
+    _pendingRestoreMissingDocId = null;
+    _pendingRestoreReloadBase = false;
+    final preferred = widget.preferredDocId?.trim() ?? '';
+    if (preferred.isNotEmpty) {
+      final target = queue.where((d) => d['id'] == preferred).firstOrNull;
+      if (target != null) {
+        selectedId = target['id'] as String;
+        highlightedId = selectedId;
+        inDetailView = true;
+        unsavedOpen = false;
+        missingNotice = '';
+      } else {
+        selectedId = '';
+        highlightedId = '';
+        inDetailView = false;
+        unsavedOpen = false;
+        if (widget.expectExactDocOnRestore) {
+          final activeFilter = filter.trim();
+          missingNotice =
+              'Документ $preferred больше не найден в очереди. '
+              'Показаны оставшиеся задачи${activeFilter.isNotEmpty ? ' по текущему фильтру' : ''}.';
+          _pendingRestoreMissingDocId = preferred;
+          _pendingRestoreReloadBase = queue.isEmpty;
         }
+      }
+    } else if (queue.isNotEmpty) {
+      final stayingInList =
+          !inDetailView && selectedId.isEmpty && (filter.trim().isNotEmpty || searchedFilter != null);
+      if (stayingInList) {
+        unsavedOpen = false;
       } else {
         final keep = queue.where((d) => d['id'] == selectedId).firstOrNull;
         selectedId = (keep ?? queue.first)['id'] as String;
@@ -626,6 +668,84 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       inDetailView = false;
     }
     _syncTsvControllerForActiveDraft();
+  }
+
+  void _scheduleMissingRestoreReloadIfNeeded() {
+    final missingId = _pendingRestoreMissingDocId;
+    if (missingId == null) return;
+    final reloadBase = _pendingRestoreReloadBase;
+    _pendingRestoreMissingDocId = null;
+    _pendingRestoreReloadBase = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_handleMissingPreferredDoc(missingId, reloadBase: reloadBase));
+    });
+  }
+
+  Future<void> _handleMissingPreferredDoc(String docId, {required bool reloadBase}) async {
+    final epoch = ++queueEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
+    final org = widget.orgId;
+    widget.bookmark('');
+    try {
+      if (reloadBase) {
+        final reloaded = await widget.api.load('studio.chief_workbench', '');
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+        if (!matchesExpectedOrg(reloaded, org)) {
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
+          setState(() {
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+            );
+          });
+          return;
+        }
+        if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
+        final baseIncoming = extractQueueDrafts(reloaded)
+            .where((d) => d['id'] != docId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
+            .toList();
+        setState(() {
+          _syncMeta(reloaded);
+          queue = baseIncoming;
+        });
+      }
+      final activeFilter = filter.trim();
+      if (activeFilter.isNotEmpty) {
+        final sEpoch = ++searchEpoch;
+        final refreshed = await widget.api.load('studio.palette', filter);
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+        if (!matchesExpectedOrg(refreshed, org)) {
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
+          setState(() {
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+            );
+          });
+          return;
+        }
+        if (epoch != queueEpoch ||
+            sEpoch != searchEpoch ||
+            _session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
+        setState(() {
+          results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
+              .whereType<PersonaJson>()
+              .toList();
+          searchedFilter = activeFilter;
+        });
+      }
+    } catch (e) {
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() => _handleReadError(e, const _FailedRefresh()));
+        return;
+      }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
+      setState(() => _handleReadError(e, const _FailedRefresh()));
+    }
   }
 
   void _syncUnsavedControllersFromSession() {
@@ -643,11 +763,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   void initState() {
     super.initState();
     sent.addAll(widget.knownSentIds);
-    filter = widget.initialFilter;
+    if (widget.initialFilter.isNotEmpty) {
+      filter = widget.initialFilter;
+    }
     _filterController.text = filter;
     _syncUnsavedControllersFromSession();
     queue = <PersonaJson>[];
     _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
+    _scheduleMissingRestoreReloadIfNeeded();
   }
 
   @override
@@ -670,15 +793,20 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       accessRequestNotice = '';
       lastFailedOp = null;
       loading = false;
-      _clearScopedData(clearUnsaved: true, clearRetired: true);
+      _clearScopedData(clearUnsaved: true, clearRetired: true, clearNavigation: true);
       _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
+      _scheduleMissingRestoreReloadIfNeeded();
       return;
     }
     if (widget.initialFilter != oldWidget.initialFilter && widget.initialFilter != filter) {
       filter = widget.initialFilter;
       _filterController.text = filter;
     }
-    if (widget.page == oldWidget.page && widget.preferredDocId == oldWidget.preferredDocId) return;
+    if (widget.page == oldWidget.page &&
+        widget.preferredDocId == oldWidget.preferredDocId &&
+        widget.expectExactDocOnRestore == oldWidget.expectExactDocOnRestore) {
+      return;
+    }
     ++queueEpoch;
     final previous = queue;
     error = '';
@@ -690,6 +818,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     lookup = false;
     chord = false;
     _hydrateFromPage(widget.page, previous: previous);
+    _scheduleMissingRestoreReloadIfNeeded();
   }
 
   @override
@@ -938,13 +1067,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           errorMessage: '',
         );
       } else if (kind == QueueErrorKind.auth) {
-        ++queueEpoch;
-        ++searchEpoch;
-        loading = false;
-        _clearScopedData(clearUnsaved: true);
-        errorKind = QueueErrorKind.auth;
-        errorSupportRef = ref;
-        error = describeQueueError(failure);
+        _revokeAdmission(describeQueueError(failure), failure: failure);
       } else if (wasWrite &&
           (kind == QueueErrorKind.network ||
               kind == QueueErrorKind.delayed ||
@@ -969,7 +1092,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final kind = classifyQueueError(failure);
     if (kind == QueueErrorKind.auth) {
       _revokeAdmission(describeQueueError(failure), failure: failure);
-      lastFailedOp = op;
       return;
     }
     errorKind = kind;
@@ -1013,7 +1135,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, _FailedSearch(q)));
@@ -1064,18 +1191,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         var baseIncoming = incoming;
         if (incoming.isEmpty) {
           final reloaded = await widget.api.load('studio.chief_workbench', '');
-          if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+          if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
           if (!matchesExpectedOrg(reloaded, org)) {
-            ++queueEpoch;
-            ++searchEpoch;
+            if (_session.admissionEpoch != startAdmissionEpoch) return;
             setState(() {
-              loading = false;
-              _clearScopedData(clearUnsaved: true);
-              errorKind = QueueErrorKind.auth;
-              error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+              _revokeAdmission(
+                'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+              );
             });
             return;
           }
+          if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
           baseData = reloaded;
           baseIncoming = extractQueueDrafts(reloaded);
         }
@@ -1105,8 +1231,23 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         });
         widget.bookmark('');
         if (activeFilter.isNotEmpty) {
+          final sEpoch = ++searchEpoch;
           final refreshed = await widget.api.load('studio.palette', filter);
-          if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+          if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+          if (!matchesExpectedOrg(refreshed, org)) {
+            if (_session.admissionEpoch != startAdmissionEpoch) return;
+            setState(() {
+              _revokeAdmission(
+                'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+              );
+            });
+            return;
+          }
+          if (epoch != queueEpoch ||
+              sEpoch != searchEpoch ||
+              _session.admissionEpoch != startAdmissionEpoch) {
+            return;
+          }
           setState(() {
             results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
                 .whereType<PersonaJson>()
@@ -1157,7 +1298,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         target.requestFocus();
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, _FailedOpen(docId, label)));
@@ -1213,18 +1359,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       var missing = prevOpenId.isNotEmpty && !nextQueue.any((d) => d['id'] == prevOpenId);
       if (missing && incoming.isNotEmpty) {
         final probe = await widget.api.load('studio.chief_workbench', '=$prevOpenId');
-        if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
         if (!matchesExpectedOrg(probe, org)) {
-          ++queueEpoch;
-          ++searchEpoch;
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
           setState(() {
-            loading = false;
-            _clearScopedData(clearUnsaved: true);
-            errorKind = QueueErrorKind.auth;
-            error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+            );
           });
           return;
         }
+        if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
         final probeMatch = extractQueueDrafts(probe)
             .where((d) => d['id'] == prevOpenId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
             .firstOrNull;
@@ -1251,8 +1396,23 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       });
       if (missing) widget.bookmark('');
       if (filter.trim().isNotEmpty) {
+        final sEpoch = ++searchEpoch;
         final refreshed = await widget.api.load('studio.palette', filter);
-        if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+        if (!matchesExpectedOrg(refreshed, org)) {
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
+          setState(() {
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+            );
+          });
+          return;
+        }
+        if (epoch != queueEpoch ||
+            sEpoch != searchEpoch ||
+            _session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
         setState(() {
           results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
               .whereType<PersonaJson>()
@@ -1261,7 +1421,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         });
       }
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, const _FailedRefresh()));
@@ -1300,7 +1465,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         );
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, const _FailedRefresh()));
@@ -1655,6 +1825,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final isPosted = attempt.status == _PostAttemptStatus.posted;
     final org = widget.orgId;
     final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     setState(() {
       attempts[docId] = attempt.copyWith(
         journalLoading: isPosted,
@@ -1663,7 +1834,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     });
     try {
       final response = await widget.api.load('studio.journal', docId);
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       final current = attempts[docId];
       if (current == null) return;
       final parsed = parseJournalLookupResponse(
@@ -1758,7 +1934,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       final current = attempts[docId];
       if (current == null) return;
       final classified = classifyJournalReadError(e);
@@ -2064,11 +2245,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     required String completenessText,
     required bool createAllowed,
   }) {
-    final totalCount = queueCount ?? (hasDraftsArray ? queue.length : null);
+    final confirmedTotalCount = queueCount;
+    final showLoadedOnlyCount = queueCount == null && hasDraftsArray;
     final derivedAttention = queue.any(hasDraftAttention)
         ? queue.where(hasDraftAttention).length
         : null;
-    final totalAttention = attentionCount ?? derivedAttention;
+    final confirmedAttentionCount = attentionCount;
     final isAuthError = errorKind == QueueErrorKind.auth;
     return AfCard(
       key: const ValueKey('chief_queue_panel'),
@@ -2099,13 +2281,21 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                   key: const ValueKey('chief_queue_timestamp'),
                   softWrap: true,
                 ),
-              if (totalCount != null && error.isEmpty)
-                AfBadge('В очереди: $totalCount', key: const ValueKey('chief_queue_count'), role: 'ink'),
-              if (totalAttention != null && error.isEmpty)
+              if (confirmedTotalCount != null && error.isEmpty)
+                AfBadge('В очереди: $confirmedTotalCount', key: const ValueKey('chief_queue_count'), role: 'ink')
+              else if (showLoadedOnlyCount && error.isEmpty)
+                AfBadge('Загружено: ${queue.length}', key: const ValueKey('chief_queue_loaded_count'), role: 'ink'),
+              if (confirmedAttentionCount != null && error.isEmpty)
                 AfBadge(
-                  'Требуют внимания: $totalAttention',
+                  'Требуют внимания: $confirmedAttentionCount',
                   key: const ValueKey('chief_attention_count'),
-                  role: totalAttention > 0 ? 'tax.urgent' : 'ink',
+                  role: confirmedAttentionCount > 0 ? 'tax.urgent' : 'ink',
+                )
+              else if (derivedAttention != null && error.isEmpty)
+                AfBadge(
+                  'С вниманием на странице: $derivedAttention',
+                  key: const ValueKey('chief_attention_loaded_count'),
+                  role: 'tax.urgent',
                 ),
               if (historyBack.isNotEmpty)
                 AfButton(

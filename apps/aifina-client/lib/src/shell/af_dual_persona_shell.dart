@@ -608,6 +608,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       (name == 'edo' && widget.edoHistorySource != null && widget.ukepSigningSource == null);
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
+  String _restoreExpectedDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
   int _extensionInvocationEpoch = 0;
   bool _extensionLoading = false;
@@ -1438,6 +1439,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         lastDraft = '';
         _lastDraftOrgId = '';
         _lastDraftRole = '';
+        _restoreExpectedDocId = '';
         _palettePreferredDocId = item.key;
         _openedFromPaletteKey = item.key;
         pages[active] = page;
@@ -1663,6 +1665,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     lastDraft = '';
     _lastDraftOrgId = '';
     _lastDraftRole = '';
+    _restoreExpectedDocId = '';
     panel = '';
     _panelReturnTo = '';
     _panelOriginFocus = null;
@@ -3563,6 +3566,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       _showAllowedWorkspaces = false;
       active = targetRole;
+      if (active == 'chief_accountant' && scopedLastDraft.isNotEmpty) {
+        _restoreExpectedDocId = scopedLastDraft;
+        final restoredPresent = extractQueueDrafts(page)
+            .any((item) => item['id'] == scopedLastDraft);
+        if (!restoredPresent) {
+          lastDraft = '';
+          _lastDraftOrgId = '';
+          _lastDraftRole = '';
+        }
+      } else if (active == 'chief_accountant') {
+        _restoreExpectedDocId = '';
+      }
       pages[active] = page;
       _syncPaletteContext();
       _restoreSuspendedReconcileIfEligible();
@@ -5510,8 +5525,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 orgId: widget.orgId,
                 orgTitle: orgTitle,
                 period: period,
-                preferredDocId:
-                    _palettePreferredDocId.isNotEmpty ? _palettePreferredDocId : null,
+                preferredDocId: _palettePreferredDocId.isNotEmpty
+                    ? _palettePreferredDocId
+                    : (_restoreExpectedDocId.isNotEmpty ? _restoreExpectedDocId : null),
+                expectExactDocOnRestore:
+                    _palettePreferredDocId.isEmpty && _restoreExpectedDocId.isNotEmpty,
                 knownSentIds: _chiefSentIds,
                 sessionState: _chiefSession,
                 onSentIdAdded: (id) => _chiefSentIds.add(id),
@@ -5522,6 +5540,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     lastDraft = '';
                     _lastDraftOrgId = '';
                     _lastDraftRole = '';
+                    _restoreExpectedDocId = '';
                   } else {
                     lastDraft = id;
                     _lastDraftOrgId = widget.orgId ?? '';
