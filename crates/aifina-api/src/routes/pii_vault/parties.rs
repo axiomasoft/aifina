@@ -8,6 +8,8 @@ struct PreparedPersonPartyWrite {
     created_at_ms: i64,
 }
 
+const MAX_PARTY_MATCH_CANDIDATES: usize = 20;
+
 #[derive(Clone)]
 struct PreparedOrgPartyWrite {
     org_id: String,
@@ -16,7 +18,14 @@ struct PreparedOrgPartyWrite {
     party_name: String,
     name_sort_key: String,
     dedup_fingerprint: Option<String>,
+    confirm_create: bool,
     created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OrgPartyConflict {
+    Exact(Vec<PartyMatchCandidate>),
+    Candidate(Vec<PartyMatchCandidate>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +83,7 @@ fn classify_party_candidate(
     }
     if let Some(q) = search_norm
         && !q.is_empty()
-        && (normalize_party_name(row_name).contains(q)
-            || row_id.to_ascii_lowercase().contains(q))
+        && (normalize_party_name(row_name).contains(q) || row_id.to_ascii_lowercase().contains(q))
     {
         return Some("query");
     }
@@ -130,12 +138,233 @@ fn duplicate_conflict_response(
             message: format!("{} · {}", c.party_id, c.name),
         })
         .collect();
-    let mut prob = ProblemDetails::from_code(code, format!("Matching active party exists: {summary}"))
-        .with_status(409)
-        .with_violations(violations)
-        .with_correlation_id(corr_id);
+    let mut prob =
+        ProblemDetails::from_code(code, format!("Matching active party exists: {summary}"))
+            .with_status(409)
+            .with_violations(violations)
+            .with_correlation_id(corr_id);
     prob.title = title.to_owned();
     jcs_problem_response(&prob)
+}
+
+fn org_party_conflict_response(conflict: &OrgPartyConflict, corr_id: String) -> Response<Body> {
+    match conflict {
+        OrgPartyConflict::Exact(candidates) => {
+            duplicate_conflict_response(candidates, true, corr_id)
+        }
+        OrgPartyConflict::Candidate(candidates) => {
+            duplicate_conflict_response(candidates, false, corr_id)
+        }
+    }
+}
+
+fn evaluate_org_party_conflict(
+    candidates: Vec<PartyMatchCandidate>,
+    confirm_create: bool,
+) -> Option<OrgPartyConflict> {
+    if candidates
+        .iter()
+        .any(|c| c.match_reason == "dedup_fingerprint")
+    {
+        return Some(OrgPartyConflict::Exact(candidates));
+    }
+    if !candidates.is_empty() && !confirm_create {
+        return Some(OrgPartyConflict::Candidate(candidates));
+    }
+    None
+}
+
+fn merge_exact_and_fuzzy_candidates(
+    exact_rows: Vec<(String, String, String, Option<String>)>,
+    fuzzy_rows: impl Iterator<Item = Result<(String, String, String, Option<String>), String>>,
+    req_fp: Option<&str>,
+    req_norm_name: &str,
+    req_party_id: Option<&str>,
+    search_norm: Option<&str>,
+) -> Result<Vec<PartyMatchCandidate>, String> {
+    let mut exact_fp = Vec::new();
+    let mut exact_id = Vec::new();
+    for (id, kind, name, fp) in exact_rows {
+        let Some(reason) = classify_party_candidate(
+            &id,
+            &name,
+            fp.as_deref(),
+            req_fp,
+            req_norm_name,
+            req_party_id,
+            search_norm,
+        ) else {
+            continue;
+        };
+        let cand = PartyMatchCandidate {
+            party_id: id,
+            kind,
+            name,
+            dedup_fingerprint: fp,
+            match_reason: reason,
+        };
+        if reason == "dedup_fingerprint" {
+            exact_fp.push(cand);
+        } else {
+            exact_id.push(cand);
+        }
+    }
+    let mut out = Vec::new();
+    for cand in exact_fp.into_iter().chain(exact_id) {
+        if !out
+            .iter()
+            .any(|existing: &PartyMatchCandidate| existing.party_id == cand.party_id)
+        {
+            out.push(cand);
+        }
+    }
+    if out.len() >= MAX_PARTY_MATCH_CANDIDATES {
+        return Ok(out);
+    }
+    for item in fuzzy_rows {
+        let (id, kind, name, fp) = item?;
+        if out.iter().any(|existing| existing.party_id == id) {
+            continue;
+        }
+        if let Some(reason) = classify_party_candidate(
+            &id,
+            &name,
+            fp.as_deref(),
+            req_fp,
+            req_norm_name,
+            req_party_id,
+            search_norm,
+        ) {
+            out.push(PartyMatchCandidate {
+                party_id: id,
+                kind,
+                name,
+                dedup_fingerprint: fp,
+                match_reason: reason,
+            });
+            if out.len() >= MAX_PARTY_MATCH_CANDIDATES {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn find_sqlite_party_candidates_on_conn(
+    conn: &aifina_store_sqlite::rusqlite::Connection,
+    org_id: &str,
+    req_fp: Option<&str>,
+    req_norm_name: &str,
+    req_party_id: Option<&str>,
+    search_norm: Option<&str>,
+) -> Result<Vec<PartyMatchCandidate>, aifina_org::pii_vault::PiiVaultError> {
+    let storage_err = |e: String| aifina_org::pii_vault::PiiVaultError::Storage(e);
+    let mut exact_rows = Vec::new();
+    if req_fp.is_some() || req_party_id.is_some() {
+        let mut exact_stmt = conn
+            .prepare(
+                "SELECT id, kind, name, dedup_fingerprint
+                 FROM party_party
+                 WHERE org_id = ?1 AND is_active = 1 AND is_folder = 0
+                   AND ((?2 IS NOT NULL AND dedup_fingerprint = ?2)
+                        OR (?3 IS NOT NULL AND id = ?3))
+                 ORDER BY id",
+            )
+            .map_err(|e| storage_err(e.to_string()))?;
+        let mapped = exact_stmt
+            .query_map(
+                aifina_store_sqlite::rusqlite::params![org_id, req_fp, req_party_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .map_err(|e| storage_err(e.to_string()))?;
+        for item in mapped {
+            exact_rows.push(item.map_err(|e| storage_err(e.to_string()))?);
+        }
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, name, dedup_fingerprint
+             FROM party_party
+             WHERE org_id = ?1 AND is_active = 1 AND is_folder = 0
+             ORDER BY id",
+        )
+        .map_err(|e| storage_err(e.to_string()))?;
+    let rows = stmt
+        .query_map(aifina_store_sqlite::rusqlite::params![org_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(|e| storage_err(e.to_string()))?;
+    merge_exact_and_fuzzy_candidates(
+        exact_rows,
+        rows.map(|r| r.map_err(|e| e.to_string())),
+        req_fp,
+        req_norm_name,
+        req_party_id,
+        search_norm,
+    )
+    .map_err(storage_err)
+}
+
+async fn find_pg_party_candidates_in_tx(
+    tx: &mut aifina_store_pg::TenantTx<'_>,
+    org_id: &str,
+    req_fp: Option<&str>,
+    req_norm_name: &str,
+    req_party_id: Option<&str>,
+    search_norm: Option<&str>,
+) -> Result<Vec<PartyMatchCandidate>, aifina_store_pg::PgStoreError> {
+    let mut exact_rows: Vec<(String, String, String, Option<String>)> = Vec::new();
+    if req_fp.is_some() || req_party_id.is_some() {
+        exact_rows = sqlx::query_as(
+            "SELECT id, kind, name, dedup_fingerprint
+             FROM public.party_party
+             WHERE org_id = $1 AND is_active = TRUE AND is_folder = FALSE
+               AND (($2::text IS NOT NULL AND dedup_fingerprint = $2::text)
+                    OR ($3::text IS NOT NULL AND id = $3::text))
+             ORDER BY id",
+        )
+        .bind(org_id)
+        .bind(req_fp)
+        .bind(req_party_id)
+        .fetch_all(tx.conn())
+        .await
+        .map_err(|e| {
+            aifina_store_pg::PgStoreError::Backend(format!("party exact lookup failed: {e}"))
+        })?;
+    }
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, kind, name, dedup_fingerprint
+         FROM public.party_party
+         WHERE org_id = $1 AND is_active = TRUE AND is_folder = FALSE
+         ORDER BY id",
+    )
+    .bind(org_id)
+    .fetch_all(tx.conn())
+    .await
+    .map_err(|e| {
+        aifina_store_pg::PgStoreError::Backend(format!("party duplicate lookup failed: {e}"))
+    })?;
+    merge_exact_and_fuzzy_candidates(
+        exact_rows,
+        rows.into_iter().map(Ok),
+        req_fp,
+        req_norm_name,
+        req_party_id,
+        search_norm,
+    )
+    .map_err(aifina_store_pg::PgStoreError::Backend)
 }
 
 async fn find_party_candidates(
@@ -148,62 +377,25 @@ async fn find_party_candidates(
 ) -> Result<Vec<PartyMatchCandidate>, ProblemDetails> {
     let req_norm_name = normalize_party_name(req_name);
     let search_norm = search_query.map(normalize_party_name);
-    match state.pii_vault.store_for_ctx(ctx).map_err(|e| e.to_problem_details())? {
+    match state
+        .pii_vault
+        .store_for_ctx(ctx)
+        .map_err(|e| e.to_problem_details())?
+    {
         ResolvedPiiVaultStore::Sqlite(sqlite) => {
             let org_id = ctx.org_id.as_str().to_owned();
             let req_fp = req_fp.map(ToOwned::to_owned);
             let req_party_id = req_party_id.map(ToOwned::to_owned);
             sqlite
                 .with_conn(|conn| {
-                    let mut stmt = conn
-                        .prepare(
-                            "SELECT id, kind, name, dedup_fingerprint
-                             FROM party_party
-                             WHERE org_id = ?1 AND is_active = 1 AND is_folder = 0
-                             ORDER BY id",
-                        )
-                        .map_err(|e| {
-                            aifina_org::pii_vault::PiiVaultError::Storage(e.to_string())
-                        })?;
-                    let rows = stmt
-                        .query_map(aifina_store_sqlite::rusqlite::params![org_id], |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, String>(2)?,
-                                row.get::<_, Option<String>>(3)?,
-                            ))
-                        })
-                        .map_err(|e| {
-                            aifina_org::pii_vault::PiiVaultError::Storage(e.to_string())
-                        })?;
-                    let mut out = Vec::new();
-                    for item in rows {
-                        let (id, kind, name, fp) = item.map_err(|e| {
-                            aifina_org::pii_vault::PiiVaultError::Storage(e.to_string())
-                        })?;
-                        if let Some(reason) = classify_party_candidate(
-                            &id,
-                            &name,
-                            fp.as_deref(),
-                            req_fp.as_deref(),
-                            &req_norm_name,
-                            req_party_id.as_deref(),
-                            search_norm.as_deref(),
-                        ) {
-                            out.push(PartyMatchCandidate {
-                                party_id: id,
-                                kind,
-                                name,
-                                dedup_fingerprint: fp,
-                                match_reason: reason,
-                            });
-                            if out.len() >= 20 {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(out)
+                    find_sqlite_party_candidates_on_conn(
+                        conn,
+                        &org_id,
+                        req_fp.as_deref(),
+                        &req_norm_name,
+                        req_party_id.as_deref(),
+                        search_norm.as_deref(),
+                    )
                 })
                 .map_err(|e| e.to_problem_details())
         }
@@ -231,80 +423,112 @@ async fn find_party_candidates(
             )
             .await
             .map_err(|e| e.to_problem_details())?;
-            let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-                "SELECT id, kind, name, dedup_fingerprint
-                 FROM public.party_party
-                 WHERE org_id = $1 AND is_active = TRUE AND is_folder = FALSE
-                 ORDER BY id",
+            let out = find_pg_party_candidates_in_tx(
+                &mut tx,
+                ctx.org_id.as_str(),
+                req_fp,
+                &req_norm_name,
+                req_party_id,
+                search_norm.as_deref(),
             )
-            .bind(ctx.org_id.as_str())
-            .fetch_all(tx.conn())
             .await
-            .map_err(|e| {
-                ProblemDetails::from_code(
-                    "aifina.infra.upstream_unavailable",
-                    format!("party duplicate lookup failed: {e}"),
-                )
-                .with_status(503)
-            })?;
+            .map_err(|e| e.to_problem_details())?;
             tx.commit().await.map_err(|e| e.to_problem_details())?;
-            let mut out = Vec::new();
-            for (id, kind, name, fp) in rows {
-                if let Some(reason) = classify_party_candidate(
-                    &id,
-                    &name,
-                    fp.as_deref(),
-                    req_fp,
-                    &req_norm_name,
-                    req_party_id,
-                    search_norm.as_deref(),
-                ) {
-                    out.push(PartyMatchCandidate {
-                        party_id: id,
-                        kind,
-                        name,
-                        dedup_fingerprint: fp,
-                        match_reason: reason,
-                    });
-                    if out.len() >= 20 {
-                        break;
-                    }
-                }
-            }
             Ok(out)
         }
     }
 }
 
-fn insert_sqlite_org_party_row(
+fn insert_sqlite_org_party_atomic(
     sqlite: &aifina_store_sqlite::pii_vault_sqlite::SqlitePiiVaultStore,
     prep: &PreparedOrgPartyWrite,
-) -> Result<(), aifina_org::pii_vault::PiiVaultError> {
+) -> Result<Result<(), OrgPartyConflict>, aifina_org::pii_vault::PiiVaultError> {
     aifina_store_sqlite::pii_vault_sqlite::mutations::ensure_org_seeded(sqlite, &prep.org_id)?;
     sqlite.with_conn(|conn| {
-        conn.execute(
-            "INSERT INTO party_party
-             (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{}', 1, 0, '/', ?7)",
-            aifina_store_sqlite::rusqlite::params![
-                prep.party_id,
-                prep.org_id,
-                prep.created_at_ms,
-                prep.party_kind,
-                prep.party_name,
-                prep.name_sort_key,
-                prep.dedup_fingerprint,
-            ],
-        )
-        .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
-        Ok(())
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+        let outcome = (|| -> Result<Result<(), OrgPartyConflict>, aifina_org::pii_vault::PiiVaultError> {
+            let candidates = find_sqlite_party_candidates_on_conn(
+                conn,
+                &prep.org_id,
+                prep.dedup_fingerprint.as_deref(),
+                &prep.name_sort_key,
+                Some(&prep.party_id),
+                None,
+            )?;
+            if let Some(conflict) = evaluate_org_party_conflict(candidates, prep.confirm_create) {
+                return Ok(Err(conflict));
+            }
+            if let Err(err) = conn.execute(
+                "INSERT INTO party_party
+                 (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{}', 1, 0, '/', ?7)",
+                aifina_store_sqlite::rusqlite::params![
+                    prep.party_id,
+                    prep.org_id,
+                    prep.created_at_ms,
+                    prep.party_kind,
+                    prep.party_name,
+                    prep.name_sort_key,
+                    prep.dedup_fingerprint,
+                ],
+            ) {
+                let msg = err.to_string();
+                if is_unique_violation_text(&msg) {
+                    let winners = find_sqlite_party_candidates_on_conn(
+                        conn,
+                        &prep.org_id,
+                        prep.dedup_fingerprint.as_deref(),
+                        &prep.name_sort_key,
+                        Some(&prep.party_id),
+                        None,
+                    )?;
+                    if !winners.is_empty() {
+                        return Ok(Err(OrgPartyConflict::Exact(winners)));
+                    }
+                }
+                return Err(aifina_org::pii_vault::PiiVaultError::Storage(msg));
+            }
+            Ok(Ok(()))
+        })();
+        match outcome {
+            Ok(Ok(())) => {
+                conn.execute_batch("COMMIT")
+                    .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                Ok(Ok(()))
+            }
+            other => {
+                let _ = conn.execute_batch("ROLLBACK");
+                other
+            }
+        }
     })
 }
 
 async fn insert_pg_org_party_in_tx(
     tx: &mut aifina_store_pg::TenantTx<'_>,
     prep: &PreparedOrgPartyWrite,
-) -> Result<(), aifina_store_pg::PgStoreError> {
+) -> Result<Result<(), OrgPartyConflict>, aifina_store_pg::PgStoreError> {
+    let lock_key = format!("party_dedup:{}", prep.org_id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&lock_key)
+        .execute(tx.conn())
+        .await
+        .map_err(|e| {
+            aifina_store_pg::PgStoreError::Backend(format!("party_party lock failed: {e}"))
+        })?;
+    let candidates = find_pg_party_candidates_in_tx(
+        tx,
+        &prep.org_id,
+        prep.dedup_fingerprint.as_deref(),
+        &prep.name_sort_key,
+        Some(&prep.party_id),
+        None,
+    )
+    .await?;
+    if let Some(conflict) = evaluate_org_party_conflict(candidates, prep.confirm_create) {
+        return Ok(Err(conflict));
+    }
     sqlx::query(
         "INSERT INTO public.party_party
          (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
@@ -320,7 +544,7 @@ async fn insert_pg_org_party_in_tx(
     .execute(tx.conn())
     .await
     .map_err(|e| aifina_store_pg::PgStoreError::Backend(format!("party_party insert failed: {e}")))?;
-    Ok(())
+    Ok(Ok(()))
 }
 
 pub(super) async fn handle_upsert_party(
@@ -358,16 +582,14 @@ pub(super) async fn handle_upsert_party(
         .get("matchOnly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let search_query =
-        normalize_opt_nonempty(payload.get("searchQuery").and_then(Value::as_str));
-    let supplied = payload.get("partyId").and_then(Value::as_str);
-    let party_id = match resolve_id(&state, &pctx, "pty", supplied).await {
+    let search_query = normalize_opt_nonempty(payload.get("searchQuery").and_then(Value::as_str));
+    let supplied = normalize_opt_nonempty(payload.get("partyId").and_then(Value::as_str));
+    let party_id = match resolve_id(&state, &pctx, "pty", supplied.as_deref()).await {
         Ok(id) => id,
         Err(response) => return response,
     };
 
-    let should_check_duplicates =
-        match_only || check_duplicates || dedup_fingerprint.is_some();
+    let should_check_duplicates = match_only || check_duplicates || dedup_fingerprint.is_some();
     if should_check_duplicates {
         let lookup_name = if kind == "person" {
             ""
@@ -379,7 +601,7 @@ pub(super) async fn handle_upsert_party(
             &pctx.tenant_ctx,
             dedup_fingerprint.as_deref(),
             lookup_name,
-            supplied,
+            supplied.as_deref(),
             search_query.as_deref(),
         )
         .await
@@ -410,18 +632,10 @@ pub(super) async fn handle_upsert_party(
             };
             return jcs_json_response(StatusCode::OK, &env, &[]);
         }
-        let has_exact = candidates
-            .iter()
-            .any(|c| c.match_reason == "dedup_fingerprint");
-        if has_exact {
+        if let Some(conflict) = evaluate_org_party_conflict(candidates, confirm_create) {
             drop(raw_pii_guard);
             release_claim_best_effort(&state, &pctx).await;
-            return duplicate_conflict_response(&candidates, true, corr_id);
-        }
-        if !candidates.is_empty() && !confirm_create {
-            drop(raw_pii_guard);
-            release_claim_best_effort(&state, &pctx).await;
-            return duplicate_conflict_response(&candidates, false, corr_id);
+            return org_party_conflict_response(&conflict, corr_id);
         }
     }
 
@@ -534,6 +748,7 @@ pub(super) async fn handle_upsert_party(
                 party_name: persisted_name.clone(),
                 name_sort_key: normalize_party_name(&persisted_name),
                 dedup_fingerprint: dedup_fingerprint.clone(),
+                confirm_create,
                 created_at_ms: now_ms,
             }))
         } else {
@@ -579,6 +794,8 @@ pub(super) async fn handle_upsert_party(
     let cached_response_jcs =
         canonicalize_jcs_string(&sanitized_response_preview).unwrap_or_else(|_| "{}".to_owned());
 
+    let pg_conflict_slot: Arc<std::sync::Mutex<Option<OrgPartyConflict>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let pg_tx_hook: Option<PgTx2Hook> = if state.pii_vault.is_pg_backed() {
         if let Some(prep) = prepared_person_write.as_ref() {
             let prep_arc = Arc::clone(prep);
@@ -603,9 +820,23 @@ pub(super) async fn handle_upsert_party(
         } else {
             prepared_org_write.as_ref().map(|prep| {
                 let prep_arc = Arc::clone(prep);
+                let slot = Arc::clone(&pg_conflict_slot);
                 let hook: PgTx2Hook = Arc::new(move |tx| {
                     let p = Arc::clone(&prep_arc);
-                    Box::pin(async move { insert_pg_org_party_in_tx(tx, &p).await })
+                    let slot = Arc::clone(&slot);
+                    Box::pin(async move {
+                        match insert_pg_org_party_in_tx(tx, &p).await? {
+                            Ok(()) => Ok(()),
+                            Err(conflict) => {
+                                if let Ok(mut guard) = slot.lock() {
+                                    *guard = Some(conflict);
+                                }
+                                Err(aifina_store_pg::PgStoreError::Backend(
+                                    "party_duplicate_conflict".to_owned(),
+                                ))
+                            }
+                        }
+                    })
                 });
                 hook
             })
@@ -640,6 +871,10 @@ pub(super) async fn handle_upsert_party(
                         && bridge.take_committed().is_none()
                     {
                         release_claim_best_effort(&state, &pctx).await;
+                    }
+                    if let Some(conflict) = pg_conflict_slot.lock().ok().and_then(|mut g| g.take())
+                    {
+                        return org_party_conflict_response(&conflict, corr_id);
                     }
                     if is_unique_violation_text(&prob.detail)
                         && let Some(ref prep) = prepared_org_write
@@ -684,7 +919,12 @@ pub(super) async fn handle_upsert_party(
         .await
         {
             Ok(r) => r,
-            Err(prob) => return jcs_problem_response(&prob.with_correlation_id(corr_id)),
+            Err(prob) => {
+                if let Some(conflict) = pg_conflict_slot.lock().ok().and_then(|mut g| g.take()) {
+                    return org_party_conflict_response(&conflict, corr_id);
+                }
+                return jcs_problem_response(&prob.with_correlation_id(corr_id));
+            }
         }
     } else {
         match with_human_proof_ctx(
@@ -719,25 +959,20 @@ pub(super) async fn handle_upsert_party(
         if let Some(ref prep) = prepared_org_write
             && let Ok(ResolvedPiiVaultStore::Sqlite(sqlite)) =
                 state.pii_vault.store_for_ctx(&pctx.tenant_ctx)
-            && let Err(err) = insert_sqlite_org_party_row(&sqlite, prep)
         {
-            release_claim_best_effort(&state, &pctx).await;
-            let msg = err.to_string();
-            if is_unique_violation_text(&msg)
-                && let Ok(winners) = find_party_candidates(
-                    &state,
-                    &pctx.tenant_ctx,
-                    prep.dedup_fingerprint.as_deref(),
-                    &prep.party_name,
-                    Some(&prep.party_id),
-                    None,
-                )
-                .await
-                && !winners.is_empty()
-            {
-                return duplicate_conflict_response(&winners, true, corr_id);
+            match insert_sqlite_org_party_atomic(&sqlite, prep) {
+                Ok(Ok(())) => {}
+                Ok(Err(conflict)) => {
+                    release_claim_best_effort(&state, &pctx).await;
+                    return org_party_conflict_response(&conflict, corr_id);
+                }
+                Err(err) => {
+                    release_claim_best_effort(&state, &pctx).await;
+                    return jcs_problem_response(
+                        &err.to_problem_details().with_correlation_id(corr_id),
+                    );
+                }
             }
-            return jcs_problem_response(&err.to_problem_details().with_correlation_id(corr_id));
         }
         if let Some(claim) = pctx.idempotency_claim.as_ref()
             && state.placement_router.is_none()
@@ -796,21 +1031,23 @@ mod tests {
         let now = current_epoch_secs(&state);
 
         // Enforce the production partial unique index on (org_id, dedup_fingerprint).
-        if let Ok(ResolvedPiiVaultStore::Sqlite(sqlite)) = state.pii_vault.store_for_ctx(&aifina_core::TenantCtx {
-            tenant_id: tenant_id.clone(),
-            org_id: org_a.clone(),
-            actor_id: actor_a1.clone(),
-            actor_kind: ActorKind::Human,
-            session_id: SessionId::from_str("ses_01J000000000000000000000A1").unwrap(),
-            active_role_id: "chief_accountant".to_owned(),
-            policy_epoch: 1,
-            staff_epoch: 1,
-            correlation_id: aifina_core::CommandReceiptId::generate(),
-            visible_direction_ids: "*".to_owned(),
-            read_sensitive: true,
-            operational_unit_id: None,
-            scope_attrs: Default::default(),
-        }) {
+        if let Ok(ResolvedPiiVaultStore::Sqlite(sqlite)) =
+            state.pii_vault.store_for_ctx(&aifina_core::TenantCtx {
+                tenant_id: tenant_id.clone(),
+                org_id: org_a.clone(),
+                actor_id: actor_a1.clone(),
+                actor_kind: ActorKind::Human,
+                session_id: SessionId::from_str("ses_01J000000000000000000000A1").unwrap(),
+                active_role_id: "chief_accountant".to_owned(),
+                policy_epoch: 1,
+                staff_epoch: 1,
+                correlation_id: aifina_core::CommandReceiptId::generate(),
+                visible_direction_ids: "*".to_owned(),
+                read_sensitive: true,
+                operational_unit_id: None,
+                scope_attrs: Default::default(),
+            })
+        {
             sqlite
                 .with_conn(|conn| {
                     conn.execute_batch(
@@ -1119,5 +1356,231 @@ mod tests {
         assert_eq!(st_orgb_create, StatusCode::CREATED, "body={j_orgb_create}");
         assert_eq!(count_org_parties(&state, &org_b), 1);
         assert_eq!(count_org_parties(&state, &org_a), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_name_only_dedup_prevents_second_card_until_confirmed_and_preserves_replay()
+    {
+        let (state, org_a, _) = test_state_with_sqlite();
+        let app = build_router(Arc::clone(&state));
+
+        // 1. Concurrent registration with identical normalized name, NO dedupFingerprint, distinct keys.
+        let body_a1 = json!({
+            "partyId": "pty_01J00000000000000000000101",
+            "kind": "org",
+            "name": "ООО «Гранит»",
+            "checkDuplicates": true
+        });
+        let body_a2 = json!({
+            "partyId": "pty_01J00000000000000000000102",
+            "kind": "org",
+            "name": "  ооо   «гранит» ",
+            "checkDuplicates": true
+        });
+        let (r1, r2) = tokio::join!(
+            post_party(&app, "tok_a1", "idem_name_race_0001", body_a1.clone()),
+            post_party(&app, "tok_a2", "idem_name_race_0002", body_a2.clone()),
+        );
+        let (winner, loser) = if r1.0 == StatusCode::CREATED {
+            (r1, r2)
+        } else {
+            (r2, r1)
+        };
+        assert_eq!(
+            winner.0,
+            StatusCode::CREATED,
+            "winner={:?} loser={:?}",
+            winner.1,
+            loser.1
+        );
+        let winner_id = winner.1["data"]["partyId"].as_str().unwrap().to_owned();
+        let winner_key = if winner_id.ends_with("101") {
+            "idem_name_race_0001"
+        } else {
+            "idem_name_race_0002"
+        };
+        let winner_tok = if winner_id.ends_with("101") {
+            "tok_a1"
+        } else {
+            "tok_a2"
+        };
+        let winner_body = if winner_id.ends_with("101") {
+            body_a1
+        } else {
+            body_a2
+        };
+
+        assert_eq!(loser.0, StatusCode::CONFLICT, "loser={}", loser.1);
+        assert_eq!(loser.1["code"], "aifina.party.duplicate_candidate");
+        assert!(
+            loser.1["violations"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&winner_id),
+            "expected winner id {winner_id} in conflict: {}",
+            loser.1
+        );
+        assert_eq!(count_org_parties(&state, &org_a), 1);
+
+        // 2. Direct atomic TOCTOU check: even if pre-check saw 0 rows, BEGIN IMMEDIATE rejects loser.
+        let ServerPiiVaultStore::Sqlite(sqlite) = state.pii_vault.current_store().unwrap() else {
+            panic!("expected sqlite test store");
+        };
+        let stale_loser = PreparedOrgPartyWrite {
+            org_id: org_a.as_str().to_owned(),
+            party_id: "pty_01J00000000000000000000103".to_owned(),
+            party_kind: "org".to_owned(),
+            party_name: "ооо «гранит»".to_owned(),
+            name_sort_key: normalize_party_name("ооо «гранит»"),
+            dedup_fingerprint: None,
+            confirm_create: false,
+            created_at_ms: 1_700_000_000_000,
+        };
+        let atomic_res = insert_sqlite_org_party_atomic(&sqlite, &stale_loser).unwrap();
+        match atomic_res {
+            Err(OrgPartyConflict::Candidate(cands)) => {
+                assert_eq!(cands[0].party_id, winner_id);
+                assert_eq!(cands[0].match_reason, "normalized_name");
+            }
+            other => panic!("expected Candidate conflict from atomic check, got {other:?}"),
+        }
+        assert_eq!(count_org_parties(&state, &org_a), 1);
+
+        // 3. Replay of winner's idempotency key returns frozen 201 with X-Idempotency-Replayed: true.
+        let (st_rep, j_rep, replayed) = post_party(&app, winner_tok, winner_key, winner_body).await;
+        assert_eq!(st_rep, StatusCode::CREATED, "body={j_rep}");
+        assert_eq!(j_rep["data"]["partyId"], winner_id);
+        assert_eq!(replayed.as_deref(), Some("true"));
+        assert_eq!(count_org_parties(&state, &org_a), 1);
+
+        // 4. Explicit confirmation with a new key creates the second card.
+        let (st_conf, j_conf, _) = post_party(
+            &app,
+            "tok_a2",
+            "idem_name_race_confirm_01",
+            json!({
+                "partyId": "pty_01J00000000000000000000104",
+                "kind": "org",
+                "name": "  ооо   «гранит» ",
+                "checkDuplicates": true,
+                "confirmCreate": true
+            }),
+        )
+        .await;
+        assert_eq!(st_conf, StatusCode::CREATED, "body={j_conf}");
+        assert_eq!(count_org_parties(&state, &org_a), 2);
+    }
+
+    #[tokio::test]
+    async fn exact_fingerprint_and_party_id_match_beyond_twenty_same_name_candidates() {
+        let (state, org_a, _) = test_state_with_sqlite();
+        let app = build_router(Arc::clone(&state));
+        let ServerPiiVaultStore::Sqlite(sqlite) = state.pii_vault.current_store().unwrap() else {
+            panic!("expected sqlite test store");
+        };
+        aifina_store_sqlite::pii_vault_sqlite::mutations::ensure_org_seeded(
+            &sqlite,
+            org_a.as_str(),
+        )
+        .unwrap();
+
+        // Seed 20 same-name candidates BEFORE row #21 carrying the exact dedup_fingerprint.
+        sqlite
+            .with_conn(|conn| {
+                for idx in 1..=20u32 {
+                    let id = format!("pty_01J0000000000000000000{idx:04}");
+                    conn.execute(
+                        "INSERT INTO party_party
+                         (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
+                         VALUES (?1, ?2, 1000, 'org', 'ООО «Повтор»', 'ооо «повтор»', '{}', 1, 0, '/', NULL)",
+                        aifina_store_sqlite::rusqlite::params![id, org_a.as_str()],
+                    )
+                    .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                }
+                conn.execute(
+                    "INSERT INTO party_party
+                     (id, org_id, created_at, kind, name, name_sort_key, ext, is_active, is_folder, hierarchy_path, dedup_fingerprint)
+                     VALUES ('pty_01J00000000000000000000021', ?1, 1000, 'org', 'ООО «Повтор»', 'ооо «повтор»', '{}', 1, 0, '/', 'ru.inn:7707999021')",
+                    aifina_store_sqlite::rusqlite::params![org_a.as_str()],
+                )
+                .map_err(|e| aifina_org::pii_vault::PiiVaultError::Storage(e.to_string()))?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count_org_parties(&state, &org_a), 21);
+
+        // 1. matchOnly by dedupFingerprint finds row #21 FIRST with matchReason=dedup_fingerprint (0 writes).
+        let (st_fp, j_fp, _) = post_party(
+            &app,
+            "tok_a1",
+            "idem_exact_fp_21_0001",
+            json!({
+                "kind": "org",
+                "name": "ООО «Повтор»",
+                "dedupFingerprint": "ru.inn:7707999021",
+                "matchOnly": true
+            }),
+        )
+        .await;
+        assert_eq!(st_fp, StatusCode::OK, "body={j_fp}");
+        assert_eq!(j_fp["data"]["duplicateFound"], true);
+        assert_eq!(
+            j_fp["data"]["matches"][0]["partyId"],
+            "pty_01J00000000000000000000021"
+        );
+        assert_eq!(
+            j_fp["data"]["matches"][0]["matchReason"],
+            "dedup_fingerprint"
+        );
+        assert_eq!(
+            j_fp["data"]["matches"].as_array().unwrap().len(),
+            MAX_PARTY_MATCH_CANDIDATES
+        );
+        assert_eq!(count_org_parties(&state, &org_a), 21);
+
+        // 2. matchOnly by partyId finds row #21 FIRST with matchReason=party_id.
+        let (st_pid, j_pid, _) = post_party(
+            &app,
+            "tok_a1",
+            "idem_exact_pid_21_0001",
+            json!({
+                "partyId": "pty_01J00000000000000000000021",
+                "kind": "org",
+                "name": "ООО «Повтор»",
+                "matchOnly": true
+            }),
+        )
+        .await;
+        assert_eq!(st_pid, StatusCode::OK, "body={j_pid}");
+        assert_eq!(
+            j_pid["data"]["matches"][0]["partyId"],
+            "pty_01J00000000000000000000021"
+        );
+        assert_eq!(j_pid["data"]["matches"][0]["matchReason"], "party_id");
+
+        // 3. Create with exact fingerprint (even with confirmCreate: true) is blocked with row #21.
+        let (st_dup, j_dup, _) = post_party(
+            &app,
+            "tok_a1",
+            "idem_exact_create_21_0001",
+            json!({
+                "partyId": "pty_01J00000000000000000000099",
+                "kind": "org",
+                "name": "ООО «Повтор»",
+                "dedupFingerprint": "ru.inn:7707999021",
+                "confirmCreate": true
+            }),
+        )
+        .await;
+        assert_eq!(st_dup, StatusCode::CONFLICT, "body={j_dup}");
+        assert_eq!(j_dup["code"], "aifina.party.duplicate_detected");
+        assert!(
+            j_dup["violations"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("pty_01J00000000000000000000021"),
+            "must return row #21: {j_dup}"
+        );
+        assert_eq!(count_org_parties(&state, &org_a), 21);
     }
 }
