@@ -63,6 +63,12 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     revoked.session_id = SessionId::generate();
     revoked.policy_epoch = 8;
 
+    let mut narrow = session.clone();
+    narrow.actor_id = ActorId::generate();
+    narrow.session_id = SessionId::generate();
+    narrow.policy_epoch = 7;
+    narrow.visible_direction_ids = "dir_other".into();
+
     let org_b = OrgId::generate();
     f.state.set_policy_epoch(&org_b, 7);
     let mut session_b = session.clone();
@@ -72,8 +78,10 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     let now = jiff::Timestamp::now().as_second();
     for (tok, sess, bound_op) in [
         ("edo-op", &session, Some("edo.envelope.stage_reply")),
+        ("edo-signer", &session, Some("edo.document.sign_ukep")),
         ("edo-wrong-bound", &session, Some("payment.create")),
         ("edo-viewer", &viewer, Some("edo.envelope.stage_reply")),
+        ("edo-narrow", &narrow, Some("edo.envelope.stage_reply")),
         ("edo-p8", &revoked, Some("edo.envelope.stage_reply")),
         ("edo-org-b", &session_b, Some("edo.envelope.stage_reply")),
     ] {
@@ -102,6 +110,19 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     }
     f.state.authz.grant_role(
         UserRoleAssignment {
+            id: "edo-narrow-role".into(),
+            org_id: f.org.clone(),
+            user_id: narrow.actor_id.to_string(),
+            role_id: PersonaId::ChiefAccountant.builtin_role_key().into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "owner".into(),
+            grant_reason: "narrow scope check".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
+    f.state.authz.grant_role(
+        UserRoleAssignment {
             id: "edo-org-b-role".into(),
             org_id: org_b.clone(),
             user_id: session_b.actor_id.to_string(),
@@ -114,20 +135,74 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
         SodGovernanceMode::SoloFasttrack,
     )?;
 
-    let env_id = aifina_core::DocumentId::generate();
+    // Provision B61 signing contour (prepare-sign + submit-signature) so Z153 uses a verified
+    // B61 CAdES-X Long Type 1 signature and signed original ref instead of synthetic placeholders.
+    use aifina_testkit::signature_claims_scenario::{ENV, Services, VAULT, provision};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ed25519_dalek::{Signer, SigningKey};
+
+    const SIGN_ORIGIN: &str = "https://sign.test";
+    let cert_thumb = "ab".repeat(32);
+    let cert_key = SigningKey::from_bytes(&[52; 32]);
+    let device_key_b64 = URL_SAFE_NO_PAD.encode(cert_key.verifying_key().as_bytes());
+    let issuer_key = SigningKey::from_bytes(&[23; 32]);
+    let devices = crate::routes::ukep::device::Devices::new(
+        issuer_key.clone(),
+        serde_json::from_value(json!([{
+            "origin": SIGN_ORIGIN,
+            "actorId": session.actor_id,
+            "orgId": f.org,
+            "deviceKey": device_key_b64
+        }]))?,
+    )?;
+    let ukep_services = Arc::new(Services::default());
+    let ukep_cfg = json!({
+        "signers": [{
+            "actorId": session.actor_id,
+            "orgId": f.org,
+            "principalInn": "7700000001",
+            "certThumbprint": cert_thumb,
+            "vaultId": VAULT,
+            "requiresMandate": true
+        }],
+        "mandateDir": f._dir.path(),
+        "libcadesPath": "",
+        "skziProduct": "fixture",
+        "skziVersion": "1",
+        "tsaUrl": "",
+        "cprrUrl": "https://registry.test/check",
+        "cprrPin": "12".repeat(32)
+    });
+    let ukep_runtime = aifina_store_sqlite::engines::ukep::Runtime::new(
+        serde_json::from_value(ukep_cfg)?,
+        issuer_key,
+        ukep_services.clone(),
+        ukep_services.clone(),
+    )?
+    .with_provider(ukep_services);
+
+    let env_id = ENV;
     let doc_id = aifina_core::DocumentId::generate();
     let cas = Arc::new(LocalVaultCasAdapter::new(
         f._dir.path().join("cas"),
         Zeroizing::new([3; 32]),
     )?);
-    let legacy_xml = cas
-        .put_immutable_blob(&f.org, b"<legacy/>", "application/xml", "legacy-xml")
-        .await?
-        .blob_ref;
-    let legacy_sig = cas
-        .put_immutable_blob(&f.org, b"cms-sig", "application/octet-stream", "legacy-sig")
-        .await?
-        .blob_ref;
+    let sign_ctx = TenantCtx {
+        tenant_id: session.tenant_id.clone(),
+        org_id: f.org.clone(),
+        actor_id: session.actor_id.clone(),
+        actor_kind: ActorKind::Human,
+        active_role_id: session.active_role_id.clone(),
+        session_id: session.session_id.clone(),
+        correlation_id: aifina_core::CommandReceiptId::generate(),
+        policy_epoch: session.policy_epoch,
+        staff_epoch: 0,
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
+    };
+    let custody_refs_jcs = provision(&sign_ctx, cas.as_ref(), f._dir.path()).await?;
 
     {
         let tx = f.host.begin_immediate_write().await?;
@@ -140,6 +215,10 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
             (org_b.as_str(), session_b.tenant_id.as_str()),
         )?;
         tx.conn()?.execute(
+            "INSERT INTO hr_pii_vault(org_id,id,subject_id,snils_hmac_sha256_hex,statutory_archive_ciphertext,updated_at) VALUES(?1,?2,?2,?3,X'01',1)",
+            (f.org.as_str(), VAULT, "aa".repeat(32)),
+        )?;
+        tx.conn()?.execute(
             "INSERT INTO doc_header(id,org_id,created_at,doc_type,doc_date,economic_date,status,currency,total_minor,total_tax_minor,origin,ext,draft_revision) VALUES(?1,?2,1000,'UPD_503',1000,'2026-12-01','DRAFT','USD',100,20,'NATIVE','{}',1)",
             (doc_id.as_str(), f.org.as_str()),
         )?;
@@ -149,14 +228,138 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
         )?;
         tx.conn()?.execute(
             "INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,document_id,counterparty_participant_id,message_id,entity_id) VALUES(?1,?2,'DIADOC','box-1',?3,'2BM-party','msg-1','ent-1')",
-            (f.org.as_str(), env_id.as_str(), doc_id.as_str()),
+            (f.org.as_str(), env_id, doc_id.as_str()),
         )?;
         tx.conn()?.execute(
-            "INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW','[]')",
-            (f.org.as_str(), env_id.as_str()),
+            "INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES(?1,?2,'IN_RECEIVED_RAW',?3)",
+            (f.org.as_str(), env_id, custody_refs_jcs.as_str()),
         )?;
         tx.commit()?;
     }
+
+    f.app = Router::new();
+    let state = Arc::get_mut(&mut f.state).ok_or("state shared")?;
+    state.signing_devices = Some(devices);
+    state.ukep = Some(Arc::new(ukep_runtime));
+    state.custody = cas.clone();
+    f.app = build_router(f.state.clone());
+
+    let sign_post = async |path: String,
+                           key: &str,
+                           body: &Value,
+                           extra: Vec<(&str, String)>|
+           -> Result<(u16, Value), Error> {
+        let mut req = Request::post(path)
+            .header("authorization", "Bearer edo-signer")
+            .header("idempotency-key", key)
+            .header("origin", SIGN_ORIGIN)
+            .header("x-signing-device", &device_key_b64)
+            .header("x-human-actor-proof", "edo-signer")
+            .header("content-type", "application/json");
+        for (k, v) in extra {
+            req = req.header(k, v);
+        }
+        let resp = f
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(canonicalize_jcs_bytes(body)?))?)
+            .await?;
+        let status = resp.status().as_u16();
+        let raw = resp.into_body().collect().await?.to_bytes();
+        let parsed: Value = serde_json::from_slice(&raw)?;
+        Ok((status, parsed))
+    };
+
+    // Execute real B61 prepare-sign -> submit-signature -> GET /api/v1/edo/signatures.
+    let binding = json!({
+        "documentRevision": "rev-1",
+        "recipient": "2BM-party",
+        "title": "UPD_BUYER_TITLE",
+        "mandateVersion": "doc_01J00000000000000000000323",
+        "amount": {"minor": "10001", "currency": "USD"}
+    });
+    let (st, prep) = sign_post(
+        format!("/api/v1/edo/envelopes/{env_id}/prepare-sign"),
+        "z153-b61-prepare-001",
+        &json!({"binding": binding, "certThumbprint": cert_thumb}),
+        vec![],
+    )
+    .await?;
+    assert_eq!(st, 200, "{prep}");
+    let intent = prep["data"]["signingIntent"]
+        .as_str()
+        .ok_or("signingIntent")?
+        .to_owned();
+    let challenge = prep["data"]["challenge"].clone();
+    let sig_payload = json!({
+        "cmsBytes": [98, 101, 115],
+        "certThumbprintStribog": cert_thumb,
+        "signedAtEpochSeconds": now
+    });
+    let approval = URL_SAFE_NO_PAD.encode(
+        cert_key
+            .sign(&canonicalize_jcs_bytes(
+                &json!({"intent": intent, "signature": sig_payload}),
+            )?)
+            .to_bytes(),
+    );
+    let (st, submitted) = sign_post(
+        format!("/api/v1/edo/envelopes/{env_id}/submit-signature"),
+        "z153-b61-submit-001",
+        &json!({
+            "challenge": challenge,
+            "signature": sig_payload,
+            "binding": binding,
+            "certThumbprint": cert_thumb
+        }),
+        vec![
+            ("x-signing-intent", intent),
+            ("x-signing-approval", approval),
+        ],
+    )
+    .await?;
+    assert_eq!(st, 200, "{submitted}");
+
+    let sig_resp = f
+        .app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/edo/signatures?envelopeId={env_id}"))
+                .header("authorization", "Bearer edo-op")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(sig_resp.status().as_u16(), 200);
+    let sig_json: Value =
+        serde_json::from_slice(&sig_resp.into_body().collect().await?.to_bytes())?;
+    let sig_row = sig_json["data"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .ok_or("B61 verified signature row")?;
+    assert_eq!(sig_row["cades_level"], "CADES_X_LONG_TYPE1");
+    let sig_id = sig_row["id"].as_str().ok_or("sig id")?;
+    let orig_refs: Vec<String> =
+        serde_json::from_str(sig_row["signed_original_refs_jcs"].as_str().ok_or("refs")?)?;
+    let legacy_xml = aifina_ports::CustodyBlobRef(
+        orig_refs
+            .into_iter()
+            .next()
+            .ok_or("B61 signed original ref")?,
+    );
+    let cms_der: Vec<u8> = {
+        let tx = f.host.begin_immediate_write().await?;
+        let der: Vec<u8> = tx.conn()?.query_row(
+            "SELECT cms_der FROM doc_ukep_signature WHERE org_id=?1 AND id=?2",
+            (f.org.as_str(), sig_id),
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        der
+    };
+    let legacy_sig = cas
+        .put_immutable_blob(&f.org, &cms_der, "application/octet-stream", "b61-cms-xlt1")
+        .await?
+        .blob_ref;
 
     let send_post = async |app: &Router,
                            path: &str,
@@ -426,13 +629,14 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     assert!(delivery_view["data"]["lastExchangeAt"].as_str().is_some());
 
     // 7. Record repeated operator acceptance + separate final rejection on the same document.
-    let ctx = f.local.1.get().ok_or("ctx")?;
+    let mut ctx = f.local.1.get().ok_or("ctx")?.clone();
+    ctx.correlation_id = aifina_core::CommandReceiptId::generate();
     let sync_key = "z153-events-sync-001";
     let _ = f
         .state
         .command_bus
         .dispatch(
-            ctx,
+            &ctx,
             aifina_ports::CommandEnvelope {
                 command_key: "edo.sync.trigger".into(),
                 idempotency_key: sync_key.into(),
@@ -458,7 +662,7 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     }))?;
     store
         .apply(
-            ctx,
+            &ctx,
             sync_key,
             Change::Finish {
                 expected: None,
@@ -519,7 +723,40 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     );
     f.state.edo_send_disabled.store(false, Ordering::Release);
 
-    // 9. Policy epoch revocation (p7 -> p8) and cross-org isolation.
+    // 8b. HTTP GET /api/v1/edo/history verification (timestamps, viewer 403, narrowed 403, org B empty).
+    let history_path = format!("/api/v1/edo/history?documentId={doc_id}");
+    let (st, hist_ok) = send_get(&f.app, &history_path, "edo-op").await?;
+    assert_eq!(st, 200, "{hist_ok}");
+    assert_eq!(hist_ok["data"]["documentId"], doc_id.as_str());
+    assert_eq!(hist_ok["data"]["recipient"], "2BM-party");
+    assert_eq!(hist_ok["data"]["ledgerEffectsFromNotifications"], 0);
+    assert_eq!(hist_ok["data"]["postingRequiresSeparateCommand"], true);
+    let hist_receipts = hist_ok["data"]["receipts"]
+        .as_array()
+        .ok_or("history receipts")?;
+    assert!(
+        hist_receipts
+            .iter()
+            .any(|r| r["entityId"] == "op-accept-1" && r["occurredAt"].as_str().is_some())
+    );
+    assert!(
+        hist_receipts
+            .iter()
+            .any(|r| r["entityId"] == "final-reject-1" && r["occurredAt"].as_str().is_some())
+    );
+    assert_eq!(send_get(&f.app, &history_path, "edo-viewer").await?.0, 403);
+    let (st, narrow_hist) = send_get(&f.app, &history_path, "edo-narrow").await?;
+    assert_eq!(st, 403, "{narrow_hist}");
+    assert_eq!(narrow_hist["code"], "axioma.auth.permission_denied");
+    let (st, org_b_hist) = send_get(&f.app, &history_path, "edo-org-b").await?;
+    assert_eq!(st, 200, "{org_b_hist}");
+    assert_eq!(
+        org_b_hist["data"]["receipts"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert!(org_b_hist["data"]["recipient"].is_null());
+
+    // 9. Policy epoch revocation (p7 -> p8) for action result (403) and stale session on history (409), plus cross-org isolation.
     f.state.set_policy_epoch(&f.org, 8);
     let (st, rev_err) = send_get(
         &f.app,
@@ -529,6 +766,9 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
     .await?;
     assert_eq!(st, 403, "{rev_err}");
     assert_eq!(rev_err["code"], "aifina.auth.permission_revoked");
+    let (st, stale_hist) = send_get(&f.app, &history_path, "edo-op").await?;
+    assert_eq!(st, 409, "{stale_hist}");
+    assert_eq!(stale_hist["code"], "aifina.auth.policy_epoch_stale");
     f.state.set_policy_epoch(&f.org, 7);
 
     let (st, org_b_del) = send_get(

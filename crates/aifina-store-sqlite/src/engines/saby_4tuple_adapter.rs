@@ -80,6 +80,12 @@ pub(crate) async fn pull(
             .ok_or_else(|| upstream("missing counterparty"))?;
         for event in array(doc, "Событие")? {
             let event_id = field(event, "Идентификатор")?;
+            let date = jiff::civil::DateTime::strptime(FORMAT, field(event, "ДатаВремя")?)
+                .map_err(upstream)?;
+            let occurred_at = jiff::tz::Offset::UTC
+                .to_timestamp(date)
+                .map_err(upstream)?
+                .to_string();
             for attachment in array(event, "Вложение")? {
                 let entity = field(attachment, "Идентификатор")?;
                 let mut refs = vec![];
@@ -101,17 +107,13 @@ pub(crate) async fn pull(
                         entity_id: entity.into(),
                         state: "IN_RECEIVED_RAW".into(),
                         custody_refs: refs,
+                        occurred_at: Some(occurred_at.clone()),
                     },
                 )?);
             }
             cursor.last_document_id = message.into();
             cursor.last_event_id = event_id.into();
-            let date = jiff::civil::DateTime::strptime(FORMAT, field(event, "ДатаВремя")?)
-                .map_err(upstream)?;
-            cursor.date_time_from_utc = jiff::tz::Offset::UTC
-                .to_timestamp(date)
-                .map_err(upstream)?
-                .to_string();
+            cursor.date_time_from_utc = occurred_at;
         }
     }
     let more = match field(&result["Навигация"], "ЕстьЕще")? {

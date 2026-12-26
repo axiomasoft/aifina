@@ -120,10 +120,37 @@ pub async fn reconstruct(
         .await?
     };
 
+    // Load recorded operator event timestamps from durable delivery records (no schema change).
+    let effect_rows = db
+        .rows(
+            "SELECT effect_jcs FROM doc_edo_delivery WHERE org_id=$1 ORDER BY id ASC LIMIT 200",
+            vec![org.into()],
+        )
+        .await?;
+    let mut timeline_by_env: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    for erow in effect_rows {
+        let Ok(eff) = serde_json::from_str::<super::edo_commands::Effect>(
+            erow.get("effect_jcs").map_or("", String::as_str),
+        ) else {
+            continue;
+        };
+        for ev in eff.history_events.unwrap_or_default() {
+            timeline_by_env
+                .entry(ev.envelope_id)
+                .or_default()
+                .push(json!({
+                    "state": ev.state,
+                    "occurredAt": ev.occurred_at,
+                }));
+        }
+    }
+
     let mut events = Vec::with_capacity(rows.len());
     let mut titles = Vec::new();
     let mut max_rank: Option<(u8, String)> = None;
     let mut ambiguous = false;
+    let mut has_unknown = false;
     let mut recipient: Option<String> = None;
 
     for row in rows {
@@ -131,6 +158,7 @@ pub async fn reconstruct(
         let refs = parse_refs(row.get("custody_refs_jcs").map(String::as_str))?;
         let info = state_rank(state);
         if info.is_none() && !state.is_empty() {
+            has_unknown = true;
             ambiguous = true;
         }
         if let Some((rank, _)) = info {
@@ -138,7 +166,8 @@ pub async fn reconstruct(
                 None => max_rank = Some((rank, state.to_owned())),
                 Some((best_rank, _)) if rank > *best_rank => {
                     max_rank = Some((rank, state.to_owned()));
-                    ambiguous = false;
+                    // Never clear ambiguity caused by an unknown status row on the same document.
+                    ambiguous = has_unknown;
                 }
                 Some((best_rank, best_state)) if rank == *best_rank && best_state != state => {
                     // Two distinct states at the same highest rank (e.g. FINAL_REJECTED and ANNULLED)
@@ -155,6 +184,12 @@ pub async fn reconstruct(
         if recipient.is_none() && !participant.is_empty() {
             recipient = Some(participant.clone());
         }
+        let env_history = timeline_by_env.get(&row["id"]).cloned().unwrap_or_default();
+        let occurred_at = env_history
+            .last()
+            .and_then(|v| v.get("occurredAt"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         if !refs.is_empty() {
             titles.push(json!({
                 "envelopeId": row["id"],
@@ -162,6 +197,7 @@ pub async fn reconstruct(
                 "participant": participant,
                 "custodyRefs": refs,
                 "state": state,
+                "occurredAt": occurred_at,
             }));
         }
         events.push((
@@ -179,6 +215,8 @@ pub async fn reconstruct(
                 "kind": info.map_or("unknown", |(_, k)| k),
                 "rank": info.map(|(r, _)| r),
                 "custodyRefs": refs,
+                "occurredAt": occurred_at,
+                "eventHistory": env_history,
             }),
         ));
     }
@@ -200,7 +238,8 @@ pub async fn reconstruct(
         delivery_page.data
     };
 
-    let effective_state = if ambiguous {
+    let requires_reconciliation = ambiguous || has_unknown;
+    let effective_state = if requires_reconciliation {
         None
     } else {
         max_rank.map(|(_, s)| s)
@@ -210,7 +249,7 @@ pub async fn reconstruct(
             "documentId": doc_filter,
             "recipient": recipient,
             "effectiveState": effective_state,
-            "requiresReconciliation": ambiguous,
+            "requiresReconciliation": requires_reconciliation,
             "titles": titles,
             "receipts": receipts,
             "deliveries": deliveries,

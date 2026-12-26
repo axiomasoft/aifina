@@ -223,6 +223,7 @@ async fn exact_edo_attaches_once_replays_and_separates_events() -> Res {
         entity_id: "ent-001".into(),
         state: "IN_RECEIVED_RAW".into(),
         custody_refs: vec![orig_blob.clone()],
+        occurred_at: None,
     };
     enqueue_and_finish(
         &mut conn,
@@ -301,6 +302,7 @@ async fn exact_edo_attaches_once_replays_and_separates_events() -> Res {
         entity_id: "ent-002".into(),
         state: "IN_RECEIVED_RAW".into(),
         custody_refs: vec![print_blob.clone()],
+        occurred_at: None,
     };
     enqueue_and_finish(
         &mut conn,
@@ -526,6 +528,7 @@ async fn exact_edo_attaches_once_replays_and_separates_events() -> Res {
             entity_id: "ent-003".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![blob_ref(b"stale")],
+            occurred_at: None,
         }],
     )
     .await
@@ -564,6 +567,7 @@ async fn exact_edo_attaches_once_replays_and_separates_events() -> Res {
             entity_id: "ent-001".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![orig_blob],
+            occurred_at: None,
         }],
     )
     .await
@@ -603,6 +607,7 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
             entity_id: "ent-rev-1".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![blob_ref(b"edo-first")],
+            occurred_at: None,
         }],
     )
     .await?;
@@ -674,6 +679,7 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
             entity_id: "ent-diff-1".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![blob_ref(b"edo-125001")],
+            occurred_at: None,
         }],
     )
     .await
@@ -745,6 +751,7 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
             entity_id: "ent-exact-1".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![blob_ref(b"edo-exact-125000")],
+            occurred_at: None,
         }],
     )
     .await?;
@@ -762,6 +769,7 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
             entity_id: "ent-exact-2".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![blob_ref(b"edo-dup-125000")],
+            occurred_at: None,
         }],
     )
     .await
