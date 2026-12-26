@@ -452,7 +452,8 @@ pub async fn query(
         }
         crate::engines::bank::treasury_requests::BINDING
         | crate::engines::bank::treasury_requests::CALENDAR
-        | crate::engines::bank::treasury_requests::LIMITS => {
+        | crate::engines::bank::treasury_requests::LIMITS
+        | crate::engines::bank::treasury_requests::HISTORY => {
             crate::engines::bank::treasury_requests::query(db, ctx, key, filters).await
         }
         crate::engines::bank::acquiring::VIEW => {

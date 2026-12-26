@@ -5,8 +5,8 @@ use crate::engines::bank::{
 use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 pub use aifina_treasury::adapters::sql::treasury_requests::{
-    APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE, LIMITS,
-    MANAGE, PREFLIGHT_DIR, READ, SETTLE, TreasurySqlHost, command_ability, query,
+    APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE, HISTORY,
+    LIMITS, MANAGE, PREFLIGHT_DIR, PUBLISH, READ, SETTLE, TreasurySqlHost, command_ability, query,
 };
 use aifina_treasury::dedup::StatementRow;
 use serde_json::Value;
@@ -119,7 +119,7 @@ pub(super) async fn command(
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    let rules = if matches!(key, MANAGE | CANCEL) {
+    let rules = if matches!(key, MANAGE | CANCEL | PUBLISH) {
         PaymentRules::bundled()
     } else {
         PaymentRules::active(db, ctx).await
