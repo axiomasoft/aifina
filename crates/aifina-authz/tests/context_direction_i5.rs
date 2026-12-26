@@ -10,9 +10,7 @@ use aifina_authz::{
     PersonaId, PersonaRoleRegistry, ScopeCheckStage, SubjectSnapshot, UserRoleAssignment,
     ZeroTtlSnapshotCache, evaluate_basis_access, parse_direction_scope,
 };
-use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId,
-};
+use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
 
 fn org_a() -> Result<OrgId, String> {
     OrgId::parse("org_01J000000000000000000000A1").map_err(|e| e.to_string())
@@ -149,7 +147,10 @@ fn i5_owner_summary_scope_before_aggregation_and_row_drilldown_denial() -> Resul
         now,
     );
     assert_eq!(summary_forbidden.effect, DecisionEffect::Deny);
-    assert_eq!(summary_forbidden.reason_code, "aifina.auth.permission_denied");
+    assert_eq!(
+        summary_forbidden.reason_code,
+        "aifina.auth.permission_denied"
+    );
     assert!(summary_forbidden.keep_previous_profile);
 
     // Direct Pdp::evaluate also enforces direction_scope for Owner (compatibility parity).
@@ -163,7 +164,10 @@ fn i5_owner_summary_scope_before_aggregation_and_row_drilldown_denial() -> Resul
         },
     );
     assert_eq!(legacy_forbidden.effect, DecisionEffect::Deny);
-    assert_eq!(legacy_forbidden.reason_code, "aifina.auth.permission_denied");
+    assert_eq!(
+        legacy_forbidden.reason_code,
+        "aifina.auth.permission_denied"
+    );
 
     // 3. Unknown/empty direction scope stops query and returns to org selection,
     //    leaving the previously confirmed profile intact.
@@ -181,7 +185,10 @@ fn i5_owner_summary_scope_before_aggregation_and_row_drilldown_denial() -> Resul
         );
         assert_eq!(unknown.effect, DecisionEffect::Deny);
         assert_eq!(unknown.reason_code, "aifina.auth.direction_scope_unknown");
-        assert_eq!(unknown.recovery, ContextRecoveryAction::ReturnToOrgSelection);
+        assert_eq!(
+            unknown.recovery,
+            ContextRecoveryAction::ReturnToOrgSelection
+        );
         assert!(unknown.keep_previous_profile);
     }
     // Attempt to switch to unassigned role in org_b fails and preserves confirmed profile in org_a.
@@ -286,7 +293,10 @@ fn i5_owner_summary_scope_before_aggregation_and_row_drilldown_denial() -> Resul
         },
     );
     assert!(!basis_forbidden.allowed);
-    assert_eq!(basis_forbidden.reason, Some(BasisDenialReason::DirectionHidden));
+    assert_eq!(
+        basis_forbidden.reason,
+        Some(BasisDenialReason::DirectionHidden)
+    );
     Ok(())
 }
 
@@ -325,7 +335,10 @@ fn i5_read_to_write_context_drift_pool_reuse_and_expiry_recovery() -> Result<(),
 
     let rv_a = reg.rules_version(&org_a);
     let rv_b = reg.rules_version(&org_b);
-    assert_eq!(rv_a, rv_b, "same numeric version across orgs must not bypass org check");
+    assert_eq!(
+        rv_a, rv_b,
+        "same numeric version across orgs must not bypass org check"
+    );
 
     let snap_a = pool
         .get_or_refresh(
@@ -398,7 +411,10 @@ fn i5_read_to_write_context_drift_pool_reuse_and_expiry_recovery() -> Result<(),
     let drift_org = Pdp.verify_bound_command_at_commit(&reg, &bound_cmd, &ctx_b, &snap_b, now);
     assert_eq!(drift_org.effect, DecisionEffect::Deny);
     assert_eq!(drift_org.reason_code, "aifina.auth.org_mismatch");
-    assert_eq!(drift_org.recovery, ContextRecoveryAction::ReturnToOrgSelection);
+    assert_eq!(
+        drift_org.recovery,
+        ContextRecoveryAction::ReturnToOrgSelection
+    );
 
     // (b) Role changes chief_accountant -> owner.
     let ctx_role_drift = make_ctx(&org_a, chief_id, "owner", rv_a, 9, "dir_a")?;
@@ -406,7 +422,10 @@ fn i5_read_to_write_context_drift_pool_reuse_and_expiry_recovery() -> Result<(),
         Pdp.verify_bound_command_at_commit(&reg, &bound_cmd, &ctx_role_drift, &snap_a, now);
     assert_eq!(drift_role.effect, DecisionEffect::Deny);
     assert_eq!(drift_role.reason_code, "aifina.auth.context_mismatch");
-    assert_eq!(drift_role.recovery, ContextRecoveryAction::CancelWriteAndReRead);
+    assert_eq!(
+        drift_role.recovery,
+        ContextRecoveryAction::CancelWriteAndReRead
+    );
 
     // (c) Staff epoch bumps 9 -> 10.
     let ctx_staff_drift = make_ctx(&org_a, chief_id, "chief_accountant", rv_a, 10, "dir_a")?;
@@ -414,7 +433,10 @@ fn i5_read_to_write_context_drift_pool_reuse_and_expiry_recovery() -> Result<(),
         Pdp.verify_bound_command_at_commit(&reg, &bound_cmd, &ctx_staff_drift, &snap_a, now);
     assert_eq!(drift_staff.effect, DecisionEffect::Deny);
     assert_eq!(drift_staff.reason_code, "aifina.auth.staff_epoch_stale");
-    assert_eq!(drift_staff.recovery, ContextRecoveryAction::CancelWriteAndReRead);
+    assert_eq!(
+        drift_staff.recovery,
+        ContextRecoveryAction::CancelWriteAndReRead
+    );
 
     // (d) Direction scope narrows so dir_a is no longer visible.
     let snap_a_narrow = SubjectSnapshot::compile(
@@ -430,13 +452,8 @@ fn i5_read_to_write_context_drift_pool_reuse_and_expiry_recovery() -> Result<(),
     )
     .map_err(|e| e.to_string())?;
     let ctx_dir_drift = make_ctx(&org_a, chief_id, "chief_accountant", rv_a, 9, "dir_other")?;
-    let drift_dir = Pdp.verify_bound_command_at_commit(
-        &reg,
-        &bound_cmd,
-        &ctx_dir_drift,
-        &snap_a_narrow,
-        now,
-    );
+    let drift_dir =
+        Pdp.verify_bound_command_at_commit(&reg, &bound_cmd, &ctx_dir_drift, &snap_a_narrow, now);
     assert_eq!(drift_dir.effect, DecisionEffect::Deny);
     assert_eq!(drift_dir.reason_code, "aifina.auth.permission_denied");
 

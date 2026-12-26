@@ -165,7 +165,7 @@ fn fx_half_even_missing_remove_restore_and_separate_totals() {
         role_id: "accountant".to_owned(),
         article: "SOFTWARE_HOSTING".to_owned(),
         match_target: None,
-        proposed_amount_minor: None,
+        proposed_amount: None,
         reason: "Initial accountant classification".to_owned(),
         decided_at_ms: 1_000,
         period_closed: false,
@@ -180,7 +180,7 @@ fn fx_half_even_missing_remove_restore_and_separate_totals() {
         role_id: "chief_accountant".to_owned(),
         article: "CLOUD_INFRASTRUCTURE".to_owned(),
         match_target: None,
-        proposed_amount_minor: None,
+        proposed_amount: None,
         reason: "Refined cost center".to_owned(),
         decided_at_ms: 2_000,
         period_closed: false,
@@ -247,7 +247,7 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
         role_id: "accountant".to_owned(),
         article: "RENT".to_owned(),
         match_target: Some("req_rent".to_owned()),
-        proposed_amount_minor: None,
+        proposed_amount: None,
         reason: "Rent agreement".to_owned(),
         decided_at_ms: 100,
         period_closed: false,
@@ -257,6 +257,7 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
     .expect("device 1 ok");
 
     // Device 2 edits match target and picks a different amount on stale rev 0.
+    let proposed_rub = Money::new(7_000_001, CurrencyCode::RUB).expect("proposed money");
     let conflict = match rec.apply_article_edit(ArticleEditCommand {
         expected_source_version: 5,
         expected_revision: 0,
@@ -264,7 +265,7 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
         role_id: "accountant".to_owned(),
         article: "ONE_OFF_SERVICE".to_owned(),
         match_target: Some("req_service".to_owned()),
-        proposed_amount_minor: Some(7_000_001),
+        proposed_amount: Some(proposed_rub),
         reason: "Second device edit".to_owned(),
         decided_at_ms: 200,
         period_closed: false,
@@ -279,10 +280,46 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
     assert_eq!(conflict.winning_author_id, Some(dev1));
     assert!(conflict.diffs.iter().any(|d| d.field == "article"));
     assert!(conflict.diffs.iter().any(|d| d.field == "matchTarget"));
-    assert!(conflict.diffs.iter().any(|d| d.field == "amountMinor"
+    assert!(conflict.diffs.iter().any(|d| d.field == "amount"
         && d.immutable
-        && d.current_value.as_deref() == Some("7000000")));
+        && d.current_value.as_deref() == Some(r#"{"currency":"RUB","minor":"7000000"}"#)
+        && d.incoming_value.as_deref() == Some(r#"{"currency":"RUB","minor":"7000001"}"#)));
     assert_eq!(rec.bank_fact.amount.minor, 7_000_000);
+
+    // L0 wire boundary: ArticleConflictComparison & PendingEditProposal serialize money strictly
+    // as {"currency":"RUB","minor":"7000001"} (canonical string minor, zero numeric money fields)
+    // and round-trip cleanly under RFC 8785 JCS.
+    let conflict_value = serde_json::to_value(&conflict).expect("conflict json value");
+    let proposal_obj = conflict_value
+        .get("unsavedProposal")
+        .and_then(|v| v.as_object())
+        .expect("unsavedProposal object");
+    assert!(!proposal_obj.contains_key("proposedAmountMinor"));
+    let proposed_wire = proposal_obj
+        .get("proposedAmount")
+        .expect("proposedAmount present");
+    assert_eq!(
+        proposed_wire,
+        &serde_json::json!({ "currency": "RUB", "minor": "7000001" })
+    );
+    assert!(
+        proposed_wire
+            .get("minor")
+            .and_then(|v| v.as_str())
+            .is_some(),
+        "minor must be a JSON string, never a number"
+    );
+    let jcs_str =
+        aifina_core::canonicalize_jcs_value(&conflict_value).expect("rfc8785 jcs canonicalize");
+    assert!(jcs_str.contains(r#""proposedAmount":{"currency":"RUB","minor":"7000001"}"#));
+    assert!(!jcs_str.contains(r#""proposedAmountMinor""#));
+    let round_trip: ArticleConflictComparison =
+        serde_json::from_str(&jcs_str).expect("jcs round-trip");
+    assert_eq!(round_trip, conflict);
+    // Negative case: numeric minor on wire must be rejected.
+    let bad_numeric = r#"{"baseRevision":0,"proposedArticle":"X","proposedAmount":{"currency":"RUB","minor":7000001}}"#;
+    assert!(serde_json::from_str::<PendingEditProposal>(bad_numeric).is_err());
+
     let saved_proposal = conflict.unsaved_proposal;
 
     // Revoked access hides data on read and write (no leaked amounts/articles).
@@ -297,7 +334,7 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
         role_id: "accountant".to_owned(),
         article: saved_proposal.proposed_article.clone(),
         match_target: saved_proposal.proposed_match_target.clone(),
-        proposed_amount_minor: None,
+        proposed_amount: None,
         reason: "Retry while revoked".to_owned(),
         decided_at_ms: 250,
         period_closed: false,
@@ -314,7 +351,7 @@ fn concurrent_edit_diff_closed_period_and_revocation_recovery() {
         role_id: "accountant".to_owned(),
         article: saved_proposal.proposed_article.clone(),
         match_target: saved_proposal.proposed_match_target.clone(),
-        proposed_amount_minor: None,
+        proposed_amount: None,
         reason: "Retry after period close".to_owned(),
         decided_at_ms: 300,
         period_closed: true,

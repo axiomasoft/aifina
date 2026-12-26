@@ -107,48 +107,68 @@ fn seed_acc(tx: &Connection, o: &OrgId, n: u64, code: &str, ccy: &str) -> Res<Pr
     Ok(ver)
 }
 
-fn seed_line(
-    tx: &Connection,
-    o: &OrgId,
-    eid: &PrefixedUlid,
-    lid: &PrefixedUlid,
-    offset_lid: &PrefixedUlid,
-    book: &str,
-    acc_ver: &PrefixedUlid,
-    offset_ver: &PrefixedUlid,
-    side: &str,
+struct SeedLine<'a> {
+    org: &'a OrgId,
+    eid: &'a PrefixedUlid,
+    lid: &'a PrefixedUlid,
+    offset_lid: &'a PrefixedUlid,
+    book: &'a str,
+    acc_ver: &'a PrefixedUlid,
+    offset_ver: &'a PrefixedUlid,
+    side: &'a str,
     amt: i64,
-    ccy: &str,
-    day: &str,
-) -> Res {
-    let other_side = if side == "debit" { "credit" } else { "debit" };
+    ccy: &'a str,
+    day: &'a str,
+}
+
+fn seed_line(tx: &Connection, line: SeedLine<'_>) -> Res {
+    let other_side = if line.side == "debit" {
+        "credit"
+    } else {
+        "debit"
+    };
     tx.execute(
         "INSERT INTO fin_journal_entry(id,org_id,created_at,seal_entry_id,book_code,occurred_on,posting_period,posted_at,description,entry_kind,is_red_storno,posted_by,functional_currency,recon_bridge_code) \
          VALUES(?1,?2,1,?1,?3,?4,'2026-03',1,'seed','regular',0,'usr_01',?5,'IDENTICAL')",
-        params![eid.as_str(), o.as_str(), book, day, ccy],
+        params![
+            line.eid.as_str(),
+            line.org.as_str(),
+            line.book,
+            line.day,
+            line.ccy
+        ],
     )?;
     tx.execute(
         "INSERT INTO fin_journal_line(id,org_id,created_at,entry_id,book_code,line_no,side,account_version_id,amount_minor,currency,base_amount_minor,qty_micro,is_red_storno,is_sensitive_entry,nu_amount_minor,recon_bridge_code) \
          VALUES(?1,?2,1,?3,?4,1,?5,?6,?7,?8,?7,0,0,0,0,'IDENTICAL')",
-        params![lid.as_str(), o.as_str(), eid.as_str(), book, side, acc_ver.as_str(), amt, ccy],
+        params![
+            line.lid.as_str(),
+            line.org.as_str(),
+            line.eid.as_str(),
+            line.book,
+            line.side,
+            line.acc_ver.as_str(),
+            line.amt,
+            line.ccy
+        ],
     )?;
     tx.execute(
         "INSERT INTO fin_journal_line(id,org_id,created_at,entry_id,book_code,line_no,side,account_version_id,amount_minor,currency,base_amount_minor,qty_micro,is_red_storno,is_sensitive_entry,nu_amount_minor,recon_bridge_code) \
          VALUES(?1,?2,1,?3,?4,2,?5,?6,?7,?8,?7,0,0,0,0,'IDENTICAL')",
         params![
-            offset_lid.as_str(),
-            o.as_str(),
-            eid.as_str(),
-            book,
+            line.offset_lid.as_str(),
+            line.org.as_str(),
+            line.eid.as_str(),
+            line.book,
             other_side,
-            offset_ver.as_str(),
-            amt,
-            ccy
+            line.offset_ver.as_str(),
+            line.amt,
+            line.ccy
         ],
     )?;
     tx.execute(
         "INSERT INTO fin_entry_seal(org_id,entry_id,sealed_at,sealed_by) VALUES(?1,?2,1,'usr_01')",
-        params![o.as_str(), eid.as_str()],
+        params![line.org.as_str(), line.eid.as_str()],
     )?;
     Ok(())
 }
@@ -257,65 +277,73 @@ fn setup_fixture() -> Res<Fixture> {
         }
         seed_line(
             &tx,
-            target_org,
-            &eid,
-            &lid,
-            &off_lid,
-            "MGMT",
-            acc,
-            off,
-            "debit",
-            1_000,
-            "RUB",
-            "2026-03-10",
+            SeedLine {
+                org: target_org,
+                eid: &eid,
+                lid: &lid,
+                offset_lid: &off_lid,
+                book: "MGMT",
+                acc_ver: acc,
+                offset_ver: off,
+                side: "debit",
+                amt: 1_000,
+                ccy: "RUB",
+                day: "2026-03-10",
+            },
         )?;
     }
     // Line 101: 5000 RUB in Company A.
     let line_101 = id("jrn", 10_101)?;
     seed_line(
         &tx,
-        &org_a,
-        &id("jrn", 101)?,
-        &line_101,
-        &id("jrn", 20_101)?,
-        "MGMT",
-        &acc_a,
-        &acc_a_off,
-        "debit",
-        5_000,
-        "RUB",
-        "2026-03-15",
+        SeedLine {
+            org: &org_a,
+            eid: &id("jrn", 101)?,
+            lid: &line_101,
+            offset_lid: &id("jrn", 20_101)?,
+            book: "MGMT",
+            acc_ver: &acc_a,
+            offset_ver: &acc_a_off,
+            side: "debit",
+            amt: 5_000,
+            ccy: "RUB",
+            day: "2026-03-15",
+        },
     )?;
     // Separate subtotal entry of 100000 RUB (must be ignored).
     let subtotal_eid = id("jrn", 102)?;
     seed_line(
         &tx,
-        &org_a,
-        &subtotal_eid,
-        &id("jrn", 10_102)?,
-        &id("jrn", 20_102)?,
-        "MGMT",
-        &acc_a,
-        &acc_a_off,
-        "debit",
-        100_000,
-        "RUB",
-        "2026-03-16",
+        SeedLine {
+            org: &org_a,
+            eid: &subtotal_eid,
+            lid: &id("jrn", 10_102)?,
+            offset_lid: &id("jrn", 20_102)?,
+            book: "MGMT",
+            acc_ver: &acc_a,
+            offset_ver: &acc_a_off,
+            side: "debit",
+            amt: 100_000,
+            ccy: "RUB",
+            day: "2026-03-16",
+        },
     )?;
     // Separate USD group line of 700 USD.
     seed_line(
         &tx,
-        &org_a,
-        &id("jrn", 103)?,
-        &id("jrn", 10_103)?,
-        &id("jrn", 20_103)?,
-        "MGMT",
-        &acc_a_usd,
-        &acc_a_usd_off,
-        "debit",
-        700,
-        "USD",
-        "2026-03-17",
+        SeedLine {
+            org: &org_a,
+            eid: &id("jrn", 103)?,
+            lid: &id("jrn", 10_103)?,
+            offset_lid: &id("jrn", 20_103)?,
+            book: "MGMT",
+            acc_ver: &acc_a_usd,
+            offset_ver: &acc_a_usd_off,
+            side: "debit",
+            amt: 700,
+            ccy: "USD",
+            day: "2026-03-17",
+        },
     )?;
 
     // Confirmed elimination pair -3000 RUB in virtual org (MGMT_ELIM).
@@ -337,17 +365,19 @@ fn setup_fixture() -> Res<Fixture> {
     let elim_eid = id("jrn", 200)?;
     seed_line(
         &tx,
-        &virt,
-        &elim_eid,
-        &id("jrn", 10_200)?,
-        &id("jrn", 20_200)?,
-        "MGMT_ELIM",
-        &acc_v,
-        &acc_v_off,
-        "credit",
-        3_000,
-        "RUB",
-        "2026-03-31",
+        SeedLine {
+            org: &virt,
+            eid: &elim_eid,
+            lid: &id("jrn", 10_200)?,
+            offset_lid: &id("jrn", 20_200)?,
+            book: "MGMT_ELIM",
+            acc_ver: &acc_v,
+            offset_ver: &acc_v_off,
+            side: "credit",
+            amt: 3_000,
+            ccy: "RUB",
+            day: "2026-03-31",
+        },
     )?;
     tx.execute(
         "INSERT INTO grp_vgo_elimination(id,org_id,snapshot_id,prior_snapshot_reversal_id,ic_pair_id,posting_period,vgo_class,book_code,eliminated_entry_id,payload_sha256_hex,auto_reverse_on,created_at_ms) \

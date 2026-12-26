@@ -225,7 +225,7 @@ pub struct PendingEditProposal {
     pub proposed_match_target: Option<String>,
     /// Optional conflicting amount proposed by the device (never applied to bank fact).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proposed_amount_minor: Option<i64>,
+    pub proposed_amount: Option<Money>,
 }
 
 /// Field-level diff returned when two sessions edit the same statement version.
@@ -274,8 +274,8 @@ pub struct ArticleEditCommand {
     pub article: String,
     /// Optional match target.
     pub match_target: Option<String>,
-    /// Optional proposed amount minor (rejected if different from bank fact).
-    pub proposed_amount_minor: Option<i64>,
+    /// Optional proposed amount (rejected if different from bank fact).
+    pub proposed_amount: Option<Money>,
     /// Mandatory justification.
     pub reason: String,
     /// UTC timestamp in ms.
@@ -361,7 +361,7 @@ impl StatementValuationRecord {
             )
             .with_status(409));
         }
-        self.apply_fx_from_catalog(catalog, rate_date, true)
+        self.apply_fx_from_catalog(catalog, rate_date, explicit)
     }
 
     fn apply_fx_from_catalog(
@@ -495,8 +495,8 @@ impl StatementValuationRecord {
             ));
         }
         let amount_mismatch = cmd
-            .proposed_amount_minor
-            .is_some_and(|p| p != self.bank_fact.amount.minor);
+            .proposed_amount
+            .is_some_and(|p| p != self.bank_fact.amount);
         let version_mismatch = cmd.expected_source_version != self.source_version
             || cmd.expected_revision != self.last_confirmed_revision;
         if version_mismatch {
@@ -522,11 +522,13 @@ impl StatementValuationRecord {
                     immutable: false,
                 });
             }
-            if amount_mismatch && let Some(proposed) = cmd.proposed_amount_minor {
+            if amount_mismatch && let Some(proposed) = cmd.proposed_amount {
+                let current_json = serde_json::to_string(&self.bank_fact.amount).ok();
+                let incoming_json = serde_json::to_string(&proposed).ok();
                 diffs.push(FieldConflictDiff {
-                    field: "amountMinor".to_owned(),
-                    current_value: Some(self.bank_fact.amount.minor.to_string()),
-                    incoming_value: Some(proposed.to_string()),
+                    field: "amount".to_owned(),
+                    current_value: current_json,
+                    incoming_value: incoming_json,
                     immutable: true,
                 });
             }
@@ -539,7 +541,7 @@ impl StatementValuationRecord {
                     base_revision: cmd.expected_revision,
                     proposed_article: cmd.article,
                     proposed_match_target: cmd.match_target,
-                    proposed_amount_minor: cmd.proposed_amount_minor,
+                    proposed_amount: cmd.proposed_amount,
                 },
             }));
         }
