@@ -139,6 +139,30 @@ pub fn require_sealed_group(sealed_entry_count: usize) -> Result<(), ProblemDeta
     }
     Ok(())
 }
+/// Adjust register balances, allocate a document number, record movements, and seal the header
+/// inside the active write transaction.
+async fn seal_movements_and_header(
+    repo: &mut impl DocumentRepository,
+    doc_id: &DocumentId,
+    expected_draft_revision: i64,
+    date: BusinessDate,
+    node: &str,
+    key: &str,
+    moves: Vec<aifina_ledger::domain::balance::Movement>,
+) -> Result<String, ProblemDetails> {
+    if expected_draft_revision < 0 {
+        return Err(revision_conflict());
+    }
+    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
+        repo.adjust(&resource, delta, key).await?;
+    }
+    let number = repo.next_number(TYPE, date.inner().year(), node).await?;
+    for movement in moves {
+        repo.record(doc_id, date, &movement).await?;
+    }
+    repo.seal(doc_id, &number, expected_draft_revision).await?;
+    Ok(number)
+}
 /// Adjust register balances and seal the ledger header inside the receipt transaction.
 pub(crate) async fn post(
     repo: &mut impl DocumentRepository,
@@ -148,15 +172,17 @@ pub(crate) async fn post(
     key: &str,
     moves: Vec<aifina_ledger::domain::balance::Movement>,
 ) -> Result<(), ProblemDetails> {
-    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
-        repo.adjust(&resource, delta, key).await?;
-    }
-    let n = repo.next_number(TYPE, date.inner().year(), node).await?;
-    for m in moves {
-        repo.record(&post.doc_id, date, &m).await?;
-    }
-    repo.seal(&post.doc_id, &n, post.expected_draft_revision)
-        .await
+    seal_movements_and_header(
+        repo,
+        &post.doc_id,
+        post.expected_draft_revision,
+        date,
+        node,
+        key,
+        moves,
+    )
+    .await?;
+    Ok(())
 }
 /// Parameters for sealing a document after verifying a sealed journal group.
 pub struct SealedPostTarget<'a> {
@@ -182,16 +208,14 @@ pub async fn post_requiring_sealed_group(
     sealed_entry_count: usize,
 ) -> Result<String, ProblemDetails> {
     require_sealed_group(sealed_entry_count)?;
-    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
-        repo.adjust(&resource, delta, target.key).await?;
-    }
-    let n = repo
-        .next_number(TYPE, target.date.inner().year(), target.node)
-        .await?;
-    for m in moves {
-        repo.record(target.doc_id, target.date, &m).await?;
-    }
-    repo.seal(target.doc_id, &n, target.expected_draft_revision)
-        .await?;
-    Ok(n)
+    seal_movements_and_header(
+        repo,
+        target.doc_id,
+        target.expected_draft_revision,
+        target.date,
+        target.node,
+        target.key,
+        moves,
+    )
+    .await
 }
