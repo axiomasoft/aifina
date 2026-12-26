@@ -37,13 +37,11 @@ PersonaJson _instShell(String orgId, {String permissionsVersion = 'p7'}) {
 PersonaJson _instPage(
   String orgId, {
   String permissionsVersion = 'p7',
-  String initialSection = 'system',
 }) => <String, Object?>{
   'orgId': orgId,
   'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
   'role': 'instance_admin',
   'permissionsVersion': permissionsVersion,
-  'initialSection': initialSection,
   'screen': <String, Object?>{
     'document': <String, Object?>{
       'formKey': 'instance_admin',
@@ -340,7 +338,7 @@ void main() {
       expect(source.installCalls, 0);
       expect(source.enableInOrgCalls, 0);
       final focusedDebug = FocusManager.instance.primaryFocus?.debugLabel ?? '';
-      expect(focusedDebug, anyOf(equals('instance_plugin_pkg_m@3'), isNot(contains('draft'))));
+      expect(focusedDebug, equals('instance_plugin_pkg_m@3'));
 
       // Delayed last page fails with 503 -> error card + help link.
       await t.tap(find.byKey(const ValueKey('instance_admin_plugins_load_more_btn')));
@@ -420,12 +418,22 @@ void main() {
       expect(find.textContaining('Пакет М'), findsNothing);
       expect(find.textContaining('СКРЫТАЯ_КОМПАНИЯ_В'), findsNothing);
 
-      // 7. System back (Escape) closes help cleanly.
+      // 7. System back (Escape) closes help cleanly and restores focus.
+      final originNode = FocusManager.instance.primaryFocus;
+      expect(originNode, isNotNull);
       await t.tap(find.byKey(const ValueKey('shell_help_toggle')));
       await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_panel_close_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsOneWidget);
       await t.sendKeyDownEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
       await t.sendKeyUpEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
       await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_panel_close_btn')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsNothing);
+      final restoredNode = FocusManager.instance.primaryFocus;
+      expect(restoredNode, isNotNull);
+      expect(restoredNode, equals(originNode));
+      expect(restoredNode?.debugLabel, isNot(equals('shell_panel_scope')));
 
       // Confirm local bridge file explicitly lacks instance_admin (no fake bridge claim).
       final bridgeSrc = File('../../crates/aifina-client-bridge/src/core/persona.rs').readAsStringSync();

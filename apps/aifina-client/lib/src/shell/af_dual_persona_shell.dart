@@ -3897,6 +3897,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           final initSec = _readContextString(page, const ['initialSection', 'section', 'route']);
           if (initSec != null && rail.contains(initSec)) {
             section = initSec;
+          } else if (rail.contains('system')) {
+            section = 'system';
           }
         } else if (widget.initialSection != null && rail.contains(widget.initialSection)) {
           section = widget.initialSection!;
@@ -5481,6 +5483,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       controller: _auditorOsvController,
       nowUtcMs: nowMs,
       section: section.isEmpty ? 'trial_balance' : section,
+      defaultPeriod: period.isNotEmpty ? period : '2026-12',
       rowFocusFor: _auditorOsvRowFocus,
       onGenerate: (p) => _loadAuditorOsv(targetPeriod: p),
       onLoadMore: () => _loadAuditorOsv(loadMore: true),
