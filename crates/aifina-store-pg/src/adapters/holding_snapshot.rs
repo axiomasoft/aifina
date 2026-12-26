@@ -32,6 +32,11 @@ use sqlx::{PgPool, Row};
 
 use crate::{PgStoreError, TenantPrologueCtx, TenantTx, begin_read_tx};
 
+#[path = "holding_snapshot_query.rs"]
+mod query;
+pub use query::VIEW_KEY;
+pub(crate) use query::execute_semantic_query;
+
 /// Error code for PostgreSQL holding consolidation snapshot failures.
 pub const ERR_HOLDING_SNAPSHOT_PG: &str = "aifina.holding.snapshot_pg";
 /// Error code returned when the virtual elimination org is not visible under RLS.
@@ -266,6 +271,35 @@ async fn fetch_org_rows(
             })
         })
         .collect()
+}
+
+fn is_elim_row_allowed(
+    row: &RawDetailRow,
+    revoked_orgs: &BTreeSet<OrgId>,
+    authorized_org_ids: Option<&BTreeSet<OrgId>>,
+) -> bool {
+    if row.book_code != "MGMT_ELIM" {
+        return true;
+    }
+    if revoked_orgs.is_empty() && authorized_org_ids.is_none() {
+        return true;
+    }
+    match (&row.seller_org_id, &row.buyer_org_id) {
+        (Some(seller), Some(buyer)) => {
+            let Ok(s) = seller.parse::<OrgId>() else {
+                return false;
+            };
+            let Ok(b) = buyer.parse::<OrgId>() else {
+                return false;
+            };
+            if revoked_orgs.contains(&s) || revoked_orgs.contains(&b) {
+                return false;
+            }
+            authorized_org_ids.is_none_or(|allowed| allowed.contains(&s) && allowed.contains(&b))
+        }
+        // Under partial revocation, drop unlinked/broken MGMT_ELIM rows so hidden amounts cannot leak.
+        _ => revoked_orgs.is_empty(),
+    }
 }
 
 /// Suppresses totals, pairs, and digest whenever perimeter members were revoked and never read.
@@ -552,6 +586,9 @@ pub async fn query_consolidated_snapshot_in_tx(
     let mut entries = Vec::with_capacity(raw_rows.len());
     let mut emitted_seq = 0u64;
     for row in raw_rows {
+        if !is_elim_row_allowed(&row, &revoked_orgs, q.authorized_org_ids.as_ref()) {
+            continue;
+        }
         if q.account_codes
             .as_ref()
             .is_some_and(|codes| !codes.contains(&row.account_code))

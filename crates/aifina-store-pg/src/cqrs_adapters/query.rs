@@ -6,12 +6,21 @@ use aifina_ports::{BoxFuture, QueryPage, QueryRequest, SemanticQuery};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+fn random_holding_hmac_key() -> [u8; 32] {
+    let mut key = [0u8; 32];
+    if let Err(err) = getrandom::fill(&mut key) {
+        tracing::error!(error = %err, "CSPRNG failed for holding cursor HMAC key");
+    }
+    key
+}
+
 /// Production PostgreSQL [`SemanticQuery`] wired through [`PlacementRouter`], verified
 /// `TenantCtx` direction/sensitivity permissions, and dedicated RO `WAIT FOR LSN`
 /// (`MODE 'standby_replay'`, `TIMEOUT '500ms'`, `NO_THROW`) with transparent primary fallback.
 pub struct PgSemanticQuery {
     router: Arc<PlacementRouter>,
     wait_timeout_ms: u32,
+    holding_hmac_key: [u8; 32],
 }
 
 impl PgSemanticQuery {
@@ -21,6 +30,7 @@ impl PgSemanticQuery {
         Self {
             router,
             wait_timeout_ms: DEFAULT_WAIT_FOR_LSN_TIMEOUT_MS,
+            holding_hmac_key: random_holding_hmac_key(),
         }
     }
 
@@ -30,7 +40,15 @@ impl PgSemanticQuery {
         Self {
             router,
             wait_timeout_ms,
+            holding_hmac_key: random_holding_hmac_key(),
         }
+    }
+
+    /// Sets an explicit HMAC-SHA256 key authenticating `holding.consolidated` cursors and links.
+    #[must_use]
+    pub fn with_holding_hmac_key(mut self, holding_hmac_key: [u8; 32]) -> Self {
+        self.holding_hmac_key = holding_hmac_key;
+        self
     }
 }
 
@@ -175,6 +193,18 @@ impl SemanticQuery for PgSemanticQuery {
                     .await
                     .map(|(page, _)| page)
                     .map_err(|e| e.to_problem_details());
+            }
+            if query.view_key == crate::adapters::holding_snapshot::VIEW_KEY
+                && self.router.sqlite_pod_for(&route.pod_id).is_none()
+            {
+                return crate::adapters::holding_snapshot::execute_semantic_query(
+                    &self.router,
+                    ctx,
+                    query,
+                    self.wait_timeout_ms,
+                    self.holding_hmac_key,
+                )
+                .await;
             }
             let filters_json =
                 aifina_core::canonicalize_jcs_string(&query.filters).map_err(|e| {
