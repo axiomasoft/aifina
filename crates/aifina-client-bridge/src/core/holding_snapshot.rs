@@ -198,7 +198,7 @@ fn parse_ulid_set(raw: &[String], label: &str) -> Result<BTreeSet<PrefixedUlid>,
 fn ensure_perimeter_available(
     conn: &Connection,
     virtual_org_id: &OrgId,
-) -> Result<(), ProblemDetails> {
+) -> Result<BTreeSet<OrgId>, ProblemDetails> {
     let table_exists: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='grp_perimeter')",
@@ -217,17 +217,30 @@ fn ensure_perimeter_available(
         .with_status(501)
         .with_hint(PERIMETER_UNAVAILABLE_HINT));
     }
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM grp_perimeter WHERE org_id = ?1",
-            [virtual_org_id.as_str()],
-            |r| r.get(0),
-        )
+    let mut stmt = conn
+        .prepare("SELECT member_org_id FROM grp_perimeter WHERE org_id = ?1")
         .map_err(|e| {
             ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string())
                 .with_status(500)
         })?;
-    if count == 0 {
+    let rows = stmt
+        .query_map([virtual_org_id.as_str()], |r| r.get::<_, String>(0))
+        .map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string())
+                .with_status(500)
+        })?;
+    let mut members = BTreeSet::new();
+    for row in rows {
+        let raw = row.map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.sqlite_read_failed", e.to_string())
+                .with_status(500)
+        })?;
+        let org = raw
+            .parse::<OrgId>()
+            .map_err(|e| bad_req("aifina.holding.invalid_request", e))?;
+        members.insert(org);
+    }
+    if members.is_empty() {
         return Err(ProblemDetails::from_code(
             "aifina.holding.perimeter_unavailable",
             format!(
@@ -238,7 +251,46 @@ fn ensure_perimeter_available(
         .with_status(501)
         .with_hint(PERIMETER_UNAVAILABLE_HINT));
     }
-    Ok(())
+    Ok(members)
+}
+
+fn bound_authorized_orgs(
+    ctx: &TenantCtx,
+    virtual_org_id: &OrgId,
+    perimeter_members: &BTreeSet<OrgId>,
+    requested: Option<&BTreeSet<OrgId>>,
+) -> Result<Option<BTreeSet<OrgId>>, ProblemDetails> {
+    let is_group_root = ctx.org_id == *virtual_org_id;
+    if !is_group_root && !perimeter_members.contains(&ctx.org_id) {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "caller org is not part of the requested consolidation perimeter",
+        )
+        .with_status(403));
+    }
+    let Some(req_orgs) = requested else {
+        if is_group_root {
+            return Ok(None);
+        }
+        return Ok(Some(BTreeSet::from([ctx.org_id.clone()])));
+    };
+    let mut allowed = BTreeSet::new();
+    if is_group_root {
+        allowed.insert(virtual_org_id.clone());
+        allowed.extend(perimeter_members.iter().cloned());
+    } else {
+        allowed.insert(ctx.org_id.clone());
+    }
+    for org in req_orgs {
+        if !allowed.contains(org) {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "requested authorizedOrgIds exceeds caller perimeter scope",
+            )
+            .with_status(403));
+        }
+    }
+    Ok(Some(req_orgs.clone()))
 }
 
 /// Reads a B51b snapshot-pinned `holding.consolidated` page inside a single SQLite read tx.
@@ -250,28 +302,39 @@ pub(crate) async fn read_holding_consolidated(
 ) -> Result<String, ProblemDetails> {
     let filter: HoldingSnapshotFilter = serde_json::from_str(raw_filters)
         .map_err(|e| bad_req("aifina.holding.invalid_request", e))?;
-    let client_version = filter
-        .client_version
-        .unwrap_or_else(action_recovery::active_client_version);
-    let compat = action_recovery::evaluate_compatibility(&client_version);
-    if !compat.read_allowed {
-        let prompt = compat
-            .action_prompt
-            .unwrap_or("use supported client entry for contract v1");
-        return Err(ProblemDetails::from_code(
-            "aifina.contract.incompatible_version",
-            format!(
-                "clientVersion '{client_version}' is not permitted for {VIEW_KEY} (mode={})",
-                compat.mode
-            ),
-        )
-        .with_status(426)
-        .with_hint(format!("{prompt}; supportedEntry={SUPPORTED_SERVER_ENTRY}")));
-    }
     if filter.supports_completeness == Some(false) {
         return Err(ProblemDetails::from_code(
             "aifina.holding.client_missing_completeness",
             "legacy consumer cannot process completeness and scope flags",
+        )
+        .with_status(426)
+        .with_hint(MISSING_COMPLETENESS_HINT));
+    }
+    let explicit_version = filter
+        .client_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(client_version) = explicit_version {
+        let compat = action_recovery::evaluate_compatibility(client_version);
+        if !compat.write_allowed {
+            let prompt = compat
+                .action_prompt
+                .unwrap_or("use supported client entry for contract v1");
+            return Err(ProblemDetails::from_code(
+                "aifina.contract.incompatible_version",
+                format!(
+                    "clientVersion '{client_version}' is not permitted for {VIEW_KEY} (mode={})",
+                    compat.mode
+                ),
+            )
+            .with_status(426)
+            .with_hint(format!("{prompt}; supportedEntry={SUPPORTED_SERVER_ENTRY}")));
+        }
+    } else if filter.supports_completeness != Some(true) {
+        return Err(ProblemDetails::from_code(
+            "aifina.holding.client_missing_completeness",
+            format!("{VIEW_KEY} requires clientVersion '1'/'1.0' or supportsCompleteness: true"),
         )
         .with_status(426)
         .with_hint(MISSING_COMPLETENESS_HINT));
@@ -368,11 +431,19 @@ pub(crate) async fn read_holding_consolidated(
     };
     let role = ctx.active_role_id.clone();
     let actor = ctx.actor_id.clone();
+    let caller_ctx = ctx.clone();
 
     let mut reconciliation = host
         .with_tenant_reader(ctx, super::write_problem, move |conn, _| {
-            ensure_perimeter_available(conn, &virtual_org_id)?;
-            query_consolidated_snapshot_in_tx(conn, &query, &req, &guard)
+            let members = ensure_perimeter_available(conn, &virtual_org_id)?;
+            let mut bounded_query = query;
+            bounded_query.authorized_org_ids = bound_authorized_orgs(
+                &caller_ctx,
+                &virtual_org_id,
+                &members,
+                bounded_query.authorized_org_ids.as_ref(),
+            )?;
+            query_consolidated_snapshot_in_tx(conn, &bounded_query, &req, &guard)
         })
         .await?;
 
