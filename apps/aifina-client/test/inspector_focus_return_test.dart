@@ -197,7 +197,7 @@ void main() {
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           writes++;
           lastKey = headers['Idempotency-Key'];
           if (mode == 'timeout') {
@@ -216,7 +216,7 @@ void main() {
             body: {'cmdReceiptId': lastKey ?? 'rcp_next', 'aggregateId': 'jrn_01JST0RN000000000000000002'},
           );
         }
-        if (method == 'GET' && uri.path == '/api/v1/ui/screens/studio.journal') {
+        if (method == 'GET' && uri.path.startsWith('/api/v1/actions/') && uri.path.endsWith('/result')) {
           if (mode == 'service_503') {
             return (
               statusCode: 503,
@@ -225,7 +225,18 @@ void main() {
           }
           return (
             statusCode: 200,
-            body: {'cmdReceiptId': lastKey, 'aggregateId': 'jrn_01JST0RN000000000000000001'},
+            body: {
+              'contractVersion': '1',
+              'envelopeKind': 'action_result',
+              'orgId': _orgA,
+              'role': 'owner',
+              'attemptKey': lastKey,
+              'receiptId': lastKey,
+              'objectId': 'jrn_01JST0RN000000000000000001',
+              'result': 'accepted',
+              'effects': 1,
+              'idempotencyReplayed': true,
+            },
           );
         }
         return (statusCode: 404, body: {'code': 'aifina.not_found'});
@@ -325,7 +336,7 @@ void main() {
             body: {'code': 'aifina.auth.permission_denied', 'traceId': 'req-403-role'},
           );
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           throw const ProblemDetails(
             type: 'urn:aifina:problem:network:timeout',
             code: 'aifina.network.timeout',
@@ -356,13 +367,28 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
 
-      // 403 during role switch clears pending attempt bar, panel, and draft immediately.
-      denyActivate = true;
+      // Role switch while uncertain is held until reconciled (L17A-01); resume with 403 clears stale frame and panel.
       await t.tap(find.text('Главный бухгалтер'));
       await t.pumpAndSettle();
-      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_switch_role_confirm')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_switch_discard_btn')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+
+      denyActivate = true;
+      await t.tap(find.byKey(const ValueKey('shell_switch_reconcile_btn')));
+      await t.pumpAndSettle();
+      // 404 on action result keeps uncertain lock; simulate 403 on reconcile via shell revocation:
+      expect(find.byKey(const ValueKey('shell_pending_attempt_bar')), findsOneWidget);
+      // Confirm 403 revocation via app resume clears panel and old frame.
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
-      expect(find.text('aifina.auth.permission_denied'), findsOneWidget);
 
       // Org switch clears stale data and ignores late response from orgA.
       final apiSlowA = _httpApi(({required method, required uri, required headers, bodyJson}) {

@@ -54,6 +54,7 @@ abstract interface class PrimaryDocTransport {
 
 const String _primaryCreateCmd = 'docs.create_primary';
 const String _primaryPostCmd = 'docs.post_primary';
+const String _redStornoCmd = 'ledger.red_storno';
 const String _primaryReadView = 'docs.primary';
 const String _handoffFormatV1 = 'aifina.primary_handoff/v1';
 final RegExp _scaled11Re = RegExp(r'^(?:0|-?[1-9][0-9]{0,28})$');
@@ -505,6 +506,23 @@ Map<String, Object?> _unwrapPrimaryDoc(Map<String, Object?> body) {
   return body;
 }
 
+({String entryId, String bodyJson}) _validateRedStornoPayload(CommandEnvelope envelope) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(envelope.payloadJcs);
+  } on FormatException {
+    throw _primaryInvalid('ledger.red_storno payloadJcs must be valid JSON');
+  }
+  if (decoded is! Map<String, Object?>) {
+    throw _primaryInvalid('ledger.red_storno payload must be a JSON object');
+  }
+  final entryId = decoded['entryId'];
+  if (entryId is! String || entryId.trim().isEmpty) {
+    throw _primaryInvalid('ledger.red_storno requires non-empty entryId');
+  }
+  return (entryId: entryId.trim(), bodyJson: _formJson(decoded));
+}
+
 /// Parses both legacy flat `CommandReceipt` JSON and N13 `SuccessEnvelope { data, meta }`.
 CommandReceipt _parseCommandReceipt(Map<String, Object?> body) {
   final data = body['data'];
@@ -515,6 +533,8 @@ CommandReceipt _parseCommandReceipt(Map<String, Object?> body) {
             data['aggregate_id'] ??
             data['docId'] ??
             data['doc_id'] ??
+            data['stornoEntryId'] ??
+            data['entryId'] ??
             '') as String;
     final rawVer = data['newVersion'] ?? data['new_version'];
     final rawTs = data['committedAtUtcMs'] ?? data['committed_at_utc_ms'];
@@ -1107,6 +1127,10 @@ final class HttpWsTransport implements AifinaTransport, ManagedFormTransport, Co
         path = '/api/v1/commands/${Uri.encodeComponent(envelope.commandType)}';
         bodyJson = jsonEncode(envelope.toJson());
       }
+    } else if (envelope.commandType == _redStornoCmd) {
+      final validated = _validateRedStornoPayload(envelope);
+      path = '/api/v1/ledger/entries/${Uri.encodeComponent(validated.entryId)}/red-storno';
+      bodyJson = validated.bodyJson;
     } else {
       path = '/api/v1/commands/${Uri.encodeComponent(envelope.commandType)}';
       bodyJson = jsonEncode(envelope.toJson());

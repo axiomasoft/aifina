@@ -698,17 +698,122 @@ String postAttemptRequestInstance({
   return 'urn:sha256:${sha256.convert(utf8.encode(tupleJcs))}';
 }
 
-/// Holds chief workbench sent/posted/retired/rejected-draft state outside the
-/// disposable [DetailSplitDocWorkbench] widget across close, resize, and recreate.
+enum PostAttemptStatus { pending, uncertain, posted }
+
+final class PostAttempt {
+  const PostAttempt({
+    required this.status,
+    required this.attemptKey,
+    this.cmdReceiptId = '',
+    this.journalEntryId = '',
+    this.postingGroupId = '',
+    this.journalEntries = const <JournalLinkEntry>[],
+    this.selectedBook = '',
+    this.journalOutcome,
+    this.journalLoading = false,
+    this.groupOpened = false,
+    this.supportRef = '',
+    this.errorCode = '',
+    this.note = '',
+    this.reconciling = false,
+  });
+
+  final PostAttemptStatus status;
+  final String attemptKey;
+  final String cmdReceiptId;
+  final String journalEntryId;
+  final String postingGroupId;
+  final List<JournalLinkEntry> journalEntries;
+  final String selectedBook;
+  final JournalLookupOutcome? journalOutcome;
+  final bool journalLoading;
+  final bool groupOpened;
+  final String supportRef;
+  final String errorCode;
+  final String note;
+  final bool reconciling;
+
+  List<String> get books {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final entry in journalEntries) {
+      if (entry.bookCode.isNotEmpty && seen.add(entry.bookCode)) {
+        out.add(entry.bookCode);
+      }
+    }
+    return out;
+  }
+
+  JournalLinkEntry? get selectedEntry {
+    if (selectedBook.isNotEmpty) {
+      for (final entry in journalEntries) {
+        if (entry.bookCode == selectedBook) return entry;
+      }
+    }
+    if (journalEntryId.isNotEmpty) {
+      for (final entry in journalEntries) {
+        if (entry.entryId == journalEntryId) return entry;
+      }
+    }
+    return journalEntries.isEmpty ? null : journalEntries.first;
+  }
+
+  PostAttempt copyWith({
+    PostAttemptStatus? status,
+    String? cmdReceiptId,
+    String? journalEntryId,
+    String? postingGroupId,
+    List<JournalLinkEntry>? journalEntries,
+    String? selectedBook,
+    JournalLookupOutcome? journalOutcome,
+    bool clearJournalOutcome = false,
+    bool? journalLoading,
+    bool? groupOpened,
+    String? supportRef,
+    String? errorCode,
+    String? note,
+    bool? reconciling,
+  }) => PostAttempt(
+    status: status ?? this.status,
+    attemptKey: attemptKey,
+    cmdReceiptId: cmdReceiptId ?? this.cmdReceiptId,
+    journalEntryId: journalEntryId ?? this.journalEntryId,
+    postingGroupId: postingGroupId ?? this.postingGroupId,
+    journalEntries: journalEntries ?? this.journalEntries,
+    selectedBook: selectedBook ?? this.selectedBook,
+    journalOutcome: clearJournalOutcome ? null : (journalOutcome ?? this.journalOutcome),
+    journalLoading: journalLoading ?? this.journalLoading,
+    groupOpened: groupOpened ?? this.groupOpened,
+    supportRef: supportRef ?? this.supportRef,
+    errorCode: errorCode ?? this.errorCode,
+    note: note ?? this.note,
+    reconciling: reconciling ?? this.reconciling,
+  );
+}
+
+/// Holds chief workbench sent/posted/retired/rejected-draft/attempt/unsaved state
+/// outside the disposable [DetailSplitDocWorkbench] widget across close, resize,
+/// and voluntary role switches.
 final class ChiefWorkbenchSessionState {
   int epoch = 0;
   int admissionEpoch = 0;
   final Set<String> sentIds = <String>{};
   final Set<String> postedIds = <String>{};
+  final Map<String, String> statuses = <String, String>{};
+  final Map<String, PostAttempt> attempts = <String, PostAttempt>{};
   final Map<String, Set<String>> retiredKeysByDoc = <String, Set<String>>{};
   final Set<String> needsFreshAttempt = <String>{};
   final Map<String, PersonaJson> rejectedDraftsByDoc = <String, PersonaJson>{};
   final Map<String, Map<String, String>> lineErrorsByDoc = <String, Map<String, String>>{};
+  UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
+  bool unsavedOpen = false;
+
+  bool get hasUnsavedDraft => unsavedDraft.hasContent;
+
+  void clearUnsavedDraft() {
+    unsavedDraft = const UnsavedReceiptDraft();
+    unsavedOpen = false;
+  }
 
   void revokeAdmission() {
     admissionEpoch++;
@@ -721,9 +826,12 @@ final class ChiefWorkbenchSessionState {
     admissionEpoch++;
     sentIds.clear();
     postedIds.clear();
+    statuses.clear();
+    attempts.clear();
     retiredKeysByDoc.clear();
     needsFreshAttempt.clear();
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    clearUnsavedDraft();
   }
 }

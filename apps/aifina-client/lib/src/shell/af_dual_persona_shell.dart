@@ -515,6 +515,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _suspendedPendingSourceRole = '';
   String _lastDraftOrgId = '';
   String _lastDraftRole = '';
+  String _correctionRole = '';
+  String _correctionAcceptedReceiptId = '';
+  String _correctionAcceptedAggId = '';
   String _correctionAttemptKey = '';
   String _correctionResult = '';
   bool _correctionBusy = false;
@@ -656,6 +659,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   FocusNode _ownerRowFocusNode(String id) =>
       _ownerRowFocusNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'owner_row_$id'));
 
+  bool get _hasBlockingPendingAction =>
+      _lastAction?.status == _ActionStatus.pending ||
+      _lastAction?.status == _ActionStatus.uncertain;
+
+  bool get _hasUnsavedWorkbenchDraft =>
+      active == 'chief_accountant' && _chiefSession.hasUnsavedDraft;
+
   bool get _hasUnsavedCorrectionDraft {
     final hasText =
         _correctionEntry.trim().isNotEmpty ||
@@ -666,6 +676,46 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     return st != _ActionStatus.pending &&
         st != _ActionStatus.uncertain &&
         st != _ActionStatus.committed;
+  }
+
+  bool _isDayCompatibleWithPeriod(String day, String activePeriod) {
+    final d = day.trim();
+    final p = activePeriod.trim();
+    if (d.isEmpty || p.isEmpty) return true;
+    if (RegExp(r'^\d{4}-\d{2}$').hasMatch(p)) {
+      return d.startsWith('$p-');
+    }
+    return true;
+  }
+
+  bool _isDayTargetCompatible(OwnerDayDrilldownTarget target) {
+    if (!_isDayCompatibleWithPeriod(target.day, period)) return false;
+    if (_snapshotId.isNotEmpty &&
+        target.snapshotId.isNotEmpty &&
+        target.snapshotId != _snapshotId) {
+      return false;
+    }
+    if (_currency.isNotEmpty &&
+        target.currency.isNotEmpty &&
+        target.currency != _currency) {
+      return false;
+    }
+    return true;
+  }
+
+  OwnerNavBackEntry _sanitizeBackEntry(OwnerNavBackEntry entry) {
+    final dayOk = _isDayCompatibleWithPeriod(entry.selectedDay, period);
+    final target = entry.dayTarget;
+    final targetOk = target == null || _isDayTargetCompatible(target);
+    if (dayOk && targetOk) return entry;
+    return OwnerNavBackEntry(
+      section: entry.section,
+      filter: entry.filter,
+      originSignalId: targetOk ? entry.originSignalId : '',
+      selectedDay: dayOk ? entry.selectedDay : '',
+      selectedRowId: entry.selectedRowId,
+      dayTarget: targetOk ? target : null,
+    );
   }
 
   void focusTarget(String target) {
@@ -1461,8 +1511,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionEntry = '';
     _correctionDate = '';
     _correctionReason = '';
+    _correctionRole = '';
     if (!preserveReceipt) {
       _correctionAttemptKey = '';
+      _correctionAcceptedReceiptId = '';
+      _correctionAcceptedAggId = '';
       _correctionResult = '';
     }
     _correctionBusy = false;
@@ -1910,7 +1963,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (busy || _switchSaving || _switchReconciling) return;
     final targetRole = destination['role'] as String?;
     if (targetRole == null || targetRole == active) return;
-    if (_hasUnsavedCorrectionDraft) {
+    if (_hasBlockingPendingAction ||
+        _hasUnsavedCorrectionDraft ||
+        _hasUnsavedWorkbenchDraft) {
       setState(() => _pendingRoleSwitch = destination);
       return;
     }
@@ -1921,34 +1976,116 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       !busy &&
       !_switchSaving &&
       !_switchReconciling &&
-      _lastAction?.status != _ActionStatus.pending &&
-      _lastAction?.status != _ActionStatus.uncertain &&
+      !_hasBlockingPendingAction &&
       widget.orgId != null &&
       widget.orgId!.isNotEmpty &&
       _correctionEntry.trim().isNotEmpty &&
       _correctionDate.trim().isNotEmpty &&
       _correctionReason.trim().isNotEmpty;
 
-  bool _isJournalReceiptConfirmed(
+  Future<PersonaJson> _readReconciliationResult({
+    required String attemptKey,
+    required String entryId,
+  }) async {
+    final api = widget.api;
+    if (api is ActionResultApi) {
+      return (api as ActionResultApi).readActionResult(
+        attemptKey,
+        commandKey: 'ledger.red_storno',
+      );
+    }
+    return api.load('studio.journal', entryId.isNotEmpty ? entryId : attemptKey);
+  }
+
+  ({_ActionStatus status, String receiptRef, String note}) _evaluateReconciliation(
     PersonaJson response, {
     required String attemptKey,
     String expectedAggId = '',
     String expectedReceiptId = '',
   }) {
+    if (response['envelopeKind'] == 'action_result') {
+      final respOrg = response['orgId'];
+      final respRole = response['role'];
+      final respKey = response['attemptKey'];
+      final orgOk = widget.orgId == null ||
+          widget.orgId!.isEmpty ||
+          respOrg == null ||
+          respOrg == widget.orgId;
+      final roleOk = active.isEmpty || respRole == null || respRole == active;
+      final keyOk = respKey == attemptKey;
+      if (!orgOk || !roleOk || !keyOk) {
+        return (
+          status: _ActionStatus.uncertain,
+          receiptRef: expectedReceiptId.isNotEmpty ? expectedReceiptId : expectedAggId,
+          note: 'Ответ сверки не соответствует текущей компании, роли или ключу — повтор не выполнялся.',
+        );
+      }
+      final result = response['result'];
+      final effects = response['effects'];
+      final rawReceipt = response['receiptId'];
+      final safeReceipt = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      final rawObj = response['objectId'];
+      final safeObj = rawObj is String ? _safeRef(rawObj) : '';
+      if (result == 'accepted' && effects == 1 && safeReceipt.isNotEmpty) {
+        return (
+          status: _ActionStatus.committed,
+          receiptRef: safeReceipt,
+          note: safeObj.isNotEmpty ? 'Объект · $safeObj' : '',
+        );
+      }
+      if (result == 'rejected_no_effect' && effects == 0) {
+        return (
+          status: _ActionStatus.rejected,
+          receiptRef: '',
+          note: 'Операция отклонена без предметного эффекта.',
+        );
+      }
+      return (
+        status: _ActionStatus.uncertain,
+        receiptRef: expectedReceiptId.isNotEmpty ? expectedReceiptId : expectedAggId,
+        note: 'Исход операции не подтверждён (result=${result ?? 'unknown'}, effects=${effects ?? 'unknown'}) — повтор не выполнялся.',
+      );
+    }
     final respKey = response['cmdReceiptId'];
     final respIdem = response['idempotencyKey'];
     final respJournal = response['journalEntryId'];
     final respAgg = response['aggregateId'];
-    final hasRef = (respJournal is String && _safeRef(respJournal).isNotEmpty) ||
-        (respAgg is String && _safeRef(respAgg).isNotEmpty) ||
-        (respKey is String && _safeRef(respKey).isNotEmpty);
-    if (!hasRef) return false;
-    if (respKey == attemptKey || respIdem == attemptKey) return true;
-    if (expectedReceiptId.isNotEmpty && respKey == expectedReceiptId) return true;
-    if (expectedAggId.isNotEmpty && (respJournal == expectedAggId || respAgg == expectedAggId)) {
-      return true;
+    final safeJournal = respJournal is String ? _safeRef(respJournal) : '';
+    final safeAgg = respAgg is String ? _safeRef(respAgg) : '';
+    final safeKey = respKey is String ? _safeRef(respKey) : '';
+    final hasRef = safeJournal.isNotEmpty || safeAgg.isNotEmpty || safeKey.isNotEmpty;
+    final matched = hasRef &&
+        (respKey == attemptKey ||
+            respIdem == attemptKey ||
+            (expectedReceiptId.isNotEmpty && respKey == expectedReceiptId) ||
+            (expectedAggId.isNotEmpty &&
+                (respJournal == expectedAggId || respAgg == expectedAggId)));
+    if (matched) {
+      return (
+        status: _ActionStatus.committed,
+        receiptRef: safeJournal.isNotEmpty
+            ? safeJournal
+            : (safeKey.isNotEmpty ? safeKey : safeAgg),
+        note: '',
+      );
     }
-    return false;
+    return (
+      status: _ActionStatus.uncertain,
+      receiptRef: expectedReceiptId.isNotEmpty ? expectedReceiptId : expectedAggId,
+      note: 'Сверка квитанции по ключу недоступна (studio.journal возвращает только journalEntryId); повтор не выполнялся.',
+    );
+  }
+
+  void _clearCorrectionDraftFields() {
+    _correctionEntry = '';
+    _correctionDate = '';
+    _correctionReason = '';
+    _correctionRole = '';
+    _correctionAttemptKey = '';
+    _correctionAcceptedReceiptId = '';
+    _correctionAcceptedAggId = '';
+    _correctionResult = '';
+    _correctionDraftState = const CorrectionDraftState();
   }
 
   Future<void> _saveAndSwitchRole() async {
@@ -1961,6 +2098,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final entryId = _correctionEntry.trim();
     final occurredOn = _correctionDate.trim();
     final reasonText = _correctionReason.trim();
+    _correctionRole = active;
     setState(() {
       _switchSaving = true;
       _lastAction = _LastActionState(
@@ -1970,6 +2108,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
       _transientNotice = '';
     });
+    String aggId = '';
+    String receiptId = '';
     try {
       final response = await widget.api.migrationOperation(
         {'write': true, 'key': 'ledger.red_storno'},
@@ -1979,10 +2119,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
       if (!mounted || epoch != _contextEpoch) return;
       final data = response['data'];
-      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
-      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      final rawAgg = response['aggregateId'] ??
+          (data is PersonaJson ? (data['aggregateId'] ?? data['stornoEntryId'] ?? data['entryId']) : null);
+      final meta = response['meta'];
+      final rawReceipt = response['cmdReceiptId'] ??
+          (meta is PersonaJson ? meta['cmdReceiptId'] : null) ??
+          (data is PersonaJson ? data['cmdReceiptId'] : null);
+      aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
       if (aggId.isEmpty && receiptId.isEmpty) {
         setState(() {
           _lastAction = _LastActionState(
@@ -1995,50 +2139,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         });
         return;
       }
-      // Mandatory re-read before switching roles (L17a #2).
-      final reread = await widget.api.load('studio.journal', entryId.isNotEmpty ? entryId : attemptKey);
-      if (!mounted || epoch != _contextEpoch) return;
-      if (!_isJournalReceiptConfirmed(
-        reread,
-        attemptKey: attemptKey,
-        expectedAggId: aggId,
-        expectedReceiptId: receiptId,
-      )) {
-        setState(() {
-          _lastAction = _LastActionState(
-            goal: 'Исправление записи (сторно)',
-            status: _ActionStatus.uncertain,
-            attemptKey: attemptKey,
-            receiptRef: receiptId.isNotEmpty ? receiptId : aggId,
-            note: 'Повторное чтение не подтвердило квитанцию — повтор и переход не выполнялись.',
-          );
-          _transientNotice = 'Проверяем результат · $attemptKey. Повторное чтение не подтверждено — переход удержан.';
-        });
-        return;
-      }
-      final verifiedRef = (reread['journalEntryId'] is String && _safeRef(reread['journalEntryId'] as String).isNotEmpty)
-          ? _safeRef(reread['journalEntryId'] as String)
-          : (receiptId.isNotEmpty ? receiptId : aggId);
-      _saveCurrentRoleState();
-      setState(() {
-        _lastAction = _LastActionState(
-          goal: 'Исправление записи (сторно)',
-          status: _ActionStatus.committed,
-          attemptKey: attemptKey,
-          receiptRef: verifiedRef,
-        );
-        _correctionEntry = '';
-        _correctionDate = '';
-        _correctionReason = '';
-        _correctionAttemptKey = '';
-        _correctionDraftState = const CorrectionDraftState();
-        _pendingRoleSwitch = null;
-        panel = '';
-        _panelReturnTo = '';
-        _panelOriginFocus = null;
-        _transientNotice = 'Исправление подтверждено и перечитано ($verifiedRef).';
-      });
-      await select(target, true);
+      _correctionAcceptedReceiptId = receiptId;
+      _correctionAcceptedAggId = aggId;
     } catch (e) {
       if (!mounted || epoch != _contextEpoch) return;
       if (_isAuthFailure(e)) {
@@ -2062,6 +2164,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       } else {
         setState(() {
           _correctionAttemptKey = '';
+          _correctionAcceptedReceiptId = '';
+          _correctionAcceptedAggId = '';
           _lastAction = _LastActionState(
             goal: 'Исправление записи (сторно)',
             status: _ActionStatus.rejected,
@@ -2074,8 +2178,94 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               : 'Исправление отклонено. Переход отменён.';
         });
       }
-    } finally {
       if (mounted && epoch == _contextEpoch) setState(() => _switchSaving = false);
+      return;
+    }
+
+    // Write is ALREADY ACCEPTED — re-read errors MUST NEVER downgrade to rejected
+    // or clear `_correctionAttemptKey` (L17A-02).
+    final fallbackReceiptRef = receiptId.isNotEmpty ? receiptId : aggId;
+    try {
+      final reread = await _readReconciliationResult(
+        attemptKey: attemptKey,
+        entryId: entryId,
+      );
+      if (!mounted || epoch != _contextEpoch) return;
+      final verdict = _evaluateReconciliation(
+        reread,
+        attemptKey: attemptKey,
+        expectedAggId: aggId,
+        expectedReceiptId: receiptId,
+      );
+      if (verdict.status != _ActionStatus.committed) {
+        setState(() {
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            receiptRef: fallbackReceiptRef,
+            note: verdict.note.isNotEmpty
+                ? verdict.note
+                : 'Повторное чтение не подтвердило квитанцию — повтор и переход не выполнялись.',
+          );
+          _transientNotice = 'Проверяем результат · $attemptKey. Команда принята, повторное чтение не подтверждено — переход удержан.';
+        });
+        return;
+      }
+      final verifiedRef = verdict.receiptRef.isNotEmpty ? verdict.receiptRef : fallbackReceiptRef;
+      _saveCurrentRoleState();
+      setState(() {
+        _switchSaving = false;
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.committed,
+          attemptKey: attemptKey,
+          receiptRef: verifiedRef,
+        );
+        _clearCorrectionDraftFields();
+        _pendingRoleSwitch = null;
+        panel = '';
+        _panelReturnTo = '';
+        _panelOriginFocus = null;
+        _transientNotice = 'Исправление подтверждено и перечитано ($verifiedRef).';
+      });
+      await select(target, true);
+    } catch (e) {
+      if (!mounted || epoch != _contextEpoch) return;
+      if (_isAuthFailure(e)) {
+        setState(() {
+          _switchSaving = false;
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            receiptRef: fallbackReceiptRef,
+            errorCode: _safeCode(e),
+            supportRef: _safeSupportRef(e),
+            note: 'Команда принята, но повторное чтение отклонено по правам. Повтор не выполнялся.',
+          );
+        });
+        await _handleRevocation(epoch, e);
+        return;
+      }
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      setState(() {
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.uncertain,
+          attemptKey: attemptKey,
+          receiptRef: fallbackReceiptRef,
+          errorCode: code,
+          supportRef: ref,
+          note: 'Команда принята ($fallbackReceiptRef), но повторное чтение не удалось. Ключ сохранён — повтор отправки заблокирован.',
+        );
+        _transientNotice = 'Проверяем результат · $attemptKey. Команда принята, но чтение не удалось — повтор не выполнялся.';
+      });
+    } finally {
+      if (mounted && epoch == _contextEpoch && _switchSaving) {
+        setState(() => _switchSaving = false);
+      }
     }
   }
 
@@ -2093,31 +2283,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     setState(() => _switchReconciling = true);
     try {
       final entryId = _correctionEntry.trim();
-      final response = await widget.api.load('studio.journal', entryId.isNotEmpty ? entryId : current.attemptKey);
+      final response = await _readReconciliationResult(
+        attemptKey: current.attemptKey,
+        entryId: entryId,
+      );
       if (!mounted || epoch != _contextEpoch) return;
-      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
-          response['idempotencyKey'] == current.attemptKey;
-      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
-      final rawReceipt = response['cmdReceiptId'];
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
-          ? _safeRef(rawReceipt)
-          : aggId;
-      if (matchedKey && receiptRef.isNotEmpty) {
+      final verdict = _evaluateReconciliation(
+        response,
+        attemptKey: current.attemptKey,
+        expectedAggId: _correctionAcceptedAggId,
+        expectedReceiptId: _correctionAcceptedReceiptId.isNotEmpty
+            ? _correctionAcceptedReceiptId
+            : current.receiptRef,
+      );
+      if (verdict.status == _ActionStatus.committed) {
         _saveCurrentRoleState();
+        final receiptRef = verdict.receiptRef.isNotEmpty ? verdict.receiptRef : current.receiptRef;
         setState(() {
+          _switchReconciling = false;
           _lastAction = _LastActionState(
             goal: current.goal,
             status: _ActionStatus.committed,
             attemptKey: current.attemptKey,
             receiptRef: receiptRef,
           );
-          _correctionEntry = '';
-          _correctionDate = '';
-          _correctionReason = '';
-          _correctionAttemptKey = '';
-          _correctionResult = '';
-          _correctionDraftState = const CorrectionDraftState();
+          _clearCorrectionDraftFields();
           _pendingRoleSwitch = null;
           panel = '';
           _panelReturnTo = '';
@@ -2125,26 +2315,47 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _transientNotice = 'Квитанция подтверждена · $receiptRef.';
         });
         await select(target, true);
+      } else if (verdict.status == _ActionStatus.rejected) {
+        setState(() {
+          _correctionAttemptKey = '';
+          _correctionAcceptedReceiptId = '';
+          _correctionAcceptedAggId = '';
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.rejected,
+            attemptKey: current.attemptKey,
+            note: verdict.note,
+          );
+          _transientNotice = verdict.note.isNotEmpty
+              ? verdict.note
+              : 'Операция отклонена без эффекта.';
+        });
       } else {
         setState(() {
           _transientNotice =
-              'Проверяем результат · ${current.attemptKey}. Сверка квитанции по ключу недоступна — повтор не выполнялся.';
+              'Проверяем результат · ${current.attemptKey}. ${verdict.note}';
         });
       }
     } catch (e) {
       if (!mounted || epoch != _contextEpoch) return;
       if (_isAuthFailure(e)) {
+        setState(() => _switchReconciling = false);
         await _handleRevocation(epoch, e);
         return;
       }
       final incompatible = e is ProblemDetails && e.status == 422;
+      final notFound = e is ProblemDetails && e.status == 404;
       setState(() {
         _transientNotice = incompatible
             ? 'Проверяем результат · ${current.attemptKey}. Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : notFound
+            ? 'Проверяем результат · ${current.attemptKey}. Запись о попытке не найдена — повтор не выполнялся.'
             : 'Проверяем результат · ${current.attemptKey}. Нет связи — повтор не выполнялся.';
       });
     } finally {
-      if (mounted && epoch == _contextEpoch) setState(() => _switchReconciling = false);
+      if (mounted && epoch == _contextEpoch && _switchReconciling) {
+        setState(() => _switchReconciling = false);
+      }
     }
   }
 
@@ -2174,6 +2385,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionEntry = entry;
     _correctionDate = date;
     _correctionReason = reason;
+    _correctionRole = reqRole;
     _correctionAttemptKey = attemptKey;
     setState(() {
       _correctionBusy = true;
@@ -2209,8 +2421,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         return;
       }
       final data = response['data'];
-      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
-      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
+      final rawAgg = response['aggregateId'] ??
+          (data is PersonaJson ? (data['aggregateId'] ?? data['stornoEntryId'] ?? data['entryId']) : null);
+      final meta = response['meta'];
+      final rawReceipt = response['cmdReceiptId'] ??
+          (meta is PersonaJson ? meta['cmdReceiptId'] : null) ??
+          (data is PersonaJson ? data['cmdReceiptId'] : null);
       final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
       final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
       if (aggId.isEmpty && receiptId.isEmpty) {
@@ -2369,25 +2585,25 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final lookupTerm = _correctionEntry.trim().isNotEmpty ? _correctionEntry.trim() : current.attemptKey;
     setState(() => _correctionReconciling = true);
     try {
-      final response = await widget.api.load('studio.journal', lookupTerm);
+      final response = await _readReconciliationResult(
+        attemptKey: current.attemptKey,
+        entryId: lookupTerm,
+      );
       if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
         return;
       }
-      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
-          response['idempotencyKey'] == current.attemptKey;
-      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
-      final rawReceipt = response['cmdReceiptId'];
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
-          ? _safeRef(rawReceipt)
-          : aggId;
-      if (matchedKey && receiptRef.isNotEmpty) {
+      final verdict = _evaluateReconciliation(
+        response,
+        attemptKey: current.attemptKey,
+        expectedAggId: _correctionAcceptedAggId,
+        expectedReceiptId: _correctionAcceptedReceiptId.isNotEmpty
+            ? _correctionAcceptedReceiptId
+            : current.receiptRef,
+      );
+      if (verdict.status == _ActionStatus.committed) {
+        final receiptRef = verdict.receiptRef.isNotEmpty ? verdict.receiptRef : current.receiptRef;
         setState(() {
-          _correctionEntry = '';
-          _correctionDate = '';
-          _correctionReason = '';
-          _correctionAttemptKey = '';
-          _correctionDraftState = const CorrectionDraftState();
+          _clearCorrectionDraftFields();
           _correctionResult = 'Квитанция подтверждена · $receiptRef';
           _lastAction = _LastActionState(
             goal: current.goal,
@@ -2397,18 +2613,32 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           );
           _transientNotice = 'Исправление подтверждено ($receiptRef).';
         });
+      } else if (verdict.status == _ActionStatus.rejected) {
+        setState(() {
+          _correctionAttemptKey = '';
+          _correctionAcceptedReceiptId = '';
+          _correctionAcceptedAggId = '';
+          _correctionResult = verdict.note;
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.rejected,
+            attemptKey: current.attemptKey,
+            note: verdict.note,
+          );
+          _transientNotice = verdict.note;
+        });
       } else {
         setState(() {
           _correctionResult =
-              'Проверяем результат · ${current.attemptKey}. '
-              'Связь восстановлена, но сверка квитанции по ключу недоступна — повтор не выполнялся.';
+              'Проверяем результат · ${current.attemptKey}. ${verdict.note}';
           _lastAction = _LastActionState(
             goal: current.goal,
             status: _ActionStatus.uncertain,
             attemptKey: current.attemptKey,
+            receiptRef: verdict.receiptRef,
             errorCode: current.errorCode,
             supportRef: current.supportRef,
-            note: 'Связь восстановлена, автоматическая сверка квитанции по ключу недоступна (studio.journal возвращает только journalEntryId); повтор не выполнялся.',
+            note: verdict.note,
           );
         });
       }
@@ -2452,18 +2682,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() => _pendingRoleSwitch = null);
       return;
     }
-    final hasPendingAction =
-        _lastAction?.status == _ActionStatus.pending ||
-        _lastAction?.status == _ActionStatus.uncertain;
-    if (hasPendingAction) return;
+    if (_hasBlockingPendingAction) return;
     _saveCurrentRoleState();
     setState(() {
       _pendingRoleSwitch = null;
-      _correctionEntry = '';
-      _correctionDate = '';
-      _correctionReason = '';
-      _correctionAttemptKey = '';
-      _correctionDraftState = const CorrectionDraftState();
+      _clearCorrectionDraftFields();
+      if (_hasUnsavedWorkbenchDraft) {
+        _chiefSession.clearUnsavedDraft();
+      }
       panel = '';
       _panelReturnTo = '';
       _panelOriginFocus = null;
@@ -3058,6 +3284,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   Future<void> select(PersonaJson d, bool switchRole) async {
     if (switchRole && busy) return;
+    if (switchRole && active.isNotEmpty && _hasBlockingPendingAction) {
+      setState(() => _pendingRoleSwitch = d);
+      return;
+    }
     await _selectWithEpoch(d, switchRole, switchRole ? ++_contextEpoch : _contextEpoch);
   }
 
@@ -3068,7 +3298,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final prevRail = List<String>.from(rail);
     final prevSection = section;
     final prevPanel = panel;
-    final prevChat = chat;
+    ChatSession? prevChat = chat;
     final prevPeriod = period;
     final prevSelectedDay = selectedDay;
     final prevOriginSignal = _originSignalId;
@@ -3082,8 +3312,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _saveCurrentRoleState();
     }
     if (!hadSnapshot) {
-      chat?.dispose();
+      final toDispose = chat;
       chat = null;
+      prevChat = null;
+      toDispose?.dispose();
     }
     var activated = !switchRole;
     void resetSelection() {
@@ -3119,8 +3351,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         await widget.api.activate(targetRole);
         if (!mounted || epoch != _contextEpoch) return;
         activated = true;
-        prevChat?.dispose();
-        if (identical(chat, prevChat)) chat = null;
+        final toDispose = prevChat;
+        prevChat = null;
+        if (identical(chat, toDispose)) chat = null;
+        toDispose?.dispose();
         // Drop ALL cached role pages immediately once the switch is accepted so no stale
         // page from `pages` can ever appear while `load` is delayed or after app resume.
         pages.clear();
@@ -3209,28 +3443,57 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           ownerFilter = _roleFilters[active] ?? '';
           _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
           final savedBack = _roleBackStacks[active];
-          ownerBackStack = savedBack != null
-              ? savedBack.where((e) => ownerAllowedKeys.contains(e.section)).toList()
-              : <OwnerNavBackEntry>[];
-          ownerNavNotice = '';
           final savedPeriod = _rolePeriods[active];
+          final periodChanged = serverPeriod != null &&
+              savedPeriod != null &&
+              savedPeriod.isNotEmpty &&
+              serverPeriod != savedPeriod;
           if (serverPeriod == null && savedPeriod != null && savedPeriod.isNotEmpty) {
             period = savedPeriod;
           } else if (period.isNotEmpty) {
             _rolePeriods[active] = period;
           }
+          if (periodChanged) {
+            _roleSelectedDays.remove(active);
+            _roleOriginSignals.remove(active);
+            _roleDayTargets.remove(active);
+          }
+          ownerBackStack = savedBack != null
+              ? savedBack
+                  .where((e) => ownerAllowedKeys.contains(e.section))
+                  .map(_sanitizeBackEntry)
+                  .toList()
+              : <OwnerNavBackEntry>[];
+          ownerNavNotice = '';
           if (ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
-            final savedDay = _roleSelectedDays[active];
-            if (selectedDay.isEmpty && savedDay != null && savedDay.isNotEmpty) {
-              selectedDay = savedDay;
+            if (!_isDayCompatibleWithPeriod(selectedDay, period)) {
+              selectedDay = '';
+              _clearDayDrilldown(clearOrigin: true);
             }
-            final savedSignal = _roleOriginSignals[active];
-            if (savedSignal != null && savedSignal.isNotEmpty) {
-              _originSignalId = savedSignal;
-            }
-            final savedTarget = _roleDayTargets[active];
-            if (savedTarget != null) {
-              _activeDayTarget = savedTarget;
+            if (!periodChanged) {
+              final savedDay = _roleSelectedDays[active];
+              if (selectedDay.isEmpty &&
+                  savedDay != null &&
+                  savedDay.isNotEmpty &&
+                  _isDayCompatibleWithPeriod(savedDay, period)) {
+                selectedDay = savedDay;
+              }
+              final savedTarget = _roleDayTargets[active];
+              if (savedTarget != null && _isDayTargetCompatible(savedTarget)) {
+                _activeDayTarget = savedTarget;
+                final savedSignal = _roleOriginSignals[active];
+                if (savedSignal != null && savedSignal.isNotEmpty) {
+                  _originSignalId = savedSignal;
+                }
+              } else if (savedTarget != null) {
+                _roleDayTargets.remove(active);
+                _roleOriginSignals.remove(active);
+              } else {
+                final savedSignal = _roleOriginSignals[active];
+                if (savedSignal != null && savedSignal.isNotEmpty && selectedDay.isNotEmpty) {
+                  _originSignalId = savedSignal;
+                }
+              }
             }
           }
           final embeddedApprovals = extractApprovalsPayload(page);
@@ -3336,8 +3599,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           snapshotOffline = true;
         } else {
           if (hadSnapshot && !activated) {
-            prevChat?.dispose();
-            if (identical(chat, prevChat)) chat = null;
+            final toDispose = prevChat;
+            prevChat = null;
+            if (identical(chat, toDispose)) chat = null;
+            toDispose?.dispose();
           }
           _clearContext(preserveReceipt: _lastAction != null);
           _protectedViewLocked = true;
@@ -3662,6 +3927,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final targetTitle = target['title'] is String ? target['title'] as String : (target['role']?.toString() ?? '');
     final isUncertain = _lastAction?.status == _ActionStatus.uncertain;
     final isPending = _lastAction?.status == _ActionStatus.pending;
+    final isCorrectionDraft = _hasUnsavedCorrectionDraft;
+    final isWorkbenchDraft = !isUncertain && !isPending && !isCorrectionDraft && _hasUnsavedWorkbenchDraft;
     return AfCard(
       key: const ValueKey('shell_switch_role_confirm'),
       child: Wrap(
@@ -3670,8 +3937,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            isUncertain
+            isUncertain || isPending
                 ? 'Исход сохранения проверяется (${_lastAction!.attemptKey}). Переход на роль «$targetTitle» удержан до сверки квитанции.'
+                : isWorkbenchDraft
+                ? 'Есть несохранённый черновик поступления. Переход на роль «$targetTitle» закроет форму. Остаться или перейти без сохранения?'
                 : 'Есть несохранённая правка. Сохранить, остаться или перейти на роль «$targetTitle» без сохранения?',
             softWrap: true,
           ),
@@ -3687,7 +3956,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               onPressed: _switchReconciling ? null : () => unawaited(_reconcilePendingSwitch()),
               child: Text(_switchReconciling ? 'Сверка…' : 'Сверить результат'),
             )
-          else
+          else if (isCorrectionDraft && !isPending)
             AfButton(
               key: const ValueKey('shell_switch_save_and_continue_btn'),
               primary: true,
@@ -3802,18 +4071,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     'correction' => CorrectionPanel(
       widget.api,
       widget.orgId,
-      lastAction: _lastAction,
+      lastAction: (_correctionRole.isEmpty || _correctionRole == active) ? _lastAction : null,
       externalBusy: _correctionBusy,
       externalReconciling: _correctionReconciling,
-      externalResult: _correctionResult,
+      externalResult: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionResult : '',
       onSubmitCorrection: _submitCorrectionFromPanel,
       onReconcileCorrection: _reconcileCorrectionFromPanel,
-      initialEntry: _correctionEntry.isNotEmpty
-          ? _correctionEntry
-          : (widget.correctionSource?.entryId ?? ''),
-      initialDate: _correctionDate,
-      initialReason: _correctionReason,
-      initialAttemptKey: _correctionAttemptKey,
+      initialEntry: (_correctionRole.isEmpty || _correctionRole == active)
+          ? (_correctionEntry.isNotEmpty
+              ? _correctionEntry
+              : (widget.correctionSource?.entryId ?? ''))
+          : '',
+      initialDate: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionDate : '',
+      initialReason: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionReason : '',
+      initialAttemptKey: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionAttemptKey : '',
       sourceVersion: widget.correctionSource?.sourceVersion,
       sourceCurrency: widget.correctionSource?.sourceCurrency ?? 'RUB',
       originalTotalMinor: widget.correctionSource?.originalTotalMinor,
@@ -3823,18 +4094,35 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       periodLabel: widget.correctionSource?.periodLabel ?? '',
       allowedFallbackPeriod: widget.correctionSource?.allowedFallbackPeriod ?? '',
       canReverse: widget.correctionSource?.canReverse ?? true,
-      initialMode: _correctionDraftState.mode ?? widget.correctionSource?.initialMode,
-      initialProposedAmountText: _correctionDraftState.proposedAmountText,
-      initialReview: _correctionDraftState.review,
-      initialRestriction: _correctionDraftState.restriction,
-      initialErrorMessage: _correctionDraftState.errorMessage,
-      initialSupportRef: _correctionDraftState.supportRef,
-      initialFallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
-      initialStaleVersion: _correctionDraftState.staleVersion,
+      initialMode: (_correctionRole.isEmpty || _correctionRole == active)
+          ? (_correctionDraftState.mode ?? widget.correctionSource?.initialMode)
+          : widget.correctionSource?.initialMode,
+      initialProposedAmountText: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.proposedAmountText
+          : '',
+      initialReview: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.review
+          : false,
+      initialRestriction: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.restriction
+          : CorrectionRestrictionKind.none,
+      initialErrorMessage: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.errorMessage
+          : '',
+      initialSupportRef: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.supportRef
+          : '',
+      initialFallbackPeriodHint: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.fallbackPeriodHint
+          : '',
+      initialStaleVersion: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.staleVersion
+          : null,
       checkSourceState: widget.correctionSource?.checkSourceState,
       onRefreshSource: widget.correctionSource?.onRefreshSource,
       onEscalate: widget.correctionSource?.onEscalate,
       onStateChanged: (nextState) {
+        _correctionRole = active;
         _correctionDraftState = nextState;
         _correctionEntry = nextState.entry;
         _correctionDate = nextState.date;
@@ -3842,6 +4130,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       },
       onAttemptKeyChanged: (nextKey) => _correctionAttemptKey = nextKey,
       onDraftChanged: (entry, date, reason) {
+        _correctionRole = active;
         _correctionEntry = entry;
         _correctionDate = date;
         _correctionReason = reason;
@@ -3853,19 +4142,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _lastAction = next;
           if (next?.status == _ActionStatus.pending ||
               next?.status == _ActionStatus.uncertain) {
+            _correctionRole = active;
             _correctionAttemptKey = next!.attemptKey;
             if (next.status == _ActionStatus.uncertain) {
               _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
             }
           } else if (next?.status == _ActionStatus.committed) {
-            _correctionEntry = '';
-            _correctionDate = '';
-            _correctionReason = '';
-            _correctionAttemptKey = '';
-            _correctionDraftState = const CorrectionDraftState();
+            _clearCorrectionDraftFields();
             _transientNotice = 'Исправление подтверждено (${next!.receiptRef}).';
           } else if (next?.status == _ActionStatus.rejected) {
             _correctionAttemptKey = '';
+            _correctionAcceptedReceiptId = '';
+            _correctionAcceptedAggId = '';
             _transientNotice = next!.errorCode.isNotEmpty
                 ? 'Исправление отклонено · ${next.errorCode}.'
                 : 'Исправление отклонено.';

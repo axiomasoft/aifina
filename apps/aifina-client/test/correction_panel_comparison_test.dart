@@ -74,7 +74,7 @@ void main() {
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           seenKeys.add(headers['Idempotency-Key'] ?? '');
           postedBodies.add(Map<String, Object?>.from(jsonDecode(bodyJson!) as Map));
           return (
@@ -191,14 +191,7 @@ void main() {
 
       expect(postedBodies, hasLength(1));
       expect(seenKeys.single, startsWith('cmd_'));
-      final envelope = postedBodies.single;
-      expect(envelope['commandType'], 'ledger.red_storno');
-      expect(envelope['idempotencyKey'], seenKeys.single);
-      expect(envelope['cmdId'], seenKeys.single);
-      expect(envelope['orgId'], _orgA);
-      final innerPayload = Map<String, Object?>.from(
-        jsonDecode(envelope['payloadJcs']! as String) as Map,
-      );
+      final innerPayload = postedBodies.single;
       expect(
         innerPayload.keys.toSet(),
         equals({'entryId', 'occurredOn', 'reason'}),
@@ -229,7 +222,7 @@ void main() {
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           writes++;
           return (statusCode: 201, body: {'cmdReceiptId': 'cmd_x', 'aggregateId': 'jrn_x'});
         }
@@ -401,7 +394,7 @@ void main() {
         if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
           return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           if (mode == 'conflict_409') {
             return (
               statusCode: 409,

@@ -506,7 +506,7 @@ void main() {
       if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
         return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
       }
-      if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+      if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
         stornoWrites++;
         final key = headers['Idempotency-Key'] ?? '';
         seenKeys.add(key);
@@ -519,18 +519,15 @@ void main() {
         );
         return pendingResponse.future;
       }
-      if (method == 'GET' && uri.path == '/api/v1/ui/screens/studio.journal') {
+      if (method == 'GET' && uri.path.startsWith('/api/v1/actions/') && uri.path.endsWith('/result')) {
         journalReads++;
-        final after = uri.queryParameters['after'] ?? '';
         if (journalMode == 'offline_read') throw const SocketException('still offline');
-        if (journalMode == 'incompatible_422' || !after.startsWith('doc_')) {
-          // Real backend contract: crates/aifina-docs/src/storage.rs parses filter_id as DocumentId.
+        if (journalMode == 'incompatible_422') {
           return (
             statusCode: 422,
             body: {'code': 'aifina.validation.invalid_payload', 'detail': 'invalid document id'},
           );
         }
-        // Real backend contract: crates/aifina-docs/src/workbench.rs returns journalEntryId only.
         return (
           statusCode: 200,
           body: {'journalEntryId': 'jrn_01JST0RN000000000000000001'},
@@ -654,14 +651,13 @@ void main() {
       if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
         return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
       }
-      if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+      if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
         stornoWrites++;
         store.commitIfAbsent(idempotencyKey: headers['Idempotency-Key'] ?? '', entryId: 'doc_01J000000000000000000001', date: '2026-12-21');
         return (statusCode: 200, body: <String, Object?>{}); // Incomplete receipt -> uncertain.
       }
-      if (method == 'GET' && uri.path == '/api/v1/ui/screens/studio.journal') {
+      if (method == 'GET' && uri.path.startsWith('/api/v1/actions/') && uri.path.endsWith('/result')) {
         journalReads++;
-        expect(uri.queryParameters['after'], 'doc_01J000000000000000000001');
         return (statusCode: 200, body: {'journalEntryId': 'jrn_01JST0RN000000000000000001'});
       }
       return (statusCode: 404, body: {'code': 'aifina.not_found'});
@@ -687,7 +683,7 @@ void main() {
     expect(journalReads, 1);
     expect(stornoWrites, 1);
     expect(store.committedEffects, hasLength(1));
-    expect(find.textContaining('сверка квитанции по ключу недоступна'), findsWidgets);
+    expect(find.textContaining('Сверка квитанции по ключу недоступна'), findsWidgets);
     expect(find.textContaining('Состояние · Проверяем результат'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
@@ -704,7 +700,7 @@ void main() {
       if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
         return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
       }
-      if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+      if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
         stornoWrites++;
         final key = headers['Idempotency-Key'] ?? '';
         seenKeys.add(key);
@@ -809,7 +805,7 @@ void main() {
       if (uri.path == '/api/v1/ui/screens/studio.junior') {
         return (statusCode: 200, body: _formScreen());
       }
-      if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+      if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
         restrictedWrites++;
         return (
           statusCode: 403,
@@ -932,7 +928,7 @@ void main() {
       if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
         return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
       }
-      if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+      if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
         return (statusCode: 200, body: responses[idx++]);
       }
       return (statusCode: 404, body: {'code': 'aifina.not_found'});

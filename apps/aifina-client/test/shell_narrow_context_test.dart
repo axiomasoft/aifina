@@ -625,7 +625,7 @@ void main() {
             },
           );
         }
-        if (method == 'POST' && uri.path == '/api/v1/commands/ledger.red_storno') {
+        if (method == 'POST' && uri.path.startsWith('/api/v1/ledger/entries/') && uri.path.endsWith('/red-storno')) {
           throw const ProblemDetails(
             type: 'urn:aifina:problem:network:timeout',
             code: 'aifina.network.timeout',

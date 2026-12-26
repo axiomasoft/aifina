@@ -33,6 +33,15 @@ abstract interface class OwnerApprovalsApi {
   Future<PersonaJson> loadApprovals();
 }
 
+/// Read-only B38 financial-action-result v1 recovery port
+/// (`GET /api/v1/actions/{attemptKey}/result`).
+abstract interface class ActionResultApi {
+  Future<PersonaJson> readActionResult(
+    String attemptKey, {
+    String? commandKey,
+  });
+}
+
 class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
@@ -90,7 +99,13 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   }
 }
 
-class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, ForecastSnapshotApi, OwnerApprovalsApi {
+class HttpPersonaTransport
+    implements
+        PersonaTransport,
+        SupplierPartyApi,
+        ForecastSnapshotApi,
+        OwnerApprovalsApi,
+        ActionResultApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -150,6 +165,18 @@ class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, Foreca
 
   @override
   Future<PersonaJson> loadApprovals() => request('personas/approvals');
+
+  @override
+  Future<PersonaJson> readActionResult(
+    String attemptKey, {
+    String? commandKey,
+  }) {
+    final encodedKey = Uri.encodeComponent(attemptKey);
+    final query = (commandKey != null && commandKey.isNotEmpty)
+        ? '?commandKey=${Uri.encodeQueryComponent(commandKey)}'
+        : '';
+    return request('actions/$encodedKey/result$query');
+  }
 }
 
 extension MigrationWizardTransport on PersonaTransport {

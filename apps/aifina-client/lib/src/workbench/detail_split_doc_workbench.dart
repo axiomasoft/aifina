@@ -10,100 +10,11 @@ import 'queue_helpers.dart';
 import 'supplier_picker.dart';
 import 'unsaved_receipt_form.dart';
 
-export 'queue_helpers.dart' show ChiefWorkbenchSessionState, postAttemptRequestInstance;
+export 'queue_helpers.dart'
+    show ChiefWorkbenchSessionState, PostAttempt, PostAttemptStatus, postAttemptRequestInstance;
 
-enum _PostAttemptStatus { pending, uncertain, posted }
-
-final class _PostAttempt {
-  const _PostAttempt({
-    required this.status,
-    required this.attemptKey,
-    this.cmdReceiptId = '',
-    this.journalEntryId = '',
-    this.postingGroupId = '',
-    this.journalEntries = const <JournalLinkEntry>[],
-    this.selectedBook = '',
-    this.journalOutcome,
-    this.journalLoading = false,
-    this.groupOpened = false,
-    this.supportRef = '',
-    this.errorCode = '',
-    this.note = '',
-    this.reconciling = false,
-  });
-
-  final _PostAttemptStatus status;
-  final String attemptKey;
-  final String cmdReceiptId;
-  final String journalEntryId;
-  final String postingGroupId;
-  final List<JournalLinkEntry> journalEntries;
-  final String selectedBook;
-  final JournalLookupOutcome? journalOutcome;
-  final bool journalLoading;
-  final bool groupOpened;
-  final String supportRef;
-  final String errorCode;
-  final String note;
-  final bool reconciling;
-
-  List<String> get books {
-    final seen = <String>{};
-    final out = <String>[];
-    for (final entry in journalEntries) {
-      if (entry.bookCode.isNotEmpty && seen.add(entry.bookCode)) {
-        out.add(entry.bookCode);
-      }
-    }
-    return out;
-  }
-
-  JournalLinkEntry? get selectedEntry {
-    if (selectedBook.isNotEmpty) {
-      for (final entry in journalEntries) {
-        if (entry.bookCode == selectedBook) return entry;
-      }
-    }
-    if (journalEntryId.isNotEmpty) {
-      for (final entry in journalEntries) {
-        if (entry.entryId == journalEntryId) return entry;
-      }
-    }
-    return journalEntries.isEmpty ? null : journalEntries.first;
-  }
-
-  _PostAttempt copyWith({
-    _PostAttemptStatus? status,
-    String? cmdReceiptId,
-    String? journalEntryId,
-    String? postingGroupId,
-    List<JournalLinkEntry>? journalEntries,
-    String? selectedBook,
-    JournalLookupOutcome? journalOutcome,
-    bool clearJournalOutcome = false,
-    bool? journalLoading,
-    bool? groupOpened,
-    String? supportRef,
-    String? errorCode,
-    String? note,
-    bool? reconciling,
-  }) => _PostAttempt(
-    status: status ?? this.status,
-    attemptKey: attemptKey,
-    cmdReceiptId: cmdReceiptId ?? this.cmdReceiptId,
-    journalEntryId: journalEntryId ?? this.journalEntryId,
-    postingGroupId: postingGroupId ?? this.postingGroupId,
-    journalEntries: journalEntries ?? this.journalEntries,
-    selectedBook: selectedBook ?? this.selectedBook,
-    journalOutcome: clearJournalOutcome ? null : (journalOutcome ?? this.journalOutcome),
-    journalLoading: journalLoading ?? this.journalLoading,
-    groupOpened: groupOpened ?? this.groupOpened,
-    supportRef: supportRef ?? this.supportRef,
-    errorCode: errorCode ?? this.errorCode,
-    note: note ?? this.note,
-    reconciling: reconciling ?? this.reconciling,
-  );
-}
+typedef _PostAttemptStatus = PostAttemptStatus;
+typedef _PostAttempt = PostAttempt;
 
 sealed class _FailedQueueOp {
   const _FailedQueueOp();
@@ -169,8 +80,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   ChiefWorkbenchSessionState get _session => widget.sessionState ?? _localSession;
   late List<PersonaJson> queue;
   Set<String> get sent => _session.sentIds;
-  final statuses = <String, String>{};
-  final attempts = <String, _PostAttempt>{};
+  Map<String, String> get statuses => _session.statuses;
+  Map<String, _PostAttempt> get attempts => _session.attempts;
   final host = FocusNode(), date = FocusNode(), number = FocusNode();
   final filterFocus = FocusNode(), detailPaneFocus = FocusNode();
   final _rowFocusNodes = <String, FocusNode>{};
@@ -198,7 +109,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   Map<String, Set<String>> get _retiredKeysByDoc => _session.retiredKeysByDoc;
   Set<String> get _needsFreshAttempt => _session.needsFreshAttempt;
   final _refreshingAttempt = <String>{};
-  bool loading = false, unsavedOpen = false, hasDraftsArray = false;
+  bool loading = false, hasDraftsArray = false;
+  bool get unsavedOpen => _session.unsavedOpen;
+  set unsavedOpen(bool value) => _session.unsavedOpen = value;
   bool supplierPickerOpen = false;
   SupplierAttemptState supplierAttempt = const SupplierAttemptState();
   int supplierEpoch = 0;
@@ -209,7 +122,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   QueueErrorKind errorKind = QueueErrorKind.none;
   _FailedQueueOp? lastFailedOp;
   String filter = '';
-  UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
+  UnsavedReceiptDraft get unsavedDraft => _session.unsavedDraft;
+  set unsavedDraft(UnsavedReceiptDraft value) => _session.unsavedDraft = value;
   final historyBack = <QueueRouteState>[];
   final historyForward = <QueueRouteState>[];
   int searchEpoch = 0, queueEpoch = 0, _orgEpoch = 0;
@@ -714,12 +628,24 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _syncTsvControllerForActiveDraft();
   }
 
+  void _syncUnsavedControllersFromSession() {
+    final draft = _session.unsavedDraft;
+    if (_unsavedNumber.text != draft.number) _unsavedNumber.text = draft.number;
+    if (_unsavedDate.text != draft.date) _unsavedDate.text = draft.date;
+    if (_unsavedCounterparty.text != draft.counterparty) {
+      _unsavedCounterparty.text = draft.counterparty;
+    }
+    if (_unsavedSum.text != draft.sumText) _unsavedSum.text = draft.sumText;
+    if (_unsavedNote.text != draft.note) _unsavedNote.text = draft.note;
+  }
+
   @override
   void initState() {
     super.initState();
     sent.addAll(widget.knownSentIds);
     filter = widget.initialFilter;
     _filterController.text = filter;
+    _syncUnsavedControllersFromSession();
     queue = <PersonaJson>[];
     _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
   }
@@ -1530,11 +1456,34 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           org.isNotEmpty &&
           ackOrg != org;
       if (!foreignOrg && isValidQueuePostReceipt(ack, id)) {
+        final cmdReceiptId = ack['cmdReceiptId'] as String;
         session.postedIds.add(id);
         session.retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
         session.rejectedDraftsByDoc.remove(id);
         session.lineErrorsByDoc.remove(id);
         session.needsFreshAttempt.remove(id);
+        session.statuses[id] = 'POSTED';
+        session.attempts[id] = (session.attempts[id] ??
+                _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey))
+            .copyWith(
+              status: _PostAttemptStatus.posted,
+              cmdReceiptId: cmdReceiptId,
+              journalLoading: false,
+              note: 'Проведение подтверждено квитанцией.',
+            );
+      } else {
+        session.statuses[id] = 'Проверяем результат';
+        session.attempts[id] = (session.attempts[id] ??
+                _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey))
+            .copyWith(
+              status: _PostAttemptStatus.uncertain,
+              journalOutcome: foreignOrg
+                  ? JournalLookupOutcome.orgMismatch
+                  : JournalLookupOutcome.foreignReceipt,
+              note: foreignOrg
+                  ? 'Ответ проведения относится к другой компании. Сверьте исход без повтора.'
+                  : 'Получена квитанция другого документа или неверный формат. Повтор не выполнялся.',
+            );
       }
       if (!mounted ||
           widget.orgId != org ||
@@ -1548,37 +1497,26 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           error = foreignOrg
               ? 'Квитанция принадлежит другой компании — повторная отправка заблокирована до сверки.'
               : 'Получена квитанция другой операции — повторная отправка заблокирована до сверки.';
-          statuses[id] = 'Проверяем результат';
-          attempts[id] = attempts[id]!.copyWith(
-            status: _PostAttemptStatus.uncertain,
-            journalOutcome: foreignOrg
-                ? JournalLookupOutcome.orgMismatch
-                : JournalLookupOutcome.foreignReceipt,
-            note: foreignOrg
-                ? 'Ответ проведения относится к другой компании. Сверьте исход без повтора.'
-                : 'Получена квитанция другого документа или неверный формат. Повтор не выполнялся.',
-          );
         });
         return;
       }
-      final cmdReceiptId = ack['cmdReceiptId'] as String;
       setState(() {
-        statuses[id] = 'POSTED';
         _dirtyDraftIds.remove(id);
-        _lineErrors.remove(id);
-        _needsFreshAttempt.remove(id);
-        _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
-        attempts[id] = attempts[id]!.copyWith(
-          status: _PostAttemptStatus.posted,
-          cmdReceiptId: cmdReceiptId,
-          journalLoading: false,
-          note: 'Проведение подтверждено квитанцией.',
-        );
       });
     } catch (e) {
       if (session.epoch != startSessionEpoch) return;
       final kind = classifyQueueError(e);
       if (kind == QueueErrorKind.auth) {
+        if (session.admissionEpoch == startAdmissionEpoch) {
+          session.attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
+          );
+          session.statuses[id] = 'Проверяем результат';
+        }
         if (!mounted ||
             widget.orgId != org ||
             _orgEpoch != startOrgEpoch ||
@@ -1587,14 +1525,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
         setState(() {
           _revokeAdmission(describeQueueError(e), failure: e);
-          attempts[id] = _PostAttempt(
-            status: _PostAttemptStatus.uncertain,
-            attemptKey: attemptKey,
-            supportRef: safeQueueSupportRef(e),
-            errorCode: safeQueueCode(e),
-            note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
-          );
-          statuses[id] = 'Проверяем результат';
         });
         return;
       }
@@ -1602,21 +1532,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           kind == QueueErrorKind.delayed ||
           kind == QueueErrorKind.server ||
           _isIdempotencyConflict(e)) {
-        if (!mounted ||
-            widget.orgId != org ||
-            _orgEpoch != startOrgEpoch ||
-            session.admissionEpoch != startAdmissionEpoch) {
-          return;
-        }
         final isConflict = _isIdempotencyConflict(e);
-        setState(() {
-          errorKind = isConflict ? QueueErrorKind.other : kind;
-          errorSupportRef = safeQueueSupportRef(e);
-          error = isConflict
-              ? 'Конфликт ключа операции — повтор с новым ключом заблокирован до сверки.'
-              : describeQueueError(e);
-          statuses[id] = 'Проверяем результат';
-          attempts[id] = _PostAttempt(
+        if (session.admissionEpoch == startAdmissionEpoch) {
+          session.statuses[id] = 'Проверяем результат';
+          session.attempts[id] = _PostAttempt(
             status: _PostAttemptStatus.uncertain,
             attemptKey: attemptKey,
             supportRef: safeQueueSupportRef(e),
@@ -1625,6 +1544,19 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 ? 'Конфликт повторного использования ключа. Исходная попытка сохранена для сверки.'
                 : 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
           );
+        }
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
+        setState(() {
+          errorKind = isConflict ? QueueErrorKind.other : kind;
+          errorSupportRef = safeQueueSupportRef(e);
+          error = isConflict
+              ? 'Конфликт ключа операции — повтор с новым ключом заблокирован до сверки.'
+              : describeQueueError(e);
         });
         return;
       }
@@ -1634,6 +1566,16 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         expectedInstance: expectedInstance,
       );
       if (!definitive) {
+        if (session.admissionEpoch == startAdmissionEpoch) {
+          session.statuses[id] = 'Проверяем результат';
+          session.attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Ответ не является подтверждённым адресным отказом. Повторная отправка заблокирована до сверки.',
+          );
+        }
         if (!mounted ||
             widget.orgId != org ||
             _orgEpoch != startOrgEpoch ||
@@ -1644,14 +1586,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           errorKind = QueueErrorKind.other;
           errorSupportRef = safeQueueSupportRef(e);
           error = 'Неподтверждённый отказ — исходная попытка и ключ сохранены до сверки.';
-          statuses[id] = 'Проверяем результат';
-          attempts[id] = _PostAttempt(
-            status: _PostAttemptStatus.uncertain,
-            attemptKey: attemptKey,
-            supportRef: safeQueueSupportRef(e),
-            errorCode: safeQueueCode(e),
-            note: 'Ответ не является подтверждённым адресным отказом. Повторная отправка заблокирована до сверки.',
-          );
         });
         return;
       }
@@ -1663,7 +1597,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       };
       // Always persist the rejection outcome outside the disposable widget so
       // close-before-response cannot strand the document in sentIds or lose edits.
+      final wasPending = session.statuses[id] == 'PENDING_SERVER_ACK';
       session.sentIds.remove(id);
+      session.attempts.remove(id);
+      session.statuses.remove(id);
       onSentIdRemoved?.call(id);
       session.retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
       session.needsFreshAttempt.add(id);
@@ -1671,9 +1608,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         // Scope was revoked while this request was in flight: never restore data
         // or re-enable posting before a newly admitted read, and clear the stale
         // pending attempt marker so a future re-admission can show the doc cleanly.
-        if (mounted && widget.orgId == org && _orgEpoch == startOrgEpoch) {
-          attempts.remove(id);
-        }
         return;
       }
       session.rejectedDraftsByDoc[id] = cloneWorkbenchJson(rotatedDraft);
@@ -1684,8 +1618,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       setState(() {
         error = e.toString();
         errorKind = QueueErrorKind.other;
-        if (statuses[id] == 'PENDING_SERVER_ACK') {
-          attempts.remove(id);
+        if (wasPending) {
           statuses[id] = 'Posting failed';
           queue = [rotatedDraft, ...queue.where((item) => item['id'] != id)].take(3).toList();
           selectedId = id;
