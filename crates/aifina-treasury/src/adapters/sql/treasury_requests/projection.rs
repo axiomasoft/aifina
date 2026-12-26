@@ -1,6 +1,9 @@
 //! Only scoped, approved outstanding payments enter calendar cells.
 use super::super::helpers::{encode, field, inaccessible, invalid, money, query_text_rows};
-use super::{BINDING, HISTORY, LIMITS, PLAN_FACT, budget, budget_plan_fact, budget_publish};
+use super::{
+    BINDING, DEFERRAL_LOOKUP, HISTORY, LIMITS, PLAN_FACT, budget, budget_plan_fact, budget_publish,
+    deferral,
+};
 use crate::{
     payment_calendar::{
         AccountDay, AccountRestriction, CalendarCell, CalendarMovement,
@@ -76,6 +79,9 @@ pub async fn query(
     }
     if key == PLAN_FACT {
         return budget_plan_fact::evaluate(db, ctx, filters).await;
+    }
+    if key == DEFERRAL_LOOKUP {
+        return deferral::lookup(db, ctx, filters).await;
     }
     if key == LIMITS {
         let sql = format!(

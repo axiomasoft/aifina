@@ -165,6 +165,10 @@ pub async fn enqueue(
     idem: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
+    if key == crate::engines::bank::treasury_requests::DEFERRAL_REQUEST {
+        verify_org(db, ctx).await?;
+        return crate::engines::bank::treasury_requests::command(db, ctx, key, raw, now).await;
+    }
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
     if crate::engines::bank::treasury_requests::command_ability(key).is_some() {
@@ -455,6 +459,7 @@ pub async fn query(
         }
         crate::engines::bank::treasury_requests::BINDING
         | crate::engines::bank::treasury_requests::CALENDAR
+        | crate::engines::bank::treasury_requests::DEFERRAL_LOOKUP
         | crate::engines::bank::treasury_requests::LIMITS => {
             crate::engines::bank::treasury_requests::query(db, ctx, key, filters).await
         }

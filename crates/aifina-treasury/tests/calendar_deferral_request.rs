@@ -5,7 +5,7 @@ use std::time::Instant;
 use aifina_core::{ActorId, BusinessDate, CurrencyCode, Money, OrgId, PaymentId, PrefixedUlid};
 use aifina_treasury::calendar_deferral::{
     CalendarDeferralService, DeferralPermissions, DeferralRequestInput, DeferralStatus,
-    ScheduleProjectionInput, rebuild_schedule_projection,
+    ScheduleProjectionInput, rebuild_schedule_projection, unverified_link_calculation,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -89,6 +89,7 @@ fn deferral_request_registers_once_without_mutating_calendar_z139() -> TestResul
     assert_eq!(created.revision, 1);
     assert_eq!(created.date_history.len(), 1);
     assert_eq!(created.decided_by, None);
+    assert!(created.intent_digest.starts_with("sha256:") && created.intent_digest.len() == 71);
 
     // Simulated dropped response: exact replay by same attempt key returns same record (no duplicate).
     let replay = svc.register_request(
@@ -233,6 +234,24 @@ fn deferral_request_blocks_stale_snapshot_remainder_drift_and_revoked_basis_z140
         .ok_or("expected persisted request after re-grant")?;
     assert_eq!(restored.deferral_id, rec.deferral_id);
     assert_eq!(restored.requested_remainder, rub(9_000_000)?);
+
+    // Unconfirmed link yields a dated calculation without promise and registers zero requests.
+    let count_before = svc.count_for_org(&org);
+    let calc = unverified_link_calculation(
+        day("2026-12-28")?,
+        day("2026-12-28")?,
+        day("2026-12-30")?,
+        rub(6_500_000)?,
+        1_800_000_000_000,
+        "forecast_snapshot_unconfirmed",
+    );
+    assert_eq!(calc.status, "UNVERIFIED_LINK_DATED_CALC");
+    assert!(!calc.is_promise);
+    assert!(!calc.link_confirmed);
+    assert!(!calc.deferral_registered);
+    assert_eq!(calc.observed_remainder, rub(6_500_000)?);
+    assert_eq!(svc.count_for_org(&org), count_before);
+
     println!("B45A_Z140_SECS={:.6}", t0.elapsed().as_secs_f64());
     Ok(())
 }
