@@ -2,6 +2,9 @@
 use crate::ApiState;
 use aifina_bridges::sibling::{
     Claim, DelegatedReadBinding, Identity, Placement, SiblingAdmission, VerifiedLaunch, denied,
+    revocation::{
+        GrantScopeKey, GrantVersionState, RevocationVerifierPolicy, SharedRevocationState,
+    },
     unavailable, uuid_v7,
 };
 use aifina_core::{
@@ -46,6 +49,24 @@ pub struct DelegatedReadGrant {
     pub revoked: bool,
 }
 
+/// Optional installation and epoch metadata attached to a [`DelegatedReadGrant`]
+/// for cross-replica revocation matching (`C36d`, `Z281`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantVersionMeta {
+    /// Trusted external installation ID (`installed_app_id`).
+    pub installed_app_id: String,
+    /// Optional external user UUIDv7 mapped to the internal [`ActorId`].
+    pub external_actor_user_id: Option<String>,
+    /// Active role assignment epoch.
+    pub role_epoch: u64,
+    /// Current account/app grant epoch.
+    pub app_grant_epoch: u64,
+    /// Current revocation contour epoch.
+    pub rev_epoch: u64,
+    /// Optional local policy epoch observed when the grant was registered (never copied from external epoch).
+    pub aifina_policy_epoch: Option<u64>,
+}
+
 type GrantKey = (String, String, String, String);
 
 pub(crate) struct SiblingHost {
@@ -60,6 +81,8 @@ pub(crate) struct SiblingHost {
     resolver_available: AtomicBool,
     sibling_policy_epochs: Mutex<HashMap<(String, String), u64>>,
     delegated_read_grants: Mutex<HashMap<GrantKey, DelegatedReadGrant>>,
+    grant_metas: Mutex<HashMap<GrantKey, GrantVersionMeta>>,
+    pub(crate) revocation_state: Arc<SharedRevocationState>,
     dynamic_verifying_keys: Mutex<HashMap<String, VerifyingKey>>,
     revoked_key_ids: Mutex<HashSet<String>>,
 }
@@ -78,6 +101,8 @@ impl Default for SiblingHost {
             resolver_available: AtomicBool::new(true),
             sibling_policy_epochs: Mutex::new(HashMap::new()),
             delegated_read_grants: Mutex::new(HashMap::new()),
+            grant_metas: Mutex::new(HashMap::new()),
+            revocation_state: Arc::new(SharedRevocationState::default()),
             dynamic_verifying_keys: Mutex::new(HashMap::new()),
             revoked_key_ids: Mutex::new(HashSet::new()),
         }
@@ -203,9 +228,86 @@ impl ApiState {
             grant.actor_id.as_str().to_owned(),
             grant.active_role_id.clone(),
         );
+        let existing_meta = self
+            .sibling
+            .grant_metas
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&key).cloned());
+        let version_state = build_grant_version_state(&grant, existing_meta.as_ref());
+        let scope_key = GrantScopeKey {
+            account_id: grant.account_id.clone(),
+            company_id: grant.company_id.clone(),
+            actor_id: grant.actor_id.as_str().to_owned(),
+            active_role_id: grant.active_role_id.clone(),
+        };
         if let Ok(mut map) = self.sibling.delegated_read_grants.lock() {
             map.insert(key, grant);
         }
+        self.sibling
+            .revocation_state
+            .upsert_grant(scope_key, version_state);
+    }
+
+    /// Registers or updates a C14 [`DelegatedReadGrant`] together with explicit installation and epoch metadata.
+    pub fn upsert_delegated_read_grant_with_meta(
+        &self,
+        grant: DelegatedReadGrant,
+        meta: GrantVersionMeta,
+    ) {
+        let key = (
+            grant.account_id.clone(),
+            grant.company_id.clone(),
+            grant.actor_id.as_str().to_owned(),
+            grant.active_role_id.clone(),
+        );
+        let version_state = build_grant_version_state(&grant, Some(&meta));
+        let scope_key = GrantScopeKey {
+            account_id: grant.account_id.clone(),
+            company_id: grant.company_id.clone(),
+            actor_id: grant.actor_id.as_str().to_owned(),
+            active_role_id: grant.active_role_id.clone(),
+        };
+        if let Ok(mut metas) = self.sibling.grant_metas.lock() {
+            metas.insert(key.clone(), meta);
+        }
+        if let Ok(mut map) = self.sibling.delegated_read_grants.lock() {
+            map.insert(key, grant);
+        }
+        self.sibling
+            .revocation_state
+            .upsert_grant(scope_key, version_state);
+    }
+
+    /// Configures the verifier policy for incoming sibling revocation webhooks.
+    pub fn configure_sibling_revocation(
+        &self,
+        policy: RevocationVerifierPolicy,
+    ) -> Result<(), ProblemDetails> {
+        self.sibling.revocation_state.configure_policy(policy)
+    }
+
+    /// Returns a handle to the shared revocation state so multiple replicas share receipts and watermarks.
+    #[must_use]
+    pub fn share_sibling_revocation_state(&self) -> Arc<SharedRevocationState> {
+        Arc::clone(&self.sibling.revocation_state)
+    }
+
+    /// Replaces this replica's revocation state handle with a shared cross-replica instance.
+    pub fn attach_sibling_revocation_state(&mut self, state: Arc<SharedRevocationState>) {
+        self.sibling.revocation_state = state;
+    }
+
+    /// Marks or clears revocation delivery uncertainty for an `(account_id, installed_app_id)` scope.
+    pub fn set_sibling_revocation_uncertain(
+        &self,
+        account_id: &str,
+        installed_app_id: &str,
+        uncertain: bool,
+    ) {
+        self.sibling
+            .revocation_state
+            .set_uncertain(account_id, installed_app_id, uncertain);
     }
 
     /// Immediately revokes an active C14 [`DelegatedReadGrant`] without deleting company links.
@@ -222,10 +324,33 @@ impl ApiState {
             actor_id.as_str().to_owned(),
             active_role_id.to_owned(),
         );
-        if let Ok(mut map) = self.sibling.delegated_read_grants.lock()
-            && let Some(grant) = map.get_mut(&key)
-        {
-            grant.revoked = true;
+        let updated = if let Ok(mut map) = self.sibling.delegated_read_grants.lock() {
+            if let Some(grant) = map.get_mut(&key) {
+                grant.revoked = true;
+                Some(grant.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(grant) = updated {
+            let existing_meta = self
+                .sibling
+                .grant_metas
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&key).cloned());
+            let version_state = build_grant_version_state(&grant, existing_meta.as_ref());
+            self.sibling.revocation_state.upsert_grant(
+                GrantScopeKey {
+                    account_id: grant.account_id,
+                    company_id: grant.company_id,
+                    actor_id: grant.actor_id.as_str().to_owned(),
+                    active_role_id: grant.active_role_id,
+                },
+                version_state,
+            );
         }
     }
 
@@ -313,7 +438,24 @@ impl ApiState {
             .get(&key)
             .cloned()
             .ok_or_else(denied)?;
-        validate_grant_against_binding(binding, &grant, launch, now_secs)
+        let meta = self
+            .sibling
+            .grant_metas
+            .lock()
+            .map_err(|_| unavailable("delegated read grant meta lock poisoned"))?
+            .get(&key)
+            .cloned();
+        validate_grant_against_binding(binding, &grant, launch, now_secs)?;
+        let scope_key = GrantScopeKey {
+            account_id: scope.account_id.clone(),
+            company_id: scope.company_id.clone(),
+            actor_id: actor.as_str().to_owned(),
+            active_role_id: c.active_role_id.clone(),
+        };
+        let version_state = build_grant_version_state(&grant, meta.as_ref());
+        self.sibling
+            .revocation_state
+            .check_grant_allowed(&scope_key, &version_state)
     }
 
     async fn resolve_live_policy_epoch(
@@ -361,6 +503,26 @@ impl ApiState {
             return Ok((cp_pair.generation, local.max(cp_pair.counter)));
         }
         Ok((1, local))
+    }
+}
+
+fn build_grant_version_state(
+    grant: &DelegatedReadGrant,
+    meta: Option<&GrantVersionMeta>,
+) -> GrantVersionState {
+    GrantVersionState {
+        installed_app_id: meta.map(|m| m.installed_app_id.clone()).unwrap_or_default(),
+        external_actor_user_id: meta.and_then(|m| m.external_actor_user_id.clone()),
+        mapping_version: grant.mapping_version,
+        assignment_epoch: grant.assignment_epoch,
+        seat_allocation_id: grant.seat_allocation_id.clone(),
+        seat_epoch: grant.seat_epoch,
+        role_epoch: meta.map_or(1, |m| m.role_epoch),
+        app_grant_epoch: meta.map_or(1, |m| m.app_grant_epoch),
+        rev_epoch: meta.map_or(1, |m| m.rev_epoch),
+        sibling_policy_epoch: grant.sibling_policy_epoch,
+        aifina_policy_epoch: meta.and_then(|m| m.aifina_policy_epoch),
+        revoked: grant.revoked,
     }
 }
 

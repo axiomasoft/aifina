@@ -60,6 +60,18 @@ pub(super) async fn execute_barriers_2_to_9(
 
     let now_secs = current_epoch_secs(&state);
 
+    if let Some(response) = crate::routes::sibling_revocation::handle_if_revocation_route(
+        &state,
+        &method,
+        &path,
+        &parts.headers,
+        &body_bytes,
+        &correlation_id,
+        now_secs,
+    ) {
+        return response;
+    }
+
     // --- BARRIER 3 & 4: AuthnContextLayer + PersonaContextLayer ---
     let (tenant_ctx, partner_context, distributed_epochs) = match authenticate_and_verify_persona(
         &state,
