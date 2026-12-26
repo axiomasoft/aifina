@@ -3,6 +3,11 @@ import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRe
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
 import {AfCashDayPanel,type CashDayPanelState} from '../cockpit/AfCashDayPanel';
 import {
+  selectMonotonicReconciliationBasis,
+  type CashBasisAccessState,
+  type CashReconciliationBasis,
+} from '../cockpit/bankExplanation';
+import {
   extractOwnerSignalDetails,
   formatCashDayRu,
   parseForecastSnapshot,
@@ -14,6 +19,7 @@ import {
   type CashDayDrilldownTarget,
   type CashDayKind,
   type ForecastSnapshot,
+  type ForecastTraceEntry,
 } from '../cockpit/cashDaySnapshot';
 import {AfLogisticsVariancePanel,type LogisticsPanelState,type LogisticsPeriodSelection} from '../analytics/AfLogisticsVariancePanel';
 import {
@@ -240,7 +246,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>();
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;cashShowBreakdown?:boolean|undefined}>(),{cashShowBreakdown:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -2660,7 +2666,13 @@ const cashCurrency=ref('');
 const cashDayKind=ref<CashDayKind|''>('');
 const cashOriginSignalId=ref('');
 const cashPanelState=shallowRef<CashDayPanelState>({kind:'idle'});
+const cashReconciliationBasis=shallowRef<CashReconciliationBasis|null>(null);
+const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
+const cashLastConfirmedVersion=ref('');
+const cashAccessRequestedMessage=ref('');
 let cashRequestSeq=0;
+let cashBasisRequestSeq=0;
+let cashBasisAbort:AbortController|null=null;
 const logisticsAlert=shallowRef<LogisticsVarianceAlert|null>(null);
 const logisticsPanelState=shallowRef<LogisticsPanelState>({kind:'idle'});
 const logisticsQuery=shallowRef<LogisticsVarianceQuery|null>(null);
@@ -4702,7 +4714,13 @@ function closePanel(restoreFocus=false){
 }
 function clearCashDayState(clearUrl=false){
   cashRequestSeq++;
+  cashBasisRequestSeq++;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
   cashSnapshot.value=null;
+  cashReconciliationBasis.value=null;
+  cashBasisState.value=null;
+  cashAccessRequestedMessage.value='';
   cashExpectedSnapshotId.value='';
   cashExpectedPermissionsVersion.value='';
   cashExpectedPolicyEpoch.value=null;
@@ -4713,8 +4731,136 @@ function clearCashDayState(clearUrl=false){
   cashOriginSignalId.value='';
   cashPanelState.value={kind:'idle'};
   if(clearUrl){
+    cashLastConfirmedVersion.value='';
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
   }
+}
+function applyForecastReconciliationBasis(snapshot:ForecastSnapshot,day:string,replace=false){
+  const incoming=snapshot.reconciliationBasis??null;
+  if(!incoming){
+    if(replace){
+      cashReconciliationBasis.value=null;
+      cashBasisState.value=null;
+      cashAccessRequestedMessage.value='';
+    }
+    return;
+  }
+  if(incoming.snapshotId && snapshot.id && incoming.snapshotId!==snapshot.id){
+    // Never silently drop a newer basis when a stale older snapshotId arrives out of order.
+    const current=cashReconciliationBasis.value;
+    if(current && incoming.version<current.version && !replace){
+      return;
+    }
+    cashReconciliationBasis.value=null;
+    cashBasisState.value={
+      kind:'snapshot_changed',
+      expectedSnapshotId:snapshot.id,
+      actualSnapshotId:incoming.snapshotId,
+      targetDay:day||snapshot.asOfDay,
+    };
+    return;
+  }
+  if(incoming.authDenied){
+    const lastConfirmed=cashLastConfirmedVersion.value||incoming.lastConfirmedVersion||'';
+    cashReconciliationBasis.value={
+      ...incoming,
+      ...(lastConfirmed?{lastConfirmedVersion:lastConfirmed}:{}),
+    };
+    cashBasisState.value={
+      kind:'denied',
+      sourceId:incoming.snapshotId||snapshot.id,
+      message:'Доступ к основанию ограничен. Реквизиты и детализация скрыты.',
+      ...(lastConfirmed?{lastConfirmedVersion:lastConfirmed}:{}),
+      ...(incoming.supportRef?{supportRef:incoming.supportRef}:{}),
+    };
+    return;
+  }
+  const current=replace?null:cashReconciliationBasis.value;
+  const next=selectMonotonicReconciliationBasis(current,incoming);
+  if(current && next===current && incoming.version<current.version){
+    return;
+  }
+  cashReconciliationBasis.value=next;
+  cashLastConfirmedVersion.value=next.lastConfirmedVersion||snapshot.id||cashLastConfirmedVersion.value;
+  if(replace || cashBasisState.value?.kind==='snapshot_changed' || cashBasisState.value?.kind==='denied'){
+    cashBasisState.value=null;
+    cashAccessRequestedMessage.value='';
+  }
+}
+async function openCashDayBasis(flow:ForecastTraceEntry){
+  if(active.value?.role!=='owner' || !ownerAllowedKeys.value.includes('cash'))return;
+  const sourceId=flow.sourceId??'';
+  const lastVersion=cashLastConfirmedVersion.value||cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  if(!sourceId || flow.accessDenied){
+    cashBasisState.value={
+      kind:'denied',
+      sourceId:sourceId||flow.reason,
+      message:'Доступ к основанию ограничен. Реквизиты скрыты.',
+      ...(lastVersion?{lastConfirmedVersion:lastVersion}:{}),
+    };
+    return;
+  }
+  cashBasisAbort?.abort();
+  const controller=new AbortController();
+  cashBasisAbort=controller;
+  const reqId=++cashBasisRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  cashAccessRequestedMessage.value='';
+  cashBasisState.value={kind:'loading',sourceId};
+  try{
+    const res=await props.api.screen('studio.chief_workbench','='+sourceId,controller.signal);
+    if(controller.signal.aborted || reqId!==cashBasisRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'') || active.value?.role!=='owner'){
+      return;
+    }
+    const incoming=res.drafts??[];
+    if(org && ((res.orgId && res.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
+      clearCashDayState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    const found=incoming.find(d=>d.id===sourceId);
+    if(!found){
+      cashBasisState.value={
+        kind:'denied',
+        sourceId,
+        message:'Документ-основание недоступен в текущей области.',
+        ...(lastVersion?{lastConfirmedVersion:lastVersion}:{}),
+      };
+      return;
+    }
+    const version=flow.sourceVersion?`${flow.sourceVersion} (r${found.revision})`:`r${found.revision}`;
+    cashBasisState.value={
+      kind:'allowed',
+      sourceId:found.id,
+      version,
+      title:`${found.docKind?`${found.docKind} `:''}${found.number||found.id}`,
+      amount:flow.contribution.p50,
+      ...(flow.reason?{note:flow.reason}:{}),
+    };
+  }catch(e){
+    if(controller.signal.aborted || reqId!==cashBasisRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'') || active.value?.role!=='owner'){
+      return;
+    }
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    const message=isAuthFailure(e)
+      ?'Доступ к основанию отозван. Реквизиты и детализация скрыты.'
+      :(e instanceof PersonaProblem?e.message:'Не удалось загрузить документ-основание.');
+    cashBasisState.value={
+      kind:'denied',
+      sourceId,
+      message,
+      ...(lastVersion?{lastConfirmedVersion:lastVersion}:{}),
+      ...(supportRef?{supportRef}:{}),
+    };
+  } finally {
+    if(cashBasisAbort===controller)cashBasisAbort=null;
+  }
+}
+function requestCashBasisAccess(_sourceId:string){
+  const lastVersion=cashLastConfirmedVersion.value||cashExpectedSnapshotId.value||'не подтверждена';
+  cashAccessRequestedMessage.value=`Запрос доступа отправлен. Последняя подтверждённая версия: ${lastVersion}.`;
 }
 function clearLogisticsState(clearUrl=false){
   logisticsRequestSeq++;
@@ -4956,8 +5102,11 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDa
     if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
     }
+    applyForecastReconciliationBasis(parsed,activeDay.value,false);
   }catch(e){
     cashSnapshot.value=null;
+    cashReconciliationBasis.value=null;
+    cashBasisState.value=null;
     const msg=e instanceof Error && e.message.includes('currency_mismatch')
       ?'Несовместимые валюты в снимке прогноза. Раскрытие остановлено.'
       :'Не удалось прочитать снимок прогноза.';
@@ -5053,12 +5202,28 @@ async function loadOwnerCashDay(opts:{
             period:activePeriod.value,
           },'replace');
         }
+        applyForecastReconciliationBasis(
+          verification.snapshot,
+          opts.preserveEmptyDay?'':(verification.day||day),
+          opts.replaceSnapshot===true,
+        );
+      } else {
+        cashBasisRequestSeq++;
+        cashBasisAbort?.abort();
+        cashBasisAbort=null;
+        cashReconciliationBasis.value=null;
+        cashBasisState.value=null;
       }
       cashPanelState.value={kind:'verified',verification};
     }catch(e){
       if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'')){
         return;
       }
+      cashBasisRequestSeq++;
+      cashBasisAbort?.abort();
+      cashBasisAbort=null;
+      cashReconciliationBasis.value=null;
+      cashBasisState.value=null;
       const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
       if(e instanceof PersonaProblem && e.status===404 && expectedSnapshotId){
         cashSnapshot.value=null;
@@ -5117,6 +5282,12 @@ async function loadOwnerCashDay(opts:{
     ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
     ...(day?{day}:{}),
   });
+  if(verification.status==='ok'){
+    applyForecastReconciliationBasis(verification.snapshot,verification.day||day,opts.replaceSnapshot===true);
+  } else {
+    cashReconciliationBasis.value=null;
+    cashBasisState.value=null;
+  }
   cashPanelState.value={kind:'verified',verification};
 }
 function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
@@ -5146,6 +5317,11 @@ function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
   });
 }
 function switchOwnerCashDay(day:string,dayKind:CashDayKind){
+  cashBasisRequestSeq++;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
+  cashBasisState.value=null;
+  cashAccessRequestedMessage.value='';
   cashDayKind.value=dayKind;
   activeDay.value=day;
   void loadOwnerCashDay({
@@ -6976,6 +7152,8 @@ onBeforeUnmount(()=>{
   clearExpiryTimer();
   selectController?.abort();
   selectController=null;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
   targets.dispose();
   window.removeEventListener('resize',onResize);
   window.removeEventListener('popstate',onPopState,true);
@@ -7710,8 +7888,12 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             </p>
             <AfCashDayPanel :state="cashPanelState" :period="activePeriod" :freshness="activeFreshness"
               :origin-label="OWNER_NAV_BY_KEY.cockpit.label" surface="main"
+              :reconciliation-basis="cashReconciliationBasis" :basis-state="cashBasisState"
+              :show-breakdown="props.cashShowBreakdown!==false"
+              :on-open-basis="openCashDayBasis" :on-request-access="requestCashBasisAccess"
               :on-switch-day="switchOwnerCashDay" :on-refresh="refreshOwnerCashDay"
               :on-refresh-all="refreshAllOwnerCashDay" :on-back-to-signal="backToOriginSignal"/>
+            <p v-if="cashAccessRequestedMessage" role="status" data-af-cash-access-requested>{{cashAccessRequestedMessage}}</p>
             <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
               <button type="button" :data-af-owner-row-select="sig.key" :aria-pressed="ownerSelectedRow===sig.key" @click="selectOwnerRow(sig.key)">
                 {{sig.label}}
@@ -7786,8 +7968,13 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
           <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
             :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
-            surface="inspector" :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
+            surface="inspector"
+            :reconciliation-basis="cashReconciliationBasis" :basis-state="cashBasisState"
+            :show-breakdown="props.cashShowBreakdown!==false"
+            :on-open-basis="openCashDayBasis" :on-request-access="requestCashBasisAccess"
+            :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
             :on-back-to-signal="backToOriginSignal"/>
+          <p v-if="active?.role==='owner' && cashAccessRequestedMessage" role="status" data-af-cash-access-requested-inspector>{{cashAccessRequestedMessage}}</p>
           <slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>

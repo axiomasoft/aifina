@@ -258,6 +258,7 @@ export const AfCashDayPanel = defineComponent({
       const basis = props.reconciliationBasis;
       const basisSummary = basis ? computeBankReconciliation(basis) : null;
       const basisState = props.basisState;
+      const basisSnapshotChanged = basisState?.kind === 'snapshot_changed';
       const basisPanelDenied = Boolean(basis?.authDenied);
       const basisDenied = Boolean(basisPanelDenied || basisState?.kind === 'denied');
       const lastConfirmedVersion =
@@ -369,7 +370,7 @@ export const AfCashDayPanel = defineComponent({
             </section>
           ) : (
             <>
-              {basis && basisSummary && (
+              {!basisSnapshotChanged && basis && basisSummary && (
                 <section class="af-cash-how-computed" data-af-cash-how-computed>
                   <h4>Как посчитано</h4>
                   {basisPanelDenied ? (
@@ -521,7 +522,7 @@ export const AfCashDayPanel = defineComponent({
                 </section>
               )}
 
-              {!basisDenied && facts && facts.flows.length > 0 ? (
+              {!basisSnapshotChanged && !basisDenied && facts && facts.flows.length > 0 ? (
                 <ul class="af-cash-day-flows" data-af-cash-flows>
                   {facts.flows.map((flow, idx) => (
                     <li
@@ -565,7 +566,7 @@ export const AfCashDayPanel = defineComponent({
                     </li>
                   ))}
                 </ul>
-              ) : !basisDenied ? (
+              ) : !basisSnapshotChanged && !basisDenied ? (
                 <p role="status" data-af-cash-flows-empty>
                   На {day ? formatCashDayRu(day) : 'выбранную дату'} нет запланированных выплат или
                   поступлений.
