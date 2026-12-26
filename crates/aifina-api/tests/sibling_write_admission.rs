@@ -9,22 +9,39 @@
 //! - Revoking `p7` (`-> p9`) AFTER commit preserves `q4`; a fresh read with new admission at `p9`
 //!   reads `q4` and acquires **0** additional seat leases.
 
+#[path = "../../aifina-bridges/tests/support/launch.rs"]
+mod launch;
+#[path = "support/sibling_host.rs"]
+mod sibling_host;
+
 use aifina_api::{
-    ApiState,
-    production::{BackgroundAuthorProfile, LeaderMode, LiveSeatLease, WriteAdmissionRequest},
+    ApiState, DelegatedReadGrant, build_router,
+    production::{
+        BackgroundAuthorProfile, LeaderMode, LiveSeatLease, WriteAdmissionRequest,
+        sibling_write_guard::{SEAT_GRANT_HEADER, WRITE_ADMISSION_HEADER},
+    },
 };
 use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
+use aifina_bridges::sibling::{DELEGATED_READ_PROFILE_V1, body_sha256_hex};
 use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, OrgId, PrefixedUlid, ProblemDetails, TenantCtx,
+    canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
 use aifina_ports::{
     BoxFuture, CommandBus, CommandEnvelope, CommandReceipt, QueryPage, QueryRequest, SemanticQuery,
     licensing::seat_lease::SeatLeaseGrant,
 };
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
+use ed25519_dalek::SigningKey;
+use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
+use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -271,7 +288,10 @@ fn z292_revoking_p7_before_or_after_commit_and_reading_receipt_without_extra_sea
     let drafts_written = AtomicUsize::new(0);
     let receipts: Mutex<Vec<CommandReceiptId>> = Mutex::new(Vec::new());
 
-    // Case A: entry passes at p7, delivery paused, p7 revoked -> p9 BEFORE commit.
+    // Case A: entry passes at live p7, delivery paused, live ApiState policy_epoch bumped p7 -> p9
+    // BEFORE commit while keeping the exact original ctx_p7!
+    let org_a = OrgId::parse(ORG_A)?;
+    state.set_policy_epoch(&org_a, 7);
     let req_a = make_req(
         LeaderMode::Command,
         None,
@@ -281,23 +301,53 @@ fn z292_revoking_p7_before_or_after_commit_and_reading_receipt_without_extra_sea
     let ctx_p7 = make_ctx(ORG_A, USER_WRITER, ActorKind::Human, ROLE_WRITER, 7)?;
     guard.verify_write_admission(&state, &ctx_p7, &req_a, Some(&grant), NOW, "entry")?;
 
-    let ctx_p9 = make_ctx(ORG_A, USER_WRITER, ActorKind::Human, ROLE_WRITER, 9)?;
+    // Pause delivery & bump live policy_epoch in ApiState (ctx_p7 intentionally unchanged).
+    state.set_policy_epoch(&org_a, 9);
     let Err(pre_err) =
-        guard.verify_write_admission(&state, &ctx_p9, &req_a, Some(&grant), NOW, "pre_commit")
+        guard.verify_write_admission(&state, &ctx_p7, &req_a, Some(&grant), NOW + 1, "pre_commit")
     else {
-        return Err("pre_commit must reject stale p7 after p9".into());
+        return Err("pre_commit must reject stale p7 after live ApiState bump to p9".into());
     };
     assert_eq!(pre_err.status, 409);
     assert_eq!(pre_err.code, "axioma.auth.policy_epoch_stale");
+    let pre_hint = pre_err.hint.as_deref().unwrap_or("");
     assert!(
-        pre_err
-            .hint
-            .as_deref()
-            .unwrap_or("")
-            .contains("01940000-0000-7000-8000-000000000040")
+        pre_hint.contains("\"live_aifina_policy_epoch\":9"),
+        "{pre_hint}"
+    );
+    assert!(
+        pre_hint.contains("01940000-0000-7000-8000-000000000040"),
+        "{pre_hint}"
     );
     assert_eq!(drafts_written.load(Ordering::SeqCst), 0);
     assert_eq!(receipts.lock().map_err(|_| "lock poisoned")?.len(), 0);
+
+    // Case A2: Unknown live policy epoch (0) fails closed with 503.
+    state.set_policy_epoch(&org_a, 0);
+    let Err(zero_err) =
+        guard.verify_write_admission(&state, &ctx_p7, &req_a, Some(&grant), NOW + 1, "pre_commit")
+    else {
+        return Err("unknown live policy_epoch=0 must fail closed".into());
+    };
+    assert_eq!(zero_err.status, 503);
+
+    // Case A3: Lease revoked between entry and pre_commit rejects commit with 403 SEAT_LEASE_INVALID.
+    state.set_policy_epoch(&org_a, 7);
+    guard.verify_write_admission(&state, &ctx_p7, &req_a, Some(&grant), NOW + 1, "entry")?;
+    guard.revoke_seat_lease(LEASE_1)?;
+    let Err(rev_err) =
+        guard.verify_write_admission(&state, &ctx_p7, &req_a, Some(&grant), NOW + 2, "pre_commit")
+    else {
+        return Err("pre_commit must reject revoked seat lease".into());
+    };
+    assert_eq!(rev_err.status, 403);
+    assert_eq!(rev_err.code, "SEAT_LEASE_INVALID");
+    assert_eq!(drafts_written.load(Ordering::SeqCst), 0);
+    assert_eq!(receipts.lock().map_err(|_| "lock poisoned")?.len(), 0);
+
+    // Restore active lease and advance live epoch to p9 for Cases B and C.
+    guard.upsert_seat_lease(make_live_lease(LEASE_1, USER_WRITER, 6)?)?;
+    state.set_policy_epoch(&org_a, 9);
 
     // Case B: company switch A -> B rejects lease bound to A.
     let ctx_b = make_ctx(ORG_B, USER_WRITER, ActorKind::Human, ROLE_WRITER, 7)?;
@@ -309,6 +359,7 @@ fn z292_revoking_p7_before_or_after_commit_and_reading_receipt_without_extra_sea
     assert_eq!(err_b.status, 403);
 
     // Case C: fresh write at p9 commits d + q4, then seat released and p7 revoked AFTER commit.
+    let ctx_p9 = make_ctx(ORG_A, USER_WRITER, ActorKind::Human, ROLE_WRITER, 9)?;
     let req_c = make_req(
         LeaderMode::Command,
         None,
@@ -323,9 +374,9 @@ fn z292_revoking_p7_before_or_after_commit_and_reading_receipt_without_extra_sea
         .map_err(|_| "lock poisoned")?
         .push(CommandReceiptId::generate());
 
-    // Stale receipt read with p7 fails with 409.
-    let Err(stale_read) = guard.verify_receipt_read_without_seat(&state, &ctx_p9, 7, NOW) else {
-        return Err("stale p7 read must fail".into());
+    // Stale receipt read with original ctx_p7 against live ApiState p9 fails with 409.
+    let Err(stale_read) = guard.verify_receipt_read_without_seat(&state, &ctx_p7, 7, NOW) else {
+        return Err("stale p7 read must fail against live ApiState p9".into());
     };
     assert_eq!(stale_read.status, 409);
 
@@ -337,5 +388,189 @@ fn z292_revoking_p7_before_or_after_commit_and_reading_receipt_without_extra_sea
     assert_eq!(guard.seat_acquires_by_read(), 0);
     assert_eq!(drafts_written.load(Ordering::SeqCst), 1);
     assert_eq!(receipts.lock().map_err(|_| "lock poisoned")?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_router_fails_closed_without_admission_and_reads_receipt_without_seat() -> TestResult {
+    const DEAL: &str = "01963a80-7c10-7000-8000-0000000000da";
+    const DIR: &str = "dir_00000000000000000000000006";
+
+    let mut state = ApiState::new(Default::default(), Default::default());
+    let (_dir, host) = sibling_host::configure(&mut state).await?;
+    state.set_clock_override_epoch_secs(Some(NOW));
+    state.set_f1_delegated_read_enabled(true);
+    let org_a = OrgId::parse(ORG_A)?;
+    state.set_policy_epoch(&org_a, 7);
+    state.set_sibling_policy_epoch(
+        "01963a80-7c10-7000-8000-112233445566",
+        "01963a80-7c10-7000-8000-aabbccddeeff",
+        4,
+    );
+    state.upsert_delegated_read_grant(DelegatedReadGrant {
+        account_id: "01963a80-7c10-7000-8000-112233445566".into(),
+        company_id: "01963a80-7c10-7000-8000-aabbccddeeff".into(),
+        actor_id: ActorId::parse(USER_WRITER)?,
+        active_role_id: "role_chief_accountant".into(),
+        mapping_version: 3,
+        assignment_epoch: 7,
+        seat_allocation_id: "seat_s6".into(),
+        seat_epoch: 6,
+        sibling_policy_epoch: 4,
+        expires_at_secs: NOW + 3600,
+        revoked: false,
+    });
+    state.sibling_verifying_keys.insert(
+        "c47b-k1".into(),
+        SigningKey::from_bytes(&[7; 32]).verifying_key(),
+    );
+    state.authz.with_lock(|s| {
+        s.direction_scopes
+            .insert((ORG_A.into(), USER_WRITER.into()), vec![DIR.into()]);
+        Ok(())
+    })?;
+    let tx = host.begin_immediate_write().await?;
+    tx.conn()?.execute_batch(
+        &include_str!("../../aifina-testkit/fixtures/primary_document/seed.sql")
+            .replace("{org}", ORG_A),
+    )?;
+    tx.commit()?;
+
+    let state = Arc::new(state);
+    let app = build_router(state.clone());
+    let form: Value = serde_json::from_str(include_str!(
+        "../../aifina-testkit/fixtures/primary_document/create.json"
+    ))?;
+    let post_path = format!("/api/v1/seams/sibling/deals/{DEAL}/invoices");
+
+    let write_token = |jti: &str, p: u64| -> TestResult<String> {
+        let mut c = launch::claims(jti, NOW);
+        c["sibling_policy_epoch"] = json!(4);
+        c["aifina_policy_epoch"] = json!(p);
+        launch::sign("c47b-k1", 7, &c)
+    };
+
+    let db_counts = || async {
+        let tx = host.begin_immediate_write().await?;
+        let counts: (i64, i64, i64) = tx.conn()?.query_row(
+            "SELECT (SELECT COUNT(*) FROM doc_primary_header), \
+                    (SELECT COUNT(*) FROM ext_identity_link WHERE entity_kind='deal_document'), \
+                    (SELECT COUNT(*) FROM cmd_receipt)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        tx.commit()?;
+        Ok::<_, Box<dyn std::error::Error>>(counts)
+    };
+
+    // 1. Real HTTP POST without X-Write-Admission / X-Seat-Grant MUST fail closed (403, 0 rows).
+    let req_no_admission = Request::post(&post_path)
+        .header("X-Sibling-Token", write_token("http-no-adm", 7)?)
+        .header("Idempotency-Key", "c47b-http-no-admission-0001")
+        .header("Content-Type", "application/json")
+        .body(Body::from(canonicalize_jcs_bytes(&form)?))?;
+    let resp = app.clone().oneshot(req_no_admission).await?;
+    let status = resp.status().as_u16();
+    let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "aifina.auth.write_admission_required");
+    assert_eq!(db_counts().await?, (0, 0, 0));
+
+    // 2. Real HTTP POST with X-Write-Admission but WITHOUT X-Seat-Grant MUST fail closed (403, 0 rows).
+    let admission_p7 = make_req(
+        LeaderMode::Command,
+        None,
+        7,
+        "01940000-0000-7000-8000-000000000050",
+    );
+    let req_no_seat = Request::post(&post_path)
+        .header("X-Sibling-Token", write_token("http-no-seat", 7)?)
+        .header("Idempotency-Key", "c47b-http-no-seat-0002")
+        .header("Content-Type", "application/json")
+        .header(
+            WRITE_ADMISSION_HEADER,
+            canonicalize_jcs_string(&admission_p7)?,
+        )
+        .body(Body::from(canonicalize_jcs_bytes(&form)?))?;
+    let resp = app.clone().oneshot(req_no_seat).await?;
+    let status = resp.status().as_u16();
+    let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "SEAT_LEASE_INVALID");
+    assert_eq!(db_counts().await?, (0, 0, 0));
+
+    // 3. Real HTTP POST with active seat lease + valid X-Write-Admission + X-Seat-Grant succeeds (201).
+    state
+        .sibling_write_guard()
+        .upsert_seat_lease(make_live_lease(LEASE_1, USER_WRITER, 6)?)?;
+    let grant = make_grant(LEASE_1, 6, NOW + 300)?;
+    let req_ok = Request::post(&post_path)
+        .header("X-Sibling-Token", write_token("http-ok", 7)?)
+        .header("Idempotency-Key", "c47b-http-valid-write-0003")
+        .header("Content-Type", "application/json")
+        .header(
+            WRITE_ADMISSION_HEADER,
+            canonicalize_jcs_string(&admission_p7)?,
+        )
+        .header(SEAT_GRANT_HEADER, canonicalize_jcs_string(&grant)?)
+        .body(Body::from(canonicalize_jcs_bytes(&form)?))?;
+    let resp = app.clone().oneshot(req_ok).await?;
+    let status = resp.status().as_u16();
+    let created: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
+    assert_eq!(status, 201, "{created}");
+    let invoice_id = created["data"]["invoiceId"]
+        .as_str()
+        .ok_or("missing invoiceId")?
+        .to_owned();
+    assert_eq!(db_counts().await?, (1, 1, 1));
+
+    // 4. Advance live policy epoch p7 -> p9 and release seat lease.
+    state.set_policy_epoch(&org_a, 9);
+    state.sibling_write_guard().release_seat_lease(LEASE_1)?;
+    assert_eq!(state.sibling_write_guard().active_seat_count(NOW), 0);
+
+    // 5. Stale POST at p7 fails closed (409), counts remain (1, 1, 1).
+    let req_stale = Request::post(&post_path)
+        .header("X-Sibling-Token", write_token("http-stale-p7", 7)?)
+        .header("Idempotency-Key", "c47b-http-stale-p7-0004")
+        .header("Content-Type", "application/json")
+        .header(
+            WRITE_ADMISSION_HEADER,
+            canonicalize_jcs_string(&admission_p7)?,
+        )
+        .header(SEAT_GRANT_HEADER, canonicalize_jcs_string(&grant)?)
+        .body(Body::from(canonicalize_jcs_bytes(&form)?))?;
+    let resp = app.clone().oneshot(req_stale).await?;
+    let status = resp.status().as_u16();
+    let stale_body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
+    assert_eq!(status, 409, "{stale_body}");
+    assert_eq!(db_counts().await?, (1, 1, 1));
+
+    // 6. Fresh F1 GET invoice/receipt at p9 WITHOUT X-Seat-Grant succeeds (200) with 0 seats acquired.
+    let get_path = format!("/api/v1/seams/sibling/deals/{DEAL}/invoices/{invoice_id}");
+    let mut f1_claims = launch::claims("http-get-p9", NOW);
+    f1_claims["sibling_policy_epoch"] = json!(4);
+    f1_claims["aifina_policy_epoch"] = json!(9);
+    f1_claims["request_binding"] = json!({
+        "profile": DELEGATED_READ_PROFILE_V1,
+        "method": "GET",
+        "operation": "deals.invoices.get",
+        "target": get_path,
+        "body_sha256": body_sha256_hex(b""),
+        "mapping_version": 3,
+        "assignment_epoch": 7,
+        "seat_allocation_id": "seat_s6",
+        "seat_epoch": 6
+    });
+    let req_get = Request::get(&get_path)
+        .header("X-Sibling-Token", launch::sign("c47b-k1", 7, &f1_claims)?)
+        .body(Body::empty())?;
+    let resp = app.clone().oneshot(req_get).await?;
+    let status = resp.status().as_u16();
+    let read_body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
+    assert_eq!(status, 200, "{read_body}");
+    assert_eq!(read_body["data"]["invoiceId"], invoice_id);
+    assert_eq!(state.sibling_write_guard().active_seat_count(NOW), 0);
+    assert_eq!(state.sibling_write_guard().seat_acquires_by_read(), 0);
     Ok(())
 }

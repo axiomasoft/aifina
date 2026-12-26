@@ -71,8 +71,14 @@ pub struct LiveSeatLease {
     pub revoked: bool,
 }
 
+/// Mandatory HTTP header carrying canonical JCS [`WriteAdmissionRequest`] on delegated writes.
+pub const WRITE_ADMISSION_HEADER: &str = "X-Write-Admission";
+/// Mandatory HTTP header carrying canonical JCS [`SeatLeaseGrant`] on delegated writes.
+pub const SEAT_GRANT_HEADER: &str = "X-Seat-Grant";
+
 /// Per-request write admission binding verified on entry and again before commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WriteAdmissionRequest {
     /// Fixed leader mode (`command` or `event`).
     pub leader_mode: LeaderMode,
@@ -207,6 +213,11 @@ impl SiblingWriteGuardState {
         now_secs: i64,
         phase: &'static str,
     ) -> Result<(), ProblemDetails> {
+        let live_policy_epoch = match resolve_live_policy_epoch(state, ctx) {
+            Ok(ep) => ep,
+            Err(prob) => return Err(refusal(prob, phase, 0, req)),
+        };
+
         if ctx.tenant_id.as_str().trim().is_empty()
             || ctx.org_id.as_str().trim().is_empty()
             || ctx.active_role_id.trim().is_empty()
@@ -214,14 +225,23 @@ impl SiblingWriteGuardState {
             return Err(refusal(
                 denied().with_hint("Indeterminate tenant, org, or active role scope."),
                 phase,
-                ctx.policy_epoch,
+                live_policy_epoch,
                 req,
             ));
         }
 
-        // 1. Live policy epoch check (p7 vs p9 -> 409 stale, zero write).
+        // 1. Live policy epoch check from ApiState (p7 vs p9 -> 409 stale, 0 -> 503, zero write).
+        if live_policy_epoch == 0 {
+            return Err(refusal(
+                unavailable("unknown local policy epoch"),
+                phase,
+                0,
+                req,
+            ));
+        }
         if req.expected_aifina_policy_epoch == 0
-            || ctx.policy_epoch != req.expected_aifina_policy_epoch
+            || live_policy_epoch != req.expected_aifina_policy_epoch
+            || ctx.policy_epoch != live_policy_epoch
         {
             return Err(refusal(
                 ProblemDetails::from_code(
@@ -230,7 +250,7 @@ impl SiblingWriteGuardState {
                 )
                 .with_status(409),
                 phase,
-                ctx.policy_epoch,
+                live_policy_epoch,
                 req,
             ));
         }
@@ -244,7 +264,7 @@ impl SiblingWriteGuardState {
         ) {
             Ok((_, None)) => {}
             Ok((_, Some(prob))) | Err(prob) => {
-                return Err(refusal(prob, phase, ctx.policy_epoch, req));
+                return Err(refusal(prob, phase, live_policy_epoch, req));
             }
         }
 
@@ -255,7 +275,7 @@ impl SiblingWriteGuardState {
                     return Err(refusal(
                         denied().with_hint("Manual command mode requires a human actor proof."),
                         phase,
-                        ctx.policy_epoch,
+                        live_policy_epoch,
                         req,
                     ));
                 }
@@ -271,7 +291,7 @@ impl SiblingWriteGuardState {
                             "Background event mode requires an approved delegation_ref.",
                         ),
                         phase,
-                        ctx.policy_epoch,
+                        live_policy_epoch,
                         req,
                     ));
                 };
@@ -283,7 +303,7 @@ impl SiblingWriteGuardState {
                     return Err(refusal(
                         denied().with_hint("Unknown background author delegation profile."),
                         phase,
-                        ctx.policy_epoch,
+                        live_policy_epoch,
                         req,
                     ));
                 };
@@ -299,7 +319,7 @@ impl SiblingWriteGuardState {
                             "Background author delegation is unapproved, expired, revoked, or out of scope.",
                         ),
                         phase,
-                        ctx.policy_epoch,
+                        live_policy_epoch,
                         req,
                     ));
                 }
@@ -315,7 +335,7 @@ impl SiblingWriteGuardState {
                 )
                 .with_status(403),
                 phase,
-                ctx.policy_epoch,
+                live_policy_epoch,
                 req,
             ));
         };
@@ -332,7 +352,7 @@ impl SiblingWriteGuardState {
                 )
                 .with_status(403),
                 phase,
-                ctx.policy_epoch,
+                live_policy_epoch,
                 req,
             ));
         };
@@ -355,7 +375,7 @@ impl SiblingWriteGuardState {
                 )
                 .with_status(403),
                 phase,
-                ctx.policy_epoch,
+                live_policy_epoch,
                 req,
             ));
         }
@@ -365,7 +385,8 @@ impl SiblingWriteGuardState {
 
     /// Verifies a **fresh receipt read** without acquiring or requiring any S07 seat lease.
     ///
-    /// Rejects stale `expected_aifina_policy_epoch` (`p7` after `p9`) and missing `doc.primary.read`.
+    /// Rejects stale `expected_aifina_policy_epoch` (`p7` after `p9`) against live `ApiState`
+    /// policy epoch and missing `doc.primary.read`.
     pub fn verify_receipt_read_without_seat(
         &self,
         state: &ApiState,
@@ -373,7 +394,14 @@ impl SiblingWriteGuardState {
         expected_aifina_policy_epoch: u64,
         now_secs: i64,
     ) -> Result<(), ProblemDetails> {
-        if expected_aifina_policy_epoch == 0 || ctx.policy_epoch != expected_aifina_policy_epoch {
+        let live_policy_epoch = resolve_live_policy_epoch(state, ctx)?;
+        if live_policy_epoch == 0 {
+            return Err(unavailable("unknown local policy epoch"));
+        }
+        if expected_aifina_policy_epoch == 0
+            || live_policy_epoch != expected_aifina_policy_epoch
+            || ctx.policy_epoch != live_policy_epoch
+        {
             return Err(ProblemDetails::from_code(
                 "axioma.auth.policy_epoch_stale",
                 "Stale policy epoch on receipt read; re-read with current admission.",
@@ -389,6 +417,92 @@ impl SiblingWriteGuardState {
         }
         // Explicitly never touches occupied_leases or increments seat_acquires_by_read.
         Ok(())
+    }
+}
+
+/// Strictly parses the optional [`WRITE_ADMISSION_HEADER`] as JCS JSON.
+pub(crate) fn parse_write_admission_header(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<WriteAdmissionRequest>, ProblemDetails> {
+    parse_strict_json_header(
+        headers,
+        WRITE_ADMISSION_HEADER,
+        "aifina.auth.write_admission_invalid",
+    )
+}
+
+/// Strictly parses the optional [`SEAT_GRANT_HEADER`] as JCS JSON.
+pub(crate) fn parse_seat_grant_header(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<SeatLeaseGrant>, ProblemDetails> {
+    parse_strict_json_header(headers, SEAT_GRANT_HEADER, "SEAT_LEASE_INVALID")
+}
+
+fn parse_strict_json_header<T: serde::de::DeserializeOwned>(
+    headers: &axum::http::HeaderMap,
+    header_name: &str,
+    err_code: &str,
+) -> Result<Option<T>, ProblemDetails> {
+    let mut values = headers.get_all(header_name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(
+            ProblemDetails::from_code(err_code, format!("duplicate {header_name} header"))
+                .with_status(403),
+        );
+    }
+    let bytes = first.as_bytes();
+    aifina_core::scan_json_strict(bytes).map_err(|e| {
+        ProblemDetails::from_code(err_code, format!("invalid {header_name} JSON: {e}"))
+            .with_status(403)
+    })?;
+    serde_json::from_slice(bytes).map(Some).map_err(|e| {
+        ProblemDetails::from_code(err_code, format!("malformed {header_name} payload: {e}"))
+            .with_status(403)
+    })
+}
+
+/// Builds a fail-closed refusal envelope when write admission or seat grant is missing/invalid.
+pub(crate) fn missing_admission_refusal(
+    code: &str,
+    detail: &str,
+    phase: &'static str,
+    live_policy_epoch: u64,
+    operation_id: &str,
+) -> ProblemDetails {
+    let mut prob = ProblemDetails::from_code(code, detail).with_status(403);
+    prob.hint = Some(
+        json!({
+            "hidden": true,
+            "phase": phase,
+            "versions": {
+                "expected_aifina_policy_epoch": 0,
+                "live_aifina_policy_epoch": live_policy_epoch,
+                "expected_seat_epoch": 0,
+                "expected_placement_epoch": 0,
+            },
+            "recovery": {
+                "action": "reauthorize_original_pair",
+                "operation_id_preserved": operation_id,
+            },
+            "effects": {
+                "drafts_written": 0,
+                "receipts_written": 0,
+                "seats_acquired": 0,
+            }
+        })
+        .to_string(),
+    );
+    prob
+}
+
+fn resolve_live_policy_epoch(state: &ApiState, ctx: &TenantCtx) -> Result<u64, ProblemDetails> {
+    match state.explicit_policy_epoch(&ctx.org_id) {
+        Some(0) => Err(unavailable("unknown local policy epoch")),
+        Some(epoch) => Ok(epoch),
+        None => Ok(ctx.policy_epoch),
     }
 }
 

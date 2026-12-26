@@ -574,51 +574,97 @@ pub(crate) async fn get_invoice(
     if let Some(snap) = detail.snapshot {
         filters["snapshot"] = json!(snap);
     }
+    if let Err(prob) = s.sibling.write_guard.verify_receipt_read_without_seat(
+        &s,
+        &c.tenant_ctx,
+        f1.aifina_policy_epoch,
+        current_epoch_secs(&s),
+    ) {
+        return jcs_problem_response(&prob);
+    }
     super::personas::query_response(
         &c,
         execute_deal_query(&s, &c.tenant_ctx, deal::GET, filters, None, 1).await,
     )
 }
-#[utoipa::path(post,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_create_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="Confirmed directionId, primary document and optional renderData"),responses((status=201,description="Deal invoice draft saved with command receipt"),(status=404,description="Unknown deal or direction")))]
+#[utoipa::path(post,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_create_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="Confirmed directionId, primary document and optional renderData"),responses((status=201,description="Deal invoice draft saved with command receipt"),(status=403,description="Missing or invalid write admission or seat lease"),(status=404,description="Unknown deal or direction"),(status=409,description="Stale policy epoch")))]
 pub(crate) async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    headers: axum::http::HeaderMap,
     f1: Option<Extension<VerifiedF1Read>>,
     local: Option<Extension<LocalReceipt>>,
     write_admission: Option<Extension<crate::production::WriteAdmissionRequest>>,
     seat_grant: Option<Extension<aifina_ports::licensing::seat_lease::SeatLeaseGrant>>,
 ) -> Response {
+    use crate::production::sibling_write_guard::{
+        missing_admission_refusal, parse_seat_grant_header, parse_write_admission_header,
+    };
+
     if f1.is_some() {
         return jcs_problem_response(
             &denied().with_hint("F1 delegated read profile forbids accounting commands."),
         );
     }
-    if let Some(Extension(ref admission)) = write_admission {
-        let now_secs = current_epoch_secs(&s);
-        let grant_ref = seat_grant.as_ref().map(|Extension(g)| g);
+    let live_epoch = s
+        .explicit_policy_epoch(&c.tenant_ctx.org_id)
+        .unwrap_or(c.tenant_ctx.policy_epoch);
+    let admission = match parse_write_admission_header(&headers) {
+        Ok(Some(req)) => req,
+        Ok(None) => match write_admission {
+            Some(Extension(req)) => req,
+            None => {
+                return jcs_problem_response(&missing_admission_refusal(
+                    "aifina.auth.write_admission_required",
+                    "Delegated draft write requires explicit write admission (fail-closed).",
+                    "entry",
+                    live_epoch,
+                    "",
+                ));
+            }
+        },
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let grant = match parse_seat_grant_header(&headers) {
+        Ok(Some(g)) => g,
+        Ok(None) => match seat_grant {
+            Some(Extension(g)) => g,
+            None => {
+                return jcs_problem_response(&missing_admission_refusal(
+                    "SEAT_LEASE_INVALID",
+                    "Active S07 seat lease is required for draft write admission (fail-closed).",
+                    "entry",
+                    live_epoch,
+                    &admission.operation_id,
+                ));
+            }
+        },
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let entry_now_secs = current_epoch_secs(&s);
+    if let Err(prob) = s.sibling.write_guard.verify_write_admission(
+        &s,
+        &c.tenant_ctx,
+        &admission,
+        Some(&grant),
+        entry_now_secs,
+        "entry",
+    ) {
+        return jcs_problem_response(&prob);
+    }
+    let Some(host) = s.sibling.sqlite.as_deref() else {
+        // Re-verify immediately before dispatch/commit using live ApiState and current clock.
+        let pre_commit_now_secs = current_epoch_secs(&s);
         if let Err(prob) = s.sibling.write_guard.verify_write_admission(
             &s,
             &c.tenant_ctx,
-            admission,
-            grant_ref,
-            now_secs,
-            "entry",
-        ) {
-            return jcs_problem_response(&prob);
-        }
-        // Re-verify immediately before dispatch/commit so mid-flight revocation prevents d & q4.
-        if let Err(prob) = s.sibling.write_guard.verify_write_admission(
-            &s,
-            &c.tenant_ctx,
-            admission,
-            grant_ref,
-            now_secs,
+            &admission,
+            Some(&grant),
+            pre_commit_now_secs,
             "pre_commit",
         ) {
             return jcs_problem_response(&prob);
         }
-    }
-    let Some(host) = s.sibling.sqlite.as_deref() else {
         return dispatch_idempotent_command(s, c, deal::CREATE, StatusCode::CREATED, |_| json!({}))
             .await;
     };
@@ -633,7 +679,19 @@ pub(crate) async fn create(
         idempotency_key: local.key,
         payload: c.parsed_body,
     };
-    let store = LocalDeals(host, current_epoch_secs(&s).saturating_mul(1000));
+    // Re-verify immediately before commit using live ApiState and fresh timestamp.
+    let pre_commit_now_secs = current_epoch_secs(&s);
+    if let Err(prob) = s.sibling.write_guard.verify_write_admission(
+        &s,
+        &c.tenant_ctx,
+        &admission,
+        Some(&grant),
+        pre_commit_now_secs,
+        "pre_commit",
+    ) {
+        return jcs_problem_response(&prob);
+    }
+    let store = LocalDeals(host, pre_commit_now_secs.saturating_mul(1000));
     let receipt = match LocalCommand(store, &local.fingerprint)
         .dispatch(&c.tenant_ctx, cmd)
         .await

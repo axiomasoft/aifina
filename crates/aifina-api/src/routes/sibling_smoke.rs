@@ -30,15 +30,50 @@ async fn call(
         c["jti"] = json!(jti);
     });
     let path = super::sibling_deals::PATH.replace("{dealUuid}", deal);
-    let req = if body.is_some() {
+    let mut req = if body.is_some() {
         Request::post(path)
     } else {
         Request::get(path)
     }
     .header("X-Sibling-Token", token)
     .header("Idempotency-Key", "sibling-invoice-smoke")
-    .header("Content-Type", "application/json")
-    .body(Body::from(
+    .header("Content-Type", "application/json");
+    if body.is_some() {
+        let admission = crate::production::WriteAdmissionRequest {
+            leader_mode: crate::production::LeaderMode::Command,
+            delegation_ref: None,
+            expected_aifina_policy_epoch: 1,
+            expected_seat_epoch: 6,
+            expected_placement_epoch: 7,
+            attempt_key: "1857c4c8f4e30617dd393e9a564e25849fef61d7284134dd7bc6dab9346a66cb"
+                .to_owned(),
+            body_digest_sha256: "aa03ae6ee21bebf39f60b65e62db757415fb3965fff8af59e0af985cdec7510a"
+                .to_owned(),
+            operation_id: format!("op-{jti}"),
+        };
+        let grant = aifina_ports::licensing::seat_lease::SeatLeaseGrant {
+            lease_id: aifina_core::PrefixedUlid::parse_with_prefix(
+                "lse",
+                "lse_01J00000000000000000000001",
+            )?,
+            lease_token: "tok-smoke".to_owned(),
+            fencing_seq: 1,
+            pool_epoch: 6,
+            placement_epoch: 7,
+            heartbeat_after_sec: 30,
+            expires_at_secs: NOW + 300,
+        };
+        req = req
+            .header(
+                crate::production::sibling_write_guard::WRITE_ADMISSION_HEADER,
+                aifina_core::canonicalize_jcs_string(&admission)?,
+            )
+            .header(
+                crate::production::sibling_write_guard::SEAT_GRANT_HEADER,
+                aifina_core::canonicalize_jcs_string(&grant)?,
+            );
+    }
+    let req = req.body(Body::from(
         body.map(aifina_core::canonicalize_jcs_bytes)
             .transpose()?
             .unwrap_or_default(),
@@ -62,6 +97,19 @@ async fn create_then_list_visible_invoice() -> Result<(), Error> {
         );
         Ok(())
     })?;
+    state
+        .sibling_write_guard()
+        .upsert_seat_lease(crate::production::LiveSeatLease {
+            lease_id: "lse_01J00000000000000000000001".to_owned(),
+            tenant_id: "ten_01J00000000000000000000001".to_owned(),
+            org_id: ORG.to_owned(),
+            holder_actor_id: aifina_core::ActorId::parse("usr_01J00000000000000000000001")?,
+            fencing_seq: 1,
+            pool_epoch: 6,
+            placement_epoch: 7,
+            expires_at_secs: NOW + 300,
+            revoked: false,
+        })?;
     let tx = host.begin_immediate_write().await?;
     let db = tx.conn()?;
     db.execute_batch(

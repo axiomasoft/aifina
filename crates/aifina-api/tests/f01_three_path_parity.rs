@@ -102,12 +102,43 @@ async fn create_invoice(app: &Router) -> TestResult {
         totals["vat"]["minor"] = json!("1081967");
         totals["gross"]["minor"] = json!("6000000");
     }
+    let admission = aifina_api::production::WriteAdmissionRequest {
+        leader_mode: aifina_api::production::LeaderMode::Command,
+        delegation_ref: None,
+        expected_aifina_policy_epoch: 1,
+        expected_seat_epoch: 6,
+        expected_placement_epoch: 7,
+        attempt_key: "1857c4c8f4e30617dd393e9a564e25849fef61d7284134dd7bc6dab9346a66cb".to_owned(),
+        body_digest_sha256: "aa03ae6ee21bebf39f60b65e62db757415fb3965fff8af59e0af985cdec7510a"
+            .to_owned(),
+        operation_id: "op-f01-invoice".to_owned(),
+    };
+    let grant = aifina_ports::licensing::seat_lease::SeatLeaseGrant {
+        lease_id: aifina_core::PrefixedUlid::parse_with_prefix(
+            "lse",
+            "lse_01J00000000000000000000001",
+        )?,
+        lease_token: "tok-f01".to_owned(),
+        fencing_seq: 1,
+        pool_epoch: 6,
+        placement_epoch: 7,
+        heartbeat_after_sec: 30,
+        expires_at_secs: NOW + 300,
+    };
     let req = Request::post(format!("/api/v1/seams/sibling/deals/{DEAL}/invoices"))
         .header("Content-Type", "application/json")
         .header("Idempotency-Key", "settlement-invoice")
         .header(
             "X-Sibling-Token",
             launch::sign("test", 7, &launch::claims("invoice", NOW))?,
+        )
+        .header(
+            aifina_api::production::sibling_write_guard::WRITE_ADMISSION_HEADER,
+            canonicalize_jcs_string(&admission)?,
+        )
+        .header(
+            aifina_api::production::sibling_write_guard::SEAT_GRANT_HEADER,
+            canonicalize_jcs_string(&grant)?,
         )
         .body(Body::from(canonicalize_jcs_string(&form)?))?;
     let (parts, body) = app.clone().oneshot(req).await?.into_parts();
@@ -153,6 +184,19 @@ async fn settlement_three_path_parity_and_company_isolation() -> TestResult {
         SigningKey::from_bytes(&[7; 32]).verifying_key(),
     );
     state.semantic_query = Arc::new(SettlementReads(host.clone()));
+    state
+        .sibling_write_guard()
+        .upsert_seat_lease(aifina_api::production::LiveSeatLease {
+            lease_id: "lse_01J00000000000000000000001".to_owned(),
+            tenant_id: "ten_01J00000000000000000000001".to_owned(),
+            org_id: ORG.to_owned(),
+            holder_actor_id: aifina_core::ActorId::parse(USER)?,
+            fencing_seq: 1,
+            pool_epoch: 6,
+            placement_epoch: 7,
+            expires_at_secs: NOW + 300,
+            revoked: false,
+        })?;
     let state = Arc::new(state);
     let app = build_router(state.clone());
     let raw = canonicalize_jcs_string(&json!({
