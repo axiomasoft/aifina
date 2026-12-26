@@ -19,7 +19,9 @@ import '../holding/holding_consolidation_controller.dart';
 import '../holding/holding_consolidation_models.dart';
 import '../holding/holding_consolidation_sources.dart';
 import '../holding/holding_consolidation_view.dart';
+import '../cockpit/af_calendar_deferral_panel.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
+import '../cockpit/calendar_deferral_controller.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../webview/af_webview_slot.dart';
 import '../grid/grid_edit_session.dart';
@@ -451,6 +453,9 @@ class AfDualPersonaShell extends StatefulWidget {
     this.canSignUkep = true,
     this.edoHistorySource,
     this.allowEdoSend = true,
+    this.calendarDeferralTransport,
+    this.allowDeferralRequest = true,
+    this.canActAsTreasurer = false,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -496,6 +501,9 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool canSignUkep;
   final EdoHistoryDataSource? edoHistorySource;
   final bool allowEdoSend;
+  final CalendarDeferralTransport? calendarDeferralTransport;
+  final bool allowDeferralRequest;
+  final bool canActAsTreasurer;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -613,6 +621,36 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   FocusNode _holdingRowFocus(String lineId) => _holdingRowFocusNodes.putIfAbsent(
     lineId,
     () => FocusNode(debugLabel: 'holding_row_$lineId'),
+  );
+  late final CalendarDeferralController _deferralController = CalendarDeferralController(
+    orgId: widget.orgId ?? '',
+    role: active,
+    allowNewRequest: widget.allowDeferralRequest,
+  );
+  final Map<String, FocusNode> _deferralRowFocusNodes = <String, FocusNode>{};
+  CalendarDeferralTransport? _derivedDeferralTransport;
+  PersonaTransport? _derivedDeferralApi;
+
+  CalendarDeferralTransport? get _effectiveDeferralTransport {
+    if (widget.calendarDeferralTransport != null) {
+      return widget.calendarDeferralTransport;
+    }
+    final api = widget.api;
+    if (api is CalendarDeferralApi) {
+      if (!identical(_derivedDeferralApi, api)) {
+        _derivedDeferralApi = api;
+        _derivedDeferralTransport = HttpCalendarDeferralTransport(
+          api as CalendarDeferralApi,
+        );
+      }
+      return _derivedDeferralTransport;
+    }
+    return null;
+  }
+
+  FocusNode _deferralRowFocus(String obligationId) => _deferralRowFocusNodes.putIfAbsent(
+    obligationId,
+    () => FocusNode(debugLabel: 'deferral_row_$obligationId'),
   );
   final TextEditingController _budgetPlanMinorController = TextEditingController();
   final TextEditingController _budgetBasisController = TextEditingController();
@@ -978,6 +1016,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _holdingRowFocusNodes.clear();
+    _deferralController.dispose();
+    for (final node in _deferralRowFocusNodes.values) {
+      node.dispose();
+    }
+    _deferralRowFocusNodes.clear();
     _budgetPlanMinorController.dispose();
     _budgetBasisController.dispose();
     for (final node in _budgetRowFocusNodes.values) {
@@ -1831,6 +1874,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
     _monthCloseFilterController.clear();
     _holdingConsolidationController.clearOnRevocation();
+    _deferralController.syncScope(
+      nextOrgId: widget.orgId ?? '',
+      nextRole: '',
+      nextPermissionsVersion: '',
+    );
     ownerNavNotice = '';
     _pendingRefusedOwnerRoute = '';
     _ownerActionUnavailableLabel = '';
@@ -2028,6 +2076,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(AfDualPersonaShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.allowDeferralRequest != oldWidget.allowDeferralRequest) {
+      _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+    }
     if (widget.api != oldWidget.api ||
         widget.orgId != oldWidget.orgId ||
         widget.instanceId != oldWidget.instanceId) {
@@ -3751,6 +3802,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       _showAllowedWorkspaces = false;
       active = targetRole;
+      _deferralController.syncScope(
+        nextOrgId: widget.orgId ?? '',
+        nextRole: active,
+        nextPermissionsVersion: _permissionsVersion,
+      );
       if (active == 'chief_accountant' && scopedLastDraft.isNotEmpty) {
         _restoreExpectedDocId = scopedLastDraft;
         _restoreBaseAlreadyReloaded = reloadedBaseAfterMissing;
@@ -4658,6 +4714,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             dayMissing: _dayMissingInSnapshot,
             authDenied: _dayAuthDenied,
             originPeriod: period,
+            lastConfirmedVersion: _deferralController.lastConfirmedVersion,
+            allowDeferralRequest: _canShowDeferralRequest,
+            onRequestDeferral: _openDeferralForFlow,
+            rowFocusNodes: _currentDeferralRowFocusNodes(),
+            deferralSlot: _buildDeferralSlot(),
             onRefreshDay: _refreshActiveDay,
             onRefreshAll: _refreshAllOwner,
             onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
@@ -6041,7 +6102,161 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onRefreshDay: _refreshActiveDay,
     onRefreshAll: _refreshAllOwner,
     onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
+    lastConfirmedVersion: _deferralController.lastConfirmedVersion,
+    allowDeferralRequest: _canShowDeferralRequest,
+    onRequestDeferral: _openDeferralForFlow,
+    deferralRowFocusNodes: _currentDeferralRowFocusNodes(),
+    deferralSlot: _buildDeferralSlot(),
   );
+  }
+
+  bool get _canShowDeferralRequest =>
+      widget.allowDeferralRequest && _effectiveDeferralTransport != null;
+
+  bool get _canActAsTreasurer =>
+      widget.canActAsTreasurer ||
+      active == 'cfo' ||
+      active == 'finance' ||
+      active == 'treasurer';
+
+  Map<String, FocusNode> _currentDeferralRowFocusNodes() {
+    final snap = _daySnapshot;
+    if (snap == null || selectedDay.isEmpty) return _deferralRowFocusNodes;
+    for (final line in snap.flowsForDay(selectedDay)) {
+      if (line.sourceId.isNotEmpty) {
+        _deferralRowFocus(line.sourceId);
+      }
+    }
+    return _deferralRowFocusNodes;
+  }
+
+  DeferralSeriesSummary? _seriesFromDaySnapshot(OwnerCashDaySnapshot? snap) {
+    if (snap == null) return null;
+    final firstNegDay = snap.firstGapP50Day;
+    final firstNegPoint = firstNegDay.isNotEmpty ? snap.findDay(firstNegDay) : null;
+    return DeferralSeriesSummary(
+      snapshotId: snap.id,
+      openingCash: snap.freeCashB0,
+      firstNegativeDay: firstNegDay,
+      firstNegativeClosing: firstNegPoint?.p50 ?? snap.minBalanceP50,
+      minDay: snap.minimumP50Day,
+      minClosing: snap.minBalanceP50,
+    );
+  }
+
+  void _openDeferralForFlow(OwnerDayFlowLine flow) {
+    _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+    _deferralController.syncScope(
+      nextOrgId: widget.orgId ?? '',
+      nextRole: active,
+      nextPermissionsVersion: _permissionsVersion,
+    );
+    final snap = _daySnapshot;
+    final availableIds = snap == null || selectedDay.isEmpty
+        ? null
+        : snap
+            .flowsForDay(selectedDay)
+            .map((l) => l.sourceId)
+            .where((id) => id.isNotEmpty)
+            .toSet();
+    final absMinor = flow.amount.minorString.startsWith('-')
+        ? flow.amount.minorString.substring(1)
+        : flow.amount.minorString;
+    final remainder = MoneyDto.fromJson(<String, Object?>{
+      'minor': absMinor,
+      'currency': flow.amount.currency,
+    });
+    final oblId = flow.sourceId;
+    if (oblId.isNotEmpty) {
+      _deferralRowFocus(oblId);
+    }
+    setState(() {
+      _deferralController.openDraft(
+        obligationId: oblId,
+        sourceDay: selectedDay.isNotEmpty ? selectedDay : flow.day,
+        requestedRemainder: remainder,
+        snapshotId: snap?.id ?? _snapshotId,
+        baselineSeries: _seriesFromDaySnapshot(snap),
+        availableObligationIds: availableIds,
+      );
+    });
+  }
+
+  Widget? _buildDeferralSlot() {
+    final transport = _effectiveDeferralTransport;
+    if (transport == null) return null;
+    return AfCalendarDeferralPanel(
+      controller: _deferralController,
+      canActAsTreasurer: _canActAsTreasurer,
+      onSubmitRequest: () {
+        _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+        _deferralController.syncScope(
+          nextOrgId: widget.orgId ?? '',
+          nextRole: active,
+          nextPermissionsVersion: _permissionsVersion,
+        );
+        unawaited(_deferralController.submitRequest(transport));
+      },
+      onRecoverByKey: () {
+        _deferralController.syncScope(
+          nextOrgId: widget.orgId ?? '',
+          nextRole: active,
+          nextPermissionsVersion: _permissionsVersion,
+        );
+        unawaited(_deferralController.recoverByAttemptKey(transport));
+      },
+      onRequestAccess: () => setState(() {
+        ownerNavNotice = 'Обращение к казначею отправлено.';
+      }),
+      onRefreshSeries: () {
+        _refreshAllOwner();
+        final snap = _daySnapshot;
+        final rem = _deferralController.requestedRemainder;
+        if (snap != null && rem != null) {
+          _deferralController.applyRefreshedSeries(
+            nextSnapshotId: snap.id,
+            nextRemainder: rem,
+            nextBaseline: _seriesFromDaySnapshot(snap),
+          );
+        }
+      },
+      onTreasurerReject: () {
+        final rem = _deferralController.requestedRemainder;
+        if (rem == null) return;
+        unawaited(
+          _deferralController.decide(
+            transport,
+            approve: false,
+            currentSnapshotId: _daySnapshot?.id ?? _deferralController.snapshotId,
+            currentRemainder: rem,
+          ),
+        );
+      },
+      onTreasurerApprove: () {
+        final rem = _deferralController.requestedRemainder;
+        if (rem == null) return;
+        unawaited(
+          _deferralController.decide(
+            transport,
+            approve: true,
+            currentSnapshotId: _daySnapshot?.id ?? _deferralController.snapshotId,
+            currentRemainder: rem,
+          ),
+        );
+      },
+      onBackToRow: () {
+        final oblId = _deferralController.activeObligationId;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final node = _deferralRowFocusNodes[oblId];
+          if (node != null && node.context != null) {
+            node.requestFocus();
+          } else {
+            ownerHeadingFocus.requestFocus();
+          }
+        });
+      },
+    );
   }
 
   Widget _contentFocusArea({required bool wrapOwnerScroll}) => ListenableBuilder(

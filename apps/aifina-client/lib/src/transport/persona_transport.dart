@@ -136,6 +136,26 @@ abstract interface class HoldingConsolidatedApi {
   });
 }
 
+/// Calendar payment deferral transport port (`B50a`/`B45a`/`B45b`).
+///
+/// Bound strictly to the live backend routes in `crates/aifina-api/src/routes/treasury.rs`:
+/// - `POST /api/v1/treasury/deferrals` (`DEFERRAL_REQUEST`)
+/// - `GET /api/v1/treasury/deferrals/{attemptKey}` (`DEFERRAL_LOOKUP`)
+/// - `POST /api/v1/treasury/deferrals/decide` (`DEFERRAL_DECIDE`)
+abstract interface class CalendarDeferralApi {
+  Future<PersonaJson> requestCalendarDeferral(
+    PersonaJson body, {
+    required String idempotencyKey,
+  });
+
+  Future<PersonaJson> lookupCalendarDeferral(String attemptKey);
+
+  Future<PersonaJson> decideCalendarDeferral(
+    PersonaJson body, {
+    required String idempotencyKey,
+  });
+}
+
 class HttpPersonaTransport
     implements
         PersonaTransport,
@@ -145,7 +165,8 @@ class HttpPersonaTransport
         ActionResultApi,
         BankStatementsV2Api,
         BankPaymentOrderHandoffApi,
-        HoldingConsolidatedApi {
+        HoldingConsolidatedApi,
+        CalendarDeferralApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -254,6 +275,22 @@ class HttpPersonaTransport
 
   @override
   Future<PersonaJson> loadBddsLimits() => request('treasury/bdds-limits');
+
+  @override
+  Future<PersonaJson> requestCalendarDeferral(
+    PersonaJson body, {
+    required String idempotencyKey,
+  }) => request('treasury/deferrals', body: body, key: idempotencyKey);
+
+  @override
+  Future<PersonaJson> lookupCalendarDeferral(String attemptKey) =>
+      request('treasury/deferrals/${Uri.encodeComponent(attemptKey)}');
+
+  @override
+  Future<PersonaJson> decideCalendarDeferral(
+    PersonaJson body, {
+    required String idempotencyKey,
+  }) => request('treasury/deferrals/decide', body: body, key: idempotencyKey);
 
   @override
   Future<PersonaJson> readHoldingConsolidated(

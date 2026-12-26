@@ -133,6 +133,12 @@ class AfOwnerSectionView extends StatelessWidget {
     this.onRefreshDay,
     this.onRefreshAll,
     this.onBackToSignal,
+    this.reconciliationBasis,
+    this.lastConfirmedVersion = '',
+    this.allowDeferralRequest = false,
+    this.onRequestDeferral,
+    this.deferralRowFocusNodes,
+    this.deferralSlot,
     this.approvalsState = OwnerApprovalsSourceState.available,
     this.approvalsError = '',
     this.approvalsSupportRef = '',
@@ -183,6 +189,12 @@ class AfOwnerSectionView extends StatelessWidget {
   final VoidCallback? onRefreshDay;
   final VoidCallback? onRefreshAll;
   final VoidCallback? onBackToSignal;
+  final OwnerBankReconciliationBasis? reconciliationBasis;
+  final String lastConfirmedVersion;
+  final bool allowDeferralRequest;
+  final ValueChanged<OwnerDayFlowLine>? onRequestDeferral;
+  final Map<String, FocusNode>? deferralRowFocusNodes;
+  final Widget? deferralSlot;
   final OwnerApprovalsSourceState approvalsState;
   final String approvalsError;
   final String approvalsSupportRef;
@@ -559,6 +571,12 @@ class AfOwnerSectionView extends StatelessWidget {
                 dayMissing: dayMissingInSnapshot,
                 authDenied: dayAuthDenied,
                 originPeriod: originPeriod,
+                reconciliationBasis: reconciliationBasis,
+                lastConfirmedVersion: lastConfirmedVersion,
+                allowDeferralRequest: allowDeferralRequest,
+                onRequestDeferral: onRequestDeferral,
+                rowFocusNodes: deferralRowFocusNodes,
+                deferralSlot: deferralSlot,
                 onRefreshDay: onRefreshDay,
                 onRefreshAll: onRefreshAll,
                 onBackToSignal: onBackToSignal,
