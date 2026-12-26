@@ -2065,10 +2065,17 @@ const workbenchRef=ref<{
   hasUnsaved?:()=>boolean;
   getUnsavedDraft?:()=>DraftSaveInput;
   hasUncertainAttempt?:()=>boolean;
-  reopenUnsaved?:()=>void;
+  reopenUnsaved?:(focus?:boolean)=>void;
   discardUnsaved?:()=>void;
 }|null>(null);
-const pendingRoleSwitch=shallowRef<{destination:Destination;activate:boolean;triggerEl:HTMLElement|null}|null>(null);
+const pendingRoleSwitch=shallowRef<{
+  destination:Destination;
+  activate:boolean;
+  triggerEl:HTMLElement|null;
+  rollbackUrl?:string;
+  reopenUnsaved?:boolean;
+  fromPopState?:boolean;
+}|null>(null);
 type SavedRoleReturnState={
   period:string;
   day:string;
@@ -2088,6 +2095,7 @@ type PendingSaveAttempt={
   idempotencyKey:string;
   status:'pending'|'committed'|'uncertain'|'rejected'|'auth_denied';
   docId:string;
+  revision?:number;
   receiptRef:string;
   rereadVerified:boolean;
   note:string;
@@ -2098,7 +2106,14 @@ const pendingSaveAttemptsByScope=ref<Record<string,PendingSaveAttempt>>({});
 const roleRevokedNotice=ref('');
 const saveBeforeSwitchBusy=ref(false);
 let roleReturnGen=0;
+let rolePopStateSeq=0;
+let initialRole='';
+let lastCommittedRoleUrl='';
 let selectController:AbortController|null=null;
+function currentLocationUrl():string {
+  if(typeof window==='undefined')return '/';
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+}
 const SAFE_PERIOD_RANGE_RE=/^(\d{4}-\d{2}-\d{2})\s*[—–-]\s*(\d{4}-\d{2}-\d{2})$/;
 function isDayCompatibleWithPeriod(day:string,period:string):boolean {
   if(!day || !SAFE_DAY_RE.test(day))return false;
@@ -2641,16 +2656,45 @@ async function handleRoleRevocation(
 function cancelPendingRoleSwitch(){
   const pending=pendingRoleSwitch.value;
   pendingRoleSwitch.value=null;
-  if(pending?.triggerEl){
+  if(!pending)return;
+  if(pending.rollbackUrl && typeof window!=='undefined'){
+    window.history.replaceState(window.history.state,'',pending.rollbackUrl);
+    lastCommittedRoleUrl=pending.rollbackUrl;
+  }
+  if(pending.reopenUnsaved){
+    workbenchRef.value?.reopenUnsaved?.(true);
+    return;
+  }
+  if(pending.triggerEl){
     void nextTick(()=>scrollAndFocus(pending.triggerEl));
   }
 }
-async function rereadCurrentRoleScreen(seq:number,org:string,role:string,screenKey:string,signal:AbortSignal):Promise<boolean>{
+async function rereadCurrentRoleScreen(
+  seq:number,
+  org:string,
+  role:string,
+  screenKey:string,
+  expected:{docId:string;orgId:string;revision?:number|undefined;receiptRef?:string|undefined;idempotencyKey?:string|undefined},
+  signal:AbortSignal,
+):Promise<boolean>{
+  if(!expected.docId)return false;
   try{
-    const fresh=await props.api.screen(screenKey,'',signal);
+    const fresh=await props.api.screen(screenKey,'='+expected.docId,signal);
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return false;
     if(!matchesExpectedOrg(org,fresh)){
       rejectOrgMismatch();
+      return false;
+    }
+    const matched=fresh.drafts?.find(d=>d.id===expected.docId);
+    if(!matched)return false;
+    if(expected.orgId && matched.orgId && matched.orgId!==expected.orgId){
+      rejectOrgMismatch();
+      return false;
+    }
+    if(expected.revision!==undefined && expected.revision>0 && matched.revision!==expected.revision){
+      return false;
+    }
+    if(expected.idempotencyKey && matched.idempotencyKey && matched.idempotencyKey!==expected.idempotencyKey){
       return false;
     }
     page.value=fresh;
@@ -2680,44 +2724,65 @@ async function saveAndSwitchRole(){
   const seq=scopeSeq.value;
   const org=activeOrg.value;
   const idempotencyKey=existing?.idempotencyKey||makeSaveIdempotencyKey();
+  const screenDir=readMetaString(page.value,['directionId','direction_id'])||readMetaString(active.value,['directionId','direction_id']);
+  const saveInput:DraftSaveInput={
+    ...draft,
+    ...(existing?.docId?{docId:existing.docId}:{}),
+    ...(org?{orgId:org}:{}),
+    ...(screenDir?{directionId:screenDir}:{}),
+  };
   saveBeforeSwitchBusy.value=true;
   currentSaveAttempt.value={
     idempotencyKey,
     status:'pending',
     docId:existing?.docId??'',
+    ...(existing?.revision!==undefined?{revision:existing.revision}:{}),
     receiptRef:'',
     rereadVerified:false,
     note:'Сохраняем черновик…',
     supportRef:'',
   };
   try{
-    const ack=await saveFn(draft,idempotencyKey,signal);
+    const ack=await saveFn(saveInput,idempotencyKey,signal);
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || currentRole!==(active.value?.role??''))return;
+    if(org && ack.orgId && ack.orgId!==org){
+      rejectOrgMismatch();
+      return;
+    }
     const receiptRef=safeRef(ack.cmdReceiptId);
     const docId=safeRef(ack.aggregateId);
-    if(!docId || !receiptRef){
+    if(!docId || !receiptRef || (existing?.docId && docId!==existing.docId)){
       currentSaveAttempt.value={
         idempotencyKey,
         status:'uncertain',
-        docId,
+        docId:existing?.docId||docId,
+        ...(ack.revision!==undefined?{revision:ack.revision}:{}),
         receiptRef,
         rereadVerified:false,
-        note:'Получена неполная квитанция сохранения. Сверьте результат перед повтором.',
+        note:'Получена неполная или несовпадающая квитанция сохранения. Сверьте результат перед повтором.',
         supportRef:'',
       };
       return;
     }
     try{
-      const verified=await rereadCurrentRoleScreen(seq,org,currentRole,currentScreenKey,signal);
+      const verified=await rereadCurrentRoleScreen(
+        seq,
+        org,
+        currentRole,
+        currentScreenKey,
+        {docId,orgId:org,revision:ack.revision,receiptRef,idempotencyKey},
+        signal,
+      );
       if(!verified){
         if(!errorIsAuth.value && !mismatch.value){
           currentSaveAttempt.value={
             idempotencyKey,
             status:'uncertain',
             docId,
+            ...(ack.revision!==undefined?{revision:ack.revision}:{}),
             receiptRef,
             rereadVerified:false,
-            note:'Сохранение подтверждено квитанцией, но повторное чтение не завершено. Сверьте квитанцию без повтора.',
+            note:'Сохранение подтверждено квитанцией, но повторное чтение не подтвердило документ и версию. Сверьте квитанцию без повтора.',
             supportRef:'',
           };
         }
@@ -2729,6 +2794,7 @@ async function saveAndSwitchRole(){
         idempotencyKey,
         status:'uncertain',
         docId,
+        ...(ack.revision!==undefined?{revision:ack.revision}:{}),
         receiptRef,
         rereadVerified:false,
         note:'Не удалось перечитать сохранённый документ. Сверьте квитанцию без повторной записи.',
@@ -2739,7 +2805,7 @@ async function saveAndSwitchRole(){
     currentSaveAttempt.value=null;
     clearRoleDraftEdits();
     pendingRoleSwitch.value=null;
-    await select(pending.destination,pending.activate,true);
+    await select(pending.destination,pending.activate,true,!pending.fromPopState);
   }catch(e){
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value)return;
     if(isAuthFailure(e)){
@@ -2752,6 +2818,7 @@ async function saveAndSwitchRole(){
         idempotencyKey,
         status:'rejected',
         docId:existing?.docId??'',
+        ...(existing?.revision!==undefined?{revision:existing.revision}:{}),
         receiptRef:'',
         rereadVerified:false,
         note:'Сохранение отклонено сервером. Правки сохранены локально.',
@@ -2762,6 +2829,7 @@ async function saveAndSwitchRole(){
         idempotencyKey,
         status:'uncertain',
         docId:existing?.docId??'',
+        ...(existing?.revision!==undefined?{revision:existing.revision}:{}),
         receiptRef:'',
         rereadVerified:false,
         note:'Ответ на сохранение не получен. Сначала сверьте результат по прежней квитанции — повтор заблокирован.',
@@ -2791,34 +2859,73 @@ async function reconcilePendingSwitchSave(){
     if(props.api.reconcileDraft){
       outcome=await props.api.reconcileDraft(saveAttempt.docId,saveAttempt.idempotencyKey,signal);
     } else if(props.api.reconcilePost && saveAttempt.docId){
-      outcome=await props.api.reconcilePost(saveAttempt.docId,0,saveAttempt.idempotencyKey,signal);
-    } else if(currentScreenKey){
-      const fresh=await props.api.screen(currentScreenKey,saveAttempt.docId?'='+saveAttempt.docId:'',signal);
-      if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value)return;
-      if(!matchesExpectedOrg(org,fresh)){
-        rejectOrgMismatch();
-        return;
-      }
-      const found=Boolean(saveAttempt.docId && fresh.drafts?.some(d=>d.id===saveAttempt.docId));
-      outcome=found
-        ? {outcome:'posted',cmdReceiptId:saveAttempt.receiptRef||null}
-        : {outcome:'unknown',reason:'Квитанция ещё не подтверждена сервером.'};
+      outcome=await props.api.reconcilePost(saveAttempt.docId,saveAttempt.revision??0,saveAttempt.idempotencyKey,signal);
     } else {
-      outcome={outcome:'unknown',reason:'Квитанция ещё не подтверждена сервером.'};
+      outcome={outcome:'unknown',reason:'Сверка квитанции недоступна. Повтор отправки остаётся заблокированным.'};
     }
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || currentRole!==(active.value?.role??''))return;
     if(outcome.outcome==='posted'){
-      const receiptRef=(outcome.cmdReceiptId && safeRef(outcome.cmdReceiptId))||saveAttempt.receiptRef;
-      const verified=currentScreenKey
-        ? await rereadCurrentRoleScreen(seq,org,currentRole,currentScreenKey,signal).catch(()=>false)
-        : true;
+      const outcomeOrg=outcome.orgId??outcome.draft?.orgId??'';
+      if(org && outcomeOrg && outcomeOrg!==org){
+        rejectOrgMismatch();
+        return;
+      }
+      const rawOutcomeReceipt=outcome.cmdReceiptId?safeRef(outcome.cmdReceiptId):'';
+      if(saveAttempt.receiptRef && rawOutcomeReceipt && rawOutcomeReceipt!==saveAttempt.receiptRef){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          note:'Квитанция сверки не совпадает с исходной квитанцией сохранения. Повтор заблокирован.',
+        };
+        return;
+      }
+      const receiptRef=rawOutcomeReceipt||saveAttempt.receiptRef;
+      const outcomeDocId=safeRef(outcome.docId||outcome.draft?.id||'');
+      if(saveAttempt.docId && outcomeDocId && outcomeDocId!==saveAttempt.docId){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          note:'Сверка вернула другой документ. Повтор заблокирован.',
+        };
+        return;
+      }
+      const verifiedDocId=outcomeDocId||saveAttempt.docId;
+      const expectedRevision=outcome.revision??outcome.draft?.revision??saveAttempt.revision;
+      if(saveAttempt.revision!==undefined && saveAttempt.revision>0 && expectedRevision!==undefined && expectedRevision!==saveAttempt.revision){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          note:'Версия документа в квитанции не совпадает с исходной попыткой. Повтор заблокирован.',
+        };
+        return;
+      }
+      if(!receiptRef || !verifiedDocId || !currentScreenKey){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          ...(verifiedDocId?{docId:verifiedDocId}:{}),
+          ...(receiptRef?{receiptRef}:{}),
+          note:'Квитанция не содержит идентификатор документа или подтверждение операции. Повтор заблокирован.',
+        };
+        return;
+      }
+      const verified=await rereadCurrentRoleScreen(
+        seq,
+        org,
+        currentRole,
+        currentScreenKey,
+        {docId:verifiedDocId,orgId:org,revision:expectedRevision,receiptRef,idempotencyKey:saveAttempt.idempotencyKey},
+        signal,
+      ).catch(()=>false);
       if(errorIsAuth.value || mismatch.value)return;
       if(!verified){
         currentSaveAttempt.value={
           ...saveAttempt,
           status:'uncertain',
+          docId:verifiedDocId,
+          ...(expectedRevision!==undefined?{revision:expectedRevision}:{}),
           receiptRef,
-          note:'Квитанция подтверждена, но повторное чтение не удалось. Повторите проверку.',
+          note:'Квитанция получена, но повторное чтение не подтвердило документ и версию. Повтор заблокирован.',
         };
         return;
       }
@@ -2826,7 +2933,7 @@ async function reconcilePendingSwitchSave(){
       currentSaveAttempt.value=null;
       clearRoleDraftEdits();
       pendingRoleSwitch.value=null;
-      if(pending)await select(pending.destination,pending.activate,true);
+      if(pending)await select(pending.destination,pending.activate,true,!pending.fromPopState);
     } else if(outcome.outcome==='draft'){
       currentSaveAttempt.value={
         ...saveAttempt,
@@ -2867,7 +2974,7 @@ async function confirmPendingRoleSwitch(mode:'keep'|'discard'|'save'){
   if(mode==='discard'){
     clearRoleDraftEdits();
   }
-  await select(pending.destination,pending.activate,true);
+  await select(pending.destination,pending.activate,true,!pending.fromPopState);
 }
 function formatApprovalMoney(raw:unknown):string {
   try{return formatMoneyMinor(raw as {minor:string;currency:string});}
@@ -4131,7 +4238,7 @@ function backFromLogistics(){
     scrollAndFocus(trigger??shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-heading]')??contentEl.value);
   });
 }
-function syncEmbeddedForecast(screen:Workspace['screen']|undefined){
+function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDay=false){
   if(!screen || screen.forecast===undefined || screen.forecast===null)return;
   try{
     const parsed=parseForecastSnapshot(screen.forecast);
@@ -4148,7 +4255,7 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined){
     if(!cashExpectedPermissionsVersion.value && parsed.permissionsVersion){
       cashExpectedPermissionsVersion.value=parsed.permissionsVersion;
     }
-    if(!activeDay.value){
+    if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
     }
   }catch(e){
@@ -4168,6 +4275,7 @@ async function loadOwnerCashDay(opts:{
   currency?:string;
   permissionsVersion?:string;
   replaceSnapshot?:boolean;
+  preserveEmptyDay?:boolean;
   syncUrl?:boolean;
   urlMode?:'push'|'replace';
 }){
@@ -4183,7 +4291,7 @@ async function loadOwnerCashDay(opts:{
   const expectedSnapshotId=opts.replaceSnapshot?'':(opts.snapshotId??cashExpectedSnapshotId.value);
   const expectedPermissionsVersion=opts.replaceSnapshot?'':(opts.permissionsVersion??cashExpectedPermissionsVersion.value);
   if(opts.dayKind!==undefined)cashDayKind.value=opts.dayKind;
-  if(day)activeDay.value=day;
+  activeDay.value=day;
   if(asOfDay)cashAsOfDay.value=asOfDay;
   if(currency)cashCurrency.value=currency;
   cashHorizonDays.value=horizonDays;
@@ -4230,11 +4338,11 @@ async function loadOwnerCashDay(opts:{
         if(opts.replaceSnapshot || !cashExpectedPermissionsVersion.value){
           cashExpectedPermissionsVersion.value=verification.snapshot.permissionsVersion??'';
         }
-        if(verification.day)activeDay.value=verification.day;
+        if(!opts.preserveEmptyDay && verification.day)activeDay.value=verification.day;
         if(opts.syncUrl!==false){
           writeCashDayRoute({
             asOfDay:verification.snapshot.asOfDay,
-            day:verification.day||day,
+            day:opts.preserveEmptyDay?'':(verification.day||day),
             snapshotId:verification.snapshot.id,
             horizonDays:verification.snapshot.horizonDays,
             currency:verification.snapshot.currency,
@@ -4484,7 +4592,7 @@ function focusRestoredReturnTarget(saved:SavedRoleReturnState){
     scrollAndFocus(contentEl.value);
   });
 }
-async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
+async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncHistory=true) {
   const sessionSignal=session.value?.signal;
   if(!sessionSignal || sessionSignal.aborted || !roles.includes(d.role as PersonaId))return;
   if(unsupportedRoutes.value.has(d.screenKey))return;
@@ -4624,9 +4732,10 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       }
     }
     page.value=result;
-    if(activate && choices.value.length>1){
+    if(syncHistory && activate && choices.value.length>1){
       writeRoleRoute({role:d.role},prevRole && prevRole!==d.role?'push':'replace');
     }
+    lastCommittedRoleUrl=currentLocationUrl();
     if(d.role==='org_admin'){
       const adminRoute=readOrgAdminRoute();
       const studioRoute=readOrgStudioRoute();
@@ -4724,14 +4833,6 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
           ownerActiveKey.value=savedReturn.ownerSection;
           section.value=savedReturn.ownerSection;
           ownerFilter.value=savedReturn.ownerFilter;
-          if(savedReturn.ownerSection==='cash'){
-            if(savedReturn.cashAsOfDay)cashAsOfDay.value=savedReturn.cashAsOfDay;
-            if(savedReturn.cashHorizonDays)cashHorizonDays.value=savedReturn.cashHorizonDays;
-            if(savedReturn.cashCurrency)cashCurrency.value=savedReturn.cashCurrency;
-            if(savedReturn.cashSnapshotId)cashExpectedSnapshotId.value=savedReturn.cashSnapshotId;
-            if(savedReturn.cashDayKind)cashDayKind.value=savedReturn.cashDayKind;
-            if(savedReturn.cashPermissionsVersion)cashExpectedPermissionsVersion.value=savedReturn.cashPermissionsVersion;
-          }
           if(savedReturn.ownerRow)reconcileOwnerSelectedRow(savedReturn.ownerSection,savedReturn.ownerRow,false);
         } else {
           const fallback=ownerAllowedKeys.value[0]??'cockpit';
@@ -4741,29 +4842,58 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
           ownerNavNotice.value=`Раздел «${sectionLabel(savedReturn.ownerSection)}» больше недоступен для текущей роли. Показан разрешённый раздел.`;
         }
       }
-      syncEmbeddedForecast(result.screen);
+      syncEmbeddedForecast(result.screen,Boolean(savedReturn?.day));
+      let validatedReturnDay='';
+      let returnDayRejected=false;
+      if(savedReturn?.day){
+        const effectivePeriod=activePeriod.value;
+        const inSnapshot=cashSnapshot.value
+          ? cashSnapshot.value.dailySeries.some(p=>p.day===savedReturn.day)
+          : true;
+        const inPeriod=isDayCompatibleWithPeriod(savedReturn.day,effectivePeriod);
+        if(inSnapshot && inPeriod){
+          validatedReturnDay=savedReturn.day;
+          activeDay.value=savedReturn.day;
+        } else {
+          // Incompatible day in newly loaded period/snapshot: never auto-substitute or pass it downstream.
+          returnDayRejected=true;
+          activeDay.value='';
+          cashDayKind.value='';
+          cashAsOfDay.value=cashSnapshot.value?.asOfDay??'';
+          cashExpectedSnapshotId.value=cashSnapshot.value?.id??'';
+          cashExpectedPermissionsVersion.value=cashSnapshot.value?.permissionsVersion??'';
+          if(cashSnapshot.value){
+            cashCurrency.value=cashSnapshot.value.currency;
+            cashHorizonDays.value=cashSnapshot.value.horizonDays;
+          }
+          ownerNavNotice.value=`Сохранённый день ${savedReturn.day} не входит в текущий период ${effectivePeriod}. Выберите дату заново.`;
+          writeDetailRoute({day:''},'replace');
+          writeCashDayRoute({
+            asOfDay:cashSnapshot.value?.asOfDay??'',
+            day:'',
+            snapshotId:cashSnapshot.value?.id??'',
+            horizonDays:cashSnapshot.value?.horizonDays??cashHorizonDays.value,
+            currency:cashSnapshot.value?.currency??cashCurrency.value,
+            dayKind:'',
+            period:effectivePeriod,
+          },'replace');
+        }
+      }
+      if(savedReturn?.ownerSection==='cash' && ownerActiveKey.value==='cash' && !returnDayRejected){
+        if(!cashSnapshot.value){
+          if(savedReturn.cashAsOfDay)cashAsOfDay.value=savedReturn.cashAsOfDay;
+          if(savedReturn.cashHorizonDays)cashHorizonDays.value=savedReturn.cashHorizonDays;
+          if(savedReturn.cashCurrency)cashCurrency.value=savedReturn.cashCurrency;
+          if(savedReturn.cashSnapshotId)cashExpectedSnapshotId.value=savedReturn.cashSnapshotId;
+          if(savedReturn.cashPermissionsVersion)cashExpectedPermissionsVersion.value=savedReturn.cashPermissionsVersion;
+        }
+        if(savedReturn.cashDayKind)cashDayKind.value=savedReturn.cashDayKind;
+      }
       syncEmbeddedLogistics(result);
       if(!savedReturn){
         syncOwnerRouteFromUrl('replace');
       } else {
         writeOwnerRoute({section:ownerActiveKey.value,filter:ownerFilter.value,row:ownerSelectedRow.value},'replace');
-      }
-      if(savedReturn?.day){
-        const effectivePeriod=activePeriod.value;
-        if(cashSnapshot.value){
-          const hasDay=cashSnapshot.value.dailySeries.some(p=>p.day===savedReturn.day);
-          if(hasDay){
-            activeDay.value=savedReturn.day;
-          } else {
-            // Incompatible day in newly loaded snapshot: never auto-substitute another date.
-            activeDay.value='';
-          }
-        } else if(isDayCompatibleWithPeriod(savedReturn.day,effectivePeriod)){
-          activeDay.value=savedReturn.day;
-        } else {
-          activeDay.value='';
-          ownerNavNotice.value=`Сохранённый день ${savedReturn.day} не входит в текущий период ${effectivePeriod}. Выберите дату заново.`;
-        }
       }
       const logRoute=readLogisticsRoute();
       if(ownerActiveKey.value==='pnl' && (ownerFilter.value==='logistics' || logRoute.alertId || logRoute.baseStart)){
@@ -4790,13 +4920,21 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
           },'replace');
         }
       }
-      if(ownerActiveKey.value==='cash' && (savedReturn?.day || cashRoute.day || cashRoute.snapshotId || cashRoute.asOfDay || cashSnapshot.value)){
-        const targetDay=savedReturn?.day||cashRoute.day||activeDay.value;
+      const routeDayCompatible=Boolean(
+        cashRoute.day
+        && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
+        && (!cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day)),
+      );
+      if(ownerActiveKey.value==='cash' && (validatedReturnDay || routeDayCompatible || cashSnapshot.value || cashRoute.snapshotId || cashRoute.asOfDay)){
+        const targetDay=returnDayRejected
+          ? ''
+          : (validatedReturnDay || (routeDayCompatible?cashRoute.day:'') || activeDay.value);
         void loadOwnerCashDay({
           day:targetDay,
-          dayKind:savedReturn?.cashDayKind||cashRoute.dayKind||cashDayKind.value,
-          ...(cashExpectedSnapshotId.value?{snapshotId:cashExpectedSnapshotId.value}:(cashRoute.snapshotId?{snapshotId:cashRoute.snapshotId}:{})),
-          ...(cashAsOfDay.value?{asOfDay:cashAsOfDay.value}:(cashRoute.asOfDay?{asOfDay:cashRoute.asOfDay}:{})),
+          dayKind:returnDayRejected?'':(savedReturn?.cashDayKind||cashRoute.dayKind||cashDayKind.value),
+          preserveEmptyDay:returnDayRejected,
+          ...(cashExpectedSnapshotId.value?{snapshotId:cashExpectedSnapshotId.value}:(!returnDayRejected && cashRoute.snapshotId?{snapshotId:cashRoute.snapshotId}:{})),
+          ...(cashAsOfDay.value?{asOfDay:cashAsOfDay.value}:(!returnDayRejected && cashRoute.asOfDay?{asOfDay:cashRoute.asOfDay}:{})),
           ...(cashHorizonDays.value?{horizonDays:cashHorizonDays.value}:(cashRoute.horizonDays?{horizonDays:cashRoute.horizonDays}:{})),
           ...(cashCurrency.value?{currency:cashCurrency.value}:(cashRoute.currency?{currency:cashRoute.currency}:{})),
           syncUrl:true,
@@ -4953,8 +5091,10 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
         roleRevokedNotice.value=`Доступ к роли «${requestedRole}» отсутствует или отозван. Выберите разрешённое рабочее место.`;
         notifyScope('');
       } else {
+        initialRole=matched.role;
         notifyScope(matched.role);
         await select(matched,nav.active?.role!==matched.role);
+        lastCommittedRoleUrl=currentLocationUrl();
       }
     } else if(nav.active){
       const activeAllowed=choices.value.some(d=>d.role===nav.active!.role);
@@ -4965,8 +5105,13 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
         roleRevokedNotice.value=`Доступ к роли «${nav.active.title||nav.active.role}» отозван. Выберите разрешённое рабочее место.`;
         notifyScope('');
       } else {
+        initialRole=nav.active.role;
+        if(choices.value.length>1){
+          writeRoleRoute({role:nav.active.role},'replace');
+        }
         notifyScope(nav.active.role);
         await select(nav.active,false);
+        lastCommittedRoleUrl=currentLocationUrl();
       }
     } else {
       protectedViewLocked.value=false;
@@ -5379,7 +5524,54 @@ function executeOwnerPrimary(){
     open('review');
   }
 }
-function onPopState(){
+function reverifyRoleOnPopState(targetRole:string,switchRole:boolean){
+  const signal=session.value?.signal;
+  if(!signal || signal.aborted)return;
+  const verifySeq=++rolePopStateSeq;
+  const seq=switchRole?++scopeSeq.value:scopeSeq.value;
+  const org=activeOrg.value;
+  const prevRole=active.value?.role??'';
+  void (async()=>{
+    try{
+      const nav=await props.api.shell(signal);
+      if(signal.aborted || verifySeq!==rolePopStateSeq || activeOrg.value!==org)return;
+      if(switchRole && seq!==scopeSeq.value)return;
+      if(org && nav.orgId && nav.orgId!==org){
+        rejectOrgMismatch();
+        return;
+      }
+      const navValidTo=readValidToSecs(nav);
+      if(isExpiredAt(navValidTo,effectiveNowSecs())){
+        lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+        return;
+      }
+      const permitted=nav.destinations.filter(d=>roles.includes(d.role as PersonaId) && !isExpiredAt(pickEarliestValidToSecs([readValidToSecs(d),navValidTo]),effectiveNowSecs()));
+      choices.value=permitted;
+      if(prevRole && !permitted.some(d=>d.role===prevRole)){
+        clearScopeArtifacts(org,prevRole);
+      }
+      const target=permitted.find(d=>d.role===targetRole);
+      if(!target){
+        await handleRoleRevocation(targetRole,prevRole,undefined,false);
+        return;
+      }
+      if(switchRole){
+        await select(target,true,false,false);
+      } else {
+        lastCommittedRoleUrl=currentLocationUrl();
+      }
+    }catch(e){
+      if(signal.aborted || verifySeq!==rolePopStateSeq || activeOrg.value!==org)return;
+      if(switchRole && seq!==scopeSeq.value)return;
+      if(isAuthFailure(e)){
+        await handleRoleRevocation(targetRole,prevRole,e,true);
+      } else {
+        problem(e);
+      }
+    }
+  })();
+}
+function onPopState(event?:PopStateEvent){
   if(mismatch.value)return;
   if(protectedViewLocked.value||resumeVerificationPending.value||isCurrentAssignmentExpired()){
     resumeVerificationPending.value=true;
@@ -5388,36 +5580,35 @@ function onPopState(){
     return;
   }
   const routeRole=readRoleRoute();
-  if(routeRole && routeRole!==(active.value?.role??'')){
-    const signal=session.value?.signal;
-    const seq=++scopeSeq.value;
-    const org=activeOrg.value;
-    void (async()=>{
-      try{
-        const nav=await props.api.shell(signal);
-        if(signal?.aborted || seq!==scopeSeq.value || activeOrg.value!==org)return;
-        if(org && nav.orgId && nav.orgId!==org){
-          rejectOrgMismatch();
-          return;
-        }
-        const permitted=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
-        choices.value=permitted;
-        const target=permitted.find(d=>d.role===routeRole);
-        if(!target){
-          await handleRoleRevocation(routeRole,active.value?.role??'',undefined,false);
-          return;
-        }
-        await select(target,true);
-      }catch(e){
-        if(signal?.aborted || seq!==scopeSeq.value || activeOrg.value!==org)return;
-        if(isAuthFailure(e)){
-          await handleRoleRevocation(routeRole,active.value?.role??'',e,true);
-        } else {
-          problem(e);
-        }
-      }
-    })();
+  const targetRole=routeRole||(choices.value.length>1?initialRole:'');
+  if(targetRole && targetRole!==(active.value?.role??'')){
+    event?.stopImmediatePropagation?.();
+    const knownDest=choices.value.find(c=>c.role===targetRole);
+    if(knownDest && active.value && !mismatch.value && hasUnsavedRoleEdits()){
+      const rollbackUrl=lastCommittedRoleUrl||currentLocationUrl();
+      const reopenUnsaved=active.value.role==='chief_accountant' && Boolean(workbenchRef.value?.hasUnsaved?.());
+      const triggerEl=document.activeElement instanceof HTMLElement && shellRoot.value?.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+      pendingRoleSwitch.value={
+        destination:knownDest,
+        activate:true,
+        triggerEl,
+        rollbackUrl,
+        reopenUnsaved,
+        fromPopState:true,
+      };
+      void nextTick(()=>{
+        shellRoot.value?.querySelector<HTMLButtonElement>('[data-af-switch-stay]')?.focus();
+      });
+      return;
+    }
+    reverifyRoleOnPopState(targetRole,true);
     return;
+  }
+  if(routeRole && active.value && routeRole===active.value.role){
+    // Always re-verify access on history navigation even when role name is unchanged.
+    reverifyRoleOnPopState(routeRole,false);
   }
   if(!page.value)return;
   if(paletteReturnActive.value && !paletteOpen.value && !readQueueRoute().docId){
@@ -5554,10 +5745,18 @@ function onPopState(){
   }
   const route=readDetailRoute();
   const cashRoute=readCashDayRoute();
-  if(route.day)activeDay.value=route.day;
+  const nextRouteDay=route.day && isDayCompatibleWithPeriod(route.day,activePeriod.value)
+    && (!cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===route.day))
+    ? route.day
+    : '';
+  if(nextRouteDay)activeDay.value=nextRouteDay;
   if(active.value?.role==='owner' && ownerActiveKey.value==='cash' && (cashRoute.day || cashRoute.snapshotId || cashRoute.asOfDay)){
+    const nextCashDay=cashRoute.day && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
+      && (!cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day))
+      ? cashRoute.day
+      : '';
     void loadOwnerCashDay({
-      day:cashRoute.day||activeDay.value,
+      day:nextCashDay||activeDay.value,
       dayKind:cashRoute.dayKind,
       ...(cashRoute.snapshotId?{snapshotId:cashRoute.snapshotId}:{}),
       ...(cashRoute.asOfDay?{asOfDay:cashRoute.asOfDay}:{}),
@@ -5774,7 +5973,7 @@ function onSessionClosed(){
   lockProtectedView('Сессия завершена. Выполните вход заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
 }
 window.addEventListener('resize',onResize);
-window.addEventListener('popstate',onPopState);
+window.addEventListener('popstate',onPopState,true);
 window.addEventListener('keydown',keys);
 window.addEventListener('aifina:session-ready',ready);
 window.addEventListener('aifina:scope-changed',onScopeChanged);
@@ -5791,7 +5990,7 @@ onBeforeUnmount(()=>{
   selectController=null;
   targets.dispose();
   window.removeEventListener('resize',onResize);
-  window.removeEventListener('popstate',onPopState);
+  window.removeEventListener('popstate',onPopState,true);
   window.removeEventListener('keydown',keys);
   window.removeEventListener('aifina:session-ready',ready);
   window.removeEventListener('aifina:scope-changed',onScopeChanged);
@@ -6040,7 +6239,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <button v-if="currentSaveAttempt?.status==='uncertain' || canReconcileLastAction" type="button"
           data-af-switch-reconcile :disabled="saveBeforeSwitchBusy || reconcilingLastAction"
           @click="reconcilePendingSwitchSave">Сверить квитанцию</button>
-        <button type="button" data-af-switch-keep-draft :disabled="saveBeforeSwitchBusy" @click="confirmPendingRoleSwitch('keep')">Сохранить черновик и перейти</button>
+        <button type="button" data-af-switch-keep-draft :disabled="saveBeforeSwitchBusy" @click="confirmPendingRoleSwitch('keep')">Оставить локальный черновик и перейти</button>
         <button type="button" data-af-switch-discard :disabled="saveBeforeSwitchBusy" @click="confirmPendingRoleSwitch('discard')">Отбросить правки и перейти</button>
       </div>
     </div>

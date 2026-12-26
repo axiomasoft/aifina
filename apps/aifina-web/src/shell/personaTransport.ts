@@ -4,6 +4,7 @@ import {bff} from '../transport/bffClient';
 import {HttpProblem, isJsonContentType, readRequestId} from '../transport/http';
 import {parseMoneyDto, validateUiSchemaCatalog, type UiSchemaV2, type UiNodeBase} from '../transport/apiClient';
 import {CMD_RECEIPT_RE} from '../workbench/postAttempts';
+import {parseDecimalMoneyInput} from '../workbench/lineDimensions';
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 import type {ApprovalAttempt, ApprovalStatusCheckResult} from './approvalAttempts';
 import {
@@ -134,7 +135,7 @@ export type Ack = {
   foreignReceipt?:boolean;
 };
 export type ReconcileResult =
-  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null; readonly draft?:Draft }
+  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null; readonly docId?:string; readonly orgId?:string; readonly revision?:number; readonly draft?:Draft }
   | { readonly outcome:'draft'; readonly revision?:number; readonly draft?:Draft }
   | { readonly outcome:'unknown'; readonly reason:string };
 export type Item = {id:string; label:string};
@@ -179,7 +180,10 @@ export type DraftSaveInput = {
   readonly sumText: string;
   readonly note: string;
   readonly docId?: string;
+  readonly orgId?: string;
+  readonly directionId?: string;
   readonly revision?: number;
+  readonly lines?: readonly { readonly id: string; readonly description?: string; readonly amountText?: string }[];
 };
 export interface PersonaTransport {
   shell(signal?:AbortSignal):Promise<Navigation>;
@@ -635,6 +639,115 @@ function parseActionResultEnvelope(raw: unknown): ParsedActionResult | null {
   };
 }
 
+const CROCKFORD_B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const PREFIXED_ULID_WIRE_RE = /^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+
+export function makePrefixedUlid(prefix: 'doc' | 'lin' | 'trc'): string {
+  let time = BigInt(Date.now());
+  const chars: string[] = new Array(26);
+  for (let i = 9; i >= 0; i--) {
+    chars[i] = CROCKFORD_B32[Number(time & 31n)]!;
+    time >>= 5n;
+  }
+  const rand = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(rand);
+  } else {
+    for (let i = 0; i < rand.length; i++) rand[i] = Math.floor(Math.random() * 256);
+  }
+  for (let i = 0; i < 16; i++) {
+    chars[10 + i] = CROCKFORD_B32[rand[i]! & 31]!;
+  }
+  return `${prefix}_${chars.join('')}`;
+}
+
+async function makeValidationProblem(title: string, detail: string, code = 'aifina.validation.invalid_payload'): Promise<HttpProblem> {
+  return HttpProblem.from(
+    new Response(
+      JSON.stringify({type: 'about:blank', title, status: 422, detail, code, category: 'validation', retryable: false}),
+      {status: 422, headers: {'Content-Type': 'application/problem+json'}},
+    ),
+  );
+}
+
+async function buildPrimaryDocCreatePayload(draft: DraftSaveInput): Promise<{ docId: string; body: Record<string, unknown> }> {
+  const directionId = (draft.directionId ?? '').trim();
+  if (!directionId || !PREFIXED_ULID_WIRE_RE.test(directionId)) {
+    throw await makeValidationProblem(
+      'Не указано направление',
+      'Не указан корректный идентификатор направления (directionId) для создания черновика первичного документа.',
+    );
+  }
+  const docId = draft.docId && PREFIXED_ULID_WIRE_RE.test(draft.docId)
+    ? draft.docId
+    : makePrefixedUlid('doc');
+  const rawDate = draft.date.trim();
+  const economicDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+    ? rawDate
+    : new Date().toISOString().slice(0, 10);
+  const rawLines = (draft.lines ?? []).filter(l => l.amountText?.trim() || l.description?.trim());
+  const lineInputs = rawLines.length > 0
+    ? rawLines
+    : [{ id: makePrefixedUlid('lin'), description: draft.note.trim() || draft.number.trim() || 'Поступление', amountText: draft.sumText }];
+  const docLines: Array<Record<string, unknown>> = [];
+  let totalMinor = 0n;
+  for (const line of lineInputs) {
+    const parsed = parseDecimalMoneyInput((line.amountText ?? draft.sumText).trim() || '0');
+    if (!parsed) {
+      throw await makeValidationProblem(
+        'Некорректная сумма',
+        'Укажите сумму в формате десятичного числа (не более 2 знаков после запятой).',
+      );
+    }
+    const lineId = PREFIXED_ULID_WIRE_RE.test(line.id) ? line.id : makePrefixedUlid('lin');
+    const minorStr = parsed.minor;
+    totalMinor += BigInt(minorStr);
+    const amountDto = { currency: parsed.currency, minor: minorStr };
+    const zeroVat = { currency: parsed.currency, minor: '0' };
+    docLines.push({
+      id: lineId,
+      qty_scaled_11: '100000000000',
+      price_scaled_11: (BigInt(minorStr) * 1_000_000_000n).toString(),
+      accepted_qty_scaled_11: null,
+      vat_rate: { num: 0, den: 100 },
+      rounding: 'HALF_UP',
+      totals: { net: amountDto, vat: zeroVat, gross: amountDto },
+      traces: [],
+    });
+  }
+  const totalDto = { currency: 'RUB', minor: totalMinor.toString() };
+  const zeroDto = { currency: 'RUB', minor: '0' };
+  const body: Record<string, unknown> = {
+    directionId,
+    document: {
+      header: {
+        id: docId,
+        kind: 'UPD_503',
+        economic_date: economicDate,
+        doc_signed_on: economicDate,
+        edo_received_on: null,
+        accepted_on: null,
+        buyer_accept_code: null,
+        minor_exponent: 2,
+        totals: { net: totalDto, vat: zeroDto, gross: totalDto },
+      },
+      lines: docLines,
+      advance_invoices: [],
+    },
+    ...(draft.number.trim() || draft.counterparty.trim()
+      ? {
+          renderData: {
+            sellerTitle: {
+              number: draft.number.trim() || docId,
+              seller: { name: draft.counterparty.trim() || 'Поставщик' },
+            },
+          },
+        }
+      : {}),
+  };
+  return { docId, body };
+}
+
 export const personaTransport:PersonaTransport={
   shell:async signal=>{
     const {data,response}=await requestWithResponse<Navigation>('ui/shell',undefined,undefined,signal);
@@ -1027,6 +1140,129 @@ export const personaTransport:PersonaTransport={
         throw e;
       }
       return {outcome:'unknown',reason:'Не удалось связаться с сервером для проверки исхода.'};
+    }
+  },
+  saveDraft:async (draft,idempotencyKey,signal)=>{
+    const key=idempotencyKey.trim();
+    if(!key){
+      throw await makeValidationProblem(
+        'Отсутствует ключ операции',
+        'Для создания черновика требуется непустой Idempotency-Key.',
+        'aifina.idempotency.key_missing',
+      );
+    }
+    const {docId,body}=await buildPrimaryDocCreatePayload(draft);
+    const {data,response}=await requestWithResponse<unknown>('docs/primary',body,key,signal);
+    const env=isRecord(data)?data:null;
+    const payload=env && isRecord(env['data'])?env['data']:null;
+    const meta=env && isRecord(env['meta'])?env['meta']:null;
+    const aggregateId=typeof payload?.['aggregateId']==='string' && payload['aggregateId'].trim()
+      ? payload['aggregateId'].trim()
+      : '';
+    const cmdReceiptId=typeof meta?.['cmdReceiptId']==='string' && meta['cmdReceiptId'].trim()
+      ? meta['cmdReceiptId'].trim()
+      : '';
+    if(!aggregateId || !cmdReceiptId || aggregateId!==docId){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const headerOrgId=(response.headers.get('x-aifina-org-id')??'').trim();
+    const orgId=typeof payload?.['orgId']==='string' && payload['orgId'].trim()
+      ? payload['orgId'].trim()
+      : (headerOrgId || draft.orgId || undefined);
+    return {
+      aggregateId,
+      cmdReceiptId,
+      ...(orgId?{orgId}:{}),
+      revision:0,
+    };
+  },
+  reconcileDraft:async (docId,idempotencyKey,signal)=>{
+    try{
+      const key=idempotencyKey.trim();
+      if(!key){
+        return {outcome:'unknown',reason:'Ключ попытки отсутствует — сверка квитанции невозможна.'};
+      }
+      let actionConflict=false;
+      let actionRaw:unknown=null;
+      try{
+        actionRaw=await request<unknown>(
+          'actions/'+encodeURIComponent(key)+'/result?commandKey=docs.create_primary',
+          undefined,
+          undefined,
+          signal,
+        );
+      }catch(e){
+        if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+        if(e instanceof HttpProblem && e.status===409)actionConflict=true;
+      }
+      if(actionConflict){
+        return {
+          outcome:'unknown',
+          reason:'Ключ попытки привязан к другой операции или параметрам. Повтор заблокирован.',
+        };
+      }
+      const action=parseActionResultEnvelope(actionRaw);
+      if(!action){
+        return {
+          outcome:'unknown',
+          reason:'Исход создания черновика пока не подтверждён квитанцией сервера. Повтор заблокирован.',
+        };
+      }
+      if(action.attemptKey && action.attemptKey!==key){
+        return {outcome:'unknown',reason:'Ключ квитанции не совпадает с исходной попыткой. Повтор заблокирован.'};
+      }
+      if(docId && action.objectId && action.objectId!==docId){
+        return {outcome:'unknown',reason:'Квитанция относится к другому документу. Повтор заблокирован.'};
+      }
+      if(
+        action.result==='accepted'
+        && action.receiptId
+        && (action.effects===undefined || action.effects===1)
+      ){
+        const targetDocId=docId || action.objectId || '';
+        if(!targetDocId){
+          return {outcome:'unknown',reason:'Квитанция не содержит идентификатор документа. Повтор заблокирован.'};
+        }
+        const docRaw=await request<unknown>(
+          'docs/primary/'+encodeURIComponent(targetDocId),
+          undefined,
+          undefined,
+          signal,
+        ).catch(e=>{
+          if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+          return null;
+        });
+        const docDraft=parsePostedDraftSnapshot(docRaw,targetDocId);
+        if(!docDraft){
+          return {
+            outcome:'unknown',
+            reason:'Квитанция получена, но документ не подтверждён повторным чтением. Повтор заблокирован.',
+          };
+        }
+        if(action.orgId && docDraft.orgId && action.orgId!==docDraft.orgId){
+          return {outcome:'unknown',reason:'Организация квитанции не совпадает с документом. Повтор заблокирован.'};
+        }
+        return {
+          outcome:'posted',
+          cmdReceiptId:action.receiptId,
+          docId:targetDocId,
+          ...(action.orgId?{orgId:action.orgId}:(docDraft.orgId?{orgId:docDraft.orgId}:{})),
+          ...(action.revision!==undefined?{revision:action.revision}:(docDraft.revision!==undefined?{revision:docDraft.revision}:{})),
+          draft:docDraft,
+        };
+      }
+      if(action.result==='rejected_no_effect' && action.effects===0){
+        return {outcome:'draft',...(action.revision!==undefined?{revision:action.revision}:{})};
+      }
+      return {
+        outcome:'unknown',
+        reason:action.result==='queued'
+          ?'Команда ещё выполняется на сервере. Повтор заблокирован до подтверждения.'
+          :'Исход попытки не подтверждён квитанцией сервера. Повтор заблокирован.',
+      };
+    }catch(e){
+      if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
+      return {outcome:'unknown',reason:'Не удалось связаться с сервером для проверки квитанции сохранения.'};
     }
   },
   seats:createSeatLeaseApi(),

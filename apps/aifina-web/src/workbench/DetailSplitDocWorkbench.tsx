@@ -705,10 +705,15 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     hasUncertainAttempt: () =>
       countBlockingAttempts(attemptsRef.value) > 0
       || hasPendingOrUncertainSupplier(supplierStateRef.value),
-    reopenUnsaved: () => {
+    reopenUnsaved: (focus = false) => {
       if (hasUnsavedContent(unsavedDraftRef.value)) {
         setUnsavedOpen(true);
         setInDetailView(false);
+        if (focus) {
+          void nextTick(() => {
+            host.value?.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.focus();
+          });
+        }
       }
     },
     discardUnsaved: () => {
