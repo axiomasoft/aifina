@@ -353,9 +353,8 @@ describe('C19a host-session F1 gateway (Z260, Z264)', () => {
       expect(root.textContent).not.toContain('Счетов нет');
       expect(root.textContent).not.toContain('Счетов пока нет');
       const retryBtn = root.querySelector('button[data-retry="true"]') as HTMLButtonElement;
-      const createBtn = root.querySelector('button') as HTMLButtonElement;
       expect(retryBtn.hidden).toBe(false);
-      expect(createBtn.hidden).toBe(true);
+      expect(root.textContent).not.toContain('Выставить счёт');
       expect(tokenSpy).not.toHaveBeenCalled();
 
       // Recovery on retry.
@@ -380,7 +379,13 @@ describe('C19a host-session F1 gateway (Z260, Z264)', () => {
       releaseStale(
         validateF1GridWindowPage(
           gridWindowEnvelope(
-            [rowB({ invoiceId: INV_A, number: '999', balance: { minor: '100', currency: 'RUB' } })],
+            [rowB({
+              invoiceId: INV_A,
+              number: '999',
+              totalGross: { minor: '100', currency: 'RUB' },
+              paid: { minor: '0', currency: 'RUB' },
+              balance: { minor: '100', currency: 'RUB' },
+            })],
             { dealUuid: DEAL_OTHER, orgId: ORG_A },
           ),
           { dealUuid: DEAL_OTHER },

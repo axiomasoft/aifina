@@ -277,6 +277,9 @@ export function validateF1InvoiceRow(raw: unknown): F1InvoiceRow {
   ) {
     throw new F1HostGatewayError('Invoice row currency mismatch', 502, 'aifina.f1.currency_mismatch');
   }
+  if (BigInt(totalGross.minor) - BigInt(paid.minor) !== BigInt(balance.minor)) {
+    throw new F1HostGatewayError('Invoice balance mismatch', 502, 'aifina.f1.balance_mismatch');
+  }
   const revision = requireNonEmptyStr(rec, 'revision');
   const version = requireNonEmptyStr(rec, 'version');
   if (version !== F1_CONTRACT_VERSION) {

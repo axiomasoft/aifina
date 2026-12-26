@@ -16,6 +16,85 @@ import {
   type F1InvoiceRow,
 } from '../transport/f1HostGateway';
 
+export type F1RegisterState =
+  | 'idle'
+  | 'loading'
+  | 'ready'
+  | 'empty_confirmed'
+  | 'setup_required'
+  | 'contact_admin'
+  | 'not_found'
+  | 'incomplete'
+  | 'repeated_cursor'
+  | 'version_conflict'
+  | 'error';
+
+const LINK_MISSING_CODE = 'aifina.sibling.deal_link_missing';
+const SNAPSHOT_STALE_CODE = 'aifina.conflict.snapshot_stale';
+const SCOPE_MISMATCH_CODE = 'aifina.f1.scope_mismatch';
+
+function rowFingerprint(r: F1InvoiceRow): string {
+  return [
+    r.revision,
+    r.version,
+    r.number,
+    r.date,
+    r.status,
+    r.currency,
+    r.totalGross.minor,
+    r.paid.minor,
+    r.balance.minor,
+  ].join('|');
+}
+
+function classifyF1Error(
+  error: unknown,
+  pageIndex: number,
+): { state: F1RegisterState; message: string } {
+  const err = error as { status?: unknown; code?: unknown; message?: unknown } | null;
+  const status = typeof err?.status === 'number' ? err.status : 0;
+  const code = typeof err?.code === 'string' ? err.code : '';
+  const fallback = error instanceof Error ? error.message : String(error);
+
+  if (code === LINK_MISSING_CODE) {
+    return {
+      state: 'setup_required',
+      message: 'Связь сделки не настроена. Настройте однозначную привязку сделки.',
+    };
+  }
+  if (status === 403) {
+    return {
+      state: 'contact_admin',
+      message: 'Недостаточно прав для просмотра счетов. Обратитесь к администратору организации.',
+    };
+  }
+  if (status === 404) {
+    return {
+      state: 'not_found',
+      message: 'Сделка или документ недоступны.',
+    };
+  }
+  if (status === 409 || code === SNAPSHOT_STALE_CODE || code === SCOPE_MISMATCH_CODE) {
+    return {
+      state: 'version_conflict',
+      message: 'Конфликт версий строки или снимка. Повторите загрузку с начала.',
+    };
+  }
+  if (code === 'aifina.f1.repeated_cursor') {
+    return {
+      state: 'repeated_cursor',
+      message: 'Повтор курсора списка счетов. Повторите загрузку с начала.',
+    };
+  }
+  if (pageIndex > 0) {
+    return {
+      state: 'incomplete',
+      message: 'Список счетов неполный: не удалось загрузить следующую страницу. Повторите загрузку.',
+    };
+  }
+  return { state: 'error', message: fallback };
+}
+
 type FormFields = Readonly<Record<string, unknown>>;
 type Invoice = {invoiceId: string; number: string; kind: string; status: string;
   totalGross: MoneyDto; vat: MoneyDto; paid: MoneyDto; balance?: MoneyDto; date?: string; revision?: string;
@@ -52,6 +131,7 @@ export class DealInvoices extends HTMLElement {
   #admitted = false;
   #busy = false;
   #loading = false;
+  #registerState: F1RegisterState = 'idle';
   #rows = new Map<string, Invoice>();
   #f1Rows = new Map<string, F1InvoiceRow>();
   #pending: {fields: FormFields; key: string} | undefined;
@@ -69,6 +149,9 @@ export class DealInvoices extends HTMLElement {
     this.reset();
   }
   get isLoading() { return this.#loading; }
+  get registerState() { return this.#registerState; }
+  get f1RowCount() { return this.#f1Rows.size; }
+  get f1Rows(): readonly F1InvoiceRow[] { return Array.from(this.#f1Rows.values()); }
   get snapshot() { return this.#snapshot; }
   get selectedPreview() { return this.#selectedPreview; }
   get dealUuid() { return this.getAttribute('deal-uuid') ?? ''; }
@@ -119,12 +202,22 @@ export class DealInvoices extends HTMLElement {
     this.#preview.hidden = true;
     this.#admitted = false; this.#busy = false; this.#pending = undefined;
     this.#created.clear(); this.#rows.clear(); this.#f1Rows.clear();
-    this.#list.replaceChildren(); this.#notice.textContent = '';
+    this.#list.replaceChildren(); this.#setNotice('idle', '');
     this.#retry.hidden = true;
     const isF1 = Boolean(this.#hostGateway);
+    if (isF1) {
+      this.#create.remove();
+    } else if (!this.#create.isConnected && this.#create.parentNode !== this.#root) {
+      this.#root.insertBefore(this.#create, this.#list.nextSibling);
+    }
     this.#create.hidden = isF1;
     this.#create.disabled = true;
     if (load && this.isConnected && this.dealUuid && (this.#hostGateway || this.#provider)) void this.refresh();
+  }
+  #setNotice(state: F1RegisterState, message: string) {
+    this.#registerState = state;
+    this.#notice.dataset.state = state;
+    this.#notice.textContent = message;
   }
   private get client() {
     if (this.#hostGateway) throw new Error('F1 host gateway mode forbids sibling token client');
@@ -165,6 +258,13 @@ export class DealInvoices extends HTMLElement {
       const item = document.createElement('li');
       item.dataset.invoiceId = r.invoiceId;
       item.dataset.revision = r.revision;
+      item.dataset.number = r.number;
+      item.dataset.date = r.date;
+      item.dataset.status = r.status;
+      item.dataset.currency = r.currency;
+      item.dataset.totalGrossMinor = r.totalGross.minor;
+      item.dataset.paidMinor = r.paid.minor;
+      item.dataset.balanceMinor = r.balance.minor;
       item.textContent = [
         '№' + r.number,
         r.date,
@@ -178,10 +278,14 @@ export class DealInvoices extends HTMLElement {
       return item;
     });
     this.#list.replaceChildren(...items);
-    this.#notice.textContent = rows.size ? '' : 'Счетов нет';
+    if (rows.size > 0) {
+      this.#setNotice('ready', '');
+    } else {
+      this.#setNotice('empty_confirmed', 'Счетов нет');
+    }
   }
 
-  private showFailure(message: string) {
+  private showFailure(message: string, state: F1RegisterState = 'error') {
     this.#admitted = false;
     this.#rows.clear();
     this.#f1Rows.clear();
@@ -191,7 +295,7 @@ export class DealInvoices extends HTMLElement {
     this.#list.replaceChildren();
     this.#create.disabled = true;
     this.#retry.hidden = false;
-    this.#notice.textContent = message;
+    this.#setNotice(state, message);
   }
 
   async openInvoice(invoiceId: string, expectedRevision?: string): Promise<F1InvoiceFormPreview | undefined> {
@@ -219,7 +323,7 @@ export class DealInvoices extends HTMLElement {
       if (!current()) return undefined;
       reconcileF1ReadContext({ screen: this.#screen, window: this.#lastWindow, preview });
       if (preview.orgId !== this.#org || preview.role !== this.#role) {
-        this.showFailure('Область доступа изменилась. Повторите загрузку.');
+        this.showFailure('Область доступа изменилась. Повторите загрузку.', 'version_conflict');
         return undefined;
       }
       this.#selectedPreview = preview;
@@ -228,15 +332,17 @@ export class DealInvoices extends HTMLElement {
         preview.date,
         preview.status,
         preview.totalGross ? formatMoneyDto(preview.totalGross) : undefined,
+        preview.paid ? 'Оплачено ' + formatMoneyDto(preview.paid) : undefined,
         preview.balance ? 'Остаток ' + formatMoneyDto(preview.balance) : undefined,
       ].filter(Boolean);
       this.#preview.textContent = lines.join(' · ');
       this.#preview.hidden = false;
-      this.#notice.textContent = '';
+      this.#setNotice(this.#f1Rows.size > 0 ? 'ready' : 'empty_confirmed', '');
       return preview;
     } catch (error) {
       if (current()) {
-        this.showFailure(error instanceof Error ? error.message : String(error));
+        const classified = classifyF1Error(error, 0);
+        this.showFailure(classified.message, classified.state);
       }
       return undefined;
     } finally {
@@ -257,11 +363,13 @@ export class DealInvoices extends HTMLElement {
     this.#loading = true;
     this.setAttribute('aria-busy', 'true');
     this.#retry.hidden = true;
-    this.#notice.textContent = 'Загрузка…';
+    this.#setNotice('loading', 'Загрузка…');
+    let pageIndex = 0;
     try {
       const screen = await gateway.getInvoiceScreen({ version: F1_UI_SCHEMA_VERSION }, controller.signal);
       if (!current()) return;
       const rows = new Map<string, F1InvoiceRow>();
+      const fingerprints = new Map<string, string>();
       const seen = new Set<string>();
       let cursor: string | null = null;
       let snapshot: string | undefined;
@@ -280,22 +388,33 @@ export class DealInvoices extends HTMLElement {
         if (!current()) return;
         reconcileF1ReadContext({ screen, window: page });
         if (snapshot !== undefined && page.snapshot !== snapshot) {
-          throw new Error('Версия снимка изменилась. Повторите загрузку.');
+          throw Object.assign(new Error('Версия снимка изменилась. Повторите загрузку.'), {
+            status: 409,
+            code: SNAPSHOT_STALE_CODE,
+          });
         }
         snapshot = page.snapshot;
         lastWindow = page;
         for (const row of page.rows) {
-          const prev = rows.get(row.invoiceId);
-          if (prev && prev.revision !== row.revision) {
-            throw new Error('Конфликт версий строки. Повторите загрузку.');
+          const fp = rowFingerprint(row);
+          const prevFp = fingerprints.get(row.invoiceId);
+          if (prevFp !== undefined && prevFp !== fp) {
+            throw Object.assign(new Error('Конфликт версий строки. Повторите загрузку.'), {
+              status: 409,
+              code: SNAPSHOT_STALE_CODE,
+            });
           }
+          fingerprints.set(row.invoiceId, fp);
           rows.set(row.invoiceId, row);
         }
         cursor = page.nextCursor;
         if (cursor && seen.has(cursor)) {
-          throw new Error('Repeated invoice cursor');
+          throw Object.assign(new Error('Repeated invoice cursor'), {
+            code: 'aifina.f1.repeated_cursor',
+          });
         }
         if (cursor) seen.add(cursor);
+        pageIndex++;
       } while (cursor);
       if (!current()) return;
       this.#screen = screen;
@@ -305,12 +424,14 @@ export class DealInvoices extends HTMLElement {
       this.#snapshot = snapshot ?? '';
       this.#f1Rows = rows;
       this.#admitted = true;
+      this.#create.remove();
       this.#create.hidden = true;
       this.#create.disabled = true;
       this.renderF1Rows(rows);
     } catch (error) {
       if (current()) {
-        this.showFailure(error instanceof Error ? error.message : String(error));
+        const classified = classifyF1Error(error, pageIndex);
+        this.showFailure(classified.message, classified.state);
       }
     } finally {
       if (this.#abort === controller) {
