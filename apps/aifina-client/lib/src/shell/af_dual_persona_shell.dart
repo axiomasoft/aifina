@@ -7,8 +7,14 @@ import 'package:flutter/services.dart';
 import '../ai_chat/chat_drawer.dart';
 import '../bank/bank_statement_import_controller.dart';
 import '../bank/bank_statement_import_view.dart';
+import '../bank/budget_plan_fact_controller.dart';
+import '../bank/budget_plan_fact_view.dart';
 import '../bank/payment_order_handoff_controller.dart';
 import '../bank/payment_order_handoff_view.dart';
+import '../docs/edo_history_controller.dart';
+import '../docs/edo_history_view.dart';
+import '../docs/ukep_signing_controller.dart';
+import '../docs/ukep_signing_view.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../grid/grid_edit_session.dart';
@@ -422,6 +428,18 @@ class AfDualPersonaShell extends StatefulWidget {
     this.allowDraftHandoff = true,
     this.isAssistantActor = false,
     this.onPaymentReconcilePoll,
+    this.budgetPlanFactSource,
+    this.allowBudgetPublish = true,
+    this.budgetClientVersion = '1.0',
+    this.allowedBudgetPeriods = const <String>[],
+    this.canPublishBudget = true,
+    this.ukepSigningSource,
+    this.ukepDevice,
+    this.allowUkepSigning = true,
+    this.ukepClientVersion = '1.0',
+    this.canSignUkep = true,
+    this.edoHistorySource,
+    this.allowEdoSend = true,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -450,6 +468,18 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool allowDraftHandoff;
   final bool isAssistantActor;
   final PersonaJson Function(PaymentOrderDetail detail, String attemptKey)? onPaymentReconcilePoll;
+  final BudgetPlanFactDataSource? budgetPlanFactSource;
+  final bool allowBudgetPublish;
+  final String budgetClientVersion;
+  final List<String> allowedBudgetPeriods;
+  final bool canPublishBudget;
+  final UkepSigningDataSource? ukepSigningSource;
+  final UkepDevicePort? ukepDevice;
+  final bool allowUkepSigning;
+  final String ukepClientVersion;
+  final bool canSignUkep;
+  final EdoHistoryDataSource? edoHistorySource;
+  final bool allowEdoSend;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -545,6 +575,37 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     orderId,
     () => FocusNode(debugLabel: 'payment_handoff_row_$orderId'),
   );
+  late final BudgetPlanFactController _budgetPlanFactController =
+      BudgetPlanFactController(clock: widget.clock);
+  final TextEditingController _budgetPlanMinorController = TextEditingController();
+  final TextEditingController _budgetBasisController = TextEditingController();
+  final Map<String, FocusNode> _budgetRowFocusNodes = <String, FocusNode>{};
+
+  FocusNode _budgetRowFocus(String key) => _budgetRowFocusNodes.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'budget_row_$key'),
+  );
+  late final UkepSigningController _ukepSigningController =
+      UkepSigningController(clock: widget.clock);
+  final Map<String, FocusNode> _ukepRowFocusNodes = <String, FocusNode>{};
+
+  FocusNode _ukepRowFocus(String key) => _ukepRowFocusNodes.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'ukep_row_$key'),
+  );
+  late final EdoHistoryController _edoHistoryController =
+      EdoHistoryController(clock: widget.clock);
+  final Map<String, FocusNode> _edoRowFocusNodes = <String, FocusNode>{};
+
+  FocusNode _edoRowFocus(String key) => _edoRowFocusNodes.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'edo_row_$key'),
+  );
+
+  bool _isEdoHistorySection(String name) =>
+      name == 'edo_history' ||
+      name == 'edo_match' ||
+      (name == 'edo' && widget.edoHistorySource != null && widget.ukepSigningSource == null);
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -864,6 +925,23 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _paymentHandoffRowFocusNodes.clear();
+    _budgetPlanFactController.dispose();
+    _budgetPlanMinorController.dispose();
+    _budgetBasisController.dispose();
+    for (final node in _budgetRowFocusNodes.values) {
+      node.dispose();
+    }
+    _budgetRowFocusNodes.clear();
+    _ukepSigningController.dispose();
+    for (final node in _ukepRowFocusNodes.values) {
+      node.dispose();
+    }
+    _ukepRowFocusNodes.clear();
+    _edoHistoryController.dispose();
+    for (final node in _edoRowFocusNodes.values) {
+      node.dispose();
+    }
+    _edoRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -3650,6 +3728,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadBankStatements();
         } else if (_isPaymentHandoffSection(section) && _effectivePaymentHandoffSource != null) {
           _bindAndLoadPaymentHandoff();
+        } else if (section == 'bdds' && active == 'cfo' && widget.budgetPlanFactSource != null) {
+          _bindAndLoadBudgetPlanFact();
+        } else if (_isEdoHistorySection(section) && widget.edoHistorySource != null) {
+          _bindAndLoadEdoHistory();
+        } else if (section == 'edo' && widget.ukepSigningSource != null) {
+          _bindAndLoadUkepSigning();
         } else if (active == 'hr_payroll' && section == 'hr_orders') {
           _loadHrOrders();
         } else if (active == 'chief_accountant' &&
@@ -3879,6 +3963,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadBankStatements();
             } else if (_isPaymentHandoffSection(name)) {
               _bindAndLoadPaymentHandoff();
+            } else if (active == 'cfo' && name == 'bdds' && widget.budgetPlanFactSource != null) {
+              _bindAndLoadBudgetPlanFact();
+            } else if (_isEdoHistorySection(name) && widget.edoHistorySource != null) {
+              _bindAndLoadEdoHistory();
+            } else if (name == 'edo' && widget.ukepSigningSource != null) {
+              _bindAndLoadUkepSigning();
             } else if (active == 'chief_accountant' && name == 'close') {
               if (_monthCloseController.status == McReadinessStatus.idle) {
                 _loadMonthCloseReadiness();
@@ -4918,6 +5008,224 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  void _syncBudgetPlanFactContext() {
+    _budgetPlanFactController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      clientVersion: widget.budgetClientVersion,
+      canRead: active == 'cfo',
+      canPublish: widget.canPublishBudget && active == 'cfo',
+      allowBudgetPublish: widget.allowBudgetPublish,
+      allowedPeriods: widget.allowedBudgetPeriods,
+    );
+  }
+
+  void _bindAndLoadBudgetPlanFact() {
+    _syncBudgetPlanFactContext();
+    final source = widget.budgetPlanFactSource;
+    if (source != null &&
+        _budgetPlanFactController.limits.isEmpty &&
+        !_budgetPlanFactController.hasUnknownOutcome) {
+      unawaited(_budgetPlanFactController.loadWorkspace(source));
+    }
+  }
+
+  Widget _budgetPlanFactView({required bool isWide}) {
+    _syncBudgetPlanFactContext();
+    final source = widget.budgetPlanFactSource;
+    for (final item in _budgetPlanFactController.limits) {
+      _budgetRowFocus(item.limitId);
+    }
+    for (final rev in _budgetPlanFactController.history?.revisions ?? const <BudgetPlanRevision>[]) {
+      _budgetRowFocus(rev.revisionId);
+    }
+    return ListenableBuilder(
+      listenable: _budgetPlanFactController,
+      builder: (context, _) => BudgetPlanFactView(
+        controller: _budgetPlanFactController,
+        isWide: isWide,
+        rowFocusNodes: _budgetRowFocusNodes,
+        planMinorController: _budgetPlanMinorController,
+        basisController: _budgetBasisController,
+        onReload: () => unawaited(_budgetPlanFactController.loadWorkspace(source)),
+        onSelectLimit: (limitId) => unawaited(
+          _budgetPlanFactController.selectLimit(source, limitId, openDetailPane: !isWide),
+        ),
+        onSelectPeriod: (p) => unawaited(_budgetPlanFactController.selectPeriod(source, p)),
+        onSelectRevision: (rev) => unawaited(
+          _budgetPlanFactController.selectRevision(source, rev, openDetailPane: !isWide),
+        ),
+        onSelectTab: (tab) => _budgetPlanFactController.setTab(tab),
+        onBackToList: () {
+          final retKey = _budgetPlanFactController.returnRowId.isNotEmpty
+              ? _budgetPlanFactController.returnRowId
+              : _budgetPlanFactController.selectedLimitId;
+          _budgetPlanFactController.backToList();
+          if (retKey.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final node = _budgetRowFocusNodes[retKey];
+              if (mounted && node != null && node.context != null) {
+                node.requestFocus();
+              }
+            });
+          }
+        },
+        onPublish: () {
+          final c = _budgetPlanFactController;
+          final nextRev = (c.history?.activeRevisionNo ?? 0) + 1;
+          final month = c.selectedPeriod.isNotEmpty ? c.selectedPeriod : '2026-12';
+          final parts = month.split('-');
+          final yr = int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 2026;
+          final mo = int.tryParse(parts.length > 1 ? parts[1] : '') ?? 12;
+          final lastDay = DateTime.utc(yr, mo + 1, 0).day.toString().padLeft(2, '0');
+          unawaited(
+            c.publishRevision(
+              source,
+              revisionId: 'rev_${DateTime.now().millisecondsSinceEpoch}_$nextRev',
+              operationId: 'op_${DateTime.now().millisecondsSinceEpoch}_$nextRev',
+              periodMonth: month,
+              periodStartDay: '$month-01',
+              periodEndDay: '$month-$lastDay',
+              attemptKey: 'bud_${c.selectedLimitId}_${month}_v$nextRev',
+            ),
+          );
+        },
+        onRecoverByKey: () => unawaited(_budgetPlanFactController.recoverByAttemptKey(source)),
+        onPolicyChanged: (p) {
+          _budgetPlanFactController.setDraftFields(policy: p);
+          if (mounted) setState(() {});
+        },
+        onDraftChanged: () => _budgetPlanFactController.setDraftFields(
+          planMinorText: _budgetPlanMinorController.text,
+          basisRef: _budgetBasisController.text,
+        ),
+      ),
+    );
+  }
+
+  void _syncUkepSigningContext() {
+    _ukepSigningController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      clientVersion: widget.ukepClientVersion,
+      canRead: active != 'external_auditor',
+      canSign: widget.canSignUkep && active != 'external_auditor',
+      allowUkepSigning: widget.allowUkepSigning,
+    );
+  }
+
+  void _bindAndLoadUkepSigning() {
+    _syncUkepSigningContext();
+    final source = widget.ukepSigningSource;
+    if (source != null &&
+        _ukepSigningController.envelopes.isEmpty &&
+        !_ukepSigningController.hasPendingRecovery) {
+      unawaited(_ukepSigningController.loadWorkspace(source, widget.ukepDevice));
+    }
+  }
+
+  Widget _ukepSigningView({required bool isWide}) {
+    _syncUkepSigningContext();
+    final source = widget.ukepSigningSource;
+    for (final env in _ukepSigningController.envelopes) {
+      _ukepRowFocus(env.envelopeId);
+    }
+    return ListenableBuilder(
+      listenable: _ukepSigningController,
+      builder: (context, _) => UkepSigningView(
+        controller: _ukepSigningController,
+        isWide: isWide,
+        rowFocusNodes: _ukepRowFocusNodes,
+        onReload: () => unawaited(_ukepSigningController.loadWorkspace(source, widget.ukepDevice)),
+        onSelectEnvelope: (id) => unawaited(
+          _ukepSigningController.selectEnvelope(source, widget.ukepDevice, id, openDetailPane: !isWide),
+        ),
+        onSelectCert: (thumb) => _ukepSigningController.selectCertificate(thumb),
+        onSign: () {
+          final c = _ukepSigningController;
+          final key = 'ukep_${c.selectedEnvelopeId}_${c.selectedCertThumbprint}_${DateTime.now().millisecondsSinceEpoch}';
+          unawaited(c.startAndSubmitSigning(source, widget.ukepDevice, attemptKey: key));
+        },
+        onRecoverReceipt: () => unawaited(_ukepSigningController.recoverReceipt(source)),
+        onOpenDraft: () => _ukepSigningController.openSavedDraft(),
+        onOpenArtifact: (mode) => _ukepSigningController.openArtifact(mode),
+        onBackToList: () {
+          final retId = _ukepSigningController.returnRowId.isNotEmpty
+              ? _ukepSigningController.returnRowId
+              : _ukepSigningController.selectedEnvelopeId;
+          _ukepSigningController.backToList();
+          if (retId.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final node = _ukepRowFocusNodes[retId];
+              if (mounted && node != null && node.context != null) {
+                node.requestFocus();
+              }
+            });
+          }
+        },
+      ),
+    );
+  }
+
+  void _syncEdoHistoryContext() {
+    _edoHistoryController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canRead: active != 'external_auditor',
+      allowEdoSend: widget.allowEdoSend,
+    );
+  }
+
+  void _bindAndLoadEdoHistory() {
+    _syncEdoHistoryContext();
+    final source = widget.edoHistorySource;
+    if (source != null &&
+        _edoHistoryController.envelopes.isEmpty &&
+        !_edoHistoryController.hasPendingQueueCheck) {
+      unawaited(_edoHistoryController.loadHistory(source));
+    }
+  }
+
+  Widget _edoHistoryView({required bool isWide}) {
+    _syncEdoHistoryContext();
+    final source = widget.edoHistorySource;
+    for (final env in _edoHistoryController.envelopes) {
+      _edoRowFocus(env.envelopeId);
+    }
+    return ListenableBuilder(
+      listenable: _edoHistoryController,
+      builder: (context, _) => EdoHistoryView(
+        controller: _edoHistoryController,
+        isWide: isWide,
+        rowFocusNodes: _edoRowFocusNodes,
+        onReload: () => unawaited(_edoHistoryController.loadHistory(source)),
+        onCheckConnection: () => unawaited(_edoHistoryController.checkConnection(source)),
+        onSelectEnvelope: (id) => _edoHistoryController.selectEnvelope(id, openDetailPane: !isWide),
+        onSelectTab: (tab) => _edoHistoryController.setTab(tab),
+        onBackToList: () {
+          final retId = _edoHistoryController.returnRowId.isNotEmpty
+              ? _edoHistoryController.returnRowId
+              : _edoHistoryController.selectedEnvelopeId;
+          _edoHistoryController.backToList();
+          if (retId.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final node = _edoRowFocusNodes[retId];
+              if (mounted && node != null && node.context != null) {
+                node.requestFocus();
+              }
+            });
+          }
+        },
+        onOpenArtifact: (kind) => _edoHistoryController.openArtifact(kind),
+        onCheckQueue: () => unawaited(_edoHistoryController.checkDeliveryQueue(source)),
+        onOpenCorrection: () => _edoHistoryController.openAuthorizedCorrection(),
+      ),
+    );
+  }
+
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
     section: section.isEmpty ? 'stock' : section,
@@ -5172,7 +5480,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ? 0
         : active == 'owner'
         ? 1
-        : active == 'chief_accountant'
+        : active == 'chief_accountant' &&
+                !(_isEdoHistorySection(section) && widget.edoHistorySource != null) &&
+                !(section == 'edo' && widget.ukepSigningSource != null)
         ? 2
         : 3,
     children: [
@@ -5183,7 +5493,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : _ownerSectionView()
       else
         const SizedBox(),
-      if (active == 'chief_accountant' && pages['chief_accountant'] != null)
+      if (active == 'chief_accountant' &&
+          pages['chief_accountant'] != null &&
+          !(_isEdoHistorySection(section) && widget.edoHistorySource != null) &&
+          !(section == 'edo' && widget.ukepSigningSource != null))
         ExcludeFocus(
           excluding: account,
           child: IndexedStack(
@@ -5258,6 +5571,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _paymentOrderHandoffView(isWide: true))
             : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
+      else if (section == 'bdds' && active == 'cfo' && widget.budgetPlanFactSource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
+            : SingleChildScrollView(child: _budgetPlanFactView(isWide: false))
+      else if (_isEdoHistorySection(section) && widget.edoHistorySource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _edoHistoryView(isWide: true))
+            : SingleChildScrollView(child: _edoHistoryView(isWide: false))
+      else if (section == 'edo' && widget.ukepSigningSource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _ukepSigningView(isWide: true))
+            : SingleChildScrollView(child: _ukepSigningView(isWide: false))
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
