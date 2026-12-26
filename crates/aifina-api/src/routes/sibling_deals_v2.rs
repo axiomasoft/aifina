@@ -3,8 +3,9 @@
 //! Aligns with C48b's `build_receipt_v2_jcs` schema (`additionalProperties: false`) while
 //! keeping legacy v1 responses (`receipt.data = { invoiceId }`) intact for N-1 clients.
 
+use crate::wire::{ResponseMeta, SuccessEnvelope};
 use aifina_bridges::sibling::uuid_v7;
-use aifina_core::{CommandReceiptId, DocumentId, ProblemDetails};
+use aifina_core::{CommandReceiptId, DocumentId, ProblemDetails, TenantCtx};
 use aifina_ports::CommandReceipt;
 use serde_json::{Value, json};
 
@@ -149,6 +150,7 @@ pub(crate) fn validate_and_sync_receipt_v2(
 /// Validates and synchronizes `idempotencyReplayed: true` in a stored v2 sibling receipt JSON
 /// replayed from PostgreSQL `cmd_receipt`. Supports both `SuccessEnvelope { data, meta }` and
 /// bare C48b `receiptV2` objects. Leaves legacy v1 payloads (without `schemaVersion`) untouched.
+#[cfg(test)]
 pub(crate) fn rewrite_replayed_jcs_if_v2(stored_json: &str) -> Result<String, ProblemDetails> {
     let mut val: Value = serde_json::from_str(stored_json)
         .map_err(|_| receipt_mismatch("stored sibling receipt is not valid JSON"))?;
@@ -219,6 +221,152 @@ pub(crate) fn rewrite_replayed_jcs_if_v2(stored_json: &str) -> Result<String, Pr
     };
     validate_and_sync_receipt_v2(&mut fake)?;
     aifina_core::canonicalize_jcs_string(&fake.data)
+        .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")))
+}
+
+/// Projects a v2 sibling draft request body onto its immutable business fields for the HTTP
+/// idempotency fingerprint, excluding transport metadata such as `eventId`, `jti`, session IDs,
+/// and delivery timestamps (`C49A-B2`, aligned with C48b `PgCommandBus` and `Z288`).
+pub(crate) fn fingerprint_body_v2(body: &Value) -> Value {
+    let attempt = body.get("attempt");
+    json!({
+        "schemaVersion": RECEIPT_SCHEMA_V2,
+        "basisKeySha256": body.get("basisKeySha256").cloned().unwrap_or(Value::Null),
+        "attempt": {
+            "snapshotRevision": attempt.and_then(|a| a.get("snapshotRevision")).cloned().unwrap_or(Value::Null),
+            "bodyDigestSha256": attempt.and_then(|a| a.get("bodyDigestSha256")).cloned().unwrap_or(Value::Null),
+        },
+        "document": body.get("document").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// Validates a v2 sibling receipt JSON (`SuccessEnvelope` or bare C48b `receiptV2`), synchronizes
+/// `data.idempotencyReplayed` and `meta.idempotencyReplayed` to `replayed`, and wraps bare C48b
+/// `receiptV2` objects into `SuccessEnvelope` so HTTP primary and replay share one wire contract.
+/// Legacy v1 payloads (without `schemaVersion`) are returned untouched.
+pub(crate) fn normalize_http_receipt_jcs_if_v2(
+    ctx: &TenantCtx,
+    status_code: u16,
+    stored_json: &str,
+    replayed: bool,
+) -> Result<String, ProblemDetails> {
+    let mut val: Value = serde_json::from_str(stored_json)
+        .map_err(|_| receipt_mismatch("stored sibling receipt is not valid JSON"))?;
+    let Some(root) = val.as_object_mut() else {
+        return Ok(stored_json.to_owned());
+    };
+    let is_envelope = root.get("data").is_some_and(Value::is_object)
+        && root.get("meta").is_some_and(Value::is_object);
+    if is_envelope {
+        let Some(version) = root
+            .get("data")
+            .and_then(|d| d.get("schemaVersion"))
+            .cloned()
+        else {
+            return Ok(stored_json.to_owned());
+        };
+        if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
+            return Err(aifina_bridges::sibling::deal::unsupported_schema_version(
+                format!("unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"),
+            ));
+        }
+        let meta_rcp = root
+            .get("meta")
+            .and_then(|m| m.get("cmdReceiptId"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| receipt_mismatch("receiptV2 envelope missing meta.cmdReceiptId"))?
+            .to_owned();
+        let envelope_rcp = CommandReceiptId::parse(&meta_rcp)
+            .map_err(|_| receipt_mismatch("receiptV2 envelope meta.cmdReceiptId is invalid"))?;
+        let data = root
+            .get("data")
+            .cloned()
+            .ok_or_else(|| receipt_mismatch("receiptV2 envelope missing data"))?;
+        let mut fake = CommandReceipt {
+            cmd_receipt_id: envelope_rcp,
+            status_code,
+            idempotency_replayed: replayed,
+            data,
+        };
+        validate_and_sync_receipt_v2(&mut fake)?;
+        root.insert("data".to_owned(), fake.data);
+        if let Some(meta) = root.get_mut("meta").and_then(Value::as_object_mut) {
+            meta.insert("idempotencyReplayed".to_owned(), json!(replayed));
+        }
+        return aifina_core::canonicalize_jcs_string(&val)
+            .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")));
+    }
+    let Some(version) = root.get("schemaVersion").cloned() else {
+        return Ok(stored_json.to_owned());
+    };
+    if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
+        return Err(aifina_bridges::sibling::deal::unsupported_schema_version(
+            format!("unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"),
+        ));
+    }
+    let rcp_str = root
+        .get("cmdReceiptId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| receipt_mismatch("receiptV2 missing cmdReceiptId"))?
+        .to_owned();
+    let envelope_rcp = CommandReceiptId::parse(&rcp_str)
+        .map_err(|_| receipt_mismatch("receiptV2 cmdReceiptId is invalid"))?;
+    let mut fake = CommandReceipt {
+        cmd_receipt_id: envelope_rcp.clone(),
+        status_code,
+        idempotency_replayed: replayed,
+        data: val,
+    };
+    validate_and_sync_receipt_v2(&mut fake)?;
+    let env = SuccessEnvelope {
+        data: fake.data,
+        meta: ResponseMeta {
+            request_id: envelope_rcp.to_string(),
+            cmd_receipt_id: Some(envelope_rcp.to_string()),
+            policy_epoch: ctx.policy_epoch,
+            idempotency_replayed: replayed,
+            next_cursor: None,
+        },
+    };
+    aifina_core::canonicalize_jcs_string(&env)
+        .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")))
+}
+
+/// Validates a primary `CommandReceipt` returned by a non-SQLite `CommandBus` for `deal::CREATE`
+/// and encodes it into a canonical RFC 8785 JCS `SuccessEnvelope` before committing idempotency.
+pub(crate) fn prepare_command_receipt_envelope_jcs(
+    ctx: &TenantCtx,
+    mut meta: ResponseMeta,
+    mut receipt: CommandReceipt,
+) -> Result<String, ProblemDetails> {
+    if let Some(version) = receipt.data.get("schemaVersion") {
+        if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
+            return Err(aifina_bridges::sibling::deal::unsupported_schema_version(
+                format!("unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"),
+            ));
+        }
+        if receipt.idempotency_replayed {
+            return Err(receipt_mismatch(
+                "primary receipt cannot claim idempotencyReplayed=true",
+            ));
+        }
+        validate_and_sync_receipt_v2(&mut receipt)?;
+        meta.cmd_receipt_id = Some(receipt.cmd_receipt_id.to_string());
+        meta.policy_epoch = ctx.policy_epoch;
+        meta.idempotency_replayed = false;
+    } else {
+        let invoice = serde_json::from_value::<DocumentId>(receipt.data["invoiceId"].clone())
+            .map_err(aifina_bridges::sibling::unavailable)?;
+        receipt.data = json!({ "invoiceId": invoice });
+        meta.cmd_receipt_id = Some(receipt.cmd_receipt_id.to_string());
+        meta.policy_epoch = ctx.policy_epoch;
+        meta.idempotency_replayed = false;
+    }
+    let env = SuccessEnvelope {
+        data: receipt.data,
+        meta,
+    };
+    aifina_core::canonicalize_jcs_string(&env)
         .map_err(|e| receipt_mismatch(format!("failed to canonicalize receiptV2: {e}")))
 }
 

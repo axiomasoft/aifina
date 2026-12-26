@@ -745,7 +745,7 @@ pub(crate) fn receipt_response(
         if let Err(prob) = v2::validate_and_sync_receipt_v2(&mut receipt) {
             return jcs_problem_response(&prob);
         }
-        return command_response(ctx, receipt);
+        return emit_command_response(ctx, receipt, true);
     }
     let invoice = match serde_json::from_value::<aifina_core::DocumentId>(
         receipt.data["invoiceId"].clone(),
@@ -754,7 +754,7 @@ pub(crate) fn receipt_response(
         Err(e) => return jcs_problem_response(&aifina_bridges::sibling::unavailable(e)),
     };
     receipt.data = json!({"invoiceId":invoice});
-    command_response(ctx, receipt)
+    emit_command_response(ctx, receipt, false)
 }
 pub(crate) fn command_response(
     ctx: &TenantCtx,
@@ -768,6 +768,13 @@ pub(crate) fn command_response(
     if is_v2 && let Err(prob) = v2::validate_and_sync_receipt_v2(&mut receipt) {
         return jcs_problem_response(&prob);
     }
+    emit_command_response(ctx, receipt, is_v2)
+}
+fn emit_command_response(
+    ctx: &TenantCtx,
+    receipt: aifina_ports::CommandReceipt,
+    is_v2: bool,
+) -> Response {
     let status =
         StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let meta_replayed = if is_v2 {

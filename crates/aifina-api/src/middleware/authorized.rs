@@ -124,8 +124,19 @@ pub(super) async fn dispatch(
             ]);
         }
         let query_map = canonicalize_query_map(request.uri().query());
+        let is_sibling_deal_create = route_template == crate::routes::sibling_deals::PATH;
+        let is_sibling_v2 = is_sibling_deal_create
+            && ctx.parsed_body.get("schemaVersion").and_then(Value::as_str)
+                == Some(crate::routes::sibling_deals::v2::RECEIPT_SCHEMA_V2);
+        let fp_body_v2;
+        let fp_body = if is_sibling_v2 {
+            fp_body_v2 = crate::routes::sibling_deals::v2::fingerprint_body_v2(&ctx.parsed_body);
+            &fp_body_v2
+        } else {
+            &ctx.parsed_body
+        };
         let tuple = RequestTupleFingerprint {
-            b: &ctx.parsed_body,
+            b: fp_body,
             m: method.as_str(),
             o: tenant_ctx.org_id.as_str(),
             p: &route_template,
@@ -155,10 +166,7 @@ pub(super) async fn dispatch(
                     )
                     .with_instance(path)
                     .with_correlation_id(tenant_ctx.correlation_id.to_string());
-                    if route_template == crate::routes::sibling_deals::PATH
-                        && ctx.parsed_body.get("schemaVersion").and_then(Value::as_str)
-                            == Some(crate::routes::sibling_deals::v2::RECEIPT_SCHEMA_V2)
-                    {
+                    if is_sibling_v2 {
                         prob = prob.with_status(409);
                     }
                     return jcs_problem_response(&prob);
@@ -166,10 +174,13 @@ pub(super) async fn dispatch(
                 Ok(Some(rec)) if rec.status == "COMPLETED" => {
                     let status_u16 = u16::try_from(rec.status_code.unwrap_or(200)).unwrap_or(200);
                     let mut stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
-                    if route_template == crate::routes::sibling_deals::PATH {
+                    if is_sibling_deal_create {
                         stored_str =
-                            match crate::routes::sibling_deals::v2::rewrite_replayed_jcs_if_v2(
+                            match crate::routes::sibling_deals::v2::normalize_http_receipt_jcs_if_v2(
+                                tenant_ctx,
+                                status_u16,
                                 &stored_str,
+                                true,
                             ) {
                                 Ok(rewritten) => rewritten,
                                 Err(prob) => {
@@ -223,19 +234,17 @@ pub(super) async fn dispatch(
                     return resp;
                 }
             }
-        } else if route_template == crate::routes::sibling_deals::PATH {
-            if let Some(host) = state.sibling.sqlite.as_deref() {
-                let store = aifina_store_sqlite::adapters::sibling::deals::LocalDeals(
-                    host,
-                    now_secs.saturating_mul(1000),
-                );
-                match store.replay(tenant_ctx, &idemp_key, &fingerprint).await {
-                    Ok(Some(receipt)) => {
-                        return crate::routes::sibling_deals::receipt_response(tenant_ctx, receipt);
-                    }
-                    Err(p) => return jcs_problem_response(&p),
-                    Ok(None) => {}
+        } else if is_sibling_deal_create && let Some(host) = state.sibling.sqlite.as_deref() {
+            let store = aifina_store_sqlite::adapters::sibling::deals::LocalDeals(
+                host,
+                now_secs.saturating_mul(1000),
+            );
+            match store.replay(tenant_ctx, &idemp_key, &fingerprint).await {
+                Ok(Some(receipt)) => {
+                    return crate::routes::sibling_deals::receipt_response(tenant_ctx, receipt);
                 }
+                Err(p) => return jcs_problem_response(&p),
+                Ok(None) => {}
             }
             local_receipt = Some(crate::routes::sibling_deals::LocalReceipt {
                 key: idemp_key,
@@ -249,18 +258,43 @@ pub(super) async fn dispatch(
                 &fingerprint,
             ) {
                 Ok(ReplayProbeResult::FingerprintMismatch) => {
-                    let prob = ProblemDetails::from_code(
+                    let mut prob = ProblemDetails::from_code(
                         "aifina.idempotency.fingerprint_mismatch",
                         "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
                     )
                     .with_instance(path)
                     .with_correlation_id(tenant_ctx.correlation_id.to_string());
+                    if is_sibling_v2 {
+                        prob = prob.with_status(409);
+                    }
                     return jcs_problem_response(&prob);
                 }
                 Ok(ReplayProbeResult::CompletedReplay {
                     cmd_receipt_id: _,
-                    outcome,
+                    mut outcome,
                 }) => {
+                    if is_sibling_deal_create
+                        && let StoredReceiptOutcome::UnaryJson {
+                            status_code,
+                            ref mut cached_response_jcs,
+                        } = outcome
+                    {
+                        match crate::routes::sibling_deals::v2::normalize_http_receipt_jcs_if_v2(
+                            tenant_ctx,
+                            status_code,
+                            cached_response_jcs,
+                            true,
+                        ) {
+                            Ok(normalized) => *cached_response_jcs = normalized,
+                            Err(prob) => {
+                                return jcs_problem_response(
+                                    &prob
+                                        .with_instance(path)
+                                        .with_correlation_id(tenant_ctx.correlation_id.to_string()),
+                                );
+                            }
+                        }
+                    }
                     // Immediate verbatim replay BEFORE Barrier 7 KillSwitch/LicenseGate!
                     return build_replayed_response(
                         &state,
@@ -372,10 +406,28 @@ pub(super) async fn dispatch(
                 Ok(IdempotentClaimOutcome::AlreadyCompleted {
                     cmd_receipt_id: _,
                     status_code,
-                    cached_response_jcs,
+                    mut cached_response_jcs,
                     commit_wal_lsn,
                 }) => {
                     let status_u16 = u16::try_from(status_code).unwrap_or(200);
+                    if route_template == crate::routes::sibling_deals::PATH {
+                        cached_response_jcs =
+                            match crate::routes::sibling_deals::v2::normalize_http_receipt_jcs_if_v2(
+                                tenant_ctx,
+                                status_u16,
+                                &cached_response_jcs,
+                                true,
+                            ) {
+                                Ok(rewritten) => rewritten,
+                                Err(prob) => {
+                                    return jcs_problem_response(
+                                        &prob.with_instance(path).with_correlation_id(
+                                            tenant_ctx.correlation_id.to_string(),
+                                        ),
+                                    );
+                                }
+                            };
+                    }
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, cached_response_jcs);
                     reconcile(status_u16, &idemp_key);
                     return build_replayed_response(
@@ -402,12 +454,18 @@ pub(super) async fn dispatch(
                     );
                 }
                 Err(PgStoreError::IdempotencyPayloadMismatch) => {
-                    let prob = ProblemDetails::from_code(
+                    let mut prob = ProblemDetails::from_code(
                         "aifina.idempotency.fingerprint_mismatch",
                         "Idempotency-Key reused with different {b,m,o,p,q,r} request tuple",
                     )
                     .with_instance(path)
                     .with_correlation_id(tenant_ctx.correlation_id.to_string());
+                    if route_template == crate::routes::sibling_deals::PATH
+                        && ctx.parsed_body.get("schemaVersion").and_then(Value::as_str)
+                            == Some(crate::routes::sibling_deals::v2::RECEIPT_SCHEMA_V2)
+                    {
+                        prob = prob.with_status(409);
+                    }
                     return jcs_problem_response(&prob);
                 }
                 Err(PgStoreError::OrgRateLimited) => {

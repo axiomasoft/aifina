@@ -541,7 +541,9 @@ async fn z289_http_sqlite_attempt_endpoint_reads_v2_pending_legacy_and_missing()
     state.set_clock_override_epoch_secs(Some(NOW));
     state.sibling_verifying_keys = sibling_test_token(NOW, NOW + 45, |_| {}).1;
     let (basis, h4, k4, q4) = fixtures()?;
-    let k_pending = "attempt-pending-k4";
+    let k_pending_unbound = "attempt-pending-unbound";
+    let k_pending_bound = "attempt-pending-bound-k4";
+    let k_failed_bound = "attempt-failed-bound-k4";
     let k_legacy = "attempt-legacy-v1";
     let v2_json = canonicalize_jcs_string(&json!({
         "schemaVersion": "2.0",
@@ -555,6 +557,10 @@ async fn z289_http_sqlite_attempt_endpoint_reads_v2_pending_legacy_and_missing()
         "cmdReceiptId": q4.to_string(),
         "idempotencyReplayed": false,
     }))?;
+    let pending_bound_json = canonicalize_jcs_string(&json!({
+        "dealId": DEAL_A,
+        "basisKeySha256": basis,
+    }))?;
     let tx = host.begin_immediate_write().await?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','COMPLETED',201,?5)",
@@ -562,7 +568,15 @@ async fn z289_http_sqlite_attempt_endpoint_reads_v2_pending_legacy_and_missing()
     )?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','IN_PROGRESS',NULL,NULL)",
-        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending],
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending_unbound],
+    )?;
+    tx.conn()?.execute(
+        "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','IN_PROGRESS',NULL,?5)",
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_pending_bound, pending_bound_json],
+    )?;
+    tx.conn()?.execute(
+        "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','AMBIGUOUS',500,?5)",
+        aifina_store_sqlite::rusqlite::params![ORG_A, CommandReceiptId::generate().to_string(), NOW, k_failed_bound, pending_bound_json],
     )?;
     tx.conn()?.execute(
         "INSERT INTO cmd_receipt(org_id,id,created_at,updated_at,command_type,idempotency_key,payload_sha256,status,status_code,result_json) VALUES(?1,?2,?3,?3,'sibling.deal.create_invoice',?4,'h','COMPLETED',201,?5)",
@@ -604,10 +618,42 @@ async fn z289_http_sqlite_attempt_endpoint_reads_v2_pending_legacy_and_missing()
     assert_eq!(b["data"]["cmdReceiptId"], json!(q4.to_string()));
     assert_eq!(b["data"]["retryAllowed"], json!(false));
 
-    let (s_pend, b_pend) = call(DEAL_A, k_pending, &qs, "c49b-2").await?;
+    // Unbound IN_PROGRESS row (no stored dealId) MUST fail closed with hidden 404, never echoing caller D (C49B-B1).
+    for (deal, jti) in [(DEAL_A, "c49b-2a"), (DEAL_B, "c49b-2b")] {
+        let (s_u, b_u) = call(deal, k_pending_unbound, &qs, jti).await?;
+        assert_eq!(s_u, 404, "unbound IN_PROGRESS for {deal}: {b_u}");
+        assert_eq!(b_u["code"], json!("aifina.resource.not_found"));
+        assert!(
+            b_u["hint"]
+                .as_str()
+                .unwrap_or("")
+                .contains("\"retryAllowed\":false")
+        );
+    }
+
+    // Bound IN_PROGRESS row: owning DEAL_A sees 202 pending, spoofed DEAL_B gets hidden 404 (C49B-B1).
+    let (s_pend, b_pend) = call(DEAL_A, k_pending_bound, &qs, "c49b-2c").await?;
     assert_eq!(s_pend, 202, "{b_pend}");
     assert_eq!(b_pend["data"]["outcome"], json!("pending"));
     assert_eq!(b_pend["data"]["retryAllowed"], json!(false));
+    let (s_spoof_pend, b_spoof_pend) = call(DEAL_B, k_pending_bound, &qs, "c49b-2d").await?;
+    assert_eq!(s_spoof_pend, 404, "{b_spoof_pend}");
+    assert_eq!(b_spoof_pend["code"], json!("aifina.resource.not_found"));
+    assert!(
+        b_spoof_pend["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("\"retryAllowed\":false")
+    );
+
+    // Non-IN_PROGRESS non-COMPLETED row (FAILED): owning DEAL_A sees 202 unknown, spoofed DEAL_B gets 404.
+    let (s_fail, b_fail) = call(DEAL_A, k_failed_bound, &qs, "c49b-2e").await?;
+    assert_eq!(s_fail, 202, "{b_fail}");
+    assert_eq!(b_fail["data"]["outcome"], json!("unknown"));
+    assert_eq!(b_fail["data"]["retryAllowed"], json!(false));
+    let (s_spoof_fail, b_spoof_fail) = call(DEAL_B, k_failed_bound, &qs, "c49b-2f").await?;
+    assert_eq!(s_spoof_fail, 404, "{b_spoof_fail}");
+    assert_eq!(b_spoof_fail["code"], json!("aifina.resource.not_found"));
 
     let (s_leg, b_leg) = call(DEAL_A, k_legacy, &qs, "c49b-3").await?;
     assert_eq!(s_leg, 503, "{b_leg}");

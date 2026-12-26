@@ -201,41 +201,45 @@ where
         )
         .await;
 
-        if let Err(prob) = bus_res {
-            let is_fenced = aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
-            if !is_fenced && bridge.take_committed().is_none() {
-                let _ = router
-                    .release_idempotency_lease_tx1(
-                        &pctx.tenant_ctx,
-                        &state.admission_control,
-                        pctx.held_shared_pod_permit,
-                        &claim.idempotency_key,
-                        &claim.lease_token,
-                    )
-                    .await;
+        let bus_receipt = match bus_res {
+            Ok(receipt) => receipt,
+            Err(prob) => {
+                let is_fenced =
+                    aifina_core::is_problem_code(&prob.code, "aifina.sys.placement_fenced");
+                if !is_fenced && bridge.take_committed().is_none() {
+                    let _ = router
+                        .release_idempotency_lease_tx1(
+                            &pctx.tenant_ctx,
+                            &state.admission_control,
+                            pctx.held_shared_pod_permit,
+                            &claim.idempotency_key,
+                            &claim.lease_token,
+                        )
+                        .await;
+                }
+                let retry_after =
+                    if aifina_core::is_problem_code(&prob.code, "aifina.infra.rate_limited") {
+                        Some(1)
+                    } else if aifina_core::is_problem_code(
+                        &prob.code,
+                        "aifina.idempotency.command_in_progress",
+                    ) {
+                        Some(crate::idempotency::IN_PROGRESS_RETRY_AFTER_SECONDS)
+                    } else {
+                        None
+                    };
+                let mut resp = jcs_problem_response_with_headers(&prob, retry_after, None);
+                if is_fenced {
+                    resp.extensions_mut().insert(FencedRetryableHint {
+                        org_id: pctx.tenant_ctx.org_id.to_string(),
+                        tenant_ctx: Some(pctx.tenant_ctx),
+                        preserved_claim: Some(claim),
+                        held_shared_pod_permit: pctx.held_shared_pod_permit,
+                    });
+                }
+                return resp;
             }
-            let retry_after =
-                if aifina_core::is_problem_code(&prob.code, "aifina.infra.rate_limited") {
-                    Some(1)
-                } else if aifina_core::is_problem_code(
-                    &prob.code,
-                    "aifina.idempotency.command_in_progress",
-                ) {
-                    Some(crate::idempotency::IN_PROGRESS_RETRY_AFTER_SECONDS)
-                } else {
-                    None
-                };
-            let mut resp = jcs_problem_response_with_headers(&prob, retry_after, None);
-            if is_fenced {
-                resp.extensions_mut().insert(FencedRetryableHint {
-                    org_id: pctx.tenant_ctx.org_id.to_string(),
-                    tenant_ctx: Some(pctx.tenant_ctx),
-                    preserved_claim: Some(claim),
-                    held_shared_pod_permit: pctx.held_shared_pod_permit,
-                });
-            }
-            return resp;
-        }
+        };
 
         let is_journal = aifina_ledger::adapters::journal::ability(logical_cmd).is_some()
             || aifina_ledger::adapters::settlement::ability(logical_cmd).is_some()
@@ -263,7 +267,24 @@ where
                     })
                     .or(object_id);
             }
-            frozen_jcs = committed.body_jcs;
+            if logical_cmd == aifina_bridges::sibling::deal::CREATE {
+                frozen_jcs =
+                    match crate::routes::sibling_deals::v2::normalize_http_receipt_jcs_if_v2(
+                        &pctx.tenant_ctx,
+                        success_status.as_u16(),
+                        &committed.body_jcs,
+                        false,
+                    ) {
+                        Ok(normalized) => normalized,
+                        Err(prob) => {
+                            tx_guard.disarm();
+                            drop(tx_guard);
+                            return jcs_problem_response(&prob);
+                        }
+                    };
+            } else {
+                frozen_jcs = committed.body_jcs;
+            }
             committed.wal_lsn
         } else {
             if logical_cmd == aifina_store_sqlite::adapters::finbridge::service::WAKEUP {
@@ -283,6 +304,28 @@ where
                     )
                     .with_status(503),
                 );
+            }
+            if logical_cmd == aifina_bridges::sibling::deal::CREATE {
+                frozen_jcs =
+                    match crate::routes::sibling_deals::v2::prepare_command_receipt_envelope_jcs(
+                        &pctx.tenant_ctx,
+                        orig_env.meta.clone(),
+                        bus_receipt,
+                    ) {
+                        Ok(s) => s,
+                        Err(prob) => {
+                            let _ = router
+                                .release_idempotency_lease_tx1(
+                                    &pctx.tenant_ctx,
+                                    &state.admission_control,
+                                    pctx.held_shared_pod_permit,
+                                    &claim.idempotency_key,
+                                    &claim.lease_token,
+                                )
+                                .await;
+                            return jcs_problem_response(&prob);
+                        }
+                    };
             }
             let payload_jcs = match canonicalize_jcs_string(&pctx.parsed_body) {
                 Ok(s) => s,
@@ -407,7 +450,24 @@ where
             .with_status(503),
         );
     }
-    let (frozen_jcs, object_id) = if logical_cmd == aifina_docs::storage::POST
+    let (frozen_jcs, object_id) = if logical_cmd == aifina_bridges::sibling::deal::CREATE {
+        let updated_object_id = receipt
+            .data
+            .get("invoiceId")
+            .or_else(|| receipt.data.get("aggregateId"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or(object_id);
+        let raw = match crate::routes::sibling_deals::v2::prepare_command_receipt_envelope_jcs(
+            &pctx.tenant_ctx,
+            orig_env.meta,
+            receipt,
+        ) {
+            Ok(raw) => raw,
+            Err(prob) => return jcs_problem_response(&prob),
+        };
+        (raw, updated_object_id)
+    } else if logical_cmd == aifina_docs::storage::POST
         || logical_cmd == "ledger.month_close.run"
         || aifina_migration::opening::command(logical_cmd)
         || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
@@ -431,7 +491,8 @@ where
                 | aifina_treasury::adapters::bank::statement::CATEGORIZE
                 | aifina_treasury::statement_import::STAGE_FILE_COMMAND
                 | aifina_treasury::statement_import::ACCEPT_COMMAND
-        ) {
+        )
+    {
         let updated_object_id = receipt
             .data
             .get("closeRunId")

@@ -564,7 +564,6 @@ pub(crate) async fn read_sqlite_attempt(
     filters: &Value,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     let org = ctx.org_id.as_str().to_owned();
-    let deal_uuid = filters["dealUuid"].as_str().unwrap_or_default().to_owned();
     let attempt_key = filters["attemptKey"]
         .as_str()
         .unwrap_or_default()
@@ -602,12 +601,37 @@ pub(crate) async fn read_sqlite_attempt(
         ));
     }
     if status != "COMPLETED" {
+        // Never echo caller-supplied dealUuid: require a stored dealId binding or fail closed
+        // with uniform 404 so a foreign IN_PROGRESS attempt is never disclosed (C49B-B1).
+        let Some(stored) = raw_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        else {
+            return Err(deal::hidden());
+        };
+        let payload = stored
+            .get("data")
+            .filter(|v| v.is_object())
+            .unwrap_or(&stored);
+        let Some(stored_deal_id) = payload
+            .get("dealId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return Err(deal::hidden());
+        };
+        let outcome = if status == "IN_PROGRESS" {
+            "pending"
+        } else {
+            "unknown"
+        };
         return Ok(aifina_ports::QueryPage {
             data: json!({
-                "outcome": "pending",
+                "outcome": outcome,
                 "orgId": ctx.org_id.as_str(),
-                "dealId": deal_uuid,
+                "dealId": stored_deal_id,
                 "attemptKey": filters["attemptKey"],
+                "basisKeySha256": payload.get("basisKeySha256").cloned().unwrap_or(Value::Null),
             }),
             next_cursor: None,
         });

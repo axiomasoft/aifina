@@ -525,3 +525,326 @@ async fn z291_http_sqlite_replay_and_body_conflict_preserve_single_draft_and_rec
     tx.commit()?;
     Ok(())
 }
+
+/// Explicit local `CommandBus` substitute simulating C48b v2 receipt responses on the non-SQLite
+/// HTTP path (`sqlite == None`) so `C49A-B1` and `C49A-B2` are verified through `build_router`.
+struct StubDealV2CommandBus {
+    receipt: std::sync::Mutex<Option<CommandReceipt>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl StubDealV2CommandBus {
+    fn new(receipt: CommandReceipt) -> Self {
+        Self {
+            receipt: std::sync::Mutex::new(Some(receipt)),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl aifina_ports::CommandBus for StubDealV2CommandBus {
+    fn dispatch<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        cmd: aifina_ports::CommandEnvelope,
+    ) -> aifina_ports::BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert_eq!(cmd.command_key, aifina_bridges::sibling::deal::CREATE);
+        let res = self
+            .receipt
+            .lock()
+            .map_err(|_| receipt_mismatch("stub lock poisoned"))
+            .and_then(|g| {
+                g.clone()
+                    .ok_or_else(|| receipt_mismatch("stub receipt missing"))
+            });
+        Box::pin(async move { res })
+    }
+}
+
+struct NoopSemanticQuery;
+impl aifina_ports::SemanticQuery for NoopSemanticQuery {
+    fn execute<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        _q: aifina_ports::QueryRequest,
+    ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
+        Box::pin(async { Err(aifina_bridges::sibling::unavailable("unused in POST test")) })
+    }
+}
+
+/// Builds an Axum router mounting the real `authorized::dispatch` middleware and
+/// `sibling_deals::create` handler with `sqlite == None` and `placement_router == None`.
+/// Authn Barrier 3 (`X-Sibling-Token` -> `state.admit`) is bypassed explicitly because
+/// `production/sibling.rs` requires PG or SQLite for external identity resolution;
+/// all Barriers 6..9 (fingerprint, replay probe, lease claim, `CommandBus`, `receiptV2`
+/// validation, and idempotency commit) run verbatim.
+fn non_sqlite_v2_app(
+    bus: Arc<dyn aifina_ports::CommandBus>,
+) -> TestResult<(axum::Router, Arc<ApiState>)> {
+    let state = ApiState::with_inner_cqrs(
+        ApiConfig::default(),
+        bus,
+        Arc::new(NoopSemanticQuery),
+        Default::default(),
+    );
+    state.set_clock_override_epoch_secs(Some(NOW));
+    state.authz.grant_role(
+        UserRoleAssignment {
+            id: "grant-c49a-non-sqlite".into(),
+            org_id: OrgId::parse(ORG)?,
+            user_id: USER.into(),
+            role_id: "builtin.chief_accountant".into(),
+            valid_from_secs: 0,
+            valid_to_secs: None,
+            granted_by: "owner".into(),
+            grant_reason: "c49a".into(),
+        },
+        SodGovernanceMode::SoloFasttrack,
+    )?;
+    state.authz.with_lock(|s| {
+        s.direction_scopes
+            .insert((ORG.into(), USER.into()), vec![DIR.into()]);
+        Ok(())
+    })?;
+    let state = Arc::new(state);
+    let mw_state = Arc::clone(&state);
+    let app = axum::Router::new()
+        .route(
+            crate::routes::sibling_deals::PATH,
+            axum::routing::post(crate::routes::sibling_deals::create),
+        )
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let st = Arc::clone(&mw_state);
+                async move {
+                    let (parts, body) = req.into_parts();
+                    let bytes = match to_bytes(body, 1 << 20).await {
+                        Ok(b) => b,
+                        Err(_) => {
+                            return crate::wire::jcs_problem_response(&receipt_mismatch(
+                                "failed to read test body",
+                            ));
+                        }
+                    };
+                    let parsed_body: Value = if bytes.is_empty() {
+                        Value::Null
+                    } else {
+                        match serde_json::from_slice(&bytes) {
+                            Ok(v) => v,
+                            Err(_) => {
+                                return crate::wire::jcs_problem_response(&receipt_mismatch(
+                                    "invalid test json body",
+                                ));
+                            }
+                        }
+                    };
+                    let ctx = match ctx_with_epoch(7) {
+                        Ok(c) => c,
+                        Err(_) => {
+                            return crate::wire::jcs_problem_response(&receipt_mismatch(
+                                "failed to construct test ctx",
+                            ));
+                        }
+                    };
+                    let rls_prologue = match crate::build_validated_8guc_prologue(&ctx, false, 1) {
+                        Ok(p) => p,
+                        Err(e) => return crate::wire::jcs_problem_response(&e),
+                    };
+                    let pctx = crate::middleware::PipelineRequestContext {
+                        tenant_ctx: ctx,
+                        rls_prologue,
+                        parsed_body,
+                        traceparent: String::new(),
+                        idempotency_claim: None,
+                        human_actor_proof: None,
+                        held_shared_pod_permit: false,
+                        partner_binding: None,
+                        partner_context: None,
+                        distributed_epochs: None,
+                    };
+                    let rebuilt = axum::extract::Request::from_parts(parts, Body::from(bytes));
+                    crate::middleware::dispatch_authorized_for_test(
+                        st,
+                        rebuilt,
+                        next,
+                        pctx,
+                        crate::routes::sibling_deals::PATH.to_owned(),
+                        None,
+                        NOW,
+                    )
+                    .await
+                }
+            },
+        ))
+        .with_state(Arc::clone(&state));
+    Ok((app, state))
+}
+
+fn v2_request_body(
+    basis: &str,
+    k4: &str,
+    digest: &str,
+    line2_minor: &str,
+    gross_minor: &str,
+    event_id: &str,
+) -> Value {
+    json!({
+        "schemaVersion": "2.0",
+        "eventId": event_id,
+        "basisKeySha256": basis,
+        "attempt": {
+            "operation": "commerce.invoice.create_draft",
+            "snapshotRevision": 4,
+            "attemptKey": k4,
+            "bodyDigestSha256": digest,
+            "leaderMode": "event",
+        },
+        "document": {
+            "dealId": DEAL,
+            "directionId": DIR,
+            "lines": [
+                {"minor": "10000", "currency": "RUB"},
+                {"minor": line2_minor, "currency": "RUB"},
+            ],
+            "totals": {
+                "gross": {"minor": gross_minor, "currency": "RUB"},
+                "vat": {"minor": "0", "currency": "RUB"},
+            },
+        },
+    })
+}
+
+async fn send_v2_http(
+    app: &axum::Router,
+    k4: &str,
+    body: &Value,
+    jti: &str,
+) -> TestResult<(u16, Option<String>, Value)> {
+    let (tok, _) = sibling_test_token(NOW, NOW + 45, |c| {
+        c["active_role_id"] = json!("role_chief_accountant");
+        c["jti"] = json!(jti);
+    });
+    let path = crate::routes::sibling_deals::PATH.replace("{dealUuid}", DEAL);
+    let bytes = aifina_core::canonicalize_jcs_bytes(body)?;
+    let req = Request::post(path)
+        .header("X-Sibling-Token", tok)
+        .header("Idempotency-Key", k4)
+        .header("Content-Type", "application/json")
+        .body(Body::from(bytes))?;
+    let resp = app.clone().oneshot(req).await?;
+    read_response(resp).await
+}
+
+#[tokio::test]
+async fn z288_non_sqlite_http_v2_primary_replay_new_event_id_and_conflict() -> TestResult {
+    let (basis, digest, k4) = basis_and_digest("X", "P3", 4, "24050", "34050")?;
+    let (_, altered_digest, _) = basis_and_digest("X", "P3", 4, "23550", "33550")?;
+    let q4 = CommandReceiptId::generate();
+    let bus = Arc::new(StubDealV2CommandBus::new(CommandReceipt {
+        cmd_receipt_id: q4.clone(),
+        status_code: 201,
+        idempotency_replayed: false,
+        data: receipt_v2_data(&basis, &k4, &digest, DOC_P3, &q4, false),
+    }));
+    let (app, state) = non_sqlite_v2_app(bus.clone())?;
+    assert!(state.sibling.sqlite.is_none());
+
+    // Primary v2 write through non-SQLite router: 201, false/false/false, all 10 fields.
+    let body_ev1 = v2_request_body(&basis, &k4, &digest, "24050", "34050", "evt_z288_001");
+    let (s1, h1, b1) = send_v2_http(&app, &k4, &body_ev1, "jti-v2-1").await?;
+    assert_eq!(s1, 201, "{b1}");
+    assert_eq!(h1.as_deref(), Some("false"));
+    assert_eq!(b1["meta"]["idempotencyReplayed"], json!(false));
+    assert_eq!(b1["data"]["idempotencyReplayed"], json!(false));
+    assert_eq!(b1["data"]["schemaVersion"], json!("2.0"));
+    assert_eq!(b1["data"]["basisKeySha256"], json!(basis));
+    assert_eq!(b1["data"]["dealId"], json!(DEAL));
+    assert_eq!(b1["data"]["attemptKey"], json!(k4));
+    assert_eq!(b1["data"]["bodyDigestSha256"], json!(digest));
+    assert_eq!(b1["data"]["state"], json!("DRAFT"));
+    assert_eq!(b1["data"]["documentVersion"], json!(1));
+    assert_eq!(b1["data"]["invoiceId"], json!(DOC_P3));
+    assert_eq!(b1["data"]["cmdReceiptId"], json!(q4.to_string()));
+    assert_eq!(b1["meta"]["cmdReceiptId"], json!(q4.to_string()));
+    assert_eq!(
+        b1["data"].as_object().map(serde_json::Map::len),
+        Some(RECEIPT_V2_FIELDS.len())
+    );
+    assert_eq!(bus.calls(), 1);
+
+    // Z288 replay: SAME k4/B/h4/document, DIFFERENT eventId and FRESH jti -> 201, true/true/true,
+    // exact same d & q4, and CommandBus is NOT called a second time.
+    let body_ev2 = v2_request_body(&basis, &k4, &digest, "24050", "34050", "evt_z288_002");
+    let (s2, h2, b2) = send_v2_http(&app, &k4, &body_ev2, "jti-v2-2").await?;
+    assert_eq!(s2, 201, "{b2}");
+    assert_eq!(h2.as_deref(), Some("true"));
+    assert_eq!(b2["meta"]["idempotencyReplayed"], json!(true));
+    assert_eq!(b2["data"]["idempotencyReplayed"], json!(true));
+    assert_eq!(b2["data"]["invoiceId"], json!(DOC_P3));
+    assert_eq!(b2["data"]["cmdReceiptId"], json!(q4.to_string()));
+    assert_eq!(b2["meta"]["cmdReceiptId"], json!(q4.to_string()));
+    assert_eq!(bus.calls(), 1);
+
+    // Z291 conflict: mutate line 2 (24050 -> 23550, total 34050 -> 33550) -> 409 mismatch.
+    let body_conflict = v2_request_body(
+        &basis,
+        &k4,
+        &altered_digest,
+        "23550",
+        "33550",
+        "evt_z288_003",
+    );
+    let (s3, _, b3) = send_v2_http(&app, &k4, &body_conflict, "jti-v2-3").await?;
+    assert_eq!(s3, 409, "{b3}");
+    assert_eq!(b3["code"], json!("aifina.idempotency.fingerprint_mismatch"));
+    assert_eq!(bus.calls(), 1);
+
+    // Also verify normalize_http_receipt_jcs_if_v2 wraps bare C48b receiptV2 into SuccessEnvelope.
+    let ctx = ctx_with_epoch(7)?;
+    let bare = canonicalize_jcs_string(&receipt_v2_data(&basis, &k4, &digest, DOC_P3, &q4, false))?;
+    let wrapped_primary: Value =
+        serde_json::from_str(&normalize_http_receipt_jcs_if_v2(&ctx, 201, &bare, false)?)?;
+    assert_eq!(wrapped_primary["meta"]["idempotencyReplayed"], json!(false));
+    assert_eq!(wrapped_primary["data"]["idempotencyReplayed"], json!(false));
+    assert_eq!(wrapped_primary["data"]["invoiceId"], json!(DOC_P3));
+    assert_eq!(
+        wrapped_primary["meta"]["cmdReceiptId"],
+        json!(q4.to_string())
+    );
+    let wrapped_replay: Value =
+        serde_json::from_str(&normalize_http_receipt_jcs_if_v2(&ctx, 201, &bare, true)?)?;
+    assert_eq!(wrapped_replay["meta"]["idempotencyReplayed"], json!(true));
+    assert_eq!(wrapped_replay["data"]["idempotencyReplayed"], json!(true));
+    assert_eq!(wrapped_replay["data"]["invoiceId"], json!(DOC_P3));
+    assert_eq!(
+        wrapped_replay["meta"]["cmdReceiptId"],
+        json!(q4.to_string())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn z291_non_sqlite_http_v2_corrupted_receipt_returns_409() -> TestResult {
+    let (basis, digest, k4) = basis_and_digest("X", "P3", 4, "24050", "34050")?;
+    let q4 = CommandReceiptId::generate();
+    let other_q4 = CommandReceiptId::generate();
+    let mut bad_data = receipt_v2_data(&basis, &k4, &digest, DOC_P3, &other_q4, false);
+    bad_data["unexpected"] = json!("leak");
+    let bus = Arc::new(StubDealV2CommandBus::new(CommandReceipt {
+        cmd_receipt_id: q4,
+        status_code: 201,
+        idempotency_replayed: false,
+        data: bad_data,
+    }));
+    let (app, _state) = non_sqlite_v2_app(bus)?;
+    let body = v2_request_body(&basis, &k4, &digest, "24050", "34050", "evt_bad_001");
+    let (status, _, resp_body) = send_v2_http(&app, &k4, &body, "jti-bad-1").await?;
+    assert_eq!(status, 409, "{resp_body}");
+    assert_eq!(resp_body["code"], json!("aifina.sibling.receipt_mismatch"));
+    Ok(())
+}
