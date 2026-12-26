@@ -597,4 +597,444 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
       oldApp.unmount();
     }
   });
+
+  it('L15-01: late search/refresh responses and posted journalEntryId never reappear after 403', async () => {
+    const upd184 = makeUpd184();
+    const act42 = makeAct42();
+    let resolveDelayedSearch!: (items: Array<{id: string; label: string}>) => void;
+    let resolveDelayedRefresh!: (page: Page) => void;
+    let searchMode: 'delay' | 'ok' | '403' = 'delay';
+    let screenMode: 'delay' | '403' | 'ok' = '403';
+
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => {
+        if (screenMode === '403') throw await problem(403, 'aifina.auth.permission_denied', false, 'req-l1501-403');
+        if (screenMode === 'delay') return new Promise<Page>(resolve => { resolveDelayedRefresh = resolve; });
+        return makePage({drafts: [upd184]});
+      },
+      search: async () => {
+        if (searchMode === '403') throw await problem(403, 'aifina.auth.permission_denied', false, 'req-l1501-s403');
+        if (searchMode === 'ok') return [{id: DOC_UPD_184, label: 'УПД №184'}];
+        return new Promise(resolve => { resolveDelayedSearch = resolve; });
+      },
+      post: async () => { throw new TypeError('Network dropped'); },
+      reconcilePost: async () => ({outcome: 'posted', cmdReceiptId: CMD_184, journalEntryId: JRN_184}),
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makePage({drafts: [upd184], queueCount: 1}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      // Order 1: start search, then refresh fails with 403, then late search resolves.
+      const filterInput = host.querySelector<HTMLInputElement>('[data-af-queue-filter]')!;
+      filterInput.value = 'Акт';
+      filterInput.dispatchEvent(new Event('input'));
+      await nextTick();
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      resolveDelayedSearch([{id: DOC_ACT_42, label: 'Акт №42'}]);
+      await nextTick();
+      await Promise.resolve();
+      expect(host.querySelector('[data-af-doc-queue]')).toBeNull();
+      expect(host.textContent).not.toContain('Акт №42');
+
+      // Re-confirm access via refresh -> queue returns.
+      screenMode = 'ok';
+      searchMode = 'ok';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeTruthy();
+        expect(host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')?.disabled).toBe(false);
+      });
+
+      // Order 2: start refresh (delayed), then search fails with 403, then late refresh resolves.
+      screenMode = 'delay';
+      searchMode = '403';
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(typeof resolveDelayedRefresh).toBe('function'));
+      const filterInput2 = host.querySelector<HTMLInputElement>('[data-af-queue-filter]')!;
+      filterInput2.value = '184';
+      filterInput2.dispatchEvent(new Event('input'));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      resolveDelayedRefresh(makePage({drafts: [act42], queueCount: 1}));
+      await nextTick();
+      await Promise.resolve();
+      expect(host.querySelector('[data-af-doc-queue]')).toBeNull();
+      expect(host.textContent).not.toContain('Акт №42');
+    } finally {
+      app.unmount();
+    }
+
+    // Reconciled posted journalEntryId must be hidden after 403.
+    let refreshDenied = false;
+    const apiPosted: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => {
+        if (refreshDenied) throw await problem(403, 'aifina.auth.permission_denied', false, 'req-jrn-403');
+        return makePage({drafts: []});
+      },
+      search: async () => [],
+      post: async () => { throw new TypeError('Network dropped'); },
+      reconcilePost: async () => ({outcome: 'posted', cmdReceiptId: CMD_184, journalEntryId: JRN_184}),
+    };
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(DetailSplitDocWorkbench, {
+      page: makePage({drafts: [upd184]}),
+      api: apiPosted,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app2.mount(host2);
+    try {
+      ([...host2.querySelectorAll('button')].find(b => b.textContent === 'Post document') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-attempt-state="uncertain"]')).toBeTruthy());
+      ([...host2.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
+      expect(host2.textContent).toContain(JRN_184);
+
+      refreshDenied = true;
+      host2.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      expect(host2.textContent).not.toContain(JRN_184);
+      expect(host2.querySelector('[data-af-attempts-hidden="1"]')).toBeTruthy();
+    } finally {
+      app2.unmount();
+    }
+  });
+
+  it('L15-02: AfPersonaShell deep-link to missing doc reloads base queue and filter without auto-substituting neighbor or faking emptiness', async () => {
+    const doc185 = makeUpd184();
+    doc185.id = 'doc_01J00000000000000000000185';
+    doc185.number = '№185';
+    const act42 = makeAct42();
+
+    // Case 1: neighbor returned on positional slice for missing DOC_UPD_184.
+    window.history.replaceState(null, '', `/?doc=${DOC_UPD_184}&filter=185`);
+    const calls1: string[] = [];
+    const search1 = vi.fn(async () => [{id: doc185.id, label: 'УПД №185'}]);
+    const api1: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async (_key, after = '') => {
+        calls1.push(after);
+        if (after === '=' + DOC_UPD_184) return makePage({drafts: [doc185], queueCount: 2});
+        return makePage({drafts: [act42, doc185], queueCount: 2});
+      },
+      search: search1,
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    const host1 = document.createElement('div');
+    document.body.append(host1);
+    const app1 = createApp(AfPersonaShell, {api: api1, orgId: ORG_A});
+    app1.mount(host1);
+    try {
+      await vi.waitFor(() => expect(host1.querySelector('[data-af-doc-queue]')).toBeTruthy());
+      await vi.waitFor(() => expect(search1).toHaveBeenCalledWith('185'));
+      expect(calls1).toEqual(['=' + DOC_UPD_184, '']);
+      expect(host1.textContent).toContain('не найден в доступной очереди');
+      expect(host1.querySelector('[data-af-detail-pane]')).toBeNull();
+      expect(host1.querySelector(`[data-af-queue-row="${doc185.id}"]`)).toBeTruthy();
+    } finally {
+      app1.unmount();
+    }
+
+    // Case 2: empty positional slice while ACT_42 exists at start of queue.
+    window.history.replaceState(null, '', `/?doc=${DOC_UPD_184}`);
+    const calls2: string[] = [];
+    const api2: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async (_key, after = '') => {
+        calls2.push(after);
+        if (after === '=' + DOC_UPD_184) return makePage({drafts: [], queueEmptyConfirmed: true});
+        return makePage({drafts: [act42], queueCount: 1});
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(AfPersonaShell, {api: api2, orgId: ORG_A});
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-doc-queue]')).toBeTruthy());
+      expect(calls2).toEqual(['=' + DOC_UPD_184, '']);
+      expect(host2.querySelector('[data-af-create-receipt]')).toBeNull();
+      expect(host2.querySelector('[data-af-detail-pane]')).toBeNull();
+      expect(host2.querySelector(`[data-af-queue-row="${DOC_ACT_42}"]`)).toBeTruthy();
+    } finally {
+      app2.unmount();
+    }
+  });
+
+  it('L15-03: refresh keeps open document located beyond page 1 and reports disappearance only when positional check confirms removal', async () => {
+    const upd184 = makeUpd184();
+    const page1Docs: Draft[] = [1, 2, 3].map(i => ({
+      ...makeAct42(),
+      id: `doc_01J0000000000000000000000${i}`,
+      cmdId: `cmd_01J0000000000000000000000${i}`,
+      number: `№${i}`,
+    }));
+    let updExists = true;
+    const screen = vi.fn(async (_key: string, after = '') => {
+      if (after === '=' + DOC_UPD_184) {
+        return makePage({drafts: updExists ? [upd184] : [], queueCount: updExists ? 4 : 3});
+      }
+      return makePage({drafts: page1Docs, queueCount: updExists ? 4 : 3});
+    });
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen,
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makePage({drafts: [upd184], queueCount: 4}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      expect(host.querySelector(`[data-af-detail-pane="${DOC_UPD_184}"]`)).toBeTruthy();
+
+      // Still exists beyond page 1 -> stays open with no missing notice.
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(screen).toHaveBeenCalledTimes(2));
+      await nextTick();
+      expect(host.querySelector(`[data-af-detail-pane="${DOC_UPD_184}"]`)).toBeTruthy();
+      expect(host.querySelector('[data-af-doc-missing]')).toBeNull();
+
+      // Actually deleted -> closes detail, shows missing notice, does NOT auto-open page1Docs[0].
+      updExists = false;
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(screen).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-doc-missing]')).toBeTruthy());
+      expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+      expect(host.querySelector(`[data-af-queue-row="${page1Docs[0]!.id}"]`)).toBeTruthy();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('L15-04: history Back returns to list with highlight, 503 retry preserves pushState, and Back aborts delayed Forward', async () => {
+    const upd184 = makeUpd184();
+    const act42 = makeAct42();
+    let mode: 'ok' | '503' | 'delay' = 'ok';
+    let resolveDelayed!: (p: Page) => void;
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async (_key, after = '') => {
+        if (after === '=' + DOC_UPD_184) {
+          if (mode === '503') throw await problem(503, 'aifina.infra.upstream_unavailable', true, 'req-503-open');
+          if (mode === 'delay') return new Promise<Page>(resolve => { resolveDelayed = resolve; });
+          return makePage({drafts: [upd184], queueCount: 2, attentionCount: 2});
+        }
+        return makePage({drafts: [act42, upd184], queueCount: 2, attentionCount: 2});
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeTruthy());
+
+      // 1) Open УПД №184, then Back -> returns to list with УПД №184 highlighted (NOT Акт №42 opened).
+      host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_UPD_184}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-detail-pane="${DOC_UPD_184}"]`)).toBeTruthy());
+      const detailUrl = window.location.href;
+      expect(pushSpy.mock.calls.some(c => String(c[2] ?? '').includes(`doc=${DOC_UPD_184}`))).toBe(true);
+
+      window.history.replaceState(null, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      await nextTick();
+      expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+      expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)?.getAttribute('data-af-highlighted')).toBe('true');
+
+      // 2) Open fails with 503, then Retry succeeds -> pushState MUST fire on retry.
+      pushSpy.mockClear();
+      mode = '503';
+      host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_UPD_184}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error]')).toBeTruthy());
+      expect(pushSpy).not.toHaveBeenCalled();
+
+      mode = 'ok';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-detail-pane="${DOC_UPD_184}"]`)).toBeTruthy());
+      expect(pushSpy.mock.calls.some(c => String(c[2] ?? '').includes(`doc=${DOC_UPD_184}`))).toBe(true);
+
+      // 3) Back, then delayed Forward, then Back BEFORE delayed response resolves -> late response MUST NOT reopen doc.
+      window.history.replaceState(null, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+
+      mode = 'delay';
+      window.history.replaceState(null, '', detailUrl);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+
+      window.history.replaceState(null, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      resolveDelayed(makePage({drafts: [upd184], queueCount: 2}));
+      await nextTick();
+      await Promise.resolve();
+      expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('L15-05: unsaved draft stays resumable after new doc arrives and role switch offers stay/save/keep/discard without leaking', async () => {
+    const act42 = makeAct42();
+    let hasDocs = false;
+    const ownerPage: Page = {
+      orgId: ORG_A,
+      orgTitle: 'ООО «Север»',
+      period: '2026-12-01 — 2026-12-31',
+      screen: structuredClone(fixture.owner) as unknown as Page['screen'],
+    };
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF, OWNER], orgId: ORG_A, orgTitle: 'ООО «Север»'}),
+      activate: async () => {},
+      screen: async key => {
+        if (key === OWNER.screenKey) return ownerPage;
+        return hasDocs
+          ? makePage({drafts: [act42], queueCount: 1, attentionCount: 1})
+          : makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0});
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      saveDraft: async () => { throw new Error('unexpected save'); },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+      await nextTick();
+      const input = host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!;
+      input.value = 'П-777';
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+
+      // Close unsaved form and refresh after ACT_42 arrives.
+      host.querySelector<HTMLButtonElement>('[data-af-unsaved-back]')!.click();
+      await nextTick();
+      hasDocs = true;
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-queue-row="${DOC_ACT_42}"]`)).toBeTruthy());
+
+      // New creation CTA stays hidden on non-empty queue, but resume banner stays available.
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+      const resumeBtn = host.querySelector<HTMLButtonElement>('[data-af-resume-unsaved]')!;
+      expect(resumeBtn).toBeTruthy();
+
+      // Role switch guard offers stay / save / keep / discard.
+      ([...host.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === OWNER.title) as HTMLButtonElement).click();
+      await nextTick();
+      expect(host.querySelector('[data-af-switch-stay]')).toBeTruthy();
+      expect(host.querySelector('[data-af-switch-save-and-go]')).toBeTruthy();
+      expect(host.querySelector('[data-af-switch-keep-draft]')).toBeTruthy();
+      expect(host.querySelector('[data-af-switch-discard]')).toBeTruthy();
+
+      // Stay preserves draft.
+      host.querySelector<HTMLButtonElement>('[data-af-switch-stay]')!.click();
+      await nextTick();
+      expect(host.querySelector('[data-af-resume-unsaved]')).toBeTruthy();
+
+      // Keep and switch hides draft from Owner view.
+      ([...host.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === OWNER.title) as HTMLButtonElement).click();
+      await nextTick();
+      host.querySelector<HTMLButtonElement>('[data-af-switch-keep-draft]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-owner-cockpit]') || host.textContent?.includes('Owner Cockpit')).toBeTruthy());
+      expect(host.textContent).not.toContain('П-777');
+      expect(host.querySelector('[data-af-unsaved-draft]')).toBeNull();
+
+      // Switch back to chief -> resume restores 'П-777'.
+      ([...host.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === CHIEF.title) as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-resume-unsaved]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-resume-unsaved]')!.click();
+      await nextTick();
+      expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('П-777');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('L15-06: posted operation unblocks fresh confirmed empty queue creation without re-posting or losing receipt', async () => {
+    const upd184 = makeUpd184();
+    const post = vi.fn<PersonaTransport['post']>(async () => {
+      throw new TypeError('Network dropped after commit');
+    });
+    const reconcilePost = vi.fn<NonNullable<PersonaTransport['reconcilePost']>>(async () => ({
+      outcome: 'posted' as const,
+      cmdReceiptId: CMD_184,
+      journalEntryId: JRN_184,
+    }));
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makePage({drafts: [], queueCount: 0, queueEmptyConfirmed: true}),
+      search: async () => [],
+      post,
+      reconcilePost,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makePage({drafts: [upd184], queueCount: 1}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      ([...host.querySelectorAll('button')].find(b => b.textContent === 'Post document') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-attempt-state="uncertain"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      ([...host.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
+
+      // Refresh with confirmed empty queue -> creation MUST now be available while posted receipt remains visible.
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy());
+      expect(host.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy();
+      expect(host.textContent).toContain(JRN_184);
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+      app.unmount();
+    }
+  });
 });

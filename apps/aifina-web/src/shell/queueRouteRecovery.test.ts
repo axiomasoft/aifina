@@ -159,7 +159,8 @@ describe('W08 queue route recovery beyond the first page', () => {
     try {
       await vi.waitFor(() => expect(host.querySelector('[role="status"]')?.textContent).toContain('не найден в доступной очереди'));
       expect(calls).toEqual(['=doc_01J00000000000000000000099', '']);
-      expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-01');
+      expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+      expect(host.querySelector(`[data-af-queue-row="${DRAFTS[0]!.id}"]`)?.textContent).toContain('Счёт А-01');
       expect(window.location.search).toContain('filter=01');
     } finally {
       app.unmount();
@@ -188,7 +189,8 @@ describe('W08 queue route recovery beyond the first page', () => {
     try {
       await vi.waitFor(() => expect(host2.querySelector('[role="status"]')?.textContent).toContain('doc_01J00000000000000000000004 не найден'));
       expect(calls).toEqual(['=doc_01J00000000000000000000004', '']);
-      expect(host2.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Счёт А-01');
+      expect(host2.querySelector('[data-af-detail-pane]')).toBeNull();
+      expect(host2.querySelector('[data-af-filtered-empty="1"]')).toBeTruthy();
       expect(window.location.search).toContain('filter=04');
     } finally {
       app2.unmount();

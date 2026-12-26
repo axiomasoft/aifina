@@ -3005,6 +3005,7 @@ const initialRoute=readQueueRoute();
 const queueFilter=ref(initialRoute.filter);
 const unsupportedRoutes=shallowRef(new Set<string>());
 const routeNotice=ref('');
+const missingRequestedDoc=ref(false);
 const lastAttemptedRoute=ref('');
 const form=ref<InstanceType<typeof AfFormRenderer>>();
 const session=shallowRef<AbortController>();
@@ -5119,6 +5120,7 @@ function reset(clearOrgState=false) {
   clearCashDayState(clearOrgState);
   clearLogisticsState(clearOrgState);
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
+  missingRequestedDoc.value=false;
   actionResult.value=null;
   pendingActionConfirm.value=null;
   errorIsAuth.value=snapshotOffline.value=false;
@@ -5176,6 +5178,10 @@ function rejectOrgMismatch(){
 function bookmarkDoc(id:string){
   lastDraft.value=id;
   bookmarkOrg.value=activeOrg.value;
+  if(id){
+    missingRequestedDoc.value=false;
+    routeNotice.value='';
+  }
   if(routeNotice.value)return;
   writeQueueRoute({docId:id});
 }
@@ -5291,8 +5297,11 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
       return;
     }
+    let missingDocOnLoad=false;
     if(requestedDoc && (!result.drafts || !result.drafts.some(item=>item.id===requestedDoc))){
       routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
+      missingDocOnLoad=true;
+      lastDraft.value='';
       // Positional `after='=docId'` slices `d.id >= docId` and cannot confirm global queue emptiness.
       const baseResult=await props.api.screen(d.screenKey,'',signal);
       if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
@@ -5304,6 +5313,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       }
       result=baseResult;
     }
+    missingRequestedDoc.value=missingDocOnLoad;
     if(hadSnapshot){
       chat.value?.seal();
       epoch.value++;
@@ -7503,6 +7513,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
+          :suppress-auto-open="missingRequestedDoc"
           :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>

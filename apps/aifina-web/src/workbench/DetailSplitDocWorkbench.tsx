@@ -127,14 +127,15 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   period?:string|undefined;
   initialFilter?:string|undefined;
   onFilterChange?:((filter:string)=>void)|undefined;
+  suppressAutoOpen?:boolean|undefined;
 }, {expose}) => {
   const registry=inject(registryKey,null);
   const initialAttempts = loadStoredAttempts(props.orgId??'');
   const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
   const [queueRef,setQueue]=state<Draft[]>(initialDrafts);
-  const [selectedIdRef,setSelectedId]=state<string>(initialDrafts[0]?.id??'');
-  const [highlightedIdRef,setHighlightedId]=state<string>(initialDrafts[0]?.id??'');
-  const [inDetailViewRef,setInDetailView]=state<boolean>(initialDrafts.length>0);
+  const [selectedIdRef,setSelectedId]=state<string>(props.suppressAutoOpen?'':(initialDrafts[0]?.id??''));
+  const [highlightedIdRef,setHighlightedId]=state<string>(props.suppressAutoOpen?'':(initialDrafts[0]?.id??''));
+  const [inDetailViewRef,setInDetailView]=state<boolean>(!props.suppressAutoOpen && initialDrafts.length>0);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [attemptsRef,setAttempts]=state<Record<string,PostAttempt>>(initialAttempts);
   const [postedDraftsRef,setPostedDrafts]=state<Record<string,Draft>>({});
@@ -615,9 +616,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   window.addEventListener('pagehide', onReleaseEvent);
   window.addEventListener('popstate', onPopState);
   const initialRouteDoc = readQueueRoute().docId;
+  if(props.active && props.suppressAutoOpen && filterRef.value.trim()){
+    void runSearch(filterRef.value, false);
+  }
   if(
     props.active
     && initialRouteDoc
+    && !props.suppressAutoOpen
     && !initialDrafts.some(d=>d.id===initialRouteDoc)
     && !initialAttempts[initialRouteDoc]
     && props.api.reconcilePost
@@ -684,10 +689,20 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setQueue(nextDrafts);
     if(nextDrafts.length>0){
       const keepSelected=nextDrafts.find(d=>d.id===selectedIdRef.value);
-      setSelectedId(keepSelected?keepSelected.id:nextDrafts[0]!.id);
-      if(!highlightedIdRef.value)setHighlightedId(keepSelected?keepSelected.id:nextDrafts[0]!.id);
-      setInDetailView(true);
-      setUnsavedOpen(false);
+      if(keepSelected){
+        setSelectedId(keepSelected.id);
+        if(!highlightedIdRef.value)setHighlightedId(keepSelected.id);
+        setInDetailView(true);
+        setUnsavedOpen(false);
+      } else if(props.suppressAutoOpen && !userSelectedDocRef.value){
+        setSelectedId('');
+        setInDetailView(false);
+      } else {
+        setSelectedId(nextDrafts[0]!.id);
+        if(!highlightedIdRef.value)setHighlightedId(nextDrafts[0]!.id);
+        setInDetailView(true);
+        setUnsavedOpen(false);
+      }
     } else {
       setSelectedId('');
       setInDetailView(false);
@@ -2238,4 +2253,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!isAuthError&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
   </section>;
   };
-}, {props:['page','api','active','bookmark','orgId','orgTitle','period','initialFilter','onFilterChange']});
+}, {props:['page','api','active','bookmark','orgId','orgTitle','period','initialFilter','onFilterChange','suppressAutoOpen']});
