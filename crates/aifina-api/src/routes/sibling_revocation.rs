@@ -2,7 +2,7 @@
 
 use aifina_bridges::sibling::revocation::{
     HEADER_PROXYMA_PROFILE, HEADER_WEBHOOK_ID, HEADER_WEBHOOK_SIGNATURE, HEADER_WEBHOOK_TIMESTAMP,
-    SESSION_REVOKED_WEBHOOK_PATH, WebhookHeaders,
+    RevocationStatus, SESSION_REVOKED_WEBHOOK_PATH, WebhookHeaders,
 };
 use aifina_core::{CommandReceiptId, ProblemDetails};
 use axum::body::Body;
@@ -56,6 +56,9 @@ pub(crate) fn handle_if_revocation_route(
             .receive_and_apply(wh, raw_body, now_secs)
         {
             Ok(receipt) => {
+                if receipt.status == RevocationStatus::Applied {
+                    state.close_revoked_sibling_sessions(&receipt.account_id);
+                }
                 tracing::info!(
                     %correlation_id,
                     event_id = %receipt.event_id,

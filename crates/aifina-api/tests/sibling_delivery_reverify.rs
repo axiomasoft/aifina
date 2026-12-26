@@ -676,7 +676,7 @@ async fn delivery_reverify_rejects_inflight_version_drift_t_expiry_role_and_unkn
         assert_no_invoice_leak(&raw_after);
     }
 
-    // 6. In-flight role revocation / switch to new role lacking doc.primary.read WITHOUT webhook.
+    // 6. In-flight role revocation AND switch to a new role lacking doc.primary.read WITHOUT webhook.
     {
         let h = TestHarness::new().await?;
         let (st_ok, _, _) = h.send(h.grid_window_req_a(4, 7, NOW)?).await?;
@@ -689,6 +689,19 @@ async fn delivery_reverify_rejects_inflight_version_drift_t_expiry_role_and_unkn
                     .revoke_user_role(&org_a_clone, USER_A, "builtin.chief_accountant");
                 Ok(())
             });
+            let _ = s.authz.grant_role(
+                UserRoleAssignment {
+                    id: "sibling-new-role-org-admin".into(),
+                    org_id: org_a_clone,
+                    user_id: USER_A.into(),
+                    role_id: "builtin.org_admin".into(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "owner".into(),
+                    grant_reason: "role-switch-without-primary-read".into(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            );
         })
         .await?;
         assert_eq!(st, StatusCode::FORBIDDEN);
@@ -698,6 +711,16 @@ async fn delivery_reverify_rejects_inflight_version_drift_t_expiry_role_and_unkn
                 .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
             0
         );
+        // Fresh request under the new role lacking doc.primary.read is also denied with 0 commands.
+        let (st_new_role, _, raw_new_role) = h.send(h.grid_window_req_a(4, 7, NOW)?).await?;
+        assert_eq!(st_new_role, StatusCode::FORBIDDEN);
+        assert_no_invoice_leak(&raw_new_role);
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            0
+        );
+        assert_eq!(h.commands.count(), 0);
     }
 
     // 7. Unknown state mid-flight -> 503 fail-closed + old session closed (resolver down, c4=0, p7=0, uncertain).
@@ -1053,6 +1076,359 @@ async fn z282_sleep_aba_network_loss_logout_t_expiry_p9_recovery_s07_and_rollbac
     assert_eq!(st_rec, StatusCode::OK);
     assert_eq!(b_rec["data"]["number"], "184");
     assert_eq!(h.commands.count(), 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_reverify_blocks_inflight_after_session_close_regrant_and_webhook_reissue()
+-> Result<(), Error> {
+    let user_a = ActorId::parse(USER_A)?;
+
+    // Variant A1: F1 disabled & re-enabled while R1 is in flight -> closed session S1 must NOT deliver 200.
+    {
+        let h = TestHarness::new().await?;
+        let (st, _, raw) = run_inflight_and_mutate(&h, h.grid_window_req_a(4, 7, NOW)?, |s| {
+            s.set_f1_delegated_read_enabled(false);
+            s.set_f1_delegated_read_enabled(true);
+        })
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_no_invoice_leak(&raw);
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            0
+        );
+        assert_eq!(h.commands.count(), 0);
+    }
+
+    // Variant A2: Grant revoked & re-issued with bumped role_epoch/app_grant_epoch/rev_epoch
+    // while c4=4, p7=7, m=3, ae=7, seat_epoch=6 stay unchanged -> R1 must fail with 403.
+    {
+        let h = TestHarness::new().await?;
+        let user_a_clone = user_a.clone();
+        let (st, _, raw) = run_inflight_and_mutate(&h, h.grid_window_req_a(4, 7, NOW)?, move |s| {
+            s.revoke_delegated_read_grant(ACCOUNT_A, COMPANY_A, &user_a_clone, ROLE);
+            s.upsert_delegated_read_grant_with_meta(
+                DelegatedReadGrant {
+                    account_id: ACCOUNT_A.into(),
+                    company_id: COMPANY_A.into(),
+                    actor_id: user_a_clone,
+                    active_role_id: ROLE.into(),
+                    mapping_version: 3,
+                    assignment_epoch: 7,
+                    seat_allocation_id: "seat_s6_a".into(),
+                    seat_epoch: 6,
+                    sibling_policy_epoch: 4,
+                    expires_at_secs: LIMIT_T,
+                    revoked: false,
+                },
+                GrantVersionMeta {
+                    installed_app_id: INSTALL_A.into(),
+                    external_actor_user_id: Some(USER_EXT_A.into()),
+                    role_epoch: 2,
+                    app_grant_epoch: 2,
+                    rev_epoch: 2,
+                    aifina_policy_epoch: Some(7),
+                },
+            );
+        })
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_no_invoice_leak(&raw);
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            0
+        );
+        assert_eq!(h.commands.count(), 0);
+    }
+
+    // Variant B: Signed role_revoked webhook arrives mid-flight AND new grant (role_epoch=2) is issued
+    // with unchanged c4=4, p7=7, m=3, ae=7, seat_epoch=6 -> R1 must fail with 403.
+    {
+        let h = TestHarness::new().await?;
+        h.queries.arm_pause();
+        let app = h.app.clone();
+        let req = h.grid_window_req_a(4, 7, NOW)?;
+        let handle = tokio::spawn(async move {
+            let resp = app
+                .oneshot(req)
+                .await
+                .map_err(|e| format!("oneshot: {e}"))?;
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .map_err(|e| format!("body: {e}"))?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            Ok::<_, String>((status, text))
+        });
+        h.queries.entered.notified().await;
+
+        let event_id = "01963a80-7c10-7000-8000-00000000e361";
+        let ev = json!({
+            "event_id": event_id,
+            "event_type": SESSION_REVOKED_EVENT_TYPE,
+            "schema_version": SESSION_REVOKED_SCHEMA_VERSION,
+            "account_id": ACCOUNT_A,
+            "actor_user_id": USER_EXT_A,
+            "app_slug": "aifina",
+            "installed_app_id": INSTALL_A,
+            "reason_code": "role_revoked",
+            "min_valid_app_seat_epoch": 6,
+            "min_valid_role_epoch": 2,
+            "rev_epoch": 2,
+            "policy_epoch": 4,
+            "occurred_at": "2026-12-26T12:00:00Z",
+            "company_id": COMPANY_A,
+            "active_role_id": ROLE
+        });
+        let (st_wh, r_wh) = h.post_revocation_webhook(event_id, ev).await?;
+        assert_eq!(st_wh, StatusCode::OK);
+        assert_eq!(r_wh["status"], "applied");
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            0
+        );
+
+        h.state.upsert_delegated_read_grant_with_meta(
+            DelegatedReadGrant {
+                account_id: ACCOUNT_A.into(),
+                company_id: COMPANY_A.into(),
+                actor_id: user_a.clone(),
+                active_role_id: ROLE.into(),
+                mapping_version: 3,
+                assignment_epoch: 7,
+                seat_allocation_id: "seat_s6_a".into(),
+                seat_epoch: 6,
+                sibling_policy_epoch: 4,
+                expires_at_secs: LIMIT_T,
+                revoked: false,
+            },
+            GrantVersionMeta {
+                installed_app_id: INSTALL_A.into(),
+                external_actor_user_id: Some(USER_EXT_A.into()),
+                role_epoch: 2,
+                app_grant_epoch: 2,
+                rev_epoch: 2,
+                aifina_policy_epoch: Some(7),
+            },
+        );
+
+        h.queries.release.notify_one();
+        let (st, raw) = handle.await??;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_no_invoice_leak(&raw);
+        assert_eq!(h.commands.count(), 0);
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn revocation_webhook_immediately_closes_active_sessions_and_preserves_neighbor_and_newer_grant()
+-> Result<(), Error> {
+    let h = TestHarness::new().await?;
+    let user_a = ActorId::parse(USER_A)?;
+    let user_b = ActorId::parse(USER_B)?;
+
+    // Open active sessions for Account A and Account B (no uncertainty flag set).
+    let (st_a, _, _) = h.send(h.grid_window_req_a(4, 7, NOW)?).await?;
+    assert_eq!(st_a, StatusCode::OK);
+    let (st_b, _, _) = h.send(h.grid_window_req_b(NOW)?).await?;
+    assert_eq!(st_b, StatusCode::OK);
+    assert_eq!(
+        h.state
+            .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+        1
+    );
+    assert_eq!(
+        h.state
+            .active_sibling_session_count_for(ACCOUNT_B, COMPANY_B, &user_b),
+        1
+    );
+
+    // Signed revocation webhook (applied) immediately closes Account A's active session while preserving Account B.
+    let event_id = "01963a80-7c10-7000-8000-00000000e362";
+    let ev = json!({
+        "event_id": event_id,
+        "event_type": SESSION_REVOKED_EVENT_TYPE,
+        "schema_version": SESSION_REVOKED_SCHEMA_VERSION,
+        "account_id": ACCOUNT_A,
+        "actor_user_id": USER_EXT_A,
+        "app_slug": "aifina",
+        "installed_app_id": INSTALL_A,
+        "reason_code": "role_revoked",
+        "min_valid_app_seat_epoch": 6,
+        "min_valid_role_epoch": 2,
+        "rev_epoch": 2,
+        "policy_epoch": 4,
+        "occurred_at": "2026-12-26T12:00:00Z",
+        "company_id": COMPANY_A,
+        "active_role_id": ROLE
+    });
+    let (st_wh, r_wh) = h.post_revocation_webhook(event_id, ev.clone()).await?;
+    assert_eq!(st_wh, StatusCode::OK);
+    assert_eq!(r_wh["status"], "applied");
+    assert_eq!(
+        h.state
+            .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+        0
+    );
+    assert_eq!(
+        h.state
+            .active_sibling_session_count_for(ACCOUNT_B, COMPANY_B, &user_b),
+        1
+    );
+
+    // Issue newer grant (role_epoch=2) and open a new session for Account A.
+    h.state.upsert_delegated_read_grant_with_meta(
+        DelegatedReadGrant {
+            account_id: ACCOUNT_A.into(),
+            company_id: COMPANY_A.into(),
+            actor_id: user_a.clone(),
+            active_role_id: ROLE.into(),
+            mapping_version: 3,
+            assignment_epoch: 7,
+            seat_allocation_id: "seat_s6_a".into(),
+            seat_epoch: 6,
+            sibling_policy_epoch: 4,
+            expires_at_secs: LIMIT_T + 900,
+            revoked: false,
+        },
+        GrantVersionMeta {
+            installed_app_id: INSTALL_A.into(),
+            external_actor_user_id: Some(USER_EXT_A.into()),
+            role_epoch: 2,
+            app_grant_epoch: 2,
+            rev_epoch: 2,
+            aifina_policy_epoch: Some(7),
+        },
+    );
+    let (st_new, _, _) = h.send(h.grid_window_req_a(4, 7, NOW)?).await?;
+    assert_eq!(st_new, StatusCode::OK);
+    assert_eq!(
+        h.state
+            .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+        1
+    );
+
+    // Late revocation webhook returns superseded_by_newer_grant and keeps the newer session open.
+    let late_id = "01963a80-7c10-7000-8000-00000000e363";
+    let mut late_ev = ev;
+    late_ev["event_id"] = json!(late_id);
+    let (st_late, r_late) = h.post_revocation_webhook(late_id, late_ev).await?;
+    assert_eq!(st_late, StatusCode::OK);
+    assert_eq!(r_late["status"], "superseded_by_newer_grant");
+    assert_eq!(
+        h.state
+            .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+        1
+    );
+    assert_eq!(h.commands.count(), 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_reverify_checks_direction_scope_and_admit_closes_sessions_on_resolve_error()
+-> Result<(), Error> {
+    let user_a = ActorId::parse(USER_A)?;
+
+    // 1. In-flight direction_scope narrowing / removal fails closed with 403 and closes session.
+    {
+        let h = TestHarness::new().await?;
+        h.state.authz.with_lock(|st| {
+            st.direction_scopes.insert(
+                (ORG_A.into(), USER_A.into()),
+                vec!["dir_00000000000000000000000006".into()],
+            );
+            Ok(())
+        })?;
+        let (st_ok, _, _) = h.send(h.grid_window_req_a(4, 7, NOW)?).await?;
+        assert_eq!(st_ok, StatusCode::OK);
+
+        let (st, _, raw) = run_inflight_and_mutate(&h, h.grid_window_req_a(4, 7, NOW)?, |s| {
+            let _ = s.authz.with_lock(|st| {
+                st.direction_scopes.remove(&(ORG_A.into(), USER_A.into()));
+                Ok(())
+            });
+        })
+        .await?;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_no_invoice_leak(&raw);
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            0
+        );
+        assert_eq!(h.commands.count(), 0);
+    }
+
+    // 2. When resolve fails in admit() (unmapped external subject), existing F1 session is closed while Account B stays open.
+    {
+        let h = TestHarness::new().await?;
+        let user_b = ActorId::parse(USER_B)?;
+        let (st_ok, _, _) = h.send(h.grid_window_req_a(4, 7, NOW)?).await?;
+        assert_eq!(st_ok, StatusCode::OK);
+        let (st_b, _, _) = h.send(h.grid_window_req_b(NOW)?).await?;
+        assert_eq!(st_b, StatusCode::OK);
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            1
+        );
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_B, COMPANY_B, &user_b),
+            1
+        );
+
+        let body_bytes = serde_json::to_vec(&json!({
+            "dealUuid": DEAL_UUID,
+            "offset": 0,
+            "limit": 20
+        }))?;
+        let unmapped_req = h.build_f1_request(F1ReqParams {
+            method: Method::POST,
+            path: GRID_WINDOW_PATH,
+            operation: "invoice.grid_window",
+            body_bytes,
+            account_id: ACCOUNT_A,
+            company_id: COMPANY_A,
+            user_ext_id: "01963a80-7c10-7000-8000-000000000999",
+            c4: 4,
+            p7: 7,
+            mapping_version: 3,
+            assignment_epoch: 7,
+            seat_allocation_id: "seat_s6_a",
+            seat_epoch: 6,
+            now_secs: NOW,
+            seat_grant_header: None,
+        })?;
+        let (st_err, _, raw_err) = h.send(unmapped_req).await?;
+        assert!(
+            matches!(
+                st_err,
+                StatusCode::FORBIDDEN | StatusCode::SERVICE_UNAVAILABLE
+            ),
+            "expected fail-closed status on resolve error, got {st_err}"
+        );
+        assert_no_invoice_leak(&raw_err);
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_A, COMPANY_A, &user_a),
+            0
+        );
+        assert_eq!(
+            h.state
+                .active_sibling_session_count_for(ACCOUNT_B, COMPANY_B, &user_b),
+            1
+        );
+        assert_eq!(h.commands.count(), 0);
+    }
 
     Ok(())
 }
