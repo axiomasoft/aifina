@@ -6,8 +6,9 @@ use aifina_core::{ProblemDetails, TenantCtx, WireMoney};
 use aifina_studio::{
     axf_compiler::{AxfCompiler, ShellPersona},
     personas::owner_cockpit_schema::{
-        CashOutlook, OwnerAnalytics, OwnerCockpitInput, OwnerComparisonInput, OwnerMeasures,
-        SignalDatedAmount, owner_cockpit_for_profile, owner_cockpit_schema,
+        CashOutlook, OwnerActionCenter, OwnerAnalytics, OwnerCockpitInput, OwnerComparisonInput,
+        OwnerMeasures, PROPOSAL_DECISION_PERMISSION, PROPOSAL_VIEW_PERMISSION, ProposalLine,
+        ProposalScope, SignalDatedAmount, owner_cockpit_for_profile, owner_cockpit_schema,
     },
 };
 pub(crate) use aifina_treasury::adapters::sql::forecast::cockpit::VIEW;
@@ -207,12 +208,82 @@ fn render_verified(
             _ => true,
         },
     };
-    encode(&owner_cockpit_for_profile(
-        &compiler,
-        &ctx.org_id,
-        requested_profile,
-        &input,
-    )?)
+    let mut rendered =
+        owner_cockpit_for_profile(&compiler, &ctx.org_id, requested_profile, &input)?;
+    if args.get("proposalPreview").is_none() {
+        return encode(&rendered);
+    }
+    let mut envelope = serde_json::to_value(&mut rendered)
+        .map_err(|e| ProblemDetails::from_code("aifina.studio.invalid_request", e.to_string()))?;
+    attach_proposal_preview(ctx, args, &mut envelope)?;
+    encode(&envelope)
+}
+
+fn attach_proposal_preview(
+    ctx: &TenantCtx,
+    args: &Value,
+    envelope: &mut Value,
+) -> Result<(), ProblemDetails> {
+    let Some(raw) = args.get("proposalPreview") else {
+        return Ok(());
+    };
+    let can_view =
+        aifina_tax::adapters::dispatch::authorize(ctx, Some(PROPOSAL_VIEW_PERMISSION), true)
+            .is_ok();
+    let invalid_req = |msg: String| {
+        ProblemDetails::from_code("aifina.studio.invalid_request", msg).with_status(422)
+    };
+    let scope: ProposalScope = serde_json::from_value(
+        raw.get("scope")
+            .cloned()
+            .ok_or_else(|| invalid_req("proposalPreview.scope is required".into()))?,
+    )
+    .map_err(|e| invalid_req(e.to_string()))?;
+    let lines: Vec<ProposalLine> = serde_json::from_value(
+        raw.get("lines")
+            .cloned()
+            .ok_or_else(|| invalid_req("proposalPreview.lines is required".into()))?,
+    )
+    .map_err(|e| invalid_req(e.to_string()))?;
+    let preview = OwnerActionCenter::preview_proposal(ctx, scope.clone(), lines.clone(), can_view)?;
+    let obj = envelope
+        .as_object_mut()
+        .ok_or_else(|| invalid_req("cockpit payload must be an object".into()))?;
+    obj.insert(
+        "proposalPreview".into(),
+        serde_json::to_value(&preview).map_err(|e| invalid_req(e.to_string()))?,
+    );
+    if let Some(prev_raw) = raw.get("previousLines") {
+        let prev_lines: Vec<ProposalLine> =
+            serde_json::from_value(prev_raw.clone()).map_err(|e| invalid_req(e.to_string()))?;
+        let previous =
+            OwnerActionCenter::preview_proposal(ctx, scope.clone(), prev_lines, can_view)?;
+        let diff = OwnerActionCenter::compare_proposal_revisions(&previous, &preview)?;
+        obj.insert(
+            "proposalDiff".into(),
+            serde_json::to_value(&diff).map_err(|e| invalid_req(e.to_string()))?,
+        );
+    }
+    if let Some(expected_hash) = raw.get("expectedRevisionHash").and_then(Value::as_str) {
+        let can_decide = aifina_tax::adapters::dispatch::authorize(
+            ctx,
+            Some(PROPOSAL_DECISION_PERMISSION),
+            true,
+        )
+        .is_ok();
+        let gate = OwnerActionCenter::guard_proposal_decision_from_source(
+            ctx,
+            expected_hash,
+            scope,
+            lines,
+            can_decide,
+        )?;
+        obj.insert(
+            "proposalDecisionGate".into(),
+            serde_json::to_value(&gate).map_err(|e| invalid_req(e.to_string()))?,
+        );
+    }
+    Ok(())
 }
 
 pub(crate) async fn read<S: StatementStore>(
@@ -574,5 +645,173 @@ mod tests {
         wrong_scope.scope_token = "other_dir".into();
         let err = render_verified(&owner, &args, &wrong_scope).expect_err("scope mismatch denied");
         assert_eq!(err.status, 403);
+    }
+
+    #[test]
+    fn cockpit_proposal_preview_branch_wires_e15_diff_and_role_guards() {
+        let owner = ctx("*");
+        let data = verified_snap(&owner, "s7", 26, -2_000_000, 28, -12_000_000, true);
+        let scope_json = json!({
+            "orgId": owner.org_id,
+            "periodFrom": "2026-12-01",
+            "periodTo": "2026-12-31",
+            "basisRef": "stmt_S",
+            "currency": "RUB",
+        });
+        let make_lines = |changed_cat: Option<&str>| -> Value {
+            let mut arr = Vec::with_capacity(50);
+            for i in 1..=47 {
+                let cat = if i == 12 {
+                    changed_cat.unwrap_or("expense.operating")
+                } else {
+                    "expense.operating"
+                };
+                arr.push(json!({
+                    "lineId": format!("line_{i:02}"),
+                    "categoryKey": cat,
+                    "amount": {"minor": "10000", "currency": "RUB"},
+                    "status": "proposed",
+                }));
+            }
+            for i in 48..=50 {
+                arr.push(json!({
+                    "lineId": format!("line_{i:02}"),
+                    "categoryKey": "",
+                    "amount": {"minor": "10000", "currency": "RUB"},
+                    "status": "excluded",
+                    "reason": "ambiguous_category",
+                }));
+            }
+            Value::Array(arr)
+        };
+
+        // Legacy call without proposalPreview omits the new branch entirely.
+        let legacy_args = json!({"profile": "legacy.v1", "asOfDay": "2026-12-21"});
+        let legacy_val: Value =
+            serde_json::from_str(&render_verified(&owner, &legacy_args, &data).expect("legacy"))
+                .expect("json");
+        assert!(legacy_val.get("proposalPreview").is_none());
+
+        // Initial 47 + 3 preview through the real cockpit render path.
+        let initial_lines = make_lines(None);
+        let initial_args = json!({
+            "profile": "signal_targets.v2",
+            "asOfDay": "2026-12-21",
+            "proposalPreview": { "scope": scope_json, "lines": initial_lines },
+        });
+        let initial_val: Value = serde_json::from_str(
+            &render_verified(&owner, &initial_args, &data).expect("initial preview"),
+        )
+        .expect("json");
+        let p = &initial_val["proposalPreview"];
+        assert_eq!(p["consequence"]["totalLines"], 50);
+        assert_eq!(p["consequence"]["proposedCount"], 47);
+        assert_eq!(p["consequence"]["excludedCount"], 3);
+        assert_eq!(p["consequence"]["proposedTotal"]["minor"], "470000");
+        assert_eq!(p["consequence"]["excludedTotal"]["minor"], "30000");
+        assert_eq!(p["consequence"]["sendsMoney"], false);
+        assert_eq!(p["decisionPermission"], PROPOSAL_DECISION_PERMISSION);
+        let old_hash = p["revisionHash"].as_str().expect("hash").to_owned();
+
+        // Drift on line_12 with stale expectedRevisionHash returns 409.
+        let drifted_lines = make_lines(Some("expense.travel"));
+        let stale_args = json!({
+            "profile": "signal_targets.v2",
+            "asOfDay": "2026-12-21",
+            "proposalPreview": {
+                "scope": scope_json,
+                "lines": drifted_lines,
+                "previousLines": initial_lines,
+                "expectedRevisionHash": old_hash,
+            },
+        });
+        let stale_err = render_verified(&owner, &stale_args, &data).expect_err("stale 409");
+        assert_eq!(stale_err.status, 409);
+        assert_eq!(stale_err.code, "aifina.studio.stale_proposal_revision");
+
+        // View-only diff without expectedRevisionHash shows 46 unchanged + 1 changed + 3 excluded.
+        let diff_args = json!({
+            "profile": "signal_targets.v2",
+            "asOfDay": "2026-12-21",
+            "proposalPreview": {
+                "scope": scope_json,
+                "lines": drifted_lines,
+                "previousLines": initial_lines,
+            },
+        });
+        let diff_val: Value =
+            serde_json::from_str(&render_verified(&owner, &diff_args, &data).expect("diff ok"))
+                .expect("json");
+        assert_eq!(diff_val["proposalDiff"]["changed"], true);
+        assert_eq!(diff_val["proposalDiff"]["requiresReapproval"], true);
+        assert_eq!(
+            diff_val["proposalDiff"]["unchangedProposed"]
+                .as_array()
+                .expect("arr")
+                .len(),
+            46
+        );
+        assert_eq!(
+            diff_val["proposalDiff"]["changedLines"][0]["lineId"],
+            "line_12"
+        );
+        assert_eq!(
+            diff_val["proposalDiff"]["changedLines"][0]["returnedForReview"],
+            true
+        );
+
+        // Retry with 46 unchanged + 3 excluded succeeds with sendsMoney=false.
+        let mut batch_46 = diff_val["proposalDiff"]["unchangedProposed"]
+            .as_array()
+            .expect("unchanged")
+            .clone();
+        batch_46.extend(
+            diff_val["proposalDiff"]["excluded"]
+                .as_array()
+                .expect("excluded")
+                .clone(),
+        );
+        let batch_preview_args = json!({
+            "profile": "signal_targets.v2",
+            "asOfDay": "2026-12-21",
+            "proposalPreview": { "scope": scope_json, "lines": batch_46 },
+        });
+        let batch_preview_val: Value = serde_json::from_str(
+            &render_verified(&owner, &batch_preview_args, &data).expect("batch 46 preview"),
+        )
+        .expect("json");
+        let batch_hash = batch_preview_val["proposalPreview"]["revisionHash"]
+            .as_str()
+            .expect("hash")
+            .to_owned();
+        let approve_args = json!({
+            "profile": "signal_targets.v2",
+            "asOfDay": "2026-12-21",
+            "proposalPreview": {
+                "scope": scope_json,
+                "lines": batch_46,
+                "expectedRevisionHash": batch_hash,
+            },
+        });
+        let approved_val: Value =
+            serde_json::from_str(&render_verified(&owner, &approve_args, &data).expect("gate 46"))
+                .expect("json");
+        assert_eq!(approved_val["proposalDecisionGate"]["proposedCount"], 46);
+        assert_eq!(approved_val["proposalDecisionGate"]["excludedCount"], 3);
+        assert_eq!(approved_val["proposalDecisionGate"]["sendsMoney"], false);
+
+        // Viewer without bank.draft.push_signed is denied on decision (403).
+        let mut viewer = ctx("*");
+        viewer.active_role_id = "viewer".into();
+        let viewer_err =
+            render_verified(&viewer, &approve_args, &data).expect_err("viewer decide denied");
+        assert_eq!(viewer_err.status, 403);
+
+        // AI actor is denied on decision (403).
+        let mut ai_ctx = ctx("*");
+        ai_ctx.actor_kind = ActorKind::Ai;
+        let ai_err = render_verified(&ai_ctx, &approve_args, &data).expect_err("ai denied");
+        assert_eq!(ai_err.status, 403);
+        assert_eq!(ai_err.code, "aifina.auth.ai_execution_forbidden");
     }
 }
