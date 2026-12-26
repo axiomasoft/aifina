@@ -15,6 +15,10 @@ import '../docs/edo_history_controller.dart';
 import '../docs/edo_history_view.dart';
 import '../docs/ukep_signing_controller.dart';
 import '../docs/ukep_signing_view.dart';
+import '../holding/holding_consolidation_controller.dart';
+import '../holding/holding_consolidation_models.dart';
+import '../holding/holding_consolidation_sources.dart';
+import '../holding/holding_consolidation_view.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../webview/af_webview_slot.dart';
@@ -53,6 +57,7 @@ const _kSectionLabels = <String, String>{
   'requests': 'Заявки на платёж',
   'calendar': 'Календарь',
   'bdds': 'БДДС',
+  'consolidation': 'Группа компаний',
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
@@ -431,6 +436,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.isAssistantActor = false,
     this.onPaymentReconcilePoll,
     this.budgetPlanFactSource,
+    this.holdingConsolidationSource,
+    this.holdingClientVersion = '1.0',
+    this.holdingAllowedDirections = const <String>[],
+    this.holdingCanRead = true,
     this.allowBudgetPublish = true,
     this.budgetClientVersion = '1.0',
     this.allowedBudgetPeriods = const <String>[],
@@ -472,6 +481,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool isAssistantActor;
   final PersonaJson Function(PaymentOrderDetail detail, String attemptKey)? onPaymentReconcilePoll;
   final BudgetPlanFactDataSource? budgetPlanFactSource;
+  final HoldingConsolidationDataSource? holdingConsolidationSource;
+  final String holdingClientVersion;
+  final List<String> holdingAllowedDirections;
+  final bool holdingCanRead;
   final bool allowBudgetPublish;
   final String budgetClientVersion;
   final List<String> allowedBudgetPeriods;
@@ -580,6 +593,27 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   );
   late final BudgetPlanFactController _budgetPlanFactController =
       BudgetPlanFactController(clock: widget.clock);
+  late final HoldingConsolidationController _holdingConsolidationController =
+      HoldingConsolidationController(clock: widget.clock);
+  final Map<String, FocusNode> _holdingRowFocusNodes = <String, FocusNode>{};
+  HoldingConsolidationDataSource? _derivedHoldingSource;
+
+  HoldingConsolidationDataSource? get _effectiveHoldingSource {
+    if (widget.holdingConsolidationSource != null) {
+      return widget.holdingConsolidationSource;
+    }
+    if (widget.api is HoldingConsolidatedApi) {
+      return _derivedHoldingSource ??= HttpHoldingConsolidationDataSource(
+        widget.api as HoldingConsolidatedApi,
+      );
+    }
+    return null;
+  }
+
+  FocusNode _holdingRowFocus(String lineId) => _holdingRowFocusNodes.putIfAbsent(
+    lineId,
+    () => FocusNode(debugLabel: 'holding_row_$lineId'),
+  );
   final TextEditingController _budgetPlanMinorController = TextEditingController();
   final TextEditingController _budgetBasisController = TextEditingController();
   final Map<String, FocusNode> _budgetRowFocusNodes = <String, FocusNode>{};
@@ -939,6 +973,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     _paymentHandoffRowFocusNodes.clear();
     _budgetPlanFactController.dispose();
+    _holdingConsolidationController.dispose();
+    for (final node in _holdingRowFocusNodes.values) {
+      node.dispose();
+    }
+    _holdingRowFocusNodes.clear();
     _budgetPlanMinorController.dispose();
     _budgetBasisController.dispose();
     for (final node in _budgetRowFocusNodes.values) {
@@ -1791,6 +1830,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _monthCloseFilterController.clear();
+    _holdingConsolidationController.clearOnRevocation();
     ownerNavNotice = '';
     _pendingRefusedOwnerRoute = '';
     _ownerActionUnavailableLabel = '';
@@ -3919,6 +3959,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadPaymentHandoff();
         } else if (section == 'bdds' && active == 'cfo' && widget.budgetPlanFactSource != null) {
           _bindAndLoadBudgetPlanFact();
+        } else if (section == 'consolidation' && _effectiveHoldingSource != null) {
+          _syncHoldingContext();
         } else if (_isEdoHistorySection(section) && widget.edoHistorySource != null) {
           _bindAndLoadEdoHistory();
         } else if (section == 'edo' && widget.ukepSigningSource != null) {
@@ -4154,6 +4196,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadPaymentHandoff();
             } else if (active == 'cfo' && name == 'bdds' && widget.budgetPlanFactSource != null) {
               _bindAndLoadBudgetPlanFact();
+            } else if (name == 'consolidation' && _effectiveHoldingSource != null) {
+              _syncHoldingContext();
             } else if (_isEdoHistorySection(name) && widget.edoHistorySource != null) {
               _bindAndLoadEdoHistory();
             } else if (name == 'edo' && widget.ukepSigningSource != null) {
@@ -5313,6 +5357,105 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  void _syncHoldingContext() {
+    final canReadRole =
+        widget.holdingCanRead &&
+        (active == 'cfo' ||
+            active == 'owner' ||
+            active == 'chief_accountant' ||
+            active == 'external_auditor' ||
+            active == 'standalone_owner');
+    _holdingConsolidationController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canRead: canReadRole,
+      allowedDirections: widget.holdingAllowedDirections,
+      clientVersion: widget.holdingClientVersion,
+      period: period.isNotEmpty ? period : null,
+      asOfDate: _asOfDay.isNotEmpty ? _asOfDay : null,
+    );
+  }
+
+  void _moveHoldingRowFocus(int delta) {
+    final rows = _holdingConsolidationController.envelope?.rows;
+    if (rows == null || rows.isEmpty) return;
+    final currentId = _holdingConsolidationController.activeLineId;
+    var idx = rows.indexWhere((r) => r.lineId == currentId);
+    if (idx < 0) {
+      idx = delta >= 0 ? 0 : rows.length - 1;
+    } else {
+      idx = (idx + delta).clamp(0, rows.length - 1);
+    }
+    final targetId = rows[idx].lineId;
+    _holdingConsolidationController.openLineDetail(targetId, isNarrow: false);
+    _restoreFocusNode(_holdingRowFocus(targetId));
+  }
+
+  Widget _holdingConsolidationView({required bool isWide}) {
+    _syncHoldingContext();
+    final source = _effectiveHoldingSource;
+    final rows = _holdingConsolidationController.envelope?.rows ?? const <HoldingDetailRow>[];
+    for (final row in rows) {
+      _holdingRowFocus(row.lineId);
+    }
+    return ListenableBuilder(
+      listenable: _holdingConsolidationController,
+      builder: (context, _) => HoldingConsolidationView(
+        controller: _holdingConsolidationController,
+        isWide: isWide,
+        rowFocusNodes: _holdingRowFocusNodes,
+        onShowComposition: () {
+          if (source != null) {
+            unawaited(_holdingConsolidationController.openComposition(source));
+          }
+        },
+        onNewSnapshot: () {
+          if (source != null) {
+            unawaited(_holdingConsolidationController.refreshNewSnapshot(source));
+          }
+        },
+        onNextPage: () {
+          if (source != null) {
+            unawaited(_holdingConsolidationController.loadNextPage(source));
+          }
+        },
+        onDirectionSelected: (dir) =>
+            unawaited(_holdingConsolidationController.setDirection(source, dir)),
+        onPageSizeSelected: (size) =>
+            unawaited(_holdingConsolidationController.setPageSize(source, size)),
+        onOpenLine: (lineId) =>
+            _holdingConsolidationController.openLineDetail(lineId, isNarrow: !isWide),
+        onOpenPair: (pairId, fromLineId) => _holdingConsolidationController.openPair(
+          pairId,
+          fromLineId: fromLineId,
+          isNarrow: !isWide,
+        ),
+        onReturnToLine: (lineId) {
+          final target = _holdingConsolidationController.returnToLine(
+            lineId,
+            isNarrow: !isWide,
+          );
+          if (target.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _restoreFocusNode(_holdingRowFocus(target));
+            });
+          }
+        },
+        onBack: () {
+          final target = _holdingConsolidationController.backFromNarrowDetail();
+          if (target.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _restoreFocusNode(_holdingRowFocus(target));
+            });
+          }
+        },
+        onRollback: _holdingConsolidationController.applyRollback,
+        onMoveFocus: _moveHoldingRowFocus,
+      ),
+    );
+  }
+
   void _syncUkepSigningContext() {
     _ukepSigningController.bindContext(
       orgId: widget.orgId ?? '',
@@ -5794,6 +5937,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
             : SingleChildScrollView(child: _budgetPlanFactView(isWide: false))
+      else if (section == 'consolidation' && _effectiveHoldingSource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _holdingConsolidationView(isWide: true))
+            : SingleChildScrollView(child: _holdingConsolidationView(isWide: false))
       else if (_isEdoHistorySection(section) && widget.edoHistorySource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _edoHistoryView(isWide: true))

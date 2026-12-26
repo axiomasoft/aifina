@@ -128,6 +128,14 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   }
 }
 
+/// Read-only holding consolidation composition port (`POST /api/v1/reports/holding/consolidated`).
+abstract interface class HoldingConsolidatedApi {
+  Future<PersonaJson> readHoldingConsolidated(
+    PersonaJson body, {
+    String? clientVersion,
+  });
+}
+
 class HttpPersonaTransport
     implements
         PersonaTransport,
@@ -136,7 +144,8 @@ class HttpPersonaTransport
         OwnerApprovalsApi,
         ActionResultApi,
         BankStatementsV2Api,
-        BankPaymentOrderHandoffApi {
+        BankPaymentOrderHandoffApi,
+        HoldingConsolidatedApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -245,6 +254,23 @@ class HttpPersonaTransport
 
   @override
   Future<PersonaJson> loadBddsLimits() => request('treasury/bdds-limits');
+
+  @override
+  Future<PersonaJson> readHoldingConsolidated(
+    PersonaJson body, {
+    String? clientVersion,
+  }) async {
+    final trimmedVer = clientVersion?.trim() ?? '';
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/reports/holding/consolidated',
+      bodyJson: _formJson(body),
+      extraHeaders: {
+        if (trimmedVer.isNotEmpty) 'X-Aifina-Client-Version': trimmedVer,
+      },
+    );
+    return reply.body;
+  }
 
   @override
   Future<PersonaJson> bankV2Request(
