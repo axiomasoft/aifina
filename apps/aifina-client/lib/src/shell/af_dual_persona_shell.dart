@@ -279,8 +279,11 @@ final class CorrectionSourceContext {
     this.allowedFallbackPeriod = '',
     this.canReverse = true,
     this.initialMode,
+    this.partialEmissions,
+    this.buildPartialPayload,
     this.checkSourceState,
     this.onRefreshSource,
+    this.onRefreshSourceAsync,
     this.onEscalate,
   });
 
@@ -295,8 +298,11 @@ final class CorrectionSourceContext {
   final String allowedFallbackPeriod;
   final bool canReverse;
   final CorrectionReversalMode? initialMode;
+  final List<PersonaJson>? partialEmissions;
+  final List<PersonaJson>? Function(String deltaMinor, String currency)? buildPartialPayload;
   final CorrectionSourceChecker? checkSourceState;
   final VoidCallback? onRefreshSource;
+  final Future<bool> Function()? onRefreshSourceAsync;
   final ValueChanged<String>? onEscalate;
 }
 
@@ -1059,6 +1065,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String active = '', error = '', errorSupportRef = '';
   String lastDraft = '', panel = '', _panelReturnTo = '', section = '';
   String _correctionEntry = '', _correctionDate = '', _correctionReason = '';
+  bool _openedCorrectionFromInspector = false;
   CorrectionDraftState _correctionDraftState = const CorrectionDraftState();
   String _transientNotice = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
@@ -1623,6 +1630,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } else {
       panel = '';
       _panelReturnTo = '';
+      _openedCorrectionFromInspector = false;
       _ownerActionUnavailableLabel = '';
       _ownerActionUnavailableReason = '';
       final restoreTarget = _panelOriginFocus;
@@ -1800,6 +1808,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionDate = '';
     _correctionReason = '';
     _correctionRole = '';
+    _openedCorrectionFromInspector = false;
     if (!preserveReceipt) {
       _correctionAttemptKey = '';
       _correctionAcceptedReceiptId = '';
@@ -2398,6 +2407,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionDate = '';
     _correctionReason = '';
     _correctionRole = '';
+    _openedCorrectionFromInspector = false;
     _correctionAttemptKey = '';
     _correctionAcceptedReceiptId = '';
     _correctionAcceptedAggId = '';
@@ -2676,6 +2686,131 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
+  /// Live read-only pre-check against `studio.shell` for inspector-opened corrections.
+  Future<CorrectionSourceCheck> _defaultCheckCorrectionSourceState(
+    String entryId,
+    String? expectedVersion,
+  ) async {
+    if (contextMismatch || _isProtectedViewClosed || active.isEmpty) {
+      return const CorrectionSourceCheck.forbidden(
+        reason: 'Контекст компании или полномочия не подтверждены.',
+      );
+    }
+    if (snapshotOffline) {
+      return const CorrectionSourceCheck.staleVersion(
+        reason: 'Нет актуального снимка — повторите проверку после восстановления связи.',
+      );
+    }
+    final expectedOrg = widget.orgId ?? '';
+    if (expectedOrg.isEmpty) {
+      return const CorrectionSourceCheck.forbidden(
+        reason: 'Компания не выбрана — исправление недоступно.',
+      );
+    }
+    final epoch = _contextEpoch;
+    try {
+      final resp = await widget.api.load('studio.shell');
+      if (!mounted || epoch != _contextEpoch) {
+        return const CorrectionSourceCheck.staleVersion(
+          reason: 'Контекст изменился во время проверки. Сравните заново.',
+        );
+      }
+      final respOrg = resp['orgId'];
+      if (respOrg is String && respOrg.isNotEmpty && respOrg != expectedOrg) {
+        setState(() => contextMismatch = true);
+        return const CorrectionSourceCheck.forbidden(
+          reason: 'Организация ответа не совпадает с выбранной компанией.',
+        );
+      }
+      final nextFreshness = resp['freshness'] is String ? (resp['freshness'] as String) : '';
+      if (expectedVersion != null &&
+          expectedVersion.isNotEmpty &&
+          nextFreshness.isNotEmpty &&
+          nextFreshness != expectedVersion) {
+        return CorrectionSourceCheck.staleVersion(currentVersion: nextFreshness);
+      }
+      final nextPeriod = resp['period'] is String ? (resp['period'] as String) : '';
+      if (period.isNotEmpty && nextPeriod.isNotEmpty && nextPeriod != period) {
+        return CorrectionSourceCheck.periodClosed(
+          periodLabel: period,
+          allowedFallbackPeriod: nextPeriod,
+        );
+      }
+      return CorrectionSourceCheck.ok(
+        currentVersion: nextFreshness.isNotEmpty ? nextFreshness : expectedVersion,
+      );
+    } catch (e) {
+      if (_isAuthFailure(e)) {
+        return CorrectionSourceCheck.forbidden(
+          requestId: _safeSupportRef(e),
+          reason: 'Полномочия на исправление отозваны.',
+        );
+      }
+      final code = _safeCode(e).toLowerCase();
+      if (code.contains('period')) {
+        return CorrectionSourceCheck.periodClosed(
+          periodLabel: period,
+          allowedFallbackPeriod: widget.correctionSource?.allowedFallbackPeriod ?? '',
+          requestId: _safeSupportRef(e),
+        );
+      }
+      if (e is ProblemDetails && (e.status == 409 || code.contains('stale') || code.contains('version'))) {
+        return CorrectionSourceCheck.staleVersion(
+          requestId: _safeSupportRef(e),
+          reason: 'Версия исходной группы изменилась. Сравните заново.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  /// Fail-closed async source reload invoked by "Сравнить заново".
+  Future<bool> _refreshCorrectionSourceAsync() async {
+    final expectedOrg = widget.orgId ?? '';
+    if (expectedOrg.isEmpty || _isProtectedViewClosed) return false;
+    final epoch = _contextEpoch;
+    try {
+      final resp = await widget.api.load('studio.shell');
+      if (!mounted || epoch != _contextEpoch || (widget.orgId ?? '') != expectedOrg) {
+        return false;
+      }
+      final respOrg = resp['orgId'];
+      if (respOrg is String && respOrg.isNotEmpty && respOrg != expectedOrg) {
+        setState(() => contextMismatch = true);
+        return false;
+      }
+      final nextFreshness = resp['freshness'] is String ? (resp['freshness'] as String) : '';
+      final nextPeriod = resp['period'] is String ? (resp['period'] as String) : '';
+      setState(() {
+        if (nextFreshness.isNotEmpty) freshness = nextFreshness;
+        if (nextPeriod.isNotEmpty) period = nextPeriod;
+        snapshotOffline = false;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _handleCorrectionEscalate(String reason) {
+    final label = switch (reason) {
+      'authority_revoked' => 'Передано решение: отзыв полномочий',
+      'period_closed' => 'Передано решение: закрытый период',
+      'version_conflict' => 'Передано решение: конфликт версий',
+      _ => 'Передано решение по исправлению',
+    };
+    setState(() {
+      _lastAction = _LastActionState(
+        goal: 'Эскалация исправления',
+        status: _ActionStatus.rejected,
+        attemptKey: _correctionEntry.isNotEmpty ? _correctionEntry : 'correction',
+        note: label,
+      );
+      _transientNotice = label;
+    });
+    _closeTopPanel();
+  }
+
   /// Shell-owned submission of `ledger.red_storno` so unmounting `CorrectionPanel`
   /// while a write is in flight never drops the response or permits a duplicate POST.
   Future<void> _submitCorrectionFromPanel({
@@ -2683,12 +2818,36 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     required String date,
     required String reason,
     required String attemptKey,
+    CorrectionReversalMode? mode,
+    List<PersonaJson>? partial,
   }) async {
     final activeStatus = _lastAction?.status;
     if (_correctionBusy ||
         _correctionReconciling ||
         activeStatus == _ActionStatus.pending ||
         activeStatus == _ActionStatus.uncertain) {
+      return;
+    }
+    if (mode == CorrectionReversalMode.partial && (partial == null || partial.isEmpty)) {
+      setState(() {
+        _correctionEntry = entry;
+        _correctionDate = date;
+        _correctionReason = reason;
+        _correctionRole = active;
+        _correctionDraftState = CorrectionDraftState(
+          entry: entry,
+          date: date,
+          reason: reason,
+          mode: mode,
+          proposedAmountText: _correctionDraftState.proposedAmountText,
+          review: false,
+          restriction: CorrectionRestrictionKind.validation,
+          errorMessage:
+              'Для частичного исправления требуется подготовленный состав строк (partial[]). '
+              'Отправка полного сторно заблокирована — передайте расчёт или выберите «Полное сторно».',
+          fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+        );
+      });
       return;
     }
     final org = widget.orgId;
@@ -2711,7 +2870,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         entry: entry,
         date: date,
         reason: reason,
-        mode: _correctionDraftState.mode,
+        mode: mode ?? _correctionDraftState.mode,
         proposedAmountText: _correctionDraftState.proposedAmountText,
         review: _correctionDraftState.review,
         restriction: CorrectionRestrictionKind.none,
@@ -2728,9 +2887,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     });
     try {
       // Strictly match ReverseCommand (deny_unknown_fields on backend).
+      final PersonaJson payload = <String, Object?>{
+        'entryId': entry,
+        'occurredOn': date,
+        'reason': reason,
+        if (mode == CorrectionReversalMode.partial && partial != null && partial.isNotEmpty)
+          ...<String, Object?>{
+            'mode': 'red_negative',
+            'partial': partial,
+          },
+      };
       final response = await widget.api.migrationOperation(
         {'write': true, 'key': 'ledger.red_storno'},
-        {'entryId': entry, 'occurredOn': date, 'reason': reason},
+        payload,
         org,
         attemptKey,
       );
@@ -4178,7 +4347,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (active.isNotEmpty && !account && !_isProtectedViewClosed)
         AfButton(
           key: const ValueKey('shell_correction_toggle'),
-          onPressed: () => toggle('correction'),
+          onPressed: () {
+            if (panel != 'correction') _openedCorrectionFromInspector = false;
+            toggle('correction');
+          },
           child: const Text('Исправление'),
         ),
       AfButton(key: const ValueKey('shell_help_toggle'), onPressed: () => toggle('help'), child: const Text('?')),
@@ -4582,15 +4754,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       initialDate: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionDate : '',
       initialReason: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionReason : '',
       initialAttemptKey: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionAttemptKey : '',
-      sourceVersion: widget.correctionSource?.sourceVersion,
+      sourceVersion: widget.correctionSource?.sourceVersion ??
+          (_openedCorrectionFromInspector && freshness.isNotEmpty ? freshness : null),
       sourceCurrency: widget.correctionSource?.sourceCurrency ?? 'RUB',
       originalTotalMinor: widget.correctionSource?.originalTotalMinor,
       originalLineMinor: widget.correctionSource?.originalLineMinor,
       proposedLineMinor: widget.correctionSource?.proposedLineMinor,
       periodClosed: widget.correctionSource?.periodClosed ?? false,
-      periodLabel: widget.correctionSource?.periodLabel ?? '',
+      periodLabel: (widget.correctionSource?.periodLabel.isNotEmpty ?? false)
+          ? widget.correctionSource!.periodLabel
+          : period,
       allowedFallbackPeriod: widget.correctionSource?.allowedFallbackPeriod ?? '',
-      canReverse: widget.correctionSource?.canReverse ?? true,
+      canReverse: widget.correctionSource?.canReverse ??
+          (!_isProtectedViewClosed && !contextMismatch && !snapshotOffline),
       initialMode: (_correctionRole.isEmpty || _correctionRole == active)
           ? (_correctionDraftState.mode ?? widget.correctionSource?.initialMode)
           : widget.correctionSource?.initialMode,
@@ -4615,9 +4791,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       initialStaleVersion: (_correctionRole.isEmpty || _correctionRole == active)
           ? _correctionDraftState.staleVersion
           : null,
-      checkSourceState: widget.correctionSource?.checkSourceState,
+      partialEmissions: widget.correctionSource?.partialEmissions,
+      buildPartialPayload: widget.correctionSource?.buildPartialPayload,
+      checkSourceState: widget.correctionSource?.checkSourceState ??
+          (_openedCorrectionFromInspector ? _defaultCheckCorrectionSourceState : null),
       onRefreshSource: widget.correctionSource?.onRefreshSource,
-      onEscalate: widget.correctionSource?.onEscalate,
+      onRefreshSourceAsync: widget.correctionSource?.onRefreshSourceAsync ??
+          (widget.correctionSource?.onRefreshSource == null ? _refreshCorrectionSourceAsync : null),
+      onEscalate: widget.correctionSource?.onEscalate ?? _handleCorrectionEscalate,
       onStateChanged: (nextState) {
         _correctionRole = active;
         _correctionDraftState = nextState;
@@ -4688,7 +4869,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             ),
             AfButton(
               key: const ValueKey('inspector_correction_btn'),
-              onPressed: () => setState(() => _setPanel('correction', pushReturn: true)),
+              onPressed: () => setState(() {
+                _openedCorrectionFromInspector = true;
+                _setPanel('correction', pushReturn: true);
+              }),
               child: const Text('Сравнить и исправить'),
             ),
           ],
@@ -6572,6 +6756,8 @@ typedef CorrectionSubmitCallback =
       required String date,
       required String reason,
       required String attemptKey,
+      CorrectionReversalMode? mode,
+      List<PersonaJson>? partial,
     });
 
 class CorrectionPanel extends StatefulWidget {
@@ -6600,9 +6786,12 @@ class CorrectionPanel extends StatefulWidget {
     this.initialSupportRef = '',
     this.initialFallbackPeriodHint = '',
     this.initialStaleVersion,
+    this.partialEmissions,
+    this.buildPartialPayload,
     this.checkSourceState,
     this.onStateChanged,
     this.onRefreshSource,
+    this.onRefreshSourceAsync,
     this.onEscalate,
     this.onAttemptKeyChanged,
     this.onDraftChanged,
@@ -6639,9 +6828,12 @@ class CorrectionPanel extends StatefulWidget {
   final String initialSupportRef;
   final String initialFallbackPeriodHint;
   final String? initialStaleVersion;
+  final List<PersonaJson>? partialEmissions;
+  final List<PersonaJson>? Function(String deltaMinor, String currency)? buildPartialPayload;
   final CorrectionSourceChecker? checkSourceState;
   final ValueChanged<CorrectionDraftState>? onStateChanged;
   final VoidCallback? onRefreshSource;
+  final Future<bool> Function()? onRefreshSourceAsync;
   final ValueChanged<String>? onEscalate;
   final ValueChanged<String>? onAttemptKeyChanged;
   final void Function(String entry, String date, String reason)? onDraftChanged;
@@ -6909,7 +7101,46 @@ class _Correction extends State<CorrectionPanel> {
     });
   }
 
-  void _resetForRecompare() {
+  Future<void> _resetForRecompare() async {
+    final asyncRefresh = widget.onRefreshSourceAsync;
+    if (asyncRefresh != null) {
+      if (busy) return;
+      setState(() => busy = true);
+      bool ok = false;
+      try {
+        ok = await asyncRefresh();
+      } catch (_) {
+        ok = false;
+      } finally {
+        if (mounted) {
+          setState(() {
+            busy = false;
+            if (ok) {
+              _review = false;
+              _setKey('');
+              _restriction = CorrectionRestrictionKind.none;
+              _errorMessage = '';
+              _supportRef = '';
+              _staleVersion = null;
+            } else {
+              _errorMessage =
+                  'Не удалось перечитать актуальную версию. Блокировка сохранена — повторите обновление.';
+            }
+            _emitState();
+          });
+        }
+      }
+      return;
+    }
+    final syncRefresh = widget.onRefreshSource;
+    if (syncRefresh == null) {
+      setState(() {
+        _errorMessage =
+            'Источник перечитывания версии недоступен. Обновите экран перед повторным исправлением.';
+        _emitState();
+      });
+      return;
+    }
     setState(() {
       _review = false;
       _setKey('');
@@ -6919,7 +7150,7 @@ class _Correction extends State<CorrectionPanel> {
       _staleVersion = null;
       _emitState();
     });
-    widget.onRefreshSource?.call();
+    syncRefresh();
   }
 
   Future<bool> _runPreCheck() async {
@@ -7070,6 +7301,26 @@ class _Correction extends State<CorrectionPanel> {
         return;
       }
     }
+    List<PersonaJson>? resolvedPartial;
+    if (_hasComparison && _mode == CorrectionReversalMode.partial) {
+      final resolvedDelta = _deltaMinor?.toString() ?? '0';
+      resolvedPartial = widget.buildPartialPayload != null
+          ? widget.buildPartialPayload!(resolvedDelta, _currency)
+          : widget.partialEmissions;
+      if (resolvedPartial == null || resolvedPartial.isEmpty) {
+        setState(() {
+          _review = false;
+          _setKey('');
+          busy = false;
+          _setRestriction(
+            CorrectionRestrictionKind.validation,
+            'Для частичного исправления требуется подготовленный состав строк (partial[]). '
+            'Отправка полного сторно заблокирована — передайте расчёт или выберите «Полное сторно».',
+          );
+        });
+        return;
+      }
+    }
     if (key.isEmpty) _setKey(operationId());
     final attemptKey = key;
     if (widget.onSubmitCorrection != null) {
@@ -7079,6 +7330,8 @@ class _Correction extends State<CorrectionPanel> {
         date: date,
         reason: reason,
         attemptKey: attemptKey,
+        mode: _mode,
+        partial: resolvedPartial,
       );
       return;
     }
@@ -7089,9 +7342,21 @@ class _Correction extends State<CorrectionPanel> {
     });
     try {
       // Strictly match ReverseCommand (deny_unknown_fields on backend).
+      final PersonaJson payload = <String, Object?>{
+        'entryId': entry,
+        'occurredOn': date,
+        'reason': reason,
+        if (_mode == CorrectionReversalMode.partial &&
+            resolvedPartial != null &&
+            resolvedPartial.isNotEmpty)
+          ...<String, Object?>{
+            'mode': 'red_negative',
+            'partial': resolvedPartial,
+          },
+      };
       final response = await widget.api.migrationOperation(
         {'write': true, 'key': 'ledger.red_storno'},
-        {'entryId': entry, 'occurredOn': date, 'reason': reason},
+        payload,
         widget.org!,
         attemptKey,
       );

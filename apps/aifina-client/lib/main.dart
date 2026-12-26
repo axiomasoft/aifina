@@ -269,6 +269,7 @@ final class AifinaApp extends StatefulWidget {
     this.paymentOrderHandoffSource,
     this.orgPluginsSource,
     this.orgStudioSource,
+    this.correctionSource,
     this.extensionCommands,
     this.extensionSlotController,
     this.linuxBwrapSandboxAvailable = false,
@@ -293,6 +294,7 @@ final class AifinaApp extends StatefulWidget {
   final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
+  final CorrectionSourceContext? correctionSource;
   final List<ExtensionCommandEntry>? extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
   final bool linuxBwrapSandboxAvailable;
@@ -474,6 +476,7 @@ final class _AifinaAppState extends State<AifinaApp> {
                 paymentOrderHandoffSource: widget.paymentOrderHandoffSource,
                 orgPluginsSource: orgPluginsSource,
                 orgStudioSource: orgStudioSource,
+                correctionSource: widget.correctionSource,
                 extensionCommands: extensionCommands,
                 extensionSlotController: extensionSlotController,
                 linuxBwrapSandboxAvailable: widget.linuxBwrapSandboxAvailable,

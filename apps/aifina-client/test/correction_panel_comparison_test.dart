@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:aifina_client/main.dart';
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
@@ -19,7 +20,12 @@ PersonaJson _ownerScreen() {
   return Map<String, Object?>.from(fixture['owner'] as PersonaJson);
 }
 
-PersonaJson _shellPayload({String orgId = _orgA, String orgTitle = 'ООО «Север»'}) {
+PersonaJson _shellPayload({
+  String orgId = _orgA,
+  String orgTitle = 'ООО «Север»',
+  String freshness = 'Снимок s7 · 2026-12-21',
+  String period = '2026-12',
+}) {
   final destinations = <PersonaJson>[
     {
       'role': 'owner',
@@ -37,13 +43,20 @@ PersonaJson _shellPayload({String orgId = _orgA, String orgTitle = 'ООО «С�
   return {
     'orgId': orgId,
     'orgTitle': orgTitle,
-    'period': '2026-12',
-    'freshness': 'Снимок s7 · 2026-12-21',
+    'period': period,
+    'freshness': freshness,
     'selectedDay': '2026-12-28',
     'active': destinations.first,
     'destinations': destinations,
   };
 }
+
+UiSchemaV2 _minimalSchema() => UiSchemaV2.fromValidatedJson(<String, Object?>{
+  'schemaVersion': 'aifina.ui/v2',
+  'schemaId': 'ledger.manual_memo',
+  'title': 'Test',
+  'root': <String, Object?>{'component': 'AfPage', 'id': 'root', 'children': <Object?>[]},
+});
 
 HttpPersonaTransport _httpApi(
   Future<({int statusCode, Map<String, Object?> body})> Function({
@@ -66,6 +79,8 @@ void main() {
 
       final postedBodies = <Map<String, Object?>>[];
       final seenKeys = <String>[];
+      final builtDeltas = <String>[];
+      bool providePartialPayload = false;
 
       final api = _httpApi(({required method, required uri, required headers, bodyJson}) async {
         if (uri.path == '/api/v1/ui/shell') {
@@ -95,6 +110,25 @@ void main() {
         originalTotalMinor: '34050',
         originalLineMinor: '24050',
         proposedLineMinor: '23550',
+        buildPartialPayload: (deltaMinor, currency) {
+          builtDeltas.add('$deltaMinor:$currency');
+          if (!providePartialPayload) return null;
+          return <PersonaJson>[
+            <String, Object?>{
+              'entry': <String, Object?>{
+                'bookCode': 'RSBU',
+                'lines': <PersonaJson>[
+                  <String, Object?>{
+                    'amountMinor': deltaMinor,
+                    'currency': currency,
+                  },
+                ],
+                'pairs': const <Object?>[],
+              },
+              'originalLines': const <int>[2],
+            },
+          ];
+        },
         checkSourceState: (id, expectedVer) async =>
             const CorrectionSourceCheck.ok(currentVersion: 'v1'),
       );
@@ -182,24 +216,79 @@ void main() {
       await t.pumpAndSettle();
       expect(postedBodies, isEmpty);
 
-      // Reopen -> review state survived panel close -> confirm sends strictly ReverseCommand fields.
+      // Reopen -> review state survived panel close.
       await t.tap(find.byKey(const ValueKey('inspector_correction_btn')));
       await t.pumpAndSettle();
       expect(find.text('Подтвердить сторно'), findsOneWidget);
+
+      // F15B-02: Partial mode WITHOUT partial[] MUST FAIL CLOSED (0 POSTs, never sends full storno!).
       await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(postedBodies, isEmpty);
+      expect(builtDeltas, ['-500:RUB']);
+      expect(find.byKey(const ValueKey('correction_restriction_alert')), findsOneWidget);
+      expect(find.textContaining('partial[]'), findsOneWidget);
+      expect(find.text('Проверить'), findsOneWidget);
+
+      // F15B-02: Partial mode WITH partial[] sends mode='red_negative' + partial[] matching delta -500 RUB.
+      providePartialPayload = true;
+      final submitBtn = find.byKey(const ValueKey('correction_submit_btn'));
+      await t.ensureVisible(submitBtn);
+      await t.pumpAndSettle();
+      await t.tap(submitBtn);
+      await t.pumpAndSettle();
+      expect(find.text('Подтвердить сторно'), findsOneWidget);
+      await t.ensureVisible(submitBtn);
+      await t.pumpAndSettle();
+      await t.tap(submitBtn);
       await t.pumpAndSettle();
 
       expect(postedBodies, hasLength(1));
       expect(seenKeys.single, startsWith('cmd_'));
-      final innerPayload = postedBodies.single;
+      final partialPayload = postedBodies.single;
       expect(
-        innerPayload.keys.toSet(),
+        partialPayload.keys.toSet(),
+        equals({'entryId', 'occurredOn', 'reason', 'mode', 'partial'}),
+      );
+      expect(partialPayload['entryId'], _entryId);
+      expect(partialPayload['occurredOn'], '2026-12-21');
+      expect(partialPayload['reason'], 'Ошибочная цена второй позиции');
+      expect(partialPayload['mode'], 'red_negative');
+      final partialList = partialPayload['partial'] as List<Object?>;
+      expect(partialList, hasLength(1));
+      final firstPart = partialList.single as Map<Object?, Object?>;
+      expect(firstPart['originalLines'], [2]);
+      expect(find.textContaining('Исправление подтверждено'), findsOneWidget);
+
+      // Explicit full reversal sends strictly the 3 full-storno ReverseCommand fields (340,50 RUB).
+      final fFull = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fFull.at(0), _entryId);
+      await t.enterText(fFull.at(1), '2026-12-22');
+      await t.enterText(fFull.at(2), 'Полное сторно 340,50');
+      await t.tap(find.byKey(const ValueKey('correction_mode_full')));
+      await t.pumpAndSettle();
+      expect(find.text('Объём полного сторно: 340,50 RUB (−340,50 RUB)'), findsOneWidget);
+      await t.ensureVisible(submitBtn);
+      await t.pumpAndSettle();
+      await t.tap(submitBtn);
+      await t.pumpAndSettle();
+      expect(find.text('Подтвердить сторно'), findsOneWidget);
+      await t.ensureVisible(submitBtn);
+      await t.pumpAndSettle();
+      await t.tap(submitBtn);
+      await t.pumpAndSettle();
+
+      expect(postedBodies, hasLength(2));
+      expect(
+        postedBodies.last.keys.toSet(),
         equals({'entryId', 'occurredOn', 'reason'}),
       );
-      expect(innerPayload['entryId'], _entryId);
-      expect(innerPayload['occurredOn'], '2026-12-21');
-      expect(innerPayload['reason'], 'Ошибочная цена второй позиции');
-      expect(find.textContaining('Исправление подтверждено'), findsOneWidget);
+      expect(postedBodies.last['entryId'], _entryId);
+      expect(postedBodies.last['occurredOn'], '2026-12-22');
+      expect(postedBodies.last['reason'], 'Полное сторно 340,50');
       expect(t.takeException(), isNull);
     },
   );
@@ -495,6 +584,155 @@ void main() {
         t.widget<EditableText>(find.descendant(of: find.byType(CorrectionPanel), matching: find.byType(EditableText)).at(0)).controller.text,
         isEmpty,
       );
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'F15B-03: real AifinaApp inspector path wires pre-check, fail-closed stale refresh, and escalation without injected correctionSource',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(1366, 768));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+
+      String shellFreshness = 'Снимок s7 · 2026-12-21';
+      int shellStatus = 200;
+      int writes = 0;
+
+      final http = HttpWsTransport(
+        baseUri: Uri.parse('http://127.0.0.1:18080'),
+        httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+          if (uri.path == '/api/v1/ui/shell') {
+            if (shellStatus != 200) {
+              return (
+                statusCode: shellStatus,
+                body: {
+                  'code': shellStatus == 403 ? 'aifina.auth.forbidden' : 'aifina.transport.unavailable',
+                  'traceId': 'req-shell-$shellStatus',
+                },
+              );
+            }
+            return (statusCode: 200, body: _shellPayload(freshness: shellFreshness));
+          }
+          if (uri.path == '/api/v1/ui/screens/studio.owner_cockpit') {
+            return (statusCode: 200, body: {'orgId': _orgA, 'screen': _ownerScreen()});
+          }
+          if (method == 'POST' && uri.path.endsWith('/red-storno')) {
+            writes++;
+            return (statusCode: 201, body: {'cmdReceiptId': 'cmd_live', 'aggregateId': 'jrn_live'});
+          }
+          return (statusCode: 404, body: {'code': 'aifina.not_found'});
+        },
+      );
+
+      await t.pumpWidget(
+        AifinaApp(
+          session: BootstrappedAifinaClient(
+            orgId: _orgA,
+            transport: http,
+            initialSchema: _minimalSchema(),
+            personaTransport: HttpPersonaTransport(http),
+            writeMode: 'CLOUD',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // Navigate real inspector path: cash -> primary action -> "Сравнить и исправить".
+      await t.tap(find.byKey(const ValueKey('shell_nav_cash')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('owner_primary_open_due')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('inspector_correction_btn')));
+      await t.pumpAndSettle();
+
+      // Two-step mode + live freshness version are active without any injected correctionSource.
+      expect(find.text('Проверить'), findsOneWidget);
+      expect(find.textContaining('версия Снимок s7 · 2026-12-21'), findsOneWidget);
+
+      final fields = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      );
+      await t.enterText(fields.at(0), _entryId);
+      await t.enterText(fields.at(1), '2026-12-21');
+      await t.enterText(fields.at(2), 'Сверка версии через AifinaApp');
+      await t.pumpAndSettle();
+
+      // Step 1 succeeds against s7.
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(find.text('Подтвердить сторно'), findsOneWidget);
+
+      // Server snapshot advances s7 -> s8 before step 2 -> blocks POST with staleVersion!
+      shellFreshness = 'Снимок s8 · 2026-12-21';
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(writes, 0);
+      expect(find.byKey(const ValueKey('correction_recompare_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('correction_submit_btn')), findsNothing);
+      expect(find.textContaining('Снимок s8 · 2026-12-21'), findsOneWidget);
+
+      // 503 during "Сравнить заново" keeps staleVersion LOCKED (fail-closed!).
+      shellStatus = 503;
+      await t.tap(find.byKey(const ValueKey('correction_recompare_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('correction_recompare_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('correction_submit_btn')), findsNothing);
+      expect(find.textContaining('Блокировка сохранена'), findsOneWidget);
+
+      // 200 during "Сравнить заново" updates freshness to s8 and unlocks step 1 ("Проверить").
+      shellStatus = 200;
+      await t.tap(find.byKey(const ValueKey('correction_recompare_btn')));
+      await t.pumpAndSettle();
+      expect(find.text('Проверить'), findsOneWidget);
+      expect(find.textContaining('версия Снимок s8 · 2026-12-21'), findsOneWidget);
+
+      // 403 on pre-check exposes escalation wired to shell (closes panel and shows notice).
+      shellStatus = 403;
+      await t.tap(find.byKey(const ValueKey('correction_submit_btn')));
+      await t.pumpAndSettle();
+      expect(writes, 0);
+      expect(find.byKey(const ValueKey('correction_escalate_btn')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('correction_escalate_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_notice_toast')), findsOneWidget);
+      expect(find.textContaining('Передано решение: отзыв полномочий'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'F15B-03: standalone CorrectionPanel keeps staleVersion locked when no refresh callback is wired',
+    (t) async {
+      final api = _httpApi(({required method, required uri, required headers, bodyJson}) async =>
+          (statusCode: 404, body: {'code': 'aifina.not_found'}));
+      await t.pumpWidget(
+        AfAppRoot(
+          home: AfPage(
+            body: CorrectionPanel(
+              api,
+              _orgA,
+              initialEntry: _entryId,
+              initialDate: '2026-12-21',
+              initialReason: 'Проверка без refresh',
+              initialRestriction: CorrectionRestrictionKind.staleVersion,
+              initialErrorMessage: 'Версия изменилась.',
+              initialStaleVersion: 'v2',
+              originalTotalMinor: '34050',
+              originalLineMinor: '24050',
+              proposedLineMinor: '23550',
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('correction_recompare_btn')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('correction_recompare_btn')));
+      await t.pumpAndSettle();
+      // Must stay locked!
+      expect(find.byKey(const ValueKey('correction_recompare_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('correction_submit_btn')), findsNothing);
+      expect(find.textContaining('Источник перечитывания версии недоступен'), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );
