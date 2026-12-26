@@ -4,7 +4,7 @@
 //! total pairs (`receivables`, `unapplied_cash`, `excess`) at the exact boundary cursor `H`.
 //! A 1-minor-unit difference or tail advance to `H+1` keeps the case open without advancing ACK.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::{CurrencyCode, ProblemDetails};
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,19 @@ pub enum ImportTransition {
     ResolveQuarantine,
     /// Stream is balanced at the current tail cursor.
     None,
+}
+
+impl ImportTransition {
+    /// Canonical wire label for this import transition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenReconciliation => "OPEN_RECONCILIATION",
+            Self::CatchUpToTail => "CATCH_UP_TO_TAIL",
+            Self::ResolveQuarantine => "RESOLVE_QUARANTINE",
+            Self::None => "NONE",
+        }
+    }
 }
 
 /// One scoped import stream reconciliation record covering all three total pairs.
@@ -132,6 +145,8 @@ pub struct ImportReadinessResult {
     pub snapshot: ProviderReadinessSnapshot,
     /// Blocking exceptions for mismatches, tail advances, quarantines, or gaps.
     pub exceptions: Vec<ReadinessException>,
+    /// Available operator transition keyed by `exception_id`.
+    pub transitions: BTreeMap<String, ImportTransition>,
 }
 
 fn unavailable_result(
@@ -176,14 +191,32 @@ fn unavailable_result(
             status: ExceptionStatus::Open,
             resolution_note: if details_redacted { None } else { Some(note) },
         }],
+        transitions: BTreeMap::new(),
     }
 }
 
-fn check_stream_record(rec: &ImportStreamRecord, out: &mut Vec<ReadinessException>) {
+fn resolve_transition(declared: ImportTransition, fallback: ImportTransition) -> ImportTransition {
+    match declared {
+        ImportTransition::None => fallback,
+        explicit => explicit,
+    }
+}
+
+fn check_stream_record(
+    rec: &ImportStreamRecord,
+    out: &mut Vec<ReadinessException>,
+    transitions: &mut BTreeMap<String, ImportTransition>,
+) {
     let object_key = format!("{}:{}", rec.stream_id, rec.currency);
     if rec.open_quarantine_count > 0 {
+        let transition = resolve_transition(
+            rec.available_transition,
+            ImportTransition::ResolveQuarantine,
+        );
+        let exception_id = format!("import-quarantine-{object_key}");
+        transitions.insert(exception_id.clone(), transition);
         out.push(ReadinessException {
-            exception_id: format!("import-quarantine-{object_key}"),
+            exception_id,
             provider: ReadinessProviderKind::SubledgerImport,
             severity: PrecheckSeverity::Blocking,
             code: "IMPORT_QUARANTINE_OPEN".to_owned(),
@@ -193,14 +226,20 @@ fn check_stream_record(rec: &ImportStreamRecord, out: &mut Vec<ReadinessExceptio
             finding_ref: None,
             status: ExceptionStatus::Open,
             resolution_note: Some(format!(
-                "{} open quarantine item(s) at cursor {}",
-                rec.open_quarantine_count, rec.boundary_cursor
+                "{} open quarantine item(s) at cursor {} [transition={}]",
+                rec.open_quarantine_count,
+                rec.boundary_cursor,
+                transition.as_str()
             )),
         });
     }
     if rec.boundary_cursor < 0 || rec.source_tail_cursor > rec.boundary_cursor {
+        let transition =
+            resolve_transition(rec.available_transition, ImportTransition::CatchUpToTail);
+        let exception_id = format!("import-tail-{object_key}");
+        transitions.insert(exception_id.clone(), transition);
         out.push(ReadinessException {
-            exception_id: format!("import-tail-{object_key}"),
+            exception_id,
             provider: ReadinessProviderKind::SubledgerImport,
             severity: PrecheckSeverity::Blocking,
             code: "IMPORT_TAIL_ADVANCED".to_owned(),
@@ -210,8 +249,11 @@ fn check_stream_record(rec: &ImportStreamRecord, out: &mut Vec<ReadinessExceptio
             finding_ref: None,
             status: ExceptionStatus::Open,
             resolution_note: Some(format!(
-                "reconciled cursor {} behind tail {} (ack {} unchanged)",
-                rec.boundary_cursor, rec.source_tail_cursor, rec.ack_cursor
+                "reconciled cursor {} behind tail {} (ack {} unchanged) [transition={}]",
+                rec.boundary_cursor,
+                rec.source_tail_cursor,
+                rec.ack_cursor,
+                transition.as_str()
             )),
         });
     }
@@ -222,8 +264,14 @@ fn check_stream_record(rec: &ImportStreamRecord, out: &mut Vec<ReadinessExceptio
     ] {
         let diff = pair.diff_minor();
         if diff != 0 {
+            let transition = resolve_transition(
+                rec.available_transition,
+                ImportTransition::OpenReconciliation,
+            );
+            let exception_id = format!("import-pair-{object_key}-{}", pair.label);
+            transitions.insert(exception_id.clone(), transition);
             out.push(ReadinessException {
-                exception_id: format!("import-pair-{object_key}-{}", pair.label),
+                exception_id,
                 provider: ReadinessProviderKind::SubledgerImport,
                 severity: PrecheckSeverity::Blocking,
                 code: "IMPORT_TOTAL_MISMATCH".to_owned(),
@@ -233,13 +281,14 @@ fn check_stream_record(rec: &ImportStreamRecord, out: &mut Vec<ReadinessExceptio
                 finding_ref: None,
                 status: ExceptionStatus::Open,
                 resolution_note: Some(format!(
-                    "{} diff {} minor (observed {} vs expected {} {}) at cursor {}",
+                    "{} diff {} minor (observed {} vs expected {} {}) at cursor {} [transition={}]",
                     pair.label,
                     diff,
                     pair.observed_minor,
                     pair.expected_minor,
                     pair.currency,
-                    rec.boundary_cursor
+                    rec.boundary_cursor,
+                    transition.as_str()
                 )),
             });
         }
@@ -293,20 +342,24 @@ pub fn evaluate_import_readiness(
         ) {
             Ok(p) => p,
             Err(err) => {
-                if items.is_empty() && cursor.is_none() {
-                    let state = if err.status == 403 {
-                        ProviderState::Forbidden {
-                            reason_code: err.code.clone(),
-                        }
-                    } else {
-                        ProviderState::Unavailable {
-                            reason_code: err.code.clone(),
-                        }
-                    };
+                if err.status == 403 {
                     return unavailable_result(
                         policy_version,
                         as_of_date,
-                        state,
+                        ProviderState::Forbidden {
+                            reason_code: err.code.clone(),
+                        },
+                        "IMPORT_RECON_ERROR",
+                        err.detail,
+                    );
+                }
+                if items.is_empty() && cursor.is_none() {
+                    return unavailable_result(
+                        policy_version,
+                        as_of_date,
+                        ProviderState::Unavailable {
+                            reason_code: err.code.clone(),
+                        },
                         "IMPORT_RECON_ERROR",
                         err.detail,
                     );
@@ -359,8 +412,9 @@ pub fn evaluate_import_readiness(
     }
 
     let mut exceptions = Vec::new();
+    let mut transitions = BTreeMap::new();
     for rec in &items {
-        check_stream_record(rec, &mut exceptions);
+        check_stream_record(rec, &mut exceptions, &mut transitions);
     }
 
     let open_count = u32::try_from(exceptions.len()).unwrap_or(u32::MAX);
@@ -412,5 +466,6 @@ pub fn evaluate_import_readiness(
             details_redacted: false,
         },
         exceptions,
+        transitions,
     }
 }

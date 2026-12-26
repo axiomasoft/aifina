@@ -121,19 +121,12 @@ pub fn evaluate_readiness(
     }
 
     let can_execute_close = all_required_complete && !blocking && !has_open_warning;
-    let mut allowed_actions = Vec::new();
-    if perms.can_view {
-        allowed_actions.push(ReadinessAction::RefreshReadiness);
-        if has_unknown_outcome {
-            allowed_actions.push(ReadinessAction::ReconcileByOriginalKey);
-        }
-    }
-    if perms.can_acknowledge_warning && has_open_warning {
-        allowed_actions.push(ReadinessAction::AcknowledgeWarning);
-    }
-    if perms.can_run_close && can_execute_close {
-        allowed_actions.push(ReadinessAction::RunMonthClose);
-    }
+    let allowed_actions = compute_allowed_actions(
+        perms,
+        can_execute_close,
+        has_open_warning,
+        has_unknown_outcome,
+    );
 
     Ok(MonthCloseReadinessV2 {
         schema_version: READINESS_SCHEMA_V2.to_owned(),
@@ -152,6 +145,28 @@ pub fn evaluate_readiness(
         acknowledgements: accepted_acks,
         allowed_actions,
     })
+}
+
+fn compute_allowed_actions(
+    perms: ReadinessPermissions,
+    can_execute_close: bool,
+    has_open_warning: bool,
+    has_unknown_outcome: bool,
+) -> Vec<ReadinessAction> {
+    let mut allowed_actions = Vec::new();
+    if perms.can_view {
+        allowed_actions.push(ReadinessAction::RefreshReadiness);
+        if has_unknown_outcome {
+            allowed_actions.push(ReadinessAction::ReconcileByOriginalKey);
+        }
+    }
+    if perms.can_acknowledge_warning && has_open_warning {
+        allowed_actions.push(ReadinessAction::AcknowledgeWarning);
+    }
+    if perms.can_run_close && can_execute_close {
+        allowed_actions.push(ReadinessAction::RunMonthClose);
+    }
+    allowed_actions
 }
 
 fn validate_ack_matches(
@@ -192,12 +207,21 @@ fn validate_ack_matches(
 
 /// Validates and records a warning acknowledgement against the current readiness report.
 ///
-/// Rejects waiving blocking exceptions (`409`), missing author/reason (`422`),
+/// Rejects callers lacking `can_acknowledge_warning` (`403`) without mutating state,
+/// waiving blocking exceptions (`409`), missing author/reason (`422`),
 /// or acknowledgements bound to a different policy version or snapshot digest (`409`).
 pub fn apply_warning_acknowledgement(
     report: &mut MonthCloseReadinessV2,
     ack: WarningAcknowledgement,
+    perms: ReadinessPermissions,
 ) -> Result<(), ProblemDetails> {
+    if !perms.can_acknowledge_warning {
+        return Err(month_close_err(
+            "aifina.auth.permission_denied",
+            "ERR_WARNING_ACK_PERMISSION_REQUIRED",
+            403,
+        ));
+    }
     let exc = report
         .exceptions
         .iter_mut()
@@ -232,19 +256,26 @@ pub fn apply_warning_acknowledgement(
                 || p.policy_version != report.policy_version
                 || p.state.is_blocking_when_required())
     });
+    let has_unknown_outcome = report
+        .providers
+        .iter()
+        .any(|p| matches!(p.state, ProviderState::UnknownOutcome { .. }));
     report.can_execute_close = report.all_required_complete
+        && !report.refresh_required
         && !has_blocking_exc
         && !has_open_warn
         && !has_blocking_provider;
-    if !has_open_warn {
-        report
-            .allowed_actions
-            .retain(|a| *a != ReadinessAction::AcknowledgeWarning);
-    }
+    report.allowed_actions = compute_allowed_actions(
+        perms,
+        report.can_execute_close,
+        has_open_warn,
+        has_unknown_outcome,
+    );
     Ok(())
 }
 
-/// Validates a v2 readiness payload against caller org, book, period, and schema version.
+/// Validates a v2 readiness payload against caller org, book, period, schema version,
+/// and canonical `snapshot_digest` integrity.
 pub fn validate_readiness_v2<'a>(
     report: &'a MonthCloseReadinessV2,
     expected_org: &str,
@@ -275,6 +306,53 @@ pub fn validate_readiness_v2<'a>(
                 "readiness scope {}/{} does not match {expected_book}/{expected_period}",
                 report.book_code, report.posting_period
             ),
+            409,
+        ));
+    }
+    let baseline_exceptions: Vec<ReadinessException> = report
+        .exceptions
+        .iter()
+        .cloned()
+        .map(|mut exc| {
+            if exc.severity == PrecheckSeverity::Warning {
+                match exc.status {
+                    ExceptionStatus::AcknowledgedWarning => {
+                        let has_valid_ack = report.acknowledgements.iter().any(|ack| {
+                            ack.exception_id == exc.exception_id
+                                && validate_ack_matches(
+                                    &exc,
+                                    ack,
+                                    &report.policy_version,
+                                    &report.snapshot_digest,
+                                )
+                                .is_ok()
+                        });
+                        if has_valid_ack {
+                            exc.status = ExceptionStatus::Open;
+                        }
+                    }
+                    ExceptionStatus::SupersededByNewSlice => {
+                        exc.status = ExceptionStatus::Open;
+                    }
+                    ExceptionStatus::Open | ExceptionStatus::Resolved => {}
+                }
+            }
+            exc
+        })
+        .collect();
+    let expected_digest = compute_readiness_digest(
+        &report.org_id,
+        &report.book_code,
+        &report.posting_period,
+        &report.policy_version,
+        &report.snapshot_version,
+        &report.providers,
+        &baseline_exceptions,
+    )?;
+    if report.snapshot_digest != expected_digest {
+        return Err(month_close_err(
+            "aifina.ledger.readiness_digest_mismatch",
+            "ERR_READINESS_DIGEST_MISMATCH",
             409,
         ));
     }

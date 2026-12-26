@@ -216,7 +216,7 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
         reason: "reviewed advisory".to_owned(),
         recorded_at_ms: 1_798_700_000_000,
     };
-    apply_warning_acknowledgement(&mut r_p7, ack_p7.clone()).expect("ack ok");
+    apply_warning_acknowledgement(&mut r_p7, ack_p7.clone(), chief_perms()).expect("ack ok");
     assert!(r_p7.can_execute_close);
 
     // Policy drift p7 -> p8 rejects old confirmation before write.

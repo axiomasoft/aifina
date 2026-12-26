@@ -104,6 +104,16 @@ fn draft_clears_only_after_confirmed_sealed_posting_group_and_second_device_rere
     assert_eq!(r1.exceptions.len(), 1);
     assert_eq!(r1.exceptions[0].object_ref, "doc_02");
     assert_eq!(r1.exceptions[0].assignee_role, "accountant");
+    assert_eq!(
+        r1.transitions.get(&r1.exceptions[0].exception_id),
+        Some(&DraftTransition::OpenDraftQueue)
+    );
+    assert!(
+        r1.exceptions[0]
+            .resolution_note
+            .as_deref()
+            .is_some_and(|s| s.contains("OPEN_DRAFT_QUEUE"))
+    );
     assert!(
         r1.exceptions[0]
             .case_ref
@@ -158,6 +168,17 @@ fn draft_clears_only_after_confirmed_sealed_posting_group_and_second_device_rere
             .iter()
             .all(|e| e.code == "UNCONFIRMED_POSTING_GROUP")
     );
+    for exc in &r_unconfirmed.exceptions {
+        assert_eq!(
+            r_unconfirmed.transitions.get(&exc.exception_id),
+            Some(&DraftTransition::InspectPendingGroup)
+        );
+        assert!(
+            exc.resolution_note
+                .as_deref()
+                .is_some_and(|s| s.contains("INSPECT_PENDING_GROUP"))
+        );
+    }
 
     // Second device confirms both groups -> readiness clears!
     let mut cleared_pages = BTreeMap::new();
@@ -267,6 +288,59 @@ fn mid_stream_gap_repeated_cursor_forbidden_and_disconnected_adapter_block() {
         ProviderState::Forbidden { .. }
     ));
     assert!(!forbidden.exceptions.is_empty());
+
+    // 403 Forbidden on page 2+ must NOT leak page-1 draft details.
+    let mut forbid_page2 = BTreeMap::new();
+    forbid_page2.insert(
+        None,
+        Ok(DraftQueuePage {
+            items: vec![item(
+                "doc_secret_p1",
+                1,
+                DraftVersionStatus::Draft,
+                DraftTransition::OpenDraftQueue,
+            )],
+            next_cursor: Some("c2".to_owned()),
+            watermark: "seq-19".to_owned(),
+            snapshot_version: "H".to_owned(),
+            expected_total: Some(2),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    forbid_page2.insert(
+        Some("c2".to_owned()),
+        Err(
+            ProblemDetails::from_code("aifina.auth.permission_denied", "secret-p2")
+                .with_status(403),
+        ),
+    );
+    let forbidden_p2 = evaluate_draft_readiness(
+        Some(&PagedDraftSource {
+            pages: forbid_page2,
+        }),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        DEFAULT_MAX_DRAFT_PAGES,
+    );
+    assert!(matches!(
+        forbidden_p2.snapshot.state,
+        ProviderState::Forbidden { .. }
+    ));
+    assert!(forbidden_p2.snapshot.details_redacted);
+    assert!(forbidden_p2.snapshot.case_ref.is_none());
+    assert_eq!(forbidden_p2.exceptions.len(), 1);
+    assert!(forbidden_p2.exceptions[0].case_ref.is_none());
+    assert!(forbidden_p2.exceptions[0].resolution_note.is_none());
+    assert!(forbidden_p2.transitions.is_empty());
+    assert!(
+        !forbidden_p2
+            .exceptions
+            .iter()
+            .any(|e| e.object_ref.contains("doc_secret_p1"))
+    );
 
     // Mid-stream page gap returns IncompletePage without dropping earlier items.
     let mut gap_pages = BTreeMap::new();

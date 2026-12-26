@@ -4,7 +4,7 @@
 //! that a draft clears from month-close readiness ONLY after a sealed posting group is confirmed
 //! (`!posting_group_id.is_empty() && sealed_entry_count > 0`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,18 @@ pub enum DraftTransition {
     None,
 }
 
+impl DraftTransition {
+    /// Canonical wire label for this draft transition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenDraftQueue => "OPEN_DRAFT_QUEUE",
+            Self::InspectPendingGroup => "INSPECT_PENDING_GROUP",
+            Self::None => "NONE",
+        }
+    }
+}
+
 /// Single document entry returned by a paged draft queue reader.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -124,6 +136,8 @@ pub struct DraftReadinessResult {
     pub snapshot: ProviderReadinessSnapshot,
     /// Blocking exceptions for drafts without a confirmed sealed posting group.
     pub exceptions: Vec<ReadinessException>,
+    /// Available operator transition keyed by `exception_id`.
+    pub transitions: BTreeMap<String, DraftTransition>,
 }
 
 fn unavailable_result(
@@ -168,6 +182,7 @@ fn unavailable_result(
             status: ExceptionStatus::Open,
             resolution_note: if details_redacted { None } else { Some(note) },
         }],
+        transitions: BTreeMap::new(),
     }
 }
 
@@ -220,20 +235,24 @@ pub fn evaluate_draft_readiness(
         ) {
             Ok(p) => p,
             Err(err) => {
-                if items.is_empty() && cursor.is_none() {
-                    let state = if err.status == 403 {
-                        ProviderState::Forbidden {
-                            reason_code: err.code.clone(),
-                        }
-                    } else {
-                        ProviderState::Unavailable {
-                            reason_code: err.code.clone(),
-                        }
-                    };
+                if err.status == 403 {
                     return unavailable_result(
                         policy_version,
                         as_of_date,
-                        state,
+                        ProviderState::Forbidden {
+                            reason_code: err.code.clone(),
+                        },
+                        "DRAFT_QUEUE_ERROR",
+                        err.detail,
+                    );
+                }
+                if items.is_empty() && cursor.is_none() {
+                    return unavailable_result(
+                        policy_version,
+                        as_of_date,
+                        ProviderState::Unavailable {
+                            reason_code: err.code.clone(),
+                        },
                         "DRAFT_QUEUE_ERROR",
                         err.detail,
                     );
@@ -285,15 +304,18 @@ pub fn evaluate_draft_readiness(
     }
 
     let mut exceptions = Vec::new();
+    let mut transitions = BTreeMap::new();
     for item in &items {
         if !item.version_status.is_cleared() {
-            let (code, note) = match &item.version_status {
+            let (code, fallback_transition, note) = match &item.version_status {
                 DraftVersionStatus::Draft => (
                     "DRAFT_UNPOSTED",
+                    DraftTransition::OpenDraftQueue,
                     format!("unposted draft rev {}", item.draft_revision),
                 ),
                 DraftVersionStatus::PendingPostingGroup => (
                     "UNCONFIRMED_POSTING_GROUP",
+                    DraftTransition::InspectPendingGroup,
                     format!(
                         "draft rev {} awaiting confirmed posting group",
                         item.draft_revision
@@ -304,14 +326,21 @@ pub fn evaluate_draft_readiness(
                     sealed_entry_count,
                 } => (
                     "UNCONFIRMED_POSTING_GROUP",
+                    DraftTransition::InspectPendingGroup,
                     format!(
                         "posting group `{posting_group_id}` has {sealed_entry_count} sealed entries"
                     ),
                 ),
                 DraftVersionStatus::Cancelled => unreachable!(),
             };
+            let transition = match item.available_transition {
+                DraftTransition::None => fallback_transition,
+                explicit => explicit,
+            };
+            let exception_id = format!("draft-{}", item.doc_id);
+            transitions.insert(exception_id.clone(), transition);
             exceptions.push(ReadinessException {
-                exception_id: format!("draft-{}", item.doc_id),
+                exception_id,
                 provider: ReadinessProviderKind::DocumentDrafts,
                 severity: PrecheckSeverity::Blocking,
                 code: code.to_owned(),
@@ -320,7 +349,7 @@ pub fn evaluate_draft_readiness(
                 case_ref: Some(item.queue_ref.clone()),
                 finding_ref: None,
                 status: ExceptionStatus::Open,
-                resolution_note: Some(note),
+                resolution_note: Some(format!("{note} [transition={}]", transition.as_str())),
             });
         }
     }
@@ -374,5 +403,6 @@ pub fn evaluate_draft_readiness(
             details_redacted: false,
         },
         exceptions,
+        transitions,
     }
 }

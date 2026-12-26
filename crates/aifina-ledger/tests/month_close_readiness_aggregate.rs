@@ -1003,7 +1003,8 @@ fn z160_persona_separation_policy_drift_warning_ack_repeated_reads_and_j05a_guar
         reason: "reviewed rounding footnote".to_owned(),
         recorded_at_ms: EVAL_AT_MS,
     };
-    apply_warning_acknowledgement(&mut acked_report, ack.clone()).expect("ack accepted");
+    apply_warning_acknowledgement(&mut acked_report, ack.clone(), chief_accountant_perms())
+        .expect("ack accepted");
     assert!(acked_report.can_execute_close);
     assert_eq!(acked_report.acknowledgements.len(), 1);
 

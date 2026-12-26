@@ -78,176 +78,186 @@ fn z158_distinguishes_three_causes_new_slice_and_unavailable_not_zero() {
         "ledger.period.soft_close",
     ]);
 
-    // Initial slice H: 1 draft, 1 expected shift, 1 import excess (499 vs 500 -> diff -1).
-    let providers = vec![
-        provider(
-            ReadinessProviderKind::DocumentDrafts,
-            "p7",
-            boundary("doc-seq-10", "H", true, Some(1), 1),
-            ProviderState::HasFindings {
-                blocking_count: 1,
-                warning_count: 0,
-            },
-            1,
-            Some("draft:doc_1"),
-        ),
-        provider(
-            ReadinessProviderKind::ShiftHandover,
-            "p7",
-            boundary("shift-seq-5", "H", true, Some(1), 1),
-            ProviderState::HasFindings {
-                blocking_count: 1,
-                warning_count: 0,
-            },
-            1,
-            Some("shift:sh_1"),
-        ),
-        provider(
-            ReadinessProviderKind::SubledgerImport,
-            "p7",
-            boundary("imp-H", "H", true, Some(500), 499),
-            ProviderState::HasFindings {
-                blocking_count: 1,
-                warning_count: 0,
-            },
-            1,
-            Some("import:excess-1"),
-        ),
-    ];
-    let exceptions = vec![
-        exc(
-            "ex-draft",
-            ReadinessProviderKind::DocumentDrafts,
-            PrecheckSeverity::Blocking,
-            "DRAFT_UNPOSTED",
-            "doc_1",
-            ExceptionStatus::Open,
-        ),
-        exc(
-            "ex-shift",
-            ReadinessProviderKind::ShiftHandover,
-            PrecheckSeverity::Blocking,
-            "SHIFT_PENDING",
-            "sh_1",
-            ExceptionStatus::Open,
-        ),
-        exc(
-            "ex-imp",
-            ReadinessProviderKind::SubledgerImport,
-            PrecheckSeverity::Blocking,
-            "EXCESS_MISMATCH",
-            "imp_H",
-            ExceptionStatus::Open,
-        ),
-    ];
+    for (expected_imp, observed_imp, next_expected_imp) in
+        [(500_u64, 499_u64, 501_u64), (800, 799, 801)]
+    {
+        // Initial slice H: 1 draft, 1 expected shift, 1 import excess (diff -1).
+        let providers = vec![
+            provider(
+                ReadinessProviderKind::DocumentDrafts,
+                "p7",
+                boundary("doc-seq-10", "H", true, Some(1), 1),
+                ProviderState::HasFindings {
+                    blocking_count: 1,
+                    warning_count: 0,
+                },
+                1,
+                Some("draft:doc_1"),
+            ),
+            provider(
+                ReadinessProviderKind::ShiftHandover,
+                "p7",
+                boundary("shift-seq-5", "H", true, Some(1), 1),
+                ProviderState::HasFindings {
+                    blocking_count: 1,
+                    warning_count: 0,
+                },
+                1,
+                Some("shift:sh_1"),
+            ),
+            provider(
+                ReadinessProviderKind::SubledgerImport,
+                "p7",
+                boundary("imp-H", "H", true, Some(expected_imp), observed_imp),
+                ProviderState::HasFindings {
+                    blocking_count: 1,
+                    warning_count: 0,
+                },
+                1,
+                Some("import:excess-1"),
+            ),
+        ];
+        let exceptions = vec![
+            exc(
+                "ex-draft",
+                ReadinessProviderKind::DocumentDrafts,
+                PrecheckSeverity::Blocking,
+                "DRAFT_UNPOSTED",
+                "doc_1",
+                ExceptionStatus::Open,
+            ),
+            exc(
+                "ex-shift",
+                ReadinessProviderKind::ShiftHandover,
+                PrecheckSeverity::Blocking,
+                "SHIFT_PENDING",
+                "sh_1",
+                ExceptionStatus::Open,
+            ),
+            exc(
+                "ex-imp",
+                ReadinessProviderKind::SubledgerImport,
+                PrecheckSeverity::Blocking,
+                "EXCESS_MISMATCH",
+                "imp_H",
+                ExceptionStatus::Open,
+            ),
+        ];
 
-    let r1 = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "H",
-        providers,
-        exceptions,
-        vec![],
-        chief,
-    )
-    .expect("readiness");
-    assert!(!r1.can_execute_close);
-    assert!(!r1.all_required_complete);
-    assert_eq!(r1.exceptions.len(), 3);
-    assert_eq!(r1.exceptions[0].assignee_role, "accountant");
-    assert_eq!(r1.exceptions[1].assignee_role, "shift_owner");
-    assert_eq!(r1.exceptions[2].assignee_role, "import_owner");
-    assert!(!r1.allowed_actions.contains(&ReadinessAction::RunMonthClose));
+        let r1 = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "H",
+            providers,
+            exceptions,
+            vec![],
+            chief,
+        )
+        .expect("readiness");
+        assert!(!r1.can_execute_close);
+        assert!(!r1.all_required_complete);
+        assert_eq!(r1.exceptions.len(), 3);
+        assert_eq!(r1.exceptions[0].assignee_role, "accountant");
+        assert_eq!(r1.exceptions[1].assignee_role, "shift_owner");
+        assert_eq!(r1.exceptions[2].assignee_role, "import_owner");
+        assert!(!r1.allowed_actions.contains(&ReadinessAction::RunMonthClose));
 
-    // Only fresh reconciliation on H clears the -1 import diff.
-    let cleared = vec![
-        provider(
-            ReadinessProviderKind::DocumentDrafts,
+        // Only fresh reconciliation on H clears the -1 import diff.
+        let cleared = vec![
+            provider(
+                ReadinessProviderKind::DocumentDrafts,
+                "p7",
+                boundary("doc-seq-10", "H", true, Some(0), 0),
+                ProviderState::ConfirmedZero,
+                0,
+                None,
+            ),
+            provider(
+                ReadinessProviderKind::ShiftHandover,
+                "p7",
+                boundary("shift-seq-5", "H", true, Some(0), 0),
+                ProviderState::ConfirmedZero,
+                0,
+                None,
+            ),
+            provider(
+                ReadinessProviderKind::SubledgerImport,
+                "p7",
+                boundary("imp-H", "H", true, Some(expected_imp), expected_imp),
+                ProviderState::Clear,
+                0,
+                None,
+            ),
+        ];
+        let r2 = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
             "p7",
-            boundary("doc-seq-10", "H", true, Some(0), 0),
-            ProviderState::ConfirmedZero,
-            0,
-            None,
-        ),
-        provider(
-            ReadinessProviderKind::ShiftHandover,
-            "p7",
-            boundary("shift-seq-5", "H", true, Some(0), 0),
-            ProviderState::ConfirmedZero,
-            0,
-            None,
-        ),
-        provider(
-            ReadinessProviderKind::SubledgerImport,
-            "p7",
-            boundary("imp-H", "H", true, Some(500), 500),
-            ProviderState::Clear,
-            0,
-            None,
-        ),
-    ];
-    let r2 = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "H",
-        cleared,
-        vec![],
-        vec![],
-        chief,
-    )
-    .expect("cleared readiness");
-    assert!(r2.can_execute_close);
-    assert!(r2.all_required_complete);
-    assert!(r2.allowed_actions.contains(&ReadinessAction::RunMonthClose));
+            "H",
+            cleared,
+            vec![],
+            vec![],
+            chief,
+        )
+        .expect("cleared readiness");
+        assert!(r2.can_execute_close);
+        assert!(r2.all_required_complete);
+        assert!(r2.allowed_actions.contains(&ReadinessAction::RunMonthClose));
 
-    // Fact H+1 yields a distinct snapshot digest (previous slice cannot be reused).
-    let h_plus_1 = vec![
-        provider(
-            ReadinessProviderKind::DocumentDrafts,
+        // Fact H+1 yields a distinct snapshot digest (previous slice cannot be reused).
+        let h_plus_1 = vec![
+            provider(
+                ReadinessProviderKind::DocumentDrafts,
+                "p7",
+                boundary("doc-seq-10", "H+1", true, Some(0), 0),
+                ProviderState::ConfirmedZero,
+                0,
+                None,
+            ),
+            provider(
+                ReadinessProviderKind::ShiftHandover,
+                "p7",
+                boundary("shift-seq-5", "H+1", true, Some(0), 0),
+                ProviderState::ConfirmedZero,
+                0,
+                None,
+            ),
+            provider(
+                ReadinessProviderKind::SubledgerImport,
+                "p7",
+                boundary(
+                    "imp-H+1",
+                    "H+1",
+                    true,
+                    Some(next_expected_imp),
+                    expected_imp,
+                ),
+                ProviderState::IncompletePage {
+                    observed_count: expected_imp,
+                    expected_count: Some(next_expected_imp),
+                },
+                0,
+                None,
+            ),
+        ];
+        let r3 = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
             "p7",
-            boundary("doc-seq-10", "H+1", true, Some(0), 0),
-            ProviderState::ConfirmedZero,
-            0,
-            None,
-        ),
-        provider(
-            ReadinessProviderKind::ShiftHandover,
-            "p7",
-            boundary("shift-seq-5", "H+1", true, Some(0), 0),
-            ProviderState::ConfirmedZero,
-            0,
-            None,
-        ),
-        provider(
-            ReadinessProviderKind::SubledgerImport,
-            "p7",
-            boundary("imp-H+1", "H+1", true, Some(501), 500),
-            ProviderState::IncompletePage {
-                observed_count: 500,
-                expected_count: Some(501),
-            },
-            0,
-            None,
-        ),
-    ];
-    let r3 = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "H+1",
-        h_plus_1,
-        vec![],
-        vec![],
-        chief,
-    )
-    .expect("H+1");
-    assert_ne!(r2.snapshot_digest, r3.snapshot_digest);
-    assert!(!r3.can_execute_close);
+            "H+1",
+            h_plus_1,
+            vec![],
+            vec![],
+            chief,
+        )
+        .expect("H+1");
+        assert_ne!(r2.snapshot_digest, r3.snapshot_digest);
+        assert!(!r3.can_execute_close);
+    }
 
     // Unavailable shift source with count=0 is NOT ConfirmedZero and blocks close.
     let shift_down = provider(
@@ -286,91 +296,102 @@ fn z159_incomplete_page_version_conflict_and_unknown_outcome_block_safely() {
         "ledger.period.soft_close",
     ]);
 
-    // Incomplete batch: 46 of 47 groups.
-    let incomplete = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "s1",
-        vec![provider(
-            ReadinessProviderKind::PostingBatch,
+    for (expected_groups, observed_groups, local_ver, current_ver, source_key) in [
+        (47_u64, 46_u64, "125001", "125000", "idem-edo-001"),
+        (82_u64, 81_u64, "250001", "250000", "idem-edo-002"),
+    ] {
+        // Incomplete batch: observed < expected groups.
+        let incomplete = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
             "p7",
-            boundary("batch-1", "s1", false, Some(47), 46),
-            ProviderState::IncompletePage {
-                observed_count: 46,
-                expected_count: Some(47),
-            },
-            1,
-            Some("batch:b_46"),
-        )],
-        vec![],
-        vec![],
-        chief,
-    )
-    .expect("incomplete");
-    assert!(!incomplete.can_execute_close);
+            "s1",
+            vec![provider(
+                ReadinessProviderKind::PostingBatch,
+                "p7",
+                boundary(
+                    "batch-1",
+                    "s1",
+                    false,
+                    Some(expected_groups),
+                    observed_groups,
+                ),
+                ProviderState::IncompletePage {
+                    observed_count: observed_groups,
+                    expected_count: Some(expected_groups),
+                },
+                1,
+                Some("batch:b_incomplete"),
+            )],
+            vec![],
+            vec![],
+            chief,
+        )
+        .expect("incomplete");
+        assert!(!incomplete.can_execute_close);
 
-    // Version conflict: 125001 vs 125000 exposes both versions.
-    let conflict = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "s2",
-        vec![provider(
-            ReadinessProviderKind::OriginalMatching,
+        // Version conflict exposes both versions.
+        let conflict = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
             "p7",
-            boundary("ocr-pair-1", "s2", true, Some(2), 2),
-            ProviderState::VersionConflict {
-                local_version: "125001".to_owned(),
-                current_version: "125000".to_owned(),
-            },
-            2,
-            Some("pair:orig_1"),
-        )],
-        vec![],
-        vec![],
-        chief,
-    )
-    .expect("conflict");
-    assert!(!conflict.can_execute_close);
-    assert!(conflict.to_jcs().expect("jcs").contains("125001"));
-    assert!(conflict.to_jcs().expect("jcs").contains("125000"));
+            "s2",
+            vec![provider(
+                ReadinessProviderKind::OriginalMatching,
+                "p7",
+                boundary("ocr-pair-1", "s2", true, Some(2), 2),
+                ProviderState::VersionConflict {
+                    local_version: local_ver.to_owned(),
+                    current_version: current_ver.to_owned(),
+                },
+                2,
+                Some("pair:orig_1"),
+            )],
+            vec![],
+            vec![],
+            chief,
+        )
+        .expect("conflict");
+        assert!(!conflict.can_execute_close);
+        assert!(conflict.to_jcs().expect("jcs").contains(local_ver));
+        assert!(conflict.to_jcs().expect("jcs").contains(current_ver));
 
-    // Unknown outcome after lost response offers ReconcileByOriginalKey and blocks close.
-    let unknown = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "s3",
-        vec![provider(
-            ReadinessProviderKind::ExternalExchange,
+        // Unknown outcome after lost response offers ReconcileByOriginalKey and blocks close.
+        let unknown = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
             "p7",
-            boundary("edo-1", "s3", true, Some(1), 1),
-            ProviderState::UnknownOutcome {
-                source_key: "idem-edo-001".to_owned(),
-            },
-            1,
-            Some("edo:env_1"),
-        )],
-        vec![],
-        vec![],
-        chief,
-    )
-    .expect("unknown");
-    assert!(!unknown.can_execute_close);
-    assert!(
-        unknown
-            .allowed_actions
-            .contains(&ReadinessAction::ReconcileByOriginalKey)
-    );
-    assert!(
-        !unknown
-            .allowed_actions
-            .contains(&ReadinessAction::RunMonthClose)
-    );
+            "s3",
+            vec![provider(
+                ReadinessProviderKind::ExternalExchange,
+                "p7",
+                boundary("edo-1", "s3", true, Some(1), 1),
+                ProviderState::UnknownOutcome {
+                    source_key: source_key.to_owned(),
+                },
+                1,
+                Some("edo:env_1"),
+            )],
+            vec![],
+            vec![],
+            chief,
+        )
+        .expect("unknown");
+        assert!(!unknown.can_execute_close);
+        assert!(
+            unknown
+                .allowed_actions
+                .contains(&ReadinessAction::ReconcileByOriginalKey)
+        );
+        assert!(
+            !unknown
+                .allowed_actions
+                .contains(&ReadinessAction::RunMonthClose)
+        );
+    }
 }
 
 #[test]
@@ -424,7 +445,7 @@ fn z160_roles_policy_version_and_blocking_cannot_be_waived_by_warning() {
             .contains(&ReadinessAction::RunMonthClose)
     );
 
-    let r_cfo = evaluate_readiness(
+    let mut r_cfo = evaluate_readiness(
         "org_01JA",
         "RSBU",
         "2026-12",
@@ -442,18 +463,29 @@ fn z160_roles_policy_version_and_blocking_cannot_be_waived_by_warning() {
             .contains(&ReadinessAction::AcknowledgeWarning)
     );
 
-    // Apply valid warning ack on p7 -> zero blockers + warning resolved enables close.
-    let mut r_acked = r_chief.clone();
+    // CFO without ledger.month_close.run is refused (403) without mutating report state.
+    let cfo_snapshot_before = r_cfo.clone();
     let ack_p7 = WarningAcknowledgement {
         exception_id: "ex-w36".to_owned(),
         author_id: "usr_chief".to_owned(),
         policy_version: "p7".to_owned(),
-        snapshot_digest: r_acked.snapshot_digest.clone(),
+        snapshot_digest: r_chief.snapshot_digest.clone(),
         reason: "Reviewed with methodology owner".to_owned(),
         recorded_at_ms: 1_767_000_000_000,
     };
+    let cfo_err = apply_warning_acknowledgement(&mut r_cfo, ack_p7.clone(), cfo_perms)
+        .expect_err("cfo cannot acknowledge warning");
+    assert_eq!(
+        (cfo_err.status, cfo_err.code.as_str()),
+        (403, "aifina.auth.permission_denied")
+    );
+    assert_eq!(r_cfo, cfo_snapshot_before);
+
+    // Apply valid warning ack on p7 -> zero blockers + warning resolved enables close.
+    let mut r_acked = r_chief.clone();
     assert!(!r_acked.can_execute_close);
-    apply_warning_acknowledgement(&mut r_acked, ack_p7.clone()).expect("valid warning ack");
+    apply_warning_acknowledgement(&mut r_acked, ack_p7.clone(), chief_perms)
+        .expect("valid warning ack");
     assert_eq!(
         r_acked.exceptions[0].status,
         ExceptionStatus::AcknowledgedWarning
@@ -470,12 +502,48 @@ fn z160_roles_policy_version_and_blocking_cannot_be_waived_by_warning() {
             .allowed_actions
             .contains(&ReadinessAction::RunMonthClose)
     );
+    // Validly acknowledged report still passes validate_readiness_v2 digest check.
+    validate_readiness_v2(&r_acked, "org_01JA", "RSBU", "2026-12")
+        .expect("acked report digest stays valid");
+
+    // Role with both ack and soft_close gets RunMonthClose once warning is acknowledged.
+    let full_perms = ReadinessPermissions::from_abilities(&[
+        "ledger.entry.read",
+        "ledger.month_close.run",
+        "ledger.period.soft_close",
+    ]);
+    let mut r_full = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "s1",
+        ok_providers.clone(),
+        vec![warn_exc.clone()],
+        vec![],
+        full_perms,
+    )
+    .expect("full");
+    assert!(!r_full.can_execute_close);
+    assert!(
+        !r_full
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose)
+    );
+    apply_warning_acknowledgement(&mut r_full, ack_p7.clone(), full_perms)
+        .expect("full role warning ack");
+    assert!(r_full.can_execute_close);
+    assert!(
+        r_full
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose)
+    );
 
     // Reject empty reason (422).
     let mut bad_reason = ack_p7.clone();
     bad_reason.reason = "   ".to_owned();
     assert_eq!(
-        apply_warning_acknowledgement(&mut r_acked, bad_reason)
+        apply_warning_acknowledgement(&mut r_acked, bad_reason, chief_perms)
             .expect_err("empty reason")
             .status,
         422
@@ -500,6 +568,8 @@ fn z160_roles_policy_version_and_blocking_cannot_be_waived_by_warning() {
     );
     assert!(r_p8.acknowledgements.is_empty());
     assert!(!r_p8.can_execute_close);
+    validate_readiness_v2(&r_p8, "org_01JA", "RSBU", "2026-12")
+        .expect("superseded warning digest stays valid");
 
     // Blocking exception CANNOT be waived by warning acknowledgement (409).
     let blk_exc = exc(
@@ -534,6 +604,7 @@ fn z160_roles_policy_version_and_blocking_cannot_be_waived_by_warning() {
             reason: "Attempted override".to_owned(),
             recorded_at_ms: 1_767_000_001_000,
         },
+        chief_perms,
     )
     .expect_err("cannot waive blocking");
     assert_eq!(
@@ -589,6 +660,9 @@ fn legacy_v1_downgrades_to_non_executable_and_rejects_bad_scope() {
             .contains(&ReadinessAction::RunMonthClose)
     );
 
+    // Untampered report passes validate_readiness_v2 including digest check.
+    validate_readiness_v2(&downgraded, "org_01JA", "RSBU", "2026-12").expect("valid digest");
+
     // Foreign org -> 403; wrong book -> 409; unsupported version -> 422.
     assert_eq!(
         validate_readiness_v2(&downgraded, "org_OTHER", "RSBU", "2026-12")
@@ -602,6 +676,63 @@ fn legacy_v1_downgrades_to_non_executable_and_rejects_bad_scope() {
             .status,
         409
     );
+
+    // Tampered provider/exception with stale snapshot_digest -> 409.
+    let mut tampered_provider = downgraded.clone();
+    tampered_provider.providers[0].count = 999;
+    let err_p = validate_readiness_v2(&tampered_provider, "org_01JA", "RSBU", "2026-12")
+        .expect_err("tampered provider digest");
+    assert_eq!(
+        (err_p.status, err_p.code.as_str()),
+        (409, "aifina.ledger.readiness_digest_mismatch")
+    );
+
+    let mut tampered_warning_no_ack = downgraded.clone();
+    tampered_warning_no_ack.exceptions[0].status = ExceptionStatus::AcknowledgedWarning;
+    let err_w = validate_readiness_v2(&tampered_warning_no_ack, "org_01JA", "RSBU", "2026-12")
+        .expect_err("forged warning ack without record");
+    assert_eq!(
+        (err_w.status, err_w.code.as_str()),
+        (409, "aifina.ledger.readiness_digest_mismatch")
+    );
+
+    let mut tampered_blocking = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "s1",
+        vec![provider(
+            ReadinessProviderKind::LedgerPrecheck,
+            "p7",
+            boundary("gl-1", "s1", true, Some(36), 36),
+            ProviderState::HasFindings {
+                blocking_count: 1,
+                warning_count: 0,
+            },
+            1,
+            None,
+        )],
+        vec![exc(
+            "ex-b1",
+            ReadinessProviderKind::LedgerPrecheck,
+            PrecheckSeverity::Blocking,
+            "MC-12",
+            "2026-12",
+            ExceptionStatus::Open,
+        )],
+        vec![],
+        chief,
+    )
+    .expect("blocking report");
+    tampered_blocking.exceptions[0].status = ExceptionStatus::Resolved;
+    let err_b = validate_readiness_v2(&tampered_blocking, "org_01JA", "RSBU", "2026-12")
+        .expect_err("forged blocking resolution");
+    assert_eq!(
+        (err_b.status, err_b.code.as_str()),
+        (409, "aifina.ledger.readiness_digest_mismatch")
+    );
+
     let mut bad_ver = downgraded;
     bad_ver.schema_version = "1".to_owned();
     assert_eq!(

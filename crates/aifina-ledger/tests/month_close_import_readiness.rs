@@ -89,142 +89,239 @@ fn chief_perms() -> ReadinessPermissions {
 
 #[test]
 fn z158_one_minor_unit_excess_mismatch_keeps_case_open_without_moving_ack_then_h_plus_1_reopens() {
-    // Boundary H=100, tail=100, ack=95, excess observed 499 vs expected 500 (-1 minor unit).
-    let mut mismatch_pages = BTreeMap::new();
-    mismatch_pages.insert(
-        None,
-        Ok(ImportReconciliationPage {
-            items: vec![stream_record("str_main", 100, 100, 95, 0, 499, 500)],
-            next_cursor: None,
-            watermark: "H:100".to_owned(),
-            snapshot_version: "H".to_owned(),
-            expected_total: Some(1),
-            as_of_date: "2026-12-31".to_owned(),
-        }),
-    );
-    let src_mismatch = PagedImportSource {
-        pages: mismatch_pages,
-        ack_cursor: AtomicI64::new(95),
-    };
-    let r1 = evaluate_import_readiness(
-        Some(&src_mismatch),
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "2026-12-31",
-        DEFAULT_MAX_IMPORT_PAGES,
-    );
-    assert_eq!(src_mismatch.ack_cursor.load(Ordering::SeqCst), 95);
-    assert_eq!(r1.exceptions.len(), 1);
-    assert_eq!(r1.exceptions[0].code, "IMPORT_TOTAL_MISMATCH");
-    assert_eq!(r1.exceptions[0].assignee_role, "import_owner");
-    assert!(
-        r1.exceptions[0]
-            .resolution_note
-            .as_deref()
-            .is_some_and(|n| n.contains("diff -1 minor"))
-    );
-    assert!(matches!(
-        r1.snapshot.state,
-        ProviderState::HasFindings {
-            blocking_count: 1,
-            warning_count: 0
+    for (boundary, tail, ack_before, excess_obs, excess_exp) in [
+        (100_i64, 100_i64, 95_i64, 499_i64, 500_i64),
+        (200_i64, 200_i64, 195_i64, 799_i64, 800_i64),
+    ] {
+        // Excess observed 1 minor unit below expected (-1 minor unit).
+        let mut mismatch_pages = BTreeMap::new();
+        mismatch_pages.insert(
+            None,
+            Ok(ImportReconciliationPage {
+                items: vec![stream_record(
+                    "str_main", boundary, tail, ack_before, 0, excess_obs, excess_exp,
+                )],
+                next_cursor: None,
+                watermark: format!("H:{boundary}"),
+                snapshot_version: "H".to_owned(),
+                expected_total: Some(1),
+                as_of_date: "2026-12-31".to_owned(),
+            }),
+        );
+        let src_mismatch = PagedImportSource {
+            pages: mismatch_pages,
+            ack_cursor: AtomicI64::new(ack_before),
+        };
+        let r1 = evaluate_import_readiness(
+            Some(&src_mismatch),
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "2026-12-31",
+            DEFAULT_MAX_IMPORT_PAGES,
+        );
+        assert_eq!(src_mismatch.ack_cursor.load(Ordering::SeqCst), ack_before);
+        assert_eq!(r1.exceptions.len(), 1);
+        assert_eq!(r1.exceptions[0].code, "IMPORT_TOTAL_MISMATCH");
+        assert_eq!(r1.exceptions[0].assignee_role, "import_owner");
+        assert_eq!(
+            r1.transitions.get(&r1.exceptions[0].exception_id),
+            Some(&ImportTransition::OpenReconciliation)
+        );
+        assert!(
+            r1.exceptions[0]
+                .resolution_note
+                .as_deref()
+                .is_some_and(|n| n.contains("diff -1 minor") && n.contains("OPEN_RECONCILIATION"))
+        );
+        assert!(matches!(
+            r1.snapshot.state,
+            ProviderState::HasFindings {
+                blocking_count: 1,
+                warning_count: 0
+            }
+        ));
+
+        // Fresh reconciliation at H clears excess -> Clear!
+        let mut clear_pages = BTreeMap::new();
+        clear_pages.insert(
+            None,
+            Ok(ImportReconciliationPage {
+                items: vec![stream_record(
+                    "str_main", boundary, tail, boundary, 0, excess_exp, excess_exp,
+                )],
+                next_cursor: None,
+                watermark: format!("H:{boundary}"),
+                snapshot_version: "H".to_owned(),
+                expected_total: Some(1),
+                as_of_date: "2026-12-31".to_owned(),
+            }),
+        );
+        let r_clear = evaluate_import_readiness(
+            Some(&PagedImportSource {
+                pages: clear_pages,
+                ack_cursor: AtomicI64::new(boundary),
+            }),
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "2026-12-31",
+            DEFAULT_MAX_IMPORT_PAGES,
+        );
+        assert_eq!(r_clear.snapshot.state, ProviderState::Clear);
+        assert!(r_clear.exceptions.is_empty());
+        assert!(r_clear.transitions.is_empty());
+        let readiness_clear = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "H",
+            vec![r_clear.snapshot],
+            vec![],
+            vec![],
+            chief_perms(),
+        )
+        .expect("readiness clear");
+        assert!(readiness_clear.can_execute_close);
+        assert!(
+            readiness_clear
+                .allowed_actions
+                .contains(&ReadinessAction::RunMonthClose)
+        );
+
+        // New fact H+1 arrives -> boundary behind tail, ACK stays unchanged, blocks close!
+        let next_tail = tail + 1;
+        let mut h_plus_1_pages = BTreeMap::new();
+        h_plus_1_pages.insert(
+            None,
+            Ok(ImportReconciliationPage {
+                items: vec![stream_record(
+                    "str_main", boundary, next_tail, boundary, 0, excess_exp, excess_exp,
+                )],
+                next_cursor: None,
+                watermark: format!("H+1:{next_tail}"),
+                snapshot_version: "H+1".to_owned(),
+                expected_total: Some(1),
+                as_of_date: "2026-12-31".to_owned(),
+            }),
+        );
+        let src_h1 = PagedImportSource {
+            pages: h_plus_1_pages,
+            ack_cursor: AtomicI64::new(boundary),
+        };
+        let r_h1 = evaluate_import_readiness(
+            Some(&src_h1),
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "2026-12-31",
+            DEFAULT_MAX_IMPORT_PAGES,
+        );
+        assert_eq!(src_h1.ack_cursor.load(Ordering::SeqCst), boundary);
+        assert_eq!(r_h1.exceptions.len(), 1);
+        assert_eq!(r_h1.exceptions[0].code, "IMPORT_TAIL_ADVANCED");
+        assert_eq!(
+            r_h1.transitions.get(&r_h1.exceptions[0].exception_id),
+            Some(&ImportTransition::CatchUpToTail)
+        );
+        assert!(
+            r_h1.exceptions[0]
+                .resolution_note
+                .as_deref()
+                .is_some_and(|n| n.contains("CATCH_UP_TO_TAIL"))
+        );
+        let readiness_h1 = evaluate_readiness(
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "H+1",
+            vec![r_h1.snapshot],
+            r_h1.exceptions,
+            vec![],
+            chief_perms(),
+        )
+        .expect("readiness H+1");
+        assert!(!readiness_h1.can_execute_close);
+        assert_ne!(
+            readiness_clear.snapshot_digest,
+            readiness_h1.snapshot_digest
+        );
+    }
+}
+
+#[test]
+fn receivables_and_unapplied_cash_mismatches_block_with_second_amount_and_open_reconciliation() {
+    let rub = CurrencyCode::RUB;
+    for (rec_obs, rec_exp, cash_obs, cash_exp) in [
+        (99_999_i64, 100_000_i64, 25_000_i64, 25_000_i64),
+        (100_000_i64, 100_000_i64, 24_999_i64, 25_000_i64),
+        (249_999_i64, 250_000_i64, 49_999_i64, 50_000_i64),
+    ] {
+        let mut rec = stream_record("str_pairs", 100, 100, 95, 0, 500, 500);
+        rec.receivables_pair = pair("open_receivables", rub, rec_exp, rec_obs);
+        rec.unapplied_cash_pair = pair("unapplied_cash", rub, cash_exp, cash_obs);
+        rec.available_transition = ImportTransition::OpenReconciliation;
+
+        let mut pages = BTreeMap::new();
+        pages.insert(
+            None,
+            Ok(ImportReconciliationPage {
+                items: vec![rec],
+                next_cursor: None,
+                watermark: "H:100".to_owned(),
+                snapshot_version: "H".to_owned(),
+                expected_total: Some(1),
+                as_of_date: "2026-12-31".to_owned(),
+            }),
+        );
+        let src = PagedImportSource {
+            pages,
+            ack_cursor: AtomicI64::new(95),
+        };
+        let res = evaluate_import_readiness(
+            Some(&src),
+            "org_01JA",
+            "RSBU",
+            "2026-12",
+            "p7",
+            "2026-12-31",
+            DEFAULT_MAX_IMPORT_PAGES,
+        );
+        assert_eq!(src.ack_cursor.load(Ordering::SeqCst), 95);
+        let expected_count = usize::from(rec_obs != rec_exp) + usize::from(cash_obs != cash_exp);
+        assert_eq!(res.exceptions.len(), expected_count);
+        for exc in &res.exceptions {
+            assert_eq!(exc.code, "IMPORT_TOTAL_MISMATCH");
+            assert_eq!(
+                res.transitions.get(&exc.exception_id),
+                Some(&ImportTransition::OpenReconciliation)
+            );
+            assert!(
+                exc.resolution_note.as_deref().is_some_and(
+                    |n| n.contains("diff -1 minor") && n.contains("OPEN_RECONCILIATION")
+                )
+            );
         }
-    ));
-
-    // Fresh reconciliation at H=100 clears excess (500 vs 500) -> Clear!
-    let mut clear_pages = BTreeMap::new();
-    clear_pages.insert(
-        None,
-        Ok(ImportReconciliationPage {
-            items: vec![stream_record("str_main", 100, 100, 100, 0, 500, 500)],
-            next_cursor: None,
-            watermark: "H:100".to_owned(),
-            snapshot_version: "H".to_owned(),
-            expected_total: Some(1),
-            as_of_date: "2026-12-31".to_owned(),
-        }),
-    );
-    let r_clear = evaluate_import_readiness(
-        Some(&PagedImportSource {
-            pages: clear_pages,
-            ack_cursor: AtomicI64::new(100),
-        }),
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "2026-12-31",
-        DEFAULT_MAX_IMPORT_PAGES,
-    );
-    assert_eq!(r_clear.snapshot.state, ProviderState::Clear);
-    assert!(r_clear.exceptions.is_empty());
-    let readiness_clear = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "H",
-        vec![r_clear.snapshot],
-        vec![],
-        vec![],
-        chief_perms(),
-    )
-    .expect("readiness clear");
-    assert!(readiness_clear.can_execute_close);
-    assert!(
-        readiness_clear
-            .allowed_actions
-            .contains(&ReadinessAction::RunMonthClose)
-    );
-
-    // New fact H+1=101 arrives -> boundary 100 is behind tail 101, ACK stays 100, blocks close!
-    let mut h_plus_1_pages = BTreeMap::new();
-    h_plus_1_pages.insert(
-        None,
-        Ok(ImportReconciliationPage {
-            items: vec![stream_record("str_main", 100, 101, 100, 0, 500, 500)],
-            next_cursor: None,
-            watermark: "H+1:101".to_owned(),
-            snapshot_version: "H+1".to_owned(),
-            expected_total: Some(1),
-            as_of_date: "2026-12-31".to_owned(),
-        }),
-    );
-    let src_h1 = PagedImportSource {
-        pages: h_plus_1_pages,
-        ack_cursor: AtomicI64::new(100),
-    };
-    let r_h1 = evaluate_import_readiness(
-        Some(&src_h1),
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "2026-12-31",
-        DEFAULT_MAX_IMPORT_PAGES,
-    );
-    assert_eq!(src_h1.ack_cursor.load(Ordering::SeqCst), 100);
-    assert_eq!(r_h1.exceptions.len(), 1);
-    assert_eq!(r_h1.exceptions[0].code, "IMPORT_TAIL_ADVANCED");
-    let readiness_h1 = evaluate_readiness(
-        "org_01JA",
-        "RSBU",
-        "2026-12",
-        "p7",
-        "H+1",
-        vec![r_h1.snapshot],
-        r_h1.exceptions,
-        vec![],
-        chief_perms(),
-    )
-    .expect("readiness H+1");
-    assert!(!readiness_h1.can_execute_close);
-    assert_ne!(
-        readiness_clear.snapshot_digest,
-        readiness_h1.snapshot_digest
-    );
+        if rec_obs != rec_exp {
+            assert!(
+                res.exceptions
+                    .iter()
+                    .any(|e| e.object_ref.ends_with(":open_receivables"))
+            );
+        }
+        if cash_obs != cash_exp {
+            assert!(
+                res.exceptions
+                    .iter()
+                    .any(|e| e.object_ref.ends_with(":unapplied_cash"))
+            );
+        }
+    }
 }
 
 #[test]
@@ -274,6 +371,55 @@ fn disconnected_forbidden_quarantine_and_incomplete_page_block_without_mutating_
         ProviderState::Forbidden { .. }
     ));
 
+    // 403 Forbidden on page 2+ must NOT leak page-1 stream details.
+    let mut forbid_page2 = BTreeMap::new();
+    forbid_page2.insert(
+        None,
+        Ok(ImportReconciliationPage {
+            items: vec![stream_record("str_secret_p1", 10, 10, 10, 2, 500, 500)],
+            next_cursor: Some("c2".to_owned()),
+            watermark: "H:10".to_owned(),
+            snapshot_version: "H".to_owned(),
+            expected_total: Some(2),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    forbid_page2.insert(
+        Some("c2".to_owned()),
+        Err(
+            ProblemDetails::from_code("aifina.auth.permission_denied", "secret-p2")
+                .with_status(403),
+        ),
+    );
+    let forbidden_p2 = evaluate_import_readiness(
+        Some(&PagedImportSource {
+            pages: forbid_page2,
+            ack_cursor: AtomicI64::new(10),
+        }),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        DEFAULT_MAX_IMPORT_PAGES,
+    );
+    assert!(matches!(
+        forbidden_p2.snapshot.state,
+        ProviderState::Forbidden { .. }
+    ));
+    assert!(forbidden_p2.snapshot.details_redacted);
+    assert!(forbidden_p2.snapshot.case_ref.is_none());
+    assert_eq!(forbidden_p2.exceptions.len(), 1);
+    assert!(forbidden_p2.exceptions[0].case_ref.is_none());
+    assert!(forbidden_p2.exceptions[0].resolution_note.is_none());
+    assert!(forbidden_p2.transitions.is_empty());
+    assert!(
+        !forbidden_p2
+            .exceptions
+            .iter()
+            .any(|e| e.object_ref.contains("str_secret_p1"))
+    );
+
     // Mid-stream page gap preserves earlier quarantine exception and emits IMPORT_PAGE_INCOMPLETE.
     let mut gap_pages = BTreeMap::new();
     gap_pages.insert(
@@ -306,10 +452,20 @@ fn disconnected_forbidden_quarantine_and_incomplete_page_block_without_mutating_
             expected_count: Some(2)
         }
     ));
+    let quarantine_exc = gap
+        .exceptions
+        .iter()
+        .find(|e| e.code == "IMPORT_QUARANTINE_OPEN")
+        .expect("quarantine exception");
+    assert_eq!(
+        gap.transitions.get(&quarantine_exc.exception_id),
+        Some(&ImportTransition::ResolveQuarantine)
+    );
     assert!(
-        gap.exceptions
-            .iter()
-            .any(|e| e.code == "IMPORT_QUARANTINE_OPEN")
+        quarantine_exc
+            .resolution_note
+            .as_deref()
+            .is_some_and(|n| n.contains("RESOLVE_QUARANTINE"))
     );
     assert!(
         gap.exceptions
