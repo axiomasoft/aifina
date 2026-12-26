@@ -5,6 +5,7 @@ import AfPersonaShell from './AfPersonaShell.vue';
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {
   PersonaProblem,
+  personaTransport,
   type Destination,
   type Draft,
   type Page,
@@ -123,6 +124,7 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
             queueComplete: true,
             queueCount: 0,
             turnoverZero: true,
+            canCreateDraft: true,
             asOf: '2026-12-24T01:03:00Z',
           });
         }
@@ -454,23 +456,23 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
       wbApp.unmount();
     }
 
-    // 3) Unsaved draft remains resumable after new doc arrives in queue, and creation unlocks after posted + confirmed empty
+    // 3) Unsaved draft remains resumable after new doc arrives in queue, and creation unlocks after posted + fresh confirmed empty read
     let phase: 'empty' | 'has_doc' | 'after_post_empty' = 'empty';
     const lifecycleApi: PersonaTransport = {
       shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
       activate: async () => {},
       screen: async () => {
-        if (phase === 'has_doc') return makeChiefPage({drafts: [act42], queueCount: 1});
-        return makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, queueComplete: true});
+        if (phase === 'has_doc') return makeChiefPage({drafts: [act42], queueCount: 1, canCreateDraft: true});
+        return makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, queueComplete: true, canCreateDraft: true});
       },
       search: async () => [],
       post: async () => { throw new TypeError('Network dropped'); },
-      reconcilePost: async () => ({outcome: 'posted', cmdReceiptId: CMD_184, journalEntryId: JRN_184}),
+      reconcilePost: async () => ({outcome: 'posted', docId: DOC_ACT_42, orgId: ORG_A, revision: 1, cmdReceiptId: CMD_184, journalEntryId: JRN_184}),
     };
     const lcHost = document.createElement('div');
     document.body.append(lcHost);
     const lcApp = createApp(DetailSplitDocWorkbench, {
-      page: makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, queueComplete: true}),
+      page: makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, queueComplete: true, canCreateDraft: true}),
       api: lifecycleApi,
       active: true,
       orgId: ORG_A,
@@ -501,7 +503,7 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
       lcHost.querySelector<HTMLButtonElement>('[data-af-unsaved-discard]')!.click();
       await nextTick();
 
-      // Post drops -> uncertain blocks empty creation; reconcile -> posted unlocks empty creation on fresh empty read
+      // Post drops -> uncertain blocks empty creation; reconcile -> posted still requires fresh base read before empty creation unlocks
       lcHost.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_ACT_42}"]`)!.click();
       await vi.waitFor(() => expect(lcHost.querySelector(`[data-af-detail-pane="${DOC_ACT_42}"]`)).toBeTruthy());
       const postBtn = [...lcHost.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
@@ -515,7 +517,12 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
 
       ([...lcHost.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат') as HTMLButtonElement).click();
       await vi.waitFor(() => expect(lcHost.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
-      expect(lcHost.querySelector('[data-af-queue-state="empty"]')).toBeTruthy();
+      // Fresh base read required AFTER posting commits
+      expect(lcHost.querySelector('[data-af-queue-state="unconfirmed"]')).toBeTruthy();
+      expect(lcHost.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      lcHost.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(lcHost.querySelector('[data-af-queue-state="empty"]')).toBeTruthy());
       expect(lcHost.querySelector('[data-af-create-receipt]')).toBeTruthy();
       // Receipt stays visible
       expect(lcHost.textContent).toContain(JRN_184);
@@ -603,6 +610,517 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
       expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
     } finally {
       app.unmount();
+    }
+  });
+
+  it('F01A-01: keeps journal/attempt details hidden across 403 -> loading -> 503 until a fresh 200 confirms access', async () => {
+    const upd184 = makeDraft(DOC_UPD_184, '№184-PROT');
+    let mode: '403' | 'delay' | 'ok' = '403';
+    let rejectDelayed!: (err: unknown) => void;
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => {
+        if (mode === '403') throw await problem(403, 'aifina.auth.permission_denied', false, 'req-f01a01-403');
+        if (mode === 'delay') return new Promise<Page>((_r, reject) => { rejectDelayed = reject; });
+        return makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true});
+      },
+      search: async () => [{id: DOC_UPD_184, label: '№184-PROT'}],
+      post: async () => ({aggregateId: DOC_UPD_184, cmdReceiptId: CMD_184, journalEntryId: JRN_184, orgId: ORG_A, revision: 1}),
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      ([...host.querySelectorAll('button')].find(b => b.textContent === 'Post document') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
+      expect(host.textContent).toContain(JRN_184);
+
+      // 403 hides journalEntryId, cmdReceiptId, statuses, palette
+      mode = '403';
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      expect(host.textContent).not.toContain(JRN_184);
+      expect(host.textContent).not.toContain(CMD_184);
+      expect(host.querySelector('[data-af-attempts-hidden="1"]')).toBeTruthy();
+      expect(host.querySelector('[data-af-request-access]')).toBeTruthy();
+
+      // Intermediate loading state during retry keeps everything hidden
+      mode = 'delay';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await nextTick();
+      expect(host.textContent).not.toContain(JRN_184);
+      expect(host.textContent).not.toContain(CMD_184);
+      expect(host.querySelector('[data-af-attempts-hidden="1"]')).toBeTruthy();
+
+      // Delayed retry failing with 503 MUST NOT disclose journalEntryId or statuses
+      rejectDelayed(await problem(503, 'aifina.infra.upstream_unavailable', true, 'req-f01a01-503'));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="server"]')).toBeTruthy());
+      expect(host.textContent).not.toContain(JRN_184);
+      expect(host.textContent).not.toContain(CMD_184);
+      expect(host.querySelector('[data-af-attempts-hidden="1"]')).toBeTruthy();
+      expect(host.querySelector('[data-af-request-access]')).toBeTruthy();
+
+      // Fresh 200 restores access and reveals journal receipt
+      mode = 'ok';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
+      expect(host.textContent).toContain(JRN_184);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('F01A-02: uses live creation permission independently of posting_toolbar without remounting and fails closed on legacy', async () => {
+    const upd184 = makeDraft(DOC_UPD_184, '№184');
+    let nextPage: Page = makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0});
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => nextPage,
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+
+    // Start with legacy page WITH posting_toolbar (no canCreateDraft) -> fail-closed: canCreate=false
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+      expect(host.querySelector('[data-af-create-denied="1"]')).toBeTruthy();
+
+      // Refresh to legacy WITHOUT posting_toolbar -> still denied
+      nextPage = makeReadOnlyChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0});
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await nextTick();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-denied="1"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // New response: canCreateDraft=true WITHOUT posting_toolbar -> creation allowed, posting hidden
+      nextPage = makeReadOnlyChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy());
+
+      // Dynamic revocation WITHOUT remounting: canCreateDraft=false WITH posting_toolbar -> creation hidden
+      nextPage = makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: false});
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-denied="1"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // Dynamic revocation of posting_toolbar on populated queue hides Post document without remounting
+      nextPage = makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true});
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeTruthy());
+      host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_UPD_184}"]`)!.click();
+      await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Post document')).toBe(true));
+
+      nextPage = makeReadOnlyChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true});
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect([...host.querySelectorAll('button')].some(b => b.textContent === 'Post document')).toBe(false));
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('F01A-03: never confirms queue emptiness after posting without a fresh base read', async () => {
+    const upd184 = makeDraft(DOC_UPD_184, '№184');
+    const act42 = makeDraft(DOC_ACT_42, '№42');
+    let screenMode: 'concurrent' | '503' | 'empty' = 'concurrent';
+    const screen = vi.fn(async () => {
+      if (screenMode === '503') throw await problem(503, 'aifina.infra.upstream_unavailable', true, 'req-f01a03-503');
+      if (screenMode === 'concurrent') return makeChiefPage({drafts: [act42], queueCount: 1, canCreateDraft: true});
+      return makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueComplete: true, queueCount: 0, canCreateDraft: true});
+    });
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen,
+      search: async () => [],
+      post: async () => ({aggregateId: DOC_UPD_184, cmdReceiptId: CMD_184, journalEntryId: JRN_184, orgId: ORG_A, revision: 1}),
+    };
+
+    // Legacy single-doc page (no queueCount, no queueEmptyConfirmed)
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({drafts: [upd184], canCreateDraft: true}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      ([...host.querySelectorAll('button')].find(b => b.textContent === 'Post document') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
+      // MUST NOT infer empty queue with 0 re-reads!
+      expect(screen).toHaveBeenCalledTimes(0);
+      expect(host.querySelector('[data-af-queue-state]')?.getAttribute('data-af-queue-state')).toBe('unconfirmed');
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // Refresh returns concurrent doc -> populated, NO create CTA
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-queue-row="${DOC_ACT_42}"]`)).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // Refresh fails with 503 -> error, NO create CTA
+      screenMode = '503';
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="server"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // Refresh returns truly empty confirmed queue -> empty + create CTA
+      screenMode = 'empty';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-queue-state="empty"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('F01A-04: suspends unsaved draft on 403/503, restores it on same-org/role recovery, and isolates it across org and role changes', async () => {
+    let mode: 'empty' | '403' | '503' | 'role_changed' = 'empty';
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => {
+        if (mode === '403') throw await problem(403, 'aifina.auth.permission_denied', false, 'req-f01a04-403');
+        if (mode === '503') throw await problem(503, 'aifina.infra.upstream_unavailable', true, 'req-f01a04-503');
+        if (mode === 'role_changed') {
+          return makeChiefPage({role: 'primary_accountant', drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
+        }
+        return makeChiefPage({role: 'chief_accountant', drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+
+    const {reactive, h} = await import('vue');
+    const stateProps = reactive({
+      page: makeChiefPage({role: 'chief_accountant', drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp({render: () => h(DetailSplitDocWorkbench, stateProps)});
+    app.mount(host);
+    try {
+      // Create unsaved receipt, enter number, return to queue
+      host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+      await nextTick();
+      const input = host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!;
+      input.value = 'ЧЕРН-F01A-42';
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+      host.querySelector<HTMLButtonElement>('[data-af-unsaved-back]')!.click();
+      await nextTick();
+
+      // 403 hides draft completely
+      mode = '403';
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      expect(host.textContent).not.toContain('ЧЕРН-F01A-42');
+      expect(host.querySelector('[data-af-unsaved-draft]')).toBeNull();
+      expect(host.querySelector('[data-af-unsaved-resume]')).toBeNull();
+
+      // 503 during retry keeps draft hidden
+      mode = '503';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="server"]')).toBeTruthy());
+      expect(host.textContent).not.toContain('ЧЕРН-F01A-42');
+
+      // Same org + same role recovery restores draft value
+      mode = 'empty';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')?.textContent).toContain('Продолжить'));
+      host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+      await nextTick();
+      expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('ЧЕРН-F01A-42');
+      host.querySelector<HTMLButtonElement>('[data-af-unsaved-back]')!.click();
+      await nextTick();
+
+      // 403 followed by role change MUST NOT leak draft to the new role
+      mode = '403';
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+      mode = 'role_changed';
+      host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy());
+      expect(host.querySelector('[data-af-create-receipt]')?.textContent).toContain('Создать поступление');
+
+      // 403 followed by org switch to ORG_B MUST NOT leak draft to ORG_B
+      host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+      await nextTick();
+      const input2 = host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!;
+      input2.value = 'ЧЕРН-ORG-A';
+      input2.dispatchEvent(new Event('input'));
+      await nextTick();
+      host.querySelector<HTMLButtonElement>('[data-af-unsaved-back]')!.click();
+      await nextTick();
+      mode = '403';
+      host.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-workbench-error="auth"]')).toBeTruthy());
+
+      stateProps.orgId = ORG_B;
+      stateProps.page = makeChiefPage({orgId: ORG_B, role: 'chief_accountant', drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
+      await nextTick();
+      expect(host.querySelector('[data-af-create-receipt]')?.textContent).toContain('Создать поступление');
+      expect(host.textContent).not.toContain('ЧЕРН-ORG-A');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('F01A-05: applies restored initialFilter on mount and popstate without flashing non-matching rows', async () => {
+    const upd184 = makeDraft(DOC_UPD_184, '№184-NONMATCH');
+    const post = vi.fn<PersonaTransport['post']>(async () => { throw new Error('unexpected post'); });
+    const search = vi.fn(async (term: string) => term.includes('нет') ? [] : [{id: DOC_UPD_184, label: 'УПД №184-NONMATCH'}]);
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true}),
+      search,
+      post,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      initialFilter: 'нет-совпадений',
+      suppressAutoOpen: false,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      // Immediately before search resolves: NO non-matching row shown and NO auto-opened detail pane
+      expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeNull();
+      expect(host.querySelector('[data-af-detail-pane]')).toBeNull();
+
+      await vi.waitFor(() => expect(host.querySelector('[data-af-filtered-empty="1"]')).toBeTruthy());
+      expect(search).toHaveBeenCalledWith('нет-совпадений');
+      expect(host.querySelector('[data-af-queue-state]')?.getAttribute('data-af-queue-state')).toBe('filtered-empty');
+      expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeNull();
+      expect(host.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // Reset filter shows full queue with 0 POST calls
+      host.querySelector<HTMLButtonElement>('[data-af-filter-reset]')!.click();
+      await nextTick();
+      expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeTruthy();
+      expect(post).not.toHaveBeenCalled();
+
+      // Popstate restoring non-matching filter applies it immediately
+      window.history.replaceState(null, '', '/?filter=' + encodeURIComponent('нет-опять'));
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-filtered-empty="1"]')).toBeTruthy());
+      expect(search).toHaveBeenCalledWith('нет-опять');
+      expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('F01A-06: opens basis directly from owner sum (403 denied, 200 read-only, separate chief login) and reconciles lost HTTP POST via real personaTransport', async () => {
+    const upd184 = makeDraft(DOC_UPD_184, '№184-BASIS-SECRET');
+    const ownerScreen = structuredClone(fixture.owner) as unknown as Page['screen'];
+    ownerScreen.bindings['profit_mtd'] = {
+      ...ownerScreen.bindings['profit_mtd']!,
+      basisDocId: DOC_UPD_184,
+    };
+    let ownerCanReadBasis = false;
+    const ownerApi: PersonaTransport = {
+      shell: async () => ({active: OWNER, destinations: [OWNER], orgId: ORG_A, orgTitle: 'ООО «Альфа»'}),
+      activate: async () => {},
+      screen: async (key, after = '') => {
+        if (key === OWNER.screenKey) return {orgId: ORG_A, screen: ownerScreen};
+        if (key === CHIEF.screenKey && after === '=' + DOC_UPD_184) {
+          if (!ownerCanReadBasis) {
+            throw await problem(403, 'aifina.auth.permission_denied', false, 'req-k2-basis-403');
+          }
+          return makeChiefPage({drafts: [upd184], queueCount: 1});
+        }
+        throw await problem(403, 'aifina.auth.permission_denied', false, 'req-k2-other-403');
+      },
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+
+    // 1) Owner WITHOUT doc.primary.read clicks basis button on profit_mtd sum -> 403, NO requisites leaked
+    const ownerHost = document.createElement('div');
+    document.body.append(ownerHost);
+    const ownerApp = createApp(AfPersonaShell, {api: ownerApi, orgId: ORG_A});
+    ownerApp.mount(ownerHost);
+    try {
+      await vi.waitFor(() => expect(ownerHost.querySelector('[data-af-signal-basis="profit_mtd"]')).toBeTruthy());
+      ownerHost.querySelector<HTMLButtonElement>('[data-af-signal-basis="profit_mtd"]')!.click();
+      await vi.waitFor(() => expect(ownerHost.querySelector('[data-af-basis-denied="1"]')).toBeTruthy());
+      expect(ownerHost.querySelector('[data-af-support-ref]')?.textContent).toContain('req-k2-basis-403');
+      expect(ownerHost.textContent).not.toContain('№184-BASIS-SECRET');
+      expect(ownerHost.querySelector('[data-af-basis-viewer]')).toBeNull();
+      expect(ownerHost.querySelector('[aria-label="Command palette"]')).toBeNull();
+      expect(ownerHost.querySelector('[data-af-create-receipt]')).toBeNull();
+
+      // 2) Owner WITH doc.primary.read clicks basis button -> read-only viewer opens authorized doc (no post/create!)
+      ownerCanReadBasis = true;
+      ownerHost.querySelector<HTMLButtonElement>('[data-af-signal-basis="profit_mtd"]')!.click();
+      await vi.waitFor(() => expect(ownerHost.querySelector(`[data-af-basis-viewer="${DOC_UPD_184}"]`)).toBeTruthy());
+      expect(ownerHost.textContent).toContain('№184-BASIS-SECRET');
+      expect(ownerHost.querySelector('[data-af-create-receipt]')).toBeNull();
+      expect([...ownerHost.querySelectorAll('button')].some(b => b.textContent === 'Post document')).toBe(false);
+    } finally {
+      ownerApp.unmount();
+    }
+
+    // 3) Separate login as Chief Accountant opens authorized basis
+    const chiefApi: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A, orgTitle: 'ООО «Альфа»'}),
+      activate: async () => {},
+      screen: async () => makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    window.history.replaceState(null, '', `/?doc=${DOC_UPD_184}`);
+    const chiefHost = document.createElement('div');
+    document.body.append(chiefHost);
+    const chiefApp = createApp(AfPersonaShell, {api: chiefApi, orgId: ORG_A});
+    chiefApp.mount(chiefHost);
+    try {
+      await vi.waitFor(() => expect(chiefHost.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('№184-BASIS-SECRET'));
+    } finally {
+      chiefApp.unmount();
+      window.history.replaceState(null, '', '/');
+    }
+
+    // 4) Real HTTP transport lost-response reconciliation rejects foreign/journal-only receipts and confirms matching receipt once
+    let postCalls = 0;
+    let seenIdempotencyKey = '';
+    let reconcileMode: 'foreign_key' | 'foreign_doc' | 'wrong_rev' | 'journal_only' | 'match' = 'foreign_key';
+    const expectedKey = upd184.idempotencyKey;
+    const fetchStub = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/licensing/seats/acquire')) {
+        const nowSecs = Math.floor(Date.now() / 1000);
+        return new Response(JSON.stringify({
+          leaseId: 'lse_01J00000000000000000000001',
+          leaseToken: 'test-lease-placeholder',
+          fencingSeq: 1,
+          poolEpoch: 1,
+          placementEpoch: 1,
+          heartbeatAfterSec: 60,
+          expiresAtSecs: nowSecs + 300,
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url.includes('/licensing/seats/release')) {
+        return new Response(JSON.stringify({released: true}), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url.includes(`/docs/primary/${DOC_UPD_184}/post`) && init?.method === 'POST') {
+        postCalls++;
+        seenIdempotencyKey = new Headers(init.headers).get('Idempotency-Key') ?? '';
+        throw new TypeError('Connection reset after commit');
+      }
+      if (url.includes('/actions/')) {
+        if (reconcileMode === 'journal_only') {
+          return new Response(JSON.stringify({code: 'aifina.action_result.not_found', status: 404}), {status: 404, headers: {'content-type': 'application/problem+json'}});
+        }
+        const body = {
+          envelopeKind: 'action_result',
+          attemptKey: reconcileMode === 'foreign_key' ? 'other-key' : expectedKey,
+          objectId: reconcileMode === 'foreign_doc' ? DOC_ACT_42 : DOC_UPD_184,
+          orgId: ORG_A,
+          revision: reconcileMode === 'wrong_rev' ? 9 : 1,
+          result: 'accepted',
+          receiptId: CMD_184,
+          effects: 1,
+        };
+        return new Response(JSON.stringify(body), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url.includes('studio.journal')) {
+        return new Response(JSON.stringify({status: 'found', journalEntryId: JRN_184, cmdReceiptId: CMD_184}), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url.includes(`/docs/primary/${DOC_UPD_184}`)) {
+        return new Response(JSON.stringify({data: {header: {id: DOC_UPD_184, orgId: ORG_A, economic_date: '2026-12-21', revision: 1}, lines: upd184.lines}}), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url.includes('studio.chief_workbench')) {
+        return new Response(JSON.stringify(makeChiefPage({drafts: [], queueEmptyConfirmed: true, queueComplete: true, queueCount: 0, canCreateDraft: true})), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      return new Response(JSON.stringify({}), {status: 404, headers: {'content-type': 'application/json'}});
+    });
+    vi.stubGlobal('fetch', fetchStub);
+
+    const httpApi = personaTransport;
+    const recHost = document.createElement('div');
+    document.body.append(recHost);
+    const recApp = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({drafts: [upd184], queueCount: 1, canCreateDraft: true}),
+      api: httpApi,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    recApp.mount(recHost);
+    try {
+      const postBtn = [...recHost.querySelectorAll('button')].find(b => b.textContent === 'Post document');
+      expect(postBtn).toBeTruthy();
+      postBtn!.click();
+      await vi.waitFor(() => {
+        const el = recHost.querySelector('[data-af-attempt-state]');
+        expect(el?.getAttribute('data-af-attempt-state'), `postCalls=${postCalls} html=${recHost.textContent?.slice(0, 200)}`).toBe('uncertain');
+      });
+      expect(postCalls).toBe(1);
+      expect(seenIdempotencyKey).toBe(expectedKey);
+
+      for (const bad of ['foreign_key', 'foreign_doc', 'wrong_rev', 'journal_only'] as const) {
+        reconcileMode = bad;
+        ([...recHost.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат') as HTMLButtonElement).click();
+        await vi.waitFor(() => {
+          const btn = [...recHost.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат') as HTMLButtonElement | undefined;
+          expect(btn && !btn.disabled).toBe(true);
+        });
+        expect(recHost.querySelector('[data-af-attempt-state="uncertain"]')).toBeTruthy();
+        expect(recHost.querySelector('[data-af-create-receipt]')).toBeNull();
+        expect(postCalls).toBe(1);
+      }
+
+      // Matching receipt confirms posted (still requires fresh base read before empty creation!)
+      reconcileMode = 'match';
+      ([...recHost.querySelectorAll('button')].find(b => b.textContent === 'Проверить результат') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(recHost.querySelector('[data-af-attempt-state="posted"]')).toBeTruthy());
+      expect(recHost.textContent).toContain(CMD_184);
+      expect(recHost.textContent).toContain(JRN_184);
+      expect(recHost.querySelector('[data-af-create-receipt]')).toBeNull();
+      expect(postCalls).toBe(1);
+
+      // Fresh empty base read unlocks creation with 0 duplicate POSTs
+      recHost.querySelector<HTMLButtonElement>('[data-af-queue-refresh]')!.click();
+      await vi.waitFor(() => expect(recHost.querySelector('[data-af-create-receipt]')).toBeTruthy());
+      expect(postCalls).toBe(1);
+    } finally {
+      recApp.unmount();
+      vi.unstubAllGlobals();
     }
   });
 });

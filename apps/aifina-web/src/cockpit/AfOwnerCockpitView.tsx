@@ -14,6 +14,7 @@ export interface AfOwnerCockpitProps {
   snapshot?: ForecastSnapshot | null;
   activeSignalId?: string;
   onOpenDay?: (target: CashDayDrilldownTarget) => void;
+  onOpenBasis?: (signalId: string, basisDocId: string) => void;
 }
 
 export const AfOwnerCockpitView = defineComponent({
@@ -33,6 +34,10 @@ export const AfOwnerCockpitView = defineComponent({
     },
     onOpenDay: {
       type: Function as PropType<(target: CashDayDrilldownTarget) => void>,
+      default: undefined,
+    },
+    onOpenBasis: {
+      type: Function as PropType<(signalId: string, basisDocId: string) => void>,
       default: undefined,
     },
   },
@@ -55,7 +60,7 @@ export const AfOwnerCockpitView = defineComponent({
     };
 
     return () => {
-      const { screen, snapshot, activeSignalId, onOpenDay } = props;
+      const { screen, snapshot, activeSignalId, onOpenDay, onOpenBasis } = props;
       const firstGapDay = snapshot ? resolveFirstGapDay(snapshot) : null;
       const minimumDay = snapshot ? resolveMinimumDay(snapshot) : null;
       const firstGapPoint =
@@ -100,6 +105,16 @@ export const AfOwnerCockpitView = defineComponent({
                   <strong>{money(b.value)}</strong>
                   <p>Comparison {money(b.comparison)}</p>
                   {b.scheduledDays?.join(' / ')}
+                  {b.basisDocId && onOpenBasis && (
+                    <button
+                      type="button"
+                      data-af-signal-basis={n.id}
+                      data-af-basis-doc={b.basisDocId}
+                      onClick={() => onOpenBasis(n.id, b.basisDocId!)}
+                    >
+                      Открыть основание
+                    </button>
+                  )}
                   {isForecastMin && snapshot && onOpenDay && (firstGapDay || minimumDay) && (
                     <div class="af-cockpit-day-links">
                       {firstGapDay && (

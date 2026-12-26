@@ -123,7 +123,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
     const api: PersonaTransport = {
       shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
       activate: async () => {},
-      screen: async () => makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, attentionCount: 0}),
+      screen: async () => makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, attentionCount: 0, canCreateDraft: true}),
       search: async () => [],
       post,
     };
@@ -131,7 +131,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(DetailSplitDocWorkbench, {
-      page: makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, attentionCount: 0}),
+      page: makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, attentionCount: 0, canCreateDraft: true}),
       api,
       active: true,
       orgId: ORG_A,
@@ -274,7 +274,8 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
       await vi.waitFor(() => expect(search).toHaveBeenCalledWith('внимание'));
       expect(window.location.search).toContain('filter=');
 
-      // Open УПД №184 from queue row (pushes browser history entry).
+      // Wait for filtered rows to render before opening УПД №184 (pushes browser history entry).
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeTruthy());
       const updRow = host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_UPD_184}"]`)!;
       updRow.click();
       await vi.waitFor(() => expect(host.querySelector(`[data-af-detail-pane="${DOC_UPD_184}"]`)).toBeTruthy());
@@ -356,6 +357,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
     });
     app.mount(host);
     try {
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-queue-row="${DOC_UPD_184}"]`)).toBeTruthy());
       updGone = true;
       host.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_UPD_184}"]`)!.click();
       await vi.waitFor(() => expect(host.querySelector('[data-af-doc-missing]')).toBeTruthy());
@@ -387,7 +389,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
       activate: async role => {
         if (role === 'owner') throw await problem(403, 'aifina.auth.permission_denied', false, 'req-role-403');
       },
-      screen: async () => makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0}),
+      screen: async () => makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true}),
       search: async () => [],
       post: async () => { throw new Error('unexpected post'); },
     };
@@ -508,7 +510,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
       orgHost.querySelector<HTMLButtonElement>(`[data-af-queue-row="${DOC_UPD_184}"]`)!.click();
       await nextTick();
       stateProps.orgId = ORG_B;
-      stateProps.page = makePage({orgId: ORG_B, drafts: [], queueEmptyConfirmed: true, queueCount: 0});
+      stateProps.page = makePage({orgId: ORG_B, drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
       await nextTick();
       releaseStaleA(makePage({orgId: ORG_A, drafts: [upd184], queueCount: 1}));
       await nextTick();
@@ -926,7 +928,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
         if (key === OWNER.screenKey) return ownerPage;
         return hasDocs
           ? makePage({drafts: [act42], queueCount: 1, attentionCount: 1})
-          : makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0});
+          : makePage({drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
       },
       search: async () => [],
       post: async () => { throw new Error('unexpected post'); },
@@ -1003,7 +1005,7 @@ describe('Chief accountant queue workbench (L15a / E16)', () => {
     const api: PersonaTransport = {
       shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
       activate: async () => {},
-      screen: async () => makePage({drafts: [], queueCount: 0, queueEmptyConfirmed: true}),
+      screen: async () => makePage({drafts: [], queueCount: 0, queueEmptyConfirmed: true, canCreateDraft: true}),
       search: async () => [],
       post,
       reconcilePost,

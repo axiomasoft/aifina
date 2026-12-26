@@ -25,7 +25,7 @@ import {
 } from '../analytics/logisticsVariance';
 const DEFAULT_LOGISTICS_CURRENCY='RUB' as CurrencyCode;
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
-import {PersonaProblem,readQueueRoute,readRoleRoute,writeQueueRoute,writeRoleRoute,type Destination,type DraftSaveInput,type Page,type PersonaTransport} from './personaTransport';
+import {PersonaProblem,readQueueRoute,readRoleRoute,writeQueueRoute,writeRoleRoute,type Destination,type Draft,type DraftSaveInput,type Page,type PersonaTransport} from './personaTransport';
 import {
   OWNER_FILTER_LABELS,
   OWNER_NAV_BY_KEY,
@@ -2608,6 +2608,12 @@ const ownerRowMissingNotice=ref('');
 const ownerBackStack=ref<Array<{section:OwnerRouteKey;filter:string;row:string}>>([]);
 const ownerSearchQuery=ref('');
 const ownerNavNotice=ref('');
+const ownerBasisDoc=shallowRef<Draft|null>(null);
+const ownerBasisDenied=ref('');
+const ownerBasisSupportRef=ref('');
+const ownerBasisMissingNotice=ref('');
+const ownerBasisOriginSignalId=ref('');
+let ownerBasisSeq=0;
 const cashSnapshot=shallowRef<ForecastSnapshot|null>(null);
 const cashExpectedSnapshotId=ref('');
 const cashExpectedPermissionsVersion=ref('');
@@ -5114,11 +5120,63 @@ function backToOriginSignal(){
     focusOriginSignal();
   }
 }
+function clearOwnerBasisState(){
+  ownerBasisSeq++;
+  ownerBasisDoc.value=null;
+  ownerBasisDenied.value='';
+  ownerBasisSupportRef.value='';
+  ownerBasisMissingNotice.value='';
+  ownerBasisOriginSignalId.value='';
+}
+async function openOwnerSignalBasis(signalId:string,basisDocId:string){
+  const seq=++ownerBasisSeq;
+  const org=activeOrg.value;
+  ownerBasisDoc.value=null;
+  ownerBasisDenied.value='';
+  ownerBasisSupportRef.value='';
+  ownerBasisMissingNotice.value='';
+  ownerBasisOriginSignalId.value=signalId;
+  try{
+    const res=await props.api.screen('studio.chief_workbench','='+basisDocId,session.value?.signal);
+    if(seq!==ownerBasisSeq || activeOrg.value!==org || active.value?.role!=='owner')return;
+    const incoming=res.drafts??[];
+    if(org && ((res.orgId && res.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
+      clearOwnerBasisState();
+      rejectOrgMismatch();
+      return;
+    }
+    const found=incoming.find(d=>d.id===basisDocId);
+    if(!found){
+      ownerBasisMissingNotice.value='Документ-основание не найден в доступной области.';
+      return;
+    }
+    ownerBasisDoc.value=found;
+    void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-basis-viewer]')?.focus());
+  }catch(e){
+    if(seq!==ownerBasisSeq || activeOrg.value!==org || active.value?.role!=='owner')return;
+    ownerBasisDoc.value=null;
+    const isAuth=e instanceof PersonaProblem && (e.status===401 || e.status===403 || e.code.startsWith('aifina.auth.'));
+    if(e instanceof PersonaProblem && e.requestId)ownerBasisSupportRef.value=e.requestId;
+    if(isAuth){
+      ownerBasisDenied.value='Недостаточно прав для просмотра документа-основания. Для открытия войдите под ролью с правом чтения первичных документов.';
+    } else {
+      ownerBasisMissingNotice.value='Не удалось загрузить документ-основание. Повторите попытку.';
+    }
+  }
+}
+function closeOwnerSignalBasis(){
+  const origin=ownerBasisOriginSignalId.value;
+  clearOwnerBasisState();
+  if(origin){
+    void nextTick(()=>contentEl.value?.querySelector<HTMLButtonElement>(`[data-af-signal-basis="${CSS.escape(origin)}"]`)?.focus());
+  }
+}
 function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
   clearCashDayState(clearOrgState);
   clearLogisticsState(clearOrgState);
+  clearOwnerBasisState();
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   missingRequestedDoc.value=false;
   actionResult.value=null;
@@ -7443,7 +7501,21 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               </button>
             </div>
             <AfOwnerCockpitView :screen="page.screen" :snapshot="cashSnapshot" :active-signal-id="cashOriginSignalId"
-              :on-open-day="openOwnerDayDrilldown"/>
+              :on-open-day="openOwnerDayDrilldown" :on-open-basis="openOwnerSignalBasis"/>
+            <div v-if="ownerBasisDenied" role="alert" data-af-basis-denied="1">
+              <p>{{ownerBasisDenied}}</p>
+              <p v-if="ownerBasisSupportRef" data-af-support-ref>Код обращения: {{ownerBasisSupportRef}}</p>
+              <button type="button" data-af-basis-close @click="closeOwnerSignalBasis">Вернуться к показателю</button>
+            </div>
+            <div v-else-if="ownerBasisMissingNotice" role="status" data-af-basis-missing="1">
+              <p>{{ownerBasisMissingNotice}}</p>
+              <button type="button" data-af-basis-close @click="closeOwnerSignalBasis">Вернуться к показателю</button>
+            </div>
+            <aside v-else-if="ownerBasisDoc" aria-label="Основание показателя" :data-af-basis-viewer="ownerBasisDoc.id" :data-af-basis-number="ownerBasisDoc.number" tabindex="-1">
+              <h3>Документ-основание: {{ownerBasisDoc.docKind ? `${ownerBasisDoc.docKind} ` : ''}}{{ownerBasisDoc.number}}</h3>
+              <p>Режим только для чтения. Дата: {{ownerBasisDoc.date}} · Редакция: r{{ownerBasisDoc.revision}}</p>
+              <button type="button" data-af-basis-close @click="closeOwnerSignalBasis">Закрыть основание</button>
+            </aside>
             <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </template>
           <div v-else-if="ownerActiveKey==='cash'" class="owner-cards" data-af-owner-view="cash">

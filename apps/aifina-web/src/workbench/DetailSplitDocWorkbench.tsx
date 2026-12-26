@@ -46,6 +46,7 @@ import {
 } from './postAttempts';
 import {
   clearAllDraftSnapshots,
+  clearOtherOrgDrafts,
   consumeUnsavedReceiptSnapshot,
   saveUnsavedReceiptSnapshot,
 } from '../transport/sessionDraftRecovery';
@@ -117,6 +118,14 @@ function seatMessage(snap:SeatSnapshot):string {
   return '';
 }
 
+function cloneUnsavedDraft(draft: UnsavedReceiptDraft): UnsavedReceiptDraft {
+  return {
+    ...draft,
+    lines: draft.lines.map(l => ({...l})),
+    resources: {...draft.resources},
+  };
+}
+
 export const DetailSplitDocWorkbench = defineComponent((props:{
   page:Page;
   api:PersonaTransport;
@@ -132,10 +141,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const registry=inject(registryKey,null);
   const initialAttempts = loadStoredAttempts(props.orgId??'');
   const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
+  const initialRouteDoc = readQueueRoute().docId;
+  const hasPendingInitialFilter = Boolean((props.initialFilter ?? '').trim()) && !initialRouteDoc;
   const [queueRef,setQueue]=state<Draft[]>(initialDrafts);
-  const [selectedIdRef,setSelectedId]=state<string>(props.suppressAutoOpen?'':(initialDrafts[0]?.id??''));
-  const [highlightedIdRef,setHighlightedId]=state<string>(props.suppressAutoOpen?'':(initialDrafts[0]?.id??''));
-  const [inDetailViewRef,setInDetailView]=state<boolean>(!props.suppressAutoOpen && initialDrafts.length>0);
+  const [selectedIdRef,setSelectedId]=state<string>((props.suppressAutoOpen || hasPendingInitialFilter)?'':(initialDrafts[0]?.id??''));
+  const [highlightedIdRef,setHighlightedId]=state<string>((props.suppressAutoOpen || hasPendingInitialFilter)?'':(initialDrafts[0]?.id??''));
+  const [inDetailViewRef,setInDetailView]=state<boolean>(!(props.suppressAutoOpen || hasPendingInitialFilter) && initialDrafts.length>0);
   const [statusesRef,setStatuses]=state<Record<string,string>>({});
   const [attemptsRef,setAttempts]=state<Record<string,PostAttempt>>(initialAttempts);
   const [postedDraftsRef,setPostedDrafts]=state<Record<string,Draft>>({});
@@ -146,6 +157,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [filterRef,setFilter]=state(props.initialFilter??'');
   const [lookupRef,setLookup]=state(false),[errorRef,setError]=state('');
   const [errorKindRef,setErrorKind]=state<''|ReadErrorKind>('');
+  const [accessDeniedRef,setAccessDenied]=state(false);
+  const [queueNeedsRefreshRef,setQueueNeedsRefresh]=state(false);
+  const [schemaRef,setSchema]=state(props.page.screen.document.schemaJson);
+  const [currentRoleRef,setCurrentRole]=state<string>(props.page.role ?? 'chief_accountant');
   const [lastFailedOpRef,setLastFailedOp]=state<FailedQueueOp|null>(null);
   const [missingNoticeRef,setMissingNotice]=state('');
   const [accessRequestNoticeRef,setAccessRequestNotice]=state('');
@@ -193,6 +208,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const userSelectedDocRef=shallowRef(Boolean(readQueueRoute().docId));
   const sent=shallowRef(new Set<string>(Object.keys(initialAttempts))),host=shallowRef<HTMLElement|null>(null);
   const attemptDrafts = new Map<string,Draft>();
+  let suspendedUnsaved: {orgId:string; role:string; draft:UnsavedReceiptDraft} | null = null;
   let disposed=false;
   function currentDraft():Draft|undefined {
     if(!inDetailViewRef.value)return undefined;
@@ -204,6 +220,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     return list[0];
   }
   function syncPageMeta(p:Page){
+    if(p.screen?.document?.schemaJson){
+      setSchema(p.screen.document.schemaJson);
+    }
+    if(p.role){
+      setCurrentRole(p.role);
+    }
     setHasDraftsArray(Array.isArray(p.drafts));
     setQueueCount(p.queueCount);
     setAttentionCount(p.attentionCount);
@@ -213,7 +235,18 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setCanCreateFlag(p.canCreateDraft);
     setAsOf(p.asOf ?? p.freshness ?? (Array.isArray(p.drafts) ? new Date().toISOString() : ''));
   }
-  function clearScopedData(clearUnsaved:boolean){
+  function restoreSuspendedUnsavedIfAllowed(org:string, role:string){
+    if(!suspendedUnsaved)return;
+    if(suspendedUnsaved.orgId !== org || (suspendedUnsaved.role && role && suspendedUnsaved.role !== role)){
+      suspendedUnsaved = null;
+      return;
+    }
+    if(!hasUnsavedContent(unsavedDraftRef.value)){
+      setUnsavedDraft(cloneUnsavedDraft(suspendedUnsaved.draft));
+    }
+    suspendedUnsaved = null;
+  }
+  function clearScopedData(clearUnsaved:boolean, preserveUnsavedForSameOrg = false){
     ++queueEpoch.value;
     ++searchEpoch.value;
     if(clearUnsaved)++accessEpoch;
@@ -237,10 +270,23 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setTsvError('');
     chord.value=false;
     if(clearUnsaved){
+      if(preserveUnsavedForSameOrg){
+        if(hasUnsavedContent(unsavedDraftRef.value)){
+          suspendedUnsaved = {
+            orgId: props.orgId ?? '',
+            role: currentRoleRef.value,
+            draft: cloneUnsavedDraft(unsavedDraftRef.value),
+          };
+        }
+      } else {
+        suspendedUnsaved = null;
+      }
       ++supplierEpoch.value;
       setLineErrors({});
       setDirtyDraftIds({});
-      setPostedDrafts({});
+      if(!preserveUnsavedForSameOrg){
+        setPostedDrafts({});
+      }
       setReconciling({});
       rejectedPostKeys.clear();
       setUnsavedOpen(false);
@@ -253,6 +299,21 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setUnsavedTsvError('');
       setSupplierPickerOpen(false);
       setSupplierState(createEmptySupplierPickerState());
+    }
+  }
+  function handleAccessError(e:unknown){
+    const isMismatch = e instanceof PersonaProblem && e.code === 'aifina.auth.org_mismatch';
+    const isAuth = isAuthProblem(e) || isMismatch;
+    if(isAuth){
+      setAccessDenied(true);
+      if(isMismatch){
+        clearAllDraftSnapshots();
+        clearScopedData(true, false);
+      } else {
+        clearScopedData(true, true);
+      }
+    } else if(isAccessOrSchemaError(e)){
+      clearScopedData(true, false);
     }
   }
   function updateAttempts(updater:(prev:Record<string,PostAttempt>)=>Record<string,PostAttempt>){
@@ -278,8 +339,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const onSessionExpired = (event:Event) => {
     const reason = (event as CustomEvent<{reason?:string}>).detail?.reason;
     if(reason==='expired'){
-      if(hasUnsavedContent(unsavedDraftRef.value)){
-        saveUnsavedReceiptSnapshot(props.orgId??'', unsavedDraftRef.value);
+      const draftToSave = hasUnsavedContent(unsavedDraftRef.value)
+        ? unsavedDraftRef.value
+        : (suspendedUnsaved && suspendedUnsaved.orgId === (props.orgId ?? '') ? suspendedUnsaved.draft : null);
+      if(draftToSave){
+        saveUnsavedReceiptSnapshot(props.orgId??'', draftToSave);
       }
       releaseSeat();
       if(!disposed){
@@ -293,7 +357,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setSelectedResult('');
         setLineErrors({});
         setDirtyDraftIds({});
-        clearScopedData(true);
+        setAccessDenied(true);
+        clearScopedData(true, false);
         setError('');
         setErrorKind('auth');
         setLastFailedOp(null);
@@ -315,7 +380,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setSelectedResult('');
       setLineErrors({});
       setDirtyDraftIds({});
-      clearScopedData(true);
+      setAccessDenied(false);
+      clearScopedData(true, false);
       setError('');
       setErrorKind('');
       setLastFailedOp(null);
@@ -340,7 +406,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setHighlightedId(focusTarget);
         void nextTick(()=>host.value?.querySelector<HTMLButtonElement>(`[data-af-queue-row="${CSS.escape(focusTarget)}"]`)?.focus());
       }
-      if(route.filter !== prevFilter && route.filter){
+      if(route.filter.trim() && (route.filter !== prevFilter || searchedFilterRef.value !== route.filter.trim())){
         void runSearch(route.filter, false);
       } else if(!route.filter && searchedFilterRef.value !== null){
         setItems([]);
@@ -360,6 +426,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed || epoch!==searchEpoch.value || props.orgId!==org)return;
       setItems(result);
       setSearchedFilter(term.trim());
+      if(accessDeniedRef.value){
+        setAccessDenied(false);
+        restoreSuspendedUnsavedIfAllowed(org ?? '', currentRoleRef.value);
+      }
       if(lastFailedOpRef.value?.kind==='search'){
         setError('');
         setErrorKind('');
@@ -368,9 +438,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }catch(e){
       if(isAbortError(e)||disposed||epoch!==searchEpoch.value||props.orgId!==org)return;
       const kind = classifyReadError(e);
-      if(isAccessOrSchemaError(e)){
-        clearScopedData(true);
-      }
+      handleAccessError(e);
       setErrorKind(kind);
       setLastFailedOp({kind:'search', term});
       setError(describeReadError(e));
@@ -380,7 +448,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(disposed)return;
     const epoch=++queueEpoch.value;
     const org=props.orgId;
-    const schema=props.page.screen.document.schemaJson;
+    const schema=schemaRef.value;
     setLoading(true);
     setError('');
     setErrorKind('');
@@ -392,7 +460,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
       const incoming=data.drafts??[];
       if(org && ((data.orgId && data.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
-        clearScopedData(true);
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true, false);
         setErrorKind('auth');
         setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
         return;
@@ -408,13 +478,16 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
             if(rec.outcome==='posted'){
               const recDraft=rec.draft;
               if(org && recDraft?.orgId && recDraft.orgId!==org){
-                clearScopedData(true);
+                setAccessDenied(true);
+                clearAllDraftSnapshots();
+                clearScopedData(true, false);
                 setErrorKind('auth');
                 setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
                 return;
               }
               const journalEntryId=rec.journalEntryId ?? null;
               const cmdReceiptId=rec.cmdReceiptId ?? '';
+              setQueueNeedsRefresh(true);
               setAttempts(prev=>({
                 ...prev,
                 [docId]:{
@@ -443,7 +516,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           }catch(recErr){
             if(isAbortError(recErr)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
             if(isAccessOrSchemaError(recErr)){
-              clearScopedData(true);
+              handleAccessError(recErr);
               setErrorKind(isAuthProblem(recErr)?'auth':'schema');
               setError(describeReadError(recErr));
               return;
@@ -464,12 +537,17 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
         const baseIncoming=baseData.drafts??[];
         if(org && ((baseData.orgId && baseData.orgId!==org) || baseIncoming.some(d=>d.orgId && d.orgId!==org))){
-          clearScopedData(true);
+          setAccessDenied(true);
+          clearAllDraftSnapshots();
+          clearScopedData(true, false);
           setErrorKind('auth');
           setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
           return;
         }
         syncPageMeta(baseData);
+        setQueueNeedsRefresh(false);
+        setAccessDenied(false);
+        restoreSuspendedUnsavedIfAllowed(org ?? '', baseData.role ?? currentRoleRef.value);
         setQueue(baseIncoming.filter(d=>d.id!==docId && !sent.value.has(d.id) && !attemptsRef.value[d.id]));
         const activeFilter=filterRef.value.trim();
         setMissingNotice(`Документ ${label||docId} больше не найден в очереди. Показаны оставшиеся задачи${activeFilter?' по текущему фильтру':''}.`);
@@ -485,6 +563,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         return;
       }
       syncPageMeta(data);
+      setAccessDenied(false);
+      restoreSuspendedUnsavedIfAllowed(org ?? '', data.role ?? currentRoleRef.value);
       const existingLocal=queueRef.value.find(d=>d.id===found.id && d.orgId===found.orgId && d.revision===found.revision);
       const merged=mergeDraftResources(found, existingLocal);
       setQueue(old=>{
@@ -518,9 +598,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }catch(e){
       if(isAbortError(e)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
       const kind = classifyReadError(e);
-      if(isAccessOrSchemaError(e)){
-        clearScopedData(true);
-      }
+      handleAccessError(e);
       setErrorKind(kind);
       setLastFailedOp({kind:'open', docId, label, pushHistory});
       setError(describeReadError(e));
@@ -532,7 +610,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(disposed)return;
     const epoch=++queueEpoch.value;
     const org=props.orgId;
-    const schema=props.page.screen.document.schemaJson;
+    const schema=schemaRef.value;
     const previouslyOpenId=inDetailViewRef.value?selectedIdRef.value:'';
     const previouslyOpenLabel=previouslyOpenId
       ? (()=>{const d=queueRef.value.find(x=>x.id===previouslyOpenId); return d?draftLabel(d):previouslyOpenId;})()
@@ -547,12 +625,17 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
       const incoming=data.drafts??[];
       if(org && ((data.orgId && data.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
-        clearScopedData(true);
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true, false);
         setErrorKind('auth');
         setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
         return;
       }
       syncPageMeta(data);
+      setQueueNeedsRefresh(false);
+      setAccessDenied(false);
+      restoreSuspendedUnsavedIfAllowed(org ?? '', data.role ?? currentRoleRef.value);
       const nextQueue=incoming
         .filter(d=>!sent.value.has(d.id)&&!attemptsRef.value[d.id])
         .map(d=>{
@@ -567,7 +650,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         if(disposed || epoch!==queueEpoch.value || props.orgId!==org)return;
         const checkIncoming=check.drafts??[];
         if(org && ((check.orgId && check.orgId!==org) || checkIncoming.some(d=>d.orgId && d.orgId!==org))){
-          clearScopedData(true);
+          setAccessDenied(true);
+          clearAllDraftSnapshots();
+          clearScopedData(true, false);
           setErrorKind('auth');
           setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
           return;
@@ -601,9 +686,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }catch(e){
       if(isAbortError(e)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
       const kind = classifyReadError(e);
-      if(isAccessOrSchemaError(e)){
-        clearScopedData(true);
-      }
+      handleAccessError(e);
       setErrorKind(kind);
       setLastFailedOp({kind:'refresh'});
       setError(describeReadError(e));
@@ -615,8 +698,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   window.addEventListener('aifina:session-expired', onSessionExpired);
   window.addEventListener('pagehide', onReleaseEvent);
   window.addEventListener('popstate', onPopState);
-  const initialRouteDoc = readQueueRoute().docId;
-  if(props.active && props.suppressAutoOpen && filterRef.value.trim()){
+  if(props.active && filterRef.value.trim()){
     void runSearch(filterRef.value, false);
   }
   if(
@@ -631,6 +713,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   }
   onBeforeUnmount(() => {
     disposed=true;
+    suspendedUnsaved=null;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
     window.removeEventListener('aifina:session-expired', onSessionExpired);
     window.removeEventListener('pagehide', onReleaseEvent);
@@ -650,11 +733,26 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setSeat({status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,errorCode:'',requestId:''});
     }
   });
+  watch(() => props.active, isActive => {
+    if(isActive && filterRef.value.trim() && searchedFilterRef.value !== filterRef.value.trim() && !errorRef.value && !loadingRef.value && !accessDeniedRef.value){
+      void runSearch(filterRef.value, false);
+    }
+  });
   watch(() => props.initialFilter, next => {
-    if (next !== undefined && next !== filterRef.value) setFilter(next);
+    if (next !== undefined && next !== filterRef.value) {
+      setFilter(next);
+      if (props.active && next.trim() && !accessDeniedRef.value) {
+        void runSearch(next, false);
+      } else if (!next.trim()) {
+        setItems([]);
+        setSearchedFilter(null);
+      }
+    }
   });
   watch(() => props.orgId, nextOrg => {
     ++supplierEpoch.value;
+    suspendedUnsaved = null;
+    clearOtherOrgDrafts(nextOrg);
     attemptDrafts.clear();
     const restored = loadStoredAttempts(nextOrg??'');
     const restoredSupplier = loadStoredSupplierAttempt(nextOrg??'');
@@ -665,9 +763,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setStatuses({});
     setError('');
     setErrorKind('');
+    setAccessDenied(false);
+    setQueueNeedsRefresh(false);
     setLastFailedOp(null);
     setFilter('');
-    clearScopedData(true);
+    clearScopedData(true, false);
     if(restoredSupplier){
       setSupplierState(restoredSupplier);
     }
@@ -675,6 +775,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   watch(() => props.page, page => {
     ++queueEpoch.value;
     syncPageMeta(page);
+    setQueueNeedsRefresh(false);
+    setAccessDenied(false);
+    restoreSuspendedUnsavedIfAllowed(props.orgId ?? '', page.role ?? currentRoleRef.value);
     setLoading(false);
     setError('');
     setErrorKind('');
@@ -751,6 +854,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const error = errorRef.value;
     const errorKind = errorKindRef.value;
     const isAuthError = errorKind === 'auth';
+    const isAccessBlocked = isAuthError || accessDeniedRef.value;
     const missingNotice = missingNoticeRef.value;
     const accessRequestNotice = accessRequestNoticeRef.value;
     const loading = loadingRef.value;
@@ -769,39 +873,42 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const seatNotice = seatNoticeRef.value;
     const seatBlocked = Boolean(seatManager) && isSeatBlockedStatus(seat.status);
   const {page,api,active}=props;
-  const current=currentDraft(),schema=page.screen.document.schemaJson;
+  const current=currentDraft(),schema=schemaRef.value;
   const all=nodes(schema.root);
   const canPost=all.some(n=>n.id==='posting_toolbar');
-  const canCreate=canCreateReceipt(canCreateFlagRef.value, canPost);
+  const canCreate=canCreateReceipt(canCreateFlagRef.value);
   const attemptEntries = Object.values(attempts);
   const blockingAttemptCount = countBlockingAttempts(attempts);
   const currentBlockedByAttempt = Boolean(current && attempts[current.id]);
   const currentBlockedByRecovery = Boolean(seatManager) && (seatRecoveryLock || Boolean(current && staleBlockedDocIds[current.id]));
-  const selectedResult = !isAuthError && selectedResultId ? attempts[selectedResultId] : undefined;
+  const selectedResult = !isAccessBlocked && selectedResultId ? attempts[selectedResultId] : undefined;
   const selectedPostedDraft = selectedResult && selectedResult.state==='posted'
     ? postedDraftsRef.value[selectedResult.docId]
     : undefined;
   const selectedPostedTotal = selectedPostedDraft ? sumLineAmounts(selectedPostedDraft.lines) : null;
   const trimmedFilter = filter.trim();
   const hasFilter = trimmedFilter.length > 0;
+  const filterPending = hasFilter && searchedFilter !== trimmedFilter;
   const emptyConfirmed = isQueueEmptyConfirmed(
     {
       hasDraftsArray: hasDraftsArrayRef.value,
       queueCount: queueCountRef.value,
       queueEmptyConfirmed: emptyConfirmedFlagRef.value,
       queueComplete: queueCompleteFlagRef.value,
+      queueNeedsRefresh: queueNeedsRefreshRef.value,
     },
     queue.length,
     blockingAttemptCount,
-    Boolean(error),
-    loading,
+    Boolean(error) || isAccessBlocked,
+    loading || filterPending,
     hasFilter,
   );
   const loadedAttentionCount = queue.filter(hasDraftAttention).length;
   const displayedQueueCount = typeof queueCountRef.value === 'number' ? queueCountRef.value : queue.length;
   const displayedAttentionCount = typeof attentionCountRef.value === 'number' ? attentionCountRef.value : loadedAttentionCount;
   const visibleRows:Array<{id:string; label:string; draft?:Draft|undefined}> = (() => {
-    if (hasFilter && searchedFilter === trimmedFilter) {
+    if (hasFilter) {
+      if (filterPending) return [];
       const seen = new Set<string>();
       const out:Array<{id:string; label:string; draft?:Draft|undefined}> = [];
       for (const item of items) {
@@ -815,9 +922,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     return queue.map(d => ({id: d.id, label: draftLabel(d), draft: d}));
   })();
   const queueState = resolveQueueState({
-    hasError: Boolean(error),
+    hasError: Boolean(error) || isAccessBlocked,
     loading,
     hasFilter,
+    filterPending,
     visibleQueueCount: queue.length,
     blockingAttemptsCount: blockingAttemptCount,
     emptyConfirmed,
@@ -849,7 +957,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }
   }
   function openUnsavedReceipt(){
-    if(isAuthError)return;
+    if(isAccessBlocked)return;
     if(!hasLocalUnsaved && (!emptyConfirmed || !canCreate))return;
     setUnsavedOpen(true);
     setInDetailView(false);
@@ -865,6 +973,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setUnsavedOpen(false);
   }
   function discardUnsavedReceipt(){
+    suspendedUnsaved = null;
     setSupplierPickerOpen(false);
     setUnsavedDraft(createEmptyReceiptDraft());
     setUnsavedLookup(false);
@@ -938,7 +1047,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     saveStoredSupplierAttempt(props.orgId??'', next);
   }
   function openSupplierPicker(){
-    if(isAuthError)return;
+    if(isAccessBlocked)return;
     const prev = supplierStateRef.value;
     if(!hasPendingOrUncertainSupplier(prev) && !prev.searchName.trim() && unsavedDraftRef.value.counterparty.trim()){
       updateSupplierState({...createEmptySupplierPickerState(unsavedDraftRef.value.counterparty.trim())});
@@ -1246,7 +1355,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setItems([]);
     setSearchedFilter(null);
     setMissingNotice('');
-    if(!isAuthError && lastFailedOpRef.value?.kind==='search'){
+    if(!isAccessBlocked && lastFailedOpRef.value?.kind==='search'){
       setError('');
       setErrorKind('');
       setLastFailedOp(null);
@@ -1265,11 +1374,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
       const incoming=data.drafts??[];
       if(org && ((data.orgId && data.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
-        clearScopedData(true);
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true, false);
         setErrorKind('auth');
         setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
         return;
       }
+      setQueueNeedsRefresh(true);
       setQueue(old=>{
         const drafts=replace?[]:old;
         const seen=new Set(drafts.map(d=>d.id));
@@ -1278,9 +1390,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }catch(e){
       if(isAbortError(e)||disposed||epoch!==queueEpoch.value||props.orgId!==org)return;
       const kind = classifyReadError(e);
-      if(isAccessOrSchemaError(e)){
-        clearScopedData(true);
-      }
+      handleAccessError(e);
       setErrorKind(kind);
       setError(describeReadError(e));
     }
@@ -1360,7 +1470,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(targetId)focusLineById(targetId);
   }
   function restoreDraftToQueue(draft:Draft){
-    if(disposed || errorKindRef.value==='auth' || (props.orgId && draft.orgId && draft.orgId!==props.orgId))return;
+    if(disposed || errorKindRef.value==='auth' || accessDeniedRef.value || (props.orgId && draft.orgId && draft.orgId!==props.orgId))return;
     setQueue(q=>[draft,...q.filter(d=>d.id!==draft.id)].slice(0,3));
     setSelectedId(draft.id);
     setHighlightedId(draft.id);
@@ -1416,10 +1526,34 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       const result = await defaultReconcile(attempt);
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       if(result.outcome==='posted'){
-        if(org && result.draft?.orgId && result.draft.orgId!==org){
-          clearScopedData(true);
+        if(result.docId && result.docId!==attempt.docId){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Квитанция относится к другому документу. Повтор заблокирован.'},
+          }));
+          return;
+        }
+        if(result.orgId && result.orgId!==(org || attempt.orgId)){
+          setAccessDenied(true);
+          clearAllDraftSnapshots();
+          clearScopedData(true, false);
           setErrorKind('auth');
           setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+          return;
+        }
+        if(org && result.draft?.orgId && result.draft.orgId!==org){
+          setAccessDenied(true);
+          clearAllDraftSnapshots();
+          clearScopedData(true, false);
+          setErrorKind('auth');
+          setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+          return;
+        }
+        if(result.revision!==undefined && result.revision>0 && result.revision!==attempt.revision){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:`Редакция квитанции не совпадает с исходной попыткой (ожидалась r${attempt.revision}, получена r${result.revision}). Повтор заблокирован.`},
+          }));
           return;
         }
         const incomingReceipt = result.cmdReceiptId ?? '';
@@ -1441,6 +1575,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         const journalEntryId = result.journalEntryId ?? attempt.journalEntryId ?? null;
         const restoredDraft = result.draft ?? attemptDrafts.get(docId);
         attemptDrafts.delete(docId);
+        setQueueNeedsRefresh(true);
         if(restoredDraft){
           setPostedDrafts(prev=>({...prev, [docId]:restoredDraft}));
         }
@@ -1471,7 +1606,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         const local = attemptDrafts.get(docId);
         if(serverDraft){
           if(org && serverDraft.orgId && serverDraft.orgId!==org){
-            clearScopedData(true);
+            setAccessDenied(true);
+            clearAllDraftSnapshots();
+            clearScopedData(true, false);
             setErrorKind('auth');
             setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
             return;
@@ -1501,7 +1638,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }catch(e){
       if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isAccessOrSchemaError(e)){
-        clearScopedData(true);
+        handleAccessError(e);
         setErrorKind(isAuthProblem(e)?'auth':'other');
       }
       setError(String(e));
@@ -1532,13 +1669,19 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         setStatuses(s=>({...s,[docId]:['POSTED',journalEntryId].filter(Boolean).join(' ')}));
       }
     }catch(e){
-      if(!isAbortError(e)&&!disposed&&sentAccessEpoch===accessEpoch&&props.orgId===org)setError(String(e));
+      if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
+      if(isAccessOrSchemaError(e)){
+        handleAccessError(e);
+        setErrorKind(isAuthProblem(e)?'auth':'schema');
+      }
+      setError(describeReadError(e));
     }
   }
   function dispatchPost(draft:Draft, grant:SeatLeaseGrant|undefined){
     if(disposed||sent.value.has(draft.id)||attemptsRef.value[draft.id])return;
     attemptDrafts.set(draft.id, draft);
     sent.value.add(draft.id);
+    setQueueNeedsRefresh(true);
     setSeatConfirm(false);
     setSeatNotice('');
     // Persist attempt identity (no body/amounts/tokens) BEFORE sending the command.
@@ -1566,10 +1709,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const sentOrg = props.orgId;
     const requestPromise = grant ? api.post(draft, grant) : api.post(draft);
     void requestPromise.then(ack=>{
-      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth')return;
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth' || accessDeniedRef.value)return;
       if(isValidPostReceipt(draft, ack)){
         attemptDrafts.delete(draft.id);
         clearDocEditState(draft.id);
+        setQueueNeedsRefresh(true);
         updateAttempts(prev=>({
           ...prev,
           [draft.id]:{
@@ -1591,7 +1735,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         markUncertain(draft, 'Получена неполная или несогласованная квитанция. Сверьте результат перед повтором.');
       }
     }).catch(e=>{
-      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth'){
+      if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth' || accessDeniedRef.value){
         if(!disposed && props.orgId===sentOrg && isDefinitivePostRejection(e) && isAuthProblem(e)){
           clearAttempt(draft.id);
         }
@@ -1610,7 +1754,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         clearAttempt(draft.id);
         const ref = e instanceof PersonaProblem && e.requestId ? ` · Код обращения: ${e.requestId}` : '';
         if(isAuthProblem(e)){
-          clearScopedData(true);
+          handleAccessError(e);
           setErrorKind('auth');
           setError(`Недостаточно прав для проведения (${e instanceof PersonaProblem ? (e.code||'HTTP 403') : 'HTTP 403'})${ref}.`);
           setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
@@ -1660,7 +1804,8 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       const allowed = nav.destinations.some(d=>d.role==='chief_accountant' || d.screenKey===schema.schemaId);
       if(!allowed){
         releaseSeat();
-        clearScopedData(true);
+        setAccessDenied(true);
+        clearScopedData(true, true);
         setErrorKind('auth');
         setError('Право проведения отозвано. Доступ к документу ограничен.');
         return;
@@ -1682,7 +1827,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       if(org && serverDoc.orgId && serverDoc.orgId!==org){
         releaseSeat();
-        clearScopedData(true);
+        setAccessDenied(true);
+        clearAllDraftSnapshots();
+        clearScopedData(true, false);
         setErrorKind('auth');
         setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
         return;
@@ -1709,7 +1856,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isAccessOrSchemaError(e)){
         releaseSeat();
-        clearScopedData(true);
+        handleAccessError(e);
         setErrorKind(isAuthProblem(e)?'auth':'other');
         setError(String(e));
       } else {
@@ -1831,7 +1978,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   return <section ref={host} tabindex={0} onKeydown={keys} aria-label={schema.title} data-af-queue-state={queueState}>
     <h2>{schema.title}</h2>
     <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
-      {!isAuthError&&<button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>}
+      {!isAccessBlocked&&<button onClick={()=>{setPalette(true);void search(filter);}}>Command palette</button>}
       <button type="button" data-af-queue-refresh disabled={loading} onClick={()=>void refreshQueue()}>Обновить очередь</button>
       {inDetailView&&current&&<button type="button" data-af-back-to-queue onClick={returnToQueue}>Вернуться к очереди</button>}
     </div>
@@ -1839,14 +1986,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       <span data-af-queue-completeness={completenessLabel}>Полнота: {completenessLabel}</span>
       {timestampLabel&&<span data-af-queue-timestamp={timestampLabel}>Время: {timestampLabel}</span>}
     </p>
-    {loading&&<p role="status" data-af-queue-loading="1">Загрузка очереди…</p>}
+    {(loading||filterPending)&&!error&&!isAccessBlocked&&<p role="status" data-af-queue-loading="1">{filterPending?'Применяется фильтр…':'Загрузка очереди…'}</p>}
     {seatManager&&seat.status==='active'&&seat.expiresAtSecs&&<p role="status" data-af-seat-status="active">Место активно до {formatSeatExpiry(seat.expiresAtSecs)}</p>}
     {showSeatRecoveryBanner&&<div role="alert" data-af-seat-status={seatBannerText?seat.status:'reconcile_required'}>
       <p>{seatBannerText || 'Требуется сверка прав, редакции и исхода документа перед отправкой.'}</p>
       <button type="button" disabled={seatBusy} onClick={()=>void recoverSeatAndDraft()}>Проверить место и обновить черновик</button>
     </div>}
     {seatNotice&&<p role="status" data-af-seat-notice="1">{seatNotice}</p>}
-    {!isAuthError&&attemptEntries.length>0&&<section aria-label="Отправленные операции" data-af-attempts="1">
+    {!isAccessBlocked&&attemptEntries.length>0&&<section aria-label="Отправленные операции" data-af-attempts="1">
       {attemptEntries.map(a=><article key={a.docId} data-af-attempt-doc={a.docId} data-af-attempt-state={a.state}>
         <p role="status">{a.docId} · r{a.revision} · {attemptStatusText(a)}{a.cmdReceiptId?` · ${a.cmdReceiptId}`:''}{a.journalEntryId?` · ${a.journalEntryId}`:''}{a.requestId?` · Код обращения: ${a.requestId}`:''}</p>
         {a.state==='uncertain'&&<button type="button" disabled={Boolean(reconciling[a.docId])} onClick={()=>void reconcileAttempt(a.docId)}>Проверить результат</button>}
@@ -1868,26 +2015,26 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         </div>}
       </aside>}
     </section>}
-    {isAuthError&&attemptEntries.length>0&&<p role="status" data-af-attempts-hidden="1">Сведения об отправленных операциях скрыты до подтверждения доступа.</p>}
-    {!isAuthError&&palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" value={filter} onInput={e=>void search((e.target as HTMLInputElement).value)}/>
+    {isAccessBlocked&&attemptEntries.length>0&&<p role="status" data-af-attempts-hidden="1">Сведения об отправленных операциях скрыты до подтверждения доступа.</p>}
+    {!isAccessBlocked&&palette&&<aside aria-label="Command palette"><input autofocus aria-label="Search drafts" value={filter} onInput={e=>void search((e.target as HTMLInputElement).value)}/>
       {items.map(i=><button key={i.id} onClick={()=>void openDraftById(i.id, i.label, true)}>{i.label}</button>)}
       <button onClick={()=>setPalette(false)}>Close</button></aside>}
-    {error&&<div role="alert" data-af-workbench-error={errorKind||'other'}>
-      <p>{error}</p>
+    {(error||isAccessBlocked)&&<div role="alert" data-af-workbench-error={errorKind||(isAccessBlocked?'auth':'other')}>
+      <p>{error || 'Доступ к очереди не подтверждён. Повторите проверку.'}</p>
       <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem'}}>
         <button type="button" data-af-workbench-retry disabled={loading} onClick={retryFailedOp}>Повторить</button>
         {hasFilter&&<button type="button" data-af-error-filter-reset onClick={resetFilter}>Сбросить фильтр</button>}
-        {isAuthError&&<button type="button" data-af-request-access onClick={requestAccess}>Запросить доступ</button>}
+        {isAccessBlocked&&<button type="button" data-af-request-access onClick={requestAccess}>Запросить доступ</button>}
       </div>
     </div>}
     {accessRequestNotice&&<p role="status" data-af-access-requested="1">{accessRequestNotice}</p>}
     {missingNotice&&<p role="status" data-af-doc-missing="1">{missingNotice}</p>}
-    {!unsavedOpen&&hasLocalUnsaved&&!isAuthError&&!emptyConfirmed&&<aside role="status" data-af-unsaved-resume="1" style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
+    {!unsavedOpen&&hasLocalUnsaved&&!isAccessBlocked&&!emptyConfirmed&&<aside role="status" data-af-unsaved-resume="1" style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
       <span>Есть локальный несохранённый черновик поступления.</span>
       <button type="button" data-af-resume-unsaved onClick={openUnsavedReceipt}>Продолжить несохранённое поступление</button>
       <button type="button" data-af-discard-unsaved-inline onClick={discardUnsavedReceipt}>Отбросить черновик</button>
     </aside>}
-    {!unsavedOpen&&!isAuthError&&(queue.length>0||hasFilter)&&<nav aria-label="Очередь документов" data-af-doc-queue="1">
+    {!unsavedOpen&&!isAccessBlocked&&(queue.length>0||hasFilter)&&<nav aria-label="Очередь документов" data-af-doc-queue="1">
       <div data-af-queue-summary="1" style={{display:'flex',flexWrap:'wrap',gap:'0.75rem',alignItems:'center',margin:'0.5rem 0'}}>
         <span data-af-queue-count={String(displayedQueueCount)}>В очереди: {displayedQueueCount}</span>
         {(typeof attentionCountRef.value==='number'||loadedAttentionCount>0)&&<span data-af-attention-count={String(displayedAttentionCount)}>Требуют внимания: {displayedAttentionCount}</span>}
@@ -1911,7 +2058,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
             </button>
           </li>;
         })}
-      </ul>:hasFilter&&!error&&!loading&&<p role="status" data-af-filtered-empty="1">По фильтру «{trimmedFilter}» документы не найдены. <button type="button" onClick={resetFilter}>Сбросить фильтр</button></p>}
+      </ul>:hasFilter&&!filterPending&&!error&&!loading&&<p role="status" data-af-filtered-empty="1">По фильтру «{trimmedFilter}» документы не найдены. <button type="button" onClick={resetFilter}>Сбросить фильтр</button></p>}
     </nav>}
     {!unsavedOpen&&emptyConfirmed&&<section aria-label="Пустая очередь" data-af-empty-queue="1" data-af-zero-turnover={turnoverZeroFlagRef.value?'1':undefined}>
       <p>{turnoverZeroFlagRef.value?'Очередь документов пуста. За период зафиксирован нулевой оборот (0,00 RUB).':'Очередь документов пуста.'}{props.orgTitle||props.orgId?` Компания: ${props.orgTitle||props.orgId}.`:''}{props.period?` Период: ${props.period}.`:''}</p>
@@ -2250,7 +2397,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           {canPost&&(registry?withDirectives(postButton,[[registry.bind,'doc.primary.post']]):postButton)}
         </section></div>;
     })()}
-    {!isAuthError&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
+    {!isAccessBlocked&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
   </section>;
   };
 }, {props:['page','api','active','bookmark','orgId','orgTitle','period','initialFilter','onFilterChange','suppressAutoOpen']});

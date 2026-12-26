@@ -90,7 +90,7 @@ export type Draft = {id:string; orgId:string; cmdId:string; revision:number; ide
   lines:DraftLine[]; rsbu_preview?:Record<string,unknown>[]; mgmt_preview?:Record<string,unknown>[]; resources:Record<string,Resource>};
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
-  sectionChords?:Record<string,string>
+  sectionChords?:Record<string,string>; basisDocId?:string
 }>; forecast?:unknown; logisticsAlert?:unknown} & AssignmentMeta;
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
   role?:string;
