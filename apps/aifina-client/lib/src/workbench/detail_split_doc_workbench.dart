@@ -124,8 +124,20 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   bool loading = false, hasDraftsArray = false, _queueNeedsBaseRefresh = false;
   bool get unsavedOpen => _session.unsavedOpen;
   set unsavedOpen(bool value) => _session.unsavedOpen = value;
-  bool supplierPickerOpen = false;
-  SupplierAttemptState supplierAttempt = const SupplierAttemptState();
+  bool get supplierPickerOpen => _session.supplierPickerOpen;
+  set supplierPickerOpen(bool value) => _session.supplierPickerOpen = value;
+  SupplierAttemptState get supplierAttempt {
+    final raw = _session.supplierAttemptState;
+    return raw is SupplierAttemptState ? raw : const SupplierAttemptState();
+  }
+  set supplierAttempt(SupplierAttemptState value) => _session.supplierAttemptState = value;
+  String get _draftInstanceId {
+    if (_session.unsavedDraftInstanceId.isEmpty) {
+      _session.unsavedDraftInstanceId = _newSupplierPrefixedId('drf');
+    }
+    return _session.unsavedDraftInstanceId;
+  }
+  int get _counterpartyFieldVersion => _session.unsavedCounterpartyVersion;
   int supplierEpoch = 0;
   int? queueCount, attentionCount;
   bool? queueEmptyConfirmedFlag, queueComplete, turnoverZero, canCreateDraft;
@@ -549,6 +561,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _unsavedSum.clear();
     _unsavedNote.clear();
     unsavedDraft = const UnsavedReceiptDraft();
+    _session.unsavedDraftInstanceId = _newSupplierPrefixedId('drf');
+    _session.unsavedCounterpartyVersion++;
   }
 
   void _clearScopedData({
@@ -765,6 +779,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
     if (_unsavedSum.text != draft.sumText) _unsavedSum.text = draft.sumText;
     if (_unsavedNote.text != draft.note) _unsavedNote.text = draft.note;
+    final sup = supplierAttempt;
+    if (_supplierName.text != sup.searchName) _supplierName.text = sup.searchName;
+    if (_supplierFingerprint.text != sup.dedupFingerprint) {
+      _supplierFingerprint.text = sup.dedupFingerprint;
+    }
   }
 
   @override
@@ -861,15 +880,27 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     super.dispose();
   }
 
+  String _newSupplierPrefixedId(String prefix) {
+    final base = operationId();
+    final ulidPart = base.startsWith('cmd_') ? base.substring(4) : base;
+    return '${prefix}_$ulidPart';
+  }
+
   SupplierPartyApi? get _supplierApi {
     final api = widget.api;
     return api is SupplierPartyApi ? api as SupplierPartyApi : null;
   }
 
+  String? get _supplierDisabledReason =>
+      _supplierApi == null ? null : supplierMatchingUnavailableReason(widget.api, page: widget.page);
+
   void _openSupplierPicker() {
+    if (_supplierDisabledReason != null) return;
     setState(() {
       supplierPickerOpen = true;
-      if (supplierAttempt.searchName.isEmpty && unsavedDraft.counterparty.trim().isNotEmpty) {
+      if (!supplierAttempt.hasPendingOrUncertain &&
+          supplierAttempt.searchName.isEmpty &&
+          unsavedDraft.counterparty.trim().isNotEmpty) {
         final seed = unsavedDraft.counterparty.trim();
         _supplierName.text = seed;
         supplierAttempt = supplierAttempt.copyWith(searchName: seed);
@@ -883,11 +914,66 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       counterparty: partyName,
       partyId: partyId,
     );
+    _session.unsavedCounterpartyVersion++;
+  }
+
+  void _finishCommittedSupplier(
+    SupplierAttemptState origin,
+    String partyId,
+    String partyName,
+  ) {
+    final draftMatches =
+        origin.boundDraftInstanceId.isEmpty || _draftInstanceId == origin.boundDraftInstanceId;
+    final fieldUnchanged =
+        _counterpartyFieldVersion == origin.boundFieldVersion &&
+        unsavedDraft.counterparty == origin.boundCounterparty &&
+        unsavedDraft.partyId == origin.boundPartyId;
+    if (draftMatches && fieldUnchanged) {
+      _applySupplierToDraft(partyId, partyName);
+      supplierAttempt = origin.copyWith(
+        status: SupplierAttemptStatus.committed,
+        clearFrozen: true,
+        selectedPartyId: partyId,
+        selectedPartyName: partyName,
+        candidates: const <SupplierMatchCandidate>[],
+        reconciling: false,
+        reconcileOutcome: 'committed_exact',
+        resultPendingSelection: false,
+        errorMessage: '',
+        note: 'Поставщик подтверждён и подставлен в текущий документ.',
+      );
+      supplierPickerOpen = false;
+    } else {
+      // C03: Never overwrite a draft that was reset or manually edited while awaiting reply.
+      supplierAttempt = origin.copyWith(
+        status: SupplierAttemptStatus.committed,
+        clearFrozen: true,
+        selectedPartyId: partyId,
+        selectedPartyName: partyName,
+        candidates: <SupplierMatchCandidate>[
+          SupplierMatchCandidate(
+            partyId: partyId,
+            name: partyName,
+            matchReason: 'committed_attempt',
+          ),
+        ],
+        reconciling: false,
+        reconcileOutcome: 'committed_exact',
+        resultPendingSelection: true,
+        errorMessage: '',
+        note: 'Поставщик зарегистрирован ($partyId), но поле документа было изменено. Выберите карточку явно, чтобы подставить её.',
+      );
+    }
   }
 
   Future<void> _matchSupplier() async {
     final api = _supplierApi;
-    if (api == null || supplierAttempt.isBusy) return;
+    if (api == null ||
+        _supplierDisabledReason != null ||
+        supplierAttempt.isBusy ||
+        supplierAttempt.hasPendingOrUncertain) {
+      return;
+    }
     final epoch = ++supplierEpoch;
     final org = widget.orgId;
     final name = supplierAttempt.searchName.trim();
@@ -898,6 +984,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         errorMessage: '',
         supportRef: '',
         note: '',
+        matchUnsupported: false,
+        resultPendingSelection: false,
       );
     });
     try {
@@ -909,14 +997,15 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           if (fp.isNotEmpty) 'dedupFingerprint': fp,
           'matchOnly': true,
         },
-        idempotencyKey: 'match_${operationId()}',
+        idempotencyKey: _newSupplierPrefixedId('idem_pm'),
       );
       if (!mounted || epoch != supplierEpoch || widget.orgId != org) return;
-      final candidates = parseSupplierCandidatesFromMatchResponse(resp);
+      final candidates = parseSupplierMatchResponseStrict(resp);
       setState(() {
         supplierAttempt = supplierAttempt.copyWith(
           status: SupplierAttemptStatus.idle,
           candidates: candidates,
+          matchUnsupported: false,
           note: candidates.isEmpty
               ? 'Совпадений не найдено. Можно создать нового поставщика.'
               : '',
@@ -933,60 +1022,87 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     bool reuseAttemptKey = false,
   }) async {
     final api = _supplierApi;
-    if (api == null) return;
+    if (api == null || _supplierDisabledReason != null) return;
     if (!reuseAttemptKey && supplierAttempt.hasPendingOrUncertain) return;
+    if (reuseAttemptKey && !supplierAttempt.canRetrySameKey) return;
     if (supplierAttempt.isBusy) return;
-    final name = supplierAttempt.searchName.trim();
-    final fp = supplierAttempt.dedupFingerprint.trim();
-    if (name.isEmpty) return;
+    final prior = supplierAttempt;
+    final name = prior.searchName.trim();
+    final fp = prior.dedupFingerprint.trim();
+    if (!reuseAttemptKey && name.isEmpty) return;
 
     final epoch = ++supplierEpoch;
     final org = widget.orgId;
-    final key = (reuseAttemptKey && supplierAttempt.attemptKey.isNotEmpty)
-        ? supplierAttempt.attemptKey
-        : 'pty_${operationId()}';
+    final String key;
+    final String attemptedPartyId;
+    final PersonaJson payload;
+    final String boundDraftId;
+    final int boundFieldVersion;
+    final String boundCounterparty;
+    final String boundPartyId;
+    if (reuseAttemptKey && prior.frozenPayload != null) {
+      // C02: Replay the exact frozen command body and Idempotency-Key (keeps confirmCreate/partyId).
+      key = prior.attemptKey;
+      attemptedPartyId = prior.attemptedPartyId;
+      payload = PersonaJson.unmodifiable(prior.frozenPayload!);
+      boundDraftId = prior.boundDraftInstanceId;
+      boundFieldVersion = prior.boundFieldVersion;
+      boundCounterparty = prior.boundCounterparty;
+      boundPartyId = prior.boundPartyId;
+    } else {
+      key = _newSupplierPrefixedId('idem_pty');
+      attemptedPartyId = _newSupplierPrefixedId('pty');
+      payload = PersonaJson.unmodifiable({
+        if (org != null && org.isNotEmpty) 'orgId': org,
+        'partyId': attemptedPartyId,
+        'kind': 'org',
+        'name': name,
+        if (fp.isNotEmpty) 'dedupFingerprint': fp,
+        'checkDuplicates': true,
+        if (confirmCreate) 'confirmCreate': true,
+      });
+      boundDraftId = _draftInstanceId;
+      boundFieldVersion = _counterpartyFieldVersion;
+      boundCounterparty = unsavedDraft.counterparty;
+      boundPartyId = unsavedDraft.partyId;
+    }
+    final sentAttempt = prior.copyWith(
+      status: SupplierAttemptStatus.registering,
+      attemptKey: key,
+      attemptedPartyId: attemptedPartyId,
+      frozenPayload: payload,
+      boundDraftInstanceId: boundDraftId,
+      boundFieldVersion: boundFieldVersion,
+      boundCounterparty: boundCounterparty,
+      boundPartyId: boundPartyId,
+      errorMessage: '',
+      supportRef: '',
+      note: '',
+      reconciling: false,
+      reconcileOutcome: '',
+      resultPendingSelection: false,
+    );
     setState(() {
-      supplierAttempt = supplierAttempt.copyWith(
-        status: SupplierAttemptStatus.registering,
-        attemptKey: key,
-        errorMessage: '',
-        supportRef: '',
-        note: '',
-      );
+      supplierAttempt = sentAttempt;
     });
     try {
       final resp = await api.upsertSupplierParty(
-        {
-          if (org != null && org.isNotEmpty) 'orgId': org,
-          'kind': 'org',
-          'name': name,
-          if (fp.isNotEmpty) 'dedupFingerprint': fp,
-          'checkDuplicates': true,
-          if (confirmCreate) 'confirmCreate': true,
-        },
+        payload,
         idempotencyKey: key,
       );
       if (!mounted || epoch != supplierEpoch || widget.orgId != org) return;
       final rawData = resp['data'];
       final data = rawData is PersonaJson ? rawData : resp;
       final partyId = data['partyId'] is String ? data['partyId'] as String : '';
+      final fallbackName = payload['name'] is String ? payload['name'] as String : name;
       final partyName = data['name'] is String && (data['name'] as String).isNotEmpty
           ? data['name'] as String
-          : name;
+          : fallbackName;
       setState(() {
         if (partyId.isNotEmpty) {
-          // Update ONLY the current receipt draft's supplier fields; preserve all lines/fields.
-          _applySupplierToDraft(partyId, partyName);
-          supplierAttempt = supplierAttempt.copyWith(
-            status: SupplierAttemptStatus.committed,
-            selectedPartyId: partyId,
-            selectedPartyName: partyName,
-            candidates: const <SupplierMatchCandidate>[],
-            note: 'Поставщик подтверждён и подставлен в текущий документ.',
-          );
-          supplierPickerOpen = false;
+          _finishCommittedSupplier(sentAttempt, partyId, partyName);
         } else {
-          supplierAttempt = supplierAttempt.copyWith(
+          supplierAttempt = sentAttempt.copyWith(
             status: SupplierAttemptStatus.uncertain,
             note: 'Неполная квитанция — повтор не выполнялся. Нажмите «Сверить попытку».',
           );
@@ -1001,55 +1117,150 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   Future<void> _reconcileSupplierAttempt() async {
     final api = _supplierApi;
     if (api == null ||
+        _supplierDisabledReason != null ||
         supplierAttempt.status != SupplierAttemptStatus.uncertain ||
         supplierAttempt.reconciling) {
       return;
     }
+    final origin = supplierAttempt;
     final epoch = ++supplierEpoch;
     final org = widget.orgId;
-    final name = supplierAttempt.searchName.trim();
-    final fp = supplierAttempt.dedupFingerprint.trim();
     setState(() {
-      supplierAttempt = supplierAttempt.copyWith(reconciling: true);
+      supplierAttempt = origin.copyWith(reconciling: true, errorMessage: '');
     });
     try {
+      // C02 Step 1: Prefer read-only B38 action-result receipt bound to the exact attemptKey.
+      if (widget.api is ActionResultApi) {
+        try {
+          final ar = await (widget.api as ActionResultApi).readActionResult(
+            origin.attemptKey,
+            commandKey: 'org.party.upsert',
+          );
+          if (!mounted || epoch != supplierEpoch || widget.orgId != org) return;
+          final rawData = ar['data'];
+          final data = rawData is PersonaJson ? rawData : ar;
+          final arOrg = data['orgId'];
+          if (arOrg is String && arOrg.isNotEmpty && org != null && org.isNotEmpty && arOrg != org) {
+            setState(() {
+              _revokeAdmission('Ответ сверки относится к другой компании.');
+            });
+            return;
+          }
+          final result = data['result'];
+          final matchedKey = data['attemptKey'];
+          if (matchedKey == origin.attemptKey &&
+              (result == 'completed' || result == 'committed' || result == 'accepted' || result == 'reserved')) {
+            final objId = data['objectId'] is String && (data['objectId'] as String).isNotEmpty
+                ? data['objectId'] as String
+                : origin.attemptedPartyId;
+            if (objId.isNotEmpty) {
+              final partyName = origin.frozenPayload?['name'] is String
+                  ? origin.frozenPayload!['name'] as String
+                  : origin.searchName;
+              setState(() {
+                _finishCommittedSupplier(origin, objId, partyName);
+              });
+              return;
+            }
+          } else if (matchedKey == origin.attemptKey &&
+              (result == 'unknown_outcome' || result == 'queued')) {
+            setState(() {
+              supplierAttempt = origin.copyWith(
+                reconciling: false,
+                reconcileOutcome: 'pending',
+                note: 'Исход операции ещё не подтверждён сервером — повторная запись заблокирована.',
+              );
+            });
+            return;
+          }
+        } catch (e) {
+          if (!mounted || epoch != supplierEpoch || widget.orgId != org) return;
+          if (classifyQueueError(e) == QueueErrorKind.auth) {
+            setState(() {
+              _revokeAdmission(describeQueueError(e), failure: e);
+            });
+            return;
+          }
+          // Fall through to strict matchOnly only when action-result is absent/unavailable (404/501).
+        }
+      }
+
+      // C02 Step 2: Strict matchOnly bound to attemptedPartyId / dedupFingerprint.
+      // Never treat another employee's same-name card as proof that our attempt committed.
+      final fp = origin.dedupFingerprint.trim();
       final resp = await api.upsertSupplierParty(
         {
           if (org != null && org.isNotEmpty) 'orgId': org,
+          if (origin.attemptedPartyId.isNotEmpty) 'partyId': origin.attemptedPartyId,
           'kind': 'org',
-          if (name.isNotEmpty) 'name': name,
           if (fp.isNotEmpty) 'dedupFingerprint': fp,
           'matchOnly': true,
         },
-        idempotencyKey: 'rec_${operationId()}',
+        idempotencyKey: _newSupplierPrefixedId('idem_rec'),
       );
       if (!mounted || epoch != supplierEpoch || widget.orgId != org) return;
-      final candidates = parseSupplierCandidatesFromMatchResponse(resp);
+      final candidates = parseSupplierMatchResponseStrict(resp);
+      final exactOwn = candidates.where(
+        (c) => origin.attemptedPartyId.isNotEmpty && c.partyId == origin.attemptedPartyId,
+      );
+      final exactFpOther = candidates.where(
+        (c) =>
+            c.matchReason == 'dedup_fingerprint' &&
+            (origin.attemptedPartyId.isEmpty || c.partyId != origin.attemptedPartyId),
+      );
       setState(() {
-        if (candidates.isNotEmpty) {
-          supplierAttempt = supplierAttempt.copyWith(
+        if (exactOwn.isNotEmpty) {
+          final own = exactOwn.first;
+          _finishCommittedSupplier(origin, own.partyId, own.name);
+        } else if (exactFpOther.isNotEmpty) {
+          supplierAttempt = origin.copyWith(
             status: SupplierAttemptStatus.duplicateDetected,
+            clearFrozen: true,
+            candidates: exactFpOther.toList(growable: false),
+            reconciling: false,
+            reconcileOutcome: 'foreign_duplicate',
+            note: 'Другой сотрудник уже зарегистрировал поставщика с этим уникальным ключом — выберите подтверждённую карточку без повторной записи.',
+          );
+        } else if (candidates.isNotEmpty) {
+          supplierAttempt = origin.copyWith(
+            status: SupplierAttemptStatus.uncertain,
             candidates: candidates,
             reconciling: false,
-            note: 'Поставщик уже зарегистрирован — выберите подтверждённую карточку без повторной записи.',
+            reconcileOutcome: 'same_name_other',
+            note: 'Найдены похожие карточки с другими ID. Исход вашей попытки не подтверждён — выберите существующую карточку либо повторите с тем же ключом.',
           );
         } else {
-          supplierAttempt = supplierAttempt.copyWith(
+          supplierAttempt = origin.copyWith(
             reconciling: false,
+            reconcileOutcome: 'not_found',
             note: 'Поставщик ещё не найден — можно повторить с тем же ключом операции.',
           );
         }
       });
     } catch (e) {
       if (!mounted || epoch != supplierEpoch || widget.orgId != org) return;
+      final kind = classifyQueueError(e);
+      final ref = safeQueueSupportRef(e);
       setState(() {
-        supplierAttempt = supplierAttempt.copyWith(
-          reconciling: false,
-          supportRef: safeQueueSupportRef(e).isNotEmpty
-              ? safeQueueSupportRef(e)
-              : supplierAttempt.supportRef,
-          note: 'Сверка не завершена — повторная запись не выполнялась.',
-        );
+        if (kind == QueueErrorKind.auth) {
+          _revokeAdmission(describeQueueError(e), failure: e);
+        } else if (isSupplierMatchUnsupported(e)) {
+          supplierAttempt = origin.copyWith(
+            reconciling: false,
+            reconcileOutcome: 'error',
+            matchUnsupported: true,
+            supportRef: ref.isNotEmpty ? ref : origin.supportRef,
+            errorMessage: 'Сервер не поддерживает безопасную сверку поставщика (matchOnly). Повторная запись не выполнялась.',
+            note: 'Сверка недоступна на текущей версии сервера — сохраните ключ операции.',
+          );
+        } else {
+          supplierAttempt = origin.copyWith(
+            reconciling: false,
+            reconcileOutcome: 'error',
+            supportRef: ref.isNotEmpty ? ref : origin.supportRef,
+            note: 'Сверка не завершена — повторная запись не выполнялась.',
+          );
+        }
       });
     }
   }
@@ -1062,6 +1273,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         final candidates = parseSupplierCandidatesFromProblem(failure);
         supplierAttempt = supplierAttempt.copyWith(
           status: SupplierAttemptStatus.duplicateDetected,
+          clearFrozen: true,
           candidates: candidates,
           supportRef: ref,
           errorMessage: '',
@@ -1070,9 +1282,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         final candidates = parseSupplierCandidatesFromProblem(failure);
         supplierAttempt = supplierAttempt.copyWith(
           status: SupplierAttemptStatus.duplicateCandidate,
+          clearFrozen: true,
           candidates: candidates,
           supportRef: ref,
           errorMessage: '',
+        );
+      } else if (isSupplierMatchUnsupported(failure)) {
+        supplierAttempt = supplierAttempt.copyWith(
+          status: wasWrite ? SupplierAttemptStatus.uncertain : SupplierAttemptStatus.failed,
+          matchUnsupported: true,
+          supportRef: ref,
+          errorMessage: 'Сервер не подтвердил поддержку безопасного поиска поставщиков (matchOnly).',
+          note: '',
         );
       } else if (kind == QueueErrorKind.auth) {
         _revokeAdmission(describeQueueError(failure), failure: failure);
@@ -1089,6 +1310,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       } else {
         supplierAttempt = supplierAttempt.copyWith(
           status: SupplierAttemptStatus.failed,
+          clearFrozen: !wasWrite,
           supportRef: ref,
           errorMessage: describeQueueError(failure),
         );
@@ -2885,19 +3107,35 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 orgId: widget.orgId ?? '',
                 orgTitle: widget.orgTitle,
                 period: widget.period,
-                onChanged: (next) => setState(() => unsavedDraft = next),
+                onChanged: (next) => setState(() {
+                  if (next.counterparty != unsavedDraft.counterparty ||
+                      next.partyId != unsavedDraft.partyId) {
+                    _session.unsavedCounterpartyVersion++;
+                  }
+                  unsavedDraft = next;
+                }),
                 onClose: () => setState(() {
                   unsavedOpen = false;
                   supplierPickerOpen = false;
                 }),
                 onReset: () => setState(() {
                   _resetUnsavedControllers();
-                  _resetSupplierState();
+                  // C03: Preserve in-flight/uncertain supplier attempt across draft reset.
+                  if (!supplierAttempt.hasPendingOrUncertain) {
+                    _resetSupplierState();
+                  }
                 }),
-                onOpenSupplierPicker: _supplierApi == null ? null : _openSupplierPicker,
-                hasPendingSupplier: supplierAttempt.hasPendingOrUncertain,
+                onOpenSupplierPicker:
+                    _supplierApi == null ? null : _openSupplierPicker,
+                hasPendingSupplier:
+                    supplierAttempt.hasPendingOrUncertain || supplierAttempt.resultPendingSelection,
+                supplierDisabledReason: _supplierDisabledReason,
               ),
-            if (unsavedOpen && supplierPickerOpen && createAllowed && !isAuthError)
+            if (unsavedOpen &&
+                supplierPickerOpen &&
+                createAllowed &&
+                !isAuthError &&
+                _supplierDisabledReason == null)
               SupplierPickerPanel(
                 state: supplierAttempt,
                 nameController: _supplierName,
@@ -2917,9 +3155,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                   _applySupplierToDraft(c.partyId, c.name);
                   supplierAttempt = supplierAttempt.copyWith(
                     status: SupplierAttemptStatus.committed,
+                    clearFrozen: true,
                     selectedPartyId: c.partyId,
                     selectedPartyName: c.name,
                     candidates: const <SupplierMatchCandidate>[],
+                    resultPendingSelection: false,
                     note: 'Выбран подтверждённый поставщик.',
                   );
                   supplierPickerOpen = false;

@@ -817,7 +817,11 @@ final class ChiefWorkbenchSessionState {
   final Map<String, PersonaJson> rejectedDraftsByDoc = <String, PersonaJson>{};
   final Map<String, Map<String, String>> lineErrorsByDoc = <String, Map<String, String>>{};
   UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
+  String unsavedDraftInstanceId = '';
+  int unsavedCounterpartyVersion = 0;
   bool unsavedOpen = false;
+  bool supplierPickerOpen = false;
+  Object? supplierAttemptState;
   String filter = '';
   String? searchedFilter;
   List<PersonaJson> results = <PersonaJson>[];
@@ -831,6 +835,8 @@ final class ChiefWorkbenchSessionState {
 
   void clearUnsavedDraft() {
     unsavedDraft = const UnsavedReceiptDraft();
+    unsavedDraftInstanceId = '';
+    unsavedCounterpartyVersion = 0;
     unsavedOpen = false;
   }
 
@@ -849,6 +855,8 @@ final class ChiefWorkbenchSessionState {
     admissionEpoch++;
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    supplierPickerOpen = false;
+    supplierAttemptState = null;
     clearNavigation();
   }
 
@@ -863,6 +871,8 @@ final class ChiefWorkbenchSessionState {
     needsFreshAttempt.clear();
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    supplierPickerOpen = false;
+    supplierAttemptState = null;
     clearNavigation();
     clearUnsavedDraft();
   }

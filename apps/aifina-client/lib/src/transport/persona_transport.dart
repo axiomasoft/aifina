@@ -12,6 +12,39 @@ abstract interface class SupplierPartyApi {
   Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey});
 }
 
+final RegExp _supplierCmdIdRe = RegExp(r'^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$');
+final UlidFactory _supplierUlids = UlidFactory(monotonic: true);
+String _newSupplierCmdId() => 'cmd_${_supplierUlids.next().toString().toUpperCase()}';
+
+bool _pageConfirmsSupplierMatch(PersonaJson? page) {
+  if (page == null) return false;
+  final caps = page['capabilities'];
+  return caps is Map<Object?, Object?> && caps['supplierMatch'] == true;
+}
+
+/// Returns a user-facing reason when read-only supplier matching (`matchOnly`)
+/// is unavailable on [api], preventing blind writes to incompatible routes.
+String? supplierMatchingUnavailableReason(PersonaTransport api, {PersonaJson? page}) {
+  if (api is NativePersonaTransport) {
+    return 'Подбор и проверка дублей поставщика пока недоступны в автономном (native) режиме — используйте онлайн-подключение.';
+  }
+  if (api is HttpPersonaTransport) {
+    if (api.supportsSupplierMatch == true || _pageConfirmsSupplierMatch(page)) {
+      return null;
+    }
+    return 'Сервер не подтвердил поддержку безопасного поиска поставщиков (matchOnly).';
+  }
+  return null;
+}
+
+ProblemDetails _supplierMatchUnsupportedProblem(String detail) => ProblemDetails(
+  type: 'urn:aifina:problem:supplier:match_unsupported',
+  code: 'aifina.supplier.match_unsupported',
+  status: 501,
+  title: 'Supplier matching unsupported',
+  detail: detail,
+);
+
 /// Read-only forecast snapshot port (`GET /api/v1/treasury/forecast`).
 ///
 /// The live backend `CashGapForecastQuery` enforces `#[serde(deny_unknown_fields)]`
@@ -112,9 +145,15 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
 
   @override
   Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) async {
+    if (payload['matchOnly'] == true) {
+      throw _supplierMatchUnsupportedProblem(
+        'Native offline transport does not support read-only supplier matching yet.',
+      );
+    }
+    final cmdId = _supplierCmdIdRe.hasMatch(idempotencyKey) ? idempotencyKey : _newSupplierCmdId();
     final ack = await host.dispatchCommand(
       CommandEnvelope(
-        cmdId: idempotencyKey,
+        cmdId: cmdId,
         orgId: (payload['orgId'] as String?) ?? '',
         idempotencyKey: idempotencyKey,
         commandType: 'org.party.upsert',
@@ -137,8 +176,13 @@ class HttpPersonaTransport
         ActionResultApi,
         BankStatementsV2Api,
         BankPaymentOrderHandoffApi {
-  HttpPersonaTransport(this.host);
+  HttpPersonaTransport(this.host, {this.supportsSupplierMatch});
   final HttpWsTransport host;
+
+  /// Explicit capability flag confirming the server implements read-only
+  /// `matchOnly: true` on `POST /api/v1/org/parties` (`F02a`). When null/false,
+  /// `matchOnly` requests fail closed without sending a POST to legacy writers.
+  final bool? supportsSupplierMatch;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
     final reply = await host._sendJson(
       method: body == null ? 'GET' : 'POST',
@@ -178,8 +222,32 @@ class HttpPersonaTransport
   }
 
   @override
-  Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) =>
-      request('org/parties', body: payload, key: idempotencyKey);
+  Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) async {
+    final isMatchOnly = payload['matchOnly'] == true;
+    if (isMatchOnly && supportsSupplierMatch != true) {
+      throw _supplierMatchUnsupportedProblem(
+        'Server capability for read-only supplier matching is not confirmed; POST /api/v1/org/parties was not sent.',
+      );
+    }
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/org/parties',
+      bodyJson: _formJson(payload),
+      extraHeaders: {'Idempotency-Key': idempotencyKey},
+    );
+    if (isMatchOnly) {
+      final rawData = reply.body['data'];
+      final data = rawData is PersonaJson ? rawData : reply.body;
+      if (reply.statusCode != 200 ||
+          data['matches'] is! List<Object?> ||
+          data['created'] != false) {
+        throw _supplierMatchUnsupportedProblem(
+          'Unexpected response from /api/v1/org/parties for matchOnly request (status ${reply.statusCode}).',
+        );
+      }
+    }
+    return reply.body;
+  }
 
   @override
   Future<PersonaJson> loadForecastSnapshot({

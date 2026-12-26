@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:aifina_bridge/aifina_bridge.dart';
 import 'package:aifina_contracts/aifina_contracts.dart';
+import 'package:ulid/ulid.dart';
 
 export 'package:aifina_bridge/aifina_bridge.dart'
     show

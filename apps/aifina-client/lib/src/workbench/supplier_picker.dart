@@ -39,6 +39,12 @@ final class SupplierAttemptState {
   const SupplierAttemptState({
     this.status = SupplierAttemptStatus.idle,
     this.attemptKey = '',
+    this.attemptedPartyId = '',
+    this.frozenPayload,
+    this.boundDraftInstanceId = '',
+    this.boundFieldVersion = 0,
+    this.boundCounterparty = '',
+    this.boundPartyId = '',
     this.searchName = '',
     this.dedupFingerprint = '',
     this.candidates = const <SupplierMatchCandidate>[],
@@ -48,10 +54,19 @@ final class SupplierAttemptState {
     this.errorMessage = '',
     this.note = '',
     this.reconciling = false,
+    this.reconcileOutcome = '',
+    this.matchUnsupported = false,
+    this.resultPendingSelection = false,
   });
 
   final SupplierAttemptStatus status;
   final String attemptKey;
+  final String attemptedPartyId;
+  final PersonaJson? frozenPayload;
+  final String boundDraftInstanceId;
+  final int boundFieldVersion;
+  final String boundCounterparty;
+  final String boundPartyId;
   final String searchName;
   final String dedupFingerprint;
   final List<SupplierMatchCandidate> candidates;
@@ -61,6 +76,9 @@ final class SupplierAttemptState {
   final String errorMessage;
   final String note;
   final bool reconciling;
+  final String reconcileOutcome;
+  final bool matchUnsupported;
+  final bool resultPendingSelection;
 
   bool get isBusy =>
       status == SupplierAttemptStatus.matching ||
@@ -71,9 +89,23 @@ final class SupplierAttemptState {
       status == SupplierAttemptStatus.registering ||
       status == SupplierAttemptStatus.uncertain;
 
+  bool get canRetrySameKey =>
+      status == SupplierAttemptStatus.uncertain &&
+      !reconciling &&
+      attemptKey.isNotEmpty &&
+      frozenPayload != null &&
+      (reconcileOutcome == 'not_found' || reconcileOutcome == 'same_name_other');
+
   SupplierAttemptState copyWith({
     SupplierAttemptStatus? status,
     String? attemptKey,
+    String? attemptedPartyId,
+    PersonaJson? frozenPayload,
+    bool clearFrozen = false,
+    String? boundDraftInstanceId,
+    int? boundFieldVersion,
+    String? boundCounterparty,
+    String? boundPartyId,
     String? searchName,
     String? dedupFingerprint,
     List<SupplierMatchCandidate>? candidates,
@@ -83,9 +115,18 @@ final class SupplierAttemptState {
     String? errorMessage,
     String? note,
     bool? reconciling,
+    String? reconcileOutcome,
+    bool? matchUnsupported,
+    bool? resultPendingSelection,
   }) => SupplierAttemptState(
     status: status ?? this.status,
     attemptKey: attemptKey ?? this.attemptKey,
+    attemptedPartyId: attemptedPartyId ?? this.attemptedPartyId,
+    frozenPayload: clearFrozen ? null : (frozenPayload ?? this.frozenPayload),
+    boundDraftInstanceId: boundDraftInstanceId ?? this.boundDraftInstanceId,
+    boundFieldVersion: boundFieldVersion ?? this.boundFieldVersion,
+    boundCounterparty: boundCounterparty ?? this.boundCounterparty,
+    boundPartyId: boundPartyId ?? this.boundPartyId,
     searchName: searchName ?? this.searchName,
     dedupFingerprint: dedupFingerprint ?? this.dedupFingerprint,
     candidates: candidates ?? this.candidates,
@@ -95,8 +136,32 @@ final class SupplierAttemptState {
     errorMessage: errorMessage ?? this.errorMessage,
     note: note ?? this.note,
     reconciling: reconciling ?? this.reconciling,
+    reconcileOutcome: reconcileOutcome ?? this.reconcileOutcome,
+    matchUnsupported: matchUnsupported ?? this.matchUnsupported,
+    resultPendingSelection: resultPendingSelection ?? this.resultPendingSelection,
   );
 }
+
+List<SupplierMatchCandidate> parseSupplierMatchResponseStrict(
+  PersonaJson response,
+) {
+  final rawData = response['data'];
+  final map = rawData is PersonaJson ? rawData : response;
+  final rawMatches = map['matches'];
+  if (rawMatches is! List<Object?> || map['created'] != false) {
+    throw const ProblemDetails(
+      type: 'urn:aifina:problem:supplier:match_unsupported',
+      code: 'aifina.supplier.match_unsupported',
+      status: 501,
+      title: 'Supplier matching unsupported',
+      detail: 'Match response did not include matches[] and created=false.',
+    );
+  }
+  return parseSupplierCandidatesFromMatchResponse(response);
+}
+
+bool isSupplierMatchUnsupported(Object failure) =>
+    failure is ProblemDetails && failure.code == 'aifina.supplier.match_unsupported';
 
 List<SupplierMatchCandidate> parseSupplierCandidatesFromMatchResponse(
   PersonaJson response,
@@ -232,21 +297,24 @@ class SupplierPickerPanel extends StatelessWidget {
             children: [
               AfButton(
                 key: const ValueKey('supplier_match_btn'),
-                onPressed: state.isBusy || !hasInput ? null : onMatch,
+                onPressed: state.isBusy || state.hasPendingOrUncertain || !hasInput ? null : onMatch,
                 child: const Text('Найти поставщика'),
               ),
               if (!hasConflict && !state.hasPendingOrUncertain && !isAuth)
                 AfButton(
                   key: const ValueKey('supplier_create_btn'),
                   primary: true,
-                  onPressed: state.isBusy || state.searchName.trim().isEmpty ? null : onCreate,
+                  onPressed:
+                      state.isBusy || state.matchUnsupported || state.searchName.trim().isEmpty
+                      ? null
+                      : onCreate,
                   child: const Text('Создать поставщика'),
                 ),
               if (state.status == SupplierAttemptStatus.duplicateCandidate && !isAuth)
                 AfButton(
                   key: const ValueKey('supplier_confirm_create_btn'),
                   primary: true,
-                  onPressed: state.isBusy ? null : onConfirmCreate,
+                  onPressed: state.isBusy || state.matchUnsupported ? null : onConfirmCreate,
                   child: const Text('Подтвердить создание новой карточки'),
                 ),
               AfButton(
@@ -256,6 +324,16 @@ class SupplierPickerPanel extends StatelessWidget {
               ),
             ],
           ),
+          if (state.resultPendingSelection && !isAuth)
+            AfCard(
+              key: const ValueKey('supplier_late_result_notice'),
+              child: Text(
+                state.note.isNotEmpty
+                    ? state.note
+                    : 'Поставщик зарегистрирован, но поле документа изменено вручную. Выберите карточку явно.',
+                softWrap: true,
+              ),
+            ),
           if (state.status == SupplierAttemptStatus.uncertain)
             AfCard(
               key: const ValueKey('supplier_attempt_uncertain'),
@@ -276,7 +354,7 @@ class SupplierPickerPanel extends StatelessWidget {
                         onPressed: state.reconciling ? null : onReconcile,
                         child: const Text('Сверить попытку'),
                       ),
-                      if (state.note.contains('не найден'))
+                      if (state.canRetrySameKey)
                         AfButton(
                           key: const ValueKey('supplier_retry_same_key_btn'),
                           onPressed: state.reconciling ? null : onRetrySameKey,

@@ -23,6 +23,7 @@ class UnsavedReceiptForm extends StatelessWidget {
     required this.onReset,
     this.onOpenSupplierPicker,
     this.hasPendingSupplier = false,
+    this.supplierDisabledReason,
   });
 
   final UnsavedReceiptDraft draft;
@@ -39,6 +40,7 @@ class UnsavedReceiptForm extends StatelessWidget {
   final VoidCallback onReset;
   final VoidCallback? onOpenSupplierPicker;
   final bool hasPendingSupplier;
+  final String? supplierDisabledReason;
 
   @override
   Widget build(BuildContext context) {
@@ -86,27 +88,40 @@ class UnsavedReceiptForm extends StatelessWidget {
             label: 'Контрагент',
             onChanged: (v) => onChanged(draft.copyWith(counterparty: v, partyId: '')),
           ),
-          if (draft.partyId.isNotEmpty || onOpenSupplierPicker != null)
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
+          if (draft.partyId.isNotEmpty || onOpenSupplierPicker != null || (supplierDisabledReason?.isNotEmpty ?? false))
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (draft.partyId.isNotEmpty)
-                  AfBadge(
-                    'Выбран · ${draft.partyId}',
-                    key: const ValueKey('chief_unsaved_party_id'),
-                    role: 'ink',
-                  ),
-                if (onOpenSupplierPicker != null)
-                  AfButton(
-                    key: const ValueKey('chief_pick_supplier_btn'),
-                    onPressed: onOpenSupplierPicker,
-                    child: Text(
-                      hasPendingSupplier
-                          ? 'Возобновить подбор поставщика'
-                          : 'Подобрать поставщика',
-                    ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (draft.partyId.isNotEmpty)
+                      AfBadge(
+                        'Выбран · ${draft.partyId}',
+                        key: const ValueKey('chief_unsaved_party_id'),
+                        role: 'ink',
+                      ),
+                    if (onOpenSupplierPicker != null || (supplierDisabledReason?.isNotEmpty ?? false))
+                      AfButton(
+                        key: const ValueKey('chief_pick_supplier_btn'),
+                        onPressed: (supplierDisabledReason?.isNotEmpty ?? false)
+                            ? null
+                            : onOpenSupplierPicker,
+                        child: Text(
+                          hasPendingSupplier
+                              ? 'Возобновить подбор поставщика'
+                              : 'Подобрать поставщика',
+                        ),
+                      ),
+                  ],
+                ),
+                if (supplierDisabledReason != null && supplierDisabledReason!.isNotEmpty)
+                  Text(
+                    supplierDisabledReason!,
+                    key: const ValueKey('chief_supplier_unavailable_note'),
+                    softWrap: true,
                   ),
               ],
             ),
