@@ -25,6 +25,7 @@ export const MonthCloseConsentPanel = defineComponent({
     selectedRun: {type: Object as PropType<McRunRecord | null>, default: null},
     historyStatus: {type: String as PropType<'idle' | 'loading' | 'ready' | 'missing' | 'forbidden' | 'error'>, required: true},
     historyError: {type: String, default: ''},
+    draftError: {type: String, default: ''},
     ackRuleCode: {type: String, default: 'MC-36'},
     activeActorId: {type: String, default: ''},
     hasBlockingFinding: {type: Boolean, default: false},
@@ -64,6 +65,9 @@ export const MonthCloseConsentPanel = defineComponent({
           ]),
           props.caps.readOnlyReason
             ? h('p', {role: 'note', 'data-af-mc-role-note': '', style: 'margin:0'}, props.caps.readOnlyReason)
+            : null,
+          props.draftError
+            ? h('p', {role: 'alert', 'data-af-mc-draft-error': '', style: 'margin:0'}, props.draftError)
             : null,
           draft
             ? h(

@@ -2,6 +2,7 @@ import {safeOpaqueRef} from './accessGuard';
 import type {WireMoney} from './warehouseStock';
 
 export const MONTH_CLOSE_CONSENT_SCHEMA_V2 = '2';
+export const MONTH_CLOSE_CLIENT_VERSION = '1.0';
 export const MONTH_CLOSE_STALE_POLICY_MESSAGE =
   'Версия политики или среза изменилась. Прежнее согласие недействительно — пересмотрите состав и подтвердите заново.';
 export const MONTH_CLOSE_BLOCKED_WITH_ACK_MESSAGE =
@@ -32,11 +33,14 @@ export type McConsentRoleCaps = {
 };
 
 export type McWarningAck = {
+  readonly exceptionId?: string;
   readonly ruleCode: string;
   readonly authorId: string;
   readonly policyVersion: string;
+  readonly snapshotDigest?: string;
   readonly reason: string;
   readonly acknowledgedAt?: string;
+  readonly recordedAtMs?: number;
 };
 
 export type McBudgetSlice = {
@@ -49,8 +53,11 @@ export type McBudgetSlice = {
 
 export type McConsentDraft = {
   readonly orgId: string;
+  readonly actorId?: string;
   readonly bookCode: string;
   readonly postingPeriod: string;
+  readonly functionalCurrency?: string;
+  readonly isYearReformation?: boolean;
   readonly expectedPolicyVersion: string;
   readonly expectedReconciliationDigest: string;
   readonly expectedFinancialFingerprint: string;
@@ -94,8 +101,12 @@ export type McRunRecord = {
 export type McRunRequestPayload = {
   readonly schemaVersion: '2';
   readonly intentKey: string;
+  readonly orgId?: string;
+  readonly actorId?: string;
   readonly bookCode: string;
   readonly postingPeriod: string;
+  readonly functionalCurrency?: string;
+  readonly isYearReformation?: boolean;
   readonly expectedPolicyVersion: string;
   readonly expectedReconciliationDigest: string;
   readonly expectedFinancialFingerprint: string;
@@ -166,6 +177,7 @@ export type MonthCloseActionLookupRequest = {
   readonly intentKey: string;
   readonly intentDigest?: string;
   readonly role?: string;
+  readonly clientVersion?: string;
 };
 
 export type MonthCloseActionLookupResult = {
@@ -194,9 +206,10 @@ export function computeBudgetVariance(budget: McBudgetSlice): WireMoney | null {
 
 export function resolveRoleCapabilities(
   role: string,
-  clientContractVersion = '1.0',
+  clientContractVersion = MONTH_CLOSE_CLIENT_VERSION,
 ): McConsentRoleCaps {
-  const isReadOnlyClient = clientContractVersion.trim() === '0.9';
+  const ver = clientContractVersion.trim();
+  const isSupportedClient = ver === '1' || ver === '1.0';
   const baseCaps: McConsentRoleCaps = (() => {
     switch (role) {
       case 'cfo':
@@ -231,7 +244,7 @@ export function resolveRoleCapabilities(
         };
     }
   })();
-  if (isReadOnlyClient) {
+  if (!isSupportedClient) {
     return {
       ...baseCaps,
       canAckWarning: false,
@@ -257,7 +270,8 @@ export function validateConsentBeforeSubmit(
   },
   caps: McConsentRoleCaps,
 ): ConsentPrecheckResult {
-  if (draft.clientContractVersion === '0.9') {
+  const ver = (draft.clientContractVersion ?? MONTH_CLOSE_CLIENT_VERSION).trim();
+  if (ver !== '1' && ver !== '1.0') {
     return {
       ok: false,
       code: 'aifina.contract.incompatible_version',
@@ -322,12 +336,18 @@ export function validateConsentBeforeSubmit(
 export function buildMonthCloseRunPayload(
   intentKey: string,
   draft: McConsentDraft,
+  actorId?: string,
 ): McRunRequestPayload {
+  const resolvedActor = actorId ?? draft.actorId;
   return {
     schemaVersion: MONTH_CLOSE_CONSENT_SCHEMA_V2,
     intentKey,
+    ...(draft.orgId ? {orgId: draft.orgId} : {}),
+    ...(resolvedActor ? {actorId: resolvedActor} : {}),
     bookCode: draft.bookCode,
     postingPeriod: draft.postingPeriod,
+    functionalCurrency: draft.functionalCurrency ?? draft.budget.planAmount.currency,
+    isYearReformation: draft.isYearReformation ?? false,
     expectedPolicyVersion: draft.expectedPolicyVersion,
     expectedReconciliationDigest: draft.expectedReconciliationDigest,
     expectedFinancialFingerprint: draft.expectedFinancialFingerprint,
@@ -340,6 +360,198 @@ export function buildMonthCloseRunPayload(
     warningAcks: draft.warningAcks,
     requireSoftCloseRole: true,
     ...(draft.clientContractVersion ? {clientContractVersion: draft.clientContractVersion} : {}),
+  };
+}
+
+/**
+ * Projects `McRunRequestPayload` onto the exact strict wire schema of Rust
+ * `CloseConfirmationV2` (`deny_unknown_fields` in `aifina-ledger/src/domain/month_close/consent.rs`).
+ * Client contract version is transmitted via `X-Aifina-Client-Version` HTTP header.
+ */
+export function toCloseConfirmationV2Wire(req: McRunRequestPayload): Record<string, unknown> {
+  return {
+    schemaVersion: MONTH_CLOSE_CONSENT_SCHEMA_V2,
+    intentKey: req.intentKey,
+    orgId: req.orgId ?? '',
+    actorId: req.actorId ?? '',
+    bookCode: req.bookCode,
+    postingPeriod: req.postingPeriod,
+    functionalCurrency: req.functionalCurrency ?? req.budget.planAmount.currency,
+    isYearReformation: req.isYearReformation ?? false,
+    expectedPolicyVersion: req.expectedPolicyVersion,
+    ...(req.supersededRunId ? {expectedPredecessorRunId: req.supersededRunId} : {}),
+    budget: {
+      budgetVersion: req.budget.budgetVersion,
+      planAmount: req.budget.planAmount,
+      actualAmount: req.budget.actualAmount,
+    },
+    readinessSnapshotDigest: req.expectedReconciliationDigest,
+    financialFingerprint: req.expectedFinancialFingerprint,
+    warningAcknowledgements: req.warningAcks.map(ack => ({
+      exceptionId: ack.exceptionId ?? ack.ruleCode,
+      authorId: ack.authorId,
+      policyVersion: ack.policyVersion,
+      snapshotDigest: ack.snapshotDigest ?? req.expectedReconciliationDigest,
+      reason: ack.reason,
+      recordedAtMs: ack.recordedAtMs ?? 0,
+    })),
+  };
+}
+
+export function parseMonthCloseConsentDraft(
+  preflightRaw: unknown,
+  runsRaw: unknown,
+  ctx: {readonly orgId: string; readonly bookCode: string; readonly postingPeriod: string},
+): {readonly ok: true; readonly draft: McConsentDraft} | {readonly ok: false; readonly status: number; readonly code: string; readonly message: string} {
+  const root = asRecord(preflightRaw);
+  const envData = root && asRecord(root['data']) ? (root['data'] as Record<string, unknown>) : root;
+  if (!envData) {
+    return {
+      ok: false,
+      status: 500,
+      code: 'aifina.ledger.consent_draft_invalid',
+      message: 'Некорректный ответ проверки готовности для подготовки согласия.',
+    };
+  }
+  const respOrg = typeof envData['orgId'] === 'string' ? envData['orgId'] : ctx.orgId;
+  if (ctx.orgId && respOrg && respOrg !== ctx.orgId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'aifina.auth.permission_denied',
+      message: MONTH_CLOSE_FOREIGN_CONSENT_MESSAGE,
+    };
+  }
+  const respBook = typeof envData['bookCode'] === 'string' ? envData['bookCode'] : ctx.bookCode;
+  const respPeriod = typeof envData['postingPeriod'] === 'string' ? envData['postingPeriod'] : ctx.postingPeriod;
+  if (
+    (ctx.bookCode && respBook !== ctx.bookCode) ||
+    (ctx.postingPeriod && respPeriod !== ctx.postingPeriod)
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'aifina.ledger.slice_changed',
+      message: MONTH_CLOSE_STALE_POLICY_MESSAGE,
+    };
+  }
+  const policyVersion =
+    typeof envData['policyVersion'] === 'string' && envData['policyVersion'].trim()
+      ? envData['policyVersion'].trim()
+      : typeof envData['expectedPolicyVersion'] === 'string' && envData['expectedPolicyVersion'].trim()
+        ? envData['expectedPolicyVersion'].trim()
+        : '';
+  const reconciliationDigest =
+    typeof envData['reconciliationDigest'] === 'string' && envData['reconciliationDigest'].trim()
+      ? envData['reconciliationDigest'].trim()
+      : typeof envData['readinessSnapshotDigest'] === 'string' && envData['readinessSnapshotDigest'].trim()
+        ? envData['readinessSnapshotDigest'].trim()
+        : typeof envData['expectedReconciliationDigest'] === 'string' && envData['expectedReconciliationDigest'].trim()
+          ? envData['expectedReconciliationDigest'].trim()
+          : '';
+  const financialFingerprint =
+    typeof envData['financialFingerprint'] === 'string' && envData['financialFingerprint'].trim()
+      ? envData['financialFingerprint'].trim()
+      : typeof envData['expectedFinancialFingerprint'] === 'string' && envData['expectedFinancialFingerprint'].trim()
+        ? envData['expectedFinancialFingerprint'].trim()
+        : '';
+  const budgetRec = asRecord(envData['budget']);
+  const budgetVersion = budgetRec && typeof budgetRec['budgetVersion'] === 'string' ? budgetRec['budgetVersion'].trim() : '';
+  const planAmount = budgetRec ? readWireMoney(budgetRec['planAmount']) : undefined;
+  const actualAmount = budgetRec ? readWireMoney(budgetRec['actualAmount']) : undefined;
+  const nextPeriodPlan = budgetRec ? readWireMoney(budgetRec['nextPeriodPlan']) : undefined;
+  const nextPeriodLabel = budgetRec && typeof budgetRec['nextPeriodLabel'] === 'string' ? budgetRec['nextPeriodLabel'] : undefined;
+  if (!policyVersion || !reconciliationDigest || !financialFingerprint || !budgetVersion || !planAmount || !actualAmount) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'aifina.ledger.consent_draft_incomplete',
+      message: 'Сервер вернул неполный снимок v2 (нет policyVersion, отпечатков сверки/финансов или бюджета). Подтверждение закрытия недоступно.',
+    };
+  }
+  const parsedRuns = parseMonthCloseRunsPayload(runsRaw, ctx);
+  if (!parsedRuns.ok) {
+    return {
+      ok: false,
+      status: parsedRuns.status,
+      code: parsedRuns.status === 403 ? 'aifina.auth.permission_denied' : 'aifina.ledger.runs_invalid',
+      message: parsedRuns.message,
+    };
+  }
+  const explicitPred =
+    typeof envData['expectedPredecessorRunId'] === 'string' && envData['expectedPredecessorRunId'].trim()
+      ? envData['expectedPredecessorRunId'].trim()
+      : typeof envData['activeRunId'] === 'string' && envData['activeRunId'].trim()
+        ? envData['activeRunId'].trim()
+        : '';
+  const activeRun = parsedRuns.runs.find(r => r.status === 'SUCCEEDED');
+  const expectedPredecessorRunId = explicitPred || activeRun?.id || undefined;
+  const rawAcks = Array.isArray(envData['warningAcks'])
+    ? envData['warningAcks']
+    : Array.isArray(envData['warningAcknowledgements'])
+      ? envData['warningAcknowledgements']
+      : [];
+  const warningAcks: McWarningAck[] = [];
+  for (const rawAck of rawAcks) {
+    const a = asRecord(rawAck);
+    if (!a) continue;
+    const ruleCode =
+      typeof a['ruleCode'] === 'string'
+        ? a['ruleCode']
+        : typeof a['exceptionId'] === 'string'
+          ? a['exceptionId']
+          : '';
+    const authorId = typeof a['authorId'] === 'string' ? a['authorId'] : '';
+    const reason = typeof a['reason'] === 'string' ? a['reason'] : '';
+    if (!ruleCode || !authorId || !reason) continue;
+    warningAcks.push({
+      ...(typeof a['exceptionId'] === 'string' ? {exceptionId: a['exceptionId']} : {}),
+      ruleCode,
+      authorId,
+      policyVersion: typeof a['policyVersion'] === 'string' ? a['policyVersion'] : policyVersion,
+      ...(typeof a['snapshotDigest'] === 'string' ? {snapshotDigest: a['snapshotDigest']} : {}),
+      reason,
+      ...(typeof a['acknowledgedAt'] === 'string' ? {acknowledgedAt: a['acknowledgedAt']} : {}),
+      ...(typeof a['recordedAtMs'] === 'number' ? {recordedAtMs: a['recordedAtMs']} : {}),
+    });
+  }
+  const rawFindings = Array.isArray(envData['findings']) ? envData['findings'] : [];
+  const rawUnmapped = Array.isArray(envData['unmappedLedgerBlockers']) ? envData['unmappedLedgerBlockers'] : [];
+  const rawErrors = Array.isArray(envData['sourceErrors']) ? envData['sourceErrors'] : [];
+  const hasBlockingFinding =
+    envData['hasBlockingFinding'] === true ||
+    rawUnmapped.length > 0 ||
+    rawFindings.some(f => asRecord(f)?.['severity'] === 'BLOCKING') ||
+    rawErrors.some(e => asRecord(e)?.['blocksClose'] !== false);
+  const clientContractVersion =
+    typeof envData['clientContractVersion'] === 'string' && envData['clientContractVersion'].trim()
+      ? envData['clientContractVersion'].trim()
+      : MONTH_CLOSE_CLIENT_VERSION;
+  return {
+    ok: true,
+    draft: {
+      orgId: respOrg,
+      ...(typeof envData['actorId'] === 'string' ? {actorId: envData['actorId']} : {}),
+      bookCode: respBook,
+      postingPeriod: respPeriod,
+      functionalCurrency:
+        typeof envData['functionalCurrency'] === 'string' ? envData['functionalCurrency'] : planAmount.currency,
+      isYearReformation: envData['isYearReformation'] === true,
+      expectedPolicyVersion: policyVersion,
+      expectedReconciliationDigest: reconciliationDigest,
+      expectedFinancialFingerprint: financialFingerprint,
+      ...(expectedPredecessorRunId ? {expectedPredecessorRunId} : {}),
+      budget: {
+        budgetVersion,
+        planAmount,
+        actualAmount,
+        ...(nextPeriodPlan ? {nextPeriodPlan} : {}),
+        ...(nextPeriodLabel ? {nextPeriodLabel} : {}),
+      },
+      warningAcks,
+      hasBlockingFinding,
+      clientContractVersion,
+    },
   };
 }
 

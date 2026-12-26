@@ -71,8 +71,11 @@ import type {
   HrRereadOrderRequest,
 } from './hrOrders';
 import {
+  MONTH_CLOSE_CLIENT_VERSION,
+  parseMonthCloseConsentDraft,
   parseMonthCloseRunsPayload,
   parseRunSubmitResponse,
+  toCloseConfirmationV2Wire,
   type McConsentDraft,
   type McRunRecord,
   type McRunRequestPayload,
@@ -272,8 +275,9 @@ async function requestWithResponse<T>(
   key?:string,
   signal?:AbortSignal,
   seatGrant?:SeatLeaseGrant,
+  extraHeaders?:Record<string,string>,
 ):Promise<{data:T; response:Response}>{
-  const headers:Record<string,string>={'AiFina-Version':'2026-10-01'};
+  const headers:Record<string,string>={'AiFina-Version':'2026-10-01',...(extraHeaders??{})};
   if(key) headers['Idempotency-Key']=key;
   if(seatGrant) headers['X-Seat-Grant']=seatGrantHeader(seatGrant);
   const init:RequestInit={headers,credentials:'same-origin'};
@@ -292,8 +296,9 @@ export async function request<T>(
   key?:string,
   signal?:AbortSignal,
   seatGrant?:SeatLeaseGrant,
+  extraHeaders?:Record<string,string>,
 ):Promise<T>{
-  return (await requestWithResponse<T>(path,body,key,signal,seatGrant)).data;
+  return (await requestWithResponse<T>(path,body,key,signal,seatGrant,extraHeaders)).data;
 }
 
 function makePartyRequestKey(prefix:string):string {
@@ -1222,8 +1227,52 @@ export const personaTransport:PersonaTransport={
     }
     return parsed.snapshot;
   },
+  loadMonthCloseConsentDraft:async (req,signal)=>{
+    const preflightQs=new URLSearchParams({bookCode:req.bookCode}).toString();
+    const runsQs=new URLSearchParams({bookCode:req.bookCode,postingPeriod:req.postingPeriod}).toString();
+    const headers={'X-Aifina-Client-Version':MONTH_CLOSE_CLIENT_VERSION};
+    const [preflightRaw,runsRaw]=await Promise.all([
+      request<unknown>(
+        'ledger/periods/'+encodeURIComponent(req.postingPeriod)+'/preflight?'+preflightQs,
+        undefined,
+        undefined,
+        signal,
+        undefined,
+        headers,
+      ),
+      request<unknown>(
+        'ledger/month-close/runs?'+runsQs,
+        undefined,
+        undefined,
+        signal,
+        undefined,
+        headers,
+      ),
+    ]);
+    const parsed=parseMonthCloseConsentDraft(preflightRaw,runsRaw,{
+      orgId:req.orgId,
+      bookCode:req.bookCode,
+      postingPeriod:req.postingPeriod,
+    });
+    if(!parsed.ok){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:parsed.code, detail:parsed.message}),
+        {status:parsed.status, headers:{'Content-Type':'application/json'}},
+      ));
+    }
+    return parsed.draft;
+  },
   submitMonthCloseRun:async (req,signal)=>{
-    const {data,response}=await requestWithResponse<unknown>('ledger/month-close/run',req,req.intentKey,signal);
+    const wirePayload=toCloseConfirmationV2Wire(req);
+    const clientVersion=req.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION;
+    const {data,response}=await requestWithResponse<unknown>(
+      'ledger/month-close/run',
+      wirePayload,
+      req.intentKey,
+      signal,
+      undefined,
+      {'X-Aifina-Client-Version':clientVersion},
+    );
     const headerReplayed=response.headers.get('x-idempotency-replayed')==='true';
     const parsed=parseRunSubmitResponse(data,req.intentKey,headerReplayed);
     if(!parsed){
@@ -1235,11 +1284,14 @@ export const personaTransport:PersonaTransport={
     const params=new URLSearchParams();
     if(req.intentDigest)params.set('intentDigest',req.intentDigest);
     const qs=params.toString();
+    const clientVersion=req.clientVersion??MONTH_CLOSE_CLIENT_VERSION;
     const raw=await request<unknown>(
       'actions/'+encodeURIComponent(req.intentKey)+'/result'+(qs?'?'+qs:''),
       undefined,
       undefined,
       signal,
+      undefined,
+      {'X-Aifina-Client-Version':clientVersion},
     );
     const rec=(raw && typeof raw==='object')?raw as Record<string,unknown>:{};
     const data=(rec['data'] && typeof rec['data']==='object')?rec['data'] as Record<string,unknown>:rec;

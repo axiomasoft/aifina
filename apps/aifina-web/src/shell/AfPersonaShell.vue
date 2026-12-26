@@ -209,11 +209,14 @@ import {
 } from './monthCloseReadiness';
 import {MonthCloseReadinessPanel} from './MonthCloseReadinessPanel';
 import {
+  MONTH_CLOSE_CLIENT_VERSION,
+  MONTH_CLOSE_OLD_CLIENT_READONLY_MESSAGE,
   MONTH_CLOSE_RUN_NOT_FOUND_MESSAGE,
   MONTH_CLOSE_UNKNOWN_OUTCOME_MESSAGE,
   MONTH_CLOSE_WRITE_DISABLED_MESSAGE,
   buildMonthCloseRunPayload,
   resolveRoleCapabilities,
+  validateConsentBeforeSubmit,
   type McConsentDraft,
   type McPendingAttemptState,
   type McRunRecord,
@@ -3993,49 +3996,95 @@ function makeMonthCloseIntentKey():string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2,12)}`;
   return `mc-${mcBookCode.value.toLowerCase()}-${(mcPeriod.value||activePeriod.value).replace('-','')}-${rand}`.slice(0,96);
 }
-async function openMonthCloseConsent(requestedRunId?:string){
+async function openMonthCloseConsent(requestedRunId?:string,opts:{pushRoute?:boolean}={}){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
   mcTab.value='consent';
+  mcError.value='';
   writeMonthCloseRoute({
     section:'close',
     book:mcBookCode.value,
     period:mcPeriod.value||activePeriod.value,
     tab:'consent',
     ...(requestedRunId?{runId:requestedRunId}:{runId:''}),
-  },'push');
+  },opts.pushRoute===false?'replace':'push');
   if(props.api.loadMonthCloseConsentDraft){
     const seq=scopeSeq.value;
     const org=activeOrg.value;
+    const role=active.value?.role??'';
     try{
       const draft=await props.api.loadMonthCloseConsentDraft({
         orgId:org,
         bookCode:mcBookCode.value,
         postingPeriod:mcPeriod.value||activePeriod.value,
       });
-      if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+      if(seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
       mcConsentDraft.value=draft;
     }catch(e){
-      if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+      if(seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+      mcConsentDraft.value=null;
       mcError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить состав согласия.';
     }
   }
   await loadMonthCloseHistory(requestedRunId);
 }
 function addMonthCloseWarningAck(ack:McWarningAck){
-  if(!mcConsentDraft.value)return;
+  const draft=mcConsentDraft.value;
+  if(!draft||!mcRoleCaps.value.canAckWarning)return;
   mcConsentDraft.value={
-    ...mcConsentDraft.value,
-    warningAcks:[...mcConsentDraft.value.warningAcks,ack],
+    ...draft,
+    warningAcks:[
+      ...draft.warningAcks,
+      {
+        ...ack,
+        exceptionId:ack.exceptionId??ack.ruleCode,
+        snapshotDigest:ack.snapshotDigest??draft.expectedReconciliationDigest,
+        recordedAtMs:ack.recordedAtMs??Date.now(),
+      },
+    ],
   };
 }
 async function submitMonthClose(reuseKey?:string){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
   const draft=mcConsentDraft.value;
   if(!draft)return;
+  const intentKey=reuseKey??makeMonthCloseIntentKey();
+  const org=activeOrg.value;
+  const liveSnap=mcSnapshot.value;
+  const activeRunId=mcRuns.value.find(r=>r.status==='SUCCEEDED')?.id??null;
+  const precheck=validateConsentBeforeSubmit(
+    draft,
+    {
+      policyVersion:liveSnap?.policyVersion??draft.expectedPolicyVersion,
+      reconciliationDigest:liveSnap?.reconciliationDigest??draft.expectedReconciliationDigest,
+      financialFingerprint:liveSnap?.financialFingerprint??draft.expectedFinancialFingerprint,
+      hasBlockingFinding:mcHasBlocking.value,
+      activeRunId,
+    },
+    mcRoleCaps.value,
+  );
+  if(!precheck.ok){
+    mcPendingAttempt.value={
+      intentKey,
+      orgId:org,
+      bookCode:draft.bookCode,
+      postingPeriod:draft.postingPeriod,
+      policyVersion:draft.expectedPolicyVersion,
+      reconciliationDigest:draft.expectedReconciliationDigest,
+      financialFingerprint:draft.expectedFinancialFingerprint,
+      budgetVersion:draft.budget.budgetVersion,
+      outcome:precheck.code==='aifina.contract.incompatible_version'
+        ?'read_only_client'
+        :precheck.code==='aifina.authz.permission_denied'
+          ?'forbidden'
+          :'rejected',
+      message:precheck.message,
+    };
+    return;
+  }
   if(!props.api.submitMonthCloseRun){
     mcPendingAttempt.value={
-      intentKey:reuseKey??makeMonthCloseIntentKey(),
-      orgId:activeOrg.value,
+      intentKey,
+      orgId:org,
       bookCode:draft.bookCode,
       postingPeriod:draft.postingPeriod,
       policyVersion:draft.expectedPolicyVersion,
@@ -4047,10 +4096,8 @@ async function submitMonthClose(reuseKey?:string){
     };
     return;
   }
-  const intentKey=reuseKey??makeMonthCloseIntentKey();
-  const payload=buildMonthCloseRunPayload(intentKey,draft);
+  const payload=buildMonthCloseRunPayload(intentKey,draft,page.value?.actorId);
   const seq=scopeSeq.value;
-  const org=activeOrg.value;
   mcPendingAttempt.value={
     intentKey,
     orgId:org,
@@ -4090,6 +4137,15 @@ async function submitMonthClose(reuseKey?:string){
   }catch(e){
     if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     const reqId=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(e instanceof PersonaProblem && (e.status===426 || e.code==='aifina.contract.incompatible_version')){
+      mcPendingAttempt.value={
+        ...mcPendingAttempt.value!,
+        outcome:'read_only_client',
+        message:MONTH_CLOSE_OLD_CLIENT_READONLY_MESSAGE,
+        ...(reqId?{supportRef:reqId}:{}),
+      };
+      return;
+    }
     if(e instanceof PersonaProblem && e.code==='aifina.ledger.close_intake_disabled'){
       mcPendingAttempt.value={
         ...mcPendingAttempt.value!,
@@ -4135,6 +4191,7 @@ async function checkMonthCloseReceipt(){
       orgId:org,
       intentKey:cur.intentKey,
       role:active.value?.role??'',
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
     });
     if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     if(res.found && res.status==='SUCCEEDED'){
@@ -4157,6 +4214,14 @@ async function checkMonthCloseReceipt(){
     }
   }catch(e){
     if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(e instanceof PersonaProblem && (e.status===426 || e.code==='aifina.contract.incompatible_version')){
+      mcPendingAttempt.value={
+        ...cur,
+        outcome:'read_only_client',
+        message:MONTH_CLOSE_OLD_CLIENT_READONLY_MESSAGE,
+      };
+      return;
+    }
     if(isAuthFailure(e)){
       mcPendingAttempt.value={
         ...cur,
@@ -6321,7 +6386,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         mcSearchQuery.value=mcRoute.query;
         if(mcRoute.pos!==null)mcScrollPosition.value=mcRoute.pos;
         if(mcRoute.tab==='consent'){
-          void openMonthCloseConsent(mcRoute.runId||undefined);
+          void openMonthCloseConsent(mcRoute.runId||undefined,{pushRoute:false});
         } else {
           mcTab.value='readiness';
           void loadMonthCloseReadiness({
@@ -7353,22 +7418,27 @@ function onPopState(event?:PopStateEvent){
       else if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
       mcSourceFilter.value=mcRoute.filter;
       mcSearchQuery.value=mcRoute.query;
-      if(mcRoute.findingKey){
-        if(mcSnapshot.value){
-          const all=[...mcSnapshot.value.findings,...mcSnapshot.value.unmappedLedgerBlockers];
-          const found=all.find(f=>findingRowKey(f)===mcRoute.findingKey);
-          if(found)void openMonthCloseFinding(found,{pushRoute:false});
-          else{
-            mcDrilldownStatus.value='missing';
-            mcDrilldown.value=null;
-            mcDrilldownError.value=MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+      if(mcRoute.tab==='consent'){
+        void openMonthCloseConsent(mcRoute.runId||undefined,{pushRoute:false});
+      } else {
+        mcTab.value='readiness';
+        if(mcRoute.findingKey){
+          if(mcSnapshot.value){
+            const all=[...mcSnapshot.value.findings,...mcSnapshot.value.unmappedLedgerBlockers];
+            const found=all.find(f=>findingRowKey(f)===mcRoute.findingKey);
+            if(found)void openMonthCloseFinding(found,{pushRoute:false});
+            else{
+              mcDrilldownStatus.value='missing';
+              mcDrilldown.value=null;
+              mcDrilldownError.value=MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+            }
+          } else {
+            void loadMonthCloseReadiness({requestedFindingKey:mcRoute.findingKey,preserveFilters:true});
           }
         } else {
-          void loadMonthCloseReadiness({requestedFindingKey:mcRoute.findingKey,preserveFilters:true});
+          closeMonthCloseDrilldown();
+          if(!mcSnapshot.value)void loadMonthCloseReadiness({preserveFilters:true});
         }
-      } else {
-        closeMonthCloseDrilldown();
-        if(!mcSnapshot.value)void loadMonthCloseReadiness({preserveFilters:true});
       }
     } else if(section.value==='close'){
       resetMonthCloseState(false);
@@ -8370,14 +8440,16 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :selected-run="mcSelectedRun"
           :history-status="mcHistoryStatus"
           :history-error="mcHistoryError"
+          :draft-error="mcError"
+          :active-actor-id="page.actorId??''"
           :has-blocking-finding="mcHasBlocking"
           :on-ack-warning="addMonthCloseWarningAck"
           :on-confirm-close="()=>void submitMonthClose()"
           :on-replay-same-key="()=>mcPendingAttempt && void submitMonthClose(mcPendingAttempt.intentKey)"
           :on-check-receipt="()=>void checkMonthCloseReceipt()"
           :on-load-history="()=>void loadMonthCloseHistory()"
-          :on-select-run="id=>void loadMonthCloseHistory(id)"
-          :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'replace');}"
+          :on-select-run="id=>{writeMonthCloseRoute({section:'close',book:mcBookCode,period:mcPeriod||activePeriod,tab:'consent',runId:id},'push');void loadMonthCloseHistory(id);}"
+          :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'push');}"
         />
         <AfBankStatementImportPanel
           v-else-if="page && bankStatementsActive"

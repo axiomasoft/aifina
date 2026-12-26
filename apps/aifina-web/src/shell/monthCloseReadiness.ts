@@ -148,6 +148,8 @@ export type McReadinessSnapshot = {
   readonly postingPeriod: string;
   readonly checkVersion: string;
   readonly policyVersion?: string;
+  readonly reconciliationDigest?: string;
+  readonly financialFingerprint?: string;
   readonly sliceId?: string;
   readonly permissionsVersion?: string;
   readonly passed: boolean;
@@ -701,6 +703,12 @@ export function parsePreflightPayload(
       postingPeriod: respPeriod,
       checkVersion,
       ...(typeof envData['policyVersion'] === 'string' ? {policyVersion: envData['policyVersion']} : {}),
+      ...(typeof (envData['reconciliationDigest'] ?? envData['readinessSnapshotDigest']) === 'string'
+        ? {reconciliationDigest: (envData['reconciliationDigest'] ?? envData['readinessSnapshotDigest']) as string}
+        : {}),
+      ...(typeof envData['financialFingerprint'] === 'string'
+        ? {financialFingerprint: envData['financialFingerprint']}
+        : {}),
       ...(typeof envData['sliceId'] === 'string' ? {sliceId: envData['sliceId']} : {}),
       ...(typeof envData['permissionsVersion'] === 'string'
         ? {permissionsVersion: envData['permissionsVersion']}
