@@ -463,9 +463,18 @@ pub(super) async fn dispatch(
     if let Some(receipt) = local_receipt {
         request.extensions_mut().insert(receipt);
     }
+    let f1_delivery_check = request
+        .extensions()
+        .get::<crate::middleware::authentication::wire::VerifiedF1Read>()
+        .cloned();
+    let delivery_tenant_ctx = f1_delivery_check.as_ref().map(|_| ctx.tenant_ctx.clone());
+    let delivery_path = f1_delivery_check
+        .as_ref()
+        .map(|_| request.uri().path().to_owned());
     let span = ctx.dispatch_span();
     request.extensions_mut().insert(ctx);
     let grant = inv_bill2_bypass::grant(&request);
+    let delivery_seat_grant = f1_delivery_check.as_ref().and_then(|_| grant.clone());
     let host = state.sibling.sqlite.clone();
     let dispatch = crate::partner_runtime::with_active_partner_ctx(partner_context, async move {
         if valid_until_ms.is_some() {
@@ -476,8 +485,21 @@ pub(super) async fn dispatch(
     });
     let traced = tracing::Instrument::instrument(dispatch, span);
     let dispatch = aifina_store_pg::licensing::seat_lease_repo::with_seat_grant(grant, traced);
-    match sibling {
+    let response = match sibling {
         Some(subject) => sibling_saga::scope(subject, host, dispatch).await,
         None => dispatch.await,
+    };
+    if let (Some(f1), Some(delivery_ctx)) =
+        (f1_delivery_check.as_ref(), delivery_tenant_ctx.as_ref())
+        && let Err(prob) = state
+            .reverify_f1_delivery(delivery_ctx, f1, delivery_seat_grant.as_ref())
+            .await
+    {
+        return jcs_problem_response(
+            &prob
+                .with_instance(delivery_path.unwrap_or_default())
+                .with_correlation_id(delivery_ctx.correlation_id.to_string()),
+        );
     }
+    response
 }

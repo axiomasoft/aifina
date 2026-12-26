@@ -69,6 +69,19 @@ pub struct GrantVersionMeta {
 
 type GrantKey = (String, String, String, String);
 
+/// Tracks an admitted F1 delegated-read session so any unknown state, version drift,
+/// expiry, or revocation closes the disputed session immediately without touching other accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveSiblingSession {
+    pub session_id: SessionId,
+    pub account_id: String,
+    pub company_id: String,
+    pub actor_id: ActorId,
+    pub active_role_id: String,
+    pub sibling_policy_epoch: u64,
+    pub aifina_policy_epoch: u64,
+}
+
 pub(crate) struct SiblingHost {
     pub(crate) policy: aifina_bridges::sibling::SiblingPolicy,
     pub(crate) procurement: crate::routes::procurement::Host,
@@ -82,6 +95,7 @@ pub(crate) struct SiblingHost {
     sibling_policy_epochs: Mutex<HashMap<(String, String), u64>>,
     delegated_read_grants: Mutex<HashMap<GrantKey, DelegatedReadGrant>>,
     grant_metas: Mutex<HashMap<GrantKey, GrantVersionMeta>>,
+    active_sessions: Mutex<HashMap<String, ActiveSiblingSession>>,
     pub(crate) revocation_state: Arc<SharedRevocationState>,
     dynamic_verifying_keys: Mutex<HashMap<String, VerifyingKey>>,
     revoked_key_ids: Mutex<HashSet<String>>,
@@ -102,6 +116,7 @@ impl Default for SiblingHost {
             sibling_policy_epochs: Mutex::new(HashMap::new()),
             delegated_read_grants: Mutex::new(HashMap::new()),
             grant_metas: Mutex::new(HashMap::new()),
+            active_sessions: Mutex::new(HashMap::new()),
             revocation_state: Arc::new(SharedRevocationState::default()),
             dynamic_verifying_keys: Mutex::new(HashMap::new()),
             revoked_key_ids: Mutex::new(HashSet::new()),
@@ -190,6 +205,9 @@ impl ApiState {
         self.sibling
             .f1_read_enabled
             .store(enabled, Ordering::Release);
+        if !enabled {
+            self.close_all_sibling_sessions();
+        }
     }
 
     /// Requires every sibling launch on this host to carry a verified F1 [`DelegatedReadBinding`].
@@ -308,6 +326,103 @@ impl ApiState {
         self.sibling
             .revocation_state
             .set_uncertain(account_id, installed_app_id, uncertain);
+        if uncertain {
+            self.close_sibling_sessions_for_account(account_id);
+        }
+    }
+
+    /// Returns the number of currently open F1 sibling sessions tracked for `(account_id, company_id, actor_id)`.
+    #[must_use]
+    pub fn active_sibling_session_count_for(
+        &self,
+        account_id: &str,
+        company_id: &str,
+        actor_id: &ActorId,
+    ) -> usize {
+        self.sibling.active_sessions.lock().map_or(0, |sessions| {
+            sessions
+                .values()
+                .filter(|s| {
+                    s.account_id == account_id
+                        && s.company_id == company_id
+                        && &s.actor_id == actor_id
+                })
+                .count()
+        })
+    }
+
+    /// Returns the total number of currently open F1 sibling sessions across all scopes.
+    #[must_use]
+    pub fn active_sibling_session_count(&self) -> usize {
+        self.sibling
+            .active_sessions
+            .lock()
+            .map_or(0, |sessions| sessions.len())
+    }
+
+    fn record_active_sibling_session(&self, session: ActiveSiblingSession) {
+        if let Ok(mut sessions) = self.sibling.active_sessions.lock() {
+            sessions.insert(session.session_id.as_str().to_owned(), session);
+        }
+    }
+
+    pub(crate) fn close_sibling_sessions_for_scope(
+        &self,
+        account_id: &str,
+        company_id: &str,
+        actor_id: Option<&ActorId>,
+        session_id: Option<&SessionId>,
+    ) -> usize {
+        let mut closed_ids = Vec::new();
+        if let Ok(mut sessions) = self.sibling.active_sessions.lock() {
+            sessions.retain(|sid, sess| {
+                let matches_sid = session_id.is_some_and(|target| target.as_str() == sid);
+                let matches_scope = sess.account_id == account_id
+                    && sess.company_id == company_id
+                    && actor_id.is_none_or(|a| &sess.actor_id == a);
+                if matches_sid || matches_scope {
+                    closed_ids.push(sid.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if let Some(sid) = session_id {
+            closed_ids.push(sid.as_str().to_owned());
+        }
+        if !closed_ids.is_empty() {
+            self.clear_session_active_personas(&closed_ids);
+        }
+        closed_ids.len()
+    }
+
+    fn close_sibling_sessions_for_account(&self, account_id: &str) {
+        let mut closed_ids = Vec::new();
+        if let Ok(mut sessions) = self.sibling.active_sessions.lock() {
+            sessions.retain(|sid, sess| {
+                if sess.account_id == account_id {
+                    closed_ids.push(sid.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if !closed_ids.is_empty() {
+            self.clear_session_active_personas(&closed_ids);
+        }
+    }
+
+    fn close_all_sibling_sessions(&self) {
+        let mut closed_ids = Vec::new();
+        if let Ok(mut sessions) = self.sibling.active_sessions.lock() {
+            closed_ids.extend(sessions.keys().cloned());
+            sessions.clear();
+        }
+        if !closed_ids.is_empty() {
+            self.clear_session_active_personas(&closed_ids);
+        }
     }
 
     /// Immediately revokes an active C14 [`DelegatedReadGrant`] without deleting company links.
@@ -318,6 +433,7 @@ impl ApiState {
         actor_id: &ActorId,
         active_role_id: &str,
     ) {
+        self.close_sibling_sessions_for_scope(account_id, company_id, Some(actor_id), None);
         let key = (
             account_id.to_owned(),
             company_id.to_owned(),
@@ -458,6 +574,192 @@ impl ApiState {
             .check_grant_allowed(&scope_key, &version_state)
     }
 
+    /// Re-verifies live `c4`, `p7`, `staff`, `grant`, C15 binding, `T`, role/ability, revocation ledger,
+    /// and optional existing seat lease right before delivering a C16 F1 response (`C36c`, `Z281`, `Z282`).
+    ///
+    /// On any drift, expiry, revocation, or unknown state, closes the disputed sibling session(s)
+    /// for this scope while leaving unrelated accounts untouched.
+    pub(crate) async fn reverify_f1_delivery(
+        &self,
+        ctx: &TenantCtx,
+        f1: &crate::middleware::authentication::wire::VerifiedF1Read,
+        seat_grant: Option<&aifina_ports::licensing::seat_lease::SeatLeaseGrant>,
+    ) -> Result<(), ProblemDetails> {
+        let now_secs = self
+            .clock_override_epoch_secs()
+            .unwrap_or_else(|| jiff::Timestamp::now().as_second());
+        let outcome = self
+            .reverify_f1_delivery_inner(ctx, f1, seat_grant, now_secs)
+            .await;
+        if let Err(ref prob) = outcome {
+            let scope_ids = self.sibling.placements.iter().find_map(|p| {
+                (p.tenant_id == ctx.tenant_id && p.org_id == ctx.org_id)
+                    .then(|| (p.account_id.clone(), p.company_id.clone()))
+            });
+            let (acc, comp) =
+                scope_ids.unwrap_or_else(|| (f1.account_id.clone(), f1.company_id.clone()));
+            self.close_sibling_sessions_for_scope(
+                &acc,
+                &comp,
+                Some(&ctx.actor_id),
+                Some(&ctx.session_id),
+            );
+            tracing::warn!(
+                correlation_id = %ctx.correlation_id,
+                org_id = %ctx.org_id,
+                actor_id = %ctx.actor_id,
+                operation = f1.operation,
+                status = prob.status,
+                code = %prob.code,
+                "F1 delegated read delivery re-verification refused; disputed session closed"
+            );
+        }
+        outcome
+    }
+
+    async fn reverify_f1_delivery_inner(
+        &self,
+        ctx: &TenantCtx,
+        f1: &crate::middleware::authentication::wire::VerifiedF1Read,
+        seat_grant: Option<&aifina_ports::licensing::seat_lease::SeatLeaseGrant>,
+        now_secs: i64,
+    ) -> Result<(), ProblemDetails> {
+        if !self.sibling.f1_read_enabled.load(Ordering::Acquire) {
+            return Err(unavailable("delegated read profile is disabled"));
+        }
+        if !self.sibling.resolver_available.load(Ordering::Acquire) {
+            return Err(unavailable("sibling resolver unavailable"));
+        }
+        if let Some(sg) = seat_grant
+            && now_secs >= sg.expires_at_secs
+        {
+            return Err(denied().with_hint("Existing seat lease expired before F1 delivery."));
+        }
+        let mut scopes = self
+            .sibling
+            .placements
+            .iter()
+            .filter(|p| p.tenant_id == ctx.tenant_id && p.org_id == ctx.org_id);
+        let scope = scopes.next().ok_or_else(denied)?;
+        if scopes.next().is_some() {
+            return Err(denied());
+        }
+        let mut principals = scope.principals.iter().filter(|p| {
+            p.actor_id == ctx.actor_id
+                && p.actor_kind == ctx.actor_kind
+                && p.role == f1.active_role_id
+        });
+        let principal = principals.next().ok_or_else(denied)?;
+        if principals.next().is_some() {
+            return Err(denied());
+        }
+        let cp = self.placement_router.as_deref().and_then(|r| r.cp_pool());
+        let (staff_gen, staff_epoch) = self.resolve_live_staff_epoch(&ctx.actor_id, cp).await?;
+        if staff_gen > 1
+            || staff_epoch != f1.admitted_staff_epoch
+            || staff_epoch != principal.staff_epoch
+        {
+            return Err(denied());
+        }
+        let (persona, _read_sensitive) = self.authz.resolve_session_persona_rights(
+            &scope.org_id,
+            ctx.actor_id.as_str(),
+            ctx.actor_kind,
+            ctx.session_id.as_str(),
+            &principal.persona,
+            now_secs,
+        )?;
+        if persona.as_str() != ctx.active_role_id {
+            return Err(denied());
+        }
+        if self
+            .authz
+            .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now_secs)?
+            .1
+            .is_some()
+        {
+            return Err(denied());
+        }
+        let expected_c = self
+            .sibling
+            .sibling_policy_epochs
+            .lock()
+            .map_err(|_| unavailable("sibling policy epoch lock poisoned"))?
+            .get(&(scope.account_id.clone(), scope.company_id.clone()))
+            .copied()
+            .filter(|&e| e > 0)
+            .ok_or_else(|| unavailable("unknown sibling policy epoch"))?;
+        if f1.sibling_policy_epoch != expected_c {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "sibling_policy_epoch changed before response delivery",
+            )
+            .with_status(409));
+        }
+        let key = (
+            scope.account_id.clone(),
+            scope.company_id.clone(),
+            ctx.actor_id.as_str().to_owned(),
+            f1.active_role_id.clone(),
+        );
+        let grant = self
+            .sibling
+            .delegated_read_grants
+            .lock()
+            .map_err(|_| unavailable("delegated read grant lock poisoned"))?
+            .get(&key)
+            .cloned()
+            .ok_or_else(denied)?;
+        if grant.sibling_policy_epoch == 0 {
+            return Err(unavailable("unknown sibling policy epoch"));
+        }
+        if grant.revoked || now_secs >= grant.expires_at_secs {
+            return Err(denied());
+        }
+        if f1.sibling_policy_epoch != grant.sibling_policy_epoch {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "grant sibling_policy_epoch changed before response delivery",
+            )
+            .with_status(409));
+        }
+        if f1.binding.mapping_version != grant.mapping_version
+            || f1.binding.assignment_epoch != grant.assignment_epoch
+            || f1.binding.seat_allocation_id != grant.seat_allocation_id
+            || f1.binding.seat_epoch != grant.seat_epoch
+        {
+            return Err(denied());
+        }
+        let meta = self
+            .sibling
+            .grant_metas
+            .lock()
+            .map_err(|_| unavailable("delegated read grant meta lock poisoned"))?
+            .get(&key)
+            .cloned();
+        let scope_key = GrantScopeKey {
+            account_id: scope.account_id.clone(),
+            company_id: scope.company_id.clone(),
+            actor_id: ctx.actor_id.as_str().to_owned(),
+            active_role_id: f1.active_role_id.clone(),
+        };
+        let version_state = build_grant_version_state(&grant, meta.as_ref());
+        self.sibling
+            .revocation_state
+            .check_grant_allowed(&scope_key, &version_state)?;
+        let (policy_gen, policy_epoch) = self
+            .resolve_live_policy_epoch(&scope.org_id, cp, true)
+            .await?;
+        if policy_gen > 1 || policy_epoch != f1.aifina_policy_epoch {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "aifina_policy_epoch changed before response delivery",
+            )
+            .with_status(409));
+        }
+        Ok(())
+    }
+
     async fn resolve_live_policy_epoch(
         &self,
         org_id: &aifina_core::OrgId,
@@ -585,11 +887,24 @@ impl SiblingAdmission for ApiState {
         if scopes.next().is_some() {
             return Err(denied());
         }
-        if launch.request_binding().is_some() {
+        let is_f1 = launch.request_binding().is_some();
+        if is_f1 {
             if !self.sibling.f1_read_enabled.load(Ordering::Acquire) {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    None,
+                    None,
+                );
                 return Err(unavailable("delegated read profile is disabled"));
             }
             if !self.sibling.resolver_available.load(Ordering::Acquire) {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    None,
+                    None,
+                );
                 return Err(unavailable("sibling resolver unavailable"));
             }
         } else if self.sibling.f1_require_binding.load(Ordering::Acquire) {
@@ -607,35 +922,107 @@ impl SiblingAdmission for ApiState {
         let mut principals = scope.principals.iter().filter(|p| {
             p.actor_id == actor && p.actor_kind == launch.actor_kind() && p.role == c.active_role_id
         });
-        let grant = principals.next().ok_or_else(denied)?;
+        let Some(grant) = principals.next() else {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    None,
+                );
+            }
+            return Err(denied());
+        };
         let cp = router.and_then(|r| r.cp_pool());
         let (staff_gen, staff_epoch) = self.resolve_live_staff_epoch(&actor, cp).await?;
         if principals.next().is_some() || staff_gen > 1 || staff_epoch != grant.staff_epoch {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    None,
+                );
+            }
             return Err(denied());
         }
         let session_id = SessionId::generate();
         let now_secs = now_ms.div_euclid(1000);
-        let (persona, read_sensitive) = self.authz.resolve_session_persona_rights(
+        let (persona, read_sensitive) = match self.authz.resolve_session_persona_rights(
             &scope.org_id,
             actor.as_str(),
             launch.actor_kind(),
             session_id.as_str(),
             &grant.persona,
             now_secs,
-        )?;
-        let is_f1 = launch.request_binding().is_some();
-        self.check_live_delegated_read_state(scope, &actor, &launch, now_secs)?;
-        let (policy_gen, policy_epoch) = self
+        ) {
+            Ok(res) => res,
+            Err(prob) => {
+                if is_f1 {
+                    self.close_sibling_sessions_for_scope(
+                        &scope.account_id,
+                        &scope.company_id,
+                        Some(&actor),
+                        Some(&session_id),
+                    );
+                }
+                return Err(prob);
+            }
+        };
+        if let Err(prob) = self.check_live_delegated_read_state(scope, &actor, &launch, now_secs) {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
+            return Err(prob);
+        }
+        let (policy_gen, policy_epoch) = match self
             .resolve_live_policy_epoch(&scope.org_id, cp, is_f1)
-            .await?;
+            .await
+        {
+            Ok(pair) => pair,
+            Err(prob) => {
+                if is_f1 {
+                    self.close_sibling_sessions_for_scope(
+                        &scope.account_id,
+                        &scope.company_id,
+                        Some(&actor),
+                        Some(&session_id),
+                    );
+                }
+                return Err(prob);
+            }
+        };
         if policy_gen > 1 {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
             return Err(ProblemDetails::from_code(
                 "axioma.auth.policy_epoch_stale",
                 "policy epoch generation changed",
             )
             .with_status(409));
         }
-        launch.check_epoch(policy_epoch)?;
+        if let Err(prob) = launch.check_epoch(policy_epoch) {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
+            return Err(prob);
+        }
         let claim = Claim {
             jti: &c.jti,
             sibling_policy_epoch: c.sibling_policy_epoch,
@@ -651,23 +1038,86 @@ impl SiblingAdmission for ApiState {
         // Re-verify live staff, policy, and delegated-read grant state after async replay claim so no stale TenantCtx escapes.
         let (post_staff_gen, post_staff_epoch) = self.resolve_live_staff_epoch(&actor, cp).await?;
         if post_staff_gen != staff_gen || post_staff_epoch != staff_epoch {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
             return Err(denied());
         }
         let post_now_secs = self
             .clock_override_epoch_secs()
             .unwrap_or_else(|| jiff::Timestamp::now().as_second());
-        self.check_live_delegated_read_state(scope, &actor, &launch, post_now_secs)?;
-        let (post_policy_gen, post_policy_epoch) = self
+        if let Err(prob) =
+            self.check_live_delegated_read_state(scope, &actor, &launch, post_now_secs)
+        {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
+            return Err(prob);
+        }
+        let (post_policy_gen, post_policy_epoch) = match self
             .resolve_live_policy_epoch(&scope.org_id, cp, is_f1)
-            .await?;
+            .await
+        {
+            Ok(pair) => pair,
+            Err(prob) => {
+                if is_f1 {
+                    self.close_sibling_sessions_for_scope(
+                        &scope.account_id,
+                        &scope.company_id,
+                        Some(&actor),
+                        Some(&session_id),
+                    );
+                }
+                return Err(prob);
+            }
+        };
         if post_policy_gen != policy_gen || post_policy_epoch != policy_epoch {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
             return Err(ProblemDetails::from_code(
                 "axioma.auth.policy_epoch_stale",
                 "policy epoch changed during sibling admission",
             )
             .with_status(409));
         }
-        launch.check_epoch(post_policy_epoch)?;
+        if let Err(prob) = launch.check_epoch(post_policy_epoch) {
+            if is_f1 {
+                self.close_sibling_sessions_for_scope(
+                    &scope.account_id,
+                    &scope.company_id,
+                    Some(&actor),
+                    Some(&session_id),
+                );
+            }
+            return Err(prob);
+        }
+        if is_f1 {
+            self.record_active_sibling_session(ActiveSiblingSession {
+                session_id: session_id.clone(),
+                account_id: scope.account_id.clone(),
+                company_id: scope.company_id.clone(),
+                actor_id: actor.clone(),
+                active_role_id: c.active_role_id.clone(),
+                sibling_policy_epoch: c.sibling_policy_epoch,
+                aifina_policy_epoch: post_policy_epoch,
+            });
+        }
         tracing::info!(%correlation_id, sibling_policy_epoch=c.sibling_policy_epoch, policy_epoch, org_id=%scope.org_id, actor_id=%actor,"Sibling launch admitted");
         Ok((
             TenantCtx {
