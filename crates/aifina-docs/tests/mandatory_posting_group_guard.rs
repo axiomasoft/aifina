@@ -675,6 +675,38 @@ async fn mandatory_profile_k11_standard_receipt_and_partial_accepted_tax_split()
             print_page.data["renderData"]["resources"][LINE_2]["itemVariantId"],
             json!(SKU_2)
         );
+        // Verify docs.workbench.posted_snapshot serves safe resources without primary_print/SBP coupling.
+        let snap_page = tax::query(
+            conn,
+            &ctx1,
+            "docs.workbench.posted_snapshot",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(snap_page.data["orgId"], json!(org1.as_str()));
+        assert_eq!(snap_page.data["header"]["id"], json!(DOC_1));
+        assert_eq!(snap_page.data["lines"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_1]["warehouseId"],
+            json!(WH_1)
+        );
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_1]["itemVariantId"],
+            json!(SKU_1)
+        );
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_2]["warehouseId"],
+            json!(WH_2)
+        );
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_2]["itemVariantId"],
+            json!(SKU_2)
+        );
+        assert!(snap_page.data.get("renderData").is_none());
+        assert!(snap_page.data["ext"].get("sbp").is_none());
+        assert!(snap_page.data["ext"].get("payment").is_none());
+        assert!(snap_page.data["ext"].get("signature").is_none());
+        assert!(snap_page.data["ext"].get("original").is_none());
         let p_page = tax::query(
             conn,
             &ctx1,

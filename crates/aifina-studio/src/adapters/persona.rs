@@ -142,7 +142,19 @@ pub async fn resolve(
             }))
         }
         "studio.journal" if permits("ledger.entry.read") => {
-            read("docs.workbench.journal", json!({"id":term})).await
+            let mut page = read("docs.workbench.journal", json!({"id":term})).await?;
+            if page["journalEntryId"].is_string() && permits("doc.primary.read") {
+                match read("docs.workbench.posted_snapshot", json!({"id":term})).await {
+                    Ok(snapshot) => {
+                        if let Some(obj) = page.as_object_mut() {
+                            obj.insert("draft".into(), snapshot);
+                        }
+                    }
+                    Err(e) if matches!(e.status, 401 | 403) => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            Ok(page)
         }
         "studio.palette" if permits("doc.primary.read") => {
             read("docs.workbench.search", json!({"id":term})).await

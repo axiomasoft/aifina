@@ -441,7 +441,7 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
       queueComplete: true,
     });
 
-    let mode: 'live-minimal' | 'same-session-action' | 'enriched' | 'doc-meta-receipt' | 'doc-403' | 'action-403' | 'journal-403' | 'foreign-org' = 'live-minimal';
+    let mode: 'live-minimal' | 'same-session-action' | 'studio-journal-draft' | 'enriched' | 'doc-meta-receipt' | 'doc-403' | 'action-403' | 'journal-403' | 'foreign-org' = 'live-minimal';
     let serverPosted = false;
     let offline503 = false;
 
@@ -458,6 +458,15 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
           return new Response(JSON.stringify({code: 'aifina.auth.permission_denied', status: 403}), {
             status: 403,
             headers: {'content-type': 'application/problem+json'},
+          });
+        }
+        if (mode === 'studio-journal-draft') {
+          // Strict PrimaryDocument contract on GET /api/v1/docs/primary/{docId} (no data.ext),
+          // while studio.journal supplies cmdReceiptId + safe posted draft snapshot with resources.
+          return jsonRes({
+            journalEntryId: JRN_1,
+            cmdReceiptId: CMD_1,
+            draft: makePrimaryDocEnvelope(true, ORG_A).data,
           });
         }
         if (mode === 'enriched' || mode === 'foreign-org') {
@@ -495,6 +504,15 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
           return new Response(JSON.stringify({code: 'aifina.auth.permission_denied', status: 403}), {
             status: 403,
             headers: {'content-type': 'application/problem+json'},
+          });
+        }
+        if (mode === 'studio-journal-draft') {
+          // Strict PrimaryDocument contract on GET /api/v1/docs/primary/{docId} (no data.ext),
+          // while studio.journal supplies cmdReceiptId + safe posted draft snapshot with resources.
+          return jsonRes({
+            journalEntryId: JRN_1,
+            cmdReceiptId: CMD_1,
+            draft: makePrimaryDocEnvelope(true, ORG_A).data,
           });
         }
         if (mode === 'enriched' || mode === 'foreign-org') {
@@ -609,6 +627,29 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
       expect(metaReceiptRec.journalEntryId).toBe(JRN_1);
       expect(metaReceiptRec.draft?.resources['line_1']?.warehouseId).toBe('wh_1');
       expect(metaReceiptRec.draft?.resources['line_2']?.warehouseId).toBe('wh_2');
+    }
+
+    // Direct real-transport check B3: strict GET /api/v1/docs/primary/{docId} (no data.ext) +
+    // studio.journal draft snapshot recovers cmdReceiptId, lines, both warehouses, and 340,50 RUB
+    // in BOTH post-session-expiry (empty key) AND same-session (idempotencyKey) paths.
+    mode = 'studio-journal-draft';
+    const journalDraftEmptyKey = await personaTransport.reconcilePost!(DOC_1, 0, '');
+    expect(journalDraftEmptyKey.outcome).toBe('posted');
+    if (journalDraftEmptyKey.outcome === 'posted') {
+      expect(journalDraftEmptyKey.cmdReceiptId).toBe(CMD_1);
+      expect(journalDraftEmptyKey.journalEntryId).toBe(JRN_1);
+      expect(journalDraftEmptyKey.draft?.resources['line_1']?.warehouseId).toBe('wh_1');
+      expect(journalDraftEmptyKey.draft?.resources['line_2']?.warehouseId).toBe('wh_2');
+      expect(sumLineAmounts(journalDraftEmptyKey.draft?.lines ?? [])).toEqual({minor: '34050', currency: 'RUB'});
+    }
+    const journalDraftSameSession = await personaTransport.reconcilePost!(DOC_1, 1, draft.idempotencyKey);
+    expect(journalDraftSameSession.outcome).toBe('posted');
+    if (journalDraftSameSession.outcome === 'posted') {
+      expect(journalDraftSameSession.cmdReceiptId).toBe(CMD_1);
+      expect(journalDraftSameSession.journalEntryId).toBe(JRN_1);
+      expect(journalDraftSameSession.draft?.resources['line_1']?.warehouseId).toBe('wh_1');
+      expect(journalDraftSameSession.draft?.resources['line_2']?.warehouseId).toBe('wh_2');
+      expect(sumLineAmounts(journalDraftSameSession.draft?.lines ?? [])).toEqual({minor: '34050', currency: 'RUB'});
     }
 
     // Negative check 1: 403 on journal, docs/primary, or actions/{key}/result MUST reject fail-closed.

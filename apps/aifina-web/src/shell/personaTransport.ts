@@ -1413,7 +1413,21 @@ export const personaTransport:PersonaTransport={
         return null;
       });
       const docDraft=parsePostedDraftSnapshot(docRaw, docId);
-      const finalDraft=docDraft ?? journalDraft;
+      const finalDraft=docDraft
+        ?(
+          Object.keys(docDraft.resources).length===0
+          && journalDraft
+          && Object.keys(journalDraft.resources).length>0
+          && (!journalDraft.orgId || !docDraft.orgId || journalDraft.orgId===docDraft.orgId)
+            ?{
+              ...docDraft,
+              resources:journalDraft.resources,
+              ...(!docDraft.number && journalDraft.number?{number:journalDraft.number}:{}),
+              ...(!docDraft.orgId && journalDraft.orgId?{orgId:journalDraft.orgId}:{}),
+            }
+            :docDraft
+        )
+        :journalDraft;
 
       if(action){
         if(action.attemptKey && action.attemptKey!==key){

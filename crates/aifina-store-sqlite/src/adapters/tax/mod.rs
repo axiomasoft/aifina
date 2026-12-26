@@ -322,7 +322,7 @@ async fn lookup_sqlite_post_receipt(
     let has_server = tables
         .iter()
         .any(|r| r.get("name").map(String::as_str) == Some("cmd_receipt"));
-    let rows = if has_local {
+    let mut rows = if has_local {
         tx.rows(
             "SELECT cmd_receipt_id AS id FROM local_cmd_receipt \
              WHERE org_id = $1 AND aggregate_id = $2 AND command_type = 'docs.post_primary' \
@@ -330,22 +330,27 @@ async fn lookup_sqlite_post_receipt(
             vec![ctx.org_id.as_str().into(), parsed_doc_id.as_str().into()],
         )
         .await?
-    } else if has_server {
-        tx.rows(
-            "SELECT id FROM cmd_receipt \
-             WHERE org_id = $1 \
-               AND command_type IN ('POST /api/v1/docs/primary/{docId}/post', 'docs.post_primary') \
-               AND status = 'COMPLETED' \
-               AND status_code = 200 \
-               AND result_json IS NOT NULL \
-               AND COALESCE(json_extract(result_json, '$.data.aggregateId'), json_extract(result_json, '$.aggregateId')) = $2 \
-             ORDER BY updated_at DESC, id DESC LIMIT 1",
-            vec![ctx.org_id.as_str().into(), parsed_doc_id.as_str().into()],
-        )
-        .await?
     } else {
-        return Ok(None);
+        vec![]
     };
+    if rows.is_empty() && has_server {
+        rows = tx
+            .rows(
+                "SELECT id FROM cmd_receipt \
+                 WHERE org_id = $1 \
+                   AND command_type IN ('POST /api/v1/docs/primary/{docId}/post', 'docs.post_primary') \
+                   AND status = 'COMPLETED' \
+                   AND status_code = 200 \
+                   AND result_json IS NOT NULL \
+                   AND COALESCE(json_extract(result_json, '$.data.aggregateId'), json_extract(result_json, '$.aggregateId')) = $2 \
+                 ORDER BY updated_at DESC, id DESC LIMIT 1",
+                vec![ctx.org_id.as_str().into(), parsed_doc_id.as_str().into()],
+            )
+            .await?;
+    }
+    if !has_local && !has_server {
+        return Ok(None);
+    }
     Ok(rows
         .first()
         .and_then(|r| r.get("id"))
@@ -618,6 +623,23 @@ mod post_receipt_lookup_tests {
             lookup_sqlite_post_receipt(&mut transaction::Transaction(&srv), &ctx_b, doc_a.as_str())
                 .await?,
             None
+        );
+
+        // 4. Both tables present with empty local_cmd_receipt -> falls through to cmd_receipt.
+        srv.execute_batch(
+            "CREATE TABLE local_cmd_receipt (
+                org_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                cmd_receipt_id TEXT NOT NULL,
+                aggregate_id TEXT NOT NULL,
+                command_type TEXT NOT NULL,
+                committed_at_utc_ms INTEGER NOT NULL
+            ) STRICT;",
+        )?;
+        assert_eq!(
+            lookup_sqlite_post_receipt(&mut transaction::Transaction(&srv), &ctx_a, doc_a.as_str())
+                .await?,
+            Some(receipt_server.to_string())
         );
         Ok(())
     }

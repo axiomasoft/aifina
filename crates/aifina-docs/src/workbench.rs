@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const DRAFTS: &str = "docs.workbench.drafts";
 pub(crate) const SEARCH: &str = "docs.workbench.search";
+pub(crate) const POSTED_SNAPSHOT: &str = "docs.workbench.posted_snapshot";
 
 pub(crate) async fn page(
     db: &mut impl TaxStorePort,
@@ -159,6 +160,53 @@ pub(crate) async fn journal(
       ORDER BY e.id LIMIT 1",vec![ctx.org_id.as_str().into(),id.as_str().into(),ctx.visible_direction_ids.clone().into(),i64::from(ctx.read_sensitive).into()]).await?;
     Ok(QueryPage {
         data: json!({"journalEntryId":rows.first().and_then(|r|r.get("id"))}),
+        next_cursor: None,
+    })
+}
+
+/// Read a posted document with safe reconciliation metadata (`resources`, `sellerTitle`)
+/// without invoking `primary_print` or changing the strict `GET /api/v1/docs/primary/{docId}` contract.
+pub(crate) async fn posted_snapshot(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &DocumentId,
+) -> Result<QueryPage, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let rows = db
+        .rows(
+            "SELECT direction_id, CAST(draft_revision AS TEXT) AS revision, CAST(ext AS TEXT) AS ext \
+             FROM doc_header WHERE org_id=$1 AND id=$2 AND status='POSTED'",
+            vec![ctx.org_id.as_str().into(), id.as_str().into()],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .filter(|r| crate::storage::visible(ctx, r.get("direction_id").map_or("", String::as_str)))
+        .ok_or_else(crate::storage::hidden)?;
+    let revision: i64 = crate::storage::field(row, "revision")?
+        .parse()
+        .map_err(invalid)?;
+    let ext: Value = serde_json::from_str(crate::storage::field(row, "ext")?).map_err(invalid)?;
+    let doc = crate::storage::load(db, ctx, id).await?;
+    let mut data = serde_json::to_value(doc).map_err(invalid)?;
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("orgId".into(), json!(ctx.org_id));
+        obj.insert("revision".into(), json!(revision));
+        if let Some(ext_obj) = ext.as_object() {
+            let mut projected = serde_json::Map::new();
+            if let Some(res) = ext_obj.get("resources").filter(|v| v.is_object()) {
+                projected.insert("resources".into(), res.clone());
+            }
+            if let Some(seller) = ext_obj.get("sellerTitle").filter(|v| v.is_object()) {
+                projected.insert("sellerTitle".into(), seller.clone());
+            }
+            if !projected.is_empty() {
+                obj.insert("ext".into(), Value::Object(projected));
+            }
+        }
+    }
+    Ok(QueryPage {
+        data,
         next_cursor: None,
     })
 }

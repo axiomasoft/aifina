@@ -55,6 +55,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | crate::workbench::DRAFTS
             | crate::workbench::SEARCH
             | crate::workbench::TARGETS
+            | crate::workbench::POSTED_SNAPSHOT
     )
     .then_some("doc.primary.read")
 }
@@ -160,10 +161,10 @@ pub(crate) async fn prepare(
     ))
 }
 
-fn visible(ctx: &TenantCtx, dir: &str) -> bool {
+pub(crate) fn visible(ctx: &TenantCtx, dir: &str) -> bool {
     ctx.visible_direction_ids == "*" || ctx.visible_direction_ids.split(',').any(|d| d == dir)
 }
-fn hidden() -> ProblemDetails {
+pub(crate) fn hidden() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.resource.not_found",
         "primary document or referenced dimension unavailable",
@@ -385,7 +386,7 @@ async fn save_children(
 }
 
 type Row = BTreeMap<String, String>;
-fn field<'a>(row: &'a Row, k: &str) -> Result<&'a str, ProblemDetails> {
+pub(crate) fn field<'a>(row: &'a Row, k: &str) -> Result<&'a str, ProblemDetails> {
     row.get(k)
         .map(String::as_str)
         .ok_or_else(|| invalid(format!("missing stored {k}")))
@@ -475,6 +476,9 @@ pub async fn query(
         .map_err(invalid)?;
     if key == "docs.workbench.journal" {
         return crate::workbench::journal(db, ctx, &id).await;
+    }
+    if key == crate::workbench::POSTED_SNAPSHOT {
+        return crate::workbench::posted_snapshot(db, ctx, &id).await;
     }
     if let Some(book) = key.strip_prefix("studio.posting_preview.") {
         return crate::workbench::preview(db, ctx, &id, &book.to_uppercase()).await;
