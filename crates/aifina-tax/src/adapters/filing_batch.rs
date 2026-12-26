@@ -7,12 +7,27 @@ use crate::{
     domain::{
         cel::Aggregates,
         pack::{Form, PackData},
+        return_inputs::ReturnInputOrigin,
     },
     ports::TaxStorePort,
 };
-use aifina_core::{BusinessDate, CurrencyCode, Money, ProblemDetails};
+use aifina_core::{BusinessDate, CurrencyCode, Money, PrefixedUlid, ProblemDetails, TaxId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Persisted `v2` binding metadata embedded inside `input_snapshot_jcs`.
+///
+/// Legacy `v1` snapshots omit this field so readers never infer `close_run_id` by date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BoundSnapshotMeta {
+    pub(super) schema_version: String,
+    pub(super) origin: ReturnInputOrigin,
+    pub(super) input_bundle_sha256: String,
+    pub(super) bound_close_run_ids: BTreeMap<String, PrefixedUlid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) base_snapshot_id: Option<TaxId>,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Batch {
@@ -20,6 +35,8 @@ pub(super) struct Batch {
     pub(super) boxes: BTreeMap<String, Money>,
     cells: BTreeMap<String, BTreeMap<String, Money>>,
     history: Vec<Prior>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) bound_meta: Option<BoundSnapshotMeta>,
 }
 #[derive(Serialize, Deserialize)]
 struct Prior {
@@ -42,6 +59,7 @@ pub(super) async fn prefetch<S: TaxStorePort>(
         boxes: BTreeMap::new(),
         cells: BTreeMap::new(),
         history: vec![],
+        bound_meta: None,
     };
     for mut row in db
         .rows(

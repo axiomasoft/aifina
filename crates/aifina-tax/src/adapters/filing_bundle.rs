@@ -186,6 +186,7 @@ pub fn verify_bundle_against_batch(
     // Track (id, tag) pairs for duplicate detection and sum unique base amounts per leg id.
     let mut seen_leg_tags: BTreeSet<(String, String)> = BTreeSet::new();
     let mut leg_base_by_id: BTreeMap<String, i64> = BTreeMap::new();
+    let mut seen_close_runs: BTreeSet<String> = BTreeSet::new();
 
     for row in batch_rows {
         let kind = field(row, "kind")?;
@@ -228,24 +229,52 @@ pub fn verify_bundle_against_batch(
                 }
             }
             "close" => {
-                let close_ref = row
-                    .get("close_run_id")
-                    .or_else(|| row.get("id"))
-                    .map(String::as_str)
-                    .ok_or_else(|| missing("close row missing identifier"))?;
-                if !bound_run_strings.contains(close_ref) {
+                let Some(close_ref) = row.get("close_run_id").map(String::as_str) else {
+                    let row_id = row.get("id").map_or("unknown", String::as_str).to_owned();
+                    discrepancies.push(BundleDiscrepancy {
+                        kind: BundleDiscrepancyKind::CloseRunMismatch,
+                        source_kind: "CLOSE_RUN".to_owned(),
+                        source_id: row_id.clone(),
+                        detail: format!(
+                            "close row {row_id} is missing required close_run_id projection"
+                        ),
+                        owner_route: format!("close_run:{row_id}"),
+                    });
+                    continue;
+                };
+                let period_matches = row.get("period").is_none_or(|p| {
+                    close_run_ids.get(p).map(PrefixedUlid::as_str) == Some(close_ref)
+                });
+                if !bound_run_strings.contains(close_ref) || !period_matches {
                     discrepancies.push(BundleDiscrepancy {
                         kind: BundleDiscrepancyKind::CloseRunMismatch,
                         source_kind: "CLOSE_RUN".to_owned(),
                         source_id: close_ref.to_owned(),
                         detail: format!(
-                            "close row {close_ref} does not match any bound close_run_id {bound_run_strings:?}"
+                            "close row {close_ref} does not match bound close_run_ids {bound_run_strings:?}"
                         ),
                         owner_route: format!("close_run:{close_ref}"),
                     });
+                } else {
+                    seen_close_runs.insert(close_ref.to_owned());
                 }
             }
             _ => {}
+        }
+    }
+
+    // Verify every declared close_run_id is actually present in the confirmed close slice.
+    for (period, expected_run) in &close_run_ids {
+        if !seen_close_runs.contains(expected_run.as_str()) {
+            discrepancies.push(BundleDiscrepancy {
+                kind: BundleDiscrepancyKind::MissingPart,
+                source_kind: "CLOSE_RUN".to_owned(),
+                source_id: expected_run.to_string(),
+                detail: format!(
+                    "bound close_run_id {expected_run} for period {period} is absent from confirmed close slice"
+                ),
+                owner_route: format!("close_run:{expected_run}"),
+            });
         }
     }
 

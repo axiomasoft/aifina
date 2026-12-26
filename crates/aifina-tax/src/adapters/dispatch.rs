@@ -3,7 +3,10 @@ use super::{events, install, provision, records, returns, storage::missing, thre
 pub use crate::ports::contracts::InstallRequest;
 use crate::ports::contracts::Reverse;
 use crate::{
-    domain::pack::Archive,
+    domain::{
+        pack::Archive,
+        return_inputs::{ClassifiedReturnRequest, classify_return_request},
+    },
     ports::{CountryTaxPackRunner, TaxStorePort},
 };
 use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
@@ -82,6 +85,28 @@ pub async fn command(
     idempotency: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
+    command_with_return_gate(db, host, ctx, key, payload, idempotency, now, true).await
+}
+
+/// Select one write with an explicit return-contract rollback gate for `"tax.compile_return"`.
+///
+/// When `allow_legacy_new_compile` is `false`, fresh legacy `v1` return compilations are rejected
+/// (`422 aifina.tax.legacy_return_contract_blocked`) while historical `LegacyReplay` and bound `v2`
+/// requests continue to run.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "extends dispatch::command with explicit rollback gate"
+)]
+pub async fn command_with_return_gate(
+    db: &mut impl TaxStorePort,
+    host: &impl PackHost,
+    ctx: &TenantCtx,
+    key: &str,
+    payload: &str,
+    idempotency: &str,
+    now: i64,
+    allow_legacy_new_compile: bool,
+) -> Result<String, ProblemDetails> {
     verify_org(db, ctx).await?;
     let result = match key {
         "tax.install_pack" | "tax.regcontent.apply_bundle" => {
@@ -144,17 +169,31 @@ pub async fn command(
             )
             .await?,
         ),
-        "tax.compile_return" => canonicalize_jcs_string(
-            &returns::compile(
-                db,
-                ctx,
-                &parse(payload)?,
-                now,
-                |b, d| host.component(b, d, ctx.org_id.as_str(), now),
-                |n, s, x| host.validate(n, s, x),
-            )
-            .await?,
-        ),
+        "tax.compile_return" => match classify_return_request(payload, allow_legacy_new_compile)? {
+            ClassifiedReturnRequest::V2(bundle) => canonicalize_jcs_string(
+                &returns::compile_bound(
+                    db,
+                    ctx,
+                    &bundle,
+                    now,
+                    |b, d| host.component(b, d, ctx.org_id.as_str(), now),
+                    |n, s, x| host.validate(n, s, x),
+                )
+                .await?,
+            ),
+            ClassifiedReturnRequest::LegacyReplay(req)
+            | ClassifiedReturnRequest::LegacyFresh(req) => canonicalize_jcs_string(
+                &returns::compile(
+                    db,
+                    ctx,
+                    &req,
+                    now,
+                    |b, d| host.component(b, d, ctx.org_id.as_str(), now),
+                    |n, s, x| host.validate(n, s, x),
+                )
+                .await?,
+            ),
+        },
         _ => return Err(missing("unknown tax command")),
     };
     result.map_err(missing)
@@ -219,7 +258,9 @@ pub fn check_receipt_outcome(command: &str, outcome: Option<&str>) -> Result<(),
         ("tax.install_pack" | "tax.regcontent.apply_bundle", Some("GoldenRefused")) => {
             "aifina.tax.atcp_golden_dry_run_failed"
         }
-        ("tax.compile_return", Some("CriticalRefused")) => "aifina.tax.ks_critical_refusal",
+        ("tax.compile_return", Some("CriticalRefused" | "CRITICAL_REFUSED")) => {
+            "aifina.tax.ks_critical_refusal"
+        }
         _ => return Ok(()),
     };
     Err(

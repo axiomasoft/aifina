@@ -12,13 +12,17 @@ use aifina_core::{
     canonicalize_jcs_string,
 };
 use aifina_ports::sql::{DualDbSqlTx, SqlParam, SqlRow};
+use aifina_tax::adapters::dispatch::{
+    InstallRequest, PackHost, check_receipt, command as dispatch_command, command_with_return_gate,
+};
 use aifina_tax::adapters::filing_bundle::{BundleDiscrepancyKind, verify_bundle_against_batch};
-use aifina_tax::adapters::returns::{compile_bound, read_stored_snapshot};
+use aifina_tax::adapters::returns::{compile, compile_bound, read_stored_snapshot};
+use aifina_tax::domain::pack::Archive;
 use aifina_tax::domain::pack_pinning::ReplayPolicy;
 use aifina_tax::ports::contracts::{
     AppliedRuleRef, ConstituentMonthInput, LEGACY_CLOSE_ORIGIN_UNKNOWN, PackInputPin,
-    RETURN_INPUTS_SCHEMA_V2, ReturnInputBundleV2, ReturnInputOrigin, ReturnOperationKind,
-    ReturnOutcomeKind, ShiftHandoffBoundary, SourcePositionRef,
+    RETURN_INPUTS_SCHEMA_V2, ReturnInputBundleV2, ReturnInputOrigin, ReturnInputReceiptV2,
+    ReturnOperationKind, ReturnOutcomeKind, ReturnRequest, ShiftHandoffBoundary, SourcePositionRef,
 };
 use aifina_tax::ports::{CountryTaxPackRunner, Param, TaxStorePort};
 use sha2::{Digest, Sha256};
@@ -87,11 +91,14 @@ fn leg_row(id: &str, tag: &str, basis_minor: i64, tax_minor: i64) -> Row {
     r
 }
 
+/// Matches the real `tax_period_inputs.sql` `'close'` projection where `id` is the
+/// `tax_deferred_balance_snap` row ID and `close_run_id` is the `fin_month_close_run` ID.
 fn close_row(close_id: &str) -> Row {
     let mut r = Row::new();
     r.insert("kind".to_owned(), "close".to_owned());
-    r.insert("id".to_owned(), close_id.to_owned());
+    r.insert("id".to_owned(), format!("dbs_{close_id}"));
     r.insert("close_run_id".to_owned(), close_id.to_owned());
+    r.insert("period".to_owned(), "2026-12".to_owned());
     r.insert("minor".to_owned(), "0".to_owned());
     r.insert("basis".to_owned(), "0".to_owned());
     r
@@ -117,6 +124,8 @@ struct StoredSnapshot {
     unit_id: String,
     period: String,
     form_code: String,
+    status: String,
+    base_snapshot_id: Option<String>,
     rule_hash: String,
     input_jcs: String,
     input_sha: String,
@@ -178,6 +187,8 @@ impl DualDbSqlTx for FakeTaxStore {
                 unit_id: pos("filing_unit_id").map_or_else(String::new, text),
                 period: pos("reporting_period").map_or_else(String::new, text),
                 form_code: pos("form_code").map_or_else(String::new, text),
+                status: pos("status").map_or_else(String::new, text),
+                base_snapshot_id: pos("base_snapshot_id").map(text).filter(|s| !s.is_empty()),
                 rule_hash: pos("rule_snapshot_hash").map_or_else(String::new, text),
                 input_jcs: pos("input_snapshot_jcs").map_or_else(String::new, text),
                 input_sha: pos("input_snapshot_sha256").map_or_else(String::new, text),
@@ -249,6 +260,10 @@ impl TaxStorePort for FakeTaxStore {
                     r.insert("exponent".to_owned(), "2".to_owned());
                     r.insert("input_snapshot_jcs".to_owned(), s.input_jcs.clone());
                     r.insert("input_snapshot_sha256".to_owned(), s.input_sha.clone());
+                    r.insert("status".to_owned(), s.status.clone());
+                    if let Some(base) = &s.base_snapshot_id {
+                        r.insert("base_snapshot_id".to_owned(), base.clone());
+                    }
                     r.insert("file_digest".to_owned(), s.file_sha.clone());
                     r.insert("refusals".to_owned(), s.refusals.to_string());
                     r
@@ -308,6 +323,33 @@ impl CountryTaxPackRunner for StubRunner {
     ) -> Result<Vec<u8>, ProblemDetails> {
         let total: i64 = boxes.iter().map(|(_, v)| *v).sum();
         Ok(format!("<return form=\"{form}\" period=\"{period}\" tax=\"{total}\"/>").into_bytes())
+    }
+}
+
+struct StubHost;
+
+impl PackHost for StubHost {
+    type Runner = StubRunner;
+
+    fn archive(&self, _: &InstallRequest) -> Result<Archive, ProblemDetails> {
+        Err(ProblemDetails::from_code(
+            "aifina.tax.invalid_context",
+            "unused in return dispatch test",
+        ))
+    }
+
+    fn validate(&self, _: &str, _: &str, _: &[u8]) -> Result<(), ProblemDetails> {
+        Ok(())
+    }
+
+    fn component(
+        &self,
+        _: &[u8],
+        _: &str,
+        _: &str,
+        _: i64,
+    ) -> Result<Self::Runner, ProblemDetails> {
+        Ok(StubRunner)
     }
 }
 
@@ -550,7 +592,7 @@ fn z168_complete_shift_once_and_r1_replay_reads_snapshot_without_live_rows() -> 
         assert_eq!(r2.outcome, ReturnOutcomeKind::AmendedDraft);
         assert_ne!(r2.content_sha256, r1.content_sha256);
 
-        // Replay R1: MUST NOT touch live rows and MUST reproduce R1 file digest.
+        // Replay R1: MUST NOT touch live rows, MUST reproduce R1 file digest and stored v2 binding.
         let reads_before = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -559,7 +601,7 @@ fn z168_complete_shift_once_and_r1_replay_reads_snapshot_without_live_rows() -> 
             org_id: &org,
             unit_id: &unit,
             intent_key: "R1-replay",
-            close_run_id: m1,
+            close_run_id: m1.clone(),
             sources: vec![src("TAX_LEDGER_ENTRY", "leg_12_dec", 900_000, true)],
             base_minor: 900_000,
             tax_minor: 90_000,
@@ -577,7 +619,10 @@ fn z168_complete_shift_once_and_r1_replay_reads_snapshot_without_live_rows() -> 
         )
         .await?;
         assert_eq!(replayed.outcome, ReturnOutcomeKind::Replayed);
+        assert_eq!(replayed.origin, ReturnInputOrigin::BoundV2);
         assert_eq!(replayed.content_sha256.as_deref(), Some(r1_file.as_str()));
+        assert_eq!(replayed.input_bundle_sha256, r1.input_bundle_sha256);
+        assert_eq!(replayed.bound_close_run_ids.get("2026-12"), Some(&m1));
         assert_eq!(
             state
                 .lock()
@@ -587,14 +632,31 @@ fn z168_complete_shift_once_and_r1_replay_reads_snapshot_without_live_rows() -> 
             "replay must not read live rows"
         );
 
-        // Rollback check: stored-snapshot-only read returns LEGACY_V1_UNKNOWN with zero live reads.
+        // Replay R1 with a mismatched close_run_id (M2 instead of M1) MUST fail with 409.
+        let mut wrong_run_replay = replay_bundle.clone();
+        wrong_run_replay.constituent_months[0].close_run_id = m2.clone();
+        let mismatch_err = compile_bound(
+            &mut db,
+            &c,
+            &wrong_run_replay,
+            301,
+            |_, _| Ok(StubRunner),
+            |_, _, _| Ok(()),
+        )
+        .await
+        .err()
+        .ok_or("mismatched close_run_id replay must fail")?;
+        assert_eq!(mismatch_err.code, "aifina.tax.return_binding_mismatch");
+        assert_eq!(mismatch_err.status, 409);
+
+        // Stored-snapshot-only read on v2 snapshot R1 preserves BOUND_V2 and exact close_run_id.
         let stored = read_stored_snapshot(&mut db, &c, &unit, &r1.aggregate_id).await?;
-        assert_eq!(stored.origin, ReturnInputOrigin::LegacyV1Unknown);
-        assert!(stored.bound_close_run_ids.is_empty());
-        assert_eq!(
-            stored.origin_note.as_deref(),
-            Some(LEGACY_CLOSE_ORIGIN_UNKNOWN)
-        );
+        assert_eq!(stored.schema_version, RETURN_INPUTS_SCHEMA_V2);
+        assert_eq!(stored.origin, ReturnInputOrigin::BoundV2);
+        assert_eq!(stored.outcome, ReturnOutcomeKind::ReadyForSign);
+        assert_eq!(stored.input_bundle_sha256, r1.input_bundle_sha256);
+        assert_eq!(stored.bound_close_run_ids.get("2026-12"), Some(&m1));
+        assert!(stored.origin_note.is_none());
         assert_eq!(
             state
                 .lock()
@@ -602,6 +664,50 @@ fn z168_complete_shift_once_and_r1_replay_reads_snapshot_without_live_rows() -> 
                 .live_batch_reads,
             reads_before
         );
+
+        // Stored-snapshot-only read on a legacy v1 snapshot returns LEGACY_V1_UNKNOWN with empty
+        // close_run_id map (never inferred from date), and v2 Replay against it fails with 409.
+        let legacy_req = ReturnRequest {
+            filing_unit_id: unit.clone(),
+            period: "2026-12".to_owned(),
+            form_code: "REG_DECL_EXAMPLE".to_owned(),
+            base_snapshot_id: None,
+        };
+        let legacy_saved = compile(
+            &mut db,
+            &c,
+            &legacy_req,
+            310,
+            |_, _| Ok(StubRunner),
+            |_, _, _| Ok(()),
+        )
+        .await?;
+        let legacy_stored =
+            read_stored_snapshot(&mut db, &c, &unit, &legacy_saved.aggregate_id).await?;
+        assert_eq!(legacy_stored.origin, ReturnInputOrigin::LegacyV1Unknown);
+        assert_eq!(legacy_stored.outcome, ReturnOutcomeKind::LegacyReadOnly);
+        assert!(legacy_stored.bound_close_run_ids.is_empty());
+        assert!(legacy_stored.input_bundle_sha256.is_none());
+        assert_eq!(
+            legacy_stored.origin_note.as_deref(),
+            Some(LEGACY_CLOSE_ORIGIN_UNKNOWN)
+        );
+        let mut replay_legacy_as_v2 = replay_bundle.clone();
+        replay_legacy_as_v2.base_snapshot_id = Some(legacy_saved.aggregate_id.clone());
+        replay_legacy_as_v2.previous_file_sha256 = None;
+        let legacy_v2_err = compile_bound(
+            &mut db,
+            &c,
+            &replay_legacy_as_v2,
+            320,
+            |_, _| Ok(StubRunner),
+            |_, _, _| Ok(()),
+        )
+        .await
+        .err()
+        .ok_or("v2 replay against legacy v1 snapshot without binding must fail")?;
+        assert_eq!(legacy_v2_err.code, "aifina.tax.return_binding_mismatch");
+        assert_eq!(legacy_v2_err.status, 409);
 
         // Verify expected tax difference: 102400 - 90000 = 12400.
         assert_eq!(
@@ -827,4 +933,252 @@ fn z183_shift_card_cash_missing_part_and_997_of_1000_handoff() -> TestResult {
     let reconciled = verify_bundle_against_batch(&b, &full_rows, CurrencyCode::RUB)?;
     assert!(reconciled.is_complete());
     Ok(())
+}
+
+#[test]
+fn close_projection_rejects_missing_close_run_id_and_empty_close_slice() -> TestResult {
+    let org = OrgId::generate();
+    let unit = TaxId::generate();
+    let m1 = run_id("mcr_01J00000000000000000000001")?;
+    let b = bundle(BundleArgs {
+        org_id: &org,
+        unit_id: &unit,
+        intent_key: "R1-close-check",
+        close_run_id: m1.clone(),
+        sources: vec![src("TAX_LEDGER_ENTRY", "leg_12_dec", 900_000, true)],
+        base_minor: 900_000,
+        tax_minor: 90_000,
+        op: ReturnOperationKind::Fresh,
+        base_snap: None,
+    })?;
+
+    // 1. Empty close slice (no 'close' row at all) MUST report MissingPart for m1.
+    let no_close_rows = vec![leg_row("leg_12_dec", "out", 900_000, 90_000)];
+    let empty_report = verify_bundle_against_batch(&b, &no_close_rows, CurrencyCode::RUB)?;
+    assert!(!empty_report.is_complete());
+    assert!(empty_report.discrepancies.iter().any(|d| {
+        d.kind == BundleDiscrepancyKind::MissingPart
+            && d.source_kind == "CLOSE_RUN"
+            && d.source_id == m1.as_str()
+    }));
+
+    // 2. 'close' row lacking close_run_id column MUST NOT fall back to `id` (even if id == m1).
+    let mut legacy_close = Row::new();
+    legacy_close.insert("kind".to_owned(), "close".to_owned());
+    legacy_close.insert("id".to_owned(), m1.to_string());
+    legacy_close.insert("period".to_owned(), "2026-12".to_owned());
+    let missing_col_rows = vec![leg_row("leg_12_dec", "out", 900_000, 90_000), legacy_close];
+    let missing_col_report = verify_bundle_against_batch(&b, &missing_col_rows, CurrencyCode::RUB)?;
+    assert!(!missing_col_report.is_complete());
+    assert!(
+        missing_col_report
+            .discrepancies
+            .iter()
+            .any(|d| d.kind == BundleDiscrepancyKind::CloseRunMismatch)
+    );
+    assert!(missing_col_report.discrepancies.iter().any(|d| {
+        d.kind == BundleDiscrepancyKind::MissingPart
+            && d.source_kind == "CLOSE_RUN"
+            && d.source_id == m1.as_str()
+    }));
+
+    // 3. 'close' row with matching close_run_id but wrong period MUST report CloseRunMismatch.
+    let mut wrong_period_close = close_row(m1.as_str());
+    wrong_period_close.insert("period".to_owned(), "2026-11".to_owned());
+    let wrong_period_rows = vec![
+        leg_row("leg_12_dec", "out", 900_000, 90_000),
+        wrong_period_close,
+    ];
+    let wrong_period_report =
+        verify_bundle_against_batch(&b, &wrong_period_rows, CurrencyCode::RUB)?;
+    assert!(!wrong_period_report.is_complete());
+    assert!(
+        wrong_period_report
+            .discrepancies
+            .iter()
+            .any(|d| d.kind == BundleDiscrepancyKind::CloseRunMismatch)
+    );
+
+    // 4. Real tax_period_inputs.sql shape (distinct snap id `dbs_...`, `close_run_id = m1`,
+    //    `period = "2026-12"`) passes cleanly.
+    let valid_rows = vec![
+        leg_row("leg_12_dec", "out", 900_000, 90_000),
+        close_row(m1.as_str()),
+    ];
+    let ok_report = verify_bundle_against_batch(&b, &valid_rows, CurrencyCode::RUB)?;
+    assert!(ok_report.is_complete());
+    Ok(())
+}
+
+#[test]
+fn dispatch_compile_return_routes_v2_refuses_incomplete_and_gates_fresh_v1() -> TestResult {
+    block_on(async {
+        let state = build_state()?;
+        let org = OrgId::generate();
+        let tenant = TenantId::generate();
+        let unit = TaxId::generate();
+        let c = ctx(&org, &tenant);
+        let m1 = run_id("mcr_01J00000000000000000000001")?;
+        let mut db = FakeTaxStore {
+            state: state.clone(),
+        };
+
+        // 1. Incomplete v2 request through dispatch::command => 409, zero snapshot writes.
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .batch_rows = vec![leg_row("leg_12_dec", "out", 900_000, 90_000)];
+        let v2 = bundle(BundleArgs {
+            org_id: &org,
+            unit_id: &unit,
+            intent_key: "R1-dispatch",
+            close_run_id: m1.clone(),
+            sources: vec![src("TAX_LEDGER_ENTRY", "leg_12_dec", 900_000, true)],
+            base_minor: 900_000,
+            tax_minor: 90_000,
+            op: ReturnOperationKind::Fresh,
+            base_snap: None,
+        })?;
+        let v2_json = serde_json::to_string(&v2)?;
+        let inc_err = dispatch_command(
+            &mut db,
+            &StubHost,
+            &c,
+            "tax.compile_return",
+            &v2_json,
+            "idem-inc",
+            100,
+        )
+        .await
+        .err()
+        .ok_or("dispatch must refuse incomplete v2 slice")?;
+        assert_eq!(inc_err.code, "aifina.tax.return_inputs_incomplete");
+        assert_eq!(inc_err.status, 409);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snapshot_writes,
+            0
+        );
+
+        // 2. Complete v2 request through dispatch::command => BoundV2 receipt with close_run_id.
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .batch_rows = vec![
+            leg_row("leg_12_dec", "out", 900_000, 90_000),
+            close_row(m1.as_str()),
+        ];
+        let raw_receipt = dispatch_command(
+            &mut db,
+            &StubHost,
+            &c,
+            "tax.compile_return",
+            &v2_json,
+            "idem-ok",
+            101,
+        )
+        .await?;
+        let receipt: ReturnInputReceiptV2 = serde_json::from_str(&raw_receipt)?;
+        assert_eq!(receipt.origin, ReturnInputOrigin::BoundV2);
+        assert_eq!(receipt.outcome, ReturnOutcomeKind::ReadyForSign);
+        assert_eq!(receipt.bound_close_run_ids.get("2026-12"), Some(&m1));
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snapshot_writes,
+            1
+        );
+
+        // 3. Critical refusal v2 receipt is caught by dispatch::check_receipt.
+        let mut critical = v2.clone();
+        critical.form_code = "REG_DECL_CRITICAL".to_owned();
+        critical.intent_key = "R1-dispatch-crit".to_owned();
+        let crit_raw = dispatch_command(
+            &mut db,
+            &StubHost,
+            &c,
+            "tax.compile_return",
+            &serde_json::to_string(&critical)?,
+            "idem-crit",
+            102,
+        )
+        .await?;
+        let crit_err = check_receipt("tax.compile_return", &crit_raw)
+            .err()
+            .ok_or("check_receipt must flag CRITICAL_REFUSED")?;
+        assert_eq!(crit_err.code, "aifina.tax.ks_critical_refusal");
+        assert_eq!(crit_err.status, 422);
+
+        // 4. Unsupported schemaVersion fails closed via dispatch::command.
+        let bad_ver = dispatch_command(
+            &mut db,
+            &StubHost,
+            &c,
+            "tax.compile_return",
+            r#"{"schemaVersion":"99"}"#,
+            "idem-ver",
+            103,
+        )
+        .await
+        .err()
+        .ok_or("unsupported schemaVersion must fail")?;
+        assert_eq!(bad_ver.code, "aifina.tax.unsupported_return_schema");
+        assert_eq!(bad_ver.status, 422);
+
+        // 5. Rollback gate ON: fresh v1 blocked (422, no extra write), LegacyReplay allowed.
+        let writes_before = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot_writes;
+        let fresh_v1 = format!(
+            r#"{{"filingUnitId":"{unit}","period":"2026-12","formCode":"REG_DECL_EXAMPLE"}}"#
+        );
+        let blocked = command_with_return_gate(
+            &mut db,
+            &StubHost,
+            &c,
+            "tax.compile_return",
+            &fresh_v1,
+            "idem-v1-fresh",
+            104,
+            false,
+        )
+        .await
+        .err()
+        .ok_or("fresh v1 must be blocked when rollback gate is on")?;
+        assert_eq!(blocked.code, "aifina.tax.legacy_return_contract_blocked");
+        assert_eq!(blocked.status, 422);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snapshot_writes,
+            writes_before
+        );
+
+        let replay_v1 = format!(
+            r#"{{"filingUnitId":"{unit}","period":"2026-12","formCode":"REG_DECL_EXAMPLE","baseSnapshotId":"{}"}}"#,
+            receipt.aggregate_id
+        );
+        let replayed_raw = command_with_return_gate(
+            &mut db,
+            &StubHost,
+            &c,
+            "tax.compile_return",
+            &replay_v1,
+            "idem-v1-replay",
+            105,
+            false,
+        )
+        .await?;
+        let replayed_v1: serde_json::Value = serde_json::from_str(&replayed_raw)?;
+        assert_eq!(
+            replayed_v1["aggregateId"].as_str(),
+            Some(receipt.aggregate_id.as_str())
+        );
+        Ok(())
+    })
 }

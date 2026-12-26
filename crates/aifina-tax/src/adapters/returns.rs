@@ -1,5 +1,6 @@
 //! Return compilation from one immutable period batch and a verified country component.
 use super::{
+    filing_batch::BoundSnapshotMeta,
     install::subscribed,
     storage::{amount, field, insert, missing, one},
 };
@@ -13,6 +14,7 @@ use crate::{
 use aifina_core::{
     CurrencyCode, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string, jcs_sha256_hex,
 };
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,6 +24,13 @@ use crate::domain::return_inputs::{
     ReturnOperationKind, ReturnOutcomeKind, legacy_snapshot_receipt,
 };
 pub use crate::ports::contracts::{ReturnReceipt, ReturnRequest};
+
+#[derive(Deserialize)]
+struct BoundEnvelope {
+    #[serde(default)]
+    bound_meta: Option<BoundSnapshotMeta>,
+}
+
 /// Compile, validate and record a return inside the writer transaction.
 pub async fn compile<R: CountryTaxPackRunner>(
     db: &mut impl TaxStorePort,
@@ -31,16 +40,18 @@ pub async fn compile<R: CountryTaxPackRunner>(
     runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
     validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
 ) -> Result<ReturnReceipt, ProblemDetails> {
-    compile_inner(db, ctx, input, None, now, runner, validate).await
+    compile_inner(db, ctx, input, None, now, runner, validate)
+        .await
+        .map(|(receipt, _)| receipt)
 }
 
 /// Compile, verify completeness against the prefetched slice, and record a bound v2 return.
 ///
-/// - For `Replay`, verifies pinned snapshot + file digest (blocking substitution) without reading
-///   live ledger rows.
-/// - For `Fresh` / `Amendment`, verifies every declared source part, rejects duplicates and
-///   undeclared backdated rows with `409 aifina.tax.return_inputs_incomplete` before any write,
-///   and deduplicates retries that match an already persisted `(unit, period, form, input_sha)`.
+/// - For `Replay`, verifies stored snapshot binding metadata and file digest (blocking
+///   substitution and close-run mismatches) without reading live ledger rows.
+/// - For `Fresh` / `Amendment`, verifies every declared source part, rejects duplicates,
+///   missing close-runs, and undeclared backdated rows with `409 aifina.tax.return_inputs_incomplete`
+///   before any write, and deduplicates retries matching an already persisted snapshot.
 pub async fn compile_bound<R: CountryTaxPackRunner>(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -66,26 +77,47 @@ pub async fn compile_bound<R: CountryTaxPackRunner>(
             .flatten(),
     };
     if bundle.operation_kind == ReturnOperationKind::Replay {
-        let receipt = compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
+        let (receipt, stored_meta) =
+            compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
+        let meta = stored_meta.ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.tax.return_binding_mismatch",
+                "stored snapshot has no recorded close_run_id bindings",
+            )
+            .with_status(409)
+        })?;
         bundle.verify_file_digest(&receipt.content_sha256)?;
         return Ok(ReturnInputReceiptV2 {
-            schema_version: RETURN_INPUTS_SCHEMA_V2.to_owned(),
-            origin: ReturnInputOrigin::BoundV2,
+            schema_version: meta.schema_version,
+            origin: meta.origin,
             aggregate_id: receipt.aggregate_id,
             outcome: ReturnOutcomeKind::Replayed,
             content_sha256: Some(receipt.content_sha256),
-            input_bundle_sha256: Some(bundle.bundle_sha256()?),
-            bound_close_run_ids: bundle.close_run_map(),
-            base_snapshot_id: bundle.base_snapshot_id.clone(),
+            input_bundle_sha256: Some(meta.input_bundle_sha256),
+            bound_close_run_ids: meta.bound_close_run_ids,
+            base_snapshot_id: meta.base_snapshot_id,
             incomplete_reasons: Vec::new(),
             origin_note: None,
         });
     }
-    let receipt = compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
+    let (receipt, stored_meta) =
+        compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
     let outcome = match (bundle.operation_kind, receipt.outcome.as_str()) {
         (_, "CriticalRefused") => ReturnOutcomeKind::CriticalRefused,
         (ReturnOperationKind::Amendment, _) => ReturnOutcomeKind::AmendedDraft,
         _ => ReturnOutcomeKind::ReadyForSign,
+    };
+    let (bundle_sha, bound_runs, base_snap) = match stored_meta {
+        Some(meta) => (
+            meta.input_bundle_sha256,
+            meta.bound_close_run_ids,
+            meta.base_snapshot_id,
+        ),
+        None => (
+            bundle.bundle_sha256()?,
+            bundle.close_run_map(),
+            bundle.base_snapshot_id.clone(),
+        ),
     };
     Ok(ReturnInputReceiptV2 {
         schema_version: RETURN_INPUTS_SCHEMA_V2.to_owned(),
@@ -93,9 +125,9 @@ pub async fn compile_bound<R: CountryTaxPackRunner>(
         aggregate_id: receipt.aggregate_id,
         outcome,
         content_sha256: Some(receipt.content_sha256),
-        input_bundle_sha256: Some(bundle.bundle_sha256()?),
-        bound_close_run_ids: bundle.close_run_map(),
-        base_snapshot_id: bundle.base_snapshot_id.clone(),
+        input_bundle_sha256: Some(bundle_sha),
+        bound_close_run_ids: bound_runs,
+        base_snapshot_id: base_snap,
         incomplete_reasons: Vec::new(),
         origin_note: None,
     })
@@ -103,7 +135,8 @@ pub async fn compile_bound<R: CountryTaxPackRunner>(
 
 /// Read a persisted return snapshot strictly from immutable storage without querying live rows.
 ///
-/// Legacy snapshots lacking recorded close-run bindings return `LEGACY_V1_UNKNOWN` with an empty
+/// `v2` snapshots return `BOUND_V2` with their exact stored `close_run_id` bindings and bundle
+/// digest. Legacy snapshots lacking recorded bindings return `LEGACY_V1_UNKNOWN` with an empty
 /// `bound_close_run_ids` map; close-run IDs are never inferred from dates.
 pub async fn read_stored_snapshot(
     db: &mut impl TaxStorePort,
@@ -113,7 +146,7 @@ pub async fn read_stored_snapshot(
 ) -> Result<ReturnInputReceiptV2, ProblemDetails> {
     let row = one(
         db,
-        "SELECT s.id,s.input_snapshot_jcs,s.input_snapshot_sha256,f.content_sha256 AS file_digest \
+        "SELECT s.id,s.input_snapshot_jcs,s.input_snapshot_sha256,s.status,s.base_snapshot_id,f.content_sha256 AS file_digest \
          FROM tax_return_snapshot s \
          JOIN tax_filing_unit u ON u.org_id=s.org_id AND u.id=s.filing_unit_id \
          JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id \
@@ -131,6 +164,34 @@ pub async fn read_stored_snapshot(
         return Err(missing("stored batch digest mismatch"));
     }
     let file_digest = field(&row, "file_digest")?.to_owned();
+    let envelope: BoundEnvelope =
+        serde_json::from_str(raw).unwrap_or(BoundEnvelope { bound_meta: None });
+    if let Some(meta) = envelope.bound_meta {
+        let base_snapshot_id = match meta.base_snapshot_id {
+            Some(id) => Some(id),
+            None => row
+                .get("base_snapshot_id")
+                .map(|s| TaxId::parse(s).map_err(missing))
+                .transpose()?,
+        };
+        let outcome = match row.get("status").map(String::as_str) {
+            Some("REJECTED") => ReturnOutcomeKind::CriticalRefused,
+            _ if base_snapshot_id.is_some() => ReturnOutcomeKind::AmendedDraft,
+            _ => ReturnOutcomeKind::ReadyForSign,
+        };
+        return Ok(ReturnInputReceiptV2 {
+            schema_version: meta.schema_version,
+            origin: meta.origin,
+            aggregate_id: snapshot_id.clone(),
+            outcome,
+            content_sha256: Some(file_digest),
+            input_bundle_sha256: Some(meta.input_bundle_sha256),
+            bound_close_run_ids: meta.bound_close_run_ids,
+            base_snapshot_id,
+            incomplete_reasons: Vec::new(),
+            origin_note: None,
+        });
+    }
     Ok(legacy_snapshot_receipt(
         snapshot_id.clone(),
         Some(file_digest),
@@ -145,7 +206,7 @@ async fn compile_inner<R: CountryTaxPackRunner>(
     now: i64,
     runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
     validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
-) -> Result<ReturnReceipt, ProblemDetails> {
+) -> Result<(ReturnReceipt, Option<BoundSnapshotMeta>), ProblemDetails> {
     let org = ctx.org_id.as_str();
     let unit = input.filing_unit_id.as_str();
     db.lock(org, unit).await?;
@@ -171,21 +232,44 @@ async fn compile_inner<R: CountryTaxPackRunner>(
         if hex::encode(Sha256::digest(raw.as_bytes())) != field(&pack, "input_snapshot_sha256")? {
             return Err(missing("stored batch digest mismatch"));
         }
-        (
-            raw.clone(),
-            serde_json::from_str::<super::filing_batch::Batch>(raw).map_err(missing)?,
-        )
+        let stored_batch =
+            serde_json::from_str::<super::filing_batch::Batch>(raw).map_err(missing)?;
+        if let Some(bundle) = bound {
+            let meta = stored_batch.bound_meta.as_ref().ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.tax.return_binding_mismatch",
+                    "stored snapshot has no recorded close_run_id bindings",
+                )
+                .with_status(409)
+            })?;
+            if meta.bound_close_run_ids != bundle.close_run_map() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.tax.return_binding_mismatch",
+                    "requested close_run_id bindings do not match stored snapshot",
+                )
+                .with_status(409));
+            }
+        }
+        (raw.clone(), stored_batch)
     } else {
-        let batch = super::filing_batch::prefetch(db, org, input, now, currency, form).await?;
+        let mut batch = super::filing_batch::prefetch(db, org, input, now, currency, form).await?;
         if let Some(bundle) = bound {
             let report =
                 super::filing_bundle::verify_bundle_against_batch(bundle, &batch.rows, currency)?;
             if !report.is_complete() {
                 return Err(report.to_problem());
             }
+            batch.bound_meta = Some(BoundSnapshotMeta {
+                schema_version: RETURN_INPUTS_SCHEMA_V2.to_owned(),
+                origin: ReturnInputOrigin::BoundV2,
+                input_bundle_sha256: bundle.bundle_sha256()?,
+                bound_close_run_ids: bundle.close_run_map(),
+                base_snapshot_id: bundle.base_snapshot_id.clone(),
+            });
         }
         (canonicalize_jcs_string(&batch).map_err(missing)?, batch)
     };
+    let stored_meta = batch.bound_meta.clone();
     let input_sha = hex::encode(Sha256::digest(snapshot.as_bytes()));
     let rule_snapshot_hash = field(&pack, "rule_snapshot_hash")?;
     // Idempotent retry after a lost response returns the single already persisted snapshot.
@@ -211,16 +295,19 @@ async fn compile_inner<R: CountryTaxPackRunner>(
             .await?
             .pop()
     {
-        return Ok(ReturnReceipt {
-            aggregate_id: TaxId::parse(field(&existing, "id")?).map_err(missing)?,
-            outcome: if amount(&existing, "refusals")? == 0 {
-                "ReadyForSign"
-            } else {
-                "CriticalRefused"
-            }
-            .into(),
-            content_sha256: field(&existing, "file_digest")?.to_owned(),
-        });
+        return Ok((
+            ReturnReceipt {
+                aggregate_id: TaxId::parse(field(&existing, "id")?).map_err(missing)?,
+                outcome: if amount(&existing, "refusals")? == 0 {
+                    "ReadyForSign"
+                } else {
+                    "CriticalRefused"
+                }
+                .into(),
+                content_sha256: field(&existing, "file_digest")?.to_owned(),
+            },
+            stored_meta,
+        ));
     }
     let mut aggregates = batch.aggregates(input, &data)?;
     let digest = manifest
@@ -280,16 +367,19 @@ async fn compile_inner<R: CountryTaxPackRunner>(
         {
             return Err(missing("pinned return is not reproducible"));
         }
-        return Ok(ReturnReceipt {
-            aggregate_id: replay.clone(),
-            outcome: if findings.is_empty() {
-                "ReadyForSign"
-            } else {
-                "CriticalRefused"
-            }
-            .into(),
-            content_sha256: sha,
-        });
+        return Ok((
+            ReturnReceipt {
+                aggregate_id: replay.clone(),
+                outcome: if findings.is_empty() {
+                    "ReadyForSign"
+                } else {
+                    "CriticalRefused"
+                }
+                .into(),
+                content_sha256: sha,
+            },
+            stored_meta,
+        ));
     }
     if findings.is_empty() {
         super::procedure::Procedure {
@@ -389,14 +479,17 @@ async fn compile_inner<R: CountryTaxPackRunner>(
         )
         .await?;
     }
-    Ok(ReturnReceipt {
-        aggregate_id: id,
-        outcome: if findings.is_empty() {
-            "ReadyForSign"
-        } else {
-            "CriticalRefused"
-        }
-        .into(),
-        content_sha256: sha,
-    })
+    Ok((
+        ReturnReceipt {
+            aggregate_id: id,
+            outcome: if findings.is_empty() {
+                "ReadyForSign"
+            } else {
+                "CriticalRefused"
+            }
+            .into(),
+            content_sha256: sha,
+        },
+        stored_meta,
+    ))
 }
