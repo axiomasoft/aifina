@@ -958,6 +958,13 @@ export class DealInvoices extends HTMLElement {
       this.#draftPanel.hidden = true;
       return;
     }
+    if (
+      !basis.f3DeliveryEnabled &&
+      basis.leaderMode !== 'unknown' &&
+      this.#f3Stage === 'idle'
+    ) {
+      this.#f3Stage = 'paused_f3_disabled';
+    }
     this.#draftPanel.hidden = false;
     const formattedAmount = formatMoneyDto(basis.totalGross);
     this.#draftPanel.dataset.draftBasis = `${basis.sourceKind}:${basis.sourceId}:${basis.settlementPartId}`;
@@ -978,6 +985,7 @@ export class DealInvoices extends HTMLElement {
 
     const needsReconcileFirst =
       basis.leaderMode === 'event' ||
+      (!basis.f3DeliveryEnabled && basis.leaderMode !== 'unknown') ||
       this.#f3CreateAttempted ||
       this.#f3Stage === 'pending' ||
       this.#f3Stage === 'unknown' ||
@@ -996,7 +1004,7 @@ export class DealInvoices extends HTMLElement {
     this.#openDraft.disabled = !canOpen;
     this.#draftBack.hidden = !this.#f3DraftViewOpen;
 
-    if (this.#f3Stage === 'idle' && !this.#draftStatus.textContent) {
+    if ((this.#f3Stage === 'idle' || this.#f3Stage === 'paused_f3_disabled') && !this.#draftStatus.textContent) {
       if (basis.leaderMode === 'unknown') {
         this.#draftStatus.textContent = 'Режим создания не определён — запись закрыта.';
       } else if (basis.leaderMode === 'event') {

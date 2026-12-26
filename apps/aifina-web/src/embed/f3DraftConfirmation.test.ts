@@ -198,20 +198,58 @@ describe('F3 separate draft confirmation and result view', () => {
     };
 
     const paused = makeElement(makeBasis({ f3DeliveryEnabled: false }), gateway);
+    expect(paused.f3DraftState).toBe('paused_f3_disabled');
+    expect(paused.shadowRoot!.querySelector<HTMLElement>('[data-f3-draft-panel]')!.dataset.draftState).toBe('paused_f3_disabled');
     expect(paused.shadowRoot!.querySelector<HTMLButtonElement>('[data-create-draft]')!.hidden).toBe(true);
+    expect(paused.shadowRoot!.querySelector('[data-draft-status]')!.textContent).toBe('Доставка F3 отключена — создание на паузе.');
+    const initialReconcileBtn = paused.shadowRoot!.querySelector<HTMLButtonElement>('[data-reconcile-draft]')!;
+    expect(initialReconcileBtn.hidden).toBe(false);
+    expect(initialReconcileBtn.disabled).toBe(false);
     expect(await paused.createDraftF3()).toBe(false);
     expect(gateway.createDraft).not.toHaveBeenCalled();
 
-    // After policyEpoch bump from 7 to 9, fresh reconcile restores committed q4 without repeat create.
-    paused.f3DraftBasis = makeBasis({ f3DeliveryEnabled: false, policyEpoch: 9 });
-    paused.shadowRoot!.querySelector<HTMLButtonElement>('[data-reconcile-draft]')!.click();
-    await vi.waitFor(() => expect(paused.f3DraftState).toBe('committed'));
-    expect(paused.shadowRoot!.querySelector('[data-draft-status]')!.textContent).toBe('Черновик сохранён');
+    // After policyEpoch bump from 7 to 9 on a fresh instance (simulating another copy / reload), reconcile MUST be visible and enabled.
+    paused.remove();
+    const freshPaused = makeElement(makeBasis({ f3DeliveryEnabled: false, policyEpoch: 9 }), gateway);
+    expect(freshPaused.f3DraftState).toBe('paused_f3_disabled');
+    expect(freshPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-create-draft]')!.hidden).toBe(true);
+    const reconcileBtn = freshPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-reconcile-draft]')!;
+    expect(reconcileBtn.hidden).toBe(false);
+    expect(reconcileBtn.disabled).toBe(false);
+    reconcileBtn.click();
+    await vi.waitFor(() => expect(freshPaused.f3DraftState).toBe('committed'));
+    expect(freshPaused.shadowRoot!.querySelector('[data-draft-status]')!.textContent).toBe('Черновик сохранён');
+    expect(freshPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-open-draft]')!.hidden).toBe(false);
     expect(gateway.createDraft).not.toHaveBeenCalled();
 
-    // Bumping policyEpoch again hides old details until a fresh read confirms them.
-    paused.f3DraftBasis = makeBasis({ f3DeliveryEnabled: false, policyEpoch: 10 });
-    expect(paused.f3DraftState).toBe('unknown');
-    expect(paused.shadowRoot!.querySelector<HTMLButtonElement>('[data-open-draft]')!.hidden).toBe(true);
+    // Bumping policyEpoch again hides old details until a fresh read confirms them, keeping reconcile visible.
+    freshPaused.f3DraftBasis = makeBasis({ f3DeliveryEnabled: false, policyEpoch: 10 });
+    expect(freshPaused.f3DraftState).toBe('unknown');
+    expect(freshPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-open-draft]')!.hidden).toBe(true);
+    expect(freshPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-reconcile-draft]')!.hidden).toBe(false);
+    expect(freshPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-reconcile-draft]')!.disabled).toBe(false);
+
+    // Unknown mode with disabled F3 on a fresh basis keeps both create and reconcile closed.
+    const unknownPaused = makeElement(
+      makeBasis({ settlementPartId: 'P3-unknown', leaderMode: 'unknown', f3DeliveryEnabled: false, policyEpoch: 10 }),
+      gateway,
+    );
+    expect(unknownPaused.f3DraftState).toBe('idle');
+    expect(unknownPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-create-draft]')!.hidden).toBe(true);
+    expect(unknownPaused.shadowRoot!.querySelector<HTMLButtonElement>('[data-reconcile-draft]')!.hidden).toBe(true);
+    expect(unknownPaused.shadowRoot!.textContent).toContain('запись закрыта');
+    unknownPaused.remove();
+
+    // Re-enabling F3 on an unattempted paused instance returns to manual idle mode.
+    freshPaused.remove();
+    const resumed = makeElement(
+      makeBasis({ settlementPartId: 'P3-resume', f3DeliveryEnabled: false, policyEpoch: 11 }),
+      gateway,
+    );
+    expect(resumed.f3DraftState).toBe('paused_f3_disabled');
+    resumed.f3DraftBasis = makeBasis({ settlementPartId: 'P3-resume', f3DeliveryEnabled: true, policyEpoch: 11 });
+    expect(resumed.f3DraftState).toBe('idle');
+    expect(resumed.shadowRoot!.querySelector<HTMLButtonElement>('[data-create-draft]')!.hidden).toBe(false);
+    resumed.remove();
   });
 });
