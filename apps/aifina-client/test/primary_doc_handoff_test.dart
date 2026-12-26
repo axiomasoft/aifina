@@ -1,10 +1,40 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:aifina_client/aifina_client.dart';
 import 'package:aifina_client/src/grid/grid_edit_session.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+String _canonicalJcs(Object? value) {
+  Object? order(Object? v) {
+    if (v is List<Object?>) return v.map(order).toList();
+    if (v is! Map<String, Object?>) return v;
+    return <String, Object?>{
+      for (final k in v.keys.toList()..sort()) k: order(v[k]),
+    };
+  }
+
+  return jsonEncode(order(value));
+}
+
+String _independentRequestDigest(
+  String commandType,
+  String orgId,
+  String idempotencyKey,
+  Map<String, Object?> payload,
+) {
+  final bodyJcs = _canonicalJcs(payload);
+  final tupleJcs = jsonEncode(<String>[commandType, orgId, idempotencyKey, bodyJcs]);
+  return sha256.convert(utf8.encode(tupleJcs)).toString();
+}
+
+String _independentIntentDigest(Map<String, Object?> payload) {
+  final bodyJcs = _canonicalJcs(payload);
+  return 'sha256:${sha256.convert(utf8.encode(bodyJcs))}';
+}
 
 Map<String, Object?> _primaryDoc({
   required String docId,
@@ -16,13 +46,25 @@ Map<String, Object?> _primaryDoc({
   int minorExponent = 2,
   String qty1 = '100000000000',
   String qty2 = '100000000000',
+  String? price1,
+  String? price2,
+  String economicDate = '2026-04-15',
+  String docSignedOn = '2026-04-15',
+  String? edoReceivedOn,
+  String? acceptedOn,
+  String? buyerAcceptCode,
   String rounding = 'HALF_UP',
+  List<Map<String, Object?>> traces1 = const <Map<String, Object?>>[],
+  List<Map<String, Object?>> advanceInvoices = const <Map<String, Object?>>[],
 }) {
   final m1 = BigInt.parse(line1Minor);
   final m2 = BigInt.parse(line2Minor);
   final total = (m1 + m2).toString();
-  final p1 = (m1 * BigInt.from(1000000000)).toString();
-  final p2 = (m2 * BigInt.from(1000000000)).toString();
+  final q1 = BigInt.parse(qty1);
+  final q2 = BigInt.parse(qty2);
+  // Match `scaled_qty_price.rs:129`: unit price is non-negative; signed corrections use negative qty.
+  final p1 = price1 ?? (m1.abs() * BigInt.from(1000000000) ~/ q1.abs()).toString();
+  final p2 = price2 ?? (m2.abs() * BigInt.from(1000000000) ~/ q2.abs()).toString();
   Map<String, Object?> money(String minor) => <String, Object?>{
         'minor': minor,
         'currency': currency,
@@ -36,11 +78,11 @@ Map<String, Object?> _primaryDoc({
     'header': <String, Object?>{
       'id': docId,
       'kind': 'UPD_503',
-      'economic_date': '2026-04-15',
-      'doc_signed_on': '2026-04-15',
-      'edo_received_on': null,
-      'accepted_on': null,
-      'buyer_accept_code': null,
+      'economic_date': economicDate,
+      'doc_signed_on': docSignedOn,
+      'edo_received_on': edoReceivedOn,
+      'accepted_on': acceptedOn,
+      'buyer_accept_code': buyerAcceptCode,
       'minor_exponent': minorExponent,
       'totals': zeroVatTotals(total),
     },
@@ -53,7 +95,7 @@ Map<String, Object?> _primaryDoc({
         'vat_rate': <String, Object?>{'num': 0, 'den': 100},
         'rounding': rounding,
         'totals': zeroVatTotals(line1Minor),
-        'traces': const <Object?>[],
+        'traces': traces1,
       },
       <String, Object?>{
         'id': line2Id,
@@ -66,9 +108,15 @@ Map<String, Object?> _primaryDoc({
         'traces': const <Object?>[],
       },
     ],
-    'advance_invoices': const <Object?>[],
+    'advance_invoices': advanceInvoices,
   };
 }
+
+Map<String, Object?> _createPayload(Map<String, Object?> doc) => <String, Object?>{
+      'directionId': 'dir_00000000000000000000000006',
+      'document': doc,
+      'renderData': const <String, Object?>{},
+    };
 
 CommandEnvelope _createEnv({
   required String orgId,
@@ -83,16 +131,14 @@ CommandEnvelope _createEnv({
       orgId: orgId,
       commandType: 'docs.create_primary',
       expectedVersion: expectedVersion,
-      payloadJcs: jsonEncode(<String, Object?>{
-        'directionId': 'dir_00000000000000000000000006',
-        'document': doc,
-        'renderData': const <String, Object?>{},
-      }),
+      payloadJcs: jsonEncode(_createPayload(doc)),
     );
 
 void main() {
   const orgA = 'org_01J9Z8K4M2N6P8Q0R2S4T6V8AA';
   const orgB = 'org_01J9Z8K4M2N6P8Q0R2S4T6V8BB';
+  const actorA = 'usr_01J9Z8K4M2N6P8Q0R2S4T6V801';
+  const actorB = 'usr_01J9Z8K4M2N6P8Q0R2S4T6V802';
   const docAId = 'doc_01J9Z8K4M2N6P8Q0R2S4T6V80A';
   const docBId = 'doc_01J9Z8K4M2N6P8Q0R2S4T6V80B';
   const lineA1 = 'lin_01J9Z8K4M2N6P8Q0R2S4T6V8A1';
@@ -100,36 +146,263 @@ void main() {
   const lineB1 = 'lin_01J9Z8K4M2N6P8Q0R2S4T6V8B1';
   const lineB2 = 'lin_01J9Z8K4M2N6P8Q0R2S4T6V8B2';
 
-  test('routes_two_primary_docs_to_n13_endpoints_and_verifies_lines_by_id', () async {
-    final store = <String, Map<String, Object?>>{};
-    final requests = <({String method, String path, String? key, String? body})>[];
+  const scopeOrgAActorA = PrimaryDocHandoffScope(
+    profile: 'cloud-pg',
+    databaseId: 'db_main_01',
+    orgId: orgA,
+    actorId: actorA,
+  );
+  const scopeOrgBActorA = PrimaryDocHandoffScope(
+    profile: 'cloud-pg',
+    databaseId: 'db_main_01',
+    orgId: orgB,
+    actorId: actorA,
+  );
+  const scopeOrgAActorB = PrimaryDocHandoffScope(
+    profile: 'cloud-pg',
+    databaseId: 'db_main_01',
+    orgId: orgA,
+    actorId: actorB,
+  );
+  const scopeOrgADb2 = PrimaryDocHandoffScope(
+    profile: 'cloud-pg',
+    databaseId: 'db_main_02',
+    orgId: orgA,
+    actorId: actorA,
+  );
+
+  test('T15-01: direct dispatchCommand and persona postDraft obey halt and pending guards', () async {
+    int sends = 0;
+    final docA = _primaryDoc(
+      docId: docAId,
+      line1Id: lineA1,
+      line1Minor: '10000',
+      line2Id: lineA2,
+      line2Minor: '24050',
+    );
+    final tamperedDocA = Map<String, Object?>.from(docA)
+      ..['lines'] = <Object?>[(docA['lines']! as List<Object?>).first];
 
     final transport = HttpWsTransport(
       baseUri: Uri.parse('https://cloud.aifina.local'),
-      httpExecutor: ({
-        required String method,
-        required Uri uri,
-        required Map<String, String> headers,
-        String? bodyJson,
-      }) async {
-        requests.add((
-          method: method,
-          path: uri.path,
-          key: headers['Idempotency-Key'],
-          body: bodyJson,
-        ));
-        if (method == 'POST' && uri.path == '/api/v1/docs/primary') {
+      scope: scopeOrgAActorA,
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        if (method == 'POST') {
+          sends++;
           final parsed = jsonDecode(bodyJson!) as Map<String, Object?>;
-          final doc = parsed['document']! as Map<String, Object?>;
-          final id = (doc['header']! as Map<String, Object?>)['id']! as String;
-          store[id] = doc;
+          final key = headers['Idempotency-Key']!;
           return (
             statusCode: 201,
             body: <String, Object?>{
-              'data': <String, Object?>{'aggregateId': id},
+              'data': <String, Object?>{
+                'aggregateId': docAId,
+                'orgId': orgA,
+                'requestDigest': _independentRequestDigest('docs.create_primary', orgA, key, parsed),
+              },
+              'meta': <String, Object?>{
+                'cmdReceiptId': 'cmd_rcpt_halt_1',
+                'idempotencyReplayed': false,
+              },
+            },
+          );
+        }
+        return (statusCode: 200, body: <String, Object?>{'data': tamperedDocA});
+      },
+    );
+    addTearDown(transport.dispose);
+
+    // Separate guard instance simulates a caller that submits via PrimaryDocHandoffGuard
+    // and then another component calls transport.dispatchCommand directly.
+    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0', scope: scopeOrgAActorA);
+    final res = await guard.submitAndVerify(
+      transport: transport,
+      envelope: _createEnv(orgId: orgA, cmdId: 'cmd_halt_1', key: 'idem_halt_000001', doc: docA),
+    );
+    expect(res.status, PrimaryDocHandoffStatus.mismatchHalted);
+    expect(guard.writesHaltedForOrg(orgA), isTrue);
+    expect(transport.handoffGuard.writesHaltedForOrg(orgA), isTrue);
+    expect(sends, 1);
+
+    // Direct HttpWsTransport.dispatchCommand MUST be blocked (0 additional sends).
+    await expectLater(
+      transport.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_direct_bypass', key: 'idem_direct_0002', doc: docA),
+      ),
+      throwsA(
+        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.client.primary_doc_write_halted'),
+      ),
+    );
+    expect(sends, 1);
+
+    // HttpPersonaTransport.postDraft MUST also be blocked (0 additional sends).
+    final persona = HttpPersonaTransport(transport);
+    await expectLater(
+      persona.postDraft(<String, Object?>{
+        'cmdId': 'cmd_persona_bypass',
+        'orgId': orgA,
+        'id': docAId,
+        'revision': 1,
+        'idempotencyKey': 'idem_persona_003',
+        'resources': <String, Object?>{
+          lineA1: <String, Object?>{'scopeKind': 'STOCK_SKU'},
+        },
+      }),
+      throwsA(
+        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.client.primary_doc_write_halted'),
+      ),
+    );
+    expect(sends, 1);
+
+    // Same guard on FrbNativeTransport blocks direct dispatchCommand after mismatch or 503 pending.
+    final fakeNative = _FakePrimaryInvoker();
+    final nativeTransport = FrbNativeTransport(fakeNative, scope: scopeOrgAActorA);
+    fakeNative.nextError = const ProblemDetails(
+      type: 'urn:aifina:problem:busy',
+      code: 'axioma.storage.busy',
+      status: 503,
+      title: 'Busy',
+      detail: 'timeout after commit',
+      retryable: true,
+    );
+    await expectLater(
+      nativeTransport.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_nat_503', key: 'idem_nat_503_001', doc: docA),
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 503)),
+    );
+    expect(fakeNative.dispatchCalls, 1);
+    expect(nativeTransport.handoffGuard.hasPending(orgA, docAId), isTrue);
+
+    await expectLater(
+      nativeTransport.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_nat_retry', key: 'idem_nat_503_002', doc: docA),
+      ),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.code, 'code', 'aifina.client.primary_doc_pending_outcome'),
+      ),
+    );
+    expect(fakeNative.dispatchCalls, 1);
+  });
+
+  test('T15-02: reconcile refuses unproven GET, 422, bare CREATE 201, wrong version, and date drift', () async {
+    final docA = _primaryDoc(
+      docId: docAId,
+      line1Id: lineA1,
+      line1Minor: '10000',
+      line2Id: lineA2,
+      line2Minor: '24050',
+      economicDate: '2026-04-15',
+    );
+    final driftedDateDoc = _primaryDoc(
+      docId: docAId,
+      line1Id: lineA1,
+      line1Minor: '10000',
+      line2Id: lineA2,
+      line2Minor: '24050',
+      economicDate: '2026-04-16',
+    );
+
+    // 1. Altered economic_date MUST be detected by compareWithReadBack.
+    final snap = PrimaryDocSnapshot.fromCreateEnvelope(
+      _createEnv(orgId: orgA, cmdId: 'cmd_date', key: 'idem_date_000001', doc: docA),
+    );
+    expect(
+      snap.compareWithReadBack(driftedDateDoc),
+      contains(contains('header.economic_date mismatch')),
+    );
+
+    // 2. 503 + restored state + matching bare GET MUST stay pendingUnknown (never confirmed).
+    int postCalls = 0;
+    final store503 = InMemoryPrimaryDocHandoffStore();
+    final t503 = HttpWsTransport(
+      baseUri: Uri.parse('https://cloud.aifina.local'),
+      scope: scopeOrgAActorA,
+      handoffGuard: PrimaryDocHandoffGuard(
+        clientVersion: '1.0.0',
+        scope: scopeOrgAActorA,
+        store: store503,
+      ),
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        if (method == 'POST') {
+          postCalls++;
+          return (
+            statusCode: 503,
+            body: <String, Object?>{'code': 'axioma.storage.busy', 'retryable': true, 'detail': 'lost'},
+          );
+        }
+        return (statusCode: 200, body: <String, Object?>{'data': docA});
+      },
+    );
+    addTearDown(t503.dispose);
+    await expectLater(
+      t503.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_503_unproven', key: 'idem_503_0000001', doc: docA),
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 503)),
+    );
+    final restored = PrimaryDocHandoffGuard(
+      clientVersion: '1.1.0',
+      scope: scopeOrgAActorA,
+      store: store503,
+    );
+    final unproven = await restored.reconcile(transport: t503, orgId: orgA, docId: docAId);
+    expect(unproven.status, PrimaryDocHandoffStatus.pendingUnknown);
+    expect(unproven.cmdReceiptId, isNull);
+    expect(unproven.confirmedVersion, isNull);
+    expect(unproven.lastErrorCode, 'aifina.client.primary_doc_unproven_outcome');
+    expect(postCalls, 1);
+
+    // 3. Definitive 422 + matching GET MUST NEVER become confirmed.
+    final t422 = HttpWsTransport(
+      baseUri: Uri.parse('https://cloud.aifina.local'),
+      scope: scopeOrgAActorA,
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        if (method == 'POST') {
+          return (
+            statusCode: 422,
+            body: <String, Object?>{
+              'code': 'aifina.validation.invalid_payload',
+              'retryable': false,
+              'detail': 'bad period',
+            },
+          );
+        }
+        return (statusCode: 200, body: <String, Object?>{'data': docA});
+      },
+    );
+    addTearDown(t422.dispose);
+    await expectLater(
+      t422.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_422_no_confirm', key: 'idem_422_0000001', doc: docA),
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 422)),
+    );
+    await expectLater(
+      t422.handoffGuard.reconcile(transport: t422, orgId: orgA, docId: docAId),
+      throwsA(
+        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.client.primary_doc_rejected'),
+      ),
+    );
+    expect(
+      t422.handoffGuard.recordFor(orgA, docAId)?.status,
+      PrimaryDocHandoffStatus.definitivelyRejected,
+    );
+
+    // 4. Current bare HTTP CREATE 201 (`{ data: { aggregateId }, meta: { cmdReceiptId } }`)
+    // has no version/orgId/requestDigest -> keeps pendingUnknown with cmdReceiptId, no fake version.
+    final tBareCreate = HttpWsTransport(
+      baseUri: Uri.parse('https://cloud.aifina.local'),
+      scope: scopeOrgAActorA,
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        if (method == 'POST') {
+          return (
+            statusCode: 201,
+            body: <String, Object?>{
+              'data': <String, Object?>{'aggregateId': docAId},
               'meta': <String, Object?>{
                 'requestId': 'req_01',
-                'cmdReceiptId': 'cmd_rcpt_$id',
+                'cmdReceiptId': 'cmd_bare_create_1',
                 'idempotencyReplayed': false,
                 'policyEpoch': 1,
                 'nextCursor': null,
@@ -137,54 +410,56 @@ void main() {
             },
           );
         }
-        if (method == 'GET' && uri.path.startsWith('/api/v1/docs/primary/')) {
-          final id = Uri.decodeComponent(uri.pathSegments.last);
-          final doc = store[id];
-          if (doc == null) {
-            return (
-              statusCode: 404,
-              body: <String, Object?>{
-                'code': 'aifina.resource.not_found',
-                'title': 'Not found',
-                'detail': 'missing',
-              },
-            );
-          }
-          return (
-            statusCode: 200,
-            body: <String, Object?>{
-              'data': doc,
-              'meta': <String, Object?>{
-                'requestId': 'req_get_$id',
-                'idempotencyReplayed': false,
-                'policyEpoch': 1,
-              },
-            },
-          );
-        }
-        if (method == 'POST' && uri.path.endsWith('/post')) {
-          final id = Uri.decodeComponent(uri.pathSegments[uri.pathSegments.length - 2]);
-          final body = jsonDecode(bodyJson!) as Map<String, Object?>;
-          expect(body.containsKey('docId'), isFalse);
-          expect(body['expectedDraftRevision'], 1);
-          return (
-            statusCode: 200,
-            body: <String, Object?>{
-              'data': <String, Object?>{'docId': id, 'aggregateId': id, 'newVersion': 2},
-              'meta': <String, Object?>{
-                'requestId': 'req_post_$id',
-                'cmdReceiptId': 'cmd_post_$id',
-                'idempotencyReplayed': false,
-                'policyEpoch': 1,
-              },
-            },
-          );
-        }
-        throw StateError('Unexpected request: $method ${uri.path}');
+        return (statusCode: 200, body: <String, Object?>{'data': docA});
       },
     );
-    addTearDown(transport.dispose);
+    addTearDown(tBareCreate.dispose);
+    final bareRec = await tBareCreate.handoffGuard.submitAndVerify(
+      transport: tBareCreate,
+      envelope: _createEnv(orgId: orgA, cmdId: 'cmd_bare_1', key: 'idem_bare_000001', doc: docA),
+    );
+    expect(bareRec.status, PrimaryDocHandoffStatus.pendingUnknown);
+    expect(bareRec.cmdReceiptId, 'cmd_bare_create_1');
+    expect(bareRec.confirmedVersion, isNull);
+    expect(bareRec.lastErrorCode, 'aifina.client.primary_doc_binding_incomplete');
 
+    // 5. Legacy flat receipt returning version 1 when expectedVersion is 7 -> mismatchHalted.
+    final tWrongVer = HttpWsTransport(
+      baseUri: Uri.parse('https://cloud.aifina.local'),
+      scope: scopeOrgAActorA,
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        if (method == 'POST') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'cmdReceiptId': 'cmd_ver_1',
+              'aggregateId': docAId,
+              'newVersion': 1,
+              'idempotencyReplayed': false,
+              'committedAtUtcMs': 1796550000000,
+            },
+          );
+        }
+        return (statusCode: 200, body: <String, Object?>{'data': docA});
+      },
+    );
+    addTearDown(tWrongVer.dispose);
+    final wrongVerRec = await tWrongVer.handoffGuard.submitAndVerify(
+      transport: tWrongVer,
+      envelope: _createEnv(
+        orgId: orgA,
+        cmdId: 'cmd_ver7',
+        key: 'idem_ver7_000001',
+        doc: docA,
+        expectedVersion: 7,
+      ),
+    );
+    expect(wrongVerRec.status, PrimaryDocHandoffStatus.mismatchHalted);
+    expect(wrongVerRec.mismatches, contains(contains('newVersion 1 != 7')));
+    expect(tWrongVer.handoffGuard.writesHaltedForOrg(orgA), isTrue);
+  });
+
+  test('T15-03: late async GET (success and failure) never clears newer pending attempt', () async {
     final docA = _primaryDoc(
       docId: docAId,
       line1Id: lineA1,
@@ -193,88 +468,106 @@ void main() {
       line2Minor: '24050',
     );
     final docB = _primaryDoc(
-      docId: docBId,
-      line1Id: lineB1,
-      line1Minor: '700',
-      line2Id: lineB2,
-      line2Minor: '900',
+      docId: docAId,
+      line1Id: lineA1,
+      line1Minor: '10000',
+      line2Id: lineA2,
+      line2Minor: '24100',
     );
+    int writes = 0;
+    final delayedSuccessGet = Completer<({int statusCode, Map<String, Object?> body})>();
+    final delayedFailGet = Completer<({int statusCode, Map<String, Object?> body})>();
+    int getCall = 0;
 
-    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
-    final recA = await guard.submitAndVerify(
+    final transport = HttpWsTransport(
+      baseUri: Uri.parse('https://cloud.aifina.local'),
+      scope: scopeOrgAActorA,
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        if (method == 'POST') {
+          writes++;
+          final parsed = jsonDecode(bodyJson!) as Map<String, Object?>;
+          final key = headers['Idempotency-Key']!;
+          if (writes == 1) {
+            return (
+              statusCode: 201,
+              body: <String, Object?>{
+                'data': <String, Object?>{
+                  'aggregateId': docAId,
+                  'orgId': orgA,
+                  'requestDigest': _independentRequestDigest('docs.create_primary', orgA, key, parsed),
+                },
+                'meta': <String, Object?>{'cmdReceiptId': 'cmd_first_ok', 'idempotencyReplayed': false},
+              },
+            );
+          }
+          return (
+            statusCode: 503,
+            body: <String, Object?>{'code': 'axioma.storage.busy', 'retryable': true, 'detail': 'lost'},
+          );
+        }
+        getCall++;
+        if (getCall == 1) return (statusCode: 200, body: <String, Object?>{'data': docA});
+        if (getCall == 2) return delayedSuccessGet.future;
+        return delayedFailGet.future;
+      },
+    );
+    addTearDown(transport.dispose);
+
+    final guard = transport.handoffGuard;
+    final first = await guard.submitAndVerify(
       transport: transport,
-      envelope: _createEnv(
-        orgId: orgA,
-        cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V80A',
-        key: 'idem_create_doc_a_0001',
-        doc: docA,
+      envelope: _createEnv(orgId: orgA, cmdId: 'cmd_1', key: 'idem_stale_00001', doc: docA),
+    );
+    expect(first.status, PrimaryDocHandoffStatus.confirmed);
+
+    // Start two slow GETs for attempt #1.
+    final staleOkFuture = guard.reconcile(transport: transport, orgId: orgA, docId: docAId);
+    final staleFailFuture = guard.reconcile(transport: transport, orgId: orgA, docId: docAId);
+
+    // Attempt #2 starts and fails with 503 -> pendingUnknown.
+    await expectLater(
+      guard.submitAndVerify(
+        transport: transport,
+        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_2', key: 'idem_stale_00002', doc: docB),
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 503)),
+    );
+    expect(writes, 2);
+    expect(guard.hasPending(orgA, docAId), isTrue);
+
+    // Late success GET from attempt #1 finishes.
+    delayedSuccessGet.complete((statusCode: 200, body: <String, Object?>{'data': docA}));
+    await staleOkFuture;
+    expect(guard.hasPending(orgA, docAId), isTrue);
+    expect(guard.recordFor(orgA, docAId)?.cmdId, 'cmd_2');
+
+    // Late failure GET from attempt #1 finishes.
+    delayedFailGet.complete((
+      statusCode: 403,
+      body: <String, Object?>{'code': 'aifina.auth.permission_denied', 'detail': 'stale 403'},
+    ));
+    await expectLater(staleFailFuture, throwsA(isA<ProblemDetails>()));
+    expect(guard.hasPending(orgA, docAId), isTrue);
+    expect(guard.recordFor(orgA, docAId)?.cmdId, 'cmd_2');
+    expect(guard.recordFor(orgA, docAId)?.lastErrorCode, 'axioma.storage.busy');
+
+    // Retry of attempt #2 MUST be blocked (no 3rd send).
+    await expectLater(
+      transport.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_2_retry', key: 'idem_stale_00003', doc: docB),
+      ),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.code, 'code', 'aifina.client.primary_doc_pending_outcome'),
       ),
     );
-    final recB = await guard.submitAndVerify(
-      transport: transport,
-      envelope: _createEnv(
-        orgId: orgA,
-        cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V80B',
-        key: 'idem_create_doc_b_0001',
-        doc: docB,
-      ),
-    );
-
-    expect(recA.status, PrimaryDocHandoffStatus.confirmed);
-    expect(recA.snapshot.gross.minorString, '34050');
-    expect(recA.snapshot.lines.keys, unorderedEquals(<String>[lineA1, lineA2]));
-    expect(recA.cmdReceiptId, 'cmd_rcpt_$docAId');
-
-    expect(recB.status, PrimaryDocHandoffStatus.confirmed);
-    expect(recB.snapshot.gross.minorString, '1600');
-    expect(recB.snapshot.lines.keys, unorderedEquals(<String>[lineB1, lineB2]));
-    expect(recB.cmdReceiptId, 'cmd_rcpt_$docBId');
-
-    // Post route uses path docId and matches N13 backend contract.
-    final postReceipt = await transport.dispatchCommand(
-      CommandEnvelope(
-        cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V80P',
-        idempotencyKey: 'idem_post_doc_a_0001',
-        orgId: orgA,
-        commandType: 'docs.post_primary',
-        payloadJcs: jsonEncode(<String, Object?>{
-          'docId': docAId,
-          'expectedDraftRevision': 1,
-          'resources': <String, Object?>{
-            lineA1: <String, Object?>{
-              'scopeKind': 'STOCK_SKU',
-              'warehouseId': 'whs_01',
-              'itemVariantId': 'sku_01',
-            },
-            lineA2: <String, Object?>{
-              'scopeKind': 'STOCK_SKU',
-              'warehouseId': 'whs_01',
-              'itemVariantId': 'sku_02',
-            },
-          },
-        }),
-      ),
-    );
-    expect(postReceipt.aggregateId, docAId);
-    expect(postReceipt.newVersion, 2);
-    expect(
-      requests.map((r) => '${r.method} ${r.path}').toList(),
-      <String>[
-        'POST /api/v1/docs/primary',
-        'GET /api/v1/docs/primary/$docAId',
-        'POST /api/v1/docs/primary',
-        'GET /api/v1/docs/primary/$docBId',
-        'POST /api/v1/docs/primary/$docAId/post',
-      ],
-    );
+    expect(writes, 2);
   });
 
-  test('o2_exact_money_values_scales_and_pre_send_rejections', () async {
-    // 1. Validate decimal paste parser for O2 entries (no double).
-    // Note: `grid_edit_session.dart:validatePasteRange` accepts ASCII '-' (Unicode U+2212
-    // is normalized in `AxDataGrid`/`AfFormRenderer`, tested in `grid_cell_edit_test.dart`).
+  test('T15-04: O2 uses Rust-compliant negative qty correction and accepts Unicode minus in TSV paste', () async {
+    // 1. TSV paste accepts 100, 100,00, Unicode minus −1,25, ASCII -1,25, and 0; rejects empty & 1,005.
     final ok = validatePasteRange(
-      '100\n100,00\n-1,25\n0',
+      '100\n100,00\n\u22121,25\n0',
       const <String>['r1', 'r2', 'r3', 'r4'],
       const <String>['amount'],
       'RUB',
@@ -286,186 +579,218 @@ void main() {
       '/rows/r3/amount': '-1.25',
       '/rows/r4/amount': '0',
     });
-
-    // Document current paste behavior for raw U+2212 (outside T15 transport scope).
-    final rawUnicodeMinusPaste = validatePasteRange(
-      '−1,25',
-      const <String>['r3'],
-      const <String>['amount'],
-      'RUB',
+    expect(
+      validatePasteRange('1,005', const <String>['r1'], const <String>['amount'], 'RUB').ok,
+      isFalse,
     );
-    expect(rawUnicodeMinusPaste.ok, isFalse);
-
-    final extraDigit = validatePasteRange(
-      '1,005',
-      const <String>['r1'],
-      const <String>['amount'],
-      'RUB',
+    expect(
+      validatePasteRange('', const <String>['r1'], const <String>['amount'], 'RUB').ok,
+      isFalse,
     );
-    expect(extraDigit.ok, isFalse);
-
-    final emptyRequired = validatePasteRange(
-      '',
-      const <String>['r1'],
-      const <String>['amount'],
-      'RUB',
-    );
-    expect(emptyRequired.ok, isFalse);
-
-    // 2. Service field minor units: 100 kopecks = 1,00 RUB.
     expect(formatMoneyMinor('100', 'RUB'), '1,00 RUB');
     expect(formatMoneyMinor('10000', 'RUB'), '100,00 RUB');
-    expect(formatMoneyMinor('-125', 'RUB'), '−1,25 RUB');
+    expect(formatMoneyMinor('-125', 'RUB'), '\u22121,25 RUB');
 
-    // 3. Round-trip O2 values (100,00 RUB + −1,25 RUB correction) through N13 boundary.
-    final stored = <String, Map<String, Object?>>{};
-    int calls = 0;
-    final transport = HttpWsTransport(
-      baseUri: Uri.parse('https://cloud.aifina.local'),
-      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
-        calls++;
-        if (method == 'POST') {
-          final doc = (jsonDecode(bodyJson!) as Map<String, Object?>)['document']!
-              as Map<String, Object?>;
-          final id = (doc['header']! as Map<String, Object?>)['id']! as String;
-          stored[id] = doc;
-          return (
-            statusCode: 201,
-            body: <String, Object?>{
-              'data': <String, Object?>{'aggregateId': id},
-              'meta': <String, Object?>{'cmdReceiptId': 'cmd_o2_ok', 'idempotencyReplayed': false},
-            },
-          );
-        }
-        return (statusCode: 200, body: <String, Object?>{'data': stored[docAId]!});
-      },
-    );
-    addTearDown(transport.dispose);
-
-    final o2Doc = _primaryDoc(
+    // 2. Client rejects negative unit price (matching `scaled_qty_price.rs:129`).
+    final negPriceDoc = _primaryDoc(
       docId: docAId,
       line1Id: lineA1,
       line1Minor: '10000',
       line2Id: lineA2,
       line2Minor: '-125',
+      qty2: '100000000000',
+      price2: '-125000000000',
     );
-    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
-    final verified = await guard.submitAndVerify(
-      transport: transport,
-      envelope: _createEnv(
-        orgId: orgA,
-        cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8O2',
-        key: 'idem_o2_roundtrip_001',
-        doc: o2Doc,
-      ),
+    final store = <String, Map<String, Object?>>{};
+    int sends = 0;
+    final transport = HttpWsTransport(
+      baseUri: Uri.parse('https://cloud.aifina.local'),
+      scope: scopeOrgAActorA,
+      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+        sends++;
+        if (method == 'POST') {
+          final parsed = jsonDecode(bodyJson!) as Map<String, Object?>;
+          final key = headers['Idempotency-Key']!;
+          final doc = parsed['document']! as Map<String, Object?>;
+          store[docAId] = doc;
+          return (
+            statusCode: 201,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'aggregateId': docAId,
+                'orgId': orgA,
+                'requestDigest': _independentRequestDigest('docs.create_primary', orgA, key, parsed),
+              },
+              'meta': <String, Object?>{'cmdReceiptId': 'cmd_o2_rcpt_1', 'idempotencyReplayed': false},
+            },
+          );
+        }
+        return (statusCode: 200, body: <String, Object?>{'data': store[docAId]!});
+      },
     );
-    expect(verified.status, PrimaryDocHandoffStatus.confirmed);
-    expect(verified.snapshot.lines[lineA1]!.gross.minorString, '10000');
-    expect(verified.snapshot.lines[lineA2]!.gross.minorString, '-125');
-    expect(verified.snapshot.gross.minorString, '9875');
-    expect(calls, 2);
-
-    // 4. Negative pre-send validations: 0 additional network calls!
-    final beforeBad = calls;
-    final badScale = _primaryDoc(
-      docId: 'doc_bad_scale',
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '0',
-      currency: 'RUB',
-      minorExponent: 3,
-    );
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_bad1', key: 'idem_bad_1', doc: badScale),
-      ),
-      throwsA(
-        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.validation.money_scale_invalid'),
-      ),
-    );
-
-    final dupLine = _primaryDoc(
-      docId: 'doc_dup_line',
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA1,
-      line2Minor: '100',
-    );
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_bad2', key: 'idem_bad_2', doc: dupLine),
-      ),
-      throwsA(
-        isA<ProblemDetails>().having((p) => p.detail, 'detail', contains('duplicate line id')),
-      ),
-    );
-
-    final floatMoney = _primaryDoc(
-      docId: 'doc_float',
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '0',
-    );
-    (((floatMoney['header']! as Map<String, Object?>)['totals']! as Map<String, Object?>)['gross']!
-        as Map<String, Object?>)['minor'] = 10000.0;
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_bad3', key: 'idem_bad_3', doc: floatMoney),
-      ),
-      throwsA(
-        isA<ProblemDetails>().having((p) => p.status, 'status', 422),
-      ),
-    );
-
-    final mismatchTotal = _primaryDoc(
-      docId: 'doc_bad_total',
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '500',
-    );
-    (((mismatchTotal['header']! as Map<String, Object?>)['totals']!
-        as Map<String, Object?>)['gross']! as Map<String, Object?>)['minor'] = '10499';
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_bad4', key: 'idem_bad_4', doc: mismatchTotal),
-      ),
-      throwsA(
-        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.validation.money_scale_invalid'),
-      ),
-    );
+    addTearDown(transport.dispose);
 
     await expectLater(
       transport.dispatchCommand(
-        CommandEnvelope(
-          cmdId: 'cmd_bad_post',
-          idempotencyKey: 'idem_bad_post',
-          orgId: orgA,
-          commandType: 'docs.post_primary',
-          payloadJcs: jsonEncode(<String, Object?>{
-            'docId': docAId,
-            'expectedDraftRevision': 0,
-            'resources': <String, Object?>{lineA1: <String, Object?>{'scopeKind': 'STOCK_SKU'}},
-          }),
-        ),
+        _createEnv(orgId: orgA, cmdId: 'cmd_neg_price', key: 'idem_neg_price_1', doc: negPriceDoc),
       ),
-      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 422)),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.status, 'status', 422)
+            .having((p) => p.detail, 'detail', contains('price_scaled_11')),
+      ),
     );
+    expect(sends, 0);
 
-    expect(calls, beforeBad);
+    // 3. Valid correction uses qty_scaled_11 = -100000000000, price_scaled_11 = 125000000000 -> -125 minor.
+    final validO2Doc = _primaryDoc(
+      docId: docAId,
+      line1Id: lineA1,
+      line1Minor: '10000',
+      qty1: '100000000000',
+      price1: '10000000000000',
+      line2Id: lineA2,
+      line2Minor: '-125',
+      qty2: '-100000000000',
+      price2: '125000000000',
+    );
+    final confirmed = await transport.handoffGuard.submitAndVerify(
+      transport: transport,
+      envelope: _createEnv(orgId: orgA, cmdId: 'cmd_o2_ok', key: 'idem_o2_ok_00001', doc: validO2Doc),
+    );
+    expect(confirmed.status, PrimaryDocHandoffStatus.confirmed);
+    expect(confirmed.snapshot?.lines[lineA1]?.gross.minorString, '10000');
+    expect(confirmed.snapshot?.lines[lineA2]?.qtyScaled11, '-100000000000');
+    expect(confirmed.snapshot?.lines[lineA2]?.priceScaled11, '125000000000');
+    expect(confirmed.snapshot?.lines[lineA2]?.gross.minorString, '-125');
+    expect(confirmed.snapshot?.gross.minorString, '9875');
+    expect(sends, 2);
   });
 
-  test('o20_unknown_outcome_survives_client_version_switch_and_blocks_second_command', () async {
-    int writeCalls = 0;
-    int readCalls = 0;
-    bool serverCommitted = false;
-    bool readUnavailable = true;
+  test('T15-05: PostBinding verifies aggregateId, orgId, revision, and requestDigest', () async {
+    const resources = <String, Object?>{
+      lineA1: <String, Object?>{
+        'scopeKind': 'STOCK_SKU',
+        'warehouseId': 'whs_01',
+        'itemVariantId': 'sku_01',
+      },
+    };
+    const postKey = 'idem_post_binding_1';
+    final postBody = <String, Object?>{
+      'docId': docAId,
+      'expectedDraftRevision': 1,
+      'resources': resources,
+    };
+    final validDigest = _independentRequestDigest('docs.post_primary', orgA, postKey, postBody);
+
+    Map<String, Object?> nextPostData = <String, Object?>{
+      'aggregateId': docAId,
+      'orgId': orgA,
+      'revision': 1,
+      'requestDigest': validDigest,
+    };
+
+    HttpWsTransport makeTransport() => HttpWsTransport(
+          baseUri: Uri.parse('https://cloud.aifina.local'),
+          scope: scopeOrgAActorA,
+          httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+            final parsed = jsonDecode(bodyJson!) as Map<String, Object?>;
+            expect(parsed.containsKey('docId'), isFalse);
+            expect(parsed['expectedDraftRevision'], 1);
+            return (
+              statusCode: 200,
+              body: <String, Object?>{
+                'data': nextPostData,
+                'meta': <String, Object?>{
+                  'cmdReceiptId': 'cmd_post_rcpt_1',
+                  'idempotencyReplayed': false,
+                },
+              },
+            );
+          },
+        );
+
+    final postEnv = CommandEnvelope(
+      cmdId: 'cmd_post_1',
+      idempotencyKey: postKey,
+      orgId: orgA,
+      commandType: 'docs.post_primary',
+      payloadJcs: jsonEncode(postBody),
+    );
+
+    // Valid PostBinding preserves revision=1 (never collapsed to 0).
+    final tOk = makeTransport();
+    addTearDown(tOk.dispose);
+    final receipt = await tOk.dispatchCommand(postEnv);
+    expect(receipt.aggregateId, docAId);
+    expect(receipt.newVersion, 1);
+    expect(tOk.handoffGuard.recordFor(orgA, docAId)?.status, PrimaryDocHandoffStatus.confirmed);
+    expect(tOk.handoffGuard.recordFor(orgA, docAId)?.confirmedVersion, 1);
+
+    // Foreign orgId in PostBinding halts writes.
+    nextPostData = <String, Object?>{
+      'aggregateId': docAId,
+      'orgId': orgB,
+      'revision': 1,
+      'requestDigest': validDigest,
+    };
+    final tForeignOrg = makeTransport();
+    addTearDown(tForeignOrg.dispose);
+    await expectLater(
+      tForeignOrg.dispatchCommand(postEnv),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.code, 'code', 'aifina.client.primary_doc_mismatch')
+            .having((p) => p.detail, 'detail', contains('orgId')),
+      ),
+    );
+    expect(tForeignOrg.handoffGuard.writesHaltedForOrg(orgA), isTrue);
+
+    // Wrong revision in PostBinding halts writes.
+    nextPostData = <String, Object?>{
+      'aggregateId': docAId,
+      'orgId': orgA,
+      'revision': 2,
+      'requestDigest': validDigest,
+    };
+    final tWrongRev = makeTransport();
+    addTearDown(tWrongRev.dispose);
+    await expectLater(
+      tWrongRev.dispatchCommand(postEnv),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.code, 'code', 'aifina.client.primary_doc_mismatch')
+            .having((p) => p.detail, 'detail', contains('revision')),
+      ),
+    );
+    expect(tWrongRev.handoffGuard.writesHaltedForOrg(orgA), isTrue);
+
+    // Wrong requestDigest in PostBinding halts writes.
+    nextPostData = <String, Object?>{
+      'aggregateId': docAId,
+      'orgId': orgA,
+      'revision': 1,
+      'requestDigest': '0' * 64,
+    };
+    final tWrongDigest = makeTransport();
+    addTearDown(tWrongDigest.dispose);
+    await expectLater(
+      tWrongDigest.dispatchCommand(postEnv),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.code, 'code', 'aifina.client.primary_doc_mismatch')
+            .having((p) => p.detail, 'detail', contains('requestDigest')),
+      ),
+    );
+    expect(tWrongDigest.handoffGuard.writesHaltedForOrg(orgA), isTrue);
+  });
+
+  test('T15-06: file persistence and (profile, database, org, actor) isolation across restart', () async {
+    final tmpDir = Directory.systemTemp.createTempSync('aifina_t15_store_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final file = File('${tmpDir.path}/handoff.json');
+    final store = FilePrimaryDocHandoffStore(file);
+
     final docA = _primaryDoc(
       docId: docAId,
       line1Id: lineA1,
@@ -473,54 +798,64 @@ void main() {
       line2Id: lineA2,
       line2Minor: '24050',
     );
-
-    final transport = HttpWsTransport(
+    int writes = 0;
+    final guard1 = PrimaryDocHandoffGuard(
+      clientVersion: '1.0.0',
+      scope: scopeOrgAActorA,
+      store: store,
+    );
+    final t1 = HttpWsTransport(
       baseUri: Uri.parse('https://cloud.aifina.local'),
+      handoffGuard: guard1,
       httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
-        if (method == 'POST') {
-          writeCalls++;
-          serverCommitted = true;
-          return (
-            statusCode: 503,
-            body: <String, Object?>{
-              'code': 'axioma.storage.busy',
-              'retryable': true,
-              'detail': 'timeout after commit',
-            },
-          );
-        }
-        readCalls++;
-        if (readUnavailable) {
-          return (
-            statusCode: 404,
-            body: <String, Object?>{'code': 'aifina.resource.not_found', 'detail': 'not visible yet'},
-          );
-        }
+        writes++;
         return (
-          statusCode: 200,
-          body: <String, Object?>{'data': serverCommitted ? docA : <String, Object?>{}},
+          statusCode: 503,
+          body: <String, Object?>{'code': 'axioma.storage.busy', 'retryable': true, 'detail': 'lost'},
         );
       },
     );
-    addTearDown(transport.dispose);
+    addTearDown(t1.dispose);
 
-    final env = _createEnv(
-      orgId: orgA,
-      cmdId: 'cmd_01J9Z8K4M2N6P8Q0R2S4T6V8O20',
-      key: 'idem_o20_doc_a_001',
-      doc: docA,
-    );
-
-    final oldGuard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
+    // Cross-org command rejected before network when scope is bound to orgA.
     await expectLater(
-      oldGuard.submitAndVerify(transport: transport, envelope: env),
+      t1.dispatchCommand(
+        _createEnv(orgId: orgB, cmdId: 'cmd_cross_org', key: 'idem_cross_org_1', doc: docA),
+      ),
+      throwsA(
+        isA<ProblemDetails>()
+            .having((p) => p.status, 'status', 403)
+            .having((p) => p.code, 'code', 'aifina.auth.org_mismatch'),
+      ),
+    );
+    expect(writes, 0);
+
+    // Real 503 persists pending record atomically to disk before response loss.
+    await expectLater(
+      t1.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_persist_1', key: 'idem_persist_001', doc: docA),
+      ),
       throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 503)),
     );
-    expect(writeCalls, 1);
-    expect(oldGuard.hasPending(orgA, docAId), isTrue);
+    expect(writes, 1);
+    expect(file.existsSync(), isTrue);
 
-    // Export state and simulate switching client version (1.0.0 -> 1.1.0).
-    final persisted = oldGuard.exportJson();
+    // Reopen fresh instance on version 1.1.0 from disk.
+    final reopened = PrimaryDocHandoffGuard(
+      clientVersion: '1.1.0',
+      scope: scopeOrgAActorA,
+      store: FilePrimaryDocHandoffStore(file),
+    );
+    expect(reopened.hasPending(orgA, docAId), isTrue);
+    expect(reopened.recordFor(orgA, docAId)?.originClientVersion, '1.0.0');
+
+    // No leakage across org, actor, or databaseId.
+    expect(reopened.recordFor(orgB, docAId, scope: scopeOrgBActorA), isNull);
+    expect(reopened.recordFor(orgA, docAId, scope: scopeOrgAActorB), isNull);
+    expect(reopened.recordFor(orgA, docAId, scope: scopeOrgADb2), isNull);
+
+    // Incompatible future format throws FormatException and leaves persisted file intact.
+    final savedBytes = file.readAsStringSync();
     expect(
       () => PrimaryDocHandoffGuard.fromJson(
         jsonEncode(<String, Object?>{'formatVersion': 'aifina.primary_handoff/v99'}),
@@ -528,348 +863,315 @@ void main() {
       ),
       throwsFormatException,
     );
-
-    final upgradedGuard = PrimaryDocHandoffGuard.fromJson(persisted, clientVersion: '1.1.0');
-    expect(upgradedGuard.recordFor(orgB, docAId), isNull); // Org isolation!
-
-    // Second write BEFORE reconciliation MUST be rejected without hitting transport.
-    await expectLater(
-      upgradedGuard.submitAndVerify(transport: transport, envelope: env),
-      throwsA(
-        isA<ProblemDetails>().having(
-          (p) => p.code,
-          'code',
-          'aifina.client.primary_doc_pending_outcome',
-        ),
-      ),
-    );
-    expect(writeCalls, 1);
-
-    // 404 during reconcile does NOT release lock or trigger a second write.
-    await expectLater(
-      upgradedGuard.reconcile(transport: transport, orgId: orgA, docId: docAId),
-      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 404)),
-    );
-    expect(upgradedGuard.hasPending(orgA, docAId), isTrue);
-    expect(writeCalls, 1);
-
-    // Once primary doc becomes readable, reconcile confirms exact rows/currency/total with 0 writes.
-    readUnavailable = false;
-    final reconciled = await upgradedGuard.reconcile(
-      transport: transport,
-      orgId: orgA,
-      docId: docAId,
-    );
-    expect(reconciled.status, PrimaryDocHandoffStatus.confirmed);
-    expect(reconciled.originClientVersion, '1.0.0');
-    expect(reconciled.reconciledByClientVersion, '1.1.0');
-    expect(reconciled.snapshot.gross.minorString, '34050');
-    expect(reconciled.snapshot.currency, 'RUB');
-    expect(writeCalls, 1);
-    expect(readCalls, 2);
+    expect(file.readAsStringSync(), savedBytes);
   });
 
-  test('mismatch_halts_new_writes_for_org_without_leaking_to_other_org', () async {
+  test('T15-07: O7 -> O20 two docs, b2-in-A rejected, restart recovery via B38 proof, 1 effect, rollback', () async {
+    final tmpDir = Directory.systemTemp.createTempSync('aifina_t15_o20_');
+    addTearDown(() => tmpDir.deleteSync(recursive: true));
+    final file = File('${tmpDir.path}/o20_handoff.json');
+
+    final serverDocs = <String, Map<String, Object?>>{};
+    final serverReceipts = <String, String>{};
+    int businessEffectsA = 0;
     int writeCalls = 0;
-    final docA = _primaryDoc(
-      docId: docAId,
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '24050',
-    );
-    final tamperedReadBack = _primaryDoc(
+    bool dropNextCreateResponse = false;
+
+    final docAInitial = _primaryDoc(
       docId: docAId,
       line1Id: lineA1,
       line1Minor: '10000',
       line2Id: lineA2,
       line2Minor: '24000',
     );
-
-    final transport = HttpWsTransport(
-      baseUri: Uri.parse('https://cloud.aifina.local'),
-      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
-        if (method == 'POST') {
-          writeCalls++;
-          final doc = (jsonDecode(bodyJson!) as Map<String, Object?>)['document']!
-              as Map<String, Object?>;
-          final id = (doc['header']! as Map<String, Object?>)['id']! as String;
-          return (
-            statusCode: 201,
-            body: <String, Object?>{
-              'data': <String, Object?>{'aggregateId': id},
-              'meta': <String, Object?>{'cmdReceiptId': 'cmd_rcpt_mismatch', 'idempotencyReplayed': false},
-            },
-          );
-        }
-        return (statusCode: 200, body: <String, Object?>{'data': tamperedReadBack});
-      },
+    final docBInitial = _primaryDoc(
+      docId: docBId,
+      line1Id: lineB1,
+      line1Minor: '700',
+      line2Id: lineB2,
+      line2Minor: '800',
     );
-    addTearDown(transport.dispose);
-
-    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
-    final res = await guard.submitAndVerify(
-      transport: transport,
-      envelope: _createEnv(
-        orgId: orgA,
-        cmdId: 'cmd_mismatch_a',
-        key: 'idem_mismatch_a',
-        doc: docA,
-      ),
-    );
-    expect(res.status, PrimaryDocHandoffStatus.mismatchHalted);
-    expect(res.mismatches, isNotEmpty);
-    expect(guard.writesHaltedForOrg(orgA), isTrue);
-    expect(guard.writesHaltedForOrg(orgB), isFalse);
-
-    // Further writes in orgA are halted (0 network calls).
-    final before = writeCalls;
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(
-          orgId: orgA,
-          cmdId: 'cmd_blocked_after_mismatch',
-          key: 'idem_blocked_after_mismatch',
-          doc: _primaryDoc(
-            docId: docBId,
-            line1Id: lineB1,
-            line1Minor: '700',
-            line2Id: lineB2,
-            line2Minor: '900',
-          ),
-        ),
-      ),
-      throwsA(
-        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.client.primary_doc_write_halted'),
-      ),
-    );
-    expect(writeCalls, before);
-
-    // orgB is isolated from orgA's halt state.
-    expect(guard.isHaltedFor(orgB, docBId), isFalse);
-  });
-
-  test('definitive_422_releases_for_new_key_and_403_keeps_pending_without_leak', () async {
-    int mode = 422;
-    int writes = 0;
-    final docA = _primaryDoc(
+    final docAUpdated = _primaryDoc(
       docId: docAId,
       line1Id: lineA1,
       line1Minor: '10000',
       line2Id: lineA2,
       line2Minor: '24050',
     );
-    final docAFixed = _primaryDoc(
+    final docBUpdated = _primaryDoc(
+      docId: docBId,
+      line1Id: lineB1,
+      line1Minor: '700',
+      line2Id: lineB2,
+      line2Minor: '900',
+    );
+
+    HttpWsTransport makeServerTransport(PrimaryDocHandoffGuard guard) => HttpWsTransport(
+          baseUri: Uri.parse('https://cloud.aifina.local'),
+          handoffGuard: guard,
+          httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+            if (method == 'POST' && uri.path == '/api/v1/docs/primary') {
+              writeCalls++;
+              final parsed = jsonDecode(bodyJson!) as Map<String, Object?>;
+              final key = headers['Idempotency-Key']!;
+              final doc = parsed['document']! as Map<String, Object?>;
+              final id = (doc['header']! as Map<String, Object?>)['id']! as String;
+              // Simulate server rejecting foreign line b2 inside doc A.
+              final lineIds = (doc['lines']! as List<Object?>)
+                  .map((l) => (l! as Map<String, Object?>)['id']! as String)
+                  .toSet();
+              if (id == docAId && lineIds.contains(lineB2)) {
+                return (
+                  statusCode: 422,
+                  body: <String, Object?>{
+                    'code': 'aifina.validation.invalid_payload',
+                    'retryable': false,
+                    'detail': 'line $lineB2 belongs to another document',
+                  },
+                );
+              }
+              if (!serverReceipts.containsKey(key)) {
+                serverDocs[id] = doc;
+                serverReceipts[key] = 'cmd_rcpt_$key';
+                if (id == docAId) businessEffectsA++;
+              }
+              if (dropNextCreateResponse) {
+                dropNextCreateResponse = false;
+                return (
+                  statusCode: 503,
+                  body: <String, Object?>{
+                    'code': 'axioma.storage.busy',
+                    'retryable': true,
+                    'detail': 'response lost after commit',
+                  },
+                );
+              }
+              return (
+                statusCode: 201,
+                body: <String, Object?>{
+                  'data': <String, Object?>{
+                    'aggregateId': id,
+                    'orgId': orgA,
+                    'requestDigest': _independentRequestDigest('docs.create_primary', orgA, key, parsed),
+                  },
+                  'meta': <String, Object?>{
+                    'cmdReceiptId': serverReceipts[key],
+                    'idempotencyReplayed': false,
+                  },
+                },
+              );
+            }
+            if (method == 'GET' && uri.path.startsWith('/api/v1/docs/primary/')) {
+              final id = Uri.decodeComponent(uri.pathSegments.last);
+              final doc = serverDocs[id];
+              if (doc == null) {
+                return (statusCode: 404, body: <String, Object?>{'code': 'aifina.resource.not_found'});
+              }
+              return (statusCode: 200, body: <String, Object?>{'data': doc});
+            }
+            return (
+              statusCode: 200,
+              body: <String, Object?>{
+                'cmdReceiptId': 'cmd_legacy_other',
+                'aggregateId': 'doc_other',
+                'newVersion': 1,
+                'idempotencyReplayed': false,
+                'committedAtUtcMs': 1796550000000,
+              },
+            );
+          },
+        );
+
+    final g1 = PrimaryDocHandoffGuard(
+      clientVersion: '1.0.0',
+      scope: scopeOrgAActorA,
+      store: FilePrimaryDocHandoffStore(file),
+    );
+    final t1 = makeServerTransport(g1);
+    addTearDown(t1.dispose);
+
+    // Initial O7 state: A=34000, B=1500.
+    expect(
+      (await g1.submitAndVerify(
+        transport: t1,
+        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_a0', key: 'idem_a_init_0001', doc: docAInitial),
+      ))
+          .snapshot
+          ?.gross
+          .minorString,
+      '34000',
+    );
+    expect(
+      (await g1.submitAndVerify(
+        transport: t1,
+        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_b0', key: 'idem_b_init_0001', doc: docBInitial),
+      ))
+          .snapshot
+          ?.gross
+          .minorString,
+      '1500',
+    );
+
+    // Substituting b2 into A MUST be rejected without mutating A.
+    final docAWithB2 = _primaryDoc(
       docId: docAId,
       line1Id: lineA1,
       line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '24100',
+      line2Id: lineB2,
+      line2Minor: '800',
     );
-
-    final transport = HttpWsTransport(
-      baseUri: Uri.parse('https://cloud.aifina.local'),
-      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
-        if (method == 'POST') {
-          writes++;
-          if (mode == 422) {
-            return (
-              statusCode: 422,
-              body: <String, Object?>{
-                'code': 'aifina.validation.invalid_payload',
-                'retryable': false,
-                'detail': 'bad period',
-              },
-            );
-          }
-          if (mode == 403) {
-            return (
-              statusCode: 403,
-              body: <String, Object?>{
-                'code': 'aifina.auth.permission_denied',
-                'retryable': false,
-                'detail': 'revoked',
-              },
-            );
-          }
-          return (
-            statusCode: 201,
-            body: <String, Object?>{
-              'data': <String, Object?>{'aggregateId': docAId},
-              'meta': <String, Object?>{'cmdReceiptId': 'cmd_fixed_ok', 'idempotencyReplayed': false},
-            },
-          );
-        }
-        if (mode == 403) {
-          return (
-            statusCode: 403,
-            body: <String, Object?>{'code': 'aifina.auth.permission_denied', 'detail': 'revoked'},
-          );
-        }
-        return (statusCode: 200, body: <String, Object?>{'data': docAFixed});
-      },
-    );
-    addTearDown(transport.dispose);
-
-    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
     await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_422', key: 'idem_422', doc: docA),
+      g1.submitAndVerify(
+        transport: t1,
+        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_b2_in_a', key: 'idem_b2_in_a_001', doc: docAWithB2),
       ),
       throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 422)),
     );
-    expect(guard.recordFor(orgA, docAId)?.status, PrimaryDocHandoffStatus.definitivelyRejected);
+    expect(((serverDocs[docAId]!['header']! as Map<String, Object?>)['totals']!
+            as Map<String, Object?>)['gross'],
+        <String, Object?>{'minor': '34000', 'currency': 'RUB'});
 
-    // Reusing the SAME key with a DIFFERENT payload after 422 is rejected client-side.
+    // Update B to 1600 normally.
+    final bUpdatedRec = await g1.submitAndVerify(
+      transport: t1,
+      envelope: _createEnv(orgId: orgA, cmdId: 'cmd_b1', key: 'idem_b_upd_00001', doc: docBUpdated),
+    );
+    expect(bUpdatedRec.status, PrimaryDocHandoffStatus.confirmed);
+    expect(bUpdatedRec.snapshot?.gross.minorString, '1600');
+
+    // Update A to 34050 and lose response AFTER server commits!
+    dropNextCreateResponse = true;
+    const keyAUpdated = 'idem_a_upd_00001';
+    final aUpdPayload = _createPayload(docAUpdated);
+    final writesBeforeDrop = writeCalls;
     await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_422_reuse', key: 'idem_422', doc: docAFixed),
+      g1.submitAndVerify(
+        transport: t1,
+        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_a1', key: keyAUpdated, doc: docAUpdated),
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 503)),
+    );
+    expect(writeCalls, writesBeforeDrop + 1);
+    expect(businessEffectsA, 2); // initial A + updated A (exactly 1 effect for update!)
+
+    // Close v1.0.0 client, reopen v1.1.0 client from persisted file.
+    final g2 = PrimaryDocHandoffGuard(
+      clientVersion: '1.1.0',
+      scope: scopeOrgAActorA,
+      store: FilePrimaryDocHandoffStore(file),
+    );
+    final t2 = makeServerTransport(g2);
+    addTearDown(t2.dispose);
+
+    // Before reconciliation: 0 second commands allowed!
+    await expectLater(
+      t2.dispatchCommand(
+        _createEnv(orgId: orgA, cmdId: 'cmd_a1_dup', key: keyAUpdated, doc: docAUpdated),
       ),
       throwsA(
-        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.idempotency.payload_mismatch'),
+        isA<ProblemDetails>()
+            .having((p) => p.code, 'code', 'aifina.client.primary_doc_pending_outcome'),
       ),
     );
-    expect(writes, 1);
+    expect(writeCalls, writesBeforeDrop + 1);
 
-    // New key with fixed payload hits server; if 403 occurs, stays pendingUnknown.
-    mode = 403;
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_403', key: 'idem_403', doc: docAFixed),
-      ),
-      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 403)),
-    );
-    expect(guard.hasPending(orgA, docAId), isTrue);
-    expect(guard.recordFor(orgB, docAId), isNull);
-
-    // Reconcile under revoked role also fails 403 without clearing pending or writing.
-    final writesBefore403Read = writes;
-    await expectLater(
-      guard.reconcile(transport: transport, orgId: orgA, docId: docAId),
-      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 403)),
-    );
-    expect(guard.hasPending(orgA, docAId), isTrue);
-    expect(writes, writesBefore403Read);
-
-    // After role restored, read-only reconcile completes without a second write.
-    mode = 200;
-    final done = await guard.reconcile(transport: transport, orgId: orgA, docId: docAId);
-    expect(done.status, PrimaryDocHandoffStatus.confirmed);
-    expect(writes, writesBefore403Read);
-  });
-
-  test('compatibility_legacy_flat_receipt_and_raw_primary_doc_on_same_client', () async {
-    final docA = _primaryDoc(
+    // Reconcile using B38 action-result proof + independent read-back.
+    final reconciled = await g2.reconcile(
+      transport: t2,
+      orgId: orgA,
       docId: docAId,
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '24050',
-    );
-    final paths = <String>[];
-    final transport = HttpWsTransport(
-      baseUri: Uri.parse('https://cloud.aifina.local'),
-      httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
-        paths.add('$method ${uri.path}');
-        if (uri.path == '/api/v1/docs/primary' && method == 'POST') {
-          return (
-            statusCode: 200,
-            body: <String, Object?>{
-              'cmdReceiptId': 'cmd_legacy_flat',
-              'aggregateId': docAId,
-              'newVersion': 1,
-              'idempotencyReplayed': false,
-              'committedAtUtcMs': 1796550000000,
-            },
-          );
-        }
-        if (uri.path == '/api/v1/docs/primary/$docAId' && method == 'GET') {
-          return (statusCode: 200, body: docA);
-        }
-        return (
-          statusCode: 200,
-          body: <String, Object?>{
-            'cmdReceiptId': 'cmd_other',
-            'aggregateId': 'doc_other',
-            'newVersion': 1,
-            'idempotencyReplayed': false,
-            'committedAtUtcMs': 1796550000000,
-          },
-        );
+      actionResultProof: <String, Object?>{
+        'orgId': orgA,
+        'attemptKey': keyAUpdated,
+        'objectId': docAId,
+        'receiptId': serverReceipts[keyAUpdated],
+        'result': 'committed',
+        'effects': 1,
+        'intentDigest': _independentIntentDigest(aUpdPayload),
       },
     );
-    addTearDown(transport.dispose);
+    expect(reconciled.status, PrimaryDocHandoffStatus.confirmed);
+    expect(reconciled.originClientVersion, '1.0.0');
+    expect(reconciled.reconciledByClientVersion, '1.1.0');
+    expect(reconciled.cmdReceiptId, serverReceipts[keyAUpdated]);
+    expect(reconciled.snapshot?.gross.minorString, '34050');
+    expect(reconciled.snapshot?.lines.keys, unorderedEquals(<String>[lineA1, lineA2]));
 
-    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
-    final rec = await guard.submitAndVerify(
-      transport: transport,
-      envelope: _createEnv(orgId: orgA, cmdId: 'cmd_legacy', key: 'idem_legacy', doc: docA),
+    // Independent read-back confirms both documents' final state and 1 effect for A update.
+    expect(
+      ((await t2.readPrimaryDoc(docAId))['header']! as Map<String, Object?>)['totals'],
+      <String, Object?>{
+        'net': <String, Object?>{'minor': '34050', 'currency': 'RUB'},
+        'vat': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+        'gross': <String, Object?>{'minor': '34050', 'currency': 'RUB'},
+      },
     );
-    expect(rec.status, PrimaryDocHandoffStatus.confirmed);
-    expect(rec.cmdReceiptId, 'cmd_legacy_flat');
-    expect(rec.confirmedVersion, 1);
+    expect(
+      ((await t2.readPrimaryDoc(docBId))['header']! as Map<String, Object?>)['totals'],
+      <String, Object?>{
+        'net': <String, Object?>{'minor': '1600', 'currency': 'RUB'},
+        'vat': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+        'gross': <String, Object?>{'minor': '1600', 'currency': 'RUB'},
+      },
+    );
+    expect(businessEffectsA, 2);
+    expect(writeCalls, writesBeforeDrop + 1);
 
-    // Non-primary commands keep the existing legacy route unchanged.
-    await transport.dispatchCommand(
+    // Rollback check: legacy v1 persisted payload loads as requiring reconciliation (no silent confirm).
+    final legacyV1 = jsonEncode(<String, Object?>{
+      'formatVersion': 'aifina.primary_handoff/v1',
+      'haltedOrgs': const <String>[],
+      'records': <Object?>[
+        <String, Object?>{
+          'orgId': orgA,
+          'documentId': docAId,
+          'cmdId': 'cmd_legacy_v1',
+          'idempotencyKey': 'idem_legacy_v1_1',
+          'status': 'pendingUnknown',
+          'snapshot': reconciled.snapshot!.toJson(),
+          'originClientVersion': '0.9.0',
+        },
+      ],
+    });
+    final rolled = PrimaryDocHandoffGuard.fromJson(legacyV1, clientVersion: '1.0.0');
+    final rolledRec = rolled.recordFor(orgA, docAId);
+    expect(rolledRec?.requiresReconciliation, isTrue);
+    expect(rolledRec?.verifiedBinding, isFalse);
+
+    // Non-primary commands keep legacy path on the same client.
+    final otherReceipt = await t2.dispatchCommand(
       const CommandEnvelope(
         cmdId: 'cmd_other',
-        idempotencyKey: 'idem_other',
+        idempotencyKey: 'idem_other_00001',
         orgId: orgA,
         commandType: 'ledger.post_manual_memo',
         payloadJcs: '{}',
       ),
     );
-    expect(paths, <String>[
-      'POST /api/v1/docs/primary',
-      'GET /api/v1/docs/primary/$docAId',
-      'POST /api/v1/commands/ledger.post_manual_memo',
-    ]);
-  });
-
-  test('frb_native_transport_validates_primary_doc_and_halts_on_wrong_aggregate_id', () async {
-    final fake = _FakePrimaryInvoker();
-    final transport = FrbNativeTransport(fake);
-    final docA = _primaryDoc(
-      docId: docAId,
-      line1Id: lineA1,
-      line1Minor: '10000',
-      line2Id: lineA2,
-      line2Minor: '24050',
-    );
-    final guard = PrimaryDocHandoffGuard(clientVersion: '1.0.0');
-
-    // Wrong aggregateId from host MUST halt new writes immediately.
-    fake.overrideAggregateId = docBId;
-    await expectLater(
-      guard.submitAndVerify(
-        transport: transport,
-        envelope: _createEnv(orgId: orgA, cmdId: 'cmd_nat_bad', key: 'idem_nat_bad', doc: docA),
-      ),
-      throwsA(
-        isA<ProblemDetails>().having((p) => p.code, 'code', 'aifina.client.primary_doc_mismatch'),
-      ),
-    );
-    expect(guard.writesHaltedForOrg(orgA), isTrue);
-    expect(guard.recordFor(orgA, docAId)?.status, PrimaryDocHandoffStatus.mismatchHalted);
+    expect(otherReceipt.cmdReceiptId, 'cmd_legacy_other');
   });
 }
 
 final class _FakePrimaryInvoker implements NativeRustBridgeInvoker {
-  String overrideAggregateId = '';
+  int dispatchCalls = 0;
+  ProblemDetails? nextError;
 
   @override
-  Future<Map<String, Object?>> dispatchCommand(Map<String, Object?> envelopeJson) async =>
-      <String, Object?>{
-        'cmdReceiptId': 'cmd_native_rcpt',
-        'aggregateId': overrideAggregateId,
-        'newVersion': 1,
-        'idempotencyReplayed': false,
-        'committedAtUtcMs': 1796550000000,
-      };
+  Future<Map<String, Object?>> dispatchCommand(Map<String, Object?> envelopeJson) async {
+    dispatchCalls++;
+    final err = nextError;
+    if (err != null) {
+      nextError = null;
+      throw err;
+    }
+    return <String, Object?>{
+      'cmdReceiptId': 'cmd_native_rcpt',
+      'aggregateId': '',
+      'newVersion': 1,
+      'idempotencyReplayed': false,
+      'committedAtUtcMs': 1796550000000,
+    };
+  }
 
   @override
   Future<Map<String, Object?>> fetchUiSchemaV2(String schemaId) async =>

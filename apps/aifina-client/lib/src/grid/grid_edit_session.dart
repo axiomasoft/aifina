@@ -586,10 +586,13 @@ GridPasteValidation validatePasteRange(
     final normRow = <String>[];
     for (var c = 0; c < matrix[r].length; c++) {
       final rawCell = matrix[r][c];
-      final cleaned = rawCell.trim().replaceFirstMapped(
-        RegExp(r'^"([^"]*)"$'),
-        (m) => m.group(1)!,
-      );
+      final cleaned = rawCell
+          .trim()
+          .replaceFirstMapped(
+            RegExp(r'^"([^"]*)"$'),
+            (m) => m.group(1)!,
+          )
+          .replaceAll('\u2212', '-');
       final reason = _validateDecimalCell(cleaned, scale);
       if (reason != null) {
         errors.add(

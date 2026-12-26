@@ -166,15 +166,20 @@ class HttpPersonaTransport
 
   @override
   Future<PersonaJson> postDraft(PersonaJson d) async {
-    final result = await request(
-      'docs/primary/${Uri.encodeComponent(d['id'] as String)}/post',
-      body: {'expectedDraftRevision': d['revision'], 'resources': d['resources']},
-      key: d['idempotencyKey'] as String,
+    final ack = await host.dispatchCommand(
+      CommandEnvelope(
+        cmdId: (d['cmdId'] as String?) ?? (d['idempotencyKey'] as String),
+        orgId: (d['orgId'] as String?) ?? host.activeScope?.orgId ?? '',
+        idempotencyKey: d['idempotencyKey'] as String,
+        commandType: _primaryPostCmd,
+        payloadJcs: _formJson(<String, Object?>{
+          'docId': d['id'],
+          'expectedDraftRevision': d['revision'],
+          'resources': d['resources'],
+        }),
+      ),
     );
-    return {
-      'cmdReceiptId': (result['meta'] as PersonaJson)['cmdReceiptId'],
-      'aggregateId': (result['data'] as PersonaJson)['aggregateId'],
-    };
+    return {'cmdReceiptId': ack.cmdReceiptId, 'aggregateId': ack.aggregateId};
   }
 
   @override
