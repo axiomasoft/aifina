@@ -72,7 +72,7 @@ fn setup() -> Result<(Connection, TenantCtx, PaymentId, PrefixedUlid), Err> {
 
 fn counts(conn: &Connection) -> Result<(i64, i64, i64, i64), Err> {
     Ok(conn.query_row(
-        "SELECT (SELECT count(*) FROM bnk_sync_job WHERE request_key NOT LIKE 'tx_src:%'),
+        "SELECT (SELECT count(*) FROM bnk_sync_job),
                 (SELECT count(*) FROM bnk_statement_import),
                 (SELECT count(*) FROM bnk_statement_tx),
                 (SELECT count(*) FROM bnk_daily_balance)",
@@ -399,7 +399,7 @@ async fn z111_crash_recovery_reopen_dispatch_stop_and_legacy_done() -> TestResul
             Some(2)
         );
         let counts_in_tx: (i64, i64, i64, i64) = tx3.query_row(
-            "SELECT (SELECT count(*) FROM bnk_sync_job WHERE request_key NOT LIKE 'tx_src:%'),
+            "SELECT (SELECT count(*) FROM bnk_sync_job),
                     (SELECT count(*) FROM bnk_statement_import),
                     (SELECT count(*) FROM bnk_statement_tx),
                     (SELECT count(*) FROM bnk_daily_balance)",

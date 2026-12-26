@@ -39,6 +39,8 @@ pub enum ReconciliationStatus {
     GlGap,
     /// Both turnover arithmetic and bank-to-GL balances diverge.
     BothGaps,
+    /// Incoming statement source version is older than the last confirmed version.
+    StaleReplay,
 }
 
 /// Snapshot of the last verified opening/closing balance pair and its source version.
@@ -179,11 +181,21 @@ impl DailyBalanceReconciler {
     pub fn assess_day(input: DayAssessmentInput) -> Result<DailyReconciliationReport, MoneyError> {
         let previous_reconciled_date = input.previous_confirmed.map(|p| p.date);
         let last_confirmed_version = input.previous_confirmed.map_or(0, |p| p.source_version);
+        let is_stale =
+            !Self::guard_replay_version(input.previous_confirmed.as_ref(), input.source_version);
         let Some([opening, closing]) = input.pair else {
             return Ok(DailyReconciliationReport {
                 date: input.date,
-                status: ReconciliationStatus::MissingPair,
-                reason_code: "MISSING_BALANCE_PAIR",
+                status: if is_stale {
+                    ReconciliationStatus::StaleReplay
+                } else {
+                    ReconciliationStatus::MissingPair
+                },
+                reason_code: if is_stale {
+                    "STALE_REPLAY_IGNORED"
+                } else {
+                    "MISSING_BALANCE_PAIR"
+                },
                 movement_variance: None,
                 gl_variance: None,
                 confident_forecast_allowed: false,
@@ -200,9 +212,33 @@ impl DailyBalanceReconciler {
             closing,
             input.gl_closing,
         )?;
+        if is_stale {
+            return Ok(DailyReconciliationReport {
+                date: input.date,
+                status: ReconciliationStatus::StaleReplay,
+                reason_code: "STALE_REPLAY_IGNORED",
+                movement_variance: Some(balance.movement_variance),
+                gl_variance: Some(balance.gl_variance),
+                confident_forecast_allowed: false,
+                previous_reconciled_date,
+                last_confirmed_pair: input.previous_confirmed,
+                continuity_gap: None,
+                last_confirmed_version,
+            });
+        }
+        let mut skipped_date = false;
         let continuity_gap = input.previous_confirmed.and_then(|prev| {
-            let adjacent = prev.date.checked_add_days(1).ok() == Some(input.date);
-            (adjacent && prev.closing != opening).then_some(AdjacentGap {
+            let next_expected = prev.date.checked_add_days(1).ok()?;
+            if next_expected < input.date {
+                skipped_date = true;
+                return Some(AdjacentGap {
+                    prev_date: prev.date,
+                    prev_closing: prev.closing,
+                    curr_date: input.date,
+                    curr_opening: opening,
+                });
+            }
+            (next_expected == input.date && prev.closing != opening).then_some(AdjacentGap {
                 prev_date: prev.date,
                 prev_closing: prev.closing,
                 curr_date: input.date,
@@ -227,7 +263,11 @@ impl DailyBalanceReconciler {
             return Ok(DailyReconciliationReport {
                 date: input.date,
                 status: ReconciliationStatus::ContinuityGap,
-                reason_code: "ADJACENT_DAY_GAP",
+                reason_code: if skipped_date {
+                    "DATE_GAP_MISSING_PAIR"
+                } else {
+                    "ADJACENT_DAY_GAP"
+                },
                 movement_variance: Some(balance.movement_variance),
                 gl_variance: Some(balance.gl_variance),
                 confident_forecast_allowed: false,

@@ -717,5 +717,37 @@ async fn attempt_history_z108_z111_before_apply_and_z119_recovery_timing() -> Te
     assert!(elapsed.as_secs() < 5, "recovery exceeded 5s: {elapsed:?}");
     assert_eq!(recovered.movements.len(), 2);
     assert_eq!(recovered.counts.unwrap().added, 2);
+
+    // B29A-01: Reading by the original pre-apply job's attemptId after accept_selection
+    // must resolve to the accepted receipt (AFTER_APPLY / ACCEPTED), not stale BEFORE_APPLY.
+    let mut after_req = req;
+    after_req.intent_key = "intent-z111-pull".into();
+    after_req.source_sha256 = "4".repeat(64);
+    after_req.expected_preview_version = 1;
+    let accepted_after = {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut db = Db::new(&tx, &f);
+        let rec = accept_selection(db.tx(), &f.ctx, &after_req).await?;
+        tx.commit()?;
+        rec
+    };
+    let by_old_attempt_id: AttemptHistoryView = {
+        let tx = conn.transaction()?;
+        let mut db = Db::new(&tx, &f);
+        let raw = storage::query(
+            db.tx(),
+            &f.ctx,
+            READ_ATTEMPT_QUERY,
+            &json!({"attemptId": job_id}).to_string(),
+        )
+        .await?;
+        serde_json::from_str(&raw)?
+    };
+    assert_eq!(by_old_attempt_id.stage, "AFTER_APPLY");
+    assert_eq!(by_old_attempt_id.status, "ACCEPTED");
+    assert_eq!(
+        by_old_attempt_id.attempt_id,
+        accepted_after.receipt_id.as_str()
+    );
     Ok(())
 }

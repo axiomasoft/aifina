@@ -7,7 +7,7 @@
 //! snapshot_version, filter)` and fail closed on any drift.
 use super::rows;
 use crate::engines::bank::storage::{encode, invalid, optional_row};
-use aifina_core::{DateRange, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{DateRange, PrefixedUlid, ProblemDetails, TenantCtx, jcs_sha256_hex};
 use aifina_ports::RawBankStatementEntry;
 use aifina_tax::ports::TaxStorePort;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 /// CQRS query key for scoped movement history with source provenance.
 pub(crate) const MOVEMENT_HISTORY_QUERY: &str = "bank.statements.movements";
 
-const TX_SRC_PREFIX: &str = "tx_src:";
 const TX_SRC_KIND: &str = "STATEMENT_MOVEMENT_SOURCES";
 const DEFAULT_PAGE_LIMIT: usize = 50;
 const MAX_PAGE_LIMIT: usize = 200;
@@ -83,10 +82,6 @@ struct MovementSourceList {
     sources: Vec<MovementSourceRef>,
 }
 
-fn tx_src_key(tx_id: &PrefixedUlid) -> String {
-    format!("{TX_SRC_PREFIX}{tx_id}")
-}
-
 async fn load_source_list(
     db: &mut impl TaxStorePort,
     org: &str,
@@ -94,15 +89,15 @@ async fn load_source_list(
 ) -> Result<Option<MovementSourceList>, ProblemDetails> {
     let Some(row) = optional_row(
         db,
-        "SELECT request_jcs FROM bnk_sync_job WHERE org_id=$1 AND request_key=$2 AND job_kind='STATEMENT'",
-        vec![org.into(), tx_src_key(tx_id).into()],
+        "SELECT sources_jcs FROM bnk_statement_tx_source WHERE org_id=$1 AND tx_id=$2",
+        vec![org.into(), tx_id.as_str().into()],
     )
     .await?
     else {
         return Ok(None);
     };
     let raw = row
-        .get("request_jcs")
+        .get("sources_jcs")
         .ok_or_else(|| invalid("movement sources"))?;
     let list: MovementSourceList = serde_json::from_str(raw).map_err(invalid)?;
     if list.record_kind != TX_SRC_KIND {
@@ -111,16 +106,14 @@ async fn load_source_list(
     Ok(Some(list))
 }
 
-/// Append a source reference to `tx_id` idempotently without mutating the movement.
+/// Append a source reference to `tx_id` idempotently outside `bnk_sync_job` and `bnk_statement_tx`.
 pub(crate) async fn append_source(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
-    connection_id: &str,
     tx_id: &PrefixedUlid,
     source: MovementSourceRef,
 ) -> Result<(), ProblemDetails> {
     let org = ctx.org_id.as_str();
-    let key = tx_src_key(tx_id);
     if let Some(mut existing) = load_source_list(db, org, tx_id).await? {
         let dup = existing
             .sources
@@ -135,9 +128,10 @@ pub(crate) async fn append_source(
             .checked_add(1)
             .ok_or_else(|| invalid("source revision overflow"))?;
         let raw = encode(&existing)?;
+        let rev = i64::try_from(existing.revision).map_err(invalid)?;
         db.execute(
-            "UPDATE bnk_sync_job SET request_jcs=$1 WHERE org_id=$2 AND request_key=$3 AND job_kind='STATEMENT'",
-            vec![raw.into(), org.into(), key.into()],
+            "UPDATE bnk_statement_tx_source SET revision=$1, sources_jcs=$2 WHERE org_id=$3 AND tx_id=$4",
+            vec![rev.into(), raw.into(), org.into(), tx_id.as_str().into()],
         )
         .await?;
         return Ok(());
@@ -150,15 +144,9 @@ pub(crate) async fn append_source(
     };
     let raw = encode(&list)?;
     db.execute(
-        "INSERT INTO bnk_sync_job (org_id,id,connection_id,request_key,job_kind,request_jcs,state)
-         VALUES ($1,$2,$3,$4,'STATEMENT',$5,'DONE')",
-        vec![
-            org.into(),
-            PaymentId::generate().as_str().into(),
-            connection_id.into(),
-            key.into(),
-            raw.into(),
-        ],
+        "INSERT INTO bnk_statement_tx_source (org_id, tx_id, revision, sources_jcs)
+         VALUES ($1, $2, 1, $3)",
+        vec![org.into(), tx_id.as_str().into(), raw.into()],
     )
     .await?;
     Ok(())

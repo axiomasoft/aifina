@@ -39,12 +39,20 @@ pub fn migrate(conn: &Connection) -> Result<(), SqliteOpenError> {
     crate::treasury::upgrade_acquiring(conn).map_err(backend)?;
     payment_upgrade::rebuild(conn)?;
     sql.push_str(crate::treasury::MIGRATION);
-    // Forward migration kept outside the published bank.sql baseline artifact.
+    // Forward migrations kept outside the published bank.sql baseline artifact.
     sql.push_str(
         "CREATE TABLE IF NOT EXISTS bnk_draft_handoff_state (
     org_id TEXT PRIMARY KEY COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
     state_jcs TEXT NOT NULL COLLATE BINARY CHECK (json_valid(state_jcs) = 1),
     FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+) STRICT;
+CREATE TABLE IF NOT EXISTS bnk_statement_tx_source (
+    org_id TEXT NOT NULL COLLATE BINARY CHECK (length(org_id) BETWEEN 30 AND 31),
+    tx_id TEXT NOT NULL COLLATE BINARY CHECK (length(tx_id) BETWEEN 30 AND 31),
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    sources_jcs TEXT NOT NULL COLLATE BINARY CHECK (json_valid(sources_jcs) = 1),
+    PRIMARY KEY (org_id, tx_id),
+    FOREIGN KEY (org_id, tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT
 ) STRICT;\n",
     );
     conn.execute_batch(&sql).map_err(backend)?;

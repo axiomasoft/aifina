@@ -512,7 +512,6 @@ pub(crate) async fn accept_selection_with_hook(
                 super::lineage::append_source(
                     db,
                     ctx,
-                    req.connection_id.as_str(),
                     tx_id,
                     super::lineage::MovementSourceRef::from_entry(
                         "FILE",

@@ -319,33 +319,23 @@ async fn merge(
         }
     }
     let source_kind = if incremental { "API_POLL" } else { "FILE" };
-    let conn_id = crate::engines::bank::storage::optional_row(
-        db,
-        "SELECT connection_id FROM bnk_account WHERE org_id=$1 AND id=$2",
-        vec![org.into(), id.into()],
-    )
-    .await?
-    .and_then(|mut r| r.remove("connection_id"));
-    if let Some(conn_id) = conn_id.as_deref() {
-        for (idx, (e, tx_id)) in batch.entries.iter().zip(resolved_ids).enumerate() {
-            let is_replay = prior_by_id.contains_key(tx_id);
-            let line_index = u32::try_from(idx).map_err(invalid)?;
-            lineage::append_source(
-                db,
-                ctx,
-                conn_id,
-                tx_id,
-                lineage::MovementSourceRef::from_entry(
-                    source_kind,
-                    receipt.as_str(),
-                    &digest,
-                    line_index,
-                    e,
-                    is_replay,
-                ),
-            )
-            .await?;
-        }
+    for (idx, (e, tx_id)) in batch.entries.iter().zip(resolved_ids).enumerate() {
+        let is_replay = prior_by_id.contains_key(tx_id);
+        let line_index = u32::try_from(idx).map_err(invalid)?;
+        lineage::append_source(
+            db,
+            ctx,
+            tx_id,
+            lineage::MovementSourceRef::from_entry(
+                source_kind,
+                receipt.as_str(),
+                &digest,
+                line_index,
+                e,
+                is_replay,
+            ),
+        )
+        .await?;
     }
     for (e, tx_id) in batch.entries.iter().zip(resolved_ids) {
         if e.status == aifina_ports::BankStatementEntryStatus::PostedSettled && !e.is_credit {

@@ -493,6 +493,21 @@ async fn load_attempt(
     {
         return Ok(Some(LoadedAttempt::Accepted(Box::new(receipt))));
     }
+    if !req_key.starts_with("accept:")
+        && let Some(accepted) = optional_row(
+            db,
+            "SELECT request_jcs FROM bnk_sync_job WHERE org_id=$1 AND request_key=$2 AND job_kind='STATEMENT'",
+            vec![org.into(), accept_key(&req_key).into()],
+        )
+        .await?
+    {
+        let accepted_raw = accepted
+            .get("request_jcs")
+            .ok_or_else(|| invalid("receipt"))?;
+        return Ok(Some(LoadedAttempt::Accepted(Box::new(load_receipt_raw(
+            accepted_raw,
+        )?))));
+    }
     Ok(Some(LoadedAttempt::Job {
         id: row.get("id").cloned().ok_or_else(|| invalid("job id"))?,
         intent_key: req_key,
