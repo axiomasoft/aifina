@@ -7,6 +7,7 @@
     "generate": "openapi-typescript ../../contracts/openapi/aifina-v1.openapi.json -o node_modules/.aifina/api.d.ts",
     "dev": "vite",
     "build:embed": "vite build --config vite.embed.config.ts",
+    "build:f1-host": "vite build --config vite.f1-host.config.ts",
     "build": "vite build",
     "typecheck": "pnpm run generate && vue-tsc --noEmit && vue-tsc --noEmit --skipLibCheck false --exactOptionalPropertyTypes false",
     "lint": "eslint src",
