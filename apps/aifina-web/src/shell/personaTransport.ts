@@ -8,8 +8,12 @@ import {parseDecimalMoneyInput} from '../workbench/lineDimensions';
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 import type {ApprovalAttempt, ApprovalStatusCheckResult} from './approvalAttempts';
 import {
+  buildDayCompositionQueryString,
   buildForecastQueryString,
+  parseDayCompositionPage,
   parseForecastSnapshot,
+  type DayCompositionPage,
+  type DayCompositionQuery,
   type ForecastSnapshot,
   type ForecastSnapshotQuery,
 } from '../cockpit/cashDaySnapshot';
@@ -106,8 +110,14 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   minimum?:{day:string; balance:unknown};
   actionTargets?:{firstGap?:Record<string,unknown>; minimum?:Record<string,unknown>};
 }>; forecast?:unknown; logisticsAlert?:unknown} & AssignmentMeta;
+export type NavigationContract = {
+  screenId:string;
+  routeKey:string;
+  primary:{actionId:string; label:string; scope:string};
+  whenEmpty:string;
+};
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; actorId?:string; period?:string; freshness?:string; selectedDay?:string;
-  role?:string;
+  role?:string; permissionsVersion?:string; nextCursor?:string|null; navigation?:NavigationContract;
   capabilities?:ServerCapabilities;
   logisticsAlert?:unknown;
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
@@ -229,6 +239,7 @@ export interface PersonaTransport {
   lookupJournal?(docId:string,signal?:AbortSignal):Promise<string|null>;
   readJournalGroup?(docId:string,options?:JournalReadOptions):Promise<JournalReadResult>;
   loadForecastSnapshot?(query:ForecastSnapshotQuery,signal?:AbortSignal):Promise<ForecastSnapshot>;
+  loadDayComposition?(query:DayCompositionQuery,signal?:AbortSignal):Promise<DayCompositionPage>;
   loadLogisticsBreakdown?(query:LogisticsVarianceQuery,signal?:AbortSignal):Promise<LogisticsVarianceAlert>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
@@ -1161,6 +1172,11 @@ export const personaTransport:PersonaTransport={
     const qs=buildForecastQueryString(query);
     const raw=await request<unknown>('treasury/forecast?'+qs,undefined,undefined,signal);
     return parseForecastSnapshot(raw);
+  },
+  loadDayComposition:async (query,signal)=>{
+    const qs=buildDayCompositionQueryString(query);
+    const raw=await request<unknown>('treasury/forecast/day-composition?'+qs,undefined,undefined,signal);
+    return parseDayCompositionPage(raw);
   },
   loadLogisticsBreakdown:async (query,signal)=>{
     const raw=await request<unknown>(

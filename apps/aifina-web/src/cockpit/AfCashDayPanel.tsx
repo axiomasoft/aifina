@@ -12,6 +12,14 @@ import {
   type CashReconciliationBasis,
 } from './bankExplanation';
 
+export type CashDayCompositionStatus =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading'; readonly loadedCount: number; readonly rowCount: number | null }
+  | { readonly kind: 'partial'; readonly loadedCount: number; readonly rowCount: number; readonly items: readonly ForecastTraceEntry[]; readonly snapshotId: string }
+  | { readonly kind: 'complete'; readonly loadedCount: number; readonly rowCount: number; readonly items: readonly ForecastTraceEntry[]; readonly snapshotId: string }
+  | { readonly kind: 'snapshot_changed'; readonly expectedId: string; readonly actualId: string; readonly message: string }
+  | { readonly kind: 'error'; readonly message: string; readonly supportRef?: string };
+
 export type CashDayPanelState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading'; readonly day: string; readonly snapshotId: string }
@@ -74,6 +82,18 @@ export const AfCashDayPanel = defineComponent({
     },
     onRequestAccess: {
       type: Function as PropType<(sourceId: string) => void>,
+      default: undefined,
+    },
+    onCloseBasis: {
+      type: Function as PropType<() => void>,
+      default: undefined,
+    },
+    compositionState: {
+      type: Object as PropType<CashDayCompositionStatus | null>,
+      default: null,
+    },
+    onLoadMoreComposition: {
+      type: Function as PropType<() => void>,
       default: undefined,
     },
     onSwitchDay: {
@@ -473,18 +493,27 @@ export const AfCashDayPanel = defineComponent({
               )}
 
               {basisState?.kind === 'allowed' && (
-                <section class="af-cash-basis-detail" data-af-cash-basis-detail role="region" aria-label="Основание">
+                <section class="af-cash-basis-detail" data-af-cash-basis-detail role="region" aria-label="Основание" tabindex="-1">
                   <h5>Основание: {basisState.title}</h5>
                   <p data-af-cash-basis-version>
                     Документ: {basisState.sourceId} · Версия: {basisState.version} ·{' '}
                     {formatCashMoney(basisState.amount)}
                   </p>
                   {basisState.note && <p>{basisState.note}</p>}
+                  {props.onCloseBasis && (
+                    <button
+                      type="button"
+                      data-af-cash-basis-close
+                      onClick={() => props.onCloseBasis?.()}
+                    >
+                      Вернуться к дате
+                    </button>
+                  )}
                 </section>
               )}
 
               {basisState?.kind === 'denied' && !basisPanelDenied && (
-                <section class="af-cash-basis-denied" data-af-cash-basis-denied role="alert">
+                <section class="af-cash-basis-denied" data-af-cash-basis-denied role="alert" tabindex="-1">
                   <p>{basisState.message}</p>
                   {basisState.lastConfirmedVersion && (
                     <p data-af-cash-last-confirmed-version>
@@ -494,16 +523,75 @@ export const AfCashDayPanel = defineComponent({
                   {basisState.supportRef && (
                     <p data-af-cash-support-ref>Код обращения: {basisState.supportRef}</p>
                   )}
-                  {props.onRequestAccess && (
+                  <div class="af-cash-day-actions">
+                    {props.onRequestAccess && (
+                      <button
+                        type="button"
+                        data-af-cash-request-access
+                        onClick={() => props.onRequestAccess?.(basisState.sourceId)}
+                      >
+                        Запросить доступ
+                      </button>
+                    )}
+                    {props.onCloseBasis && (
+                      <button
+                        type="button"
+                        data-af-cash-basis-close
+                        onClick={() => props.onCloseBasis?.()}
+                      >
+                        Вернуться к дате
+                      </button>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {props.compositionState?.kind === 'loading' && (
+                <p role="status" data-af-cash-composition-loading>
+                  Загружаем состав дня
+                  {props.compositionState.rowCount !== null
+                    ? ` (${props.compositionState.loadedCount} из ${props.compositionState.rowCount})`
+                    : ''}
+                  …
+                </p>
+              )}
+
+              {props.compositionState?.kind === 'partial' && (
+                <div role="status" data-af-cash-composition-partial>
+                  <p>
+                    Неполная страница: загружено {props.compositionState.loadedCount} из{' '}
+                    {props.compositionState.rowCount} (снимок {props.compositionState.snapshotId}).
+                  </p>
+                  {props.onLoadMoreComposition && (
                     <button
                       type="button"
-                      data-af-cash-request-access
-                      onClick={() => props.onRequestAccess?.(basisState.sourceId)}
+                      data-af-cash-load-more
+                      onClick={() => props.onLoadMoreComposition?.()}
                     >
-                      Запросить доступ
+                      Загрузить ещё
                     </button>
                   )}
-                </section>
+                </div>
+              )}
+
+              {props.compositionState?.kind === 'snapshot_changed' && (
+                <div role="alert" data-af-cash-composition-snapshot-changed>
+                  <p>{props.compositionState.message}</p>
+                  {props.onRefreshAll && (
+                    <button type="button" data-af-cash-refresh-all onClick={() => props.onRefreshAll?.()}>
+                      Обновить всё
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {props.compositionState?.kind === 'error' && (
+                <div role="alert" data-af-cash-composition-error>
+                  <p>{props.compositionState.message}</p>
+                  {props.compositionState.supportRef && (
+                    <p data-af-cash-support-ref>Код обращения: {props.compositionState.supportRef}</p>
+                  )}
+                </div>
               )}
 
               {basisState?.kind === 'snapshot_changed' && (
@@ -521,56 +609,69 @@ export const AfCashDayPanel = defineComponent({
                 </section>
               )}
 
-              {!basisDenied && facts && facts.flows.length > 0 ? (
-                <ul class="af-cash-day-flows" data-af-cash-flows>
-                  {facts.flows.map((flow, idx) => (
-                    <li
-                      key={`${flow.day}-${flow.sourceId ?? flow.reason}-${idx}`}
-                      data-af-cash-flow-row={idx}
-                      data-af-cash-flow-day={flow.day}
-                      data-af-cash-flow-kind={flow.basisKind ?? undefined}
-                    >
-                      <span>{flow.reason}</span>
-                      {flow.basisKind === 'applied_request' && <span> (погашение заявки)</span>}
-                      {flow.basisKind === 'one_off_service' && <span> (разовая услуга вне плана)</span>}
-                      {flow.sourceId && !flow.accessDenied && <span> · {flow.sourceId}</span>}
-                      <strong> · {formatCashMoney(flow.contribution.p50)}</strong>
-                      {flow.accessDenied && props.onRequestAccess && (
-                        <button
-                          type="button"
-                          data-af-cash-request-access-flow={idx}
-                          onClick={() => props.onRequestAccess?.(flow.sourceId ?? flow.reason)}
+              {(() => {
+                const comp = props.compositionState;
+                const displayFlows = comp && (comp.kind === 'partial' || comp.kind === 'complete')
+                  ? comp.items
+                  : facts?.flows ?? [];
+                const loadingComp = comp?.kind === 'loading' || comp?.kind === 'partial';
+                if (!basisDenied && displayFlows.length > 0) {
+                  return (
+                    <ul class="af-cash-day-flows" data-af-cash-flows>
+                      {displayFlows.map((flow, idx) => (
+                        <li
+                          key={`${flow.day}-${flow.sourceId ?? flow.reason}-${idx}`}
+                          data-af-cash-flow-row={idx}
+                          data-af-cash-flow-day={flow.day}
+                          data-af-cash-flow-kind={flow.basisKind ?? undefined}
                         >
-                          Запросить доступ
-                        </button>
-                      )}
-                      {!flow.accessDenied && flow.sourceId && props.onOpenBasis && (
-                        <button
-                          type="button"
-                          data-af-cash-open-basis={idx}
-                          onClick={() => props.onOpenBasis?.(flow)}
-                        >
-                          Открыть основание
-                        </button>
-                      )}
-                      {!flow.accessDenied && flow.sourceId && props.onRequestDeferral && (
-                        <button
-                          type="button"
-                          data-af-cash-request-deferral={idx}
-                          onClick={() => props.onRequestDeferral?.(flow)}
-                        >
-                          Запросить перенос
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              ) : !basisDenied ? (
-                <p role="status" data-af-cash-flows-empty>
-                  На {day ? formatCashDayRu(day) : 'выбранную дату'} нет запланированных выплат или
-                  поступлений.
-                </p>
-              ) : null}
+                          <span>{flow.reason}</span>
+                          {flow.basisKind === 'applied_request' && <span> (погашение заявки)</span>}
+                          {flow.basisKind === 'one_off_service' && <span> (разовая услуга вне плана)</span>}
+                          {flow.sourceId && !flow.accessDenied && <span> · {flow.sourceId}</span>}
+                          <strong> · {formatCashMoney(flow.contribution.p50)}</strong>
+                          {flow.accessDenied && props.onRequestAccess && (
+                            <button
+                              type="button"
+                              data-af-cash-request-access-flow={idx}
+                              onClick={() => props.onRequestAccess?.(flow.sourceId ?? flow.reason)}
+                            >
+                              Запросить доступ
+                            </button>
+                          )}
+                          {!flow.accessDenied && flow.sourceId && props.onOpenBasis && (
+                            <button
+                              type="button"
+                              data-af-cash-open-basis={idx}
+                              onClick={() => props.onOpenBasis?.(flow)}
+                            >
+                              Открыть основание
+                            </button>
+                          )}
+                          {!flow.accessDenied && flow.sourceId && props.onRequestDeferral && (
+                            <button
+                              type="button"
+                              data-af-cash-request-deferral={idx}
+                              onClick={() => props.onRequestDeferral?.(flow)}
+                            >
+                              Запросить перенос
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  );
+                }
+                if (!basisDenied && !loadingComp && comp?.kind !== 'error' && comp?.kind !== 'snapshot_changed') {
+                  return (
+                    <p role="status" data-af-cash-flows-empty>
+                      На {day ? formatCashDayRu(day) : 'выбранную дату'} нет запланированных выплат или
+                      поступлений.
+                    </p>
+                  );
+                }
+                return null;
+              })()}
             </>
           )}
 

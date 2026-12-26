@@ -26,6 +26,7 @@ export interface ForecastSnapshotQuery {
   readonly asOfDay: string;
   readonly horizonDays: 30 | 90;
   readonly currency: CurrencyCode;
+  readonly snapshotId?: string;
 }
 
 export interface ForecastQuantiles {
@@ -319,15 +320,18 @@ export function writeCashDayRoute(
 }
 
 /**
- * Matches `crates/aifina-treasury/src/forecast/query.rs::CashGapForecastQuery` strictly:
- * `#[serde(rename_all = "camelCase", deny_unknown_fields)]` accepts only `asOfDay`, `horizonDays`, `currency`.
- * Never send `snapshotId` on the wire to avoid HTTP 422 from the live backend.
+ * Matches `crates/aifina-treasury/src/forecast/query.rs::CashGapForecastReadQuery`:
+ * accepts `asOfDay`, `horizonDays`, `currency`, and optional pinned `snapshotId`.
  */
 export function buildForecastQueryString(query: ForecastSnapshotQuery): string {
   const params = new URLSearchParams();
   params.set('asOfDay', query.asOfDay);
   params.set('horizonDays', String(query.horizonDays));
   params.set('currency', query.currency);
+  const sid = query.snapshotId?.trim();
+  if (sid) {
+    params.set('snapshotId', sid);
+  }
   return params.toString();
 }
 
@@ -688,4 +692,178 @@ export function verifyCashDaySnapshot(
 
 export function formatCashMoney(money: MoneyDto): string {
   return formatMoneyDto(money);
+}
+
+/**
+ * Matches `crates/aifina-treasury/src/adapters/sql/forecast/day_composition.rs::DayCompositionQuery`:
+ * `#[serde(rename_all = "camelCase", deny_unknown_fields)]`.
+ */
+export interface DayCompositionQuery {
+  readonly asOfDay: string;
+  readonly horizonDays: 30 | 90;
+  readonly currency: CurrencyCode;
+  readonly day: string;
+  readonly snapshotId?: string;
+  readonly expectedOrgId?: string;
+  readonly expectedPolicyEpoch?: number;
+  readonly expectedScope?: string;
+  readonly expectedPurpose?: string;
+  readonly expectedScenario?: string;
+  readonly offset?: number;
+  readonly limit?: number;
+}
+
+export interface DayCompositionPage {
+  readonly snapshotId: string;
+  readonly orgId: string | null;
+  readonly permissionsVersion: string | null;
+  readonly policyEpoch: number | null;
+  readonly scope: string | null;
+  readonly purpose: string | null;
+  readonly scenario: string | null;
+  readonly asOfDay: string;
+  readonly horizonDays: 30 | 90;
+  readonly currency: CurrencyCode;
+  readonly day: string;
+  readonly dayOpeningBalance: MoneyDto;
+  readonly dayCloseP50: MoneyDto;
+  readonly dayNetFlow: MoneyDto;
+  readonly pageNetFlow: MoneyDto;
+  readonly rowCount: number;
+  readonly offset: number;
+  readonly endOffset: number;
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly complete: boolean;
+  readonly items: readonly ForecastTraceEntry[];
+}
+
+export function buildDayCompositionQueryString(query: DayCompositionQuery): string {
+  const params = new URLSearchParams();
+  params.set('asOfDay', query.asOfDay);
+  params.set('horizonDays', String(query.horizonDays));
+  params.set('currency', query.currency);
+  params.set('day', query.day);
+  const sid = query.snapshotId?.trim();
+  if (sid) params.set('snapshotId', sid);
+  const expOrg = query.expectedOrgId?.trim();
+  if (expOrg) params.set('expectedOrgId', expOrg);
+  if (query.expectedPolicyEpoch !== undefined && Number.isInteger(query.expectedPolicyEpoch) && query.expectedPolicyEpoch >= 0) {
+    params.set('expectedPolicyEpoch', String(query.expectedPolicyEpoch));
+  }
+  const expScope = query.expectedScope?.trim();
+  if (expScope) params.set('expectedScope', expScope);
+  const expPurpose = query.expectedPurpose?.trim();
+  if (expPurpose) params.set('expectedPurpose', expPurpose);
+  const expScenario = query.expectedScenario?.trim();
+  if (expScenario) params.set('expectedScenario', expScenario);
+  if (query.offset !== undefined && Number.isInteger(query.offset) && query.offset >= 0) {
+    params.set('offset', String(query.offset));
+  }
+  if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit >= 1 && query.limit <= 500) {
+    params.set('limit', String(query.limit));
+  }
+  return params.toString();
+}
+
+export function parseDayCompositionPage(raw: unknown): DayCompositionPage {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new TypeError('aifina.treasury.invalid_day_composition');
+  }
+  const env = raw as Record<string, unknown>;
+  const rec = env['data'] && typeof env['data'] === 'object' ? (env['data'] as Record<string, unknown>) : env;
+  const meta = env['meta'] && typeof env['meta'] === 'object' ? (env['meta'] as Record<string, unknown>) : null;
+
+  const rawCurrency = typeof rec['currency'] === 'string' ? rec['currency'].trim().toUpperCase() : '';
+  if (!SAFE_CURRENCY_RE.test(rawCurrency)) {
+    throw new TypeError('aifina.core.invalid_iso4217_currency');
+  }
+  const currency = rawCurrency as CurrencyCode;
+
+  const asOfDay = typeof rec['asOfDay'] === 'string' ? rec['asOfDay'].trim() : '';
+  const day = typeof rec['day'] === 'string' ? rec['day'].trim() : '';
+  if (!SAFE_DAY_RE.test(asOfDay) || !SAFE_DAY_RE.test(day)) {
+    throw new TypeError('aifina.treasury.invalid_day_composition_date');
+  }
+  const rawHorizon = rec['horizonDays'];
+  if (rawHorizon !== 30 && rawHorizon !== 90) {
+    throw new TypeError('aifina.treasury.invalid_horizon_days');
+  }
+  const snapshotId = optionalSafeString(rec['snapshotId']);
+  if (!snapshotId) {
+    throw new TypeError('aifina.treasury.missing_snapshot_id');
+  }
+
+  const dayClose = rec['dayClose'] && typeof rec['dayClose'] === 'object'
+    ? (rec['dayClose'] as Record<string, unknown>)
+    : null;
+  const dayOpeningBalance = assertCurrency(parseMoneyDto(rec['dayOpeningBalance']), currency, 'dayOpeningBalance');
+  const dayCloseP50 = assertCurrency(parseMoneyDto(dayClose ? dayClose['p50'] : rec['dayCloseP50']), currency, 'dayClose.p50');
+  const dayNetFlow = assertCurrency(parseMoneyDto(rec['dayNetFlow']), currency, 'dayNetFlow');
+  const pageNetFlow = assertCurrency(parseMoneyDto(rec['pageNetFlow']), currency, 'pageNetFlow');
+
+  const rawItems = Array.isArray(rec['items']) ? rec['items'] : [];
+  const items: ForecastTraceEntry[] = [];
+  for (let i = 0; i < rawItems.length; i++) {
+    const item = rawItems[i];
+    if (typeof item !== 'object' || item === null) continue;
+    const row = item as Record<string, unknown>;
+    const rowDay = typeof row['day'] === 'string' ? row['day'].trim() : day;
+    if (!SAFE_DAY_RE.test(rowDay)) {
+      throw new TypeError(`aifina.treasury.invalid_trace_day:${i}`);
+    }
+    const sourceVersion = optionalSafeString(row['sourceVersion']);
+    const basisKind = optionalSafeString(row['basisKind']);
+    items.push({
+      day: rowDay,
+      sourceId: optionalSafeString(row['sourceId']),
+      ...(sourceVersion ? { sourceVersion } : {}),
+      ...(basisKind ? { basisKind } : {}),
+      ...(row['accessDenied'] === true ? { accessDenied: true } : {}),
+      reason: typeof row['reason'] === 'string' ? row['reason'] : 'unknown',
+      contribution: parseQuantiles(row['contribution'], currency, `items[${i}].contribution`),
+    });
+  }
+
+  const rawMetaEpoch = meta ? meta['policyEpoch'] : undefined;
+  const policyEpoch =
+    typeof rec['policyEpoch'] === 'number' && Number.isInteger(rec['policyEpoch']) && rec['policyEpoch'] >= 0
+      ? rec['policyEpoch']
+      : typeof rawMetaEpoch === 'number' && Number.isInteger(rawMetaEpoch) && rawMetaEpoch >= 0
+        ? rawMetaEpoch
+        : null;
+  const intField = (k: string, fallback = 0): number => {
+    const v = rec[k];
+    return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : fallback;
+  };
+  const rowCount = intField('totalCount', items.length);
+  const offset = intField('offset', 0);
+  const endOffset = intField('endOffset', offset + items.length);
+  const limit = Math.max(1, intField('limit', items.length || 50));
+  const hasMore = rec['hasMore'] === true;
+
+  return {
+    snapshotId,
+    orgId: optionalSafeString(rec['orgId']),
+    permissionsVersion: optionalSafeString(rec['permissionsVersion']) ?? (policyEpoch !== null ? `p${policyEpoch}` : null),
+    policyEpoch,
+    scope: optionalSafeString(rec['scope']),
+    purpose: optionalSafeString(rec['purpose']),
+    scenario: optionalSafeString(rec['scenario']),
+    asOfDay,
+    horizonDays: rawHorizon,
+    currency,
+    day,
+    dayOpeningBalance,
+    dayCloseP50,
+    dayNetFlow,
+    pageNetFlow,
+    rowCount,
+    offset,
+    endOffset,
+    limit,
+    hasMore,
+    complete: rec['complete'] === true && !hasMore,
+    items,
+  };
 }
