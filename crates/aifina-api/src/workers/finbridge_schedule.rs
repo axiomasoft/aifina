@@ -124,11 +124,74 @@ impl Subscription {
                 }
             };
             tokio::select! { biased; ()=stop.cancelled()=>break,
-                result=work=>if let Err(error)=result { tracing::warn!(code=%error.code, "FinBridge subscription work failed"); }
+                result=work=>match result {
+                    Ok(()) if checkpoint => tracing::info!("FinBridge reconciliation checkpoint completed"),
+                    Ok(()) => tracing::info!(status="polled", "FinBridge subscription poll completed"),
+                    Err(error) => {
+                        let reason = if error.status == 403 || error.code.starts_with("aifina.authz.") {
+                            "Нет доступа"
+                        } else if error.status == 503 || error.code == "aifina.infra.upstream_unavailable" {
+                            "Источник недоступен"
+                        } else {
+                            "Ошибка обмена"
+                        };
+                        tracing::warn!(code=%error.code, status=error.status, reason, "FinBridge subscription work failed");
+                    }
+                }
             }
         }
         self.service.revoke();
     }
+}
+
+/// Result of checking boot admission across the process FinBridge registry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FinBridgeAdmissionReport {
+    /// Total subscriptions registered in `ApiState::finbridge`.
+    pub registered: usize,
+    /// Subscriptions admitted and scheduled for polling (even without wakeup hints).
+    pub admitted: usize,
+    /// Subscriptions refused during boot admission.
+    pub denied: usize,
+    /// Problem codes reported by refused subscriptions.
+    pub refusal_reasons: Vec<String>,
+}
+
+/// Prepare registered subscriptions after authority boot and return an admission report.
+pub async fn start_finbridge_with_report(
+    state: Arc<ApiState>,
+    stop: CancellationToken,
+) -> (FinBridgeAdmissionReport, tokio::task::JoinHandle<()>) {
+    let mut workers = tokio::task::JoinSet::new();
+    let mut report = FinBridgeAdmissionReport {
+        registered: state.finbridge.len(),
+        ..FinBridgeAdmissionReport::default()
+    };
+    for subscription in &state.finbridge {
+        if let Err(problem) = subscription.prepare(&state).await {
+            report.denied += 1;
+            report.refusal_reasons.push(problem.code.clone());
+            tracing::warn!(
+                code = %problem.code,
+                reason = "Нет доступа",
+                "FinBridge subscription admission refused"
+            );
+            continue;
+        }
+        report.admitted += 1;
+        tracing::info!("FinBridge subscription admitted for scheduled polling");
+        let (worker, host, token) = (subscription.clone(), state.clone(), stop.clone());
+        workers.spawn(async move { worker.serve(&host, token).await });
+    }
+    let handle = tokio::spawn(async move {
+        stop.cancelled().await;
+        while let Some(joined) = workers.join_next().await {
+            if let Err(error) = joined {
+                tracing::error!(%error, "FinBridge worker exited abnormally");
+            }
+        }
+    });
+    (report, handle)
 }
 
 /// Prepare registered subscriptions after authority boot and join them on shutdown.
@@ -136,21 +199,5 @@ pub async fn start_finbridge(
     state: Arc<ApiState>,
     stop: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
-    let mut workers = tokio::task::JoinSet::new();
-    for subscription in &state.finbridge {
-        if let Err(problem) = subscription.prepare(&state).await {
-            tracing::warn!(code=%problem.code, "FinBridge subscription admission refused");
-            continue;
-        }
-        let (worker, host, token) = (subscription.clone(), state.clone(), stop.clone());
-        workers.spawn(async move { worker.serve(&host, token).await });
-    }
-    tokio::spawn(async move {
-        stop.cancelled().await;
-        while let Some(joined) = workers.join_next().await {
-            if let Err(error) = joined {
-                tracing::error!(%error,"FinBridge worker exited abnormally");
-            }
-        }
-    })
+    start_finbridge_with_report(state, stop).await.1
 }

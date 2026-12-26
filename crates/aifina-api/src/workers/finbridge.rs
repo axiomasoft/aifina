@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "finbridge_schedule.rs"]
 mod schedule;
-pub use schedule::start_finbridge;
+pub use schedule::{FinBridgeAdmissionReport, start_finbridge, start_finbridge_with_report};
 
 pub(crate) const PATH: &str = "/api/v1/seams/finbridge/wakeup";
 const SIGNATURE: &str = "x-axioma-wire-signature";
