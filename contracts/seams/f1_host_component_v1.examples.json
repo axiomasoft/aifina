@@ -1,0 +1,206 @@
+{
+  "contract": "f1.host.component",
+  "adapterVersion": "v1",
+  "manifestSchemaVersion": "2.0",
+  "uiSchemaVersion": "aifina.ui/v2",
+  "transportVersion": "v1",
+  "serverIssuedVersions": {
+    "adapterVersion": "v1",
+    "manifestSchemaVersion": "2.0",
+    "uiSchemaVersion": "aifina.ui/v2",
+    "transportVersion": "v1"
+  },
+  "compatible": {
+    "readRequestInvoiceDetail": {
+      "contractVersion": "v1",
+      "adapterVersion": "v1",
+      "callId": "call_01J00000000000000000000001",
+      "nodeId": "host_node_deal_tab_1",
+      "generation": 1,
+      "surface": "trusted_component",
+      "kind": "invoice_detail",
+      "dealUuid": "01950000-0000-7000-8000-000000000001",
+      "invoiceId": "doc_01J00000000000000000000184",
+      "snapshot": "r12",
+      "revision": "rev_1"
+    },
+    "readResponseOk": {
+      "contractVersion": "v1",
+      "adapterVersion": "v1",
+      "callId": "call_01J00000000000000000000001",
+      "nodeId": "host_node_deal_tab_1",
+      "generation": 1,
+      "outcome": "ok",
+      "allowedActions": ["view", "open", "pdf"],
+      "dirty": false,
+      "title": "Счета сделки",
+      "fallback": "none"
+    },
+    "readResponseCancelled": {
+      "contractVersion": "v1",
+      "adapterVersion": "v1",
+      "callId": "call_01J00000000000000000000001",
+      "nodeId": "host_node_deal_tab_1",
+      "generation": 1,
+      "outcome": "cancelled",
+      "errorCode": "aifina.f1.cancelled",
+      "message": "Запрос отменён",
+      "retryable": false,
+      "fallback": "none"
+    },
+    "readResponseReceiverMissing": {
+      "contractVersion": "v1",
+      "adapterVersion": "v1",
+      "callId": "call_01J00000000000000000000001",
+      "nodeId": "host_node_deal_tab_1",
+      "generation": 1,
+      "outcome": "receiver_missing",
+      "errorCode": "aifina.f1.receiver_missing",
+      "message": "Получатель чтения F1 недоступен",
+      "retryable": false,
+      "fallback": "none"
+    },
+    "readResponseUnsupportedVersion": {
+      "contractVersion": "v1",
+      "adapterVersion": "v1",
+      "callId": "call_01J00000000000000000000001",
+      "nodeId": "host_node_deal_tab_1",
+      "generation": 1,
+      "outcome": "unsupported_version",
+      "errorCode": "UNSUPPORTED_ADAPTER_VERSION",
+      "message": "Неподдерживаемая версия компонента (adapterVersion=v2). Доступен самостоятельный вход без билета.",
+      "retryable": false,
+      "fallback": "standalone_entry_without_ticket"
+    }
+  },
+  "rejected": {
+    "unsupportedAdapterVersion": {
+      "expectedCode": "UNSUPPORTED_ADAPTER_VERSION",
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v2",
+        "callId": "call_01J00000000000000000000002",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "surface": "trusted_component",
+        "kind": "invoice_detail",
+        "dealUuid": "01950000-0000-7000-8000-000000000001",
+        "invoiceId": "doc_01J00000000000000000000184"
+      }
+    },
+    "unknownReadKind": {
+      "expectedCode": "UNKNOWN_READ_KIND",
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J00000000000000000000003",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "surface": "trusted_component",
+        "kind": "new_receipt",
+        "dealUuid": "01950000-0000-7000-8000-000000000001"
+      }
+    },
+    "isolatedExtensionSurface": {
+      "expectedCode": "FORBIDDEN_SURFACE_FOR_F1",
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J000000000000000000004",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "surface": "isolated_extension",
+        "kind": "invoice_detail",
+        "dealUuid": "01950000-0000-7000-8000-000000000001",
+        "invoiceId": "doc_01J00000000000000000000184"
+      }
+    },
+    "accountingCommandPayload": {
+      "expectedCode": "FORBIDDEN_COMMAND",
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J00000000000000000000005",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "surface": "trusted_component",
+        "kind": "invoice_detail",
+        "dealUuid": "01950000-0000-7000-8000-000000000001",
+        "command": "ledger.post_receipt"
+      }
+    },
+    "secondShellOrToken": {
+      "expectedCode": "FORBIDDEN_TOKEN_PROVIDER",
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J00000000000000000000006",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "surface": "trusted_component",
+        "kind": "invoice_detail",
+        "dealUuid": "01950000-0000-7000-8000-000000000001",
+        "getSiblingToken": "forbidden"
+      }
+    },
+    "staleGenerationResponse": {
+      "expectedCode": "STALE_GENERATION",
+      "expectedContext": {
+        "callId": "call_01J00000000000000000000001",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 2
+      },
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J00000000000000000000001",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "outcome": "ok",
+        "allowedActions": ["view"]
+      }
+    },
+    "wrongNodeResponse": {
+      "expectedCode": "NODE_MISMATCH",
+      "expectedContext": {
+        "callId": "call_01J00000000000000000000001",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1
+      },
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J00000000000000000000001",
+        "nodeId": "host_node_other_tab",
+        "generation": 1,
+        "outcome": "ok",
+        "allowedActions": ["view"]
+      }
+    },
+    "writeActionInResponse": {
+      "expectedCode": "FORBIDDEN_ACTION",
+      "expectedContext": {
+        "callId": "call_01J00000000000000000000001",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1
+      },
+      "message": {
+        "contractVersion": "v1",
+        "adapterVersion": "v1",
+        "callId": "call_01J00000000000000000000001",
+        "nodeId": "host_node_deal_tab_1",
+        "generation": 1,
+        "outcome": "ok",
+        "allowedActions": ["view", "create"]
+      }
+    },
+    "normalizedPlacementDotError": {
+      "expectedCode": "INVALID_PLACEMENT_CODE",
+      "placementId": "aifina.main.nav"
+    },
+    "deferredPlacementClosed": {
+      "expectedCode": "PLACEMENT_CLOSED_IN_F1",
+      "placementId": "aifina_company_reconciliation_tab"
+    }
+  }
+}
