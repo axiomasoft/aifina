@@ -81,6 +81,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         key,
         forecast::VIEW
             | forecast::cockpit::VIEW
+            | forecast::cockpit::DAY_COMPOSITION_VIEW
             | treasury_requests::CALENDAR
             | treasury_requests::LIMITS
             | treasury_requests::HISTORY

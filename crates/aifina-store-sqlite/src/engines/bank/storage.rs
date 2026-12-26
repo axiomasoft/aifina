@@ -447,6 +447,9 @@ pub async fn query(
         crate::engines::bank::forecast::cockpit::VIEW => {
             crate::engines::bank::forecast::cockpit::read(db, ctx, filters).await
         }
+        aifina_treasury::adapters::sql::forecast::cockpit::DAY_COMPOSITION_VIEW => {
+            aifina_treasury::adapters::sql::forecast::read_day_composition(db, ctx, filters).await
+        }
         crate::engines::bank::forecast::VIEW => {
             crate::engines::bank::forecast::read(db, ctx, filters).await
         }
