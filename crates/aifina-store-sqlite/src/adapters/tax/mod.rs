@@ -167,7 +167,8 @@ pub fn command(
     let aggregate_id = item["aggregateId"]
         .as_str()
         .or_else(|| item["receiptId"].as_str())
-        .or_else(|| item["attemptId"].as_str());
+        .or_else(|| item["attemptId"].as_str())
+        .or_else(|| item["reviewId"].as_str());
     conn.execute(
         include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
         rusqlite::params![

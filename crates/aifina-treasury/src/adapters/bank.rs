@@ -37,6 +37,10 @@ pub mod statement {
     pub const DISPUTE_DECIDE: &str = "bank.statement.dispute.decide";
     /// Read a dispute record within the caller's organization and role.
     pub const DISPUTE_READ: &str = "bank.statement.dispute";
+    /// Create an immutable selection review snapshot for statement proposals.
+    pub const SELECTION_REVIEW_CREATE: &str = "bank.statements.selection_review.create";
+    /// Compare a saved selection review snapshot against current proposals.
+    pub const SELECTION_REVIEW_COMPARE: &str = "bank.statements.selection_review.compare";
 }
 
 /// Human resolution of a statement incident.
@@ -64,6 +68,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         statement::IMPORT
         | statement::SYNC
         | statement::DISPUTE_OPEN
+        | statement::SELECTION_REVIEW_CREATE
         | NOTICE
         | crate::statement_import::STAGE_FILE_COMMAND
         | crate::statement_import::REQUEST_SYNC_COMMAND
@@ -97,6 +102,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | payment_orders::VIEW
             | statement::TRANSACTIONS
             | statement::DISPUTE_READ
+            | statement::SELECTION_REVIEW_COMPARE
             | acquiring::VIEW
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY
