@@ -79,8 +79,8 @@ impl LocalCoreEngine {
             )
         })?;
 
-        let payload_val: serde_json::Value =
-            serde_json::from_str(&envelope.payload_jcs).map_err(|e| {
+        let mut payload_val: serde_json::Value = serde_json::from_str(&envelope.payload_jcs)
+            .map_err(|e| {
                 ProblemDetailsDto::from_parts(
                     400,
                     "urn:aifina:problem:core:invalid_payload",
@@ -90,11 +90,6 @@ impl LocalCoreEngine {
                     None,
                 )
             })?;
-        let wrapped_payload = serde_json::json!({
-            (ENVELOPE_MARKER): true,
-            "expectedVersion": envelope.expected_version,
-            "payload": payload_val,
-        });
 
         let correlation_id = CommandReceiptId::parse(&envelope.cmd_id).map_err(|e| {
             ProblemDetailsDto::from_parts(
@@ -118,6 +113,12 @@ impl LocalCoreEngine {
             has_bank_connector,
         )
         .map_err(problem_from_core)?;
+        super::bank_import::normalize_command_payload(&envelope.command_type, &mut payload_val);
+        let wrapped_payload = serde_json::json!({
+            (ENVELOPE_MARKER): true,
+            "expectedVersion": envelope.expected_version,
+            "payload": payload_val,
+        });
 
         if envelope.command_type == "lic.envelope.override" {
             let proof_ok = envelope.actor_proof.as_ref().is_some_and(|p| {
@@ -198,6 +199,9 @@ impl LocalCoreEngine {
             cmd_receipt_id: receipt.cmd_receipt_id.as_str().to_owned(),
             aggregate_id: receipt.data["aggregateId"]
                 .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| receipt.data["receiptId"].as_str())
+                .or_else(|| receipt.data["attemptId"].as_str())
                 .unwrap_or_default()
                 .to_owned(),
             new_version: receipt.data["newVersion"].as_u64().unwrap_or(0),

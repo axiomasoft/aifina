@@ -16,7 +16,8 @@ mod journal_host;
 
 use aifina_client_bridge::{BANK_CONNECTOR, BANK_IMPORT_POLICY, api::*};
 use aifina_core::{
-    PaymentId, ProblemDetails, TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string,
+    ActorId, CommandReceiptId, OrgId, PaymentId, ProblemDetails, SessionId, TenantCtx, TenantId,
+    canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
 use aifina_ports::{BoxFuture, EgressPort, EgressRequest, EgressResponse};
 use aifina_store_sqlite::engines::bank::proxyma::Proxyma;
@@ -25,16 +26,18 @@ use aifina_treasury::statement_import::{
     READ_RECEIPT_QUERY, REQUEST_SYNC_COMMAND, STAGE_FILE_COMMAND,
 };
 use bank_lease::{CONN, Check};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use journal_host::*;
 use serde_json::{Value, json};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
 use std::time::Instant;
 
 const PASSWORD: &str = "StoreTesting#2026!";
 const ACCOUNT_20: &str = "40702810400000000001";
+const UNKNOWN_ACCOUNT_20: &str = "40702810400000009999";
 const DAY: &str = "2026-12-21";
 const WRONG_DAY: &str = "2026-12-20";
 const SBP_R: &str = "A1000000000000000000000000000001";
@@ -45,6 +48,7 @@ struct StatementGateway {
     calls: AtomicUsize,
     period_date: String,
     return_wrong_period: std::sync::atomic::AtomicBool,
+    on_before_reply: Mutex<Option<Box<dyn Fn() -> Result<(), String> + Send>>>,
 }
 
 impl EgressPort for StatementGateway {
@@ -58,6 +62,10 @@ impl EgressPort for StatementGateway {
                 .map_err(|_| err())?;
             assert_eq!(body["operation"], "statement.fetch");
             self.calls.fetch_add(1, SeqCst);
+            let hook = self.on_before_reply.lock().ok().and_then(|mut g| g.take());
+            if let Some(hook) = hook {
+                hook().map_err(|e| ProblemDetails::from_code("aifina.bank.upstream", e))?;
+            }
             let date = if self.return_wrong_period.load(SeqCst) {
                 WRONG_DAY
             } else {
@@ -157,8 +165,69 @@ async fn seed_account(
     Ok(account_id)
 }
 
+fn with_encrypted_conn_ro<R>(
+    store_dir: &std::path::Path,
+    f: impl FnOnce(&aifina_store_sqlite::rusqlite::Connection) -> Result<R, String>,
+) -> Result<R, String> {
+    let ks = aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
+        &store_dir.join("standalone.aifina.keystore"),
+    )
+    .map_err(|e| e.to_string())?;
+    let bundle = ks
+        .unlock_with_master_password(PASSWORD.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let dek = bundle.dek_zeroizing();
+    let (conn, _lock) = aifina_store_sqlite::standalone_db_opener::open_hardened_connection(
+        &store_dir.join("standalone.aifina"),
+        &dek,
+        true,
+        aifina_store_sqlite::standalone_db_opener::SyncProfile::Normal,
+        aifina_store_sqlite::standalone_db_opener::DeviceProfile::Desktop,
+    )
+    .map_err(|e| e.to_string())?;
+    f(&conn)
+}
+
+fn bump_connection_generation_concurrently(
+    store_dir: &std::path::Path,
+    org_id: &str,
+    conn_id: &str,
+) -> Result<(), String> {
+    let ks = aifina_store_sqlite::three_slot_keystore::ThreeSlotKeystoreFile::read_from_file(
+        &store_dir.join("standalone.aifina.keystore"),
+    )
+    .map_err(|e| e.to_string())?;
+    let bundle = ks
+        .unlock_with_master_password(PASSWORD.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let dek = bundle.dek_zeroizing();
+    let mut key_hex = String::with_capacity(64);
+    for b in dek.iter() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut key_hex, "{b:02x}");
+    }
+    let db_path = store_dir.join("standalone.aifina.db");
+    let target = if db_path.exists() {
+        db_path
+    } else {
+        store_dir.join("standalone.aifina")
+    };
+    let conn =
+        aifina_store_sqlite::rusqlite::Connection::open(target).map_err(|e| e.to_string())?;
+    conn.execute_batch(&format!(
+        "PRAGMA cipher = 'chacha20'; PRAGMA legacy = 0; PRAGMA key = 'raw:hex:{key_hex}'; PRAGMA busy_timeout = 5000;"
+    ))
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE bnk_connection SET token_generation = token_generation + 1 WHERE org_id=?1 AND id=?2",
+        [org_id, conn_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn count_rows(dir: &str, org: &aifina_core::OrgId) -> Result<(i64, i64, i64), String> {
-    encrypted_connection::with_encrypted_conn(dir.as_ref(), |db| {
+    with_encrypted_conn_ro(dir.as_ref(), |db| {
         let jobs: i64 = db
             .query_row(
                 "SELECT count(*) FROM bnk_sync_job WHERE org_id=?1",
@@ -181,6 +250,33 @@ fn count_rows(dir: &str, org: &aifina_core::OrgId) -> Result<(i64, i64, i64), St
             )
             .map_err(|e| e.to_string())?;
         Ok((jobs, txs, receipts))
+    })
+}
+
+fn count_extended(dir: &str, org: &aifina_core::OrgId) -> Result<(i64, i64, i64), String> {
+    with_encrypted_conn_ro(dir.as_ref(), |db| {
+        let imports: i64 = db
+            .query_row(
+                "SELECT count(*) FROM bnk_statement_import WHERE org_id=?1",
+                [org.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let txs: i64 = db
+            .query_row(
+                "SELECT count(*) FROM bnk_statement_tx WHERE org_id=?1",
+                [org.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let entries: i64 = db
+            .query_row(
+                "SELECT count(*) FROM fin_journal_entry WHERE org_id=?1",
+                [org.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok((imports, txs, entries))
     })
 }
 
@@ -212,6 +308,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         calls: AtomicUsize::new(0),
         period_date: DAY.to_owned(),
         return_wrong_period: std::sync::atomic::AtomicBool::new(false),
+        on_before_reply: Mutex::new(None),
     });
     let proxy = Arc::new(Proxyma {
         egress: gateway.clone(),
@@ -241,9 +338,231 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
     );
     assert_eq!(
         caps_offline["commands"][CANCEL_COMMAND]["implemented"],
-        false
+        true
     );
-    assert_eq!(caps_offline["commands"][CANCEL_COMMAND]["available"], false);
+    assert_eq!(caps_offline["commands"][CANCEL_COMMAND]["available"], true);
+
+    // Write permission checks: org mismatch on dispatch_command and read-only role on shared authorize().
+    let mut wrong_org_env = envelope(
+        &org,
+        aifina_testkit::document_scenario::Call::new(
+            ACCEPT_COMMAND,
+            "bridge-accept-wrong-org",
+            json!({ "contractVersion": "2" }),
+        ),
+    )?;
+    wrong_org_env.org_id = OrgId::generate().to_string();
+    let org_err = dispatch_command(&core, wrong_org_env).await.unwrap_err();
+    assert_eq!(
+        (org_err.status, org_err.code.as_str()),
+        (403, "aifina.auth.org_mismatch")
+    );
+
+    let ro_ctx: TenantCtx = serde_json::from_value(json!({
+        "tenantId": format!("{}_{}", TenantId::PREFIX, &org.as_str()[4..]),
+        "orgId": org,
+        "actorId": ActorId::generate(),
+        "actorKind": "human",
+        "sessionId": SessionId::generate(),
+        "activeRoleId": "cfo",
+        "policyEpoch": 1,
+        "staffEpoch": 1,
+        "correlationId": CommandReceiptId::generate(),
+        "visibleDirectionIds": "*",
+        "readSensitive": false
+    }))?;
+    let ro_err = aifina_store_sqlite::adapters::tax::authorize(
+        &ro_ctx,
+        aifina_treasury::adapters::bank::command_ability(ACCEPT_COMMAND),
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(
+        (ro_err.status, ro_err.code.as_str()),
+        (403, "aifina.authz.access_denied")
+    );
+    let mut owner_ctx = ro_ctx;
+    owner_ctx.active_role_id = "standalone_owner".to_owned();
+    assert!(
+        aifina_store_sqlite::adapters::tax::authorize(
+            &owner_ctx,
+            aifina_treasury::adapters::bank::command_ability(ACCEPT_COMMAND),
+            true,
+        )
+        .is_ok()
+    );
+
+    // Z109: Real STAGE_FILE_COMMAND + corrupted container + supersedes + CANCEL_COMMAND via dispatch_command.
+    let z109_file = format!(
+        "1CClientBankExchange\nКодировка=UTF-8\n\
+СекцияРасчСчет\nРасчСчет={ACCOUNT_20}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=420000.00\nКонечныйОстаток=280000.00\nКонецРасчСчет\n\
+СекцияДокумент=Платежное поручение\nНомер=1\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticLessor\nНазначениеПлатежа=Rent R\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=2\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticLessor\nНазначениеПлатежа=Service U\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=3\nДата=21.12.2026\nСумма=1000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticBadDate\nНазначениеПлатежа=Broken\nДатаСписано=99.13.2026\nКонецДокумента\n\
+СекцияРасчСчет\nРасчСчет={UNKNOWN_ACCOUNT_20}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=100.00\nКонечныйОстаток=100.00\nКонецРасчСчет\n\
+КонецФайла\n"
+    );
+    let stage_receipt = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                STAGE_FILE_COMMAND,
+                "bridge-stage-z109-v1",
+                json!({
+                    "connectionId": CONN,
+                    "format": "CLIENT_BANK",
+                    "period": { "start": DAY, "end": DAY },
+                    "fileBase64": STANDARD.encode(&z109_file),
+                    "intentKey": "bridge-z109-v1",
+                    "contractVersion": "2"
+                }),
+            ),
+        )?,
+    )
+    .await
+    .map_err(|e| format!("step z109 stage v1: {e}"))?;
+    assert!(!stage_receipt.aggregate_id.is_empty());
+    assert_eq!(count_extended(&dir, &org)?, (0, 0, 0));
+
+    let z109_read: Value = (callbacks!(query, core))(
+        LOOKUP_BY_INTENT_QUERY,
+        json!({ "intentKey": "bridge-z109-v1", "contractVersion": "2" }),
+    )
+    .await?;
+    let v1_id = z109_read["aggregateId"]
+        .as_str()
+        .ok_or("missing z109 v1 aggregateId")?
+        .to_owned();
+    let z109_accounts = z109_read["attempt"]["accounts"]
+        .as_array()
+        .ok_or("missing z109 accounts")?;
+    let acc_s = z109_accounts
+        .iter()
+        .find(|a| a["account20"] == ACCOUNT_20)
+        .ok_or("missing known account S")?;
+    let acc_x = z109_accounts
+        .iter()
+        .find(|a| a["account20"] == UNKNOWN_ACCOUNT_20)
+        .ok_or("missing unknown account X")?;
+    assert_eq!(acc_s["coverage"], "PARTIAL");
+    assert_eq!(
+        acc_s["totalsByCurrency"]["RUB"]["newOutflow"]["minor"],
+        "14000000"
+    );
+    assert_eq!(acc_s["items"].as_array().map(Vec::len), Some(3));
+    assert_eq!(acc_s["items"][2]["disposition"], "REJECTED");
+    assert_eq!(acc_s["items"][2]["reasonCode"], "invalid_booking_date");
+    assert_eq!(acc_x["unknownAccount"], true);
+    assert_eq!(z109_read["lineErrors"].as_array().map(Vec::len), Some(1));
+
+    // Corrupted container rejected as whole file with zero rows.
+    let broken_err = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                STAGE_FILE_COMMAND,
+                "bridge-stage-z109-broken",
+                json!({
+                    "connectionId": CONN,
+                    "format": "CLIENT_BANK",
+                    "period": { "start": DAY, "end": DAY },
+                    "fileBase64": STANDARD.encode("NOT A BANK FILE"),
+                    "intentKey": "bridge-z109-broken",
+                    "contractVersion": "2"
+                }),
+            ),
+        )?,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(broken_err.status, 422);
+    assert_eq!(count_extended(&dir, &org)?, (0, 0, 0));
+
+    // Corrected source links to v1 via supersedesIntentKey (sourceVersion=2) and cancels cleanly.
+    let z109_fixed = format!(
+        "1CClientBankExchange\nКодировка=UTF-8\n\
+СекцияРасчСчет\nРасчСчет={ACCOUNT_20}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=420000.00\nКонечныйОстаток=280000.00\nКонецРасчСчет\n\
+СекцияДокумент=Платежное поручение\nНомер=1\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticLessor\nНазначениеПлатежа=Rent R\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=2\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticLessor\nНазначениеПлатежа=Service U\nДатаСписано=21.12.2026\nКонецДокумента\n\
+КонецФайла\n"
+    );
+    let _stage_v2 = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                STAGE_FILE_COMMAND,
+                "bridge-stage-z109-v2",
+                json!({
+                    "connectionId": CONN,
+                    "format": "CLIENT_BANK",
+                    "period": { "start": DAY, "end": DAY },
+                    "fileBase64": STANDARD.encode(&z109_fixed),
+                    "intentKey": "bridge-z109-v2",
+                    "supersedesIntentKey": "bridge-z109-v1",
+                    "contractVersion": "2"
+                }),
+            ),
+        )?,
+    )
+    .await
+    .map_err(|e| format!("step z109 stage v2: {e}"))?;
+    let v2_read: Value = (callbacks!(query, core))(
+        LOOKUP_BY_INTENT_QUERY,
+        json!({ "intentKey": "bridge-z109-v2", "contractVersion": "2" }),
+    )
+    .await?;
+    assert_eq!(v2_read["sourceVersion"], 2);
+    assert_eq!(v2_read["supersedesAttemptId"], v1_id);
+    assert_eq!(v2_read["attempt"]["accounts"][0]["coverage"], "COMPLETE");
+
+    // Cancel preview through real bridge CANCEL_COMMAND (with contractVersion="2" stripped cleanly).
+    let cancel_receipt = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                CANCEL_COMMAND,
+                "bridge-cancel-z109-v2",
+                json!({ "intentKey": "bridge-z109-v2", "contractVersion": "2" }),
+            ),
+        )?,
+    )
+    .await
+    .map_err(|e| format!("step z109 cancel: {e}"))?;
+    assert!(!cancel_receipt.aggregate_id.is_empty());
+    let cancelled_read: Value = (callbacks!(query, core))(
+        LOOKUP_BY_INTENT_QUERY,
+        json!({ "intentKey": "bridge-z109-v2", "contractVersion": "2" }),
+    )
+    .await?;
+    assert_eq!(cancelled_read["status"], "CANCELLED");
+    assert_eq!(count_extended(&dir, &org)?, (0, 0, 0));
+
+    // Re-opening file selection after cancel succeeds with zero auto-applied movements.
+    let _reopen_stage = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                STAGE_FILE_COMMAND,
+                "bridge-stage-z109-reopen",
+                json!({
+                    "connectionId": CONN,
+                    "format": "CLIENT_BANK",
+                    "period": { "start": DAY, "end": DAY },
+                    "fileBase64": STANDARD.encode(&z109_fixed),
+                    "intentKey": "bridge-z109-reopen",
+                    "contractVersion": "2"
+                }),
+            ),
+        )?,
+    )
+    .await
+    .map_err(|e| format!("step z109 reopen: {e}"))?;
+    assert_eq!(count_extended(&dir, &org)?, (0, 0, 0));
 
     // Unsupported version rejected before write (426).
     let bad_ver = aifina_testkit::document_scenario::Call::new(
@@ -264,20 +583,6 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         (426, "aifina.bank.unsupported_import_version")
     );
     assert!(err.detail.contains("fallbackToLegacy=false"));
-
-    // Unimplemented cancel command rejected before write (501).
-    let cancel_cmd = aifina_testkit::document_scenario::Call::new(
-        CANCEL_COMMAND,
-        "bridge-cancel-unsupported",
-        json!({ "attemptId": PaymentId::generate(), "contractVersion": "2" }),
-    );
-    let err = dispatch_command(&core, envelope(&org, cancel_cmd)?)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        (err.status, err.code.as_str()),
-        (501, "aifina.bank.command_not_supported")
-    );
 
     // Missing bank channel rejected before write (503) with offline file import hint.
     let offline_sync = aifina_testkit::document_scenario::Call::new(
@@ -319,8 +624,10 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         (426, "aifina.bank.unsupported_import_version")
     );
 
+    let receipts_after_z109 = count_rows(&dir, &org)?.2;
+    assert!(receipts_after_z109 >= init_receipts + 4);
     close(core).await?;
-    assert_eq!(count_rows(&dir, &org)?, (0, 0, init_receipts));
+    assert_eq!(count_extended(&dir, &org)?, (0, 0, 0));
     let core = open().await?;
 
     // 2. Online profile: capabilities show worker available.
@@ -357,8 +664,58 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         .unwrap_err();
     assert_eq!(err.code, "aifina.bank.invalid_request");
 
-    // Valid worker reply stages R and U for review with ZERO auto-applied movements.
+    // Z111: Late response from previous connection generation (token_generation bumped mid-flight)
+    // is fenced out with zero movements written and job never marked DONE.
     gateway.return_wrong_period.store(false, SeqCst);
+    let dir_for_hook = dir.clone();
+    let org_for_hook = org.clone();
+    if let Ok(mut guard) = gateway.on_before_reply.lock() {
+        *guard = Some(Box::new(move || {
+            bump_connection_generation_concurrently(
+                dir_for_hook.as_ref(),
+                org_for_hook.as_str(),
+                CONN,
+            )
+        }));
+    }
+    let stale_sync_intent = "bridge-sync-z111-stale-gen";
+    let _stale_sync_receipt = BANK_CONNECTOR
+        .scope(
+            proxy.clone(),
+            dispatch_command(
+                &core,
+                envelope(
+                    &org,
+                    aifina_testkit::document_scenario::Call::new(
+                        REQUEST_SYNC_COMMAND,
+                        stale_sync_intent,
+                        json!({
+                            "connectionId": CONN,
+                            "account20": ACCOUNT_20,
+                            "period": { "start": DAY, "end": DAY },
+                            "contractVersion": "2"
+                        }),
+                    ),
+                )?,
+            ),
+        )
+        .await
+        .map_err(|e| format!("step stale_sync: {e}"))?;
+    let stale_job_state: String = with_encrypted_conn_ro(dir.as_ref(), |db| {
+        db.query_row(
+            "SELECT state FROM bnk_sync_job WHERE org_id=?1 AND request_key=?2",
+            [
+                org.as_str(),
+                &format!("metadata-contract-{stale_sync_intent}"),
+            ],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })?;
+    assert_ne!(stale_job_state, "DONE");
+    assert_eq!(count_rows(&dir, &org)?.1, 0);
+
+    // Valid worker reply stages R and U for review with ZERO auto-applied movements.
     let sync_intent_key = "bridge-sync-z111-valid";
     let sync_payload = json!({
         "connectionId": CONN,
@@ -385,7 +742,7 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         .map_err(|e| format!("step valid_sync: {e}"))?;
     assert!(!sync_receipt.idempotency_replayed);
     let calls_after_sync = gateway.calls.load(SeqCst);
-    assert_eq!(calls_after_sync, 2);
+    assert_eq!(calls_after_sync, 3);
 
     // 3. Restart bridge; verify zero auto-applied movements and recover ONLY via lookup_by_intent.
     close(core).await?;
@@ -459,15 +816,16 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         (409, "aifina.idempotency.payload_mismatch")
     );
 
-    // 4. Atomic accept of R and U -> 2 durable movements + receipt lookup by key.
+    // 4. Z119: Stale preview version rejected before write, then atomic accept R+U,
+    //    exact replay, body conflict (409), and stale version after commit (409).
     let accept_intent_key = "bridge-accept-z119-ru";
-    let accept_payload = json!({
+    let mut stale_payload = json!({
         "connectionId": CONN,
         "accountId": account_id,
         "period": { "start": DAY, "end": DAY },
         "sourceSha256": "a".repeat(64),
-        "intentKey": accept_intent_key,
-        "expectedPreviewVersion": 1,
+        "intentKey": "bridge-accept-stale-before",
+        "expectedPreviewVersion": 99,
         "isPartialSource": false,
         "entries": [
             entry_json("ext-r-1", SBP_R, "Rent payment R", 0),
@@ -481,6 +839,28 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         "acceptEnabled": true,
         "contractVersion": "2"
     });
+    let stale_err = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                ACCEPT_COMMAND,
+                "bridge-accept-stale-before",
+                stale_payload.clone(),
+            ),
+        )?,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (stale_err.status, stale_err.code.as_str()),
+        (409, "aifina.bank.stale_preview")
+    );
+    assert_eq!(count_rows(&dir, &org)?.1, 0);
+
+    stale_payload["intentKey"] = json!(accept_intent_key);
+    stale_payload["expectedPreviewVersion"] = json!(1);
+    let accept_payload = stale_payload;
     let accept_receipt = dispatch_command(
         &core,
         envelope(
@@ -495,6 +875,69 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
     .await
     .map_err(|e| format!("step accept: {e}"))?;
     assert!(!accept_receipt.idempotency_replayed);
+    assert!(!accept_receipt.aggregate_id.is_empty());
+
+    // Exact replay returns the committed receipt without duplicating movements.
+    let accept_replay = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                ACCEPT_COMMAND,
+                accept_intent_key,
+                accept_payload.clone(),
+            ),
+        )?,
+    )
+    .await
+    .map_err(|e| format!("step accept replay: {e}"))?;
+    assert!(accept_replay.idempotency_replayed);
+    assert_eq!(accept_replay.cmd_receipt_id, accept_receipt.cmd_receipt_id);
+    assert_eq!(count_rows(&dir, &org)?.1, 2);
+
+    // Body change under the same idempotency key is rejected (409).
+    let mut conflict_payload = accept_payload.clone();
+    conflict_payload["selectedIndices"] = json!([0]);
+    let accept_conflict = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                ACCEPT_COMMAND,
+                accept_intent_key,
+                conflict_payload,
+            ),
+        )?,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (accept_conflict.status, accept_conflict.code.as_str()),
+        (409, "aifina.idempotency.payload_mismatch")
+    );
+    assert_eq!(count_rows(&dir, &org)?.1, 2);
+
+    // New key with outdated expectedPreviewVersion=1 after commit is rejected (409 stale_preview).
+    let mut stale_after = accept_payload.clone();
+    stale_after["intentKey"] = json!("bridge-accept-stale-after");
+    let stale_after_err = dispatch_command(
+        &core,
+        envelope(
+            &org,
+            aifina_testkit::document_scenario::Call::new(
+                ACCEPT_COMMAND,
+                "bridge-accept-stale-after",
+                stale_after,
+            ),
+        )?,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (stale_after_err.status, stale_after_err.code.as_str()),
+        (409, "aifina.bank.stale_preview")
+    );
+    assert_eq!(count_rows(&dir, &org)?.1, 2);
 
     // 5. Rollback posture: disable v2 write announcement; historical lookup & receipt stay readable.
     close(core).await?;
@@ -539,6 +982,28 @@ async fn bridge_bank_import_negotiation_recovery_and_rollback() -> Check {
         (rb_write.status, rb_write.code.as_str()),
         (409, "aifina.bank.import_version_disabled")
     );
+    let rb_cancel = BANK_IMPORT_POLICY
+        .scope(
+            rollback.clone(),
+            dispatch_command(
+                &core,
+                envelope(
+                    &org,
+                    aifina_testkit::document_scenario::Call::new(
+                        CANCEL_COMMAND,
+                        "bridge-cancel-after-rollback",
+                        json!({ "intentKey": "bridge-z109-v1", "contractVersion": "2" }),
+                    ),
+                )?,
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (rb_cancel.status, rb_cancel.code.as_str()),
+        (409, "aifina.bank.import_version_disabled")
+    );
+    assert_eq!(caps_rb["commands"][CANCEL_COMMAND]["available"], false);
 
     let rb_receipt: Value = BANK_IMPORT_POLICY
         .scope(
