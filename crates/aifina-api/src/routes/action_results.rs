@@ -260,7 +260,7 @@ fn is_prefixed_ulid(s: &str) -> bool {
         && rest.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn verify_origin_if_present(headers: &HeaderMap) -> Result<(), ProblemDetails> {
+pub(crate) fn verify_origin_if_present(headers: &HeaderMap) -> Result<(), ProblemDetails> {
     let Some(origin) = headers.get("Origin").and_then(|v| v.to_str().ok()) else {
         return Ok(());
     };

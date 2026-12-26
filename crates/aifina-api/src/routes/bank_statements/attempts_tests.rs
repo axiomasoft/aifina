@@ -25,11 +25,12 @@ use aifina_treasury::statement_import::{
     STAGE_FILE_COMMAND,
 };
 use axum::{Router, body::Body, http::Request};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::sync::{
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
 use std::time::Instant;
@@ -40,6 +41,7 @@ type Error = Box<dyn std::error::Error>;
 
 const DAY: &str = "2026-12-21";
 const ACCOUNT_20: &str = "40702810400000000001";
+const UNKNOWN_ACCOUNT_20: &str = "40702810400000009999";
 const SBP_R: &str = "A2000000000000000000000000000001";
 const SBP_U: &str = "A2000000000000000000000000000002";
 
@@ -94,7 +96,10 @@ impl SemanticQuery for LocalBus {
 }
 
 #[derive(Default)]
-struct Gateway(AtomicUsize);
+struct Gateway {
+    calls: AtomicUsize,
+    on_before_reply: Mutex<Option<Box<dyn Fn() -> Result<(), String> + Send>>>,
+}
 
 impl EgressPort for Gateway {
     fn send_signed_or_pinned_request<'a>(
@@ -105,7 +110,11 @@ impl EgressPort for Gateway {
             let body: Value =
                 serde_json::from_slice(r.body_bytes.as_deref().expect("body")).expect("json");
             assert_eq!(body["operation"], "statement.fetch");
-            self.0.fetch_add(1, SeqCst);
+            self.calls.fetch_add(1, SeqCst);
+            let hook = self.on_before_reply.lock().ok().and_then(|mut g| g.take());
+            if let Some(hook) = hook {
+                hook().map_err(|e| ProblemDetails::from_code("aifina.bank.upstream", e))?;
+            }
             let reply = json!({
                 "account20": ACCOUNT_20,
                 "period": { "start": DAY, "end": DAY },
@@ -151,22 +160,24 @@ struct Fixture {
     _dir: tempfile::TempDir,
     app: Router,
     host: Arc<SqliteLifecycleHost>,
+    org: OrgId,
     conn: PaymentId,
     account: PaymentId,
     gateway: Arc<Gateway>,
 }
 
-fn register_role(
+fn register_role_with_actor(
     state: &mut ApiState,
     token: &str,
     org: &OrgId,
     tenant: &TenantId,
     role: PersonaId,
+    actor_id: ActorId,
 ) -> Result<(), Error> {
     let session = BearerSession {
         org_id: org.clone(),
         tenant_id: tenant.clone(),
-        actor_id: ActorId::generate(),
+        actor_id,
         actor_kind: ActorKind::Human,
         session_id: SessionId::generate(),
         active_role_id: role.as_str().into(),
@@ -190,6 +201,18 @@ fn register_role(
     )?;
     state.register_bearer_session(token, session);
     Ok(())
+}
+
+fn register_role(
+    state: &mut ApiState,
+    token: &str,
+    org: &OrgId,
+    tenant: &TenantId,
+    role: PersonaId,
+) -> Result<ActorId, Error> {
+    let actor = ActorId::generate();
+    register_role_with_actor(state, token, org, tenant, role, actor.clone())?;
+    Ok(actor)
 }
 
 async fn setup() -> Result<Fixture, Error> {
@@ -266,39 +289,59 @@ async fn setup() -> Result<Fixture, Error> {
     let local = Arc::new(LocalBus(host.clone()));
     state.command_bus = local.clone();
     state.semantic_query = local;
-    register_role(
+    let operator_actor = register_role(
         &mut state,
         "operator",
         &org,
         &tenant,
         PersonaId::BankTreasuryOperator,
     )?;
+    register_role_with_actor(
+        &mut state,
+        "operator_refreshed",
+        &org,
+        &tenant,
+        PersonaId::BankTreasuryOperator,
+        operator_actor,
+    )?;
     register_role(&mut state, "reader", &org, &tenant, PersonaId::Cfo)?;
+    register_role(
+        &mut state,
+        "reader_refreshed",
+        &org,
+        &tenant,
+        PersonaId::Cfo,
+    )?;
     let app = build_router(Arc::new(state));
     Ok(Fixture {
         _dir: dir,
         app,
         host,
+        org,
         conn,
         account,
         gateway,
     })
 }
 
-async fn send(
+async fn send_with_origin(
     app: &Router,
     method: &str,
     path: &str,
     token: &str,
     idem: &str,
+    origin: Option<&str>,
     body: Option<&Value>,
 ) -> Result<(u16, Value), Error> {
-    let builder = Request::builder()
+    let mut builder = Request::builder()
         .method(method)
         .uri(path)
         .header("Authorization", format!("Bearer {token}"))
         .header("Idempotency-Key", idem)
         .header("Content-Type", "application/json");
+    if let Some(o) = origin {
+        builder = builder.header("Origin", o);
+    }
     let req = builder.body(Body::from(
         body.map(canonicalize_jcs_bytes)
             .transpose()?
@@ -313,6 +356,17 @@ async fn send(
         serde_json::from_slice(&bytes)?
     };
     Ok((status, json))
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    idem: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Value), Error> {
+    send_with_origin(app, method, path, token, idem, None, body).await
 }
 
 async fn count_txs(host: &SqliteLifecycleHost) -> Result<i64, Error> {
@@ -416,34 +470,353 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
     .await?;
     assert_eq!(st, 422);
 
-    // 4. Unknown version rejected before write (426) on write and read.
-    let bad_sync = json!({
-        "account20": ACCOUNT_20,
-        "period": { "start": DAY, "end": DAY },
-        "contractVersion": "99"
-    });
-    let (st, err) = send(
+    // W06 Origin guard: evil/null Origin rejected (403) on v2 writes and reads; allowed Origin passes;
+    // missing Origin fails BFF allowlist check.
+    assert!(!crate::router::bff_auth::bff_origin_allowed_with_list(
+        None, None
+    ));
+    assert!(!crate::router::bff_auth::bff_origin_allowed_with_list(
+        Some("https://evil.example"),
+        None
+    ));
+    assert!(crate::router::bff_auth::bff_origin_allowed_with_list(
+        Some("https://app.aifina.ru"),
+        None
+    ));
+    let (st, orig_ok) = send_with_origin(
+        &f.app,
+        "GET",
+        attempts::CAPABILITIES,
+        "reader",
+        "cap-origin-ok",
+        Some("https://app.aifina.ru"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200);
+    assert_eq!(orig_ok["channel"], "WEB_OPEN_API");
+    for (method, path, key, origin, body) in [
+        (
+            "POST",
+            sync_path.as_str(),
+            "evil-orig-sync-01",
+            "https://evil.example",
+            Some(&sync_body),
+        ),
+        (
+            "POST",
+            attempts::STAGE_FILE,
+            "evil-orig-stage-1",
+            "https://evil.example",
+            Some(&json!({ "contractVersion": "2" })),
+        ),
+        (
+            "POST",
+            accept_path.as_str(),
+            "null-orig-accept1",
+            "null",
+            Some(&json!({ "contractVersion": "2" })),
+        ),
+        (
+            "GET",
+            attempts::CAPABILITIES,
+            "evil-orig-caps-01",
+            "https://evil.example",
+            None,
+        ),
+    ] {
+        let (st, err) =
+            send_with_origin(&f.app, method, path, "operator", key, Some(origin), body).await?;
+        assert_eq!(st, 403, "origin {origin} must fail on {method} {path}");
+        assert_eq!(err["code"], "aifina.auth.origin_forbidden");
+    }
+
+    // W09 seat lease admission wiring: all 3 mutating v2 endpoints are NOT exempt from Barrier 7
+    // seat enforcement (verified against real Axum MatchedPath), GET is exempt, and X-Seat-Grant
+    // rejects missing/float payloads while parsing valid grants.
+    let probe = Router::new()
+        .route(attempts::STAGE_FILE, axum::routing::post(|| async { "" }))
+        .route(attempts::SYNC, axum::routing::post(|| async { "" }))
+        .route(attempts::ACCEPT, axum::routing::post(|| async { "" }))
+        .route(attempts::BY_INTENT, axum::routing::get(|| async { "" }))
+        .route_layer(axum::middleware::from_fn(
+            |req: Request<Body>, next: axum::middleware::Next| async move {
+                let exempt = crate::middleware::inv_bill2_bypass::exempt(&req);
+                let code = if exempt { 204 } else { 200 };
+                let _ = next;
+                axum::http::StatusCode::from_u16(code).unwrap_or(axum::http::StatusCode::OK)
+            },
+        ));
+    for (method, path, expect_exempt) in [
+        ("POST", attempts::STAGE_FILE, false),
+        ("POST", sync_path.as_str(), false),
+        ("POST", accept_path.as_str(), false),
+        ("GET", "/api/v2/bank/statements/attempts/by-intent/k", true),
+    ] {
+        let resp = probe
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let is_exempt = resp.status().as_u16() == 204;
+        assert_eq!(
+            is_exempt, expect_exempt,
+            "unexpected seat exemption for {method} {path}"
+        );
+    }
+    let bad_seat_req = Request::builder()
+        .method("POST")
+        .uri(accept_path.as_str())
+        .header("X-Seat-Grant", r#"{"fencingSeq":1.5}"#)
+        .body(Body::empty())?;
+    assert!(crate::middleware::inv_bill2_bypass::grant(&bad_seat_req).is_none());
+    let empty_seat_req = Request::builder()
+        .method("POST")
+        .uri(accept_path.as_str())
+        .body(Body::empty())?;
+    assert!(crate::middleware::inv_bill2_bypass::grant(&empty_seat_req).is_none());
+    let sample_grant = aifina_ports::licensing::seat_lease::SeatLeaseGrant {
+        lease_id: aifina_core::PrefixedUlid::parse_with_prefix(
+            "lse",
+            "lse_01J00000000000000000000001",
+        )?,
+        lease_token: "seat-tok-1".to_owned(),
+        fencing_seq: 1,
+        pool_epoch: 1,
+        placement_epoch: 1,
+        heartbeat_after_sec: 30,
+        expires_at_secs: 4_000_000_000,
+    };
+    let good_seat_req = Request::builder()
+        .method("POST")
+        .uri(accept_path.as_str())
+        .header(
+            "X-Seat-Grant",
+            aifina_core::canonicalize_jcs_string(&sample_grant)?,
+        )
+        .body(Body::empty())?;
+    assert!(crate::middleware::inv_bill2_bypass::grant(&good_seat_req).is_some());
+
+    // Z109: Happy-path POST stage-file with real parser worker (R+U=14000000, invalid date, unknown X),
+    // corrupted container (422), GET attempt, and GET unprocessed — all leaving 0 durable movements.
+    let z109_file = format!(
+        "1CClientBankExchange\nКодировка=UTF-8\n\
+СекцияРасчСчет\nРасчСчет={ACCOUNT_20}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=420000.00\nКонечныйОстаток=280000.00\nКонецРасчСчет\n\
+СекцияДокумент=Платежное поручение\nНомер=1\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticLessor\nНазначениеПлатежа=Rent R\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=2\nДата=21.12.2026\nСумма=70000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticLessor\nНазначениеПлатежа=Service U\nДатаСписано=21.12.2026\nКонецДокумента\n\
+СекцияДокумент=Платежное поручение\nНомер=3\nДата=21.12.2026\nСумма=1000.00\nПлательщикСчет={ACCOUNT_20}\nПолучательСчет=40702810200000000100\nПолучательИНН=7707083893\nПолучатель=SyntheticBadDate\nНазначениеПлатежа=Broken\nДатаСписано=99.13.2026\nКонецДокумента\n\
+СекцияРасчСчет\nРасчСчет={UNKNOWN_ACCOUNT_20}\nДатаНачала=21.12.2026\nДатаКонца=21.12.2026\nНачальныйОстаток=100.00\nКонечныйОстаток=100.00\nКонецРасчСчет\n\
+КонецФайла\n"
+    );
+    let stage_intent = "web-v2-z109-stage-01";
+    let (st, staged) = send(
+        &f.app,
+        "POST",
+        attempts::STAGE_FILE,
+        "operator",
+        "web-stage-z109-01",
+        Some(&json!({
+            "connectionId": f.conn,
+            "format": "CLIENT_BANK",
+            "period": { "start": DAY, "end": DAY },
+            "fileBase64": STANDARD.encode(&z109_file),
+            "intentKey": stage_intent,
+            "contractVersion": "2"
+        })),
+    )
+    .await?;
+    assert_eq!(st, 200, "stage-file failed: {staged}");
+    let stage_data = &staged["data"];
+    let stage_accounts = stage_data["accounts"].as_array().ok_or("stage accounts")?;
+    let acc_s = stage_accounts
+        .iter()
+        .find(|a| a["account20"] == ACCOUNT_20)
+        .ok_or("missing S")?;
+    let acc_x = stage_accounts
+        .iter()
+        .find(|a| a["account20"] == UNKNOWN_ACCOUNT_20)
+        .ok_or("missing X")?;
+    assert_eq!(
+        acc_s["totalsByCurrency"]["RUB"]["newOutflow"]["minor"],
+        "14000000"
+    );
+    assert_eq!(acc_s["items"][2]["disposition"], "REJECTED");
+    assert_eq!(acc_s["items"][2]["reasonCode"], "invalid_booking_date");
+    assert_eq!(acc_x["unknownAccount"], true);
+    assert_eq!(count_txs(&f.host).await?, 0);
+
+    // Corrupted container rejected as whole file (422) with zero movements.
+    let (st, _) = send(
+        &f.app,
+        "POST",
+        attempts::STAGE_FILE,
+        "operator",
+        "web-stage-z109-bad",
+        Some(&json!({
+            "connectionId": f.conn,
+            "format": "CLIENT_BANK",
+            "period": { "start": DAY, "end": DAY },
+            "fileBase64": STANDARD.encode("NOT A BANK FILE"),
+            "intentKey": "web-v2-z109-broken",
+            "contractVersion": "2"
+        })),
+    )
+    .await?;
+    assert_eq!(st, 422);
+    assert_eq!(count_txs(&f.host).await?, 0);
+
+    // GET /api/v2/bank/statements/attempts/by-intent/{stage_intent} reads back the staged file attempt
+    // via a refreshed session of the owning actor (history::read_attempt indexes accept:/sync jobs).
+    let (st, stage_by_intent) = send(
+        &f.app,
+        "GET",
+        &format!("/api/v2/bank/statements/attempts/by-intent/{stage_intent}"),
+        "operator_refreshed",
+        "att-stage-by-int",
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200, "GET stage by-intent failed: {stage_by_intent}");
+    assert_eq!(stage_by_intent["data"]["intentKey"], stage_intent);
+    assert_eq!(
+        stage_by_intent["data"]["lineErrors"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(count_txs(&f.host).await?, 0);
+
+    // 4. Unknown and old client versions ("99" and "1") rejected before write (426) on write and read.
+    for bad_ver in ["99", "1"] {
+        let bad_sync = json!({
+            "account20": ACCOUNT_20,
+            "period": { "start": DAY, "end": DAY },
+            "contractVersion": bad_ver
+        });
+        let (st, err) = send(
+            &f.app,
+            "POST",
+            &sync_path,
+            "operator",
+            &format!("bad-ver-sync-000{bad_ver}"),
+            Some(&bad_sync),
+        )
+        .await?;
+        assert_eq!(st, 426, "version {bad_ver} must fail on sync");
+        assert_eq!(err["code"], "aifina.bank.unsupported_import_version");
+        let (st, _) = send(
+            &f.app,
+            "POST",
+            attempts::STAGE_FILE,
+            "operator",
+            &format!("bad-ver-stage-00{bad_ver}"),
+            Some(&json!({ "contractVersion": bad_ver })),
+        )
+        .await?;
+        assert_eq!(st, 426, "version {bad_ver} must fail on stage-file");
+        let (st, _) = send(
+            &f.app,
+            "POST",
+            &accept_path,
+            "operator",
+            &format!("bad-ver-accept-0{bad_ver}"),
+            Some(&json!({ "contractVersion": bad_ver })),
+        )
+        .await?;
+        assert_eq!(st, 426, "version {bad_ver} must fail on accept");
+        for read_path in [
+            format!(
+                "/api/v2/bank/statements/attempts/{accept_key}/receipt?contractVersion={bad_ver}"
+            ),
+            format!(
+                "/api/v2/bank/statements/attempts/by-intent/{sync_key}?contractVersion={bad_ver}"
+            ),
+            format!("/api/v2/bank/statements/attempts/{stage_intent}?contractVersion={bad_ver}"),
+            format!(
+                "/api/v2/bank/statements/attempts/{stage_intent}/unprocessed?contractVersion={bad_ver}"
+            ),
+        ] {
+            let (st, _) = send(
+                &f.app,
+                "GET",
+                &read_path,
+                "reader",
+                &format!("bad-ver-read-000{bad_ver}"),
+                None,
+            )
+            .await?;
+            assert_eq!(st, 426, "version {bad_ver} must fail on {read_path}");
+        }
+    }
+    assert_eq!(count_txs(&f.host).await?, 0);
+
+    // Z111: Late worker reply from previous connection generation (token_generation bumped mid-flight)
+    // is fenced out with zero movements written and job never marked DONE.
+    let stale_host = f.host.clone();
+    let stale_org = f.org.clone();
+    let stale_conn = f.conn.clone();
+    let stale_done = Arc::new(tokio::sync::Notify::new());
+    let stale_notify = stale_done.clone();
+    if let Ok(mut guard) = f.gateway.on_before_reply.lock() {
+        *guard = Some(Box::new(move || {
+            let h = stale_host.clone();
+            let o = stale_org.clone();
+            let c = stale_conn.clone();
+            let rt = tokio::runtime::Handle::current();
+            std::thread::spawn(move || {
+                rt.block_on(async move {
+                    let tx = h.begin_immediate_write().await.map_err(|e| e.to_string())?;
+                    tx.conn()
+                        .map_err(|e| e.to_string())?
+                        .execute(
+                            "UPDATE bnk_connection SET token_generation = token_generation + 1 WHERE org_id=?1 AND id=?2",
+                            [o.as_str(), c.as_str()],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())
+                })
+            })
+            .join()
+            .map_err(|_| "bump thread panicked".to_owned())??;
+            stale_notify.notify_one();
+            Ok(())
+        }));
+    }
+    let stale_key = "web-v2-sync-stale-01";
+    let (st, _) = send(
         &f.app,
         "POST",
         &sync_path,
         "operator",
-        "bad-ver-sync-0001",
-        Some(&bad_sync),
+        stale_key,
+        Some(&sync_body),
     )
     .await?;
-    assert_eq!(st, 426);
-    assert_eq!(err["code"], "aifina.bank.unsupported_import_version");
-    let (st, _) = send(
-        &f.app,
-        "GET",
-        &format!("/api/v2/bank/statements/attempts/{accept_key}/receipt?contractVersion=99"),
-        "reader",
-        "bad-ver-read-0001",
-        None,
-    )
-    .await?;
-    assert_eq!(st, 426);
+    assert_eq!(st, 202);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), stale_done.notified()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let stale_state: String = f
+        .host
+        .with_reader({
+            let key = stale_key.to_owned();
+            move |db| {
+                Ok(db
+                    .query_row(
+                        "SELECT state FROM bnk_sync_job WHERE request_key=?1",
+                        [key],
+                        |r| r.get(0),
+                    )
+                    .expect("stale state"))
+            }
+        })
+        .await?;
+    assert_ne!(stale_state, "DONE");
     assert_eq!(count_txs(&f.host).await?, 0);
+    let calls_before_valid_sync = f.gateway.calls.load(SeqCst);
 
     // 5. POST sync returns 202 QUEUED (distinct from confirmation), worker stages review reply (0 txs).
     let (st, queued) = send(
@@ -460,6 +833,19 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
 
     let recover_start = Instant::now();
     let by_intent_path = format!("/api/v2/bank/statements/attempts/by-intent/{sync_key}");
+    // Cross-actor read of another actor's in-flight intent is denied (403, B23a INT-02 isolation).
+    let (cross_st, cross_err) = send(
+        &f.app,
+        "GET",
+        &by_intent_path,
+        "reader",
+        "rec-cross-0001",
+        None,
+    )
+    .await?;
+    assert_eq!(cross_st, 403, "cross-actor by-intent must be denied");
+    assert_eq!(cross_err["code"], "aifina.authz.access_denied");
+    // Refreshed session for the owning actor recovers the attempt.
     let mut recovered = Value::Null;
     let mut last_env = Value::Null;
     for _ in 0..40 {
@@ -467,7 +853,7 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
             &f.app,
             "GET",
             &by_intent_path,
-            "reader",
+            "operator_refreshed",
             "rec-read-0001",
             None,
         )
@@ -507,16 +893,16 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
             .await?;
         panic!(
             "not DONE after {recovery_ms}ms; last_env={last_env}; jobs={rows:?}; gateway_calls={}",
-            f.gateway.0.load(SeqCst)
+            f.gateway.calls.load(SeqCst)
         );
     }
     assert_eq!(recovered["status"], "DONE");
     assert_eq!(recovered["mode"], "REVIEW_ONLY");
     assert_eq!(recovered["stageStatus"], "PARSED_AWAITING_REVIEW");
-    assert_eq!(f.gateway.0.load(SeqCst), 1);
+    assert_eq!(f.gateway.calls.load(SeqCst), calls_before_valid_sync + 1);
     assert_eq!(count_txs(&f.host).await?, 0);
 
-    // Replay same Idempotency-Key returns same result without second bank call; conflict yields 409.
+    // Replay same Idempotency-Key returns same result without second bank call; conflict yields 422.
     let (st, _) = send(
         &f.app,
         "POST",
@@ -527,7 +913,7 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
     )
     .await?;
     assert_eq!(st, 202);
-    assert_eq!(f.gateway.0.load(SeqCst), 1);
+    assert_eq!(f.gateway.calls.load(SeqCst), calls_before_valid_sync + 1);
     let mod_sync = json!({
         "account20": ACCOUNT_20,
         "period": { "start": "2026-12-22", "end": "2026-12-22" },
@@ -580,6 +966,23 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
         "acceptEnabled": true,
         "contractVersion": "2"
     });
+    // Z119: Stale preview version rejected before write (409), atomic accept R+U (200),
+    // exact replay (200, 0 extra txs), body conflict (422), stale version after commit (409).
+    let mut stale_accept = accept_body.clone();
+    stale_accept["expectedPreviewVersion"] = json!(99);
+    let (st, stale_err) = send(
+        &f.app,
+        "POST",
+        &format!("/api/v2/bank/statements/attempts/stale-before-01/accept"),
+        "operator",
+        "accept-stale-before",
+        Some(&stale_accept),
+    )
+    .await?;
+    assert_eq!(st, 409);
+    assert_eq!(stale_err["code"], "aifina.bank.stale_preview");
+    assert_eq!(count_txs(&f.host).await?, 0);
+
     let (st, rec) = send(
         &f.app,
         "POST",
@@ -595,12 +998,121 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
     assert_eq!(rec["lastConfirmedVersion"], 2);
     assert_eq!(count_txs(&f.host).await?, 2);
 
+    // Exact replay of POST .../accept returns 200 without duplicating movements.
+    let (st, replay_rec) = send(
+        &f.app,
+        "POST",
+        &accept_path,
+        "operator",
+        accept_key,
+        Some(&accept_body),
+    )
+    .await?;
+    assert_eq!(st, 200, "accept replay failed: {replay_rec}");
+    assert_eq!(count_txs(&f.host).await?, 2);
+
+    // Body change under the same Idempotency-Key is rejected (422 fingerprint_mismatch).
+    let mut conflict_accept = accept_body.clone();
+    conflict_accept["selectedIndices"] = json!([0]);
+    let (st, conflict_err) = send(
+        &f.app,
+        "POST",
+        &accept_path,
+        "operator",
+        accept_key,
+        Some(&conflict_accept),
+    )
+    .await?;
+    assert_eq!(st, 422);
+    assert_eq!(
+        conflict_err["code"],
+        "aifina.idempotency.fingerprint_mismatch"
+    );
+    assert_eq!(count_txs(&f.host).await?, 2);
+
+    // Outdated expectedPreviewVersion=1 under a new key after commit is rejected (409).
+    let (st, stale_after) = send(
+        &f.app,
+        "POST",
+        &format!("/api/v2/bank/statements/attempts/stale-after-01/accept"),
+        "operator",
+        "accept-stale-after",
+        Some(&accept_body),
+    )
+    .await?;
+    assert_eq!(st, 409);
+    assert_eq!(stale_after["code"], "aifina.bank.stale_preview");
+    assert_eq!(count_txs(&f.host).await?, 2);
+
     let receipt_path = format!("/api/v2/bank/statements/attempts/{accept_key}/receipt");
-    let (st, read_rec) = send(&f.app, "GET", &receipt_path, "reader", "rec-ro-0001", None).await?;
+    let (st, read_rec) = send(
+        &f.app,
+        "GET",
+        &receipt_path,
+        "reader_refreshed",
+        "rec-ro-0001",
+        None,
+    )
+    .await?;
     assert_eq!(st, 200);
     let read_rec = &read_rec["data"];
     assert_eq!(read_rec["addedIds"].as_array().map(Vec::len), Some(2));
     assert_eq!(read_rec["lastConfirmedVersion"], 2);
+
+    // GET /api/v2/bank/statements/attempts/{intent_key} and .../unprocessed on sync and accepted attempts.
+    let (st, sync_att) = send(
+        &f.app,
+        "GET",
+        &format!("/api/v2/bank/statements/attempts/{sync_key}"),
+        "operator_refreshed",
+        "sync-att-read-01",
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200, "GET sync attempt failed: {sync_att}");
+    assert_eq!(sync_att["data"]["intentKey"], sync_key);
+    assert_eq!(sync_att["data"]["status"], "PARSED_AWAITING_REVIEW");
+    let (st, sync_unproc) = send(
+        &f.app,
+        "GET",
+        &format!("/api/v2/bank/statements/attempts/{sync_key}/unprocessed"),
+        "operator_refreshed",
+        "sync-unproc-read",
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200, "GET sync unprocessed failed: {sync_unproc}");
+    assert!(sync_unproc["data"]["items"].is_array());
+
+    let (st, acc_att) = send(
+        &f.app,
+        "GET",
+        &format!("/api/v2/bank/statements/attempts/{accept_key}"),
+        "reader_refreshed",
+        "acc-att-read-001",
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200, "GET accept attempt failed: {acc_att}");
+    assert_eq!(acc_att["data"]["intentKey"], accept_key);
+    assert_eq!(acc_att["data"]["lastConfirmedVersion"], 2);
+    assert_eq!(acc_att["data"]["counts"]["added"], 2);
+    assert_eq!(
+        acc_att["data"]["movements"].as_array().map(Vec::len),
+        Some(2)
+    );
+    let (st, acc_unproc) = send(
+        &f.app,
+        "GET",
+        &format!("/api/v2/bank/statements/attempts/{accept_key}/unprocessed"),
+        "reader_refreshed",
+        "acc-unproc-read1",
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200, "GET accept unprocessed failed: {acc_unproc}");
+    assert_eq!(acc_unproc["data"]["lastConfirmedVersion"], 2);
+    assert!(acc_unproc["data"]["items"].is_array());
 
     // 7. Rollback: disable new v2 writes; keep v2 recovery/receipt and legacy v1 reads open.
     let rollback = ImportContractPolicy::v2_enabled().rollback_disable_v2_announcement();
@@ -641,12 +1153,13 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
                 "version_disabled_by_rollback"
             );
 
-            // Historical v2 reads and legacy v1 read remain available.
+            // Historical v2 reads and legacy v1 read remain available after rollback
+            // (by-intent via owning actor's refreshed session; receipt and v1 list via read-only CFO).
             let (st, _) = send(
                 &f.app,
                 "GET",
                 &by_intent_path,
-                "reader",
+                "operator_refreshed",
                 "rb-by-intent-01",
                 None,
             )
@@ -684,7 +1197,7 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
         json!({
             "recoveryMs": recovery_ms,
             "txsAfterAccept": 2,
-            "egressCalls": f.gateway.0.load(SeqCst),
+            "egressCalls": f.gateway.calls.load(SeqCst),
             "lastConfirmedVersion": 2,
         })
     );
