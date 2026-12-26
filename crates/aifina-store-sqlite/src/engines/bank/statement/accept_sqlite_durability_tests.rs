@@ -180,6 +180,7 @@ async fn z110_file_sqlite_legacy_imports_lost_reply_reopen_and_replay_with_new_k
         );
     }
     let recovery_secs = reopen_started.elapsed().as_secs_f64();
+    println!("B27b Z110 recovery_secs={recovery_secs:.6}");
     assert!(recovery_secs < 5.0);
 
     // Replay the exact same bytes with a NEW intent_key from the reopened connection.
@@ -350,6 +351,14 @@ async fn z119_file_sqlite_mid_tx_abort_lock_isolation_reopen_and_concurrent_devi
             .await?
             .expect("receipt found after reopen");
         assert_eq!(found, committed);
+        let rub_totals = found
+            .totals_by_currency
+            .get("RUB")
+            .expect("RUB totals persisted in receipt");
+        assert_eq!(rub_totals.new_inflow_minor, "0");
+        assert_eq!(rub_totals.new_outflow_minor, "14000000");
+        assert_eq!(rub_totals.total_outflow_minor, "14000000");
+        assert_eq!(rub_totals.total_source_count, 2);
         assert_eq!(db.load(&f.account.id).await?.len(), 3);
 
         let replay = accept_selection(db.tx(), &f.ctx, &req).await?;
@@ -366,7 +375,26 @@ async fn z119_file_sqlite_mid_tx_abort_lock_isolation_reopen_and_concurrent_devi
         assert_eq!(body_err.code, "aifina.idempotency.payload_mismatch");
     }
     let recovery_secs = recovery_started.elapsed().as_secs_f64();
+    println!("B27b Z119 recovery_secs={recovery_secs:.6}");
     assert!(recovery_secs < 5.0);
+    // Verify original source positions (lineage) for R (index 0) and U (index 1) persisted across reopen.
+    for (idx, (tx_id, expected_ext)) in committed
+        .added_ids
+        .iter()
+        .zip(["ext-r", "ext-u"])
+        .enumerate()
+    {
+        let raw_src: String = conn3.query_row(
+            "SELECT request_jcs FROM bnk_sync_job WHERE org_id=?1 AND request_key=?2 AND job_kind='STATEMENT'",
+            params![f.ctx.org_id.as_str(), format!("tx_src:{tx_id}")],
+            |row| row.get(0),
+        )?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw_src)?;
+        let src0 = &parsed["sources"][0];
+        assert_eq!(src0["lineIndex"].as_u64(), Some(idx as u64));
+        assert_eq!(src0["externalEntryId"].as_str(), Some(expected_ext));
+        assert_eq!(src0["sourceSha256"].as_str(), Some(source_sha.as_str()));
+    }
 
     // 5. Concurrent second device (separate connection) with stale preview version is rejected.
     let mut device2 = open_peer(&db_path)?;
@@ -447,6 +475,7 @@ async fn z129_file_sqlite_upgrade_rollback_clean_session_and_incompatible_client
 
     // 3. Roll back to previous compatible build (clean session, writes disabled, history readable).
     let rollback_policy = ImportContractPolicy::v2_enabled().rollback_disable_v2_announcement();
+    let rollback_started = Instant::now();
     let mut rollback_conn = open_peer(&db_path)?;
     {
         let tx = rollback_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -463,6 +492,9 @@ async fn z129_file_sqlite_upgrade_rollback_clean_session_and_incompatible_client
         assert!(!neg.fallback_to_legacy);
         assert_eq!(found.expect("receipt readable after rollback"), committed);
         assert_eq!(db.load(&f.account.id).await?.len(), 3); // legacy + R + U preserved
+        let recovery_secs = rollback_started.elapsed().as_secs_f64();
+        println!("B27b Z129 rollback_read_recovery_secs={recovery_secs:.6}");
+        assert!(recovery_secs < 5.0);
 
         // New writes are stopped on rollback without deleting new-version data.
         let mut blocked_write = req.clone();
