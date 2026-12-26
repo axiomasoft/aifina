@@ -235,7 +235,7 @@ pub fn evaluate_snapshot_page(
         .collect();
 
     let mut ignored_subtotal_count = 0usize;
-    let mut deduplicated_pair_count = 0usize;
+    let mut pair_dedup_counts: BTreeMap<PrefixedUlid, usize> = BTreeMap::new();
     let mut saw_unauthorized = false;
     let mut unauthorized_orgs: BTreeSet<OrgId> = BTreeSet::new();
     let mut global_incomplete: Option<IncompleteReason> =
@@ -325,7 +325,7 @@ pub fn evaluate_snapshot_page(
             );
             match seen_pairs.get(&pair.pair_id) {
                 Some((existing, _)) if existing == &sig => {
-                    deduplicated_pair_count += 1;
+                    *pair_dedup_counts.entry(pair.pair_id.clone()).or_insert(0) += 1;
                     continue;
                 }
                 Some(_) => {
@@ -347,6 +347,34 @@ pub fn evaluate_snapshot_page(
             global_incomplete.get_or_insert(IncompleteReason::ScopeChanged);
         }
     }
+
+    // Zero leakage: drop every elimination pair and MGMT_ELIM row referencing any revoked org
+    // after the full scan so entry ordering never leaks hidden amounts, rows, or dedup counts.
+    if !unauthorized_orgs.is_empty() {
+        let hidden_pair_ids: BTreeSet<PrefixedUlid> = seen_pairs
+            .iter()
+            .filter(|(_, (_, pref))| {
+                unauthorized_orgs.contains(&pref.member_a)
+                    || unauthorized_orgs.contains(&pref.member_b)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        seen_pairs.retain(|id, _| !hidden_pair_ids.contains(id));
+        authorized_lines.retain(|(_, e)| {
+            if e.line.book != BookScope::MgmtElim {
+                return true;
+            }
+            e.elimination_pair.as_ref().is_none_or(|p| {
+                !hidden_pair_ids.contains(&p.pair_id)
+                    && !unauthorized_orgs.contains(&p.member_a)
+                    && !unauthorized_orgs.contains(&p.member_b)
+            })
+        });
+    }
+    let deduplicated_pair_count: usize = seen_pairs
+        .keys()
+        .filter_map(|id| pair_dedup_counts.get(id))
+        .sum();
 
     authorized_lines.sort_by(|(ca, a), (cb, b)| {
         (
@@ -379,11 +407,6 @@ pub fn evaluate_snapshot_page(
     let mut line_to_pairs: BTreeMap<PrefixedUlid, Vec<PrefixedUlid>> = BTreeMap::new();
     let mut pairs = BTreeMap::new();
     for (pair_id, ((_, _, ccy, minor, _, _, _), pref)) in &seen_pairs {
-        // Zero leakage: omit pair summary if either counterparty was revoked in this snapshot.
-        if unauthorized_orgs.contains(&pref.member_a) || unauthorized_orgs.contains(&pref.member_b)
-        {
-            continue;
-        }
         let mut source_bookmarks = Vec::new();
         for sid in &pref.source_line_ids {
             if let Some(&(position, page_number)) = line_positions.get(sid) {
@@ -592,7 +615,10 @@ impl SnapshotReconciliation {
         closed.reconciliation_digest = None;
         for ccy in closed.currencies.values_mut() {
             ccy.complete = false;
+            ccy.pre_elim_total = None;
+            ccy.elim_total = None;
             ccy.consolidated_total = None;
+            ccy.rollup_cube_matched = false;
             ccy.incomplete_reason = Some(IncompleteReason::GrandTotalClosed);
             for r in ccy.rollup_rows.iter_mut().chain(ccy.cube_rows.iter_mut()) {
                 r.consolidated_total = None;

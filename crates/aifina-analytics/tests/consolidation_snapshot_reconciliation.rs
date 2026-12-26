@@ -516,26 +516,35 @@ fn z143_revoked_member_cursor_invalidation_zero_leak_and_rollback() -> Res {
         Some(IncompleteReason::PermissionRevoked)
     );
     assert_eq!(rep_a.empty_kind, EmptyKind::NotEmpty);
+    assert_eq!(
+        rep_a.deduplicated_pair_count, 0,
+        "hidden pair duplicates must not leak through deduplicated_pair_count"
+    );
     assert!(
         rep_a.pairs.is_empty(),
         "pairs referencing revoked org B must not be exposed"
     );
-    assert!(
-        rep_a.currencies[&CurrencyCode::RUB]
-            .consolidated_total
-            .is_none()
+    assert_eq!(
+        rep_a.page_rows.len(),
+        60,
+        "MGMT_ELIM rows referencing revoked org B must not appear in page_rows"
     );
     assert!(
-        rep_a.currencies[&CurrencyCode::RUB]
-            .pre_elim_total
-            .is_none()
+        rep_a.page_rows.iter().all(|r| r.book != BookScope::MgmtElim
+            && r.org_id != ob
+            && r.linked_pair_ids.is_empty())
     );
-    assert!(rep_a.currencies[&CurrencyCode::RUB].elim_total.is_none());
+    let rub_a = &rep_a.currencies[&CurrencyCode::RUB];
+    assert!(rub_a.consolidated_total.is_none());
+    assert!(rub_a.pre_elim_total.is_none());
+    assert!(rub_a.elim_total.is_none());
     assert!(
-        rep_a
-            .page_rows
+        rub_a
+            .rollup_rows
             .iter()
-            .all(|r| r.org_id != ob && r.linked_pair_ids.is_empty())
+            .chain(rub_a.cube_rows.iter())
+            .all(|g| g.elim_total.minor == 0 && g.consolidated_total.is_none()),
+        "ROLLUP/CUBE rows must not leak elimination total for revoked org B"
     );
     let wire = rep_a.to_wire_envelope(&oa, &ctx_p8.actor, "cfo")?;
     let wire_str = serde_json::to_string(&wire)?;
@@ -544,19 +553,44 @@ fn z143_revoked_member_cursor_invalidation_zero_leak_and_rollback() -> Res {
         "revoked org B must never appear in wire envelope"
     );
     assert!(
+        !wire_str.contains("-3000") && !wire_str.contains("MGMT_ELIM"),
+        "wire envelope must not leak hidden elimination row or amount"
+    );
+    assert!(
         !wire_str.contains("102000") && !wire_str.contains("105000") && !wire_str.contains("45000"),
         "wire envelope must not leak hidden total or residual"
     );
 
-    // Denied/forbidden empty slice vs confirmed empty slice.
-    let only_denied: Vec<ConsolidationEntry> = entries_p8
+    // Order independence: reversing entries so MGMT_ELIM appears before unauthorized B rows
+    // must yield the exact same filtered view with zero leak.
+    let mut entries_p8_rev = entries_p8.clone();
+    entries_p8_rev.reverse();
+    let rep_a_rev = evaluate_snapshot_page(&req(200, None), &guard(), &ctx_p8, &entries_p8_rev)?;
+    assert_eq!(rep_a_rev.page_rows.len(), 60);
+    assert_eq!(rep_a_rev.deduplicated_pair_count, 0);
+    assert!(rep_a_rev.pairs.is_empty());
+    assert!(
+        rep_a_rev.currencies[&CurrencyCode::RUB]
+            .rollup_rows
+            .iter()
+            .chain(rep_a_rev.currencies[&CurrencyCode::RUB].cube_rows.iter())
+            .all(|g| g.elim_total.minor == 0 && g.consolidated_total.is_none())
+    );
+
+    // Denied/forbidden empty slice vs confirmed empty slice:
+    // include authorized MGMT_ELIM rows of pair (A, B) alongside unauthorized B rows.
+    let only_denied_plus_pair: Vec<ConsolidationEntry> = entries_p8
         .iter()
-        .filter(|e| !e.authorized)
+        .filter(|e| !e.authorized || e.line.book == BookScope::MgmtElim)
         .cloned()
         .collect();
-    let rep_forbidden = evaluate_snapshot_page(&req(50, None), &guard(), &ctx_p8, &only_denied)?;
+    let rep_forbidden =
+        evaluate_snapshot_page(&req(50, None), &guard(), &ctx_p8, &only_denied_plus_pair)?;
     assert_eq!(rep_forbidden.empty_kind, EmptyKind::Forbidden);
     assert!(!rep_forbidden.complete);
+    assert_eq!(rep_forbidden.deduplicated_pair_count, 0);
+    assert!(rep_forbidden.page_rows.is_empty());
+    assert!(rep_forbidden.pairs.is_empty());
     assert!(rep_forbidden.currencies.is_empty());
 
     let rep_confirmed_empty = evaluate_snapshot_page(&req(50, None), &guard(), &ctx_p8, &[])?;
@@ -584,10 +618,17 @@ fn z143_revoked_member_cursor_invalidation_zero_leak_and_rollback() -> Res {
         rolled_back.incomplete_reason,
         Some(IncompleteReason::GrandTotalClosed)
     );
+    let rolled_back_rub = &rolled_back.currencies[&CurrencyCode::RUB];
+    assert!(rolled_back_rub.pre_elim_total.is_none());
+    assert!(rolled_back_rub.elim_total.is_none());
+    assert!(rolled_back_rub.consolidated_total.is_none());
+    assert!(!rolled_back_rub.rollup_cube_matched);
     assert!(
-        rolled_back.currencies[&CurrencyCode::RUB]
-            .consolidated_total
-            .is_none()
+        rolled_back_rub
+            .rollup_rows
+            .iter()
+            .chain(rolled_back_rub.cube_rows.iter())
+            .all(|g| g.consolidated_total.is_none())
     );
     assert_eq!(rolled_back.page_rows.len(), rep_full.page_rows.len());
     Ok(())
