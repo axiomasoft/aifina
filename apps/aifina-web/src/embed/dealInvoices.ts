@@ -152,6 +152,11 @@ export class DealInvoices extends HTMLElement {
   readonly #retry = button('Повторить', () => void this.refresh());
   readonly #back = button('Вернуться к сделке', () => this.requestReturn());
   readonly #preview = document.createElement('section');
+  readonly #pdfPanel = document.createElement('section');
+  #pdfObjectUrl: string | null = null;
+  #pdfAbort: AbortController | undefined;
+  #pdfInvoiceId = '';
+  #pdfSeq = 0;
   #provider: (() => Promise<string>) | undefined;
   #hostGateway: F1HostGateway | undefined;
   #abort: AbortController | undefined;
@@ -215,12 +220,30 @@ export class DealInvoices extends HTMLElement {
     this.#back.dataset.return = 'true';
     this.#preview.dataset.preview = 'true';
     this.#preview.hidden = true;
-    this.#root.append(this.#list, this.#preview, this.#create, this.#ledger, this.#retry, this.#back, this.#notice);
+    this.#pdfPanel.dataset.pdfPanel = 'true';
+    this.#pdfPanel.hidden = true;
+    this.#root.append(this.#list, this.#preview, this.#pdfPanel, this.#create, this.#ledger, this.#retry, this.#back, this.#notice);
   }
   connectedCallback() { this.reset(); }
   disconnectedCallback() { this.reset(false); }
   attributeChangedCallback() { this.reset(); }
+  private revokePdfViewer() {
+    ++this.#pdfSeq;
+    this.#pdfAbort?.abort();
+    this.#pdfAbort = undefined;
+    if (this.#pdfObjectUrl) {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(this.#pdfObjectUrl);
+      }
+      this.#pdfObjectUrl = null;
+    }
+    this.#pdfInvoiceId = '';
+    this.#pdfPanel.replaceChildren();
+    this.#pdfPanel.hidden = true;
+    delete this.#pdfPanel.dataset.state;
+  }
   private cancelInFlight() {
+    this.revokePdfViewer();
     this.#abort?.abort();
     this.#abort = undefined;
     this.#loading = false;
@@ -295,6 +318,7 @@ export class DealInvoices extends HTMLElement {
   }
   private returnToList() {
     const restoreId = this.#lastFocusedInvoiceId;
+    this.revokePdfViewer();
     this.#selectedPreview = undefined;
     this.#preview.replaceChildren();
     this.#preview.hidden = true;
@@ -307,6 +331,145 @@ export class DealInvoices extends HTMLElement {
       this.#lastFocusedInvoiceId = '';
       this.#list.tabIndex = -1;
       this.#list.focus();
+    }
+  }
+  closePdfViewer() {
+    const restoreId = this.#pdfInvoiceId || this.#lastFocusedInvoiceId;
+    this.revokePdfViewer();
+    if (restoreId && this.#f1Rows.has(restoreId)) {
+      const target = Array.from(this.#list.querySelectorAll('li')).find(
+        (li) => li.dataset.invoiceId === restoreId,
+      );
+      target?.focus();
+    } else {
+      this.#lastFocusedInvoiceId = '';
+      this.#list.tabIndex = -1;
+      this.#list.focus();
+    }
+  }
+  abortPdfViewer() {
+    this.revokePdfViewer();
+    this.#pdfPanel.dataset.state = 'unavailable';
+    const msg = document.createElement('p');
+    msg.textContent = 'Загрузка PDF прервана. Вернитесь к строке или запросите документ у ответственного.';
+    const backBtn = button('Вернуться к списку', () => this.closePdfViewer());
+    backBtn.dataset.pdfClose = 'true';
+    this.#pdfPanel.replaceChildren(msg, backBtn);
+    this.#pdfPanel.hidden = false;
+  }
+  async openInvoicePdf(invoiceId: string, expectedRevision?: string): Promise<boolean> {
+    const gateway = this.#hostGateway;
+    if (!gateway || !this.#admitted || !this.#screen || !this.#lastWindow) return false;
+    if (!UUIDV7_RE.test(this.dealUuid) || !INVOICE_ID_RE.test(invoiceId)) return false;
+    const preview = this.#selectedPreview;
+    if (!preview || preview.invoiceId !== invoiceId || preview.dealUuid !== this.dealUuid) {
+      return false;
+    }
+    const screenActions = this.#screen.allowedActions;
+    const previewActions = preview.allowedActions ?? screenActions;
+    this.revokePdfViewer();
+    this.#lastFocusedInvoiceId = invoiceId;
+    if (
+      !screenActions.includes('pdf') ||
+      !previewActions.includes('pdf') ||
+      typeof gateway.getInvoicePdf !== 'function'
+    ) {
+      this.#pdfPanel.dataset.state = 'unavailable';
+      const msg = document.createElement('p');
+      msg.textContent = 'Просмотр PDF недоступен. Закройте просмотр и запросите документ у ответственного.';
+      const closeBtn = button('Вернуться к списку', () => this.closePdfViewer());
+      closeBtn.dataset.pdfClose = 'true';
+      this.#pdfPanel.replaceChildren(msg, closeBtn);
+      this.#pdfPanel.hidden = false;
+      return false;
+    }
+    const controller = new AbortController();
+    this.#pdfAbort = controller;
+    const seq = this.#pdfSeq;
+    const generation = this.#generation;
+    const snapshot = this.#snapshot;
+    const revision = expectedRevision ?? preview.revision;
+    const isCurrent = () =>
+      seq === this.#pdfSeq &&
+      generation === this.#generation &&
+      !controller.signal.aborted &&
+      this.#admitted &&
+      this.#snapshot === snapshot;
+    this.#pdfInvoiceId = invoiceId;
+    this.#pdfPanel.dataset.state = 'loading';
+    this.#pdfPanel.textContent = 'Загрузка PDF…';
+    this.#pdfPanel.hidden = false;
+    try {
+      const pdf = await gateway.getInvoicePdf(
+        { dealUuid: this.dealUuid, invoiceId, revision, snapshot },
+        controller.signal,
+      );
+      if (!isCurrent()) return false;
+      if (
+        pdf.dealUuid !== this.dealUuid ||
+        pdf.invoiceId !== invoiceId ||
+        pdf.contentType !== 'application/pdf' ||
+        (pdf.revision !== null && pdf.revision !== revision) ||
+        (pdf.snapshot !== null && pdf.snapshot !== snapshot)
+      ) {
+        this.revokePdfViewer();
+        this.#pdfPanel.dataset.state = 'error';
+        const msg = document.createElement('p');
+        msg.textContent = 'Вложение не соответствует выбранному счёту или версии. Запросите документ у ответственного.';
+        const closeBtn = button('Вернуться к списку', () => this.closePdfViewer());
+        closeBtn.dataset.pdfClose = 'true';
+        this.#pdfPanel.replaceChildren(msg, closeBtn);
+        this.#pdfPanel.hidden = false;
+        return false;
+      }
+      const head = new TextDecoder('ascii', { fatal: false }).decode(pdf.bytes.subarray(0, 10));
+      const tail = new TextDecoder('ascii', { fatal: false }).decode(
+        pdf.bytes.subarray(Math.max(0, pdf.bytes.byteLength - 2048)),
+      );
+      const sample = new TextDecoder('ascii', { fatal: false }).decode(
+        pdf.bytes.subarray(0, Math.min(pdf.bytes.byteLength, 4096)),
+      );
+      if (!/^%PDF-[12]\.\d/.test(head) || !tail.includes('%%EOF') || /vault:\/\//i.test(sample)) {
+        this.revokePdfViewer();
+        this.#pdfPanel.dataset.state = 'error';
+        const msg = document.createElement('p');
+        msg.textContent = 'Неподдерживаемый формат PDF или запрещённая ссылка. Запросите документ у ответственного.';
+        const closeBtn = button('Вернуться к списку', () => this.closePdfViewer());
+        closeBtn.dataset.pdfClose = 'true';
+        this.#pdfPanel.replaceChildren(msg, closeBtn);
+        this.#pdfPanel.hidden = false;
+        return false;
+      }
+      const copy = new Uint8Array(pdf.bytes.byteLength);
+      copy.set(pdf.bytes);
+      const blob = new Blob([copy], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      this.#pdfObjectUrl = url;
+      this.#pdfPanel.dataset.state = 'ready';
+      const obj = document.createElement('object');
+      obj.type = 'application/pdf';
+      obj.data = url;
+      obj.setAttribute('aria-label', 'Просмотр счёта PDF');
+      const closeBtn = button('Закрыть PDF', () => this.closePdfViewer());
+      closeBtn.dataset.pdfClose = 'true';
+      this.#pdfPanel.replaceChildren(closeBtn, obj);
+      this.#pdfPanel.hidden = false;
+      return true;
+    } catch {
+      if (seq !== this.#pdfSeq) return false;
+      this.revokePdfViewer();
+      this.#pdfPanel.dataset.state = 'unavailable';
+      const msg = document.createElement('p');
+      msg.textContent = 'PDF недоступен. Закройте просмотр и вернитесь к строке или запросите документ у ответственного.';
+      const closeBtn = button('Вернуться к списку', () => this.closePdfViewer());
+      closeBtn.dataset.pdfClose = 'true';
+      this.#pdfPanel.replaceChildren(msg, closeBtn);
+      this.#pdfPanel.hidden = false;
+      return false;
+    } finally {
+      if (this.#pdfAbort === controller) {
+        this.#pdfAbort = undefined;
+      }
     }
   }
 
@@ -467,7 +630,25 @@ export class DealInvoices extends HTMLElement {
       ].filter(Boolean);
       const backToList = button('Вернуться к списку', () => this.returnToList());
       backToList.dataset.returnList = 'true';
-      this.#preview.replaceChildren(document.createTextNode(lines.join(' · ') + ' '), backToList);
+      const previewNodes: (Node | string)[] = [
+        document.createTextNode(lines.join(' · ') + ' '),
+      ];
+      if (
+        screenActions.includes('pdf') &&
+        previewActions.includes('pdf') &&
+        typeof gateway.getInvoicePdf === 'function'
+      ) {
+        const pdfBtn = button('PDF', () => void this.openInvoicePdf(preview.invoiceId, preview.revision));
+        pdfBtn.dataset.openPdf = 'true';
+        previewNodes.push(pdfBtn, ' ');
+      } else {
+        const unavailableNote = document.createElement('span');
+        unavailableNote.dataset.pdfUnavailable = 'true';
+        unavailableNote.textContent = 'Просмотр PDF недоступен — запросите документ у ответственного. ';
+        previewNodes.push(unavailableNote);
+      }
+      previewNodes.push(backToList);
+      this.#preview.replaceChildren(...previewNodes);
       this.#preview.hidden = false;
       this.#setNotice(this.#f1Rows.size > 0 ? 'ready' : 'empty_confirmed', '');
       if (screenActions.includes('open') && previewActions.includes('open')) {

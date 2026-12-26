@@ -128,8 +128,25 @@ export interface F1InvoiceFormPreview {
   readonly allowedActions?: readonly string[];
 }
 
+export interface F1InvoicePdfRequest {
+  readonly dealUuid: string;
+  readonly invoiceId: string;
+  readonly revision?: string;
+  readonly snapshot?: string;
+}
+
+export interface F1InvoicePdfResponse {
+  readonly dealUuid: string;
+  readonly invoiceId: string;
+  readonly contentType: 'application/pdf';
+  readonly bytes: Uint8Array;
+  readonly sha256Hex: string | null;
+  readonly revision: string | null;
+  readonly snapshot: string | null;
+}
+
 /**
- * Typed read-only F1 host gateway operations for C17/C18.
+ * Typed read-only F1 host gateway operations for C17/C18/C20b.
  * Browser code calls only host operations; no `getSiblingToken` and no `dispatchCommand`.
  */
 export interface F1HostGateway {
@@ -164,6 +181,10 @@ export interface F1HostGateway {
     input: F1InvoiceFormPreviewRequest,
     signal?: AbortSignal,
   ): Promise<F1InvoiceFormPreview>;
+  getInvoicePdf?(
+    input: F1InvoicePdfRequest,
+    signal?: AbortSignal,
+  ): Promise<F1InvoicePdfResponse>;
 }
 
 export class F1HostGatewayError extends Error {
@@ -649,6 +670,83 @@ export function createHostF1Gateway(options: F1HostGatewayOptions = {}): F1HostG
         ...(input.snapshot !== undefined ? { snapshot: input.snapshot } : {}),
         ...(input.revision !== undefined ? { revision: input.revision } : {}),
       });
+    },
+
+    async getInvoicePdf(input, signal) {
+      const dealUuid = requireDealUuidV7(input.dealUuid);
+      const invoiceId = requireInvoiceId(input.invoiceId);
+      const params = new URLSearchParams();
+      if (input.revision !== undefined && input.revision.length > 0) params.set('revision', input.revision);
+      if (input.snapshot !== undefined && input.snapshot.length > 0) params.set('snapshot', input.snapshot);
+      const qs = params.toString();
+      const response = await fetchWithTimeout(
+        `${basePath}/deals/${dealUuid}/invoices/${invoiceId}/pdf${qs ? `?${qs}` : ''}`,
+        {
+          method: 'GET',
+          headers: new Headers({ Accept: 'application/pdf', 'AiFina-Version': apiVersion }),
+          credentials: 'same-origin',
+          ...(signal ? { signal } : {}),
+        },
+      );
+      const rawCt = response.headers.get('content-type') ?? '';
+      const mediaType = rawCt.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+      if (mediaType !== 'application/pdf') {
+        throw new F1HostGatewayError(
+          'Unexpected PDF content type',
+          502,
+          'aifina.transport.unexpected_content_type',
+        );
+      }
+      const buf = new Uint8Array(await response.arrayBuffer());
+      signal?.throwIfAborted();
+      const head = new TextDecoder('ascii', { fatal: false }).decode(buf.subarray(0, 10));
+      const tail = new TextDecoder('ascii', { fatal: false }).decode(
+        buf.subarray(Math.max(0, buf.byteLength - 2048)),
+      );
+      if (!/^%PDF-[12]\.\d/.test(head) || !tail.includes('%%EOF')) {
+        throw new F1HostGatewayError(
+          'Invalid PDF document format',
+          502,
+          'aifina.sibling.pdf_invalid_format',
+        );
+      }
+      const sample = new TextDecoder('ascii', { fatal: false }).decode(
+        buf.subarray(0, Math.min(buf.byteLength, 4096)),
+      );
+      if (/vault:\/\//i.test(sample)) {
+        throw new F1HostGatewayError(
+          'Forbidden storage link in PDF response',
+          503,
+          'aifina.sibling.pdf_unavailable',
+        );
+      }
+      const shaHeader = response.headers.get('x-artifact-sha256');
+      const sha256Hex = shaHeader && /^[0-9a-f]{64}$/.test(shaHeader) ? shaHeader : null;
+      const revision = response.headers.get('x-aifina-document-revision');
+      const snapshot = response.headers.get('x-aifina-snapshot');
+      if (input.revision !== undefined && revision !== null && revision !== input.revision) {
+        throw new F1HostGatewayError(
+          'Document revision changed',
+          409,
+          'aifina.conflict.snapshot_stale',
+        );
+      }
+      if (input.snapshot !== undefined && snapshot !== null && snapshot !== input.snapshot) {
+        throw new F1HostGatewayError(
+          'Deal snapshot changed',
+          409,
+          'aifina.conflict.snapshot_stale',
+        );
+      }
+      return {
+        dealUuid,
+        invoiceId,
+        contentType: 'application/pdf',
+        bytes: buf,
+        sha256Hex,
+        revision,
+        snapshot,
+      };
     },
   };
 }
