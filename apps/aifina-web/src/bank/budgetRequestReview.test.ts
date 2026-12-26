@@ -740,6 +740,21 @@ describe('B48b budget request review and replacement in Vue (Z130-Z132, Z135-Z13
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
+        if (path.endsWith('/replace')) {
+          const payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              data: {
+                newRequestId: payload['newRequestId'],
+                newState: 'BEC_HOLD',
+                releasedAmount: { minor: '2000000', currency: 'RUB' },
+                reservedAfter: { minor: '9000000', currency: 'RUB' },
+                lineage: { priorApprovalId: 'apr_1' },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         return new Response(JSON.stringify({ code: 'not_found' }), {
           status: 404,
           headers: { 'Content-Type': 'application/json' },
@@ -768,9 +783,32 @@ describe('B48b budget request review and replacement in Vue (Z130-Z132, Z135-Z13
       attemptKey: 'rej_http_1',
       reason: 'Отказ',
     });
+    const rep1 = await http.replaceRequest(CFO_SCOPE_A, {
+      sourceRequestId: 'pay_01J00000000000000000000001',
+      attemptKey: 'rep_http_1',
+      newAmount: rub('2100000'),
+      newPayeeId: 'pty_01J00000000000000000000001',
+      newPayeeAccount: '40702810999999999999',
+      payeeVerified: false,
+      reason: 'Смена реквизитов',
+    });
+    const rep2 = await http.replaceRequest(CFO_SCOPE_A, {
+      sourceRequestId: 'pay_01J00000000000000000000001',
+      attemptKey: 'rep_http_2',
+      newAmount: rub('2100000'),
+      newPayeeId: 'pty_01J00000000000000000000001',
+      newPayeeAccount: '40702810999999999999',
+      payeeVerified: false,
+      reason: 'Повторная замена',
+    });
+    const ulidRe = /^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+    expect(rep1.replacement.requestId).toMatch(ulidRe);
+    expect(rep2.replacement.requestId).toMatch(ulidRe);
+    expect(rep2.replacement.requestId).not.toBe(rep1.replacement.requestId);
     expect(calls.every(c => c.headers['x-aifina-org-id'] === 'org_a')).toBe(true);
     expect(calls.every(c => c.headers['x-aifina-client-version'] === '1')).toBe(true);
     expect(calls.some(c => c.path.endsWith('/re-review') && c.headers['x-human-actor-proof'] === 'proof-tok')).toBe(true);
+    expect(calls.some(c => c.path.endsWith('/replace') && c.headers['x-human-actor-proof'] === 'proof-tok')).toBe(true);
 
     // Mount AfPersonaShell as CFO and click 'approvals' ('Согласования') -> renders AfBudgetRequestReviewPanel.
     const srv = makeFakeReviewServer({ policy: 'SIGNAL' });

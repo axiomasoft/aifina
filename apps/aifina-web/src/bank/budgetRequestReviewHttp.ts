@@ -24,6 +24,27 @@ export interface TreasuryReviewHttpOptions {
 }
 
 const DEFAULT_CURRENCY = 'RUB' as CurrencyCode;
+const CROCKFORD_BASE32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+function generatePrefixedUlid(prefix: string): string {
+  let time = BigInt(Date.now());
+  const chars = new Array<string>(26);
+  for (let i = 9; i >= 0; i -= 1) {
+    chars[i] = CROCKFORD_BASE32[Number(time & 31n)] ?? '0';
+    time >>= 5n;
+  }
+  const randomBytes = new Uint8Array(10);
+  globalThis.crypto.getRandomValues(randomBytes);
+  let rand = 0n;
+  for (const byte of randomBytes) {
+    rand = (rand << 8n) | BigInt(byte);
+  }
+  for (let i = 25; i >= 10; i -= 1) {
+    chars[i] = CROCKFORD_BASE32[Number(rand & 31n)] ?? '0';
+    rand >>= 5n;
+  }
+  return `${prefix}_${chars.join('')}`;
+}
 
 function asRecord(val: unknown): Record<string, unknown> | null {
   return typeof val === 'object' && val !== null && !Array.isArray(val)
@@ -543,7 +564,7 @@ export function createBudgetRequestReviewHttpTransport(
     async replaceRequest(scope, input) {
       const proof = opts.getHumanProofToken?.();
       const prev = lastItems.get(input.sourceRequestId);
-      const newRequestId = `pay_${Date.now().toString(36).toUpperCase().padStart(26, '0').slice(-26)}`;
+      const newRequestId = generatePrefixedUlid('pay');
       const res = await doFetch(
         `/api/v1/treasury/requests/${encodeURIComponent(input.sourceRequestId)}/replace`,
         {
