@@ -20,6 +20,7 @@ use aifina_core::{
     PrefixedUlid, SessionId, TenantCtx, TenantId, WireMoney, domain::temporal::TemporalSlice,
     jcs_sha256_hex,
 };
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
 use aifina_ledger::adapters::periods::SOFT_POST;
 use aifina_ledger::application::coa_profile_loader::{CoaLoaderConfig, CoaProfileLoader};
 use aifina_ledger::application::month_close_admission::{CloseAdmissionOutcome, CloseIntakeGate};
@@ -72,6 +73,8 @@ const PERIOD_DEC: &str = "2026-12";
 const AS_OF_DEC: &str = "2026-12-31";
 /// 2026-12-31T12:00:00Z
 const DEC_AS_OF_MS: i64 = 1_798_718_400_000;
+/// 2027-01-03T12:00:00Z
+const JAN_AS_OF_MS: i64 = 1_798_977_600_000;
 const NOW_MS: i64 = 1_798_720_000_000;
 const PACK_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const RULE_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -821,6 +824,7 @@ async fn z161_confirmed_close_budget_v1_retry_and_january_v2_isolation() -> Res 
             (ec, rc)
         };
 
+        // Lost response: repeat C1 even after month rollover (January as_of_epoch_ms) -> ReplayedStored with 0 new runs/entries.
         let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
         let replay = execute_confirmed_month_close_pg(
             tx.conn(),
@@ -836,7 +840,7 @@ async fn z161_confirmed_close_budget_v1_retry_and_january_v2_isolation() -> Res 
                 budget_binding: Some(BudgetVerificationBinding {
                     limit_id: limit_id.clone(),
                     revision_no: Some(1),
-                    as_of_epoch_ms: Some(DEC_AS_OF_MS),
+                    as_of_epoch_ms: Some(JAN_AS_OF_MS),
                     org_tz_offset_minutes: Some(180),
                 }),
                 license_admission_epoch: Some(1),
@@ -853,6 +857,163 @@ async fn z161_confirmed_close_budget_v1_retry_and_january_v2_isolation() -> Res 
         ));
         assert!(replay.outcome.receipt().replayed_without_new_run);
         assert_eq!(replay.outcome.receipt().close_run_id, m1_id);
+
+        // J06D-02 order & budget validation checks on first org:
+        if idx == 0 {
+            // 1) CloseIntakeGate::Closed + budget_binding -> 503 (never 404/409).
+            let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+            let closed_err = execute_confirmed_month_close_pg(
+                tx.conn(),
+                &ctx,
+                PgConfirmedCloseRequest {
+                    intake_gate: CloseIntakeGate::Closed {
+                        reason: "maintenance".to_owned(),
+                    },
+                    confirmation: make_confirmation(
+                        &ctx,
+                        "C1-CLOSED-BUDGET",
+                        "p7",
+                        Some(m1_id.clone()),
+                        "v1",
+                        plan,
+                        actual,
+                        rd.clone(),
+                        fp.clone(),
+                    ),
+                    current_policy_version: "p7",
+                    permissions: chief_full_perms(),
+                    expected_period_epoch: epoch,
+                    confirmed_import_boundary: None,
+                    readiness_input: readiness_input(ctx.org_id.as_str(), "p7", "S1", Vec::new()),
+                    budget_binding: Some(BudgetVerificationBinding {
+                        limit_id: limit_id.clone(),
+                        revision_no: Some(99),
+                        as_of_epoch_ms: Some(JAN_AS_OF_MS),
+                        org_tz_offset_minutes: Some(180),
+                    }),
+                    license_admission_epoch: Some(1),
+                    permission_epoch: 1,
+                    now_ms: NOW_MS + 11,
+                },
+            )
+            .await
+            .expect_err("Closed intake gate must return 503 before budget check");
+            assert_eq!(closed_err.problem.status, 503);
+            tx.rollback().await?;
+
+            // 2) Missing can_run_close + budget_binding -> 403 (no budget plan leak).
+            let mut no_run_perms = chief_full_perms();
+            no_run_perms.can_run_close = false;
+            let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+            let auth_err = execute_confirmed_month_close_pg(
+                tx.conn(),
+                &ctx,
+                PgConfirmedCloseRequest {
+                    intake_gate: CloseIntakeGate::Open,
+                    confirmation: make_confirmation(
+                        &ctx,
+                        "C1-NO-PERM-BUDGET",
+                        "p7",
+                        Some(m1_id.clone()),
+                        "v1",
+                        plan + 999,
+                        actual,
+                        rd.clone(),
+                        fp.clone(),
+                    ),
+                    current_policy_version: "p7",
+                    permissions: no_run_perms,
+                    expected_period_epoch: epoch,
+                    confirmed_import_boundary: None,
+                    readiness_input: readiness_input(ctx.org_id.as_str(), "p7", "S1", Vec::new()),
+                    budget_binding: Some(BudgetVerificationBinding {
+                        limit_id: limit_id.clone(),
+                        revision_no: Some(1),
+                        as_of_epoch_ms: Some(DEC_AS_OF_MS),
+                        org_tz_offset_minutes: Some(180),
+                    }),
+                    license_admission_epoch: Some(1),
+                    permission_epoch: 1,
+                    now_ms: NOW_MS + 12,
+                },
+            )
+            .await
+            .expect_err("missing can_run_close must fail with 403 before budget check");
+            assert_eq!(auth_err.problem.status, 403);
+            tx.rollback().await?;
+
+            // 3) Arbitrary / mismatched budget_version -> 422 / 409.
+            for (key_suffix, bver, bound_rev, as_of, tz, expected_status) in [
+                (
+                    "ARB",
+                    "arbitrary-label",
+                    None,
+                    Some(DEC_AS_OF_MS),
+                    Some(180),
+                    422_u16,
+                ),
+                (
+                    "MISMATCH",
+                    "v1",
+                    Some(2),
+                    Some(DEC_AS_OF_MS),
+                    Some(180),
+                    409_u16,
+                ),
+                ("HALFTZ", "v1", Some(1), Some(DEC_AS_OF_MS), None, 422_u16),
+                (
+                    "OUTRANGE",
+                    "v1",
+                    Some(1),
+                    Some(JAN_AS_OF_MS),
+                    Some(180),
+                    409_u16,
+                ),
+            ] {
+                let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+                let err = execute_confirmed_month_close_pg(
+                    tx.conn(),
+                    &ctx,
+                    PgConfirmedCloseRequest {
+                        intake_gate: CloseIntakeGate::Open,
+                        confirmation: make_confirmation(
+                            &ctx,
+                            &format!("C1-BAD-BUDGET-{key_suffix}"),
+                            "p7",
+                            Some(m1_id.clone()),
+                            bver,
+                            plan,
+                            actual,
+                            rd.clone(),
+                            fp.clone(),
+                        ),
+                        current_policy_version: "p7",
+                        permissions: chief_full_perms(),
+                        expected_period_epoch: epoch,
+                        confirmed_import_boundary: None,
+                        readiness_input: readiness_input(
+                            ctx.org_id.as_str(),
+                            "p7",
+                            "S1",
+                            Vec::new(),
+                        ),
+                        budget_binding: Some(BudgetVerificationBinding {
+                            limit_id: limit_id.clone(),
+                            revision_no: bound_rev,
+                            as_of_epoch_ms: as_of,
+                            org_tz_offset_minutes: tz,
+                        }),
+                        license_admission_epoch: Some(1),
+                        permission_epoch: 1,
+                        now_ms: NOW_MS + 13,
+                    },
+                )
+                .await
+                .expect_err("invalid budget binding must be rejected");
+                assert_eq!(err.problem.status, expected_status, "case {key_suffix}");
+                tx.rollback().await?;
+            }
+        }
 
         // Publish January v2 (plan 12_000_000) and verify December M1 stays pinned to v1.
         seed_budget_revision(
@@ -1205,6 +1366,225 @@ async fn z162_late_shift_d1_decision_single_posting_and_reclose_m2() -> Res {
         &[orig_sale_id, shift_s_entry],
     )
     .map_err(|e| format!("verify_supersede_entry_sets: {e:?}"))?;
+
+    // Acquiring reconciliation boundary: verify stored recon_bridge_code on the late-doc posting link
+    // (full bank/acquiring gateway reconciliation is external to aifina-store-pg and covered by B28/J10).
+    let mut rtx = begin_read_tx(&runtime, &prologue(&ctx)).await?;
+    let recon_bridge: String = sqlx::query_scalar(
+        "SELECT recon_bridge_code FROM public.fin_late_doc_posting_link \
+         WHERE org_id = $1 AND id = $2",
+    )
+    .bind(org.as_str())
+    .bind(link_id.as_str())
+    .fetch_one(rtx.conn())
+    .await?;
+    assert!(!recon_bridge.is_empty());
+    rtx.commit().await?;
+
+    // Second-amount replay for Z162 (Org B: base 1_500_000 + late shift S2 255_000 -> M2 1_755_000).
+    let org_b = org_id(202);
+    let ctx_b = chief_ctx(&org_b, TENANT_B, 2)?;
+    let dir_b = ulid("dir", 212)?;
+    let art_b = ulid("art", 212)?;
+    seed_runnable_org(&admin, &runtime, &org_b, TENANT_B, &ctx_b, &dir_b, &art_b).await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let (sale_b_id, _) = post_revenue_entry(
+        tx.conn(),
+        &ctx_b,
+        "2026-12-20",
+        1_500_000,
+        &dir_b,
+        &art_b,
+        "orig-sale-1500k",
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    let (fp_b1, rd_b1, ep_b1) = compute_readiness_and_fp(&runtime, &ctx_b, "p7", "S1").await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let rb1 = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_b,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: make_confirmation(
+                &ctx_b, "C1-B", "p7", None, "v1", 20_000_000, 12_000_000, rd_b1, fp_b1,
+            ),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_b1,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_b.org_id.as_str(), "p7", "S1", Vec::new()),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS,
+        },
+    )
+    .await
+    .map_err(|e| format!("M1-B failed: {:?}", e.problem))?;
+    tx.commit().await?;
+    let m1_b_id = rb1.outcome.receipt().close_run_id.clone();
+    let m1_b_emitted = rb1.outcome.receipt().emitted_entry_ids.clone();
+    assert_eq!(
+        osv_regular_credit(
+            rb1.osv_snapshot_jcs.as_deref().ok_or("missing M1-B OSV")?,
+            "90.01.1"
+        )?,
+        1_500_000
+    );
+
+    let doc_s2 = ulid("doc", 222)?;
+    let d1_b_id = ulid("drf", 222)?;
+    let d1_b_body = format!(
+        "sha256:{}",
+        jcs_sha256_hex(&json!({"shift": "S2", "amt": -255_000}))?
+    );
+    let d1_b_digest = format!(
+        "sha256:{}",
+        jcs_sha256_hex(&json!({"d": "D1-B", "amt": -255_000}))?
+    );
+    let (_, ep_b_soft) = read_period_lock(&runtime, &ctx_b).await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let (_, replayed_b) = record_late_doc_date_decision(
+        tx.conn(),
+        &ctx_b,
+        &LateDocDateDecisionInput {
+            id: &d1_b_id,
+            book_code: "RSBU",
+            document_id: &doc_s2,
+            external_part_key: "shift-S2",
+            economic_date: "2026-12-30",
+            received_on: "2027-01-03",
+            selected_date: "2026-12-30",
+            target_period: PERIOD_DEC,
+            intent_key: "D1-SHIFT-S2",
+            body_digest: &d1_b_body,
+            policy_version: "p7",
+            reason: "late shift S2",
+            expected_period_epoch: ep_b_soft,
+            expected_document_version: "v1",
+            currency_code: "RUB",
+            amount_minor: -255_000,
+            resolution: "admit_original_period",
+            reopen_approval_id: None,
+            decision_digest: &d1_b_digest,
+            decided_at_ms: NOW_MS + 50,
+        },
+    )
+    .await
+    .map_err(|e| format!("D1-B failed: {e:?}"))?;
+    assert!(!replayed_b);
+    let (shift_s2_entry, shift_s2_group) = post_revenue_entry(
+        tx.conn(),
+        &ctx_b,
+        "2026-12-30",
+        255_000,
+        &dir_b,
+        &art_b,
+        "late-shift-S2-255k",
+        Some("D1-SHIFT-S2"),
+    )
+    .await?;
+    let link_b_id = ulid("mcl", 222)?;
+    let link_b_body = format!(
+        "sha256:{}",
+        jcs_sha256_hex(&json!({"post": "S2", "amt": -255_000}))?
+    );
+    let (_, link_b_replayed) = record_late_doc_posting_link(
+        tx.conn(),
+        &ctx_b,
+        &LateDocPostingLinkInput {
+            id: &link_b_id,
+            book_code: "RSBU",
+            document_id: &doc_s2,
+            external_part_key: "shift-S2",
+            decision_id: &d1_b_id,
+            decision_digest: &d1_b_digest,
+            posting_intent_key: "POST-SHIFT-S2",
+            body_digest: &link_b_body,
+            entry_id: &PrefixedUlid::parse(shift_s2_entry.as_str())?,
+            posting_group_id: &shift_s2_group,
+            target_period: PERIOD_DEC,
+            close_run_id: None,
+            origin: "shift_import",
+            recon_bridge_code: "ACQ_SHIFT_RECON",
+            currency_code: "RUB",
+            net_amount_minor: -255_000,
+            nu_amount_minor: -255_000,
+            pack_sha256: PACK_SHA,
+            rule_snapshot_hash: RULE_SHA,
+            posted_at_ms: NOW_MS + 100,
+        },
+    )
+    .await
+    .map_err(|e| format!("link B failed: {e:?}"))?;
+    assert!(!link_b_replayed);
+    tx.commit().await?;
+
+    let (fp_b2, rd_b2, ep_b2) = compute_readiness_and_fp(&runtime, &ctx_b, "p7", "S2").await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let rb2 = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_b,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: make_confirmation(
+                &ctx_b,
+                "C2-B",
+                "p7",
+                Some(m1_b_id),
+                "v1",
+                20_000_000,
+                12_000_000,
+                rd_b2,
+                fp_b2,
+            ),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_b2,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_b.org_id.as_str(), "p7", "S2", Vec::new()),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS + 300,
+        },
+    )
+    .await
+    .map_err(|e| format!("M2-B failed: {:?}", e.problem))?;
+    tx.commit().await?;
+    let m2_b_rev = osv_regular_credit(
+        rb2.osv_snapshot_jcs.as_deref().ok_or("missing M2-B OSV")?,
+        "90.01.1",
+    )?;
+    assert_eq!(m2_b_rev, 1_755_000);
+    assert_eq!(m2_b_rev - 1_500_000, 255_000);
+    assert_eq!(
+        rb2.linked_late_posting_ids,
+        vec![link_b_id.as_str().to_owned()]
+    );
+    let rev_b_targets: Vec<JournalEntryId> = {
+        let mut rtx = begin_read_tx(&runtime, &prologue(&ctx_b)).await?;
+        let raw: Vec<String> = sqlx::query_scalar(
+            "SELECT reversal_of_id FROM public.fin_journal_entry \
+             WHERE org_id = $1 AND reversal_of_id IS NOT NULL ORDER BY id",
+        )
+        .bind(org_b.as_str())
+        .fetch_all(rtx.conn())
+        .await?;
+        rtx.commit().await?;
+        raw.iter()
+            .map(|s| JournalEntryId::parse(s))
+            .collect::<Result<_, _>>()?
+    };
+    verify_supersede_entry_sets(
+        &m1_b_emitted,
+        &rev_b_targets,
+        &rb2.outcome.receipt().emitted_entry_ids,
+        &[sale_b_id, shift_s2_entry],
+    )
+    .map_err(|e| format!("verify_supersede_entry_sets B: {e:?}"))?;
     Ok(())
 }
 
@@ -1523,7 +1903,8 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
         assert_eq!(active_cnt, 1);
         assert_eq!(max_revs_per_orig, 1);
 
-        // Old client read compatibility: both M1 (SUPERSEDED) and M2 (SUCCEEDED) remain readable.
+        // Old client read compatibility: both v2 reader AND legacy readers
+        // (fin_month_close_history_view + MonthCloseQuery::Runs) read M1 (SUPERSEDED) and M2 (SUCCEEDED).
         let r_m1 = load_receipt_v2_by_run_id(rtx.conn(), &ctx, &m1_id)
             .await
             .map_err(|e| format!("{e:?}"))?
@@ -1534,6 +1915,33 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
             .ok_or("missing M2 receipt")?;
         assert_eq!(r_m1.status, CloseRunStatus::Superseded);
         assert_eq!(r_m2.status, CloseRunStatus::Succeeded);
+
+        let h_m1 = load_history_by_run_id(rtx.conn(), &ctx, &m1_id)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing M1 history view row")?;
+        let h_m2 = load_history_by_run_id(rtx.conn(), &ctx, &m2_id)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing M2 history view row")?;
+        assert_eq!(h_m1.status, "SUPERSEDED");
+        assert_eq!(h_m2.status, "SUCCEEDED");
+        let legacy_runs = month_close::query(
+            rtx.conn(),
+            &ctx,
+            MonthCloseQuery::Runs {
+                book_code: BookScope::Rsbu,
+                posting_period: PERIOD_DEC.to_owned(),
+            },
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        let runs_arr = legacy_runs["runs"].as_array().ok_or("runs array missing")?;
+        assert_eq!(runs_arr.len(), 2);
+        assert_eq!(runs_arr[0]["id"].as_str(), Some(m1_id.as_str()));
+        assert_eq!(runs_arr[0]["status"].as_str(), Some("SUPERSEDED"));
+        assert_eq!(runs_arr[1]["id"].as_str(), Some(m2_id.as_str()));
+        assert_eq!(runs_arr[1]["status"].as_str(), Some("SUCCEEDED"));
         rtx.commit().await?;
     }
 
@@ -1572,6 +1980,129 @@ async fn z164_abort_before_commit_lost_reply_race_tamper_and_rollback() -> Res {
     .expect_err("closed intake gate must reject writes");
     assert_eq!(gate_err.problem.status, 503);
     tx.rollback().await?;
+
+    // 7. Second-amount replay for Z164 (Org B: 1_800_000 + 310_000 -> abort before commit, then M2 2_110_000).
+    let org_b = org_id(302);
+    let ctx_b = chief_ctx(&org_b, TENANT_B, 2)?;
+    let dir_b = ulid("dir", 312)?;
+    let art_b = ulid("art", 312)?;
+    seed_runnable_org(&admin, &runtime, &org_b, TENANT_B, &ctx_b, &dir_b, &art_b).await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let _ = post_revenue_entry(
+        tx.conn(),
+        &ctx_b,
+        "2026-12-20",
+        1_800_000,
+        &dir_b,
+        &art_b,
+        "z164-b-sale",
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    let (fp_b1, rd_b1, ep_b1) = compute_readiness_and_fp(&runtime, &ctx_b, "p7", "S1").await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let rb1 = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_b,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: make_confirmation(
+                &ctx_b, "C1-B", "p7", None, "v1", 18_000_000, 11_000_000, rd_b1, fp_b1,
+            ),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_b1,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_b.org_id.as_str(), "p7", "S1", Vec::new()),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS,
+        },
+    )
+    .await
+    .map_err(|e| format!("Z164-B M1 failed: {:?}", e.problem))?;
+    tx.commit().await?;
+    let m1_b_id = rb1.outcome.receipt().close_run_id.clone();
+
+    let (_, _ep_b_soft) = read_period_lock(&runtime, &ctx_b).await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let _ = post_revenue_entry(
+        tx.conn(),
+        &ctx_b,
+        "2026-12-30",
+        310_000,
+        &dir_b,
+        &art_b,
+        "z164-b-late",
+        Some("D1-B"),
+    )
+    .await?;
+    tx.commit().await?;
+    let (fp_b2, rd_b2, ep_b2) = compute_readiness_and_fp(&runtime, &ctx_b, "p7", "S2").await?;
+    let c2_b = make_confirmation(
+        &ctx_b,
+        "C2-B",
+        "p7",
+        Some(m1_b_id.clone()),
+        "v1",
+        18_000_000,
+        11_000_000,
+        rd_b2,
+        fp_b2,
+    );
+    // Abort C2-B before commit -> M1-B stays SUCCEEDED.
+    let mut tx_abort = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let _ = execute_confirmed_month_close_pg(
+        tx_abort.conn(),
+        &ctx_b,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: c2_b.clone(),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_b2,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_b.org_id.as_str(), "p7", "S2", Vec::new()),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS + 100,
+        },
+    )
+    .await
+    .map_err(|e| format!("Z164-B abort run failed: {:?}", e.problem))?;
+    tx_abort.rollback().await?;
+    // Commit C2-B -> M2-B 2_110_000.
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_b)).await?;
+    let rb2 = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_b,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: c2_b,
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_b2,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_b.org_id.as_str(), "p7", "S2", Vec::new()),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS + 200,
+        },
+    )
+    .await
+    .map_err(|e| format!("Z164-B M2 failed: {:?}", e.problem))?;
+    tx.commit().await?;
+    assert_eq!(
+        osv_regular_credit(
+            rb2.osv_snapshot_jcs.as_deref().ok_or("missing M2-B OSV")?,
+            "90.01.1"
+        )?,
+        2_110_000
+    );
     Ok(())
 }
 
@@ -1652,10 +2183,11 @@ async fn z167_legacy_v1_upgrade_readiness_drift_and_incompatible_write() -> Res 
         rtx.commit().await?;
     }
 
-    // Attempting execute_confirmed against legacy active run must fail closed (409 legacy_origin_unknown).
+    // Per accepted J05A-01/J05C-01: a fresh confirmed v2 close supersedes a LEGACY_V1_UNKNOWN
+    // active run (never NoopCurrent / fast-return), preserving the legacy row as SUPERSEDED.
     let (_, rd_leg, _) = compute_readiness_and_fp(&runtime, &ctx_leg, "p7", "S1").await?;
     let mut tx = begin_write_tx(&runtime, &prologue(&ctx_leg)).await?;
-    let leg_err = execute_confirmed_month_close_pg(
+    let leg_sup = execute_confirmed_month_close_pg(
         tx.conn(),
         &ctx_leg,
         PgConfirmedCloseRequest {
@@ -1683,9 +2215,33 @@ async fn z167_legacy_v1_upgrade_readiness_drift_and_incompatible_write() -> Res 
         },
     )
     .await
-    .expect_err("legacy v1 active run must reject fast-return/overwrite");
-    assert_eq!(leg_err.problem.status, 409);
-    tx.rollback().await?;
+    .map_err(|e| {
+        format!(
+            "fresh v2 supersede of legacy v1 must succeed: {:?}",
+            e.problem
+        )
+    })?;
+    assert!(matches!(
+        leg_sup.outcome,
+        CloseAdmissionOutcome::Executed { .. }
+    ));
+    assert_eq!(
+        leg_sup.outcome.receipt().superseded_run_id.as_ref(),
+        Some(&legacy_run_id)
+    );
+    assert!(leg_sup.outcome.receipt().origin_confirmed);
+    tx.commit().await?;
+
+    {
+        let mut rtx = begin_read_tx(&runtime, &prologue(&ctx_leg)).await?;
+        let old_leg = load_receipt_v2_by_run_id(rtx.conn(), &ctx_leg, &legacy_run_id)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("legacy run must remain readable after supersede")?;
+        assert_eq!(old_leg.status, CloseRunStatus::Superseded);
+        assert!(!old_leg.origin_confirmed);
+        rtx.commit().await?;
+    }
 
     // Part 2: On confirmed v2 org, change ONLY readiness (same financial fingerprint) -> stops BEFORE fast-return!
     let mut tx = begin_write_tx(&runtime, &prologue(&ctx_v2)).await?;
@@ -1769,7 +2325,12 @@ async fn z167_legacy_v1_upgrade_readiness_drift_and_incompatible_write() -> Res 
             permissions: chief_full_perms(),
             expected_period_epoch: ep_v2_after,
             confirmed_import_boundary: None,
-            readiness_input: readiness_input(ctx_v2.org_id.as_str(), "p7", "S1", vec![new_blocker]),
+            readiness_input: readiness_input(
+                ctx_v2.org_id.as_str(),
+                "p7",
+                "S1",
+                vec![new_blocker.clone()],
+            ),
             budget_binding: None,
             license_admission_epoch: Some(1),
             permission_epoch: 1,
@@ -1779,6 +2340,72 @@ async fn z167_legacy_v1_upgrade_readiness_drift_and_incompatible_write() -> Res 
     .await
     .expect_err("readiness-only change must stop stale action before fingerprint fast-return");
     assert!(matches!(drift_err.problem.status, 409 | 422));
+    tx.rollback().await?;
+
+    // Fresh readiness digest WITH the new blocker and EQUAL financial_fingerprint must ALSO be
+    // rejected (readiness_blocked) before any fingerprint fast-return / NoopCurrent (J06D-04).
+    let fresh_blocked_digest = {
+        let mut rtx = begin_read_tx(&runtime, &prologue(&ctx_v2)).await?;
+        let agg = compute_close_readiness_pg(
+            rtx.conn(),
+            &ctx_v2,
+            readiness_input(
+                ctx_v2.org_id.as_str(),
+                "p7",
+                "S1",
+                vec![new_blocker.clone()],
+            ),
+            Some(1),
+            NOW_MS + 305,
+        )
+        .await
+        .map_err(|e| format!("compute blocked readiness: {e:?}"))?;
+        rtx.commit().await?;
+        assert!(!agg.readiness.exceptions.is_empty());
+        agg.readiness.snapshot_digest
+    };
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_v2)).await?;
+    let fresh_block_err = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_v2,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: make_confirmation(
+                &ctx_v2,
+                "C1-V2-DRIFT-FRESH",
+                "p7",
+                Some(m1_v2.clone()),
+                "v1",
+                10_000_000,
+                6_000_000,
+                fresh_blocked_digest,
+                fp_v2.clone(),
+            ),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_v2_after,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(
+                ctx_v2.org_id.as_str(),
+                "p7",
+                "S1",
+                vec![new_blocker.clone()],
+            ),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS + 310,
+        },
+    )
+    .await
+    .expect_err("fresh blocked readiness with equal financial_fingerprint must not NoopCurrent");
+    assert_eq!(fresh_block_err.problem.status, 409);
+    assert!(
+        fresh_block_err.problem.code.contains("readiness_blocked")
+            || fresh_block_err.problem.detail.contains("blocking"),
+        "unexpected error: {:?}",
+        fresh_block_err.problem
+    );
     tx.rollback().await?;
 
     // Incompatible write version ("1") rejected while historical receipt stays readable.
@@ -1824,5 +2451,363 @@ async fn z167_legacy_v1_upgrade_readiness_drift_and_incompatible_write() -> Res 
         .ok_or("historical C1-V2 receipt must stay readable")?;
     assert_eq!(stored.close_run_id, m1_v2);
     rtx.commit().await?;
+
+    // Second-amount replay for Z167 (Org C: revenue 1_200_000, plan 15_000_000 / actual 9_000_000).
+    let org_c = org_id(403);
+    let ctx_c = chief_ctx(&org_c, TENANT_A, 3)?;
+    let dir_c = ulid("dir", 403)?;
+    let art_c = ulid("art", 403)?;
+    seed_runnable_org(&admin, &runtime, &org_c, TENANT_A, &ctx_c, &dir_c, &art_c).await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_c)).await?;
+    let _ = post_revenue_entry(
+        tx.conn(),
+        &ctx_c,
+        "2026-12-20",
+        1_200_000,
+        &dir_c,
+        &art_c,
+        "z167-c-sale",
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    let (fp_c, rd_c, ep_c) = compute_readiness_and_fp(&runtime, &ctx_c, "p7", "S1").await?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_c)).await?;
+    let rc1 = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_c,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: make_confirmation(
+                &ctx_c,
+                "C1-V2-C",
+                "p7",
+                None,
+                "v1",
+                15_000_000,
+                9_000_000,
+                rd_c,
+                fp_c.clone(),
+            ),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_c,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_c.org_id.as_str(), "p7", "S1", Vec::new()),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS + 400,
+        },
+    )
+    .await
+    .map_err(|e| format!("C1-V2-C failed: {:?}", e.problem))?;
+    tx.commit().await?;
+    let m1_c = rc1.outcome.receipt().close_run_id.clone();
+    assert_eq!(rc1.outcome.receipt().budget_variance, Some(rub(-6_000_000)));
+    let (_st, ep_c_after) = read_period_lock(&runtime, &ctx_c).await?;
+    let fresh_c_blocked = {
+        let mut rtx = begin_read_tx(&runtime, &prologue(&ctx_c)).await?;
+        let agg = compute_close_readiness_pg(
+            rtx.conn(),
+            &ctx_c,
+            readiness_input(ctx_c.org_id.as_str(), "p7", "S1", vec![new_blocker.clone()]),
+            Some(1),
+            NOW_MS + 410,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        rtx.commit().await?;
+        agg.readiness.snapshot_digest
+    };
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx_c)).await?;
+    let err_c = execute_confirmed_month_close_pg(
+        tx.conn(),
+        &ctx_c,
+        PgConfirmedCloseRequest {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: make_confirmation(
+                &ctx_c,
+                "C1-V2-C-BLOCK",
+                "p7",
+                Some(m1_c),
+                "v1",
+                15_000_000,
+                9_000_000,
+                fresh_c_blocked,
+                fp_c,
+            ),
+            current_policy_version: "p7",
+            permissions: chief_full_perms(),
+            expected_period_epoch: ep_c_after,
+            confirmed_import_boundary: None,
+            readiness_input: readiness_input(ctx_c.org_id.as_str(), "p7", "S1", vec![new_blocker]),
+            budget_binding: None,
+            license_admission_epoch: Some(1),
+            permission_epoch: 1,
+            now_ms: NOW_MS + 420,
+        },
+    )
+    .await
+    .expect_err("second-amount fresh blocked readiness must stop before fast-return");
+    assert_eq!(err_c.problem.status, 409);
+    tx.rollback().await?;
+    Ok(())
+}
+
+/// Live PG19 test for `J06D-01` (period-row + FinBridge lock serialization against concurrent
+/// `transition_book_period` / late posting) and `J06D-03` (`month_close::dispatch` v2 wiring,
+/// `schemaVersion: "1"` 422 refusal, and `load_receipt_v2_*` 403 on restricted/revoked scope).
+#[tokio::test]
+async fn lock_serialization_dispatch_v2_and_receipt_scope_pg() -> Res {
+    let (admin, runtime) = setup_db("j06d_wiring_locks", true).await?;
+    let org = org_id(501);
+    let ctx = chief_ctx(&org, TENANT_A, 1)?;
+    let dir_id = ulid("dir", 501)?;
+    let art_id = ulid("art", 501)?;
+    seed_runnable_org(&admin, &runtime, &org, TENANT_A, &ctx, &dir_id, &art_id).await?;
+
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+    let _ = post_revenue_entry(
+        tx.conn(),
+        &ctx,
+        "2026-12-20",
+        800_000,
+        &dir_id,
+        &art_id,
+        "j06d-w-sale",
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+
+    // 1. J06D-03: incompatible schemaVersion "1" through month_close::dispatch -> 422.
+    let (fp1, rd1, _ep1) = compute_readiness_and_fp(&runtime, &ctx, "p7", "S1").await?;
+    let mut bad_v1 = make_confirmation(
+        &ctx,
+        "DISP-V1",
+        "p7",
+        None,
+        "v1",
+        10_000_000,
+        6_000_000,
+        rd1.clone(),
+        fp1.clone(),
+    );
+    bad_v1.schema_version = LEGACY_CLOSE_SCHEMA_V1.to_owned();
+    let bad_v1_val = serde_json::to_value(&bad_v1)?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+    let err_v1 = month_close::dispatch(
+        tx.conn(),
+        &ctx,
+        "ledger.month_close.run",
+        &bad_v1_val,
+        "DISP-V1",
+        NOW_MS,
+        Some(1),
+    )
+    .await
+    .expect_err("dispatch must reject schemaVersion=1 with 422");
+    assert_eq!(err_v1.status, 422);
+    tx.rollback().await?;
+
+    // 2. J06D-03: v2 confirmation through real month_close::dispatch persists receipt + source snaps.
+    let v2_conf = make_confirmation(
+        &ctx,
+        "DISP-V2-C1",
+        "p7",
+        None,
+        "v1",
+        10_000_000,
+        6_000_000,
+        rd1,
+        fp1,
+    );
+    let v2_val = serde_json::to_value(&v2_conf)?;
+    let mut tx = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+    let disp_jcs = month_close::dispatch(
+        tx.conn(),
+        &ctx,
+        "ledger.month_close.run",
+        &v2_val,
+        "DISP-V2-C1",
+        NOW_MS + 10,
+        Some(1),
+    )
+    .await
+    .map_err(|e| format!("dispatch v2 failed: {e:?}"))?
+    .ok_or("dispatch returned None")?;
+    tx.commit().await?;
+    let disp_receipt: Value = serde_json::from_str(&disp_jcs)?;
+    let m1_id = PrefixedUlid::parse(
+        disp_receipt["closeRunId"]
+            .as_str()
+            .ok_or("missing closeRunId")?,
+    )?;
+
+    {
+        let mut rtx = begin_read_tx(&runtime, &prologue(&ctx)).await?;
+        let rec_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM public.fin_month_close_attempt_receipt \
+             WHERE org_id = $1 AND close_run_id = $2",
+        )
+        .bind(org.as_str())
+        .bind(m1_id.as_str())
+        .fetch_one(rtx.conn())
+        .await?;
+        let snap_cnt: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM public.fin_month_close_source_snap \
+             WHERE org_id = $1 AND close_run_id = $2",
+        )
+        .bind(org.as_str())
+        .bind(m1_id.as_str())
+        .fetch_one(rtx.conn())
+        .await?;
+        assert_eq!(rec_cnt, 1);
+        assert!(snap_cnt >= 2);
+        rtx.commit().await?;
+    }
+
+    // 3. J06D-03: load_receipt_v2_by_run_id and load_receipt_v2_by_intent_key enforce 403 on restricted/revoked scope.
+    for mut bad_ctx in [
+        {
+            let mut c = ctx.clone();
+            c.read_sensitive = false;
+            c
+        },
+        {
+            let mut c = ctx.clone();
+            c.visible_direction_ids = dir_id.as_str().to_owned();
+            c
+        },
+        {
+            let mut c = ctx.clone();
+            c.active_role_id = "revoked".to_owned();
+            c
+        },
+    ] {
+        bad_ctx.correlation_id = CommandReceiptId::generate();
+        let mut rtx = begin_read_tx(&runtime, &prologue(&bad_ctx)).await?;
+        let e1 = load_receipt_v2_by_run_id(rtx.conn(), &bad_ctx, &m1_id)
+            .await
+            .expect_err("restricted caller must get 403 by run_id");
+        assert_eq!(e1.status, 403);
+        let e2 = load_receipt_v2_by_intent_key(rtx.conn(), &bad_ctx, "DISP-V2-C1")
+            .await
+            .expect_err("restricted caller must get 403 by intent_key");
+        assert_eq!(e2.status, 403);
+        rtx.commit().await?;
+    }
+
+    // 4. J06D-01: Concurrent execute_confirmed_month_close_pg vs transition_book_period (hard_close)
+    //    must serialize on {org}:period:RSBU:2026-12 + fin_period_lock row lock.
+    let (_st, _ep_soft) = read_period_lock(&runtime, &ctx).await?;
+    let mut tx_post = begin_write_tx(&runtime, &prologue(&ctx)).await?;
+    let _ = post_revenue_entry(
+        tx_post.conn(),
+        &ctx,
+        "2026-12-30",
+        150_000,
+        &dir_id,
+        &art_id,
+        "j06d-w-late",
+        Some("D1-W"),
+    )
+    .await?;
+    tx_post.commit().await?;
+
+    let (fp2, rd2, ep2) = compute_readiness_and_fp(&runtime, &ctx, "p7", "S2").await?;
+    let c2 = make_confirmation(
+        &ctx,
+        "DISP-V2-C2",
+        "p7",
+        Some(m1_id.clone()),
+        "v1",
+        10_000_000,
+        6_000_000,
+        rd2,
+        fp2.clone(),
+    );
+
+    let rt_a = runtime.clone();
+    let rt_b = runtime.clone();
+    let ctx_a = ctx.clone();
+    let ctx_b = ctx.clone();
+    let (res_close, res_hard) = tokio::join!(
+        async move {
+            let mut tx = begin_write_tx(&rt_a, &prologue(&ctx_a)).await?;
+            let r = execute_confirmed_month_close_pg(
+                tx.conn(),
+                &ctx_a,
+                PgConfirmedCloseRequest {
+                    intake_gate: CloseIntakeGate::Open,
+                    confirmation: c2,
+                    current_policy_version: "p7",
+                    permissions: chief_full_perms(),
+                    expected_period_epoch: ep2,
+                    confirmed_import_boundary: None,
+                    readiness_input: readiness_input(ctx_a.org_id.as_str(), "p7", "S2", Vec::new()),
+                    budget_binding: None,
+                    license_admission_epoch: Some(1),
+                    permission_epoch: 1,
+                    now_ms: NOW_MS + 100,
+                },
+            )
+            .await;
+            match r {
+                Ok(v) => {
+                    tx.commit().await?;
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Ok(v))
+                }
+                Err(e) => {
+                    tx.rollback().await?;
+                    Ok(Err(e.problem.status))
+                }
+            }
+        },
+        async move {
+            let mut tx = begin_write_tx(&rt_b, &prologue(&ctx_b)).await?;
+            let r = sqlx::query("SELECT axioma.transition_book_period($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                .bind("ledger.period.hard_close")
+                .bind("RSBU")
+                .bind(PERIOD_DEC)
+                .bind(ep2)
+                .bind("concurrent hard close serialization test")
+                .bind(Option::<String>::None)
+                .bind(Option::<String>::None)
+                .bind(Option::<String>::None)
+                .bind(NOW_MS + 101)
+                .execute(tx.conn())
+                .await;
+            match r {
+                Ok(_) => {
+                    tx.commit().await?;
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(true)
+                }
+                Err(_) => {
+                    tx.rollback().await?;
+                    Ok(false)
+                }
+            }
+        }
+    );
+    let close_out = res_close?;
+    let hard_won = res_hard?;
+    // Either close succeeded (with exact 950_000 OSV consistent with fp2) and hard_close then succeeded
+    // or failed epoch; OR hard_close succeeded first and close cleanly failed with 409 (period closed/epoch).
+    match close_out {
+        Ok(r2) => {
+            let osv = r2.osv_snapshot_jcs.as_deref().ok_or("missing M2 OSV")?;
+            assert_eq!(osv_regular_credit(osv, "90.01.1")?, 950_000);
+            assert_eq!(r2.outcome.receipt().financial_fingerprint, fp2);
+        }
+        Err(status) => {
+            assert!(
+                hard_won,
+                "if close failed, hard_close must have won the period lock"
+            );
+            assert_eq!(status, 409);
+        }
+    }
     Ok(())
 }

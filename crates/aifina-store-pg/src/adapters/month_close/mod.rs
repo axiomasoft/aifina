@@ -202,6 +202,18 @@ pub async fn dispatch(
     if month_close::ability(key).is_none() {
         return Ok(None);
     }
+    if key == "ledger.month_close.run" && payload.get("schemaVersion").is_some() {
+        return dispatch_confirmed_v2(
+            conn,
+            ctx,
+            payload,
+            idempotency,
+            now_ms,
+            license_admission_epoch,
+        )
+        .await
+        .map(Some);
+    }
     if key == "ledger.month_close.run" {
         aifina_bridges::finbridge::lock_close(
             &mut crate::adapters::tax::transaction::Transaction(conn),
@@ -214,6 +226,102 @@ pub async fn dispatch(
     let mut repo = PgSettlementRepository::new(conn, ctx, now_ms, request_hash, idempotency)
         .with_license_admission_epoch(license_admission_epoch);
     month_close::dispatch(&mut repo, key, &raw_jcs, now_ms).await
+}
+
+async fn dispatch_confirmed_v2(
+    conn: &mut sqlx::PgConnection,
+    ctx: &TenantCtx,
+    payload: &Value,
+    idempotency: &str,
+    now_ms: i64,
+    license_admission_epoch: Option<i64>,
+) -> Result<String, ProblemDetails> {
+    use aifina_ledger::domain::month_close::consent::{
+        CloseConfirmationV2, reject_incompatible_write_version,
+    };
+    use aifina_ledger::domain::month_close::readiness::ReadinessPermissions;
+
+    let schema_ver = payload
+        .get("schemaVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    reject_incompatible_write_version(schema_ver)?;
+
+    let confirmation: CloseConfirmationV2 =
+        serde_json::from_value(payload.clone()).map_err(|e| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                format!("invalid v2 close confirmation: {e}"),
+            )
+            .with_status(422)
+        })?;
+    if !idempotency.is_empty() && confirmation.intent_key != idempotency {
+        return Err(ProblemDetails::from_code(
+            "aifina.ledger.intent_key_mismatch",
+            "v2 confirmation intentKey must match Idempotency-Key",
+        )
+        .with_status(422));
+    }
+
+    let persona = ctx
+        .active_role_id
+        .strip_prefix("builtin.")
+        .unwrap_or(ctx.active_role_id.as_str());
+    let full_scope = run_snapshot::can_read_full_close_detail(ctx);
+    let can_close = full_scope && matches!(persona, "owner" | "cfo" | "chief_accountant");
+    let permissions = ReadinessPermissions {
+        can_view: full_scope,
+        can_acknowledge_warning: can_close,
+        can_run_close: can_close,
+    };
+
+    let expected_period_epoch: i64 = sqlx::query_scalar(
+        "SELECT lock_epoch FROM public.fin_period_lock \
+         WHERE org_id = $1 AND book_code = $2 AND period_id = $3",
+    )
+    .bind(ctx.org_id.as_str())
+    .bind(confirmation.book_code.as_str())
+    .bind(&confirmation.posting_period)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .unwrap_or(1);
+
+    let current_policy_version: String = sqlx::query_scalar(
+        "SELECT value FROM public.org_setting \
+         WHERE org_id = $1 AND key = 'ledger.month_close.policy_version'",
+    )
+    .bind(ctx.org_id.as_str())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .unwrap_or_else(|| confirmation.expected_policy_version.clone());
+
+    let snapshot_version: String = sqlx::query_scalar(
+        "SELECT value FROM public.org_setting \
+         WHERE org_id = $1 AND key = 'ledger.month_close.snapshot_version'",
+    )
+    .bind(ctx.org_id.as_str())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .unwrap_or_else(|| "S1".to_owned());
+
+    let res = confirmed::execute_confirmed_v2_dispatch_pg(
+        conn,
+        ctx,
+        confirmation,
+        &current_policy_version,
+        &snapshot_version,
+        permissions,
+        expected_period_epoch,
+        license_admission_epoch,
+        i64::try_from(ctx.policy_epoch).unwrap_or(1).max(1),
+        now_ms,
+    )
+    .await?;
+
+    res.outcome.receipt().to_jcs()
 }
 
 /// Dispatches month-close or host-injected payroll commands inside an admitted PG TX2.

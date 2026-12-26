@@ -305,6 +305,16 @@ pub async fn record_late_doc_posting_link(
     ctx: &TenantCtx,
     input: &LateDocPostingLinkInput<'_>,
 ) -> Result<(PrefixedUlid, bool), ProblemDetails> {
+    let body_digest = if input.body_digest.starts_with("sha256:") {
+        input.body_digest.to_owned()
+    } else {
+        format!("sha256:{}", input.body_digest)
+    };
+    let decision_digest = if input.decision_digest.starts_with("sha256:") {
+        input.decision_digest.to_owned()
+    } else {
+        format!("sha256:{}", input.decision_digest)
+    };
     if let Some(existing) = sqlx::query(
         "SELECT id, body_digest FROM public.fin_late_doc_posting_link \
          WHERE org_id = $1 AND posting_intent_key = $2",
@@ -316,7 +326,7 @@ pub async fn record_late_doc_posting_link(
     .map_err(db_err)?
     {
         let stored_digest: String = existing.try_get("body_digest").map_err(db_err)?;
-        if stored_digest != input.body_digest {
+        if stored_digest != body_digest {
             return Err(aifina_core::problem_from_code(
                 "aifina.idempotency.payload_mismatch",
                 "reused posting_intent_key carries a different payload",
@@ -341,9 +351,9 @@ pub async fn record_late_doc_posting_link(
     .bind(input.document_id.as_str())
     .bind(input.external_part_key)
     .bind(input.decision_id.as_str())
-    .bind(input.decision_digest)
+    .bind(&decision_digest)
     .bind(input.posting_intent_key)
-    .bind(input.body_digest)
+    .bind(&body_digest)
     .bind(input.entry_id.as_str())
     .bind(input.posting_group_id.as_str())
     .bind(input.target_period)
