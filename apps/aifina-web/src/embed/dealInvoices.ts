@@ -142,6 +142,121 @@ function button(label: string, action: () => void) {
   return el;
 }
 
+export type F3LeaderMode = 'manual_command' | 'event' | 'unknown';
+
+export type F3DraftStage =
+  | 'idle'
+  | 'checking'
+  | 'pending'
+  | 'unknown'
+  | 'committed'
+  | 'conflict'
+  | 'forbidden'
+  | 'paused_f3_disabled'
+  | 'unavailable';
+
+export interface F3DraftBasisDescriptor {
+  readonly orgId: string;
+  readonly dealUuid: string;
+  readonly sourceKind: string;
+  readonly sourceId: string;
+  readonly settlementPartId: string;
+  readonly revision: number;
+  readonly totalGross: MoneyDto;
+  readonly leaderMode: F3LeaderMode;
+  readonly f3WriteAdmitted: boolean;
+  readonly f3DeliveryEnabled: boolean;
+  readonly delegationApproved?: boolean;
+  readonly policyEpoch: number;
+  readonly rightsVersion?: string | number;
+  readonly backRoute?: string;
+}
+
+export interface F3DraftServerOutcome {
+  readonly outcome: 'committed' | 'pending' | 'unknown' | 'conflict' | 'forbidden' | 'stale_epoch' | 'unavailable';
+  readonly attemptId?: string | null;
+  readonly orgId?: string | null;
+  readonly dealId?: string | null;
+  readonly invoiceId?: string | null;
+  readonly cmdReceiptId?: string | null;
+  readonly targetDocState?: string | null;
+  readonly documentVersion?: number | null;
+  readonly digestVerified?: boolean;
+  readonly receiptSchemaVersion?: string | null;
+  readonly workerCurrent?: boolean;
+  readonly staleFenceToken?: boolean;
+  readonly policyEpoch?: number | null;
+  readonly postedConfirmed?: boolean;
+  readonly retryAllowed?: boolean;
+  readonly seatAcquired?: boolean;
+  readonly rightsVersion?: string | number | null;
+  readonly message?: string | null;
+}
+
+export interface F3DraftGateway {
+  createDraft(
+    input: {
+      readonly orgId: string;
+      readonly dealUuid: string;
+      readonly sourceKind: string;
+      readonly sourceId: string;
+      readonly settlementPartId: string;
+      readonly revision: number;
+      readonly totalGross: MoneyDto;
+      readonly policyEpoch: number;
+    },
+    signal: AbortSignal,
+  ): Promise<F3DraftServerOutcome>;
+  reconcileAttempt(
+    input: {
+      readonly orgId: string;
+      readonly dealUuid: string;
+      readonly sourceKind: string;
+      readonly sourceId: string;
+      readonly settlementPartId: string;
+      readonly revision: number;
+      readonly policyEpoch: number;
+    },
+    signal: AbortSignal,
+  ): Promise<F3DraftServerOutcome>;
+}
+
+export interface F3PersistedAttemptState {
+  readonly stage: F3DraftStage;
+  readonly message: string;
+  readonly attemptId: string | null;
+  readonly invoiceId: string | null;
+  readonly cmdReceiptId: string | null;
+  readonly documentVersion: number | null;
+  readonly createAttempted: boolean;
+  readonly policyEpoch: number;
+  readonly rightsVersion: string | number | null;
+  readonly orgId: string;
+  readonly dealUuid: string;
+}
+
+// Persisted OUTSIDE the DealInvoices element instance so local reset(), disconnect, or reload
+// re-entry NEVER unlocks a second create command for an already-accepted/unknown/committed basis.
+const persistedF3AttemptStates = new Map<string, F3PersistedAttemptState>();
+
+export function clearPersistedF3DraftStatesForTests(): void {
+  persistedF3AttemptStates.clear();
+}
+
+function f3BasisStorageKey(basis: F3DraftBasisDescriptor): string {
+  return JSON.stringify([
+    basis.orgId,
+    basis.dealUuid,
+    basis.sourceKind,
+    basis.sourceId,
+    basis.settlementPartId,
+    basis.revision,
+  ]);
+}
+
+const F3_DOC_ID_RE = /^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$|^[A-Za-z0-9_-]{1,128}$/;
+const F3_RECEIPT_ID_RE = /^(rcp|cmd)_[0-9A-HJKMNP-TV-Z]{26}$|^[A-Za-z0-9_-]{1,128}$/;
+
 export class DealInvoices extends HTMLElement {
   static observedAttributes = ['deal-uuid', 'seam-base-path', 'profile'];
   readonly #root = this.attachShadow({mode: 'open'});
@@ -153,6 +268,27 @@ export class DealInvoices extends HTMLElement {
   readonly #retry = button('Повторить', () => void this.refresh());
   readonly #back = button('Вернуться к сделке', () => this.requestReturn());
   readonly #preview = document.createElement('section');
+  readonly #draftPanel = document.createElement('section');
+  readonly #draftSummary = document.createElement('p');
+  readonly #draftStatus = document.createElement('output');
+  readonly #createDraft = button('Создать черновик счёта', () => void this.createDraftF3());
+  readonly #reconcileDraft = button('Уточнить результат', () => void this.reconcileDraftF3());
+  readonly #openDraft = button('Открыть', () => this.openVerifiedDraftF3());
+  readonly #draftBack = button('Назад к сделке', () => this.closeVerifiedDraftF3());
+  readonly #draftDetail = document.createElement('div');
+  #f3Basis: F3DraftBasisDescriptor | undefined;
+  #f3Gateway: F3DraftGateway | undefined;
+  #f3Stage: F3DraftStage = 'idle';
+  #f3AttemptId: string | null = null;
+  #f3InvoiceId: string | null = null;
+  #f3ReceiptId: string | null = null;
+  #f3DocVersion: number | null = null;
+  #f3CreateAttempted = false;
+  #f3RightsVersion: string | number | null = null;
+  #f3DraftViewOpen = false;
+  #f3Busy = false;
+  #f3Seq = 0;
+  #f3Abort: AbortController | undefined;
   #provider: (() => Promise<string>) | undefined;
   #hostGateway: F1HostGateway | undefined;
   #abort: AbortController | undefined;
@@ -200,6 +336,23 @@ export class DealInvoices extends HTMLElement {
   get isReadOnlyNavigationMode(): boolean {
     return Boolean(this.#hostGateway) || this.profile === 'f1' || this.profile === 'f2';
   }
+  get f3DraftBasis(): F3DraftBasisDescriptor | undefined { return this.#f3Basis; }
+  set f3DraftBasis(value: F3DraftBasisDescriptor | undefined) {
+    this.#f3Basis = value
+      ? Object.freeze({
+          ...value,
+          totalGross: parseMoneyDto(value.totalGross),
+        })
+      : undefined;
+    this.syncF3DraftFromPersistence();
+  }
+  get f3DraftGateway(): F3DraftGateway | undefined { return this.#f3Gateway; }
+  set f3DraftGateway(value: F3DraftGateway | undefined) {
+    this.#f3Gateway = value;
+    this.syncF3DraftFromPersistence();
+  }
+  get f3DraftState(): F3DraftStage { return this.#f3Stage; }
+  get f3CreateAttempted(): boolean { return this.#f3CreateAttempted; }
   get dealUuid() { return this.getAttribute('deal-uuid') ?? ''; }
   set dealUuid(id: string) { this.setAttribute('deal-uuid', id); }
   get currencyCode() { return this.getAttribute('currency-code') ?? 'RUB'; }
@@ -226,6 +379,32 @@ export class DealInvoices extends HTMLElement {
     this.#back.dataset.return = 'true';
     this.#preview.dataset.preview = 'true';
     this.#preview.hidden = true;
+    this.#draftPanel.dataset.f3DraftPanel = 'true';
+    this.#draftPanel.hidden = true;
+    this.#draftSummary.dataset.draftSummary = 'true';
+    this.#draftStatus.dataset.draftStatus = 'true';
+    this.#draftStatus.setAttribute('aria-live', 'polite');
+    this.#createDraft.dataset.createDraft = 'true';
+    this.#reconcileDraft.dataset.reconcileDraft = 'true';
+    this.#openDraft.dataset.openDraft = 'true';
+    this.#draftBack.dataset.draftBack = 'true';
+    this.#draftDetail.dataset.draftDetail = 'true';
+    this.#draftDetail.hidden = true;
+    this.#draftPanel.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.#f3DraftViewOpen) {
+        event.preventDefault();
+        this.closeVerifiedDraftF3();
+      }
+    });
+    this.#draftPanel.append(
+      this.#draftSummary,
+      this.#createDraft,
+      this.#reconcileDraft,
+      this.#openDraft,
+      this.#draftDetail,
+      this.#draftBack,
+      this.#draftStatus,
+    );
     this.#root.append(this.#list, this.#preview, this.#create, this.#ledger, this.#retry, this.#back, this.#notice);
   }
   connectedCallback() { this.reset(); }
@@ -279,6 +458,8 @@ export class DealInvoices extends HTMLElement {
     }
     this.#create.hidden = isReadOnlyMode;
     this.#create.disabled = true;
+    // IMPORTANT (C52b): Local reset() MUST NEVER unlock a second draft creation command.
+    this.syncF3DraftFromPersistence();
     if (load && this.isConnected && this.dealUuid && (this.#hostGateway || this.#provider)) void this.refresh();
     if (!isF1 && isReadOnlyMode && this.#openForm.isConnected) {
       this.#openForm.disabled = !this.dealUuid;
@@ -685,6 +866,405 @@ export class DealInvoices extends HTMLElement {
           this.emit('payment-settled',{dealUuid:this.dealUuid, paidMinor:BigInt(r.paid.minor),status:r.status});
       }
     } catch (error) { if (current()) this.#notice.textContent = String(error); }
+  }
+
+  private abortF3Request() {
+    ++this.#f3Seq;
+    this.#f3Abort?.abort();
+    this.#f3Abort = undefined;
+    this.#f3Busy = false;
+  }
+
+  private persistF3State(basis: F3DraftBasisDescriptor, message: string) {
+    persistedF3AttemptStates.set(
+      f3BasisStorageKey(basis),
+      Object.freeze({
+        stage: this.#f3Stage,
+        message,
+        attemptId: this.#f3AttemptId,
+        invoiceId: this.#f3InvoiceId,
+        cmdReceiptId: this.#f3ReceiptId,
+        documentVersion: this.#f3DocVersion,
+        createAttempted: this.#f3CreateAttempted,
+        policyEpoch: basis.policyEpoch,
+        rightsVersion: this.#f3RightsVersion,
+        orgId: basis.orgId,
+        dealUuid: basis.dealUuid,
+      }),
+    );
+    this.#draftStatus.textContent = message;
+  }
+
+  private syncF3DraftFromPersistence() {
+    this.abortF3Request();
+    this.#f3DraftViewOpen = false;
+    this.#draftDetail.hidden = true;
+    this.#draftDetail.replaceChildren();
+    const basis = this.#f3Basis;
+    if (!basis) {
+      this.#draftPanel.remove();
+      this.#draftPanel.hidden = true;
+      this.#f3Stage = 'idle';
+      this.#f3AttemptId = null;
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.#f3CreateAttempted = false;
+      this.#f3RightsVersion = null;
+      return;
+    }
+    if (!this.#draftPanel.isConnected) {
+      this.#root.insertBefore(this.#draftPanel, this.#notice);
+    }
+
+    const saved = persistedF3AttemptStates.get(f3BasisStorageKey(basis));
+    if (saved && saved.orgId === basis.orgId && saved.dealUuid === basis.dealUuid) {
+      // Never expose an earlier policyEpoch's committed/pending details until a fresh read confirms them.
+      if (saved.policyEpoch !== basis.policyEpoch) {
+        this.#f3Stage = 'unknown';
+        this.#f3AttemptId = null;
+        this.#f3InvoiceId = null;
+        this.#f3ReceiptId = null;
+        this.#f3DocVersion = null;
+        this.#f3CreateAttempted = saved.createAttempted;
+        this.#f3RightsVersion = basis.rightsVersion ?? basis.policyEpoch;
+        this.#draftStatus.textContent = 'Права изменились. Старый ответ скрыт — уточните результат.';
+      } else {
+        this.#f3Stage = saved.stage;
+        this.#f3AttemptId = saved.attemptId;
+        this.#f3InvoiceId = saved.invoiceId;
+        this.#f3ReceiptId = saved.cmdReceiptId;
+        this.#f3DocVersion = saved.documentVersion;
+        this.#f3CreateAttempted = saved.createAttempted;
+        this.#f3RightsVersion = saved.rightsVersion;
+        this.#draftStatus.textContent = saved.message;
+      }
+    } else {
+      this.#f3Stage = 'idle';
+      this.#f3AttemptId = null;
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.#f3CreateAttempted = false;
+      this.#f3RightsVersion = basis.rightsVersion ?? basis.policyEpoch;
+      this.#draftStatus.textContent = '';
+    }
+    this.renderF3DraftPanel();
+  }
+
+  private renderF3DraftPanel() {
+    const basis = this.#f3Basis;
+    if (!basis) {
+      this.#draftPanel.hidden = true;
+      return;
+    }
+    this.#draftPanel.hidden = false;
+    const formattedAmount = formatMoneyDto(basis.totalGross);
+    this.#draftPanel.dataset.draftBasis = `${basis.sourceKind}:${basis.sourceId}:${basis.settlementPartId}`;
+    this.#draftPanel.dataset.draftRevision = String(basis.revision);
+    this.#draftPanel.dataset.draftAmount = basis.totalGross.minor;
+    this.#draftPanel.dataset.draftMode = basis.leaderMode;
+    this.#draftPanel.dataset.draftState = this.#f3Stage;
+    this.#draftSummary.textContent = `Основание: ${basis.sourceKind} ${basis.sourceId} / ${basis.settlementPartId} · Редакция ${basis.revision} · Сумма ${formattedAmount}`;
+
+    const isManualAllowed =
+      basis.leaderMode === 'manual_command' &&
+      basis.f3WriteAdmitted === true &&
+      basis.f3DeliveryEnabled === true &&
+      !this.#f3CreateAttempted &&
+      this.#f3Stage === 'idle' &&
+      !this.#f3Busy &&
+      Boolean(this.#f3Gateway);
+
+    const needsReconcileFirst =
+      basis.leaderMode === 'event' ||
+      this.#f3CreateAttempted ||
+      this.#f3Stage === 'pending' ||
+      this.#f3Stage === 'unknown' ||
+      this.#f3Stage === 'unavailable' ||
+      this.#f3Stage === 'paused_f3_disabled';
+
+    this.#createDraft.hidden = !isManualAllowed;
+    this.#createDraft.disabled = !isManualAllowed;
+    this.#reconcileDraft.hidden = !needsReconcileFirst && this.#f3Stage !== 'conflict';
+    this.#reconcileDraft.disabled = this.#f3Busy || !this.#f3Gateway;
+    const canOpen =
+      this.#f3Stage === 'committed' &&
+      Boolean(this.#f3InvoiceId) &&
+      Boolean(this.#f3ReceiptId);
+    this.#openDraft.hidden = !canOpen;
+    this.#openDraft.disabled = !canOpen;
+    this.#draftBack.hidden = !this.#f3DraftViewOpen;
+
+    if (this.#f3Stage === 'idle' && !this.#draftStatus.textContent) {
+      if (basis.leaderMode === 'unknown') {
+        this.#draftStatus.textContent = 'Режим создания не определён — запись закрыта.';
+      } else if (basis.leaderMode === 'event') {
+        this.#draftStatus.textContent = basis.delegationApproved === false
+          ? 'Ведущее событие без делегации — создание недоступно. Уточните результат.'
+          : 'Ведущий режим: событие. Сначала нажмите «Уточнить результат».';
+      } else if (!basis.f3DeliveryEnabled) {
+        this.#draftStatus.textContent = 'Доставка F3 отключена — создание на паузе.';
+      } else if (!basis.f3WriteAdmitted) {
+        this.#draftStatus.textContent = 'Нет допуска F3 на создание черновика.';
+      }
+    }
+  }
+
+  private applyF3ServerOutcome(basis: F3DraftBasisDescriptor, res: F3DraftServerOutcome): void {
+    this.#f3RightsVersion = res.rightsVersion ?? basis.rightsVersion ?? basis.policyEpoch;
+    if (res.orgId && res.orgId !== basis.orgId) {
+      this.#f3Stage = 'unknown';
+      this.#f3AttemptId = null;
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.persistF3State(basis, 'Ответ другой организации скрыт. Уточните результат.');
+      return;
+    }
+    if (res.dealId && res.dealId !== basis.dealUuid) {
+      this.#f3Stage = 'conflict';
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.persistF3State(basis, 'Ответ относится к другой сделке и скрыт.');
+      return;
+    }
+    if (
+      res.policyEpoch !== undefined &&
+      res.policyEpoch !== null &&
+      res.policyEpoch !== basis.policyEpoch
+    ) {
+      this.#f3Stage = 'unknown';
+      this.#f3AttemptId = null;
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.persistF3State(basis, 'Права изменились. Старый ответ скрыт — уточните результат.');
+      return;
+    }
+    if (typeof res.attemptId === 'string' && res.attemptId.trim()) {
+      this.#f3AttemptId = res.attemptId.trim();
+    }
+    if (res.outcome === 'committed') {
+      if (res.staleFenceToken === true || res.workerCurrent === false) {
+        this.#f3Stage = 'unknown';
+        this.#f3InvoiceId = null;
+        this.#f3ReceiptId = null;
+        this.#f3DocVersion = null;
+        this.persistF3State(basis, 'Ответ устаревшего обработчика отклонён. Уточните результат.');
+        return;
+      }
+      const docId = typeof res.invoiceId === 'string' ? res.invoiceId.trim() : '';
+      const receiptId = typeof res.cmdReceiptId === 'string' ? res.cmdReceiptId.trim() : '';
+      const state = typeof res.targetDocState === 'string' ? res.targetDocState.trim() : '';
+      const version = res.documentVersion;
+      const valid =
+        res.digestVerified === true &&
+        res.receiptSchemaVersion === '2.0' &&
+        F3_DOC_ID_RE.test(docId) &&
+        F3_RECEIPT_ID_RE.test(receiptId) &&
+        (state === 'DRAFT' || state === 'draft') &&
+        typeof version === 'number' &&
+        Number.isInteger(version) &&
+        version >= 1;
+      if (!valid) {
+        const isConflict = res.digestVerified === false || (state !== '' && state !== 'DRAFT' && state !== 'draft');
+        this.#f3Stage = isConflict ? 'conflict' : 'unknown';
+        this.#f3InvoiceId = null;
+        this.#f3ReceiptId = null;
+        this.#f3DocVersion = null;
+        this.persistF3State(
+          basis,
+          isConflict
+            ? 'Расхождение отпечатка или статуса документа — требуется проверка.'
+            : 'Неполная квитанция — повторное создание заблокировано.',
+        );
+        return;
+      }
+      this.#f3Stage = 'committed';
+      this.#f3InvoiceId = docId;
+      this.#f3ReceiptId = receiptId;
+      this.#f3DocVersion = version;
+      // Never assert postedConfirmed on draft receipt (C51/C52b).
+      this.persistF3State(basis, 'Черновик сохранён');
+      return;
+    }
+    if (res.outcome === 'pending') {
+      this.#f3Stage = 'pending';
+      this.persistF3State(basis, 'Уточняем результат');
+      return;
+    }
+    if (res.outcome === 'conflict') {
+      this.#f3Stage = 'conflict';
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.persistF3State(basis, res.message?.trim() || 'Конфликт основания или отпечатка.');
+      return;
+    }
+    if (res.outcome === 'forbidden') {
+      this.#f3Stage = 'forbidden';
+      this.#f3AttemptId = null;
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.persistF3State(basis, 'Недостаточно прав для создания или сверки черновика.');
+      return;
+    }
+    if (res.outcome === 'stale_epoch') {
+      this.#f3Stage = 'unknown';
+      this.#f3AttemptId = null;
+      this.#f3InvoiceId = null;
+      this.#f3ReceiptId = null;
+      this.#f3DocVersion = null;
+      this.persistF3State(basis, 'Права изменились. Старый ответ скрыт.');
+      return;
+    }
+    this.#f3Stage = res.outcome === 'unavailable' ? 'unavailable' : 'unknown';
+    this.persistF3State(
+      basis,
+      res.message?.trim() || 'Результат неизвестен — повторное создание заблокировано.',
+    );
+  }
+
+  async createDraftF3(): Promise<boolean> {
+    const basis = this.#f3Basis;
+    const gateway = this.#f3Gateway;
+    if (
+      !basis ||
+      !gateway ||
+      basis.leaderMode !== 'manual_command' ||
+      basis.f3WriteAdmitted !== true ||
+      basis.f3DeliveryEnabled !== true ||
+      this.#f3CreateAttempted ||
+      this.#f3Stage !== 'idle' ||
+      this.#f3Busy
+    ) {
+      return false;
+    }
+    this.abortF3Request();
+    const seq = this.#f3Seq;
+    const controller = new AbortController();
+    this.#f3Abort = controller;
+    this.#f3Busy = true;
+    this.#f3CreateAttempted = true;
+    this.#f3Stage = 'pending';
+    this.persistF3State(basis, 'Уточняем результат');
+    this.renderF3DraftPanel();
+
+    try {
+      const res = await gateway.createDraft(
+        {
+          orgId: basis.orgId,
+          dealUuid: basis.dealUuid,
+          sourceKind: basis.sourceKind,
+          sourceId: basis.sourceId,
+          settlementPartId: basis.settlementPartId,
+          revision: basis.revision,
+          totalGross: basis.totalGross,
+          policyEpoch: basis.policyEpoch,
+        },
+        controller.signal,
+      );
+      if (seq !== this.#f3Seq || controller.signal.aborted || this.#f3Basis !== basis) return false;
+      this.applyF3ServerOutcome(basis, res);
+      return (this.#f3Stage as F3DraftStage) === 'committed';
+    } catch {
+      if (seq !== this.#f3Seq || controller.signal.aborted) return false;
+      // Lost response after dispatch: NEVER unlock second create — require reconciliation!
+      this.#f3Stage = 'unknown';
+      this.persistF3State(basis, 'Ответ потерян. Повторное создание заблокировано — нажмите «Уточнить результат».');
+      return false;
+    } finally {
+      if (this.#f3Abort === controller) {
+        this.#f3Abort = undefined;
+        this.#f3Busy = false;
+      }
+      this.renderF3DraftPanel();
+    }
+  }
+
+  async reconcileDraftF3(): Promise<boolean> {
+    const basis = this.#f3Basis;
+    const gateway = this.#f3Gateway;
+    if (!basis || !gateway || this.#f3Busy) return false;
+    this.abortF3Request();
+    const seq = this.#f3Seq;
+    const controller = new AbortController();
+    this.#f3Abort = controller;
+    this.#f3Busy = true;
+    this.#f3Stage = 'checking';
+    this.persistF3State(basis, 'Уточняем результат');
+    this.renderF3DraftPanel();
+
+    try {
+      const res = await gateway.reconcileAttempt(
+        {
+          orgId: basis.orgId,
+          dealUuid: basis.dealUuid,
+          sourceKind: basis.sourceKind,
+          sourceId: basis.sourceId,
+          settlementPartId: basis.settlementPartId,
+          revision: basis.revision,
+          policyEpoch: basis.policyEpoch,
+        },
+        controller.signal,
+      );
+      if (seq !== this.#f3Seq || controller.signal.aborted || this.#f3Basis !== basis) return false;
+      this.applyF3ServerOutcome(basis, res);
+      return (this.#f3Stage as F3DraftStage) === 'committed';
+    } catch {
+      if (seq !== this.#f3Seq || controller.signal.aborted) return false;
+      this.#f3Stage = 'unavailable';
+      this.persistF3State(basis, 'Сервис сверки недоступен. Повторное создание заблокировано.');
+      return false;
+    } finally {
+      if (this.#f3Abort === controller) {
+        this.#f3Abort = undefined;
+        this.#f3Busy = false;
+      }
+      this.renderF3DraftPanel();
+    }
+  }
+
+  openVerifiedDraftF3(): boolean {
+    const basis = this.#f3Basis;
+    if (!basis || this.#f3Stage !== 'committed' || !this.#f3InvoiceId || !this.#f3ReceiptId || this.#f3DocVersion === null) {
+      return false;
+    }
+    this.#f3DraftViewOpen = true;
+    this.#draftDetail.hidden = false;
+    this.#draftDetail.textContent = `Черновик ${this.#f3InvoiceId} · Квитанция ${this.#f3ReceiptId} · DRAFT v${this.#f3DocVersion}`;
+    this.#draftBack.hidden = false;
+    this.#draftBack.focus();
+    this.emit('open-verified-draft', {
+      dealUuid: basis.dealUuid,
+      invoiceId: this.#f3InvoiceId,
+      cmdReceiptId: this.#f3ReceiptId,
+      documentVersion: this.#f3DocVersion,
+      stage: 'draft_saved',
+      targetDocState: 'DRAFT',
+      postedConfirmed: false,
+      retryAllowed: false,
+      commandsSent: 0,
+    });
+    return true;
+  }
+
+  closeVerifiedDraftF3(): void {
+    const basis = this.#f3Basis;
+    this.#f3DraftViewOpen = false;
+    this.#draftDetail.hidden = true;
+    this.#draftDetail.replaceChildren();
+    this.#draftBack.hidden = true;
+    this.#openDraft.focus();
+    if (basis) {
+      this.emit('return-to-deal', {
+        dealUuid: basis.dealUuid,
+        invoiceId: this.#f3InvoiceId ?? undefined,
+      });
+    }
   }
 
   private async issue() {
