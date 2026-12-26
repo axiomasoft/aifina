@@ -422,6 +422,10 @@ where
                 | aifina_treasury::adapters::sql::treasury_requests::CREATE
                 | aifina_treasury::adapters::sql::treasury_requests::APPROVE
                 | aifina_treasury::adapters::sql::treasury_requests::CANCEL
+                | aifina_treasury::adapters::sql::treasury_requests::REPLACE
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
+                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
                 | aifina_treasury::adapters::sql::treasury_requests::SETTLE
                 | aifina_treasury::adapters::sql::treasury_requests::BATCH
                 | aifina_treasury::adapters::sql::treasury_requests::MANAGE

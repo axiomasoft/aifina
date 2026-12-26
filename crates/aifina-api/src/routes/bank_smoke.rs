@@ -472,6 +472,8 @@ mod payment_orders;
 mod statements;
 #[path = "treasury_smoke.rs"]
 mod treasury;
+#[path = "treasury_review_tests.rs"]
+mod treasury_review;
 
 #[path = "edo_smoke.rs"]
 mod edo;

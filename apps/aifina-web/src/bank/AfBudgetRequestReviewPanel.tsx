@@ -25,7 +25,18 @@ export const AfBudgetRequestReviewPanel = defineComponent({
   },
   setup(props) {
     const rejectReason = ref('');
+    const replaceAmountMinor = ref('');
+    const replaceAccount = ref('');
+    const replacePayeeId = ref('');
+    const replaceVerified = ref(false);
+    const replaceReason = ref('');
+    const attemptSeq = ref(0);
     const rootRef = ref<HTMLElement | null>(null);
+
+    function nextAttemptKey(prefix: string, requestId: string, revisionNo: number): string {
+      attemptSeq.value += 1;
+      return `${prefix}_${requestId}_rev${revisionNo}_a${attemptSeq.value}`;
+    }
 
     watch(
       () => props.controller.focusReturnKey.value,
@@ -197,27 +208,119 @@ export const AfBudgetRequestReviewPanel = defineComponent({
                       type="button"
                       data-af-review-approve-btn
                       disabled={c.phase.value === 'submitting' || Boolean(pending)}
-                      onClick={() =>
+                      onClick={() => {
+                        const expectedRev = budget?.revisionNo ?? item.budgetRevisionNo;
+                        const prefix =
+                          item.state === 'ESCALATED_CFO' && expectedRev > item.budgetRevisionNo
+                            ? 'rev'
+                            : 'apr';
                         void c.approve({
-                          attemptKey: `apr_${item.requestId}`,
-                          intentDigest: item.intentDigest,
-                          expectedBudgetRevisionNo: budget?.revisionNo ?? item.budgetRevisionNo,
-                        })
-                      }
+                          attemptKey: nextAttemptKey(prefix, item.requestId, expectedRev),
+                          intentDigest: `${item.intentDigest}@rev${expectedRev}`,
+                          expectedBudgetRevisionNo: expectedRev,
+                        });
+                      }}
                     >
-                      Одобрить
+                      {item.state === 'ESCALATED_CFO' && (budget?.revisionNo ?? item.budgetRevisionNo) > item.budgetRevisionNo
+                        ? 'Повторно рассмотреть'
+                        : 'Одобрить'}
                     </button>
                     <button
                       type="button"
                       data-af-review-reject-btn
                       onClick={() =>
                         void c.reject({
-                          attemptKey: `rej_${item.requestId}`,
+                          attemptKey: nextAttemptKey(
+                            'rej',
+                            item.requestId,
+                            budget?.revisionNo ?? item.budgetRevisionNo,
+                          ),
                           reason: rejectReason.value,
                         })
                       }
                     >
                       Отклонить
+                    </button>
+                  </div>
+                )}
+
+              {props.showApprovalActions &&
+                props.scope.canApprove &&
+                (item.state === 'SIGNALLED' ||
+                  item.state === 'ESCALATED_CFO' ||
+                  item.state === 'WITHIN_LIMIT' ||
+                  item.state === 'BEC_HOLD') && (
+                  <div data-af-review-replace-form>
+                    <input
+                      type="text"
+                      data-af-review-replace-amount
+                      value={replaceAmountMinor.value}
+                      placeholder={`Новая сумма (minor, ${item.amount.currency})`}
+                      onInput={e => {
+                        replaceAmountMinor.value = (e.target as HTMLInputElement).value;
+                      }}
+                    />
+                    <input
+                      type="text"
+                      data-af-review-replace-payee
+                      value={replacePayeeId.value}
+                      placeholder="ID нового получателя"
+                      onInput={e => {
+                        replacePayeeId.value = (e.target as HTMLInputElement).value;
+                      }}
+                    />
+                    <input
+                      type="text"
+                      data-af-review-replace-account
+                      value={replaceAccount.value}
+                      placeholder="Новый счёт получателя"
+                      onInput={e => {
+                        replaceAccount.value = (e.target as HTMLInputElement).value;
+                      }}
+                    />
+                    <label>
+                      <input
+                        type="checkbox"
+                        data-af-review-replace-verified
+                        checked={replaceVerified.value}
+                        onChange={e => {
+                          replaceVerified.value = (e.target as HTMLInputElement).checked;
+                        }}
+                      />
+                      Реквизиты получателя проверены
+                    </label>
+                    <input
+                      type="text"
+                      data-af-review-replace-reason
+                      value={replaceReason.value}
+                      placeholder="Причина замены"
+                      onInput={e => {
+                        replaceReason.value = (e.target as HTMLInputElement).value;
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-af-review-replace-btn
+                      disabled={c.phase.value === 'submitting' || Boolean(pending)}
+                      onClick={() => {
+                        const rawMinor = replaceAmountMinor.value.trim() || item.amount.minor;
+                        const nextAccount = replaceAccount.value.trim() || item.payeeAccount;
+                        const nextPayee = replacePayeeId.value.trim() || item.payeeId;
+                        const expectedRev = budget?.revisionNo ?? item.budgetRevisionNo;
+                        void c.replace({
+                          attemptKey: nextAttemptKey('rep', item.requestId, expectedRev),
+                          newAmount: {
+                            minor: rawMinor as typeof item.amount.minor,
+                            currency: item.amount.currency,
+                          },
+                          newPayeeAccount: nextAccount,
+                          newPayeeId: nextPayee,
+                          payeeVerified: replaceVerified.value,
+                          reason: replaceReason.value.trim() || 'Замена заявки',
+                        });
+                      }}
+                    >
+                      Заменить заявку
                     </button>
                   </div>
                 )}
