@@ -59,6 +59,11 @@ pub trait StatementStore:
         org: &str,
         id: &str,
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send;
+    /// Return whether table `name` exists in the active schema without aborting the transaction.
+    fn has_table(
+        &mut self,
+        name: &str,
+    ) -> impl std::future::Future<Output = Result<bool, ProblemDetails>> + Send;
     /// Read the statutory account's signed foreign-currency balance through the given day.
     fn account_balance(
         &mut self,

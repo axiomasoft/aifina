@@ -170,6 +170,21 @@ impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
         treasury_repo::lock(self, org, id)
     }
+    fn has_table(
+        &mut self,
+        name: &str,
+    ) -> impl Future<Output = Result<bool, ProblemDetails>> + Send {
+        let res = self
+            .0
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                rusqlite::params![name],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|flag| flag != 0)
+            .map_err(failure);
+        std::future::ready(res)
+    }
     fn account_balance(
         &mut self,
         org: &str,

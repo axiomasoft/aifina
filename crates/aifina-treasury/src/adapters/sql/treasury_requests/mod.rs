@@ -2,6 +2,7 @@
 mod budget;
 mod budget_plan_fact;
 mod budget_publish;
+mod escalation;
 mod lifecycle;
 mod projection;
 mod replacement;
@@ -62,6 +63,12 @@ pub trait TreasurySqlHost: DualDbSqlTx {
         org: &str,
         id: &str,
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send;
+    /// Return whether the optional forward-migrated `trs_budget_counter` table is installed.
+    fn has_budget_counter_table(
+        &mut self,
+    ) -> impl Future<Output = Result<bool, ProblemDetails>> + Send {
+        std::future::ready(Ok(true))
+    }
     /// Validate a 58n payment order JSON form.
     fn validate_payment_order(
         &self,
@@ -124,7 +131,9 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         CREATE => Some(CREATE),
         APPROVE => Some(APPROVE),
         MANAGE | PUBLISH => Some(MANAGE),
-        CANCEL | REPLACE => Some(APPROVE),
+        CANCEL | REPLACE | ESCALATION_REJECT | ESCALATION_REREVIEW | ESCALATION_CANCEL_REPLACE => {
+            Some(APPROVE)
+        }
         SETTLE => Some("bank.statement.post"),
         BATCH => Some("bank.draft.create"),
         _ => None,
@@ -154,6 +163,9 @@ pub async fn command(
     match key {
         CANCEL | SETTLE => lifecycle::apply(db, ctx, key, raw, now).await,
         REPLACE => replacement::replace(db, ctx, raw, now).await,
+        ESCALATION_REJECT | ESCALATION_REREVIEW | ESCALATION_CANCEL_REPLACE => {
+            escalation::apply(db, ctx, key, raw, now).await
+        }
         BATCH => lifecycle::batch(db, ctx, raw, now).await,
         MANAGE => budget::manage(db, ctx, raw).await,
         PUBLISH => budget_publish::publish(db, ctx, raw, now).await,
@@ -393,38 +405,63 @@ async fn approve(
     }
     let (reserved_before, _) = budget.balances();
     let (available_before, over_amount) = budget.available_and_overrun(d.amount)?;
-    if let Some(expected_rev) = input.budget_revision_no {
-        let rev_row = super::helpers::optional_row(
-            db,
-            "SELECT CAST(active_revision_no AS TEXT) AS active_revision_no, split_status
-             FROM trs_budget_counter WHERE org_id=$1 AND id=$2",
-            vec![org.into(), d.limit_id.as_str().into()],
-        )
-        .await?
-        .map(|r| r.to_text_map())
-        .ok_or_else(|| {
-            ProblemDetails::from_code(
-                "aifina.treasury.budget_revision_conflict",
-                "Versioned budget counter is missing for the requested revision",
+    let needs_counter_check =
+        input.budget_revision_no.is_some() || previous_status == PaymentRequestState::EscalatedCfo;
+    if needs_counter_check {
+        if !db.has_budget_counter_table().await? {
+            if input.budget_revision_no.is_some() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.treasury.budget_revision_conflict",
+                    "Versioned budget counter table is not installed",
+                )
+                .with_status(409));
+            }
+        } else {
+            let rev_row = super::helpers::optional_row(
+                db,
+                "SELECT CAST(active_revision_no AS TEXT) AS active_revision_no, split_status
+                 FROM trs_budget_counter WHERE org_id=$1 AND id=$2",
+                vec![org.into(), d.limit_id.as_str().into()],
             )
-            .with_status(409)
-        })?;
-        if rev_row.get("split_status").map(String::as_str) == Some("UNSPLIT_LEGACY_HOLD") {
-            return Err(ProblemDetails::from_code(
-                "aifina.treasury.budget_unsplit_legacy_hold",
-                "Budget line has unsplit legacy reserve and cannot accept new approvals",
-            )
-            .with_status(409));
-        }
-        let active_rev = rev_row
-            .get("active_revision_no")
-            .and_then(|s| s.parse::<i64>().ok());
-        if active_rev != Some(expected_rev) {
-            return Err(ProblemDetails::from_code(
-                "aifina.treasury.budget_revision_conflict",
-                "Approval references a stale budget revision",
-            )
-            .with_status(409));
+            .await?
+            .map(|r| r.to_text_map());
+            if let Some(expected_rev) = input.budget_revision_no {
+                let rev_row = rev_row.ok_or_else(|| {
+                    ProblemDetails::from_code(
+                        "aifina.treasury.budget_revision_conflict",
+                        "Versioned budget counter is missing for the requested revision",
+                    )
+                    .with_status(409)
+                })?;
+                if rev_row.get("split_status").map(String::as_str) == Some("UNSPLIT_LEGACY_HOLD") {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.treasury.budget_unsplit_legacy_hold",
+                        "Budget line has unsplit legacy reserve and cannot accept new approvals",
+                    )
+                    .with_status(409));
+                }
+                let active_rev = rev_row
+                    .get("active_revision_no")
+                    .and_then(|s| s.parse::<i64>().ok());
+                if active_rev != Some(expected_rev) {
+                    return Err(ProblemDetails::from_code(
+                        "aifina.treasury.budget_revision_conflict",
+                        "Approval references a stale budget revision",
+                    )
+                    .with_status(409));
+                }
+            } else if previous_status == PaymentRequestState::EscalatedCfo
+                && rev_row
+                    .as_ref()
+                    .and_then(|r| r.get("active_revision_no"))
+                    .is_some()
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.treasury.budget_revision_conflict",
+                    "Escalated approval must pin budgetRevisionNo",
+                )
+                .with_status(409));
+            }
         }
     }
     let mut form = if let Some(saved) = saved_form.as_deref() {
@@ -536,5 +573,6 @@ async fn approve(
 
 pub use budget_plan_fact::{FactBasis, VarianceSign, org_local_date_and_month};
 pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
+pub use escalation::{ESCALATION_CANCEL_REPLACE, ESCALATION_REJECT, ESCALATION_REREVIEW};
 pub use projection::query;
 pub use replacement::{REPLACE, REPLACEMENT_ENABLED, lineage_for_source};

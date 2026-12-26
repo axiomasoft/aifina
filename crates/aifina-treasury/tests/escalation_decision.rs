@@ -383,3 +383,252 @@ fn z136_change_amount_or_payee_invalidates_approval_and_releases_once() -> Check
     assert_eq!(budget.balances().0, rub(9_000_000)?);
     Ok(())
 }
+
+#[test]
+fn b41_role_terminal_validation_and_z136_after_z130_signal() -> Check {
+    let mut svc = EscalationService::default();
+    let req_id = PaymentId::parse(PAY_1)?;
+    let repl_id = PaymentId::parse(PAY_2)?;
+    let init = ActorId::parse(INITIATOR)?;
+    let cfo = ActorId::parse(CFO)?;
+    let mut budget = guard(10_000_000, 9_000_000, LimitPolicy::Signal)?;
+
+    // Z130 Signal approval: reserves 2000000 (9M -> 11M) with overrun 1M and one draft order.
+    let res = budget.reserve(rub(2_000_000)?)?;
+    assert_eq!(res, aifina_treasury::bdds_guard::Reservation::Signalled);
+    let signal_entry = svc.record_signal_approval(
+        req_id.clone(),
+        init.clone(),
+        cfo.clone(),
+        "cfo",
+        rub(2_000_000)?,
+        PAYEE_A,
+        1,
+        rub(1_000_000)?,
+        7,
+        "k-z130-signal",
+        D1,
+    )?;
+    assert_eq!(signal_entry.outcome, EscalationOutcome::ApprovedSignal);
+    assert!(signal_entry.order_created);
+    assert!(signal_entry.reserve_held);
+    assert_eq!(budget.balances().0, rub(11_000_000)?);
+
+    // Z136 after Z130 Signal: changing amount (2100000) or payee (PAYEE_B) invalidates approval.
+    let amt_err = svc
+        .verify_approval_binding(&req_id, rub(2_100_000)?, PAYEE_A)
+        .err()
+        .ok_or("expected amount mismatch after Z130 Signal")?;
+    assert_eq!(amt_err.status, 409);
+    assert_eq!(amt_err.code, "aifina.treasury.approval_binding_mismatch");
+
+    let payee_err = svc
+        .verify_approval_binding(&req_id, rub(2_000_000)?, PAYEE_B)
+        .err()
+        .ok_or("expected payee mismatch after Z130 Signal")?;
+    assert_eq!(payee_err.status, 409);
+    assert_eq!(payee_err.code, "aifina.treasury.approval_binding_mismatch");
+
+    // Unauthorized roles (empty, viewer, initiator) are rejected 403 on all operations.
+    for bad_role in ["", "viewer", "initiator"] {
+        let rej_err = svc
+            .reject_with_reason(
+                &req_id,
+                "k-bad-role-rej",
+                D2,
+                cfo.clone(),
+                bad_role,
+                7,
+                "nope",
+            )
+            .err()
+            .ok_or("expected 403 on reject")?;
+        assert_eq!(rej_err.status, 403);
+        let rr_err = svc
+            .re_review(
+                &mut budget,
+                ReReviewRequest {
+                    request_id: req_id.clone(),
+                    attempt_key: "k-bad-role-rr".into(),
+                    intent_digest: D2.into(),
+                    actor_id: cfo.clone(),
+                    actor_role: bad_role.into(),
+                    policy_epoch: 7,
+                    expected_budget_revision_no: 1,
+                    active_budget_revision_no: 1,
+                    request_amount: rub(2_000_000)?,
+                    payee_account: PAYEE_A.into(),
+                    bec_verified: true,
+                },
+            )
+            .err()
+            .ok_or("expected 403 on re_review")?;
+        assert_eq!(rr_err.status, 403);
+        let cr_err = svc
+            .cancel_and_replace(
+                &mut budget,
+                &req_id,
+                repl_id.clone(),
+                rub(2_100_000)?,
+                PAYEE_B,
+                true,
+                cfo.clone(),
+                bad_role,
+                7,
+                "k-bad-role-cr",
+                D3,
+            )
+            .err()
+            .ok_or("expected 403 on cancel_and_replace")?;
+        assert_eq!(cr_err.status, 403);
+    }
+
+    // Invalid replacement amount (<= 0), currency mismatch (USD), and blank payee account fail 422.
+    let zero_err = svc
+        .cancel_and_replace(
+            &mut budget,
+            &req_id,
+            repl_id.clone(),
+            rub(0)?,
+            PAYEE_B,
+            true,
+            cfo.clone(),
+            "cfo",
+            7,
+            "k-zero-amt",
+            D2,
+        )
+        .err()
+        .ok_or("expected 422 on zero amount")?;
+    assert_eq!(zero_err.status, 422);
+    let usd_err = svc
+        .cancel_and_replace(
+            &mut budget,
+            &req_id,
+            repl_id.clone(),
+            Money::new(2_100_000, CurrencyCode::USD)?,
+            PAYEE_B,
+            true,
+            cfo.clone(),
+            "cfo",
+            7,
+            "k-bad-cur",
+            D2,
+        )
+        .err()
+        .ok_or("expected 422 on currency mismatch")?;
+    assert_eq!(usd_err.status, 422);
+    let empty_acc_err = svc
+        .cancel_and_replace(
+            &mut budget,
+            &req_id,
+            repl_id.clone(),
+            rub(2_100_000)?,
+            "   ",
+            true,
+            cfo.clone(),
+            "cfo",
+            7,
+            "k-blank-acc",
+            D2,
+        )
+        .err()
+        .ok_or("expected 422 on blank payee")?;
+    assert_eq!(empty_acc_err.status, 422);
+    assert_eq!(budget.balances().0, rub(11_000_000)?);
+
+    // Valid cancel_and_replace after Z130 Signal releases 2M once and quarantines unverified payee.
+    let repl = svc.cancel_and_replace(
+        &mut budget,
+        &req_id,
+        repl_id.clone(),
+        rub(2_100_000)?,
+        PAYEE_B,
+        false,
+        cfo.clone(),
+        "cfo",
+        7,
+        "k-cr-signal",
+        D4,
+    )?;
+    assert_eq!(budget.balances().0, rub(9_000_000)?);
+    assert_eq!(repl.outcome, EscalationOutcome::HeldBec);
+    assert_eq!(repl.linked_previous_request_id, Some(req_id.clone()));
+
+    // Unauthorized role cannot read a replayed outcome either (403 before replay check).
+    let replay_denied = svc
+        .cancel_and_replace(
+            &mut budget,
+            &req_id,
+            repl_id,
+            rub(2_100_000)?,
+            PAYEE_B,
+            false,
+            cfo.clone(),
+            "viewer",
+            7,
+            "k-cr-signal",
+            D4,
+        )
+        .err()
+        .ok_or("expected 403 on unauthorized replay")?;
+    assert_eq!(replay_denied.status, 403);
+
+    // Calling cancel_and_replace on already CancelledForReplacement with a NEW key fails 409.
+    let pay3 = PaymentId::parse("pay_01J00000000000000000000003")?;
+    let terminal_err = svc
+        .cancel_and_replace(
+            &mut budget,
+            &req_id,
+            pay3.clone(),
+            rub(2_100_000)?,
+            PAYEE_B,
+            true,
+            cfo.clone(),
+            "cfo",
+            7,
+            "k-cr-terminal-new-key",
+            D3,
+        )
+        .err()
+        .ok_or("expected 409 on terminal cancel_and_replace")?;
+    assert_eq!(terminal_err.status, 409);
+    assert_eq!(
+        terminal_err.code,
+        "aifina.treasury.escalation_state_conflict"
+    );
+
+    // RejectedWithReason is also terminal for cancel_and_replace.
+    let _ = svc.record_initial_stop(
+        pay3.clone(),
+        init,
+        rub(1_000_000)?,
+        PAYEE_A,
+        HoldReason::BudgetLimitExceeded,
+        1,
+        rub(500_000)?,
+        7,
+        "k-stop-term",
+        D1,
+    )?;
+    let _ = svc.reject_with_reason(&pay3, "k-rej-term", D2, cfo.clone(), "cfo", 7, "denied")?;
+    let rej_terminal_err = svc
+        .cancel_and_replace(
+            &mut budget,
+            &pay3,
+            PaymentId::parse("pay_01J00000000000000000000004")?,
+            rub(1_000_000)?,
+            PAYEE_A,
+            true,
+            cfo,
+            "cfo",
+            7,
+            "k-cr-after-rej",
+            D3,
+        )
+        .err()
+        .ok_or("expected 409 on rejected cancel_and_replace")?;
+    assert_eq!(rej_terminal_err.status, 409);
+    assert_eq!(budget.balances().0, rub(9_000_000)?);
+    Ok(())
+}

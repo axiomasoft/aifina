@@ -68,6 +68,12 @@ impl<S: StatementStore> TreasurySqlHost for Host<'_, S> {
         self.0.lock_budget(org, id)
     }
 
+    fn has_budget_counter_table(
+        &mut self,
+    ) -> impl Future<Output = Result<bool, ProblemDetails>> + Send {
+        self.0.has_table("trs_budget_counter")
+    }
+
     fn validate_payment_order(
         &self,
         form: &Value,

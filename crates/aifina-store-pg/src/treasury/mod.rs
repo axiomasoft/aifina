@@ -176,6 +176,16 @@ impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transacti
     async fn lock_budget(&mut self, org: &str, id: &str) -> Result<(), ProblemDetails> {
         treasury_repo::lock(self, org, id).await
     }
+    async fn has_table(&mut self, name: &str) -> Result<bool, ProblemDetails> {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Ok(false);
+        }
+        sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{name}"))
+            .fetch_one(&mut *self.0)
+            .await
+            .map_err(aifina_tax::adapters::storage::failure)
+    }
     async fn account_balance(
         &mut self,
         org: &str,
