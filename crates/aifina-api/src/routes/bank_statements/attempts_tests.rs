@@ -690,3 +690,77 @@ async fn v2_bank_attempts_rbac_idempotency_recovery_and_rollback() -> Result<(),
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn v2_bank_attempts_live_z109_corrupt_and_flutter_e2e() -> Result<(), Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let f = setup().await?;
+    // 1. Z109 corrupted container through real aifina-parser-worker must reject with zero writes.
+    let corrupt_body = json!({
+        "connectionId": f.conn,
+        "format": "CLIENT_BANK",
+        "period": { "start": DAY, "end": DAY },
+        "fileBase64": STANDARD.encode(b"NOT_A_VALID_1C_STATEMENT\x00\x01corrupt"),
+        "intentKey": "z109-corrupt-container-01",
+        "contractVersion": "2"
+    });
+    let (st, err) = send(
+        &f.app,
+        "POST",
+        attempts::STAGE_FILE,
+        "operator",
+        "z109-corrupt-container-01",
+        Some(&corrupt_body),
+    )
+    .await?;
+    assert!(
+        st >= 400 && st < 500,
+        "corrupt container must fail, got {st}: {err}"
+    );
+    assert_eq!(count_txs(&f.host).await?, 0);
+
+    // 2. Optional live loopback TCP bridge driving the real Flutter HttpBankStatementImportDataSource.
+    if std::env::var("AIFINA_RUN_FLUTTER_LIVE_E2E").as_deref() == Ok("1") {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server_app = f.app.clone();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, server_app).await;
+        });
+        let client_dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/aifina-client");
+        let metrics_out = std::env::var("AIFINA_LIVE_METRICS_OUT").unwrap_or_default();
+        let mut cmd = tokio::process::Command::new("flutter");
+        cmd.current_dir(&client_dir)
+            .args([
+                "test",
+                "test/bank_statement_live_contract_test.dart",
+                "--plain-name",
+                "Live loopback aifina-api E2E",
+                "--reporter=expanded",
+            ])
+            .env("AIFINA_LIVE_BANK_URL", format!("http://{addr}"))
+            .env("AIFINA_LIVE_CONN_ID", f.conn.as_str())
+            .env("AIFINA_LIVE_ACC_ID", f.account.as_str())
+            .env("AIFINA_LIVE_ACC_20", ACCOUNT_20)
+            .env("AIFINA_BEARER_TOKEN", "operator");
+        if !metrics_out.is_empty() {
+            cmd.env("AIFINA_LIVE_METRICS_OUT", &metrics_out);
+        }
+        let status = cmd.status().await?;
+        server.abort();
+        assert!(status.success(), "flutter live E2E failed: {status}");
+        assert_eq!(count_txs(&f.host).await?, 2);
+        eprintln!(
+            "FLUTTER_LIVE_DB_CHECK={}",
+            json!({
+                "corruptStatus": st,
+                "corruptCode": err["code"],
+                "txsInSqliteAfterFlutterAccept": count_txs(&f.host).await?,
+                "gatewayCalls": f.gateway.0.load(SeqCst),
+            })
+        );
+    }
+    Ok(())
+}

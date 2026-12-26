@@ -12,6 +12,8 @@ import 'package:ulid/ulid.dart';
 import 'src/routes/migration_wizard_slot.dart';
 import 'dart:io';
 
+import 'src/bank/bank_file_picker.dart';
+import 'src/bank/bank_statement_import_controller.dart';
 import 'src/shell/af_dual_persona_shell.dart';
 import 'src/shell/owner_navigation_registry.dart';
 import 'src/ui_schema/af_form_renderer.dart';
@@ -133,6 +135,8 @@ final class BootstrappedAifinaClient {
     this.formTransport,
     this.initialFilters,
     this.personaTransport,
+    this.bankStatementsSource,
+    this.bankFilePicker,
     this.writeMode,
     this.unlockProblem,
   });
@@ -144,6 +148,8 @@ final class BootstrappedAifinaClient {
   final ManagedFormTransport? formTransport;
   final Json? initialFilters;
   final PersonaTransport? personaTransport;
+  final BankStatementImportDataSource? bankStatementsSource;
+  final BankFilePicker? bankFilePicker;
   final String? writeMode;
   final ProblemDetails? unlockProblem;
 }
@@ -159,6 +165,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     final HttpWsTransport transport = HttpWsTransport(baseUri: config.cloudServerUri!);
     final AifinaLifecycleCoordinator lifecycle = AifinaLifecycleCoordinator(transport);
     await lifecycle.attach();
+    final HttpPersonaTransport persona = HttpPersonaTransport(transport);
+    final BankStatementImportDataSource bankSource =
+        HttpBankStatementImportDataSource.fromPersonaTransport(persona);
     try {
       final UiSchemaV2 schema = await transport.fetchUiSchemaV2(config.initialSchemaId);
       return BootstrappedAifinaClient(
@@ -168,7 +177,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         initialSchema: schema,
         formTransport: transport,
         writeMode: 'CLOUD',
-        personaTransport: HttpPersonaTransport(transport),
+        personaTransport: persona,
+        bankStatementsSource: bankSource,
+        bankFilePicker: defaultSystemBankFilePicker,
       );
     } on ProblemDetails catch (problem) {
       return BootstrappedAifinaClient(
@@ -176,6 +187,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         orgId: config.orgId,
         lifecycle: lifecycle,
         writeMode: 'CLOUD',
+        personaTransport: persona,
+        bankStatementsSource: bankSource,
+        bankFilePicker: defaultSystemBankFilePicker,
         unlockProblem: problem,
       );
     }
@@ -223,6 +237,9 @@ final class AifinaApp extends StatefulWidget {
     this.extensionActionHandler,
     this.initialSection,
     this.initialOwnerRoute,
+    this.bankStatementsSource,
+    this.bankFilePicker,
+    this.onBankRequestAccess,
     this.onRetryBootstrap,
     super.key,
   });
@@ -236,6 +253,9 @@ final class AifinaApp extends StatefulWidget {
   final FormActionHandler? extensionActionHandler;
   final String? initialSection;
   final String? initialOwnerRoute;
+  final BankStatementImportDataSource? bankStatementsSource;
+  final BankFilePicker? bankFilePicker;
+  final VoidCallback? onBankRequestAccess;
   final Future<BootstrappedAifinaClient> Function()? onRetryBootstrap;
 
   @override
@@ -351,6 +371,15 @@ final class _AifinaAppState extends State<AifinaApp> {
           actionController: _actionController,
         );
       final api=activeSession.personaTransport;
+      final BankStatementImportDataSource? bankSource =
+          widget.bankStatementsSource ??
+              activeSession.bankStatementsSource ??
+              (api is BankStatementsV2Api
+                  ? HttpBankStatementImportDataSource.fromPersonaTransport(api as BankStatementsV2Api)
+                  : null);
+      final BankFilePicker? bankPicker = widget.bankFilePicker ??
+          activeSession.bankFilePicker ??
+          (bankSource != null ? defaultSystemBankFilePicker : null);
       return AfWhitelabelThemeScope(
         theme: brandTheme,
         child: AfBrand(brandTheme.partnerFirmId == null ? null : brandTheme.colors, child: api == null
@@ -360,6 +389,9 @@ final class _AifinaAppState extends State<AifinaApp> {
                 api: api,
                 account: account,
                 orgId: rawOrgId,
+                bankStatementsSource: bankSource,
+                bankFilePicker: bankPicker,
+                onBankRequestAccess: widget.onBankRequestAccess,
                 initialSection: widget.initialSection,
                 initialOwnerRoute: widget.initialOwnerRoute,
               )),

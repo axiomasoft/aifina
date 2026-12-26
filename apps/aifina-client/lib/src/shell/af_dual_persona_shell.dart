@@ -407,6 +407,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.monthCloseSource,
     this.bankStatementsSource,
     this.bankFilePicker,
+    this.onBankRequestAccess,
     this.bankAllowNewSubmission = true,
     this.initialSection,
     this.directionId = '',
@@ -429,6 +430,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final MonthCloseReadinessDataSource? monthCloseSource;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
+  final VoidCallback? onBankRequestAccess;
   final bool bankAllowNewSubmission;
   final String? initialSection;
   final String directionId;
@@ -474,6 +476,23 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
   final BankStatementImportController _bankImportController = BankStatementImportController();
+  BankStatementImportDataSource? _derivedBankSource;
+  PersonaTransport? _derivedBankApi;
+
+  BankStatementImportDataSource? get _effectiveBankStatementsSource {
+    if (widget.bankStatementsSource != null) return widget.bankStatementsSource;
+    final api = widget.api;
+    if (api is BankStatementsV2Api) {
+      if (!identical(_derivedBankApi, api)) {
+        _derivedBankApi = api;
+        _derivedBankSource = HttpBankStatementImportDataSource.fromPersonaTransport(
+          api as BankStatementsV2Api,
+        );
+      }
+      return _derivedBankSource;
+    }
+    return null;
+  }
   final FocusNode _bankFileBtnFocus = FocusNode(debugLabel: 'bank_import_file_btn');
   final FocusNode _bankSyncBtnFocus = FocusNode(debugLabel: 'bank_import_sync_btn');
   String _openedFromPaletteKey = '';
@@ -3558,7 +3577,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         } else if (widget.initialSection != null && rail.contains(widget.initialSection)) {
           section = widget.initialSection!;
         }
-        if (_isBankStatementsSection(section) && widget.bankStatementsSource != null) {
+        if (_isBankStatementsSection(section) && _effectiveBankStatementsSource != null) {
           _bindAndLoadBankStatements();
         } else if (active == 'chief_accountant' &&
             section == 'close' &&
@@ -4468,12 +4487,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       role: active,
       allowNewSubmission: widget.bankAllowNewSubmission,
     );
+    final source = _effectiveBankStatementsSource;
     if (_bankImportController.accounts.isEmpty &&
         !_bankImportController.hasPendingOutcome &&
-        widget.bankStatementsSource != null) {
+        source != null) {
       unawaited(
         _bankImportController.loadAccounts(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4488,13 +4508,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       role: active,
       allowNewSubmission: widget.bankAllowNewSubmission,
     );
+    final source = _effectiveBankStatementsSource;
     return BankStatementImportView(
       controller: _bankImportController,
       fileButtonFocus: _bankFileBtnFocus,
       syncButtonFocus: _bankSyncBtnFocus,
       onReloadAccounts: () => unawaited(
         _bankImportController.loadAccounts(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4509,7 +4530,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       onUploadFile: () => unawaited(
         _bankImportController
             .pickAndStageFile(
-              widget.bankStatementsSource,
+              source,
               widget.bankFilePicker,
               onChanged: () {
                 if (mounted) setState(() {});
@@ -4521,7 +4542,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onRequestSync: () => unawaited(
         _bankImportController.requestBankSync(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4548,7 +4569,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       },
       onAcceptSelected: () => unawaited(
         _bankImportController.acceptSelected(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4556,7 +4577,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onRecoverByIntent: () => unawaited(
         _bankImportController.recoverByIntent(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4564,7 +4585,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onOpenUnprocessed: () => unawaited(
         _bankImportController.openUnprocessed(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4575,6 +4596,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           if (mounted) setState(() {});
         },
       ),
+      onRequestAccess: () {
+        _bankImportController.requestAccess(
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        );
+        widget.onBankRequestAccess?.call();
+      },
     );
   }
 

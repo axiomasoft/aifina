@@ -191,7 +191,12 @@ class BankStatementImportView extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Счёт: ${selected.label} · ${selected.account20}', softWrap: true),
+                Text(
+                  selected.account20.isNotEmpty
+                      ? 'Счёт: ${selected.label} · ${selected.account20}'
+                      : 'Счёт: ${selected.label}',
+                  softWrap: true,
+                ),
                 if (selected.lastConfirmedDate.isNotEmpty)
                   Text(
                     'Прежняя подтверждённая дата: ${selected.lastConfirmedDate}',
@@ -345,6 +350,21 @@ class BankStatementImportView extends StatelessWidget {
                   'Неизвестные счета: ${p.unknownAccounts.join(", ")}',
                   key: const ValueKey('bank_import_unknown_accounts'),
                   softWrap: true,
+                ),
+              ],
+              if (p.lineErrors.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Column(
+                  key: const ValueKey('bank_import_line_errors'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final err in p.lineErrors)
+                      Text(
+                        'Ошибка позиции${err.lineNumber > 0 ? " ${err.lineNumber}" : ""}: ${err.code}'
+                        '${err.message.isNotEmpty ? " (${err.message})" : ""}',
+                        softWrap: true,
+                      ),
+                  ],
                 ),
               ],
               const SizedBox(height: 6),
@@ -507,6 +527,14 @@ class BankStatementImportView extends StatelessWidget {
             Text(c.errorMessage, softWrap: true),
             if (c.contactHint.isNotEmpty)
               Text(c.contactHint, key: const ValueKey('bank_import_contact_hint'), softWrap: true),
+            if (c.accessRequestSubmitted) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Запрос доступа зафиксирован без изменения роли. Передайте администратору код роли и организации.',
+                key: ValueKey('bank_import_access_requested_notice'),
+                softWrap: true,
+              ),
+            ],
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,

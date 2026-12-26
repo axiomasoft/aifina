@@ -42,6 +42,18 @@ abstract interface class ActionResultApi {
   });
 }
 
+/// Interactive bank statement import v2 transport port
+/// (`/api/v2/bank/statements/...` and `/api/v1/bank/connections`).
+abstract interface class BankStatementsV2Api {
+  Future<PersonaJson> listBankConnections();
+  Future<PersonaJson> bankV2Request(
+    String method,
+    String path, {
+    PersonaJson? body,
+    String? idempotencyKey,
+  });
+}
+
 class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
@@ -105,7 +117,8 @@ class HttpPersonaTransport
         SupplierPartyApi,
         ForecastSnapshotApi,
         OwnerApprovalsApi,
-        ActionResultApi {
+        ActionResultApi,
+        BankStatementsV2Api {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -176,6 +189,28 @@ class HttpPersonaTransport
         ? '?commandKey=${Uri.encodeQueryComponent(commandKey)}'
         : '';
     return request('actions/$encodedKey/result$query');
+  }
+
+  @override
+  Future<PersonaJson> listBankConnections() => request('bank/connections');
+
+  @override
+  Future<PersonaJson> bankV2Request(
+    String method,
+    String path, {
+    PersonaJson? body,
+    String? idempotencyKey,
+  }) async {
+    final reply = await host._sendJson(
+      method: method,
+      path: path,
+      bodyJson: body == null ? null : _formJson(body),
+      extraHeaders: {
+        if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+          'Idempotency-Key': idempotencyKey,
+      },
+    );
+    return reply.body;
   }
 }
 

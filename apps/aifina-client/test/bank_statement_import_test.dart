@@ -651,6 +651,58 @@ void main() {
     expect(find.byKey(const ValueKey('bank_import_request_sync_btn')), findsNothing);
   });
 
+  testWidgets('Shell wires onRequestAccess on 403 without changing role or version', (t) async {
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(() {
+      t.view.resetPhysicalSize();
+      t.view.resetDevicePixelRatio();
+    });
+
+    final transport = _FakePersonaTransport();
+    final source = _FakeBankSource()
+      ..onStageFile = (_, _) async => throw const ProblemDetails(
+            type: 'urn:aifina:problem:authz:denied',
+            code: 'aifina.authz.access_denied',
+            status: 403,
+            title: 'Forbidden',
+            detail: 'no bank.statement.import_match',
+          );
+    var accessRequested = 0;
+
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: transport,
+          orgId: _kOrg,
+          initialSection: 'statements',
+          bankStatementsSource: source,
+          bankFilePicker: () async =>
+              const BankPickedFile(name: 's.txt', base64Bytes: 'AQID', byteLength: 3),
+          onBankRequestAccess: () => accessRequested++,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    await t.tap(find.byKey(const ValueKey('bank_import_upload_file_btn')));
+    await t.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('bank_import_forbidden_stage')), findsOneWidget);
+    expect(find.byKey(const ValueKey('bank_import_request_access_btn')), findsOneWidget);
+    expect(find.text('Роль: bank_treasury_operator'), findsOneWidget);
+    expect(find.text('Подтверждённая версия: v1'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('bank_import_request_access_btn')));
+    await t.pumpAndSettle();
+
+    expect(accessRequested, 1);
+    expect(find.byKey(const ValueKey('bank_import_access_requested_notice')), findsOneWidget);
+    expect(find.text('Роль: bank_treasury_operator'), findsOneWidget);
+    expect(find.text('Подтверждённая версия: v1'), findsOneWidget);
+  });
+
   test('HttpBankStatementImportDataSource uses exact v2 endpoints and decimal-string money', () async {
     final calls = <(String, String, PersonaJson?, String?)>[];
     final adapter = HttpBankStatementImportDataSource(
