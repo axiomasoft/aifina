@@ -19,13 +19,13 @@ use aifina_tax::{
 };
 use serde_json::{Value, json};
 
-fn uuid(v: &Value) -> Result<String, ProblemDetails> {
+pub(super) fn uuid(v: &Value) -> Result<String, ProblemDetails> {
     uuid_v7(v["dealUuid"].as_str().unwrap_or_default())
         .map(|u| u.to_string())
         .map_err(|_| hidden())
 }
 
-async fn require_deal(
+pub(super) async fn require_deal(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     id: &str,
@@ -110,9 +110,15 @@ pub async fn query(
     filters: &Value,
     now: i64,
 ) -> Result<QueryPage, ProblemDetails> {
+    if key == deal::LIST_V1 {
+        return super::deals_v1::list_v1(db, ctx, filters, now).await;
+    }
+    if key == deal::GET {
+        return super::deals_v1::get_v1(db, ctx, filters, now).await;
+    }
     let deal = uuid(filters)?;
     require_deal(db, ctx, &deal, now).await?;
-    if key == deal::BIND {
+    if key == deal::BIND || key == deal::LINK_STATUS {
         return Ok(QueryPage {
             data: Value::Null,
             next_cursor: None,
@@ -210,7 +216,10 @@ impl SemanticQuery for LocalDeals<'_> {
             if !matches!(
                 q.view_key.as_str(),
                 deal::BIND
+                    | deal::LINK_STATUS
                     | deal::LIST
+                    | deal::LIST_V1
+                    | deal::GET
                     | crate::adapters::catering::DELTA
                     | crate::adapters::catering::STATUS
             ) {

@@ -154,6 +154,7 @@ pub(crate) async fn admit(
         || matches!(
             template,
             super::sibling_deals::PATH
+                | super::sibling_deals::DETAIL_PATH
                 | super::sibling_deals::GRID_WINDOW_PATH
                 | super::sibling_deals::FORM_PREVIEW_PATH
         )

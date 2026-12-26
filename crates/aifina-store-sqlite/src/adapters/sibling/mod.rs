@@ -8,6 +8,7 @@ use aifina_bridges::sibling::{
     Claim, Identity, Placement, RETENTION_MS, VerifiedLaunch, replayed, unavailable,
 };
 pub mod deals;
+pub mod deals_v1;
 
 tokio::task_local! { static EXTERNAL_SYSTEM: String; }
 /// Apply a host-admitted namespace to CQRS operations within this request.
@@ -69,7 +70,13 @@ const POLICY: SeamCommandPolicy = SeamCommandPolicy {
         (super::catering::DELTA, "tax.register.read"),
         (super::catering::STATUS, "tax.register.read"),
         (aifina_bridges::sibling::deal::LIST, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::LIST_V1, "doc.primary.read"),
+        (aifina_bridges::sibling::deal::GET, "doc.primary.read"),
         (aifina_bridges::sibling::deal::BIND, "doc.primary.draft"),
+        (
+            aifina_bridges::sibling::deal::LINK_STATUS,
+            "seams.finbridge.manage",
+        ),
     ],
 };
 impl SeamCommandPolicy {

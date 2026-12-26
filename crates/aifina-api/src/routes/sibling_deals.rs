@@ -29,12 +29,14 @@ pub(crate) struct LocalReceipt {
     pub fingerprint: String,
 }
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
+pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
 pub(crate) const GRID_WINDOW_PATH: &str = "/api/v1/seams/sibling/invoice/grid-window";
 pub(crate) const FORM_PREVIEW_PATH: &str = "/api/v1/seams/sibling/invoice/form-preview";
 
 const F1_GRID_WINDOW_VIEW: &str = "sibling.invoice.grid_window";
 const F1_FORM_PREVIEW_VIEW: &str = "sibling.invoice.form_preview";
 const F1_MAX_GRID_LIMIT: u32 = 50;
+const LINK_ADMIN_ABILITY: &str = "seams.finbridge.manage";
 
 const FORBIDDEN_F1_KEYS: &[&str] = &[
     "command",
@@ -54,10 +56,11 @@ const FORBIDDEN_F1_KEYS: &[&str] = &[
     "action",
 ];
 
-/// Registers the sibling deal seam and F1 read-only seams (`grid-window`, `form-preview`).
+/// Registers the sibling deal seams and F1 read-only seams (`grid-window`, `form-preview`).
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PATH, get(list).post(create))
+        .route(DETAIL_PATH, get(get_invoice))
         .route(GRID_WINDOW_PATH, post(grid_window))
         .route(FORM_PREVIEW_PATH, post(form_preview))
 }
@@ -87,18 +90,19 @@ fn reject_f1_mutation_payload(value: &Value) -> Result<(), ProblemDetails> {
     }
 }
 
-async fn query(
+async fn execute_deal_query(
     state: &ApiState,
     ctx: &TenantCtx,
     key: &str,
-    id: &str,
+    filters: Value,
     cursor: Option<String>,
+    limit: u32,
 ) -> Result<QueryPage, ProblemDetails> {
     let request = QueryRequest {
         view_key: key.into(),
-        filters: json!({"dealUuid":id,"cursor":cursor}),
+        filters,
         cursor,
-        limit: 50,
+        limit,
     };
     if let Some(host) = state.sibling.sqlite.as_deref() {
         LocalDeals(host, current_epoch_secs(state).saturating_mul(1000))
@@ -109,6 +113,32 @@ async fn query(
     } else {
         Err(aifina_bridges::sibling::unavailable("missing deal store"))
     }
+}
+
+async fn query(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    key: &str,
+    id: &str,
+    cursor: Option<String>,
+) -> Result<QueryPage, ProblemDetails> {
+    execute_deal_query(
+        state,
+        ctx,
+        key,
+        json!({"dealUuid":id,"cursor":cursor}),
+        cursor,
+        F1_MAX_GRID_LIMIT,
+    )
+    .await
+}
+
+fn has_link_admin_ability(state: &ApiState, ctx: &TenantCtx, now: i64) -> bool {
+    let Ok(snapshot) = state.authz.compile_snapshot_for_ctx(ctx, now) else {
+        return false;
+    };
+    aifina_authz::lookup_ability(LINK_ADMIN_ABILITY)
+        .is_some_and(|spec| snapshot.effective_mask.contains_bit(spec.bit_index))
 }
 #[expect(
     clippy::too_many_arguments,
@@ -166,6 +196,26 @@ pub(super) async fn admit(
         }
         return Ok(());
     }
+    if template == DETAIL_PATH {
+        if f1_read.is_none_or(|f1| f1.operation != "deals.invoices.get") || method != "GET" {
+            return Err(denied().with_hint("F1 delegated read seam requires F1 profile."));
+        }
+        if state
+            .authz
+            .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
+            .1
+            .is_some()
+        {
+            return Err(deal::forbidden_invoice_access());
+        }
+        let mut segments = path.split('/').rev();
+        let invoice_id = segments.next().ok_or_else(deal::hidden)?;
+        let _invoices = segments.next().ok_or_else(deal::hidden)?;
+        let deal_id = segments.next().ok_or_else(deal::hidden)?;
+        uuid_v7(deal_id).map_err(|_| deal::hidden())?;
+        aifina_core::DocumentId::parse(invoice_id).map_err(|_| deal::hidden())?;
+        return Ok(());
+    }
     if template != PATH {
         return Ok(());
     }
@@ -180,6 +230,19 @@ pub(super) async fn admit(
         .evaluate_and_record_trace(ctx, ability, &Default::default(), now)?
         .1
     {
+        if !create && f1_read.is_some() {
+            if has_link_admin_ability(state, ctx, now) {
+                let id = path.split('/').rev().nth(1).ok_or_else(deal::hidden)?;
+                uuid_v7(id).map_err(|_| deal::hidden())?;
+                if query(state, ctx, deal::LINK_STATUS, id, None)
+                    .await
+                    .is_err_and(|e| e.status == 404)
+                {
+                    return Err(deal::link_missing());
+                }
+            }
+            return Err(deal::forbidden_invoice_access());
+        }
         return Err(problem);
     }
     let id = path.split('/').rev().nth(1).ok_or_else(deal::hidden)?;
@@ -208,13 +271,24 @@ pub(super) async fn admit(
     Ok(())
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Page {
     cursor: Option<String>,
+    limit: Option<u32>,
 }
-#[utoipa::path(get,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_list_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("cursor"=Option<String>,Query)),responses((status=200,description="Visible invoice register with exact money and archive references"),(status=404,description="Unknown deal")))]
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DetailQuery {
+    revision: Option<String>,
+    snapshot: Option<String>,
+}
+
+#[utoipa::path(get,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_list_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("cursor"=Option<String>,Query),("limit"=Option<u32>,Query)),responses((status=200,description="Visible invoice register (legacy or F1 v1 snapshot-bound format)"),(status=403,description="Missing doc.primary.read"),(status=404,description="Unknown deal or missing link for admitted admin"),(status=409,description="Stale cursor or snapshot")))]
 pub(crate) async fn list(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
     Path(id): Path<String>,
     page: Result<Query<Page>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
@@ -222,9 +296,73 @@ pub(crate) async fn list(
         Ok(Query(page)) => page,
         Err(e) => return jcs_problem_response(&deal::invalid(e)),
     };
+    let Some(Extension(f1)) = f1 else {
+        if page.limit.is_some() {
+            return jcs_problem_response(&deal::invalid("limit is only supported in F1 profile"));
+        }
+        return super::personas::query_response(
+            &c,
+            query(&s, &c.tenant_ctx, deal::LIST, &id, page.cursor).await,
+        );
+    };
+    if f1.operation != "deals.invoices.list" {
+        return jcs_problem_response(&denied());
+    }
+    let limit = page.limit.unwrap_or(deal::F1_MAX_PAGE_LIMIT);
+    if !(1..=deal::F1_MAX_PAGE_LIMIT).contains(&limit) {
+        return jcs_problem_response(&deal::invalid("limit must be between 1 and 50"));
+    }
+    let filters = json!({
+        "dealUuid": id,
+        "cursor": page.cursor,
+        "limit": limit,
+        "mappingVersion": f1.binding.mapping_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+    });
     super::personas::query_response(
         &c,
-        query(&s, &c.tenant_ctx, deal::LIST, &id, page.cursor).await,
+        execute_deal_query(
+            &s,
+            &c.tenant_ctx,
+            deal::LIST_V1,
+            filters,
+            page.cursor,
+            limit,
+        )
+        .await,
+    )
+}
+
+#[utoipa::path(get,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}",operation_id="sibling_get_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("invoiceId"=String,Path),("revision"=Option<String>,Query),("snapshot"=Option<String>,Query)),responses((status=200,description="One deal-linked F1 v1 invoice with accounting date and balance"),(status=403,description="Missing doc.primary.read or F1 profile"),(status=404,description="Unknown or inaccessible deal/invoice"),(status=409,description="Stale document revision or snapshot")))]
+pub(crate) async fn get_invoice(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+    Path((deal_uuid, invoice_id)): Path<(String, String)>,
+    detail: Result<Query<DetailQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Some(Extension(f1)) = f1.filter(|Extension(f)| f.operation == "deals.invoices.get") else {
+        return jcs_problem_response(&denied());
+    };
+    let detail = match detail {
+        Ok(Query(detail)) => detail,
+        Err(e) => return jcs_problem_response(&deal::invalid(e)),
+    };
+    let mut filters = json!({
+        "dealUuid": deal_uuid,
+        "invoiceId": invoice_id,
+        "mappingVersion": f1.binding.mapping_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+    });
+    if let Some(rev) = detail.revision {
+        filters["revision"] = json!(rev);
+    }
+    if let Some(snap) = detail.snapshot {
+        filters["snapshot"] = json!(snap);
+    }
+    super::personas::query_response(
+        &c,
+        execute_deal_query(&s, &c.tenant_ctx, deal::GET, filters, None, 1).await,
     )
 }
 #[utoipa::path(post,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_create_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="Confirmed directionId, primary document and optional renderData"),responses((status=201,description="Deal invoice draft saved with command receipt"),(status=404,description="Unknown deal or direction")))]

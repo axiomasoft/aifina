@@ -38,6 +38,7 @@ pub(super) async fn dispatch(
         .filter(|_| {
             path == "/mcp/v1"
                 || route_template == crate::routes::sibling_deals::PATH
+                || route_template == crate::routes::sibling_deals::DETAIL_PATH
                 || sibling_saga::command(path).is_some()
         });
     if let Some(signed) = request

@@ -229,7 +229,10 @@ pub async fn query_in_tx(
     if key == super::catering::STATUS {
         return super::catering::doc_status(tx, ctx, filters).await;
     }
-    if matches!(key, deal::LIST | deal::BIND) {
+    if matches!(
+        key,
+        deal::LIST | deal::LIST_V1 | deal::GET | deal::BIND | deal::LINK_STATUS
+    ) {
         return super::sibling::deals::query(tx, ctx, key, filters, now).await;
     }
     if key == bfo::VIEW {
