@@ -23,7 +23,7 @@ use crate::domain::month_close::{
     CloseRunStatus, MonthCloseFingerprintInput, month_close_err, period_end_date,
 };
 use crate::domain::periods::period_lock_state_machine::PeriodLockStateMachine;
-use crate::ports::month_close::{MonthCloseRepository, RunMonthCloseCommand};
+use crate::ports::month_close::{CloseRunOutcomeKind, MonthCloseRepository, RunMonthCloseCommand};
 
 /// Command-intake gate allowing rollback verification without lifting period locks manually.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,47 +307,64 @@ pub(crate) async fn execute_confirmed_under_lock<R: MonthCloseRepository>(
 
     // Re-evaluate multi-source readiness under lock BEFORE any fingerprint fast-return.
     let mut readiness_in = input.readiness_input;
+    if readiness_in.org_id != input.caller_org || readiness_in.permissions != input.permissions {
+        return Err(month_close_err(
+            "aifina.auth.permission_denied",
+            "ERR_READINESS_SCOPE_OR_PERMS_MISMATCH",
+            403,
+        )
+        .into());
+    }
+    if readiness_in.book_code != bk
+        || readiness_in.posting_period != pp
+        || readiness_in.policy_version != input.current_policy_version
+    {
+        return Err(month_close_err(
+            "aifina.ledger.readiness_context_mismatch",
+            "readiness input book, period, or policyVersion does not match under-lock context",
+            409,
+        )
+        .into());
+    }
     readiness_in.ledger_precheck = live_precheck;
     readiness_in.acknowledgements = cmd.warning_acknowledgements.clone();
     let live_readiness = aggregate_month_close_readiness(readiness_in)?;
 
-    // Detect external import boundary shift and record late input separately before fast-return.
-    if let Some(confirmed_boundary) = input.confirmed_import_boundary
-        && let Some(live_import) = live_readiness
+    // Detect external import boundary shift (or missing provider) before fast-return.
+    if let Some(confirmed_boundary) = input.confirmed_import_boundary {
+        let Some(live_import) = live_readiness
             .readiness
             .providers
             .iter()
             .find(|p| p.provider == ReadinessProviderKind::SubledgerImport)
-        && live_import.boundary != confirmed_boundary
-    {
-        let record = LateExternalImportRecord {
-            org_id: input.caller_org.to_owned(),
-            book_code: bk,
-            posting_period: pp.to_owned(),
-            provider: ReadinessProviderKind::SubledgerImport,
-            confirmed_boundary,
-            observed_boundary: live_import.boundary.clone(),
-            intent_key: cmd.intent_key.clone(),
-            detected_at_ms: now_ms,
-        };
-        return Err(CloseAdmissionRejection {
-            problem: month_close_err(
-                "aifina.ledger.late_external_import_detected",
-                "external import boundary shifted under lock; late input recorded separately, refresh readiness and reconfirm",
+        else {
+            return Err(month_close_err(
+                "aifina.ledger.import_boundary_missing",
+                "confirmed external import provider is missing from live readiness under lock; refresh readiness and reconfirm",
                 409,
-            ),
-            late_import: Some(record),
-        });
-    }
-
-    // Legacy v1 active run without v2 metadata cannot be fast-returned or silently overwritten.
-    if prior.is_some() && input.active_receipt.is_none() {
-        return Err(month_close_err(
-            "aifina.ledger.legacy_origin_unknown",
-            "active run originates from legacy v1 without readiness/budget metadata; explicit re-verification required",
-            409,
-        )
-        .into());
+            )
+            .into());
+        };
+        if live_import.boundary != confirmed_boundary {
+            let record = LateExternalImportRecord {
+                org_id: input.caller_org.to_owned(),
+                book_code: bk,
+                posting_period: pp.to_owned(),
+                provider: ReadinessProviderKind::SubledgerImport,
+                confirmed_boundary,
+                observed_boundary: live_import.boundary.clone(),
+                intent_key: cmd.intent_key.clone(),
+                detected_at_ms: now_ms,
+            };
+            return Err(CloseAdmissionRejection {
+                problem: month_close_err(
+                    "aifina.ledger.late_external_import_detected",
+                    "external import boundary shifted under lock; late input recorded separately, refresh readiness and reconfirm",
+                    409,
+                ),
+                late_import: Some(record),
+            });
+        }
     }
 
     if live_fp != cmd.financial_fingerprint {
@@ -407,6 +424,14 @@ pub(crate) async fn execute_confirmed_under_lock<R: MonthCloseRepository>(
             let dag_receipt = MonthCloseDagOrchestrator::new(repo)
                 .execute_superseding(run_cmd, now_ms)
                 .await?;
+            if dag_receipt.outcome == CloseRunOutcomeKind::NoopAlreadyCurrent {
+                return Err(month_close_err(
+                    "aifina.ledger.unexpected_noop_outcome",
+                    "confirmed execution must not wrap a fingerprint-only noop receipt as Executed",
+                    500,
+                )
+                .into());
+            }
             let receipt_v2 = CloseReceiptV2 {
                 schema_version: CLOSE_CONSENT_SCHEMA_V2.to_owned(),
                 origin_confirmed: true,

@@ -289,7 +289,6 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         self.repo
             .record_stage_completed(&rid, CloseStage::Stage0Precheck)
             .await?;
-        pre.require_passed()?;
 
         let rev_cnt = match sup_id {
             Some(ref pid) => supersede_prior_run(self.repo, bk, end, pid, &rid, now).await?,

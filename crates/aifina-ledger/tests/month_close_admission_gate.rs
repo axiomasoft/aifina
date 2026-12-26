@@ -355,11 +355,97 @@ fn z160_under_lock_persona_policy_drift_warning_ack_and_blocking_refusal() {
         assert_eq!(repo.dag_admit_count, 0);
 
         // 3. New blocking finding (MC-01 negative balance) added under lock before launch:
-        // even with valid MC-36 ack, zero DAG launch occurs.
+        // (a) Stale digest_p7 is rejected with 409 readiness_stale and 0 DAG launches.
         repo.live_precheck
             .negative_disallowed_balances
             .insert("50.01".to_owned(), -500);
+        let stale_blocked = run_tx(
+            &mut repo,
+            ConfirmedMonthCloseInput {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: cmd_p7.clone(),
+                caller_org: ORG_A,
+                caller_actor: "usr_chief",
+                current_policy_version: "p7",
+                permissions: full_operator_perms(),
+                expected_period_epoch: 1,
+                existing_by_key: None,
+                active_receipt: None,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(
+                    "p7",
+                    "S1",
+                    full_operator_perms(),
+                    None,
+                    vec![mc36_warn.clone()],
+                    vec![ack_p7.clone()],
+                ),
+            },
+        )
+        .expect_err("new blocking obstacle must stop launch");
+        assert_eq!(stale_blocked.problem.status, 409);
+        assert_eq!(stale_blocked.problem.code, "aifina.ledger.readiness_stale");
+        assert_eq!(repo.dag_admit_count, 0);
+        assert_eq!(repo.total_sealed_entries(), 0);
+
+        // (b) Even with a matching readiness_snapshot_digest and a valid MC-36 ack,
+        // the blocking MC-01 finding stops execution with 409 readiness_blocked and 0 DAG launches.
+        let blocked_view = block_ready(
+            MonthCloseDagOrchestrator::new(&mut repo).readiness_readonly(readiness_input(
+                "p7",
+                "S1",
+                full_operator_perms(),
+                None,
+                vec![mc36_warn.clone()],
+                Vec::new(),
+            )),
+        )
+        .expect("blocked readiness view");
+        assert!(!blocked_view.readiness.can_execute_close);
+        let ack_blocked = WarningAcknowledgement {
+            exception_id: "exc-mc36".to_owned(),
+            author_id: "usr_chief".to_owned(),
+            policy_version: "p7".to_owned(),
+            snapshot_digest: blocked_view.readiness.snapshot_digest.clone(),
+            reason: "verified manual accrual reconciliation".to_owned(),
+            recorded_at_ms: NOW_MS,
+        };
+        let mut cmd_blocked = cmd_p7.clone();
+        cmd_blocked.intent_key = "C-Z160-BLOCKED".to_owned();
+        cmd_blocked.readiness_snapshot_digest = blocked_view.readiness.snapshot_digest;
+        cmd_blocked.warning_acknowledgements = vec![ack_blocked.clone()];
         let blocked = run_tx(
+            &mut repo,
+            ConfirmedMonthCloseInput {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: cmd_blocked,
+                caller_org: ORG_A,
+                caller_actor: "usr_chief",
+                current_policy_version: "p7",
+                permissions: full_operator_perms(),
+                expected_period_epoch: 1,
+                existing_by_key: None,
+                active_receipt: None,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(
+                    "p7",
+                    "S1",
+                    full_operator_perms(),
+                    None,
+                    vec![mc36_warn.clone()],
+                    vec![ack_blocked],
+                ),
+            },
+        )
+        .expect_err("blocking MC-01 must reject even on matching digest with MC-36 ack");
+        assert_eq!(blocked.problem.status, 409);
+        assert_eq!(blocked.problem.code, "aifina.ledger.readiness_blocked");
+        assert_eq!(repo.dag_admit_count, 0);
+        assert_eq!(repo.total_sealed_entries(), 0);
+
+        // 4. Once MC-01 is resolved, valid MC-36 WarningAcknowledgement admits close execution.
+        repo.live_precheck.negative_disallowed_balances.clear();
+        let admitted = run_tx(
             &mut repo,
             ConfirmedMonthCloseInput {
                 intake_gate: CloseIntakeGate::Open,
@@ -382,10 +468,15 @@ fn z160_under_lock_persona_policy_drift_warning_ack_and_blocking_refusal() {
                 ),
             },
         )
-        .expect_err("new blocking obstacle must stop launch");
-        assert_eq!(blocked.problem.status, 409);
-        assert_eq!(repo.dag_admit_count, 0);
-        assert_eq!(repo.total_sealed_entries(), 0);
+        .expect("valid MC-36 ack with no blockers must admit close execution");
+        let receipt = match admitted {
+            CloseAdmissionOutcome::Executed { receipt, .. } => *receipt,
+            other => panic!("expected Executed after MC-36 ack, got {other:?}"),
+        };
+        assert_eq!(receipt.status, CloseRunStatus::Succeeded);
+        assert_eq!(receipt.outcome, CloseRunOutcomeKind::ExecutedFresh);
+        assert_eq!(repo.dag_admit_count, 1);
+        assert!(repo.total_sealed_entries() > 0);
     }
 }
 
@@ -481,7 +572,7 @@ fn z161_confirmed_budget_replay_january_v2_and_different_key_noop() {
         assert!(entries_after_m1 > 0);
         assert_eq!(repo.dag_admit_count, 1);
 
-        // Lose response -> repeat C1 -> stored receipt replay, 0 new entries, 0 new DAG runs.
+        // Lose response -> repeat C1 with original epoch 1 -> stored receipt replay, 0 new entries, 0 new DAG runs.
         let replay = run_tx(
             &mut repo,
             ConfirmedMonthCloseInput {
@@ -491,7 +582,7 @@ fn z161_confirmed_budget_replay_january_v2_and_different_key_noop() {
                 caller_actor: "usr_cfo",
                 current_policy_version: "p7",
                 permissions: full_operator_perms(),
-                expected_period_epoch: 2,
+                expected_period_epoch: 1,
                 existing_by_key: Some(&receipt_m1),
                 active_receipt: Some(&receipt_m1),
                 confirmed_import_boundary: Some(import_port.boundary()),
@@ -903,7 +994,7 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
             .expect("historical legacy receipt readable");
         assert!(hist.refresh_required);
 
-        // New v2 confirmation against legacy active run without metadata is stopped before fast-return.
+        // 1a. Replaying legacy v1 via existing_by_key (origin_confirmed = false) is rejected 409.
         let fp = repo.compute_live_fingerprint(BookScope::Rsbu, PERIOD_DEC);
         let ready_h = block_ready(
             MonthCloseDagOrchestrator::new(&mut repo).readiness_readonly(readiness_input(
@@ -932,12 +1023,94 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
                 plan_amount: rub(10_000_000),
                 actual_amount: rub(6_000_000),
             },
-            readiness_snapshot_digest: ready_h.readiness.snapshot_digest,
-            financial_fingerprint: fp,
+            readiness_snapshot_digest: ready_h.readiness.snapshot_digest.clone(),
+            financial_fingerprint: fp.clone(),
             warning_acknowledgements: Vec::new(),
             audit_reason: None,
         };
-        let legacy_err = run_tx(
+        let legacy_replay_err = run_tx(
+            &mut repo,
+            ConfirmedMonthCloseInput {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: cmd_against_legacy.clone(),
+                caller_org: ORG_A,
+                caller_actor: "usr_cfo",
+                current_policy_version: "p7",
+                permissions: full_operator_perms(),
+                expected_period_epoch: 2,
+                existing_by_key: Some(&legacy_v2_view),
+                active_receipt: None,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(
+                    "p7",
+                    "H",
+                    full_operator_perms(),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            },
+        )
+        .expect_err("legacy v1 receipt cannot be replayed via existing_by_key");
+        assert_eq!(legacy_replay_err.problem.status, 409);
+        assert_eq!(
+            legacy_replay_err.problem.code,
+            "aifina.ledger.legacy_origin_unknown"
+        );
+        assert_eq!(repo.dag_admit_count, 1);
+
+        // 1b. Missing predecessor against active legacy v1 is rejected 409 predecessor_mismatch.
+        let mut cmd_missing_pred = cmd_against_legacy.clone();
+        cmd_missing_pred.expected_predecessor_run_id = None;
+        let pred_err = run_tx(
+            &mut repo,
+            ConfirmedMonthCloseInput {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: cmd_missing_pred,
+                caller_org: ORG_A,
+                caller_actor: "usr_cfo",
+                current_policy_version: "p7",
+                permissions: full_operator_perms(),
+                expected_period_epoch: 2,
+                existing_by_key: None,
+                active_receipt: None,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(
+                    "p7",
+                    "H",
+                    full_operator_perms(),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            },
+        )
+        .expect_err("missing predecessor against legacy v1 must reject");
+        assert_eq!(pred_err.problem.status, 409);
+        assert_eq!(pred_err.problem.code, "aifina.ledger.predecessor_mismatch");
+        assert_eq!(repo.dag_admit_count, 1);
+
+        // 1c. Legacy execute() refuses a new blocking live_precheck finding despite equal fp!
+        repo.live_precheck
+            .negative_disallowed_balances
+            .insert("50.01".to_owned(), -500);
+        let legacy_blocked = block_ready(MonthCloseDagOrchestrator::new(&mut repo).execute(
+            RunMonthCloseCommand {
+                book_code: BookScope::Rsbu,
+                posting_period: PERIOD_DEC.to_owned(),
+                functional_currency: Some(CurrencyCode::RUB),
+                is_year_reformation: false,
+                audit_reason: None,
+            },
+            NOW_MS,
+        ))
+        .expect_err("new blocking precheck must not be masked by equal fp");
+        assert_eq!(legacy_blocked.status, 409);
+        repo.live_precheck.negative_disallowed_balances.clear();
+
+        // 1d. Explicit fresh v2 confirmation with matching predecessor supersedes legacy v1
+        // EVEN WITH EQUAL financial_fingerprint (never wraps noop_receipt as Executed).
+        let legacy_superseded_equal_fp = match run_tx(
             &mut repo,
             ConfirmedMonthCloseInput {
                 intake_gate: CloseIntakeGate::Open,
@@ -960,29 +1133,127 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
                 ),
             },
         )
-        .expect_err("legacy active run must not fast-return");
-        assert_eq!(legacy_err.problem.status, 409);
-        assert_eq!(
-            legacy_err.problem.code,
-            "aifina.ledger.legacy_origin_unknown"
+        .expect("fresh v2 confirmation must supersede legacy v1 with equal fp")
+        {
+            CloseAdmissionOutcome::Executed { receipt, .. } => *receipt,
+            other => panic!("expected Executed superseding legacy v1, got {other:?}"),
+        };
+        assert_ne!(
+            legacy_superseded_equal_fp.close_run_id,
+            legacy_v1.close_run_id
         );
+        assert_eq!(
+            legacy_superseded_equal_fp.superseded_run_id.as_ref(),
+            Some(&legacy_v1.close_run_id)
+        );
+        assert_eq!(
+            legacy_superseded_equal_fp.outcome,
+            CloseRunOutcomeKind::SupersededAndReexecuted
+        );
+        assert!(legacy_superseded_equal_fp.origin_confirmed);
+        assert_eq!(
+            legacy_superseded_equal_fp.reversed_entry_count,
+            legacy_v1.emitted_entry_ids.len()
+        );
+        assert_eq!(repo.dag_admit_count, 2);
 
-        // Legacy execute() also refuses a new blocking live_precheck finding despite equal fp!
-        repo.live_precheck
-            .negative_disallowed_balances
-            .insert("50.01".to_owned(), -500);
-        let legacy_blocked = block_ready(MonthCloseDagOrchestrator::new(&mut repo).execute(
+        // 1e. Explicit fresh v2 confirmation also supersedes legacy v1 when financial_fingerprint changes.
+        let mut repo_changed = MemCloseRepo::new(close_policy::policy(), sales_minor);
+        let legacy_v1_b = block_ready(MonthCloseDagOrchestrator::new(&mut repo_changed).execute(
             RunMonthCloseCommand {
                 book_code: BookScope::Rsbu,
                 posting_period: PERIOD_DEC.to_owned(),
                 functional_currency: Some(CurrencyCode::RUB),
                 is_year_reformation: false,
-                audit_reason: None,
+                audit_reason: Some("legacy v1 before late doc".to_owned()),
             },
             NOW_MS,
         ))
-        .expect_err("new blocking precheck must not be masked by equal fp");
-        assert_eq!(legacy_blocked.status, 409);
+        .expect("legacy v1 b executed");
+        repo_changed.pnl_facts.sales_bu_minor += 124_000;
+        repo_changed.pnl_facts.sales_nu_minor += 124_000;
+        repo_changed.regular_watermark_seq += 1;
+        repo_changed.regular_entry_count += 1;
+        let fp_changed = repo_changed.compute_live_fingerprint(BookScope::Rsbu, PERIOD_DEC);
+        assert_ne!(fp_changed, legacy_v1_b.input_fingerprint);
+        let ready_changed = block_ready(
+            MonthCloseDagOrchestrator::new(&mut repo_changed).readiness_readonly(readiness_input(
+                "p7",
+                "H-LATE",
+                full_operator_perms(),
+                None,
+                Vec::new(),
+                Vec::new(),
+            )),
+        )
+        .expect("ready after late doc");
+        let cmd_changed_legacy = CloseConfirmationV2 {
+            schema_version: CLOSE_CONSENT_SCHEMA_V2.to_owned(),
+            intent_key: "C-AFTER-V1-CHANGED".to_owned(),
+            org_id: ORG_A.to_owned(),
+            actor_id: "usr_cfo".to_owned(),
+            book_code: BookScope::Rsbu,
+            posting_period: PERIOD_DEC.to_owned(),
+            functional_currency: CurrencyCode::RUB,
+            is_year_reformation: false,
+            expected_policy_version: "p7".to_owned(),
+            expected_predecessor_run_id: Some(legacy_v1_b.close_run_id.clone()),
+            budget: BudgetSliceRef {
+                budget_version: "v1".to_owned(),
+                plan_amount: rub(10_000_000),
+                actual_amount: rub(6_000_000),
+            },
+            readiness_snapshot_digest: ready_changed.readiness.snapshot_digest,
+            financial_fingerprint: fp_changed,
+            warning_acknowledgements: Vec::new(),
+            audit_reason: Some("supersede legacy v1 after late doc".to_owned()),
+        };
+        let legacy_superseded_changed_fp = match run_tx(
+            &mut repo_changed,
+            ConfirmedMonthCloseInput {
+                intake_gate: CloseIntakeGate::Open,
+                confirmation: cmd_changed_legacy,
+                caller_org: ORG_A,
+                caller_actor: "usr_cfo",
+                current_policy_version: "p7",
+                permissions: full_operator_perms(),
+                expected_period_epoch: 2,
+                existing_by_key: None,
+                active_receipt: None,
+                confirmed_import_boundary: None,
+                readiness_input: readiness_input(
+                    "p7",
+                    "H-LATE",
+                    full_operator_perms(),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            },
+        )
+        .expect("fresh v2 confirmation must supersede legacy v1 with changed fp")
+        {
+            CloseAdmissionOutcome::Executed { receipt, .. } => *receipt,
+            other => panic!("expected Executed superseding legacy v1, got {other:?}"),
+        };
+        assert_ne!(
+            legacy_superseded_changed_fp.close_run_id,
+            legacy_v1_b.close_run_id
+        );
+        assert_eq!(
+            legacy_superseded_changed_fp.superseded_run_id.as_ref(),
+            Some(&legacy_v1_b.close_run_id)
+        );
+        assert_eq!(
+            legacy_superseded_changed_fp.outcome,
+            CloseRunOutcomeKind::SupersededAndReexecuted
+        );
+        assert!(legacy_superseded_changed_fp.origin_confirmed);
+        assert_eq!(
+            legacy_superseded_changed_fp.reversed_entry_count,
+            legacy_v1_b.emitted_entry_ids.len()
+        );
+        assert_eq!(repo_changed.dag_admit_count, 2);
 
         // 2. Clean v2 run at import boundary H, then external import boundary shifts to H+1 with
         // equal financial fingerprint -> stopped BEFORE fast-return & recorded separately!
@@ -1254,4 +1525,199 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
             409
         );
     }
+}
+
+#[test]
+fn under_lock_rejects_readiness_scope_mismatch_and_missing_import_provider() {
+    let mut repo = MemCloseRepo::new(close_policy::policy(), 900_000);
+    let import_h = clean_import_port("H", "wm-10", 10, 500);
+    let fp = repo.compute_live_fingerprint(BookScope::Rsbu, PERIOD_DEC);
+    let ready = block_ready(
+        MonthCloseDagOrchestrator::new(&mut repo).readiness_readonly(readiness_input(
+            "p7",
+            "H",
+            full_operator_perms(),
+            Some(&import_h),
+            Vec::new(),
+            Vec::new(),
+        )),
+    )
+    .expect("ready");
+    let cmd = CloseConfirmationV2 {
+        schema_version: CLOSE_CONSENT_SCHEMA_V2.to_owned(),
+        intent_key: "C-SCOPE-CHECK".to_owned(),
+        org_id: ORG_A.to_owned(),
+        actor_id: "usr_cfo".to_owned(),
+        book_code: BookScope::Rsbu,
+        posting_period: PERIOD_DEC.to_owned(),
+        functional_currency: CurrencyCode::RUB,
+        is_year_reformation: false,
+        expected_policy_version: "p7".to_owned(),
+        expected_predecessor_run_id: None,
+        budget: BudgetSliceRef {
+            budget_version: "v1".to_owned(),
+            plan_amount: rub(10_000_000),
+            actual_amount: rub(6_000_000),
+        },
+        readiness_snapshot_digest: ready.readiness.snapshot_digest,
+        financial_fingerprint: fp,
+        warning_acknowledgements: Vec::new(),
+        audit_reason: None,
+    };
+
+    // 1. Mismatched org_id in readiness_input -> 403, 0 DAG launches.
+    let mut bad_org_in = readiness_input(
+        "p7",
+        "H",
+        full_operator_perms(),
+        Some(&import_h),
+        Vec::new(),
+        Vec::new(),
+    );
+    bad_org_in.org_id = "org_01JOTHERORG000000000000002";
+    let err_org = run_tx(
+        &mut repo,
+        ConfirmedMonthCloseInput {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: cmd.clone(),
+            caller_org: ORG_A,
+            caller_actor: "usr_cfo",
+            current_policy_version: "p7",
+            permissions: full_operator_perms(),
+            expected_period_epoch: 1,
+            existing_by_key: None,
+            active_receipt: None,
+            confirmed_import_boundary: Some(import_h.boundary()),
+            readiness_input: bad_org_in,
+        },
+    )
+    .expect_err("foreign org readiness_input must be rejected");
+    assert_eq!(err_org.problem.status, 403);
+    assert_eq!(repo.dag_admit_count, 0);
+
+    // 2. Mismatched permissions in readiness_input -> 403, 0 DAG launches.
+    let err_perms = run_tx(
+        &mut repo,
+        ConfirmedMonthCloseInput {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: cmd.clone(),
+            caller_org: ORG_A,
+            caller_actor: "usr_cfo",
+            current_policy_version: "p7",
+            permissions: full_operator_perms(),
+            expected_period_epoch: 1,
+            existing_by_key: None,
+            active_receipt: None,
+            confirmed_import_boundary: Some(import_h.boundary()),
+            readiness_input: readiness_input(
+                "p7",
+                "H",
+                chief_perms(),
+                Some(&import_h),
+                Vec::new(),
+                Vec::new(),
+            ),
+        },
+    )
+    .expect_err("mismatched readiness permissions must be rejected");
+    assert_eq!(err_perms.problem.status, 403);
+    assert_eq!(repo.dag_admit_count, 0);
+
+    // 3. Mismatched policy_version in readiness_input -> 409 readiness_context_mismatch.
+    let err_pol = run_tx(
+        &mut repo,
+        ConfirmedMonthCloseInput {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: cmd.clone(),
+            caller_org: ORG_A,
+            caller_actor: "usr_cfo",
+            current_policy_version: "p7",
+            permissions: full_operator_perms(),
+            expected_period_epoch: 1,
+            existing_by_key: None,
+            active_receipt: None,
+            confirmed_import_boundary: Some(import_h.boundary()),
+            readiness_input: readiness_input(
+                "p6",
+                "H",
+                full_operator_perms(),
+                Some(&import_h),
+                Vec::new(),
+                Vec::new(),
+            ),
+        },
+    )
+    .expect_err("mismatched readiness policy_version must be rejected");
+    assert_eq!(err_pol.problem.status, 409);
+    assert_eq!(
+        err_pol.problem.code,
+        "aifina.ledger.readiness_context_mismatch"
+    );
+    assert_eq!(repo.dag_admit_count, 0);
+
+    // 4. Mismatched book_code or posting_period in readiness_input -> 409 readiness_context_mismatch.
+    let mut bad_book_in = readiness_input(
+        "p7",
+        "H",
+        full_operator_perms(),
+        Some(&import_h),
+        Vec::new(),
+        Vec::new(),
+    );
+    bad_book_in.book_code = BookScope::Mgmt;
+    let err_book = run_tx(
+        &mut repo,
+        ConfirmedMonthCloseInput {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: cmd.clone(),
+            caller_org: ORG_A,
+            caller_actor: "usr_cfo",
+            current_policy_version: "p7",
+            permissions: full_operator_perms(),
+            expected_period_epoch: 1,
+            existing_by_key: None,
+            active_receipt: None,
+            confirmed_import_boundary: Some(import_h.boundary()),
+            readiness_input: bad_book_in,
+        },
+    )
+    .expect_err("mismatched readiness book_code must be rejected");
+    assert_eq!(err_book.problem.status, 409);
+    assert_eq!(
+        err_book.problem.code,
+        "aifina.ledger.readiness_context_mismatch"
+    );
+    assert_eq!(repo.dag_admit_count, 0);
+
+    // 5. Missing SubledgerImport provider when confirmed_import_boundary is Some -> 409 import_boundary_missing.
+    let err_missing_import = run_tx(
+        &mut repo,
+        ConfirmedMonthCloseInput {
+            intake_gate: CloseIntakeGate::Open,
+            confirmation: cmd,
+            caller_org: ORG_A,
+            caller_actor: "usr_cfo",
+            current_policy_version: "p7",
+            permissions: full_operator_perms(),
+            expected_period_epoch: 1,
+            existing_by_key: None,
+            active_receipt: None,
+            confirmed_import_boundary: Some(import_h.boundary()),
+            readiness_input: readiness_input(
+                "p7",
+                "H",
+                full_operator_perms(),
+                None,
+                Vec::new(),
+                Vec::new(),
+            ),
+        },
+    )
+    .expect_err("missing SubledgerImport provider must be rejected");
+    assert_eq!(err_missing_import.problem.status, 409);
+    assert_eq!(
+        err_missing_import.problem.code,
+        "aifina.ledger.import_boundary_missing"
+    );
+    assert_eq!(repo.dag_admit_count, 0);
 }
