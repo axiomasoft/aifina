@@ -1298,4 +1298,105 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
     expect(hostB.querySelector('[data-af-unsaved-draft]')).toBeNull();
     appB.unmount();
   });
+
+  it('F02B-03-R1: keeps legacyBlocked true across repeated name and fingerprint edits until a valid non-legacy match', async () => {
+    let returnLegacy = true;
+    const createSpy = vi.fn<NonNullable<PersonaTransport['createSupplier']>>();
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makeChiefPage(),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      matchSuppliers: async () => returnLegacy
+        ? {matches: [], duplicateFound: false, legacyResponse: true}
+        : {matches: [], duplicateFound: false},
+      createSupplier: createSpy,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    await flush();
+
+    host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+
+    const nameInput = host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!;
+    const fpInput = host.querySelector<HTMLInputElement>('[data-af-supplier-field="fingerprint"]')!;
+    setInput(nameInput, 'ООО «Старый»');
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
+    await flush();
+
+    expect(host.querySelector('[data-af-supplier-legacy-warning="1"]')).toBeTruthy();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+
+    // Edit name twice and fingerprint twice — legacyBlocked MUST remain true!
+    setInput(nameInput, 'ООО «Старый 1»');
+    await flush();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    setInput(nameInput, 'ООО «Старый 2»');
+    await flush();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-confirm-create]')).toBeNull();
+
+    setInput(fpInput, 'ru.inn:7707083893');
+    await flush();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    setInput(fpInput, 'ru.inn:7707083894');
+    await flush();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-confirm-create]')).toBeNull();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Valid non-legacy match response clears legacyBlocked and re-enables create.
+    returnLegacy = false;
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
+    await flush();
+    expect(host.querySelector('[data-af-supplier-legacy-warning="1"]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeTruthy();
+    expect(createSpy).not.toHaveBeenCalled();
+    app.unmount();
+  });
+
+  it('F02B-03-R2: resets supplierMatchCapabilityConfirmed when shell() switches to another org without capabilities', async () => {
+    let shellCall = 0;
+    const spy = vi.spyOn(bff, 'request').mockImplementation(async (path, init) => {
+      if (path === '/api/v1/ui/shell') {
+        shellCall++;
+        const payload = shellCall === 1
+          ? {active: CHIEF, destinations: [CHIEF], orgId: ORG_A, capabilities: {supplierMatch: true}}
+          : {active: CHIEF, destinations: [CHIEF], orgId: ORG_B};
+        return new Response(
+          JSON.stringify(payload),
+          {status: 200, headers: {'content-type': 'application/json; charset=utf-8'}},
+        );
+      }
+      throw new Error(`Unexpected call to ${path} (${init?.method ?? 'GET'})`);
+    });
+
+    await personaTransport.shell();
+    // Switch org via shell() WITHOUT firing aifina:scope-changed and WITHOUT capabilities in response.
+    await personaTransport.shell();
+
+    const blocked = await personaTransport.matchSuppliers!({
+      name: 'ООО «Орг Б»',
+      dedupFingerprint: 'ru.inn:7707000002',
+    });
+    expect(blocked.legacyResponse).toBe(true);
+    expect(blocked.searchBlocked).toBe(true);
+    expect(blocked.matches).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls.every(([url]) => url === '/api/v1/ui/shell')).toBe(true);
+  });
 });

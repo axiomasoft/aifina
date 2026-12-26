@@ -295,20 +295,16 @@ function makePartyRequestKey(prefix:string):string {
 // Fail-closed capability tracking for safe POST /api/v1/org/parties (`matchOnly: true`).
 // Legacy backends ignore `matchOnly` and execute `org.party.upsert`.
 let supplierMatchCapabilityConfirmed = false;
-let supplierMatchCapabilityOrg = '';
 let supplierCapabilityListenersInstalled = false;
 
 function clearSupplierMatchCapability(): void {
   supplierMatchCapabilityConfirmed = false;
-  supplierMatchCapabilityOrg = '';
 }
 
 function updateSupplierMatchCapability(payload: {orgId?:string; capabilities?:ServerCapabilities}): void {
-  const org = (payload.orgId ?? '').trim();
   if (payload.capabilities?.supplierMatch === true) {
     supplierMatchCapabilityConfirmed = true;
-    supplierMatchCapabilityOrg = org;
-  } else if (!org || org === supplierMatchCapabilityOrg || !supplierMatchCapabilityConfirmed) {
+  } else {
     clearSupplierMatchCapability();
   }
 }
