@@ -1309,8 +1309,8 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
         .ok_or("silent date move must fail")?;
         assert_eq!(silent_err.problem.status, 422);
 
-        // HARD_CLOSED across fiscal year boundary refuses redirect posting without mutating Dec.
-        let d1_hard_jan = execute_record_late_date_decision_sqlite(
+        // HARD_CLOSED across fiscal year boundary refuses D1 redirect without mutating Dec.
+        let cross_year_err = execute_record_late_date_decision_sqlite(
             conn,
             &chief_jan,
             LateDecisionIntakeGate::Open,
@@ -1334,37 +1334,17 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             )?,
             NOW_MS + 1,
         )
-        .map_err(|e| format!("d1 redirect hard jan: {:?}", e.problem))?
-        .receipt()
-        .clone();
-        let cross_year_err = execute_post_late_document_with_decision_sqlite(
-            conn,
-            &chief_jan,
-            LateDecisionIntakeGate::Open,
-            all_perms(),
-            "p7",
-            post_cmd(
-                &chief_jan,
-                &doc_id,
-                "shift-jan-hard",
-                "post-jan-hard",
-                &d1_hard_jan.decision_id,
-                &d1_hard_jan.decision_digest,
-                3,
-                "v1",
-                -124_000,
-                "2026-12-30",
-                "2027-01-01",
-                &dir_id,
-                &art_id,
-                &party_id,
-                "p7",
-            )?,
-            NOW_MS + 2,
-        )
         .err()
-        .ok_or("HARD_CLOSED cross-year redirect must be refused")?;
+        .ok_or("HARD_CLOSED cross-year redirect must be refused at D1")?;
         assert_eq!(cross_year_err.problem.status, 409);
+        assert_eq!(
+            cross_year_err.problem.code.as_str(),
+            "aifina.ledger.invalid_date_decision"
+        );
+        assert_eq!(
+            count_rows(conn, "fin_late_doc_date_decision", &org_jan, "")?,
+            0
+        );
         assert_eq!(revenue_90_credit_minor(conn, &org_jan, PERIOD_DEC)?, 0);
         assert_eq!(revenue_90_credit_minor(conn, &org_jan, PERIOD_JAN)?, 0);
         assert_eq!(

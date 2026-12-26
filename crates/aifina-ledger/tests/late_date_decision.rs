@@ -765,7 +765,7 @@ fn z163_hard_close_bfo_seal_two_actor_reopen_and_explicit_january_redirect() {
     // 4. Explicit RedirectOpenPeriod to January leaves December unchanged (no silent move).
     let redirect_cmd = sample_d1(
         "D1-jan-redirect",
-        doc_id,
+        doc_id.clone(),
         chief.as_str(),
         "2027-01-03",
         -124_000,
@@ -801,6 +801,158 @@ fn z163_hard_close_bfo_seal_two_actor_reopen_and_explicit_january_redirect() {
     assert_eq!(route.bridge, ReconBridgeCode::TimingAccrualDiff);
     assert_eq!(redirect_receipt.receipt().target_period, "2027-01");
     assert!(!redirect_receipt.receipt().group_confirmed);
+
+    // 5. HardClosed + RedirectOpenPeriod across fiscal year boundary (2026-12-30 -> 2027-01-03)
+    //    must fail consistently in evaluate_date_decision, admit_posting_by_decision_ref,
+    //    primary_with_decision, and lookup_decision_for_comparison.
+    let hard_cross_year_cmd = sample_d1(
+        "D1-hard-cross-year",
+        doc_id.clone(),
+        chief.as_str(),
+        "2027-01-03",
+        -124_000,
+        3,
+        LateDateResolution::RedirectOpenPeriod,
+    );
+    let eval_cross_err = evaluate_date_decision(
+        &hard_cross_year_cmd,
+        ORG_A,
+        chief.as_str(),
+        full_perms(),
+        "p7",
+        PeriodLockState::HardClosed,
+        3,
+        d("2027-01-03"),
+        None,
+        None,
+        NOW_MS,
+    )
+    .expect_err("HardClosed cross-year RedirectOpenPeriod must be refused at D1");
+    assert_eq!(eval_cross_err.problem.status, 409);
+    assert_eq!(
+        eval_cross_err.problem.code,
+        "aifina.ledger.invalid_date_decision"
+    );
+    assert_eq!(
+        eval_cross_err
+            .handoff
+            .expect("handoff")
+            .period_state_unchanged,
+        PeriodLockState::HardClosed
+    );
+
+    // Posting-time defense-in-depth rejects even a pre-existing cross-year HardClosed redirect receipt.
+    let mut pre_stored_cross = redirect_receipt.receipt().clone();
+    pre_stored_cross.bound_period_epoch = 3;
+    pre_stored_cross.period_state_at_decision = PeriodLockState::HardClosed;
+    let post_cross_cmd = LateDocumentPostByDecisionCommand {
+        expected_period_epoch: 3,
+        ..sample_post_ref("POST-hard-cross-year", &pre_stored_cross, "recheck-cross")
+    };
+    let admit_cross_err = admit_posting_by_decision_ref(
+        &post_cross_cmd,
+        &pre_stored_cross,
+        ORG_A,
+        chief.as_str(),
+        full_perms(),
+        "p7",
+        PeriodLockState::HardClosed,
+        3,
+    )
+    .expect_err("HardClosed cross-year RedirectOpenPeriod must be refused at posting");
+    assert_eq!(admit_cross_err.problem.status, 409);
+    assert_eq!(
+        admit_cross_err.problem.code,
+        "aifina.ledger.invalid_date_decision"
+    );
+    assert_eq!(
+        admit_cross_err
+            .handoff
+            .expect("handoff")
+            .period_state_unchanged,
+        PeriodLockState::HardClosed
+    );
+    assert_eq!(
+        router
+            .primary_with_decision(
+                rub(-124_000),
+                d("2026-12-30"),
+                d("2027-01-03"),
+                PeriodLockState::HardClosed,
+                3,
+                "p7",
+                Some(&pre_stored_cross),
+            )
+            .expect_err("router must match D1 refusal")
+            .code,
+        "aifina.ledger.invalid_date_decision"
+    );
+    let cmp_cross = lookup_decision_for_comparison(
+        ORG_A,
+        full_perms(),
+        ORG_A,
+        &doc_id,
+        "shift-S-01",
+        "v1",
+        "v1",
+        Some(&pre_stored_cross),
+        PeriodLockState::HardClosed,
+    )
+    .expect("comparison view");
+    assert_eq!(cmp_cross.allowed_next_action, "request_reopen_approval");
+
+    // Same-year HardClosed + RedirectOpenPeriod remains allowed across D1, posting admission, and router.
+    let mut same_year_cmd = sample_d1(
+        "D1-hard-same-year",
+        doc_id,
+        chief.as_str(),
+        "2026-12-15",
+        -124_000,
+        3,
+        LateDateResolution::RedirectOpenPeriod,
+    );
+    same_year_cmd.economic_date = d("2026-11-30");
+    same_year_cmd.received_on = d("2026-12-15");
+    let same_year_receipt = evaluate_date_decision(
+        &same_year_cmd,
+        ORG_A,
+        chief.as_str(),
+        full_perms(),
+        "p7",
+        PeriodLockState::HardClosed,
+        3,
+        d("2026-12-15"),
+        None,
+        None,
+        NOW_MS,
+    )
+    .expect("same-year HardClosed redirect permitted")
+    .receipt()
+    .clone();
+    let same_year_post = sample_post_ref("POST-hard-same-year", &same_year_receipt, "recheck-same");
+    admit_posting_by_decision_ref(
+        &same_year_post,
+        &same_year_receipt,
+        ORG_A,
+        chief.as_str(),
+        full_perms(),
+        "p7",
+        PeriodLockState::HardClosed,
+        3,
+    )
+    .expect("same-year HardClosed redirect admitted");
+    let same_year_route = router
+        .primary_with_decision(
+            rub(-124_000),
+            d("2026-11-30"),
+            d("2026-12-15"),
+            PeriodLockState::HardClosed,
+            3,
+            "p7",
+            Some(&same_year_receipt),
+        )
+        .expect("same-year HardClosed route");
+    assert_eq!(same_year_route.occurred_on, d("2026-12-15"));
 }
 
 #[test]

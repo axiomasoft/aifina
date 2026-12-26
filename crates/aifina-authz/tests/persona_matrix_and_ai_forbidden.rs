@@ -381,3 +381,133 @@ fn auditor_admin_warehouse_and_zero_ttl_revocation() -> Result<(), String> {
     ));
     Ok(())
 }
+
+#[test]
+fn date_decision_ability_catalog_grants_and_zero_ttl_revocation() -> Result<(), String> {
+    let org = org1();
+    let now = 1_775_000_000i64;
+    let spec = aifina_authz::lookup_ability("ledger.period.decide_date")
+        .ok_or_else(|| "ledger.period.decide_date must exist in ABILITY_CATALOG".to_owned())?;
+    assert_eq!(spec.bit_index, 87);
+    assert_eq!(spec.resource_type, "fin_period_close");
+    assert_eq!(spec.write_tier, aifina_authz::WriteTier::Tier2Commit);
+    assert!(!spec.ai_forbidden);
+
+    let mut reg = PersonaRoleRegistry::with_seeded_builtins();
+    let mut seq = 0u32;
+
+    for (user, role, persona, allowed) in [
+        ("usr_owner", "builtin.owner", PersonaId::Owner, true),
+        ("usr_cfo", "builtin.cfo", PersonaId::Cfo, true),
+        (
+            "usr_chief",
+            "builtin.chief_accountant",
+            PersonaId::ChiefAccountant,
+            true,
+        ),
+        (
+            "usr_primary",
+            "builtin.accountant",
+            PersonaId::PrimaryAccountant,
+            false,
+        ),
+        (
+            "usr_auditor",
+            "builtin.auditor",
+            PersonaId::ExternalAuditor,
+            false,
+        ),
+        (
+            "usr_org_adm",
+            "builtin.org_admin",
+            PersonaId::OrgAdmin,
+            false,
+        ),
+        (
+            "usr_inst_adm",
+            "builtin.instance_admin",
+            PersonaId::InstanceAdmin,
+            false,
+        ),
+    ] {
+        let valid_to = (persona == PersonaId::ExternalAuditor).then_some(now + 30 * 86_400);
+        seq += 1;
+        reg.grant_role_to_user(
+            UserRoleAssignment {
+                id: format!("asn_dd_{seq}"),
+                org_id: org.clone(),
+                user_id: user.to_owned(),
+                role_id: role.to_owned(),
+                valid_from_secs: now - 10,
+                valid_to_secs: valid_to,
+                granted_by: "usr_admin".to_owned(),
+                grant_reason: "date_decision_authz_test".to_owned(),
+            },
+            |_| Ok(()),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())?;
+        let snap = SubjectSnapshot::compile(
+            &reg,
+            &org,
+            user,
+            ActorKind::Human,
+            false,
+            persona,
+            vec!["*".to_owned()],
+            BTreeSet::new(),
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            snap.has_effective_ability("ledger.period.decide_date"),
+            allowed,
+            "unexpected effective ability for {role}"
+        );
+        let decision = Pdp.evaluate(
+            &snap,
+            reg.rules_version(&org),
+            "ledger.period.decide_date",
+            &AbacContext::default(),
+        );
+        assert_eq!(
+            decision.effect == DecisionEffect::Allow,
+            allowed,
+            "unexpected PDP decision for {role}"
+        );
+    }
+
+    // Immediate revocation (0 TTL): revoking chief_accountant bumps rules_version and denies prepared cmd.
+    let chief_snap = SubjectSnapshot::compile(
+        &reg,
+        &org,
+        "usr_chief",
+        ActorKind::Human,
+        false,
+        PersonaId::ChiefAccountant,
+        vec!["*".to_owned()],
+        BTreeSet::new(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
+    let prepared = PreparedAuthzCommand {
+        ability_key: "ledger.period.decide_date".to_owned(),
+        prepared_rules_version: chief_snap.rules_version,
+        abac: AbacContext {
+            resource_id: Some("2026-12".to_owned()),
+            ..AbacContext::default()
+        },
+    };
+    assert_eq!(
+        Pdp.verify_prepared_at_commit(&prepared, &chief_snap, reg.rules_version(&org))
+            .effect,
+        DecisionEffect::Allow
+    );
+    reg.revoke_user_role(&org, "usr_chief", "builtin.chief_accountant");
+    assert_eq!(
+        Pdp.verify_prepared_at_commit(&prepared, &chief_snap, reg.rules_version(&org))
+            .effect,
+        DecisionEffect::Deny
+    );
+    Ok(())
+}

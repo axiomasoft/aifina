@@ -864,7 +864,7 @@ fn z163_hard_close_bfo_seal_two_actor_reopen_and_january_redirect_posting() {
         ((BookScope::Mgmt, "2027-01"), (PeriodLockState::Open, 1)),
     ]);
 
-    let d1_redirect_hard = evaluate_date_decision(
+    let hard_d1_err = evaluate_date_decision(
         &LateDocumentDateDecisionCommand {
             schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
             intent_key: "D1-hard-jan".to_owned(),
@@ -895,9 +895,55 @@ fn z163_hard_close_bfo_seal_two_actor_reopen_and_january_redirect_posting() {
         None,
         NOW_MS,
     )
-    .expect("D1 recorded")
+    .expect_err("HardClosed year-boundary redirect must be refused at D1");
+    assert_eq!(hard_d1_err.problem.status, 409);
+    assert_eq!(
+        hard_d1_err.problem.code,
+        "aifina.ledger.invalid_date_decision"
+    );
+    assert_eq!(
+        hard_d1_err.handoff.expect("handoff").period_state_unchanged,
+        PeriodLockState::HardClosed
+    );
+
+    // Defense-in-depth: even if a D1 RedirectOpenPeriod receipt was recorded while SoftClosed,
+    // posting it after period transitions to HardClosed epoch 3 is refused with 0 entries written.
+    let mut d1_redirect_hard = evaluate_date_decision(
+        &LateDocumentDateDecisionCommand {
+            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+            intent_key: "D1-hard-jan-pre".to_owned(),
+            org_id: org.as_str().to_owned(),
+            actor_id: chief.as_str().to_owned(),
+            book_code: BookScope::Rsbu,
+            document_id: doc_id.clone(),
+            external_part_key: "shift-S-hard".to_owned(),
+            economic_date: d("2026-12-30"),
+            received_on: d("2027-01-03"),
+            selected_date: d("2027-01-03"),
+            policy_version: "p7".to_owned(),
+            reason: "Recorded while SoftClosed before HardClosed".to_owned(),
+            expected_period_epoch: 2,
+            expected_document_version: "v1".to_owned(),
+            amount: wire_rub(-124_000),
+            resolution: LateDateResolution::RedirectOpenPeriod,
+            reopen_approval_id: None,
+        },
+        org.as_str(),
+        chief.as_str(),
+        full_perms(),
+        "p7",
+        PeriodLockState::SoftClosed,
+        2,
+        d("2027-01-03"),
+        None,
+        None,
+        NOW_MS,
+    )
+    .expect("SoftClosed D1 recorded")
     .receipt()
     .clone();
+    d1_redirect_hard.bound_period_epoch = 3;
+    d1_redirect_hard.period_state_at_decision = PeriodLockState::HardClosed;
     hard_repo.store_decision(d1_redirect_hard.clone());
 
     let hard_year_boundary_err = block_on(post_late_document_with_decision(
@@ -910,6 +956,10 @@ fn z163_hard_close_bfo_seal_two_actor_reopen_and_january_redirect_posting() {
     ))
     .expect_err("HardClosed year-boundary redirect without reopen must be refused");
     assert_eq!(hard_year_boundary_err.problem.status, 409);
+    assert_eq!(
+        hard_year_boundary_err.problem.code,
+        "aifina.ledger.invalid_date_decision"
+    );
     assert_eq!(hard_repo.committed_groups.len(), 0);
     assert_eq!(hard_repo.rsbu_entries_in_month("2026-12"), 0);
 

@@ -828,10 +828,10 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
         tx.rollback().await?;
     }
 
-    // 2. Explicit redirect to open January records target_period=2027-01 without touching December.
+    // 2. Cross-year redirect on HARD_CLOSED December is refused without touching December.
     {
         let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
-        let out = execute_record_late_date_decision_pg(
+        let err = execute_record_late_date_decision_pg(
             tx.conn(),
             &chief,
             LateDecisionIntakeGate::Open,
@@ -841,8 +841,8 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             d1_cmd(
                 &chief,
                 &doc_id,
-                "shift-jan-redirect",
-                "d1-jan-redirect",
+                "shift-jan-redirect-hard",
+                "d1-jan-redirect-hard",
                 "p7",
                 3,
                 -124_000,
@@ -852,10 +852,10 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             NOW_MS + 1,
         )
         .await
-        .map_err(|e| format!("jan redirect: {e:?}"))?;
-        tx.commit().await?;
-        assert_eq!(out.receipt().target_period, PERIOD_JAN);
-        assert!(!out.receipt().group_confirmed);
+        .expect_err("HARD_CLOSED cross-year redirect must be refused");
+        assert_eq!(err.problem.status, 409);
+        assert_eq!(err.problem.code, "aifina.ledger.invalid_date_decision");
+        tx.rollback().await?;
     }
 
     // 3. Same-actor reopen is forbidden by fin_period_reopen_approval CHECK (requester_id <> approver_id).
@@ -932,6 +932,37 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
     .fetch_one(&admin)
     .await?;
     assert_eq!((status.as_str(), epoch), ("SOFT_CLOSED", 4));
+
+    // After valid reopen to SOFT_CLOSED (epoch 4), explicit redirect to open January records
+    // target_period=2027-01 without confirming a group or touching December.
+    {
+        let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
+        let out = execute_record_late_date_decision_pg(
+            tx.conn(),
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            BusinessDate::parse("2027-01-05")?,
+            d1_cmd(
+                &chief,
+                &doc_id,
+                "shift-jan-redirect",
+                "d1-jan-redirect",
+                "p7",
+                4,
+                -124_000,
+                "2027-01-05",
+                LateDateResolution::RedirectOpenPeriod,
+            )?,
+            NOW_MS + 6,
+        )
+        .await
+        .map_err(|e| format!("jan redirect after reopen: {e:?}"))?;
+        tx.commit().await?;
+        assert_eq!(out.receipt().target_period, PERIOD_JAN);
+        assert!(!out.receipt().group_confirmed);
+    }
 
     // 5. Re-close and seal BFO_APPROVED_SEALED -> reopen and D1 AdmitOriginalPeriod both blocked.
     for (act, ep) in [

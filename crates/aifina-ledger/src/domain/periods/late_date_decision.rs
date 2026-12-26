@@ -588,6 +588,17 @@ pub fn evaluate_date_decision(
                     current_state,
                 ));
             }
+            if current_state == PeriodLockState::HardClosed
+                && cmd.selected_date.inner().year() != cmd.economic_date.inner().year()
+            {
+                return Err(refuse_with_handoff(
+                    cmd,
+                    "aifina.ledger.invalid_date_decision",
+                    "HardClosed cross-year redirect requires separate reopen approval or sealed year policy",
+                    409,
+                    current_state,
+                ));
+            }
             if current_state == PeriodLockState::BfoApprovedSealed
                 && first_open_date.inner().year() <= cmd.economic_date.inner().year()
             {
@@ -781,9 +792,29 @@ pub fn admit_posting_by_decision_ref(
     match (current_state, decision.resolution) {
         (PeriodLockState::Open, LateDateResolution::AdmitOriginalPeriod)
         | (PeriodLockState::SoftClosed, LateDateResolution::AdmitOriginalPeriod)
-        | (PeriodLockState::SoftClosed, LateDateResolution::RedirectOpenPeriod)
-        | (PeriodLockState::HardClosed, LateDateResolution::RedirectOpenPeriod)
-        | (PeriodLockState::BfoApprovedSealed, LateDateResolution::RedirectOpenPeriod) => Ok(()),
+        | (PeriodLockState::SoftClosed, LateDateResolution::RedirectOpenPeriod) => Ok(()),
+        (PeriodLockState::HardClosed, LateDateResolution::RedirectOpenPeriod) => {
+            if decision.selected_date.inner().year() != decision.economic_date.inner().year() {
+                Err(handoff(
+                    "aifina.ledger.invalid_date_decision",
+                    "HardClosed cross-year redirect requires separate reopen approval or sealed year policy",
+                    409,
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        (PeriodLockState::BfoApprovedSealed, LateDateResolution::RedirectOpenPeriod) => {
+            if decision.selected_date.inner().year() <= decision.economic_date.inner().year() {
+                Err(handoff(
+                    "aifina.ledger.sealed_bfo_immutable",
+                    "ERR_SEALED_BFO_IMMUTABLE: redirect requires next fiscal year",
+                    409,
+                ))
+            } else {
+                Ok(())
+            }
+        }
         (PeriodLockState::BfoApprovedSealed, _) => Err(handoff(
             "aifina.ledger.sealed_bfo_immutable",
             "ERR_SEALED_BFO_IMMUTABLE",
@@ -838,7 +869,13 @@ pub fn lookup_decision_for_comparison(
     let allowed_next_action = match (period_state, decision.map(|d| d.resolution)) {
         (PeriodLockState::BfoApprovedSealed, _) => "escalate_to_methodologist",
         (PeriodLockState::HardClosed, Some(LateDateResolution::RedirectOpenPeriod))
-        | (PeriodLockState::SoftClosed, Some(LateDateResolution::AdmitOriginalPeriod))
+            if decision.is_some_and(|d| {
+                d.selected_date.inner().year() == d.economic_date.inner().year()
+            }) =>
+        {
+            "post_with_decision_ref"
+        }
+        (PeriodLockState::SoftClosed, Some(LateDateResolution::AdmitOriginalPeriod))
         | (PeriodLockState::SoftClosed, Some(LateDateResolution::RedirectOpenPeriod)) => {
             "post_with_decision_ref"
         }
