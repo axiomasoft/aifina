@@ -55,6 +55,9 @@ pub struct PrimaryPostingPolicy {
     /// Optional explicit allow-list of postable account IDs for the mandatory group.
     #[serde(default)]
     pub allowed_account_ids: Vec<String>,
+    /// When true, `docs.post_primary` requires a matching fresh `previewToken`.
+    #[serde(default)]
+    pub require_posting_preview: bool,
 }
 
 impl PrimaryPostingPolicy {
@@ -66,6 +69,7 @@ impl PrimaryPostingPolicy {
             mandatory_books: Vec::new(),
             rules: None,
             allowed_account_ids: Vec::new(),
+            require_posting_preview: false,
         }
     }
 

@@ -506,10 +506,12 @@ pub async fn query(
 mod posting;
 pub mod posting_batch;
 pub mod posting_group_guard;
-pub(crate) use posting::{Post, lock, movements, post};
+mod preview;
+pub(crate) use posting::{Post, lock, movements, post, preview_movements};
 pub use posting::{SealedPostTarget, post_requiring_sealed_group, require_sealed_group};
 pub use posting_group_guard::{
     AcceptedControlTotals, PostingPolicyMode, PrimaryPostingPolicy, PrimaryPostingRule,
     build_base_posting_group, compute_accepted_control_totals, load_posting_policy,
     verify_mandatory_sealed_group,
 };
+pub(crate) use preview::{posting_preview, verify_preview_token};

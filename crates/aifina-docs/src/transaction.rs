@@ -36,11 +36,21 @@ pub async fn command<T: PrimaryTransaction>(
         if date != doc.header.economic_date || currency != doc.header.totals.gross.currency {
             return Err(invalid("ledger date or currency mismatch"));
         }
+        let policy = storage::load_posting_policy(&mut tx.data(), ctx).await?;
+        storage::verify_preview_token(
+            &mut tx.data(),
+            ctx,
+            &doc,
+            post.expected_draft_revision,
+            &policy,
+            &post.resources,
+            post.preview_token.as_deref(),
+        )
+        .await?;
         let binding = crate::workbench::PostBinding::new(&ctx.org_id, idempotency, v, &post)?;
         let moves = storage::movements(&mut tx.data(), ctx, &doc, &post)
             .await
             .map_err(|error| binding.field_error(error))?;
-        let policy = storage::load_posting_policy(&mut tx.data(), ctx).await?;
         let base_group =
             storage::build_base_posting_group(&mut tx.data(), ctx, &doc, date, currency, &policy)
                 .await?;

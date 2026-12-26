@@ -329,8 +329,19 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
             NOW_MS,
         )?
         .data;
-        assert_eq!(rsbu_pre, json!({"items": []}));
-        assert_eq!(mgmt_pre, json!({"items": []}));
+        assert_eq!(rsbu_pre["items"], json!([]));
+        assert_eq!(mgmt_pre["items"], json!([]));
+        assert_eq!(rsbu_pre["documentStatus"], "DRAFT");
+        assert_eq!(
+            rsbu_pre["totals"]["gross"],
+            json!({"minor": "34050", "currency": "RUB"})
+        );
+        assert_eq!(
+            rsbu_pre["preliminaryMovements"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(rsbu_pre["previewToken"].as_str().map(str::len), Some(64));
+        assert_eq!(rsbu_pre["previewToken"], mgmt_pre["previewToken"]);
 
         // Foreign org and hidden direction isolation.
         let peer_ctx = role_ctx(
@@ -761,17 +772,24 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
             "UPDATE fin_period_lock SET lock_status='OPEN', lock_epoch=3 WHERE org_id=?1 AND book_code='REGISTER' AND period_id='2026-04'",
             [org.as_str()],
         )?;
-        // Draft posting preview remains empty after reopening.
+        // Draft posting preview refreshes with the reopened period epoch (3) and a valid token.
+        let reopened_pre = tax::query(
+            tx.conn()?,
+            &ctx,
+            "studio.posting_preview.rsbu",
+            &json!({"id": DOC_TARGET}),
+            NOW_MS,
+        )?
+        .data;
+        assert_eq!(reopened_pre["items"], json!([]));
         assert_eq!(
-            tax::query(
-                tx.conn()?,
-                &ctx,
-                "studio.posting_preview.rsbu",
-                &json!({"id": DOC_TARGET}),
-                NOW_MS
-            )?
-            .data,
-            json!({"items": []})
+            reopened_pre["periodLock"],
+            json!({"status": "OPEN", "epoch": 3})
+        );
+        assert_eq!(reopened_pre["postAllowed"], true);
+        assert_eq!(
+            reopened_pre["previewToken"].as_str().map(str::len),
+            Some(64)
         );
         // Wire contract denies unknown review acknowledgement fields (deny_unknown_fields on Post).
         let mut with_review = post_body.clone();

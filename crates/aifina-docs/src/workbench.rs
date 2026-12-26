@@ -232,6 +232,15 @@ pub(crate) async fn preview(
     id: &DocumentId,
     book: &str,
 ) -> Result<QueryPage, ProblemDetails> {
+    crate::storage::posting_preview(db, ctx, id, book).await
+}
+
+pub(crate) async fn posted_preview(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &DocumentId,
+    book: &str,
+) -> Result<QueryPage, ProblemDetails> {
     verify_org(db, ctx).await?;
     let rows=db.rows("SELECT d.code AS debit,c.code AS credit,CAST(p.base_amount_minor AS TEXT) AS amount,e.functional_currency AS currency
       FROM fin_journal_corr_pair p JOIN fin_journal_entry e ON e.org_id=p.org_id AND e.id=p.entry_id
@@ -377,7 +386,15 @@ impl Edit {
         if d["idempotencyKey"] != key {
             return Err(invalid("wrong workbench key"));
         }
-        let payload = json!({"docId":d["id"], "expectedDraftRevision":d["revision"],"resources":d["resources"]});
+        let mut payload = json!({"docId":d["id"], "expectedDraftRevision":d["revision"],"resources":d["resources"]});
+        if let Some(tok) = d
+            .get("previewToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("previewToken".into(), json!(tok));
+        }
         let body = canonicalize_jcs_string(&payload).map_err(invalid)?;
         let post: crate::storage::Post = serde_json::from_str(&body).map_err(invalid)?;
         if post.expected_draft_revision < 0 {

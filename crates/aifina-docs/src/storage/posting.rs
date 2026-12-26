@@ -10,31 +10,35 @@ pub(crate) struct Post {
     pub expected_draft_revision: i64,
     /// Scoped stock or cash resource for every source line.
     pub(crate) resources: BTreeMap<PrefixedUlid, Resource>,
+    /// Snapshot token returned by `studio.posting_preview.*` for review verification.
+    #[serde(default)]
+    pub(crate) preview_token: Option<String>,
 }
-/// Value accepted quantities at net for stock and gross for cash settlement.
-pub(crate) async fn movements(
+/// Compute validated register movements without side effects; optionally lock cash agreements.
+async fn compute_movements(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     doc: &PrimaryDocument,
-    post: &Post,
-) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    doc_id: &DocumentId,
+    resources: &BTreeMap<PrefixedUlid, Resource>,
+    lock_cash: bool,
+) -> Result<(Vec<aifina_ledger::domain::balance::Movement>, bool), ProblemDetails> {
     if let Some(line) = doc
         .lines
         .iter()
-        .find(|line| !post.resources.contains_key(&line.id))
+        .find(|line| !resources.contains_key(&line.id))
     {
         return Err(crate::workbench::dimension_error(
             &line.id,
             "resource required for every line",
         ));
     }
-    if post.resources.len() != doc.lines.len() {
+    if resources.len() != doc.lines.len() {
         return Err(invalid("unexpected line dimension").with_status(422));
     }
     let currency = doc.header.totals.net.currency;
-    let cash = cash::prior(db, ctx, post, currency).await?;
-    let dimensions = post
-        .resources
+    let cash = cash::inspect_prior(db, ctx, doc_id, resources, currency, lock_cash).await?;
+    let dimensions = resources
         .iter()
         .filter(|(_, r)| r.scope_kind == ScopeKind::StockSku)
         .map(|(line, r)| {
@@ -57,8 +61,7 @@ pub(crate) async fn movements(
     }
     let mut lines = Vec::with_capacity(doc.lines.len());
     for l in &doc.lines {
-        let resource = post
-            .resources
+        let resource = resources
             .get(&l.id)
             .ok_or_else(|| invalid("missing line dimension"))?;
         if cash.is_none() && !known.contains(l.id.as_str()) {
@@ -86,7 +89,28 @@ pub(crate) async fn movements(
         prior_cash: cash.unwrap_or(Money::zero(currency)),
     }
     .prepare(lines)?;
-    if cash.is_some() {
+    Ok((moves, cash.is_some()))
+}
+/// Pure read-only movement preview without agreement locks or `doc_primary_cash` updates.
+pub(crate) async fn preview_movements(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc: &PrimaryDocument,
+    resources: &BTreeMap<PrefixedUlid, Resource>,
+) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    let (moves, _) = compute_movements(db, ctx, doc, &doc.header.id, resources, false).await?;
+    Ok(moves)
+}
+/// Value accepted quantities at net for stock and gross for cash settlement.
+pub(crate) async fn movements(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc: &PrimaryDocument,
+    post: &Post,
+) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    let (moves, is_cash) =
+        compute_movements(db, ctx, doc, &post.doc_id, &post.resources, true).await?;
+    if is_cash {
         cash::record(db, ctx, post, &moves).await?;
     }
     Ok(moves)
