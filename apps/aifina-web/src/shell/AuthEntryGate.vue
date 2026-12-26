@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import {onBeforeUnmount, onMounted, ref, shallowRef} from 'vue';
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef} from 'vue';
 import {useRoute, useRouter} from 'vue-router';
 import {bff, classifyBffFailure, type BffFailureKind} from '../transport/bffClient';
 import {HttpProblem} from '../transport/http';
 import type {PersonaTransport} from './personaTransport';
 import Shell from '../Shell.vue';
+import {
+  LOCAL_HELP_LINES,
+  LOCAL_HELP_MODE_NETWORK,
+  LOCAL_HELP_TITLE,
+  safeSupportRef,
+} from './localHelp';
 import {
   clearReturnTarget,
   extractTargetOrg,
@@ -89,7 +95,30 @@ const retryWriteBusy = ref(false);
 const pendingTarget = ref('/');
 const loadedInstances = shallowRef<InstanceOption[] | null>(null);
 const confirmingInstance = ref(false);
+const helpOpen = ref(false);
+const helpToggle = ref<HTMLButtonElement>();
+const errorHelpToggle = ref<HTMLButtonElement>();
+const safeRequestRef = computed(() => safeSupportRef(requestId.value));
+const safeWriteRequestRef = computed(() => safeSupportRef(writeWarning.value?.requestId));
 let abortController: AbortController | undefined;
+
+function toggleHelp() {
+  helpOpen.value = !helpOpen.value;
+}
+
+function closeHelp(restoreFocus = false) {
+  helpOpen.value = false;
+  if (restoreFocus) {
+    void nextTick(() => (errorHelpToggle.value ?? helpToggle.value)?.focus());
+  }
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.code === 'Escape' && helpOpen.value && state.value !== 'ready') {
+    event.preventDefault();
+    closeHelp(true);
+  }
+}
 
 function availableInstances(): InstanceOption[] | undefined {
   return props.instances ?? loadedInstances.value ?? undefined;
@@ -511,6 +540,7 @@ onMounted(() => {
   window.addEventListener('pageshow', onReturn);
   window.addEventListener('aifina:session-expired', onExpired);
   window.addEventListener('aifina:session-ready', handleSessionReady);
+  window.addEventListener('keydown', onKeydown);
   void runCheck();
 });
 
@@ -520,6 +550,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pageshow', onReturn);
   window.removeEventListener('aifina:session-expired', onExpired);
   window.removeEventListener('aifina:session-ready', handleSessionReady);
+  window.removeEventListener('keydown', onKeydown);
 });
 </script>
 
@@ -529,7 +560,7 @@ onBeforeUnmount(() => {
     <p>
       {{writeWarning.message}}
       <template v-if="writeWarning.code"> ({{writeWarning.code}})</template>
-      <template v-if="writeWarning.requestId"> · Код обращения: {{writeWarning.requestId}}</template>
+      <template v-if="safeWriteRequestRef"> · <span data-af-support-ref>Код обращения: {{safeWriteRequestRef}}</span></template>
     </p>
     <button type="button" data-af-retry-write-restore :disabled="retryWriteBusy" @click="retryWriteRestore">
       Повторить подготовку записи
@@ -597,13 +628,17 @@ onBeforeUnmount(() => {
       <h1>Недостаточно прав доступа</h1>
       <p role="alert" data-af-forbidden="1">
         Доступ к выбранной компании или разделу запрещён. {{errorCode || 'aifina.auth.permission_denied'}}
-        <template v-if="requestId"> · Код обращения: {{requestId}}</template>
+        <template v-if="safeRequestRef"> · <span data-af-support-ref>Код обращения: {{safeRequestRef}}</span></template>
       </p>
+      <p>Не передавайте в обращение содержимое документов, текст переписки и реквизиты.</p>
       <div class="entry-actions">
         <button v-if="(availableInstances()?.length ?? 0) > 0" type="button" @click="returnToCompanies">
           К списку установок
         </button>
         <button type="button" @click="runCheck">Проверить снова</button>
+        <button ref="errorHelpToggle" type="button" data-af-error-help-btn :aria-expanded="helpOpen" @click="toggleHelp">
+          Локальная помощь
+        </button>
         <button v-if="safeLoginUrl()" type="button" @click="startSignIn">Войти под другой учётной записью</button>
       </div>
     </template>
@@ -627,10 +662,35 @@ onBeforeUnmount(() => {
       <h1>Ошибка подключения к службе</h1>
       <p role="alert">
         Не удалось проверить сеанс. {{errorCode || 'aifina.transport.network_error'}}
-        <template v-if="requestId"> · Код обращения: {{requestId}}</template>
+        <template v-if="safeRequestRef"> · <span data-af-support-ref>Код обращения: {{safeRequestRef}}</span></template>
       </p>
-      <button type="button" @click="runCheck">Повторить</button>
+      <p data-af-error-mode>Режим · Сеть. Локальная база в браузере недоступна; разрешённый снимок отсутствует — повторите после восстановления связи.</p>
+      <p>Не передавайте в обращение содержимое документов, текст переписки и реквизиты.</p>
+      <div class="entry-actions">
+        <button type="button" @click="runCheck">Повторить</button>
+        <button ref="errorHelpToggle" type="button" data-af-error-help-btn :aria-expanded="helpOpen" @click="toggleHelp">
+          Локальная помощь
+        </button>
+      </div>
     </template>
+
+    <div v-if="state !== 'error' && state !== 'forbidden'" class="entry-actions">
+      <button ref="helpToggle" type="button" data-af-help-toggle :aria-expanded="helpOpen" @click="toggleHelp">
+        Локальная помощь
+      </button>
+    </div>
+
+    <section v-if="helpOpen" class="entry-help" data-af-local-help role="region" aria-label="Локальная помощь">
+      <div class="entry-help-head">
+        <h2>{{LOCAL_HELP_TITLE}}</h2>
+        <button type="button" data-af-help-close @click="closeHelp(true)">Закрыть помощь</button>
+      </div>
+      <p data-af-help-mode>{{LOCAL_HELP_MODE_NETWORK}}</p>
+      <p v-if="safeRequestRef" data-af-help-support-ref>Код обращения: {{safeRequestRef}}</p>
+      <ul data-af-help-list>
+        <li v-for="(line, idx) in LOCAL_HELP_LINES" :key="idx">{{line}}</li>
+      </ul>
+    </section>
   </section>
 </template>
 
@@ -640,5 +700,7 @@ onBeforeUnmount(() => {
 .instance-list { list-style: none; padding: 0; margin: 1rem 0; }
 .instance-list li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0; }
 .entry-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+.entry-help { margin-top: 1rem; padding: 1rem; border: 1px solid currentColor; }
+.entry-help-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
 .write-warning { padding: 0.75rem 1rem; margin: 0.5rem 0; border: 1px solid currentColor; }
 </style>

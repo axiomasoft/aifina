@@ -262,4 +262,79 @@ describe('W04a AuthEntryGate and session target safety', () => {
       m3.remove();
     }
   });
+
+  it('exposes offline local help and safe support ref on initial 503/network failure and recovers after retry (L16B-01)', async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { status: 503, code: 'aifina.infra.upstream_unavailable', detail: 'секрет-документа-991' },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json', 'X-Request-Id': 'req_entry_503' } },
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            active: { role: 'owner', screenKey: 'studio.owner_cockpit', title: 'Владелец', navSections: ['cockpit'] },
+            destinations: [{ role: 'owner', screenKey: 'studio.owner_cockpit', title: 'Владелец', navSections: ['cockpit'] }],
+            orgId: INSTANCES[0]!.orgId,
+          },
+          { status: 200, headers: { 'Content-Type': 'application/json', 'X-Request-Id': 'req_entry_ok' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ csrfToken: 't_ok' }, { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: AuthEntryGate }],
+    });
+    await router.push('/');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(RouterView).use(router).use(themeplyPlugin, { storageKey: null });
+    app.component('UButton', { template: '<button><slot/></button>' });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Ошибка подключения к службе'));
+      expect(host.querySelector('[data-af-support-ref]')?.textContent).toContain('req_entry_503');
+      expect(host.textContent).not.toContain('секрет-документа-991');
+      expect(host.querySelector('header')).toBeNull();
+
+      // Open local help without extra network requests.
+      const callsBeforeHelp = fetchMock.mock.calls.length;
+      const helpBtn = host.querySelector<HTMLButtonElement>('[data-af-error-help-btn]')!;
+      expect(helpBtn).toBeTruthy();
+      helpBtn.click();
+      await nextTick();
+      expect(host.querySelector('[data-af-local-help]')).toBeTruthy();
+      expect(host.querySelector('[data-af-help-support-ref]')?.textContent).toContain('req_entry_503');
+      expect(host.querySelectorAll('[data-af-help-list] li')).toHaveLength(5);
+      expect(fetchMock).toHaveBeenCalledTimes(callsBeforeHelp);
+
+      // Escape closes help and restores focus to trigger.
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }));
+      await nextTick();
+      expect(host.querySelector('[data-af-local-help]')).toBeNull();
+      expect(document.activeElement).toBe(helpBtn);
+
+      // Retry hits network drop -> help remains available with zero extra requests.
+      const retryBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Повторить')!;
+      retryBtn.click();
+      await vi.waitFor(() => expect(host.textContent).toContain('aifina.transport.network_error'));
+      const callsAfterFail = fetchMock.mock.calls.length;
+      host.querySelector<HTMLButtonElement>('[data-af-error-help-btn]')!.click();
+      await nextTick();
+      expect(host.querySelector('[data-af-local-help]')).toBeTruthy();
+      expect(fetchMock).toHaveBeenCalledTimes(callsAfterFail);
+
+      // Retry succeeds -> enters Shell cleanly.
+      const retryBtn2 = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Повторить')!;
+      retryBtn2.click();
+      await vi.waitFor(() => expect(host.querySelector('header')).toBeTruthy());
+    } finally {
+      app.unmount();
+    }
+  });
 });

@@ -12,7 +12,7 @@ import {
   type PersonaTransport,
   type ReconcileResult,
 } from './personaTransport';
-import {clearAllStoredAttempts} from '../workbench/postAttempts';
+import {clearAllStoredAttempts, loadStoredAttempts} from '../workbench/postAttempts';
 import fixture from '../generated/schemas/dual_persona.json';
 
 const ORG_A = 'org_01J00000000000000000000001';
@@ -487,6 +487,316 @@ describe('AfPersonaShell recovery, pre-menu help and shortcut scoping (E17)', ()
       expect(mismatchHost.textContent).toContain('Вернуться к списку компаний');
     } finally {
       mismatchApp.unmount();
+    }
+  });
+
+  it('clears previous role snapshot, actions, reversal entry, and stale freshness on role switch and failed post-activate load (L16B-02)', async () => {
+    const draft = makeDraft();
+    let failOwnerScreen = true;
+    const scopeEvents: Array<{orgId: string; orgTitle: string; role: string}> = [];
+    const post = vi.fn<PersonaTransport['post']>(async (): Promise<Ack> => {
+      throw new TypeError('Failed to fetch');
+    });
+    const reconcilePost = vi.fn<NonNullable<PersonaTransport['reconcilePost']>>(
+      async (): Promise<ReconcileResult> => ({
+        outcome: 'posted',
+        cmdReceiptId: CMD_1,
+        journalEntryId: JRN_1,
+      }),
+    );
+    const api: PersonaTransport = {
+      shell: async () => ({
+        active: CHIEF,
+        destinations: [CHIEF, OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Северная Логистика»',
+        period: PERIOD,
+        freshness: FRESHNESS,
+      }),
+      activate: async () => {},
+      screen: async key => {
+        if (key === OWNER.screenKey) {
+          if (failOwnerScreen) {
+            throw await problem(503, {code: 'aifina.infra.upstream_unavailable', retryable: true}, 'req_owner_screen_503');
+          }
+          return makeOwnerPage(false);
+        }
+        return makeChiefPage([draft]);
+      },
+      search: async () => [],
+      post,
+      reconcilePost,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_A,
+      onScopeChange: (scope: {orgId: string; orgTitle: string; role: string}) => scopeEvents.push(scope),
+    });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('Post document'));
+      // Drop post under chief_accountant so lastAction exists for chief_accountant only.
+      const postBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
+      postBtn.click();
+      await vi.waitFor(() => expect(host.textContent).toContain('Исход уточняется'));
+
+      // Scenario 1: activate('owner') succeeds, screen('studio.owner_cockpit') fails with 503.
+      // Parent scope reflects owner, and ZERO chief_accountant workspace/actions/reversal remain.
+      const ownerBtn = [...host.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === OWNER.title) as HTMLButtonElement;
+      ownerBtn.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-error-banner]')).toBeTruthy());
+      expect(scopeEvents.at(-1)?.role).toBe('owner');
+      expect(host.querySelector('[data-af-context-bar]')).toBeNull();
+      expect(host.querySelector('[data-af-last-action]')).toBeNull();
+      expect(host.querySelector('[data-af-open-panel="reverse"]')).toBeNull();
+      expect(host.querySelector('[data-af-error-mode]')?.textContent).toContain('разрешённый снимок отсутствует');
+      expect(host.querySelector('[data-af-support-ref]')?.textContent).toContain('req_owner_screen_503');
+      expect(host.textContent).not.toContain(draft.idempotencyKey);
+
+      // Scenario 2: retry succeeds into owner page lacking metadata; shell response for owner also omits freshness.
+      // Help shows NO chief_accountant operation/reconcile, NO reversal button, and freshness is NOT inherited.
+      failOwnerScreen = false;
+      api.shell = async () => ({
+        active: OWNER,
+        destinations: [CHIEF, OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Северная Логистика»',
+      });
+      const retryBtn = [...host.querySelectorAll('[data-af-error-banner] button')].find(b => b.textContent === 'Повторить') as HTMLButtonElement;
+      retryBtn.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-context-bar]')).toBeTruthy());
+      expect(host.querySelector('[data-af-context-freshness]')?.textContent).toContain('не указана');
+      expect(host.querySelector('[data-af-context-freshness]')?.textContent).not.toContain(FRESHNESS);
+      expect(host.querySelector('[data-af-open-panel="reverse"]')).toBeNull();
+
+      host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+      await nextTick();
+      expect(host.querySelector('[data-af-help-last-action]')).toBeNull();
+      expect(host.querySelector('[data-af-help-reconcile]')).toBeNull();
+      expect(reconcilePost).not.toHaveBeenCalled();
+
+      // Shift+R under owner does not open reversal wizard.
+      window.dispatchEvent(new KeyboardEvent('keydown', {shiftKey: true, code: 'KeyR', key: 'R'}));
+      await nextTick();
+      expect(host.querySelector('aside[aria-label="reverse"]')).toBeNull();
+
+      // Switching back to chief_accountant restores its scoped pending action without leaking it to owner.
+      const chiefBtn = [...host.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === CHIEF.title) as HTMLButtonElement;
+      chiefBtn.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-pending-last-action]')).toBeTruthy());
+      expect(host.querySelector('[data-af-pending-last-action]')?.textContent).toContain(draft.idempotencyKey);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('reconciles through local help consistently with queue and sessionStorage for unknown, draft, and posted outcomes (L16B-03)', async () => {
+    const runCase = async (outcome: ReconcileResult) => {
+      clearAllStoredAttempts();
+      sessionStorage.clear();
+      const draft = makeDraft();
+      const post = vi.fn<PersonaTransport['post']>(async () => {
+        throw new TypeError('Failed to fetch');
+      });
+      const reconcilePost = vi.fn<NonNullable<PersonaTransport['reconcilePost']>>(async () => outcome);
+      const api: PersonaTransport = {
+        shell: async () => ({
+          active: CHIEF,
+          destinations: [CHIEF, OWNER],
+          orgId: ORG_A,
+          orgTitle: 'ООО «Северная Логистика»',
+          period: PERIOD,
+          freshness: FRESHNESS,
+        }),
+        activate: async () => {},
+        screen: async () => makeChiefPage([draft]),
+        search: async () => [],
+        post,
+        reconcilePost,
+      };
+      const host = document.createElement('div');
+      document.body.append(host);
+      const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
+      app.mount(host);
+      try {
+        await vi.waitFor(() => expect(host.textContent).toContain('Post document'));
+        const postBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
+        postBtn.click();
+        await vi.waitFor(() => expect(host.textContent).toContain('Исход уточняется'));
+        expect(Object.keys(loadStoredAttempts(ORG_A))).toContain(DOC_D);
+
+        host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+        await nextTick();
+        host.querySelector<HTMLButtonElement>('[data-af-help-reconcile]')!.click();
+        await vi.waitFor(() => expect(reconcilePost).toHaveBeenCalledTimes(1));
+
+        if (outcome.outcome === 'posted') {
+          await vi.waitFor(() => expect(host.querySelector('[data-af-help-last-action]')?.textContent).toContain('Подтверждено'));
+          expect(host.textContent).toContain('Принято');
+          expect(host.textContent).not.toContain('Исход уточняется');
+          expect(loadStoredAttempts(ORG_A)).toEqual({});
+          expect(post).toHaveBeenCalledTimes(1);
+        } else if (outcome.outcome === 'draft') {
+          await vi.waitFor(() => expect(host.querySelector('[data-af-help-last-action]')?.textContent).toContain('Отклонено'));
+          expect(host.textContent).toContain('Черновик восстановлен');
+          expect(host.textContent).toContain('Post document');
+          expect(host.textContent).not.toContain('Исход уточняется');
+          expect(loadStoredAttempts(ORG_A)).toEqual({});
+          expect(post).toHaveBeenCalledTimes(1);
+        } else {
+          await vi.waitFor(() => expect(host.querySelector('[data-af-help-last-action]')?.textContent).toContain('Проверяем результат'));
+          expect(host.textContent).toContain('Исход уточняется');
+          expect(Object.keys(loadStoredAttempts(ORG_A))).toContain(DOC_D);
+          expect(post).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        app.unmount();
+        host.remove();
+      }
+    };
+
+    await runCase({outcome: 'unknown', reason: 'Квитанция ещё не подтверждена.'});
+    await runCase({outcome: 'draft', draft: makeDraft()});
+    await runCase({outcome: 'posted', cmdReceiptId: CMD_1, journalEntryId: JRN_1});
+
+    // Reopening after confirmed posted reconciliation has zero stuck uncertain attempts and zero extra posts.
+    const postAfterReopen = vi.fn<PersonaTransport['post']>(async () => { throw new Error('unexpected re-post'); });
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {
+      api: {
+        shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A, period: PERIOD, freshness: FRESHNESS}),
+        activate: async () => {},
+        screen: async () => makeChiefPage([]),
+        search: async () => [],
+        post: postAfterReopen,
+      },
+      orgId: ORG_A,
+    });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-context-bar]')).toBeTruthy());
+      expect(host.textContent).not.toContain('Исход уточняется');
+      expect(host.textContent).not.toContain('Вкладка была восстановлена');
+      expect(postAfterReopen).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('retains post receipt when concurrent role switch fails and isolates it from another role when switch succeeds (L16B-04)', async () => {
+    // Race 1: post pending -> role switch fails (network) -> post resolves -> both queue and help confirm.
+    const draft1 = makeDraft();
+    let resolvePost1!: (ack: Ack) => void;
+    let activateShouldFail = true;
+    const api1: PersonaTransport = {
+      shell: async () => ({
+        active: CHIEF,
+        destinations: [CHIEF, OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Северная Логистика»',
+        period: PERIOD,
+        freshness: FRESHNESS,
+      }),
+      activate: async () => {
+        if (activateShouldFail) {
+          throw await problem(503, {code: 'aifina.infra.network_unavailable', retryable: true}, 'req_race_net_1');
+        }
+      },
+      screen: async key => (key === CHIEF.screenKey ? makeChiefPage([draft1]) : makeOwnerPage()),
+      search: async () => [],
+      post: () => new Promise<Ack>(resolve => { resolvePost1 = resolve; }),
+    };
+
+    const host1 = document.createElement('div');
+    document.body.append(host1);
+    const app1 = createApp(AfPersonaShell, {api: api1, orgId: ORG_A});
+    app1.mount(host1);
+    try {
+      await vi.waitFor(() => expect(host1.textContent).toContain('Post document'));
+      const postBtn = [...host1.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
+      postBtn.click();
+      await vi.waitFor(() => expect(host1.textContent).toContain('Проверяем проведение'));
+
+      // Concurrent role switch fails with 503, bumping scopeSeq while staying on chief_accountant.
+      const ownerBtn = [...host1.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === OWNER.title) as HTMLButtonElement;
+      ownerBtn.click();
+      await vi.waitFor(() => expect(host1.querySelector('[data-af-error-banner]')).toBeTruthy());
+
+      // Now the in-flight post resolves with valid receipt.
+      resolvePost1({aggregateId: draft1.id, cmdReceiptId: CMD_1, journalEntryId: JRN_1, orgId: ORG_A, revision: draft1.revision});
+      await vi.waitFor(() => expect(host1.textContent).toContain('Принято'));
+      await vi.waitFor(() => expect(host1.querySelector('[data-af-last-action]')?.textContent).toContain('Подтверждено'));
+      expect(host1.querySelector('[data-af-last-action]')?.textContent).toContain(CMD_1);
+      expect(host1.querySelector('[data-af-last-action]')?.textContent).toContain(JRN_1);
+
+      host1.querySelector<HTMLButtonElement>('[data-af-error-help-btn]')!.click();
+      await nextTick();
+      expect(host1.querySelector('[data-af-help-last-action]')?.textContent).toContain('Подтверждено');
+    } finally {
+      app1.unmount();
+      host1.remove();
+    }
+
+    // Race 2: post pending -> role switch to owner succeeds -> post resolves -> owner never sees receipt,
+    // chief_accountant sees confirmed receipt upon switching back.
+    clearAllStoredAttempts();
+    sessionStorage.clear();
+    activateShouldFail = false;
+    const draft2 = makeDraft();
+    let resolvePost2!: (ack: Ack) => void;
+    const api2: PersonaTransport = {
+      shell: async () => ({
+        active: CHIEF,
+        destinations: [CHIEF, OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Северная Логистика»',
+        period: PERIOD,
+        freshness: FRESHNESS,
+      }),
+      activate: async () => {},
+      screen: async key => (key === CHIEF.screenKey ? makeChiefPage([draft2]) : makeOwnerPage()),
+      search: async () => [],
+      post: () => new Promise<Ack>(resolve => { resolvePost2 = resolve; }),
+    };
+
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(AfPersonaShell, {api: api2, orgId: ORG_A});
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.textContent).toContain('Post document'));
+      const postBtn = [...host2.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
+      postBtn.click();
+      await vi.waitFor(() => expect(host2.textContent).toContain('Проверяем проведение'));
+
+      const ownerBtn = [...host2.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === OWNER.title) as HTMLButtonElement;
+      ownerBtn.click();
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-context-role]')?.textContent).toContain(OWNER.title));
+
+      resolvePost2({aggregateId: draft2.id, cmdReceiptId: CMD_1, journalEntryId: JRN_1, orgId: ORG_A, revision: draft2.revision});
+      await nextTick();
+      await nextTick();
+
+      host2.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+      await nextTick();
+      expect(host2.querySelector('[data-af-help-last-action]')).toBeNull();
+      expect(host2.querySelector('[data-af-open-panel="reverse"]')).toBeNull();
+      expect(host2.textContent).not.toContain(CMD_1);
+
+      // Switch back to chief_accountant -> receipt was saved under chief_accountant scope.
+      const chiefBtn = [...host2.querySelectorAll('[aria-label="Workspace"] button')].find(b => b.textContent === CHIEF.title) as HTMLButtonElement;
+      chiefBtn.click();
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-context-role]')?.textContent).toContain(CHIEF.title));
+      host2.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+      await nextTick();
+      expect(host2.querySelector('[data-af-help-last-action]')?.textContent).toContain('Подтверждено');
+      expect(host2.querySelector('[data-af-help-last-action]')?.textContent).toContain(CMD_1);
+    } finally {
+      app2.unmount();
     }
   });
 });
