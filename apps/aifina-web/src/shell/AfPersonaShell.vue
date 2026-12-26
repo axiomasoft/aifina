@@ -2482,6 +2482,7 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
       const matchedPlugin=plugins.value.find(
         c=>c.moduleId===item.moduleId
           && (item.moduleVersion===undefined || c.generation===item.moduleVersion)
+          && (!item.screenId || c.schema.schemaId===item.screenId)
           && registry.value.active(c),
       );
       if(matchedPlugin){
@@ -6423,10 +6424,16 @@ function reverifyRoleOnPopState(targetRole:string,switchRole:boolean){
         return;
       }
       updateServerClock(nav);
+      const navPerms=readPermissionsVersion(nav);
       const navValidTo=readValidToSecs(nav);
+      lastNavPermissionsVersion=navPerms;
       lastNavValidToSecs=navValidTo;
       if(isExpiredAt(navValidTo,effectiveNowSecs())){
         lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+        return;
+      }
+      if(!switchRole && navPerms && activePermissionsVersion.value && navPerms!==activePermissionsVersion.value){
+        lockProtectedView('Версия прав изменилась. Выполните повторную проверку допуска.',{isAuth:true,clearChoices:true,preserveReceipt:true});
         return;
       }
       const permitted=nav.destinations.filter(d=>roles.includes(d.role as PersonaId) && !isExpiredAt(pickEarliestValidToSecs([readValidToSecs(d),navValidTo]),effectiveNowSecs()));
@@ -6442,6 +6449,8 @@ function reverifyRoleOnPopState(targetRole:string,switchRole:boolean){
       if(switchRole){
         await select(target,true,false,false);
       } else {
+        if(navPerms)activePermissionsVersion.value=navPerms;
+        armExpiryTimer(pickEarliestValidToSecs([readValidToSecs(target),navValidTo]));
         lastCommittedRoleUrl=currentLocationUrl();
       }
     }catch(e){
@@ -6909,6 +6918,10 @@ function keys(e:KeyboardEvent) {
     const prev=shortcutBindings.get(e.code);
     if(prev && prev.moduleId===target.moduleId && prev.generation!==target.generation){
       extensionNotice.value='Версия модуля изменилась. Выберите новую команду вручную из меню или поиска.';
+      return;
+    }
+    if(prev && prev.moduleId!==target.moduleId){
+      extensionNotice.value='Команда на этом сочетании изменилась. Выберите нужную команду вручную из меню или поиска.';
       return;
     }
     shortcutBindings.set(e.code,{moduleId:target.moduleId,generation:target.generation,extensionUlid:target.extensionUlid});

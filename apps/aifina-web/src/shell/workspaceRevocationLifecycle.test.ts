@@ -210,8 +210,10 @@ describe('AfPersonaShell workspace revocation lifecycle (L83b / Z248 / Z215)', (
     let nowMs = BASE_SECS * 1000;
     const clock = () => nowMs;
     const delayedReveal = deferred<Array<{id: string; label: string}>>();
+    const lateAfterP9Reveal = deferred<Array<{id: string; label: string}>>();
     const wakeShellDeferred = deferred<Navigation>();
     let shellCall = 0;
+    let searchCall = 0;
 
     const api: PersonaTransport = {
       shell: vi.fn(async (): Promise<Navigation> => {
@@ -235,7 +237,10 @@ describe('AfPersonaShell workspace revocation lifecycle (L83b / Z248 / Z215)', (
           ? makeOwnerPage({permissionsVersion: 'p9', serverTimeSecs: EXPIRY_T + 10, validToSecs: EXPIRY_T + 600})
           : makeChiefPage({permissionsVersion: 'p7', serverTimeSecs: BASE_SECS, validToSecs: EXPIRY_T}),
       ),
-      search: vi.fn(() => delayedReveal.promise),
+      search: vi.fn(() => {
+        searchCall++;
+        return searchCall === 1 ? delayedReveal.promise : lateAfterP9Reveal.promise;
+      }),
       post: vi.fn(async () => ({aggregateId: DOC_184, cmdReceiptId: 'rcp_184', journalEntryId: ENTRY_184})),
     };
 
@@ -317,6 +322,115 @@ describe('AfPersonaShell workspace revocation lifecycle (L83b / Z248 / Z215)', (
     expect(host.textContent).not.toContain(MASKED_SECRET);
     const navButtons = Array.from(host.querySelectorAll('.workspace-nav button')).map(b => b.textContent);
     expect(navButtons).toEqual(['Руководитель']);
+
+    // Late p7 reveal arriving AFTER p9 must still be ignored and keep owner intact.
+    lateAfterP9Reveal.resolve([{id: DOC_184, label: MASKED_SECRET}]);
+    await flush(3);
+    expect(host.querySelector('[data-af-owner-section="cockpit"]')).not.toBeNull();
+    expect(host.textContent).not.toContain('УПД №184');
+    expect(host.textContent).not.toContain(MASKED_SECRET);
+  });
+
+  it('Z248: re-verifies permissionsVersion and tightens validToSecs on same-role popstate', async () => {
+    vi.useFakeTimers();
+    let nowMs = BASE_SECS * 1000;
+    const clock = () => nowMs;
+    let shellCall = 0;
+
+    const api: PersonaTransport = {
+      shell: vi.fn(async (): Promise<Navigation> => {
+        shellCall++;
+        if (shellCall === 1) {
+          return {
+            active: {...CHIEF, validToSecs: EXPIRY_T + 600},
+            destinations: [{...CHIEF, validToSecs: EXPIRY_T + 600}],
+            orgId: ORG_A,
+            orgTitle: 'ООО «Север»',
+            permissionsVersion: 'p7',
+            serverTimeSecs: BASE_SECS,
+            validToSecs: EXPIRY_T + 600,
+          };
+        }
+        if (shellCall === 2) {
+          // Same p7, but validToSecs tightened to BASE_SECS + 15.
+          return {
+            active: {...CHIEF, validToSecs: BASE_SECS + 15},
+            destinations: [{...CHIEF, validToSecs: BASE_SECS + 15}],
+            orgId: ORG_A,
+            orgTitle: 'ООО «Север»',
+            permissionsVersion: 'p7',
+            serverTimeSecs: BASE_SECS,
+            validToSecs: BASE_SECS + 15,
+          };
+        }
+        // Subsequent popstate sees bumped permissionsVersion p8.
+        return {
+          active: {...CHIEF, validToSecs: EXPIRY_T + 600},
+          destinations: [{...CHIEF, validToSecs: EXPIRY_T + 600}],
+          orgId: ORG_A,
+          orgTitle: 'ООО «Север»',
+          permissionsVersion: 'p8',
+          serverTimeSecs: BASE_SECS,
+          validToSecs: EXPIRY_T + 600,
+        };
+      }),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async () =>
+        makeChiefPage({validToSecs: EXPIRY_T + 600, serverTimeSecs: BASE_SECS, permissionsVersion: 'p7'}),
+      ),
+      search: vi.fn(async () => []),
+      post: vi.fn(async () => ({aggregateId: DOC_184, cmdReceiptId: 'rcp_184', journalEntryId: ENTRY_184})),
+    };
+
+    const {host} = mountShell(api, clock);
+    await flush();
+    expect(host.textContent).toContain('УПД №184');
+
+    // Same-role popstate tightens expiry from +660s to +15s.
+    window.history.replaceState({}, '', '/?role=chief_accountant');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush(4);
+    expect(host.textContent).toContain('УПД №184');
+
+    nowMs = (BASE_SECS + 15) * 1000;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flush(3);
+    expect(host.textContent).not.toContain('УПД №184');
+    expect(host.querySelector('[data-af-error-banner]')).not.toBeNull();
+  });
+
+  it('Z248: locks immediately when same-role popstate observes bumped permissionsVersion (p7 -> p8)', async () => {
+    let shellCall = 0;
+    const api: PersonaTransport = {
+      shell: vi.fn(async (): Promise<Navigation> => {
+        shellCall++;
+        return {
+          active: {...CHIEF, validToSecs: EXPIRY_T + 600},
+          destinations: [{...CHIEF, validToSecs: EXPIRY_T + 600}],
+          orgId: ORG_A,
+          orgTitle: 'ООО «Север»',
+          permissionsVersion: shellCall === 1 ? 'p7' : 'p8',
+          serverTimeSecs: BASE_SECS,
+          validToSecs: EXPIRY_T + 600,
+        };
+      }),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async () =>
+        makeChiefPage({validToSecs: EXPIRY_T + 600, serverTimeSecs: BASE_SECS, permissionsVersion: 'p7'}),
+      ),
+      search: vi.fn(async () => []),
+      post: vi.fn(async () => ({aggregateId: DOC_184, cmdReceiptId: 'rcp_184', journalEntryId: ENTRY_184})),
+    };
+
+    const {host} = mountShell(api, () => BASE_SECS * 1000);
+    await flush();
+    expect(host.textContent).toContain('УПД №184');
+
+    window.history.replaceState({}, '', '/?role=chief_accountant');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush(4);
+    expect(host.textContent).not.toContain('УПД №184');
+    expect(host.querySelector('[data-af-error-banner]')?.textContent).toContain('Версия прав изменилась');
   });
 
   it('Z248: rejects late p7 screen response with mismatched permissionsVersion and preserves safe local help on logout/pagehide', async () => {
