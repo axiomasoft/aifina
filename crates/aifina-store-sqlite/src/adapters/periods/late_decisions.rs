@@ -34,6 +34,7 @@ use crate::adapters::month_close::{
     LateDocDateDecisionInput, LateDocPostingLinkInput, record_late_doc_date_decision,
     record_late_doc_posting_link,
 };
+use crate::adapters::settlement::locks::verify_writer_lock;
 
 /// Command type recorded in `cmd_receipt` for a separated `D1` date decision.
 pub const LATE_DOC_DECIDE_CMD: &str = "ledger.period.late_doc.decide_date";
@@ -99,12 +100,39 @@ fn refuse_problem(problem: ProblemDetails) -> LateDateDecisionRefusal {
 }
 
 fn require_write_tx(conn: &Connection) -> Result<(), ProblemDetails> {
-    if conn.is_autocommit() {
-        return Err(db_err(
-            "D1 late-document write requires an active BEGIN IMMEDIATE transaction",
-        ));
+    verify_writer_lock(conn).map_err(|e| {
+        db_err(format!(
+            "D1 late-document write requires an active SQLite BEGIN IMMEDIATE transaction: {}",
+            e.detail
+        ))
+    })
+}
+
+fn run_in_savepoint<T, E>(
+    conn: &Connection,
+    name: &str,
+    map_err: impl Fn(ProblemDetails) -> E,
+    f: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    conn.execute_batch(&format!("SAVEPOINT {name};"))
+        .map_err(|e| map_err(db_err(e)))?;
+    match f() {
+        Ok(value) => {
+            if let Err(e) = conn.execute_batch(&format!("RELEASE SAVEPOINT {name};")) {
+                let _ = conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name};"
+                ));
+                return Err(map_err(db_err(e)));
+            }
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(&format!(
+                "ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name};"
+            ));
+            Err(err)
+        }
     }
-    Ok(())
 }
 
 fn insert_cmd_receipt(
@@ -339,45 +367,54 @@ impl LateDocumentDecisionRepository for SqlitePeriodRoutingRepo<'_> {
         let group_id = PrefixedUlid::parse(receipt.posting_group_id.as_str()).map_err(db_err)?;
         let decision_digest = ensure_sha256_prefix(&receipt.decision_digest);
         let body_digest = ensure_sha256_prefix(&receipt.body_digest);
-        let (_id, replayed) = record_late_doc_posting_link(
-            self.conn,
-            self.ctx,
-            &LateDocPostingLinkInput {
-                id: &link_id,
-                book_code: receipt.book_code.as_str(),
-                document_id: &doc_id,
-                external_part_key: &receipt.external_part_key,
-                decision_id: &receipt.decision_id,
-                decision_digest: &decision_digest,
-                posting_intent_key: &receipt.posting_intent_key,
-                body_digest: &body_digest,
-                entry_id: &entry_id,
-                posting_group_id: &group_id,
-                target_period: &receipt.target_period,
-                close_run_id: None,
-                origin: &format!("{:?}", receipt.origin),
-                recon_bridge_code: &format!("{:?}", receipt.recon_bridge_code),
-                currency_code: receipt.net_amount.currency.as_str(),
-                net_amount_minor: receipt.net_amount.minor,
-                nu_amount_minor: receipt.nu_amount.minor,
-                pack_sha256: &receipt.pack_sha256,
-                rule_snapshot_hash: &receipt.rule_snapshot_hash,
-                posted_at_ms: receipt.posted_at_ms,
+        let conn = self.conn;
+        let ctx = self.ctx;
+        run_in_savepoint(
+            conn,
+            "sp_late_doc_posting_link",
+            |p| p,
+            || {
+                let (_id, replayed) = record_late_doc_posting_link(
+                    conn,
+                    ctx,
+                    &LateDocPostingLinkInput {
+                        id: &link_id,
+                        book_code: receipt.book_code.as_str(),
+                        document_id: &doc_id,
+                        external_part_key: &receipt.external_part_key,
+                        decision_id: &receipt.decision_id,
+                        decision_digest: &decision_digest,
+                        posting_intent_key: &receipt.posting_intent_key,
+                        body_digest: &body_digest,
+                        entry_id: &entry_id,
+                        posting_group_id: &group_id,
+                        target_period: &receipt.target_period,
+                        close_run_id: None,
+                        origin: &format!("{:?}", receipt.origin),
+                        recon_bridge_code: &format!("{:?}", receipt.recon_bridge_code),
+                        currency_code: receipt.net_amount.currency.as_str(),
+                        net_amount_minor: receipt.net_amount.minor,
+                        nu_amount_minor: receipt.nu_amount.minor,
+                        pack_sha256: &receipt.pack_sha256,
+                        rule_snapshot_hash: &receipt.rule_snapshot_hash,
+                        posted_at_ms: receipt.posted_at_ms,
+                    },
+                )?;
+                if !replayed {
+                    let jcs = receipt.to_jcs()?;
+                    insert_cmd_receipt(
+                        conn,
+                        &receipt.org_id,
+                        LATE_DOC_POST_CMD,
+                        &receipt.posting_intent_key,
+                        &receipt.body_digest,
+                        &jcs,
+                        receipt.posted_at_ms,
+                    )?;
+                }
+                Ok(())
             },
-        )?;
-        if !replayed {
-            let jcs = receipt.to_jcs()?;
-            insert_cmd_receipt(
-                self.conn,
-                &receipt.org_id,
-                LATE_DOC_POST_CMD,
-                &receipt.posting_intent_key,
-                &receipt.body_digest,
-                &jcs,
-                receipt.posted_at_ms,
-            )?;
-        }
-        Ok(())
+        )
     }
 }
 
@@ -454,46 +491,49 @@ pub fn execute_record_late_date_decision_sqlite(
         let econ_s = receipt.economic_date.to_string();
         let recv_s = receipt.received_on.to_string();
         let sel_s = receipt.selected_date.to_string();
-        let (_id, replayed) = record_late_doc_date_decision(
-            conn,
-            ctx,
-            &LateDocDateDecisionInput {
-                id: &receipt.decision_id,
-                book_code: receipt.book_code.as_str(),
-                document_id: &doc_id,
-                external_part_key: &receipt.external_part_key,
-                economic_date: &econ_s,
-                received_on: &recv_s,
-                selected_date: &sel_s,
-                target_period: &receipt.target_period,
-                intent_key: &receipt.intent_key,
-                body_digest: &receipt.body_digest,
-                policy_version: &receipt.policy_version,
-                reason: &receipt.reason,
-                expected_period_epoch: receipt.bound_period_epoch,
-                expected_document_version: &receipt.expected_document_version,
-                currency_code: receipt.amount.currency.as_str(),
-                amount_minor: receipt.amount.minor,
-                resolution: resolution_sql(receipt.resolution),
-                reopen_approval_id: reopen_id.as_ref(),
-                decision_digest: &receipt.decision_digest,
-                decided_at_ms: receipt.decided_at_ms,
-            },
-        )
-        .map_err(refuse_problem)?;
-        if !replayed {
-            let jcs = receipt.to_jcs().map_err(refuse_problem)?;
-            insert_cmd_receipt(
+        run_in_savepoint(conn, "sp_late_doc_decide", refuse_problem, || {
+            let (_id, replayed) = record_late_doc_date_decision(
                 conn,
-                org,
-                LATE_DOC_DECIDE_CMD,
-                &receipt.intent_key,
-                &receipt.body_digest,
-                &jcs,
-                receipt.decided_at_ms,
+                ctx,
+                &LateDocDateDecisionInput {
+                    id: &receipt.decision_id,
+                    book_code: receipt.book_code.as_str(),
+                    document_id: &doc_id,
+                    external_part_key: &receipt.external_part_key,
+                    economic_date: &econ_s,
+                    received_on: &recv_s,
+                    selected_date: &sel_s,
+                    target_period: &receipt.target_period,
+                    intent_key: &receipt.intent_key,
+                    body_digest: &receipt.body_digest,
+                    policy_version: &receipt.policy_version,
+                    reason: &receipt.reason,
+                    expected_period_epoch: receipt.bound_period_epoch,
+                    expected_document_version: &receipt.expected_document_version,
+                    currency_code: receipt.amount.currency.as_str(),
+                    amount_minor: receipt.amount.minor,
+                    resolution: resolution_sql(receipt.resolution),
+                    reopen_approval_id: reopen_id.as_ref(),
+                    decision_digest: &receipt.decision_digest,
+                    decided_at_ms: receipt.decided_at_ms,
+                },
             )
             .map_err(refuse_problem)?;
-        }
+            if !replayed {
+                let jcs = receipt.to_jcs().map_err(refuse_problem)?;
+                insert_cmd_receipt(
+                    conn,
+                    org,
+                    LATE_DOC_DECIDE_CMD,
+                    &receipt.intent_key,
+                    &receipt.body_digest,
+                    &jcs,
+                    receipt.decided_at_ms,
+                )
+                .map_err(refuse_problem)?;
+            }
+            Ok(())
+        })?;
     }
 
     Ok(outcome)
@@ -516,6 +556,7 @@ pub fn execute_post_late_document_with_decision_sqlite(
     }
     require_write_tx(conn).map_err(refuse_problem)?;
     let org = ctx.org_id.as_str();
+    let book = cmd.decision_cmd.book_code;
     let econ_month = month_key(cmd.economic_date);
     let body_hash = cmd.body_digest().unwrap_or_else(|_| {
         jcs_sha256_hex(&cmd.decision_cmd.posting_intent_key).unwrap_or_default()
@@ -523,12 +564,13 @@ pub fn execute_post_late_document_with_decision_sqlite(
     let key = cmd.decision_cmd.posting_intent_key.clone();
 
     // Grant soft-period override ONLY when the stored D1 decision explicitly authorizes
-    // AdmitOriginalPeriod into a currently SOFT_CLOSED period (never HardClosed/BfoApprovedSealed).
-    let (rsbu_state, _) = {
+    // AdmitOriginalPeriod into a currently SOFT_CLOSED target book period
+    // (never HardClosed/BfoApprovedSealed).
+    let (book_state, _) = {
         let mut r = SqlitePeriodRoutingRepo::new(conn, ctx, now_ms, body_hash.clone(), &key);
-        r.read_book_period_state(BookScope::Rsbu, &econ_month)
+        r.read_book_period_state(book, &econ_month)
             .now_or_never()
-            .ok_or_else(|| refuse_problem(db_err("SQLite RSBU period state read yielded")))?
+            .ok_or_else(|| refuse_problem(db_err("SQLite target book period state read yielded")))?
             .map_err(refuse_problem)?
     };
     let stored_dec = fetch_decision_by_2(
@@ -538,24 +580,26 @@ pub fn execute_post_late_document_with_decision_sqlite(
         cmd.decision_cmd.decision_id.as_str(),
     )
     .map_err(refuse_problem)?;
-    let soft_override_reason = (rsbu_state == PeriodLockState::SoftClosed)
+    let soft_override_reason = (book_state == PeriodLockState::SoftClosed)
         .then_some(stored_dec.as_ref())
         .flatten()
-        .filter(|d| d.resolution == LateDateResolution::AdmitOriginalPeriod)
+        .filter(|d| d.book_code == book && d.resolution == LateDateResolution::AdmitOriginalPeriod)
         .map(|d| format!("D1 {}: {}", d.decision_id, d.reason));
 
-    let mut repo = SqlitePeriodRoutingRepo::new(conn, ctx, now_ms, body_hash, &key)
-        .with_soft_override_reason(soft_override_reason);
-    post_late_document_with_decision(
-        &mut repo,
-        ctx,
-        permissions,
-        current_policy_version,
-        cmd,
-        now_ms,
-    )
-    .now_or_never()
-    .ok_or_else(|| refuse_problem(db_err("SQLite decision-bound posting yielded")))?
+    run_in_savepoint(conn, "sp_late_doc_post", refuse_problem, || {
+        let mut repo = SqlitePeriodRoutingRepo::new(conn, ctx, now_ms, body_hash, &key)
+            .with_soft_override_reason(soft_override_reason);
+        post_late_document_with_decision(
+            &mut repo,
+            ctx,
+            permissions,
+            current_policy_version,
+            cmd,
+            now_ms,
+        )
+        .now_or_never()
+        .ok_or_else(|| refuse_problem(db_err("SQLite decision-bound posting yielded")))?
+    })
 }
 
 /// Restores a stored `D1` decision receipt by original `intent_key` within current rights.

@@ -23,8 +23,8 @@ use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::dimensions::HotDimensionSlots;
 use aifina_ledger::domain::periods::late_date_decision::{
     LATE_DATE_DECISION_SCHEMA_V2, LateDateDecisionOutcome, LateDateDecisionPermissions,
-    LateDateResolution, LateDocumentComparisonView, LateDocumentDateDecisionCommand,
-    LateDocumentPostByDecisionCommand,
+    LateDateResolution, LateDocumentDateDecisionCommand, LateDocumentPostByDecisionCommand,
+    lookup_decision_for_comparison,
 };
 use aifina_ledger::domain::periods::statutory_policy::{
     PinnedStatutoryPolicy, StatutoryAccountRoles,
@@ -998,12 +998,35 @@ async fn z162_concurrent_d1_replay_zero_groups_and_single_posting_after_restart(
     Ok(())
 }
 
-#[tokio::test]
-async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> Res {
+fn period_lock_state_for_book(
+    conn: &Connection,
+    org: &OrgId,
+    book_code: BookScope,
+    period: &str,
+) -> Res<(String, i64)> {
+    Ok(conn.query_row(
+        "SELECT lock_status, lock_epoch FROM fin_period_lock \
+         WHERE org_id = ?1 AND book_code = ?2 AND period_id = ?3",
+        params![org.as_str(), book_code.as_str(), period],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+fn parse_lock_state(raw: &str) -> Res<PeriodLockState> {
+    match raw {
+        "OPEN" => Ok(PeriodLockState::Open),
+        "SOFT_CLOSED" => Ok(PeriodLockState::SoftClosed),
+        "HARD_CLOSED" => Ok(PeriodLockState::HardClosed),
+        "BFO_APPROVED_SEALED" => Ok(PeriodLockState::BfoApprovedSealed),
+        other => Err(format!("unexpected period lock state: {other}").into()),
+    }
+}
+
+async fn run_z163_for_amount(prefix: &str, shift_minor: i64, org_base: u64) -> Res {
     let dir = TempDir::new()?;
-    let org_hard = org_id(31);
-    let org_bfo = org_id(32);
-    let org_jan = org_id(33);
+    let org_hard = org_id(org_base);
+    let org_bfo = org_id(org_base + 1);
+    let org_jan = org_id(org_base + 2);
     let chief_hard = actor_ctx(&org_hard, TENANT_A, "builtin.chief_accountant", 1)?;
     let owner_hard = actor_ctx(&org_hard, TENANT_A, "builtin.owner", 2)?;
     let chief_bfo = actor_ctx(&org_bfo, TENANT_A, "builtin.chief_accountant", 1)?;
@@ -1016,7 +1039,7 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
 
     // Copy 1: HARD_CLOSED -> D1 blocked, same-actor reopen blocked, stale-epoch blocked,
     // two-actor valid reopen -> SOFT_CLOSED -> D1 succeeds with 0 groups.
-    let host_hard = setup_db(&dir.path().join("z163_hard.db")).await?;
+    let host_hard = setup_db(&dir.path().join(format!("{prefix}_hard.db"))).await?;
     seed_org(
         &host_hard,
         &org_hard,
@@ -1043,14 +1066,14 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             d1_cmd(
                 &chief_hard,
                 &doc_id,
-                "shift-hard",
-                "d1-hard",
+                &format!("shift-hard-{prefix}"),
+                &format!("d1-hard-{prefix}"),
                 "2026-12-30",
                 "2027-01-03",
                 "2026-12-30",
                 3,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::AdmitOriginalPeriod,
                 "p7",
                 None,
@@ -1158,14 +1181,14 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             d1_cmd(
                 &chief_hard,
                 &doc_id,
-                "shift-hard",
-                "d1-hard-after-reopen",
+                &format!("shift-hard-{prefix}"),
+                &format!("d1-hard-after-reopen-{prefix}"),
                 "2026-12-30",
                 "2027-01-03",
                 "2026-12-30",
                 4,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::AdmitOriginalPeriod,
                 "p7",
                 Some(PrefixedUlid::parse(&approval_id)?),
@@ -1174,6 +1197,7 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
         )
         .map_err(|e| format!("d1 after reopen: {:?}", e.problem))?;
         assert!(!d1_after.receipt().group_confirmed);
+        assert_eq!(d1_after.receipt().amount.minor, -shift_minor);
         assert_eq!(
             count_rows(conn, "fin_late_doc_posting_link", &org_hard, "")?,
             0
@@ -1182,7 +1206,7 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
     }
 
     // Copy 2: BFO_APPROVED_SEALED excludes D1 admit and reopen completely.
-    let host_bfo = setup_db(&dir.path().join("z163_bfo.db")).await?;
+    let host_bfo = setup_db(&dir.path().join(format!("{prefix}_bfo.db"))).await?;
     seed_org(
         &host_bfo,
         &org_bfo,
@@ -1213,14 +1237,14 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
                 d1_cmd(
                     &chief_bfo,
                     &doc_id,
-                    "shift-bfo",
-                    &format!("d1-bfo-{res:?}"),
+                    &format!("shift-bfo-{prefix}"),
+                    &format!("d1-bfo-{prefix}-{res:?}"),
                     "2026-12-30",
                     "2027-01-03",
                     "2026-12-30",
                     4,
                     "v1",
-                    -124_000,
+                    -shift_minor,
                     res,
                     "p7",
                     None,
@@ -1248,7 +1272,7 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
 
     // Copy 3: Cross-year RedirectOpenPeriod on HARD_CLOSED December is refused without touching
     // December; on SOFT_CLOSED December it posts explicitly in 2027-01 while leaving 2026-12 untouched.
-    let host_jan = setup_db(&dir.path().join("z163_jan.db")).await?;
+    let host_jan = setup_db(&dir.path().join(format!("{prefix}_jan.db"))).await?;
     seed_org(
         &host_jan,
         &org_jan,
@@ -1262,7 +1286,7 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
         3,
     )
     .await?;
-    let org_jan_soft = org_id(34);
+    let org_jan_soft = org_id(org_base + 3);
     let chief_jan_soft = actor_ctx(&org_jan_soft, TENANT_A, "builtin.chief_accountant", 1)?;
     seed_org(
         &host_jan,
@@ -1291,14 +1315,14 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             d1_cmd(
                 &chief_jan,
                 &doc_id,
-                "shift-jan",
-                "d1-jan-silent",
+                &format!("shift-jan-{prefix}"),
+                &format!("d1-jan-silent-{prefix}"),
                 "2026-12-30",
                 "2027-01-03",
                 "2027-01-05",
                 3,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::RedirectOpenPeriod,
                 "p7",
                 None,
@@ -1320,14 +1344,14 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             d1_cmd(
                 &chief_jan,
                 &doc_id,
-                "shift-jan-hard",
-                "d1-jan-hard",
+                &format!("shift-jan-hard-{prefix}"),
+                &format!("d1-jan-hard-{prefix}"),
                 "2026-12-30",
                 "2027-01-03",
                 "2027-01-01",
                 3,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::RedirectOpenPeriod,
                 "p7",
                 None,
@@ -1378,14 +1402,14 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             d1_cmd(
                 &chief_jan_soft,
                 &doc_id,
-                "shift-jan-soft",
-                "d1-jan-soft",
+                &format!("shift-jan-soft-{prefix}"),
+                &format!("d1-jan-soft-{prefix}"),
                 "2026-12-30",
                 "2027-01-03",
                 "2027-01-01",
                 2,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::RedirectOpenPeriod,
                 "p7",
                 None,
@@ -1405,13 +1429,13 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
             post_cmd(
                 &chief_jan_soft,
                 &doc_id,
-                "shift-jan-soft",
-                "post-jan-soft",
+                &format!("shift-jan-soft-{prefix}"),
+                &format!("post-jan-soft-{prefix}"),
                 &d1_soft.decision_id,
                 &d1_soft.decision_digest,
                 2,
                 "v1",
-                -124_000,
+                -shift_minor,
                 "2026-12-30",
                 "2027-01-01",
                 &dir_id,
@@ -1426,7 +1450,7 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
         assert_eq!(revenue_90_credit_minor(conn, &org_jan_soft, PERIOD_DEC)?, 0);
         assert_eq!(
             revenue_90_credit_minor(conn, &org_jan_soft, PERIOD_JAN)?,
-            124_000
+            shift_minor
         );
         assert_eq!(
             period_lock_state(conn, &org_jan_soft, PERIOD_DEC)?,
@@ -1434,14 +1458,21 @@ async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> 
         );
         tx.commit()?;
     }
+    println!("Z163_OK amount_minor={shift_minor} prefix={prefix}");
     Ok(())
 }
 
 #[tokio::test]
-async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> Res {
+async fn z163_hard_closed_bfo_sealed_two_actor_reopen_and_january_redirect() -> Res {
+    run_z163_for_amount("z163_124", 124_000, 31).await?;
+    run_z163_for_amount("z163_250", 250_000, 51).await?;
+    Ok(())
+}
+
+async fn run_z166_for_amount(prefix: &str, shift_minor: i64, org_n: u64) -> Res {
     let dir = TempDir::new()?;
-    let path = dir.path().join("z166.db");
-    let org = org_id(41);
+    let path = dir.path().join(format!("{prefix}.db"));
+    let org = org_id(org_n);
     let chief = actor_ctx(&org, TENANT_A, "builtin.chief_accountant", 1)?;
     let dir_id = ulid("dir", 1)?;
     let art_id = ulid("art", 2)?;
@@ -1449,6 +1480,9 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
     let doc_id = DocumentId::from_parts(1, 0, 4);
     let doc_gate = DocumentId::from_parts(1, 0, 5);
     let open_jan = BusinessDate::parse("2027-01-01")?;
+    let part_key = format!("shift-{prefix}");
+    let d1_key = format!("d1-{prefix}-ok");
+    let post_key = format!("post-{prefix}-ok");
 
     let host = setup_db(&path).await?;
     seed_org(
@@ -1479,14 +1513,14 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
             d1_cmd(
                 &chief,
                 &doc_id,
-                "shift-z166",
-                "d1-z166-stale",
+                &part_key,
+                &format!("d1-{prefix}-stale"),
                 "2026-12-30",
                 "2027-01-03",
                 "2026-12-30",
                 1,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::AdmitOriginalPeriod,
                 "p7",
                 None,
@@ -1502,7 +1536,7 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
     assert_eq!(stale.problem.status, 409);
     assert!(stale.handoff.is_some());
 
-    // Record valid D1 decision, build comparison view, then post separately.
+    // Record valid D1 decision, then build comparison view from real SQLite reads (not literal).
     let d1 = {
         let tx = host.begin_immediate_write().await?;
         let out = execute_record_late_date_decision_sqlite(
@@ -1515,14 +1549,14 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
             d1_cmd(
                 &chief,
                 &doc_id,
-                "shift-z166",
-                "d1-z166-ok",
+                &part_key,
+                &d1_key,
                 "2026-12-30",
                 "2027-01-03",
                 "2026-12-30",
                 2,
                 "v2",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::AdmitOriginalPeriod,
                 "p7",
                 None,
@@ -1533,86 +1567,167 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
         tx.commit()?;
         out.receipt().clone()
     };
-    let cmp = LateDocumentComparisonView {
-        document_id: doc_id.clone(),
-        external_part_key: "shift-z166".into(),
-        local_version: "v1".into(),
-        confirmed_version: "v2".into(),
-        decision_id: Some(d1.decision_id.clone()),
-        resolution: Some(d1.resolution),
-        period_state: PeriodLockState::SoftClosed,
-        allowed_next_action: "confirm_posting_by_decision".into(),
-    };
-    assert_eq!(cmp.local_version, "v1");
-    assert_eq!(cmp.confirmed_version, "v2");
-
-    // Revoked source access closes details (403) without leaking receipt contents.
     {
         let tx = host.begin_immediate_write().await?;
         let conn = tx.conn()?;
-        let r1 = load_late_date_decision_by_intent_key(
-            conn,
-            &chief,
+        let stored_d1 = load_late_date_decision_by_intent_key(conn, &chief, all_perms(), &d1_key)?
+            .ok_or("stored D1 must be read back from SQLite for comparison")?;
+        let (state_raw, _) = period_lock_state(conn, &org, PERIOD_DEC)?;
+        let cmp = lookup_decision_for_comparison(
+            chief.org_id.as_str(),
+            all_perms(),
+            &stored_d1.org_id,
+            &stored_d1.document_id,
+            &stored_d1.external_part_key,
+            "v1",
+            &stored_d1.expected_document_version,
+            Some(&stored_d1),
+            parse_lock_state(&state_raw)?,
+        )?;
+        assert_eq!(cmp.local_version, "v1");
+        assert_eq!(cmp.confirmed_version, "v2");
+        assert_eq!(cmp.decision_id.as_ref(), Some(&d1.decision_id));
+        assert_eq!(
+            cmp.resolution,
+            Some(LateDateResolution::AdmitOriginalPeriod)
+        );
+        assert_eq!(cmp.period_state, PeriodLockState::SoftClosed);
+        assert_eq!(cmp.allowed_next_action, "post_with_decision_ref");
+
+        let cmp_revoked = lookup_decision_for_comparison(
+            chief.org_id.as_str(),
             revoked_source_perms(),
-            "d1-z166-ok",
+            &stored_d1.org_id,
+            &stored_d1.document_id,
+            &stored_d1.external_part_key,
+            "v1",
+            &stored_d1.expected_document_version,
+            Some(&stored_d1),
+            parse_lock_state(&state_raw)?,
         )
         .err()
-        .ok_or("revoked access must close D1 read")?;
+        .ok_or("revoked access must close comparison view")?;
+        assert_eq!(cmp_revoked.status, 403);
+        assert_eq!(
+            cmp_revoked.code.as_str(),
+            "aifina.ledger.source_access_revoked"
+        );
+        drop(tx);
+    }
+
+    let z166_post_cmd = post_cmd(
+        &chief,
+        &doc_id,
+        &part_key,
+        &post_key,
+        &d1.decision_id,
+        &d1.decision_digest,
+        2,
+        "v2",
+        -shift_minor,
+        "2026-12-30",
+        "2027-01-01",
+        &dir_id,
+        &art_id,
+        &party_id,
+        "p7",
+    )?;
+
+    // Revoked source access closes details (403) without leaking receipt contents.
+    let first_post = {
+        let tx = host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        let r1 =
+            load_late_date_decision_by_intent_key(conn, &chief, revoked_source_perms(), &d1_key)
+                .err()
+                .ok_or("revoked access must close D1 read")?;
         assert_eq!(r1.status, 403);
         assert_eq!(r1.code.as_str(), "aifina.ledger.source_access_revoked");
-        let r2 =
-            read_late_posting_by_intent_key(conn, &chief, revoked_source_perms(), "post-z166-ok")
-                .err()
-                .ok_or("revoked access must close posting read")?;
+        let r2 = read_late_posting_by_intent_key(conn, &chief, revoked_source_perms(), &post_key)
+            .err()
+            .ok_or("revoked access must close posting read")?;
         assert_eq!(r2.status, 403);
         let r3 = read_late_posting_link_by_external_part(
             conn,
             &chief,
             revoked_source_perms(),
             BookScope::Rsbu,
-            "shift-z166",
+            &part_key,
         )
         .err()
         .ok_or("revoked access must close link read")?;
         assert_eq!(r3.status, 403);
 
         // Post once while gate is Open.
-        execute_post_late_document_with_decision_sqlite(
+        let posted = execute_post_late_document_with_decision_sqlite(
             conn,
             &chief,
             LateDecisionIntakeGate::Open,
             all_perms(),
             "p7",
-            post_cmd(
-                &chief,
-                &doc_id,
-                "shift-z166",
-                "post-z166-ok",
-                &d1.decision_id,
-                &d1.decision_digest,
-                2,
-                "v2",
-                -124_000,
-                "2026-12-30",
-                "2027-01-01",
-                &dir_id,
-                &art_id,
-                &party_id,
-                "p7",
-            )?,
+            z166_post_cmd.clone(),
             NOW_MS + 2,
         )
         .map_err(|e| format!("post z166: {:?}", e.problem))?;
         tx.commit()?;
-    }
+        posted.receipt().clone()
+    };
 
-    // Rollback gate Closed: new D1 and new postings return 503 with 0 mutations,
-    // while compatible reads remain available after reopening the DB file.
+    // Reopen DB file: replay with revoked access must return 403 (J10B-03), then replay with
+    // restored rights returns ReplayedStored without a new posting group.
     drop(host);
     let host_rb = open_host(&path)?;
     {
         let tx = host_rb.begin_immediate_write().await?;
         let conn = tx.conn()?;
+        let t_replay = Instant::now();
+        let revoked_replay_err = execute_post_late_document_with_decision_sqlite(
+            conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            revoked_source_perms(),
+            "p7",
+            z166_post_cmd.clone(),
+            NOW_MS + 3,
+        )
+        .err()
+        .ok_or("revoked access must refuse replay of posting intent key")?;
+        assert_eq!(revoked_replay_err.problem.status, 403);
+        assert_eq!(
+            revoked_replay_err.problem.code.as_str(),
+            "aifina.ledger.source_access_revoked"
+        );
+
+        let replayed = execute_post_late_document_with_decision_sqlite(
+            conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            z166_post_cmd,
+            NOW_MS + 4,
+        )
+        .map_err(|e| format!("replay post z166: {:?}", e.problem))?;
+        let replay_secs = t_replay.elapsed().as_secs_f64();
+        match replayed {
+            LateDocumentPostingOutcome::ReplayedStored { receipt } => {
+                assert!(receipt.replayed_without_new_posting);
+                assert_eq!(receipt.posting_group_id, first_post.posting_group_id);
+                assert_eq!(receipt.net_amount.minor, -shift_minor);
+            }
+            LateDocumentPostingOutcome::Posted { .. } => {
+                return Err("restart replay must not create a second posting".into());
+            }
+        }
+        assert_eq!(count_rows(conn, "fin_late_doc_posting_link", &org, "")?, 1);
+        assert_eq!(
+            revenue_90_credit_minor(conn, &org, PERIOD_DEC)?,
+            shift_minor
+        );
+        println!("Z166_REPLAY_OK amount_minor={shift_minor} replay_secs={replay_secs:.6}");
+
+        // Rollback gate Closed: new D1 and new postings return 503 with 0 mutations,
+        // while compatible reads remain available.
         let gate_d1_err = execute_record_late_date_decision_sqlite(
             conn,
             &chief,
@@ -1623,19 +1738,19 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
             d1_cmd(
                 &chief,
                 &doc_gate,
-                "shift-gate",
-                "d1-gate-closed",
+                &format!("shift-gate-{prefix}"),
+                &format!("d1-gate-closed-{prefix}"),
                 "2026-12-30",
                 "2027-01-03",
                 "2026-12-30",
                 2,
                 "v1",
-                -124_000,
+                -shift_minor,
                 LateDateResolution::AdmitOriginalPeriod,
                 "p7",
                 None,
             )?,
-            NOW_MS + 3,
+            NOW_MS + 5,
         )
         .err()
         .ok_or("Closed gate must refuse new D1")?;
@@ -1654,12 +1769,284 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
             post_cmd(
                 &chief,
                 &doc_id,
-                "shift-z166",
-                "post-gate-closed",
+                &part_key,
+                &format!("post-gate-closed-{prefix}"),
                 &d1.decision_id,
                 &d1.decision_digest,
                 2,
                 "v2",
+                -shift_minor,
+                "2026-12-30",
+                "2027-01-01",
+                &dir_id,
+                &art_id,
+                &party_id,
+                "p7",
+            )?,
+            NOW_MS + 6,
+        )
+        .err()
+        .ok_or("Closed gate must refuse new postings")?;
+        assert_eq!(gate_post_err.problem.status, 503);
+
+        // Compatible reads remain intact under Closed gate.
+        let rd1 = load_late_date_decision_by_intent_key(conn, &chief, all_perms(), &d1_key)?
+            .ok_or("D1 must stay readable during rollback")?;
+        let rp = read_late_posting_by_intent_key(conn, &chief, all_perms(), &post_key)?
+            .ok_or("posting must stay readable during rollback")?;
+        let rlink = read_late_posting_link_by_external_part(
+            conn,
+            &chief,
+            all_perms(),
+            BookScope::Rsbu,
+            &part_key,
+        )?
+        .ok_or("link must stay readable during rollback")?;
+        assert_eq!(rd1.decision_id, d1.decision_id);
+        assert_eq!(rd1.amount.minor, -shift_minor);
+        assert_eq!(rp.posting_group_id, rlink.posting_group_id);
+        assert_eq!(rp.net_amount.minor, -shift_minor);
+        assert_eq!(count_rows(conn, "fin_late_doc_date_decision", &org, "")?, 1);
+        assert_eq!(count_rows(conn, "fin_late_doc_posting_link", &org, "")?, 1);
+
+        // Tampered cmd_receipt digest detection fails closed with 409.
+        let bad_hash = jcs_sha256_hex(&json!({"tampered": true}))?;
+        let tampered_json = rd1.to_jcs()?.replace(&d1.decision_digest, &bad_hash);
+        conn.execute(
+            "UPDATE cmd_receipt SET result_json = ?1 WHERE org_id = ?2 AND idempotency_key = ?3",
+            params![tampered_json, org.as_str(), d1_key],
+        )?;
+        let digest_err = load_late_date_decision_by_intent_key(conn, &chief, all_perms(), &d1_key)
+            .err()
+            .ok_or("tampered cmd_receipt must fail digest check")?;
+        assert_eq!(digest_err.status, 409);
+        assert_eq!(
+            digest_err.code.as_str(),
+            "aifina.ledger.date_decision_digest_mismatch"
+        );
+        drop(tx);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> Res {
+    run_z166_for_amount("z166_124", 124_000, 41).await?;
+    run_z166_for_amount("z166_250", 250_000, 61).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn d1_rejects_deferred_tx_rolls_back_savepoint_and_checks_target_book_code() -> Res {
+    let dir = TempDir::new()?;
+    let org = org_id(71);
+    let chief = actor_ctx(&org, TENANT_A, "builtin.chief_accountant", 1)?;
+    let dir_id = ulid("dir", 1)?;
+    let art_id = ulid("art", 2)?;
+    let party_id = PartyId::from_parts(1, 0, 3);
+    let doc_id = DocumentId::from_parts(1, 0, 4);
+    let open_jan = BusinessDate::parse("2027-01-01")?;
+
+    // 1. BEGIN DEFERRED must be rejected by both D1 write entry points (not just autocommit).
+    {
+        let raw_conn = Connection::open_in_memory()?;
+        raw_conn.execute_batch("BEGIN DEFERRED;")?;
+        assert!(
+            !raw_conn.is_autocommit(),
+            "sanity: BEGIN DEFERRED disables autocommit"
+        );
+        let d1_deferred_err = execute_record_late_date_decision_sqlite(
+            &raw_conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            open_jan,
+            d1_cmd(
+                &chief,
+                &doc_id,
+                "shift-deferred",
+                "d1-deferred",
+                "2026-12-30",
+                "2027-01-03",
+                "2026-12-30",
+                2,
+                "v1",
+                -124_000,
+                LateDateResolution::AdmitOriginalPeriod,
+                "p7",
+                None,
+            )?,
+            NOW_MS,
+        )
+        .err()
+        .ok_or("BEGIN DEFERRED must be refused by execute_record_late_date_decision_sqlite")?;
+        assert_eq!(d1_deferred_err.problem.status, 500);
+        assert!(
+            d1_deferred_err.problem.detail.contains("BEGIN IMMEDIATE"),
+            "unexpected detail: {}",
+            d1_deferred_err.problem.detail
+        );
+
+        let dummy_dec = ulid("cfg", 701)?;
+        let post_deferred_err = execute_post_late_document_with_decision_sqlite(
+            &raw_conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            post_cmd(
+                &chief,
+                &doc_id,
+                "shift-deferred",
+                "post-deferred",
+                &dummy_dec,
+                RULE_SHA,
+                2,
+                "v1",
+                -124_000,
+                "2026-12-30",
+                "2027-01-01",
+                &dir_id,
+                &art_id,
+                &party_id,
+                "p7",
+            )?,
+            NOW_MS,
+        )
+        .err()
+        .ok_or(
+            "BEGIN DEFERRED must be refused by execute_post_late_document_with_decision_sqlite",
+        )?;
+        assert_eq!(post_deferred_err.problem.status, 500);
+        assert!(
+            post_deferred_err.problem.detail.contains("BEGIN IMMEDIATE"),
+            "unexpected detail: {}",
+            post_deferred_err.problem.detail
+        );
+        raw_conn.execute_batch("ROLLBACK;")?;
+    }
+
+    // 2. SAVEPOINT rollback inside an open BEGIN IMMEDIATE transaction leaves 0 orphan rows
+    //    when cmd_receipt insertion fails after decision insert or after journal seal_group.
+    let host = setup_db(&dir.path().join("j11b_guards.db")).await?;
+    seed_org(
+        &host,
+        &org,
+        TENANT_A,
+        &chief,
+        &dir_id,
+        &art_id,
+        &party_id,
+        std::slice::from_ref(&doc_id),
+        "SOFT_CLOSED",
+        2,
+    )
+    .await?;
+    {
+        let tx = host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        // Pre-seed conflicting cmd_receipt for D1 so insert_cmd_receipt fails AFTER decision insert.
+        conn.execute(
+            "INSERT INTO cmd_receipt \
+             (id, org_id, command_type, idempotency_key, payload_sha256, status, status_code, \
+              result_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'd1-sp-fail', ?4, 'COMPLETED', 200, '{}', ?5, ?5)",
+            params![
+                ulid("rcp", 901)?.as_str(),
+                org.as_str(),
+                LATE_DOC_DECIDE_CMD,
+                PACK_SHA,
+                NOW_MS
+            ],
+        )?;
+        let sp_d1_err = execute_record_late_date_decision_sqlite(
+            conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            open_jan,
+            d1_cmd(
+                &chief,
+                &doc_id,
+                "shift-sp-d1",
+                "d1-sp-fail",
+                "2026-12-30",
+                "2027-01-03",
+                "2026-12-30",
+                2,
+                "v1",
+                -124_000,
+                LateDateResolution::AdmitOriginalPeriod,
+                "p7",
+                None,
+            )?,
+            NOW_MS + 1,
+        )
+        .err()
+        .ok_or("conflicting cmd_receipt must fail D1 persistence")?;
+        assert_eq!(sp_d1_err.problem.status, 500);
+        // Same open transaction: decision row MUST have been rolled back by sp_late_doc_decide.
+        assert_eq!(count_rows(conn, "fin_late_doc_date_decision", &org, "")?, 0);
+
+        // Record a valid D1 decision, then pre-seed conflicting cmd_receipt for posting so
+        // insert_cmd_receipt fails AFTER seal_group and record_late_doc_posting_link.
+        let valid_d1 = execute_record_late_date_decision_sqlite(
+            conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            open_jan,
+            d1_cmd(
+                &chief,
+                &doc_id,
+                "shift-sp-post",
+                "d1-sp-valid",
+                "2026-12-30",
+                "2027-01-03",
+                "2026-12-30",
+                2,
+                "v1",
+                -124_000,
+                LateDateResolution::AdmitOriginalPeriod,
+                "p7",
+                None,
+            )?,
+            NOW_MS + 2,
+        )
+        .map_err(|e| format!("valid d1 for savepoint test: {:?}", e.problem))?
+        .receipt()
+        .clone();
+        conn.execute(
+            "INSERT INTO cmd_receipt \
+             (id, org_id, command_type, idempotency_key, payload_sha256, status, status_code, \
+              result_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'post-sp-fail', ?4, 'COMPLETED', 200, '{}', ?5, ?5)",
+            params![
+                ulid("rcp", 902)?.as_str(),
+                org.as_str(),
+                LATE_DOC_POST_CMD,
+                PACK_SHA,
+                NOW_MS + 3
+            ],
+        )?;
+        let sp_post_err = execute_post_late_document_with_decision_sqlite(
+            conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            post_cmd(
+                &chief,
+                &doc_id,
+                "shift-sp-post",
+                "post-sp-fail",
+                &valid_d1.decision_id,
+                &valid_d1.decision_digest,
+                2,
+                "v1",
                 -124_000,
                 "2026-12-30",
                 "2027-01-01",
@@ -1671,43 +2058,90 @@ async fn z166_deferred_edit_revoked_access_tamper_and_intake_gate_rollback() -> 
             NOW_MS + 4,
         )
         .err()
-        .ok_or("Closed gate must refuse new postings")?;
-        assert_eq!(gate_post_err.problem.status, 503);
+        .ok_or("conflicting cmd_receipt must fail posting persistence")?;
+        assert_eq!(sp_post_err.problem.status, 500);
+        // Same open transaction: BOTH journal group and posting link MUST be rolled back.
+        assert_eq!(count_rows(conn, "fin_journal_entry", &org, "")?, 0);
+        assert_eq!(count_rows(conn, "fin_late_doc_posting_link", &org, "")?, 0);
 
-        // Compatible reads remain intact under Closed gate.
-        let rd1 = load_late_date_decision_by_intent_key(conn, &chief, all_perms(), "d1-z166-ok")?
-            .ok_or("D1 must stay readable during rollback")?;
-        let rp = read_late_posting_by_intent_key(conn, &chief, all_perms(), "post-z166-ok")?
-            .ok_or("posting must stay readable during rollback")?;
-        let rlink = read_late_posting_link_by_external_part(
+        // 3. Target book_code check (J11B-02 / J11A-01): MGMT book_code rejected 422,
+        //    and HARD_CLOSED MGMT blocks RSBU AdmitOriginalPeriod with 409 (no silent shift).
+        conn.execute(
+            "INSERT OR REPLACE INTO fin_period_lock \
+             (org_id, book_code, period_id, lock_status, lock_epoch, updated_by, updated_at) \
+             VALUES (?1, 'MGMT', ?2, 'HARD_CLOSED', 5, ?3, 1000)",
+            params![org.as_str(), PERIOD_DEC, chief.actor_id.as_str()],
+        )?;
+        assert_eq!(
+            period_lock_state_for_book(conn, &org, BookScope::Mgmt, PERIOD_DEC)?,
+            ("HARD_CLOSED".into(), 5)
+        );
+        let mut mgmt_cmd = post_cmd(
+            &chief,
+            &doc_id,
+            "shift-sp-post",
+            "post-mgmt-blocked",
+            &valid_d1.decision_id,
+            &valid_d1.decision_digest,
+            2,
+            "v1",
+            -124_000,
+            "2026-12-30",
+            "2027-01-01",
+            &dir_id,
+            &art_id,
+            &party_id,
+            "p7",
+        )?;
+        mgmt_cmd.decision_cmd.book_code = BookScope::Mgmt;
+        let mgmt_err = execute_post_late_document_with_decision_sqlite(
             conn,
             &chief,
+            LateDecisionIntakeGate::Open,
             all_perms(),
-            BookScope::Rsbu,
-            "shift-z166",
-        )?
-        .ok_or("link must stay readable during rollback")?;
-        assert_eq!(rd1.decision_id, d1.decision_id);
-        assert_eq!(rp.posting_group_id, rlink.posting_group_id);
-        assert_eq!(count_rows(conn, "fin_late_doc_date_decision", &org, "")?, 1);
-        assert_eq!(count_rows(conn, "fin_late_doc_posting_link", &org, "")?, 1);
+            "p7",
+            mgmt_cmd,
+            NOW_MS + 5,
+        )
+        .err()
+        .ok_or("MGMT book_code must be rejected without RSBU soft override")?;
+        assert_eq!(mgmt_err.problem.status, 422);
+        assert_eq!(mgmt_err.problem.code, "aifina.validation.invalid_payload");
 
-        // Tampered cmd_receipt digest detection fails closed with 409.
-        let bad_hash = jcs_sha256_hex(&json!({"tampered": true}))?;
-        let tampered_json = rd1.to_jcs()?.replace(&d1.decision_digest, &bad_hash);
-        conn.execute(
-            "UPDATE cmd_receipt SET result_json = ?1 WHERE org_id = ?2 AND idempotency_key = 'd1-z166-ok'",
-            params![tampered_json, org.as_str()],
-        )?;
-        let digest_err =
-            load_late_date_decision_by_intent_key(conn, &chief, all_perms(), "d1-z166-ok")
-                .err()
-                .ok_or("tampered cmd_receipt must fail digest check")?;
-        assert_eq!(digest_err.status, 409);
+        let rsbu_mgmt_hard_err = execute_post_late_document_with_decision_sqlite(
+            conn,
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            post_cmd(
+                &chief,
+                &doc_id,
+                "shift-sp-post",
+                "post-rsbu-mgmt-hard",
+                &valid_d1.decision_id,
+                &valid_d1.decision_digest,
+                2,
+                "v1",
+                -124_000,
+                "2026-12-30",
+                "2027-01-01",
+                &dir_id,
+                &art_id,
+                &party_id,
+                "p7",
+            )?,
+            NOW_MS + 6,
+        )
+        .err()
+        .ok_or("HARD_CLOSED MGMT must refuse RSBU AdmitOriginalPeriod")?;
+        assert_eq!(rsbu_mgmt_hard_err.problem.status, 409);
         assert_eq!(
-            digest_err.code.as_str(),
-            "aifina.ledger.date_decision_digest_mismatch"
+            rsbu_mgmt_hard_err.problem.code,
+            "aifina.ledger.period_closed"
         );
+        assert_eq!(count_rows(conn, "fin_journal_entry", &org, "")?, 0);
+        assert_eq!(count_rows(conn, "fin_late_doc_posting_link", &org, "")?, 0);
         drop(tx);
     }
     Ok(())
