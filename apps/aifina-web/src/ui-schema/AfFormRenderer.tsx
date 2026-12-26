@@ -119,10 +119,11 @@ export const MoneyInput = defineComponent((props: {
 export const AfFormRenderer = defineComponent((props:{
   route?:string; schema:UiSchemaV2; transport:FormTransport; initialFilters?:Filters|undefined;
   documentId?:string|undefined; instanceId?:string|undefined; rowId?:string|undefined; required?:boolean|undefined;
+  readOnly?:boolean|undefined;
 }) => {
   const [selectionRef,setSelection]=state({filters:props.initialFilters,epoch:0});
   return () => {
-  const {schema,transport,initialFilters,route,documentId,instanceId,rowId,required}=props;
+  const {schema,transport,initialFilters,route,documentId,instanceId,rowId,required,readOnly}=props;
   validateUiSchemaCatalog(schema);
   const selection=selectionRef.value;
   function render(node:UiNodeBase & {
@@ -132,7 +133,7 @@ export const AfFormRenderer = defineComponent((props:{
   }):import('vue').VNode {
     if(node.component==='AfWebViewSlot') return <AfWebViewSlot key={JSON.stringify([schema.revisionId,node.id,node.extensionId,node.resourceUri])}
       node={node} proxyOrigin={import.meta.env.VITE_STUDIO_SANDBOX_ORIGIN}/>;
-    if(node.component==='AfField' && node.readOnly===true)
+    if(node.component==='AfField' && (node.readOnly===true || readOnly===true))
       return <div key={node.id} data-af-component={node.component} role="textbox"
         aria-label={node.label ?? node.id} aria-readonly="true">{node.label ?? node.id}</div>;
     if(node.component==='AfField' && node.fieldKind==='money') return <MoneyInput key={node.id} node={node}
@@ -152,7 +153,7 @@ export const AfFormRenderer = defineComponent((props:{
             value={k==='start'||k==='end'?initialFilters?.period[k]:initialFilters?.[k]}/></label>)}
         <button>Apply filters</button>
       </form>
-      {selection.filters && node.queryRef==='reports.card' && <AfDataGrid key={selection.epoch} columns={node.columns ?? []}
+      {selection.filters && (node.queryRef==='reports.card' || (readOnly===true && node.queryRef==='sibling.invoice.grid_window')) && <AfDataGrid key={selection.epoch} columns={node.columns ?? []}
         epoch={selection.epoch} filters={selection.filters} transport={transport}/>}
     </section>;
     return <div key={node.id} data-af-component={node.component}>{node.label}{node.title}
@@ -162,4 +163,4 @@ export const AfFormRenderer = defineComponent((props:{
   const form=<>{schema.title && <h1>{schema.title}</h1>}{render(schema.root)}</>;
   return route ? <main data-route={route}>{form}</main> : form;
   };
-}, {props:['schema','transport','initialFilters','route','documentId','instanceId','rowId','required']});
+}, {props:['schema','transport','initialFilters','route','documentId','instanceId','rowId','required','readOnly']});

@@ -190,6 +190,10 @@ export interface UiSchemaV2 {
   readonly root: UiNodeBase & { readonly component: 'AfPage' };
 }
 
+export const F1_CONTRACT_VERSION = 'v1' as const;
+export const F1_UI_SCHEMA_VERSION = 'aifina.ui/v2' as const;
+export const F1_MAX_PAGE_LIMIT = 50;
+
 export const SIBLING_INVOICE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
   'invoiceId',
   'number',
@@ -211,6 +215,25 @@ export const SIBLING_INVOICE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'pdf',
 ]);
 
+export const F1_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
+  'command',
+  'commands',
+  'edit',
+  'mutation',
+  'mutations',
+  'patch',
+  'changes',
+  'draft',
+  'draftid',
+  'formsessionid',
+  'sessionid',
+  'manualmemo',
+  'ledger.manual_memo',
+  'operations',
+  'op',
+  'action',
+]);
+
 export interface SiblingInvoiceScreenV2 {
   readonly schema: 'aifina.ui/v2';
   readonly catalogVersion: 'aifina.ui/v2';
@@ -220,6 +243,51 @@ export interface SiblingInvoiceScreenV2 {
   readonly revision: string;
   readonly fields: readonly string[];
   readonly allowedActions: readonly string[];
+}
+
+export function assertNoF1ForbiddenPayload(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoF1ForbiddenPayload(item);
+    return;
+  }
+  if (typeof value !== 'object' || value === null) return;
+  for (const [k, v] of Object.entries(value)) {
+    if (F1_FORBIDDEN_KEYS.has(k.toLowerCase())) {
+      throw new Error(`FORBIDDEN_F1_KEY:${k}`);
+    }
+    if (k === 'schemaId' && v === 'ledger.manual_memo') {
+      throw new Error('FORBIDDEN_F1_MANUAL_MEMO');
+    }
+    assertNoF1ForbiddenPayload(v);
+  }
+}
+
+export function validateSiblingInvoiceScreenV2(raw: unknown): SiblingInvoiceScreenV2 {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  assertNoF1ForbiddenPayload(raw);
+  const rec = raw as Record<string, unknown>;
+  if (rec['schema'] !== F1_UI_SCHEMA_VERSION || rec['catalogVersion'] !== F1_UI_SCHEMA_VERSION) {
+    throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  const fields = rec['fields'];
+  const actions = rec['allowedActions'];
+  if (!Array.isArray(fields) || !fields.every((f) => typeof f === 'string' && SIBLING_INVOICE_ALLOWED_FIELDS.has(f))) {
+    throw new Error('FORBIDDEN_INVOICE_FIELD');
+  }
+  if (!Array.isArray(actions) || !actions.every((a) => typeof a === 'string' && SIBLING_INVOICE_READ_ACTIONS.has(a))) {
+    throw new Error('FORBIDDEN_WRITE_ACTION');
+  }
+  return rec as unknown as SiblingInvoiceScreenV2;
+}
+
+export function validateF1UiSchemaV2(schema: UiSchemaV2): void {
+  validateUiSchemaCatalog(schema);
+  if (schema.schemaId === 'ledger.manual_memo' || schema.entityRef === 'ledger.manual_memo') {
+    throw new Error('FORBIDDEN_F1_MANUAL_MEMO');
+  }
+  assertNoF1ForbiddenPayload(schema);
 }
 
 export function validateUiSchemaCatalog(schema: UiSchemaV2): void {
@@ -288,19 +356,8 @@ export class AifinaApiClient {
     if (!res.ok) {
       throw new Error(`SIBLING_INVOICE_SCHEMA_FAILED:${res.status}`);
     }
-    const raw = (await res.json()) as Record<string, unknown>;
-    if (raw['schema'] !== 'aifina.ui/v2' || raw['catalogVersion'] !== 'aifina.ui/v2') {
-      throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
-    }
-    const fields = raw['fields'];
-    const actions = raw['allowedActions'];
-    if (!Array.isArray(fields) || !fields.every((f) => typeof f === 'string' && SIBLING_INVOICE_ALLOWED_FIELDS.has(f))) {
-      throw new Error('FORBIDDEN_INVOICE_FIELD');
-    }
-    if (!Array.isArray(actions) || !actions.every((a) => typeof a === 'string' && SIBLING_INVOICE_READ_ACTIONS.has(a))) {
-      throw new Error('FORBIDDEN_WRITE_ACTION');
-    }
-    return raw as unknown as SiblingInvoiceScreenV2;
+    const raw = (await res.json()) as unknown;
+    return validateSiblingInvoiceScreenV2(raw);
   }
 
   async dispatchCommand<TResp>(

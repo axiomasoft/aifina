@@ -1,8 +1,25 @@
-import {AifinaApiClient, formatMoneyDto, parseMoneyDto, type MoneyDto} from '../transport/apiClient';
+import {
+  AifinaApiClient,
+  F1_CONTRACT_VERSION,
+  F1_MAX_PAGE_LIMIT,
+  F1_UI_SCHEMA_VERSION,
+  formatMoneyDto,
+  parseMoneyDto,
+  type MoneyDto,
+  type SiblingInvoiceScreenV2,
+} from '../transport/apiClient';
+import {
+  reconcileF1ReadContext,
+  type F1HostGateway,
+  type F1InvoiceFormPreview,
+  type F1InvoiceGridWindowPage,
+  type F1InvoiceRow,
+} from '../transport/f1HostGateway';
 
 type FormFields = Readonly<Record<string, unknown>>;
 type Invoice = {invoiceId: string; number: string; kind: string; status: string;
-  totalGross: MoneyDto; vat: MoneyDto; paid: MoneyDto; vaulterRef: string | null; sbpQrPayload?: string | null};
+  totalGross: MoneyDto; vat: MoneyDto; paid: MoneyDto; balance?: MoneyDto; date?: string; revision?: string;
+  vaulterRef: string | null; sbpQrPayload?: string | null};
 type Register = {data: {dealUuid: string; orgId: string; invoices: Invoice[]}; meta: {nextCursor: string | null}};
 const issued = new Set(['POSTED', 'PAID', 'PARTIAL']);
 const route = '/app/accounting/invoices';
@@ -19,22 +36,41 @@ export class DealInvoices extends HTMLElement {
   readonly #list = document.createElement('ul');
   readonly #notice = document.createElement('output');
   readonly #create = button('Выставить счёт', () => void this.issue());
+  readonly #retry = button('Повторить', () => void this.refresh());
+  readonly #preview = document.createElement('section');
   #provider: (() => Promise<string>) | undefined;
+  #hostGateway: F1HostGateway | undefined;
+  #abort: AbortController | undefined;
+  #screen: SiblingInvoiceScreenV2 | undefined;
+  #lastWindow: F1InvoiceGridWindowPage | undefined;
+  #snapshot = '';
+  #role = '';
+  #selectedPreview: F1InvoiceFormPreview | undefined;
   #generation = 0;
   #read = 0;
   #org = '';
   #admitted = false;
   #busy = false;
+  #loading = false;
   #rows = new Map<string, Invoice>();
+  #f1Rows = new Map<string, F1InvoiceRow>();
   #pending: {fields: FormFields; key: string} | undefined;
   #created = new Set<string>();
   /** The host opens the Rust-managed document form and returns its confirmed fields. */
   confirmInvoice?: (dealUuid: string) => Promise<FormFields | null>;
+  get hostGateway() { return this.#hostGateway; }
+  set hostGateway(gw: F1HostGateway | undefined) {
+    this.#hostGateway = gw;
+    this.reset();
+  }
   get getSiblingToken() { return this.#provider; }
   set getSiblingToken(fn: (() => Promise<string>) | undefined) {
     this.#provider = fn;
     this.reset();
   }
+  get isLoading() { return this.#loading; }
+  get snapshot() { return this.#snapshot; }
+  get selectedPreview() { return this.#selectedPreview; }
   get dealUuid() { return this.getAttribute('deal-uuid') ?? ''; }
   set dealUuid(id: string) { this.setAttribute('deal-uuid', id); }
   get currencyCode() { return this.getAttribute('currency-code') ?? 'RUB'; }
@@ -53,20 +89,45 @@ export class DealInvoices extends HTMLElement {
     style.replaceSync(':host{display:block;color:var(--ax-text,currentColor);font:inherit}ul{padding-inline-start:1.3em}li{margin-block:.5em}button,a{color:var(--ax-accent,LinkText);margin-inline-end:.65em}output{display:block}');
     this.#root.adoptedStyleSheets = [style];
     this.#notice.setAttribute('aria-live','polite');
-    this.#root.append(this.#list, this.#create, button('В бухгалтерию', () => this.navigate(route)), this.#notice);
+    this.#retry.hidden = true;
+    this.#retry.dataset.retry = 'true';
+    this.#preview.dataset.preview = 'true';
+    this.#preview.hidden = true;
+    this.#root.append(this.#list, this.#preview, this.#create, button('В бухгалтерию', () => this.navigate(route)), this.#retry, this.#notice);
   }
   connectedCallback() { this.reset(); }
-  disconnectedCallback() { this.reset(); }
+  disconnectedCallback() { this.reset(false); }
   attributeChangedCallback() { this.reset(); }
+  private cancelInFlight() {
+    this.#abort?.abort();
+    this.#abort = undefined;
+    this.#loading = false;
+    this.removeAttribute('aria-busy');
+  }
   private reset(load = true) {
     ++this.#generation;
-    if (load) this.#org = '';
+    this.cancelInFlight();
+    if (load) {
+      this.#org = '';
+      this.#role = '';
+      this.#snapshot = '';
+      this.#screen = undefined;
+      this.#lastWindow = undefined;
+    }
+    this.#selectedPreview = undefined;
+    this.#preview.replaceChildren();
+    this.#preview.hidden = true;
     this.#admitted = false; this.#busy = false; this.#pending = undefined;
-    this.#created.clear(); this.#rows.clear(); this.#list.replaceChildren(); this.#notice.textContent = '';
+    this.#created.clear(); this.#rows.clear(); this.#f1Rows.clear();
+    this.#list.replaceChildren(); this.#notice.textContent = '';
+    this.#retry.hidden = true;
+    const isF1 = Boolean(this.#hostGateway);
+    this.#create.hidden = isF1;
     this.#create.disabled = true;
-    if (load && this.isConnected && this.dealUuid && this.#provider) void this.refresh();
+    if (load && this.isConnected && this.dealUuid && (this.#hostGateway || this.#provider)) void this.refresh();
   }
   private get client() {
+    if (this.#hostGateway) throw new Error('F1 host gateway mode forbids sibling token client');
     if (!this.#provider) throw new Error('Sibling token provider required');
     return new AifinaApiClient('', undefined, this.#provider);
   }
@@ -98,7 +159,173 @@ export class DealInvoices extends HTMLElement {
     this.#list.replaceChildren(...items);
     this.#notice.textContent = rows.size ? '' : 'Счетов пока нет';
   }
+
+  private renderF1Rows(rows: Map<string, F1InvoiceRow>) {
+    const items = Array.from(rows.values(), (r) => {
+      const item = document.createElement('li');
+      item.dataset.invoiceId = r.invoiceId;
+      item.dataset.revision = r.revision;
+      item.textContent = [
+        '№' + r.number,
+        r.date,
+        r.status,
+        formatMoneyDto(r.totalGross),
+        'Оплачено ' + formatMoneyDto(r.paid),
+        'Остаток ' + formatMoneyDto(r.balance),
+      ].join(' · ');
+      const openBtn = button('Открыть', () => void this.openInvoice(r.invoiceId, r.revision));
+      item.append(' ', openBtn);
+      return item;
+    });
+    this.#list.replaceChildren(...items);
+    this.#notice.textContent = rows.size ? '' : 'Счетов нет';
+  }
+
+  private showFailure(message: string) {
+    this.#admitted = false;
+    this.#rows.clear();
+    this.#f1Rows.clear();
+    this.#selectedPreview = undefined;
+    this.#preview.replaceChildren();
+    this.#preview.hidden = true;
+    this.#list.replaceChildren();
+    this.#create.disabled = true;
+    this.#retry.hidden = false;
+    this.#notice.textContent = message;
+  }
+
+  async openInvoice(invoiceId: string, expectedRevision?: string): Promise<F1InvoiceFormPreview | undefined> {
+    const gateway = this.#hostGateway;
+    if (!gateway || !this.#admitted || !this.#screen || !this.#lastWindow) return undefined;
+    this.cancelInFlight();
+    const controller = new AbortController();
+    this.#abort = controller;
+    const generation = this.#generation, read = ++this.#read;
+    const current = () => generation === this.#generation && read === this.#read && !controller.signal.aborted;
+    this.#loading = true;
+    this.setAttribute('aria-busy', 'true');
+    this.#retry.hidden = true;
+    try {
+      const preview = await gateway.formPreview(
+        {
+          dealUuid: this.dealUuid,
+          invoiceId,
+          version: F1_CONTRACT_VERSION,
+          snapshot: this.#snapshot,
+          ...(expectedRevision !== undefined ? { revision: expectedRevision } : {}),
+        },
+        controller.signal,
+      );
+      if (!current()) return undefined;
+      reconcileF1ReadContext({ screen: this.#screen, window: this.#lastWindow, preview });
+      if (preview.orgId !== this.#org || preview.role !== this.#role) {
+        this.showFailure('Область доступа изменилась. Повторите загрузку.');
+        return undefined;
+      }
+      this.#selectedPreview = preview;
+      const lines = [
+        preview.number !== undefined ? `Счёт №${preview.number}` : preview.invoiceId,
+        preview.date,
+        preview.status,
+        preview.totalGross ? formatMoneyDto(preview.totalGross) : undefined,
+        preview.balance ? 'Остаток ' + formatMoneyDto(preview.balance) : undefined,
+      ].filter(Boolean);
+      this.#preview.textContent = lines.join(' · ');
+      this.#preview.hidden = false;
+      this.#notice.textContent = '';
+      return preview;
+    } catch (error) {
+      if (current()) {
+        this.showFailure(error instanceof Error ? error.message : String(error));
+      }
+      return undefined;
+    } finally {
+      if (this.#abort === controller) {
+        this.#abort = undefined;
+        this.#loading = false;
+        this.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  private async refreshF1(gateway: F1HostGateway) {
+    this.cancelInFlight();
+    const controller = new AbortController();
+    this.#abort = controller;
+    const generation = this.#generation, read = ++this.#read;
+    const current = () => generation === this.#generation && read === this.#read && !controller.signal.aborted;
+    this.#loading = true;
+    this.setAttribute('aria-busy', 'true');
+    this.#retry.hidden = true;
+    this.#notice.textContent = 'Загрузка…';
+    try {
+      const screen = await gateway.getInvoiceScreen({ version: F1_UI_SCHEMA_VERSION }, controller.signal);
+      if (!current()) return;
+      const rows = new Map<string, F1InvoiceRow>();
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      let snapshot: string | undefined;
+      let lastWindow: F1InvoiceGridWindowPage | undefined;
+      do {
+        const page = await gateway.gridWindow(
+          {
+            dealUuid: this.dealUuid,
+            version: F1_CONTRACT_VERSION,
+            limit: F1_MAX_PAGE_LIMIT,
+            ...(snapshot !== undefined ? { snapshot } : {}),
+            ...(cursor !== null ? { cursor } : {}),
+          },
+          controller.signal,
+        );
+        if (!current()) return;
+        reconcileF1ReadContext({ screen, window: page });
+        if (snapshot !== undefined && page.snapshot !== snapshot) {
+          throw new Error('Версия снимка изменилась. Повторите загрузку.');
+        }
+        snapshot = page.snapshot;
+        lastWindow = page;
+        for (const row of page.rows) {
+          const prev = rows.get(row.invoiceId);
+          if (prev && prev.revision !== row.revision) {
+            throw new Error('Конфликт версий строки. Повторите загрузку.');
+          }
+          rows.set(row.invoiceId, row);
+        }
+        cursor = page.nextCursor;
+        if (cursor && seen.has(cursor)) {
+          throw new Error('Repeated invoice cursor');
+        }
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      if (!current()) return;
+      this.#screen = screen;
+      this.#lastWindow = lastWindow;
+      this.#org = screen.orgId;
+      this.#role = screen.role;
+      this.#snapshot = snapshot ?? '';
+      this.#f1Rows = rows;
+      this.#admitted = true;
+      this.#create.hidden = true;
+      this.#create.disabled = true;
+      this.renderF1Rows(rows);
+    } catch (error) {
+      if (current()) {
+        this.showFailure(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (this.#abort === controller) {
+        this.#abort = undefined;
+        this.#loading = false;
+        this.removeAttribute('aria-busy');
+      }
+    }
+  }
+
   async refresh() {
+    if (this.#hostGateway) {
+      await this.refreshF1(this.#hostGateway);
+      return;
+    }
     const generation = this.#generation, read = ++this.#read;
     const current = () => generation === this.#generation && read === this.#read;
     try {
@@ -139,7 +366,7 @@ export class DealInvoices extends HTMLElement {
   }
 
   private async issue() {
-    if (this.#busy || !this.#admitted) return;
+    if (this.#hostGateway || this.#busy || !this.#admitted) return;
     if (!this.confirmInvoice && !this.#pending) {
       this.navigate(route + '/new?dealUuid=' + encodeURIComponent(this.dealUuid)); return;
     }

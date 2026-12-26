@@ -3,6 +3,10 @@ import {parseWireJson} from "../money/wireMoney";
 import { AifinaApiClient, parseMoneyDto } from '../transport/apiClient';
 import {bff} from '../transport/bffClient';
 import {decimal, type Column} from './gridEditing';
+import type {
+  F1InvoiceFormPreviewRequest,
+  F1InvoiceGridWindowRequest,
+} from '../transport/f1HostGateway';
 
 export type Filters = {accountId: string; bookCode: string; currency: string; period: {start: string; end: string}};
 export type Cursor = {sortKey: string; ulid: string};
@@ -450,22 +454,25 @@ export function siblingFormTransport(client: AifinaApiClient): FormTransport {
   };
 }
 
-export type F1InvoiceGridWindowRequest = {
-  dealUuid: string;
-  snapshot?: string;
-  filter?: Partial<Record<'status' | 'number' | 'dateFrom' | 'dateTo' | 'currency', string | null>>;
-  sort?: { field: 'date' | 'number' | 'totalGross' | 'paid' | 'balance' | 'status'; dir: 'asc' | 'desc' };
-  cursor?: string;
-  limit?: number;
-};
-
-export type F1InvoiceFormPreviewRequest = {
-  dealUuid: string;
-  invoiceId: string;
-  snapshot?: string;
-  revision?: string;
-  fields?: readonly string[];
-};
+export {
+  createHostF1Gateway,
+  reconcileF1ReadContext,
+  validateF1DealInvoicesPage,
+  validateF1FormPreview,
+  validateF1GridWindowPage,
+  validateF1InvoiceDetail,
+  validateF1InvoiceRow,
+  F1HostGatewayError,
+  type F1DealInvoicesPage,
+  type F1HostGateway,
+  type F1HostGatewayOptions,
+  type F1InvoiceDetail,
+  type F1InvoiceFormPreview,
+  type F1InvoiceFormPreviewRequest,
+  type F1InvoiceGridWindowPage,
+  type F1InvoiceGridWindowRequest,
+  type F1InvoiceRow,
+} from '../transport/f1HostGateway';
 
 /** Read-only F1 delegated invoice transport targeting the closed sibling seams (zero edit/command methods). */
 export function siblingF1InvoiceTransport(client: AifinaApiClient): {
