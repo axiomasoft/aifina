@@ -52,6 +52,13 @@ import type {
   SellerReportReadRequest,
   SellerReportSummary,
 } from './warehouseSellers';
+import type {
+  HrOrdersListRequest,
+  HrOrdersListResponse,
+  HrPrepareOrderRequest,
+  HrPrepareOrderResult,
+  HrRereadOrderRequest,
+} from './hrOrders';
 import {
   parseMonthCloseRunsPayload,
   parseRunSubmitResponse,
@@ -220,6 +227,9 @@ export interface PersonaTransport {
   submitMonthCloseRun?(req:McRunRequestPayload,signal?:AbortSignal):Promise<McRunSubmitResponse>;
   lookupMonthCloseActionResult?(req:MonthCloseActionLookupRequest,signal?:AbortSignal):Promise<MonthCloseActionLookupResult>;
   listMonthCloseRuns?(req:MonthCloseRunsRequest,signal?:AbortSignal):Promise<readonly McRunRecord[]>;
+  listHrOrders?(req:HrOrdersListRequest,signal?:AbortSignal):Promise<HrOrdersListResponse>;
+  prepareHrOrder?(req:HrPrepareOrderRequest,signal?:AbortSignal):Promise<HrPrepareOrderResult>;
+  rereadHrOrder?(req:HrRereadOrderRequest,signal?:AbortSignal):Promise<HrPrepareOrderResult|null>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 

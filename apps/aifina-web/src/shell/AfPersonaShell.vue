@@ -155,6 +155,31 @@ import {
   type SellerReportSummary,
 } from './warehouseSellers';
 import {
+  HR_ORDERS_BASIS_DENIED_MESSAGE,
+  HR_ORDERS_DATE_DENIED_MESSAGE,
+  HR_ORDERS_FORBIDDEN_MESSAGE,
+  HR_ORDERS_MISSING_TARGET_MESSAGE,
+  HR_ORDERS_REVOKED_MESSAGE,
+  HR_ORDERS_ROUTE_REVOKED_MESSAGE,
+  HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
+  HrOrdersPanel,
+  HrPayrollRunsEntryCard,
+  createEmptyHrOrderDraft,
+  isValidDurationDaysMilli,
+  isValidEffectiveDate,
+  isValidPeriod,
+  makeHrOrderAttemptKey,
+  mergeHrOrders,
+  orderSummaryFromPrepareResult,
+  readHrOrdersRoute,
+  writeHrOrdersRoute,
+  type HrContractRef,
+  type HrOrderDraftState,
+  type HrOrderPanelMode,
+  type HrOrdersStatus,
+  type HrOrderSummary,
+} from './hrOrders';
+import {
   MONTH_CLOSE_EXPORT_REVOKED_MESSAGE,
   MONTH_CLOSE_FORBIDDEN_MESSAGE,
   MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
@@ -292,6 +317,10 @@ const SECTION_LABELS:Record<string,string>={
   sellers:'Площадки',
   statements:'Выписки',
   bank_statements:'Выписки',
+  hr_orders:'Кадровые документы',
+  timesheets:'Табели',
+  payroll_runs:'Расчёт зарплаты',
+  pii_cards:'Сотрудники',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
 const navSectionLabel=(key:string):string=>
@@ -1225,6 +1254,516 @@ function closeStockLotMoves(){
     });
   }
 }
+const hrOrdersStatus=ref<HrOrdersStatus>('idle');
+const hrOrdersPeriod=ref('2026-04');
+const hrSelectedEmployeeId=ref('');
+const hrSelectedContractId=ref('');
+const hrAvailableContracts=shallowRef<HrContractRef[]>([]);
+const hrOrderItems=shallowRef<HrOrderSummary[]>([]);
+const hrSelectedOrder=shallowRef<HrOrderSummary|null>(null);
+const hrPanelMode=ref<HrOrderPanelMode>('none');
+const hrOrderDraft=shallowRef<HrOrderDraftState>(createEmptyHrOrderDraft('2026-04'));
+const hrCanReadEmployee=ref(false);
+const hrCanManageOrder=ref(false);
+const hrCanAccessDate=ref(false);
+const hrPeriodResponsible=ref('');
+const hrOrdersComplete=ref(false);
+const hrOrdersNextCursor=ref<string|null>(null);
+const hrOrdersSnapshotLabel=ref('');
+const hrOrdersError=ref('');
+const hrOrdersSupportRef=ref('');
+const hrOrdersNotice=ref('');
+const hrFocusTarget=ref('');
+const hrLastOpenerOrderId=ref('');
+let hrOrdersRequestSeq=0;
+let hrPrepareRequestSeq=0;
+let hrOrdersAbort:AbortController|null=null;
+let hrPrepareAbort:AbortController|null=null;
+function setHrFocusTarget(target:string){
+  hrFocusTarget.value='';
+  void nextTick(()=>{
+    hrFocusTarget.value=target;
+  });
+}
+function resetHrOrdersState(clearUrl=false){
+  hrOrdersAbort?.abort();
+  hrOrdersAbort=null;
+  hrPrepareAbort?.abort();
+  hrPrepareAbort=null;
+  hrOrdersRequestSeq++;
+  hrPrepareRequestSeq++;
+  hrOrdersStatus.value='idle';
+  hrSelectedEmployeeId.value='';
+  hrSelectedContractId.value='';
+  hrAvailableContracts.value=[];
+  hrOrderItems.value=[];
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='none';
+  hrOrderDraft.value=createEmptyHrOrderDraft(hrOrdersPeriod.value||'2026-04');
+  hrCanReadEmployee.value=false;
+  hrCanManageOrder.value=false;
+  hrCanAccessDate.value=false;
+  hrPeriodResponsible.value='';
+  hrOrdersComplete.value=false;
+  hrOrdersNextCursor.value=null;
+  hrOrdersSnapshotLabel.value='';
+  hrOrdersError.value='';
+  hrOrdersSupportRef.value='';
+  hrOrdersNotice.value='';
+  hrFocusTarget.value='';
+  hrLastOpenerOrderId.value='';
+  if(clearUrl)writeHrOrdersRoute({section:'',period:'',employeeId:'',contractId:'',orderId:''},'replace');
+}
+function hasPendingHrDraft():boolean {
+  const s=hrOrderDraft.value.status;
+  return s==='submitting'||s==='unknown_outcome'||s==='reconciling';
+}
+function clearHrOrdersViewDataOnly(){
+  hrOrdersAbort?.abort();
+  hrOrdersAbort=null;
+  hrOrdersRequestSeq++;
+  hrOrderItems.value=[];
+  hrSelectedOrder.value=null;
+  if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+  hrOrdersComplete.value=false;
+  hrOrdersNextCursor.value=null;
+}
+function normalizeHrPeriod():string {
+  const fromRoute=readHrOrdersRoute().period;
+  if(fromRoute && isValidPeriod(fromRoute))return fromRoute;
+  if(hrOrdersPeriod.value && isValidPeriod(hrOrdersPeriod.value))return hrOrdersPeriod.value;
+  const fromActive=activePeriod.value.slice(0,7);
+  if(isValidPeriod(fromActive))return fromActive;
+  return '2026-04';
+}
+async function loadHrOrders(opts:{cursor?:string;requestedOrderId?:string;preservePanel?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  if(!active.value.navSections?.includes('hr_orders'))return;
+  if(!props.api.listHrOrders){
+    hrOrdersStatus.value='unconfigured';
+    hrOrderItems.value=[];
+    hrAvailableContracts.value=[];
+    hrSelectedOrder.value=null;
+    hrPanelMode.value='none';
+    hrCanReadEmployee.value=false;
+    hrCanManageOrder.value=false;
+    hrCanAccessDate.value=false;
+    hrPeriodResponsible.value='';
+    hrOrdersComplete.value=false;
+    hrOrdersNextCursor.value=null;
+    hrOrdersSnapshotLabel.value='';
+    hrOrdersError.value='';
+    hrOrdersSupportRef.value='';
+    hrOrdersNotice.value='';
+    return;
+  }
+  hrOrdersAbort?.abort();
+  const controller=new AbortController();
+  hrOrdersAbort=controller;
+  const reqSeq=++hrOrdersRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const period=normalizeHrPeriod();
+  hrOrdersPeriod.value=period;
+  const emp=hrSelectedEmployeeId.value;
+  const contract=hrSelectedContractId.value;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  hrOrdersStatus.value=isAppend?'loading_more':'loading';
+  hrOrdersError.value='';
+  hrOrdersSupportRef.value='';
+  if(!isAppend){
+    hrOrdersNotice.value='';
+    if(!opts.preservePanel && !hasPendingHrDraft()){
+      hrSelectedOrder.value=null;
+      if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+    }
+  }
+  try{
+    const resp=await props.api.listHrOrders(
+      {
+        orgId:org,
+        period,
+        ...(emp?{employeeId:emp}:{}),
+        ...(contract?{contractId:contract}:{}),
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:20,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrOrdersRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetHrOrdersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrCanReadEmployee.value=resp.canReadEmployee;
+    hrCanManageOrder.value=resp.canManageOrder;
+    hrCanAccessDate.value=resp.canAccessDate;
+    hrPeriodResponsible.value=resp.periodResponsible??'';
+    hrOrdersSnapshotLabel.value=resp.snapshotLabel??'';
+    if(!resp.canReadEmployee){
+      clearHrOrdersViewDataOnly();
+      hrOrdersStatus.value='forbidden';
+      hrOrdersError.value=HR_ORDERS_FORBIDDEN_MESSAGE;
+      return;
+    }
+    if(resp.availableContracts){
+      hrAvailableContracts.value=[...resp.availableContracts];
+    }
+    const merged=isAppend?mergeHrOrders(hrOrderItems.value,resp.items):[...resp.items];
+    hrOrderItems.value=merged;
+    hrOrdersComplete.value=resp.complete;
+    hrOrdersNextCursor.value=resp.nextCursor??null;
+    const filtered=contract?merged.filter(i=>i.contractId===contract):merged;
+    hrOrdersStatus.value=filtered.length===0?'empty':'ok';
+    const wantOrder=opts.requestedOrderId??'';
+    if(wantOrder){
+      const match=merged.find(i=>i.orderId===wantOrder && (!contract || i.contractId===contract));
+      if(match){
+        hrSelectedOrder.value=match;
+        hrLastOpenerOrderId.value=match.orderId;
+        hrPanelMode.value='detail';
+        setHrFocusTarget('detail_close');
+      } else if(resp.complete){
+        hrSelectedOrder.value=null;
+        if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+        hrOrdersNotice.value=HR_ORDERS_MISSING_TARGET_MESSAGE;
+        writeHrOrdersRoute({orderId:''},'replace');
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrOrdersRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const status=isHttp?e.status:0;
+    clearHrOrdersViewDataOnly();
+    hrOrdersSupportRef.value=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(status===401||status===403){
+      hrCanReadEmployee.value=false;
+      hrCanManageOrder.value=false;
+      hrOrdersStatus.value='forbidden';
+      hrOrdersError.value=HR_ORDERS_FORBIDDEN_MESSAGE;
+    } else {
+      hrOrdersStatus.value='error';
+      hrOrdersError.value='Не удалось загрузить кадровые документы. Повторите чтение.';
+    }
+  }
+}
+function selectHrContract(employeeId:string,contractId:string){
+  hrSelectedEmployeeId.value=employeeId;
+  hrSelectedContractId.value=contractId;
+  hrSelectedOrder.value=null;
+  if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+  if(!hasPendingHrDraft()){
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      employeeId,
+      contractId,
+    };
+  }
+  writeHrOrdersRoute({
+    section:'hr_orders',
+    period:hrOrdersPeriod.value,
+    employeeId,
+    contractId,
+    orderId:'',
+  },'push');
+  void loadHrOrders({preservePanel:hasPendingHrDraft()});
+}
+function openHrOrderDetail(orderId:string){
+  const order=hrOrderItems.value.find(i=>i.orderId===orderId);
+  if(!order||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  hrSelectedOrder.value=order;
+  hrLastOpenerOrderId.value=order.orderId;
+  hrPanelMode.value='detail';
+  hrOrdersNotice.value='';
+  writeHrOrdersRoute({
+    section:'hr_orders',
+    period:hrOrdersPeriod.value,
+    employeeId:hrSelectedEmployeeId.value||order.employeeId,
+    contractId:hrSelectedContractId.value||order.contractId,
+    orderId:order.orderId,
+  },'push');
+  setHrFocusTarget('detail_close');
+}
+function closeHrOrderDetail(){
+  const prevId=hrSelectedOrder.value?.orderId||hrLastOpenerOrderId.value;
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='none';
+  writeHrOrdersRoute({section:'hr_orders',orderId:''},'replace');
+  setHrFocusTarget(prevId?`order:${prevId}`:'new_order');
+}
+function returnToHrOrderDateAndContract(){
+  const order=hrSelectedOrder.value;
+  if(!order)return;
+  if(!hasPendingHrDraft()){
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      employeeId:order.employeeId,
+      contractId:order.contractId,
+      effectiveDate:order.effectiveDate,
+      postingPeriod:order.postingPeriod,
+      durationDaysMilli:order.durationDaysMilli,
+    };
+  }
+  hrSelectedEmployeeId.value=order.employeeId;
+  hrSelectedContractId.value=order.contractId;
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='prepare';
+  writeHrOrdersRoute({
+    section:'hr_orders',
+    period:order.postingPeriod||hrOrdersPeriod.value,
+    employeeId:order.employeeId,
+    contractId:order.contractId,
+    orderId:'',
+  },'replace');
+  setHrFocusTarget('prepare_date');
+}
+function openHrOrderPrepare(){
+  if(hrOrdersStatus.value==='unconfigured'||hrOrdersStatus.value==='forbidden'||!hrCanReadEmployee.value||!hrCanManageOrder.value)return;
+  if(!hasPendingHrDraft()){
+    const contract=hrSelectedContractId.value||hrOrderDraft.value.contractId;
+    const emp=hrSelectedEmployeeId.value||hrOrderDraft.value.employeeId;
+    const fallback=hrAvailableContracts.value.find(c=>c.contractId===contract)||hrAvailableContracts.value[0];
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      employeeId:emp||fallback?.employeeId||'',
+      contractId:contract||fallback?.contractId||'',
+      postingPeriod:hrOrdersPeriod.value||'2026-04',
+      status:hrOrderDraft.value.status==='saved'?'idle':hrOrderDraft.value.status,
+      error:'',
+      supportRef:'',
+      result:hrOrderDraft.value.status==='saved'?null:hrOrderDraft.value.result,
+    };
+  }
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='prepare';
+  setHrFocusTarget('prepare_date');
+}
+function handleHrSelectEmployeeStep(){
+  openHrOrderPrepare();
+}
+function updateHrOrderDraft(patch:Partial<HrOrderDraftState>){
+  if(hasPendingHrDraft())return;
+  hrOrderDraft.value={
+    ...hrOrderDraft.value,
+    ...patch,
+    ...(patch.status===undefined && hrOrderDraft.value.status==='saved'?{status:'idle',result:null}:{}),
+  };
+}
+function closeHrOrderPrepare(){
+  hrPanelMode.value='none';
+  setHrFocusTarget('new_order');
+}
+async function submitHrOrderPrepare(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  if(hasPendingHrDraft())return;
+  if(!props.api.prepareHrOrder||!hrCanReadEmployee.value||!hrCanManageOrder.value)return;
+  if(!hrCanAccessDate.value){
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'date_denied',
+      error:HR_ORDERS_DATE_DENIED_MESSAGE,
+      periodResponsible:hrPeriodResponsible.value,
+    };
+    return;
+  }
+  const d=hrOrderDraft.value;
+  if(!d.contractId||!isValidEffectiveDate(d.effectiveDate)||!isValidPeriod(d.postingPeriod)||!isValidDurationDaysMilli(d.durationDaysMilli)){
+    return;
+  }
+  const attemptKey=d.attemptKey||makeHrOrderAttemptKey();
+  hrPrepareAbort?.abort();
+  const controller=new AbortController();
+  hrPrepareAbort=controller;
+  const reqSeq=++hrPrepareRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  hrOrderDraft.value={
+    ...d,
+    attemptKey,
+    status:'submitting',
+    error:'',
+    supportRef:'',
+    periodResponsible:'',
+    result:null,
+  };
+  try{
+    const res=await props.api.prepareHrOrder(
+      {
+        orgId:org,
+        employeeId:d.employeeId,
+        contractId:d.contractId,
+        orderKind:d.orderKind||'LATE_ABSENCE',
+        effectiveDate:d.effectiveDate.trim(),
+        postingPeriod:d.postingPeriod.trim(),
+        durationDaysMilli:d.durationDaysMilli.trim(),
+        note:d.note.trim(),
+        attemptKey,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(org && res.orgId && res.orgId!==org){
+      resetHrOrdersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(res.basisAllowed===false){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'basis_denied',
+        error:HR_ORDERS_BASIS_DENIED_MESSAGE,
+        periodResponsible:res.periodResponsible||hrPeriodResponsible.value,
+        result:null,
+      };
+      return;
+    }
+    if(res.dateAllowed===false){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'date_denied',
+        error:HR_ORDERS_DATE_DENIED_MESSAGE,
+        periodResponsible:res.periodResponsible||hrPeriodResponsible.value,
+        result:null,
+      };
+      return;
+    }
+    hrOrderItems.value=mergeHrOrders(hrOrderItems.value,[orderSummaryFromPrepareResult(res)]);
+    hrOrdersStatus.value='ok';
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'saved',
+      attemptKey:res.attemptKey||attemptKey,
+      receiptRef:res.receiptRef??'',
+      error:'',
+      supportRef:'',
+      periodResponsible:'',
+      result:res,
+    };
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const supportRef=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'forbidden',
+        error:HR_ORDERS_FORBIDDEN_MESSAGE,
+        supportRef,
+        periodResponsible:hrPeriodResponsible.value,
+        result:null,
+      };
+      return;
+    }
+    if(isNetworkFailure(e)){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'unknown_outcome',
+        error:HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
+        supportRef,
+      };
+      return;
+    }
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'error',
+      error:'Не удалось сохранить черновик приказа.',
+      supportRef,
+    };
+  }
+}
+async function rereadHrPendingOrder(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  const d=hrOrderDraft.value;
+  if(!d.attemptKey||!props.api.rereadHrOrder)return;
+  hrPrepareAbort?.abort();
+  const controller=new AbortController();
+  hrPrepareAbort=controller;
+  const reqSeq=++hrPrepareRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  hrOrderDraft.value={
+    ...d,
+    status:'reconciling',
+    error:'',
+    supportRef:'',
+  };
+  try{
+    const res=await props.api.rereadHrOrder(
+      {
+        orgId:org,
+        attemptKey:d.attemptKey,
+        ...(d.employeeId?{employeeId:d.employeeId}:{}),
+        ...(d.contractId?{contractId:d.contractId}:{}),
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(!res){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'unknown_outcome',
+        error:'Приказ пока не найден при повторном чтении. Повторная запись остаётся заблокированной.',
+      };
+      return;
+    }
+    if(org && res.orgId && res.orgId!==org){
+      resetHrOrdersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrOrderItems.value=mergeHrOrders(hrOrderItems.value,[orderSummaryFromPrepareResult(res)]);
+    hrOrdersStatus.value='ok';
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'saved',
+      receiptRef:res.receiptRef??'',
+      error:'',
+      supportRef:'',
+      periodResponsible:res.periodResponsible??'',
+      result:res,
+    };
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const supportRef=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'unknown_outcome',
+      error:HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
+      supportRef,
+    };
+  }
+}
+function openHrOrdersFromPayrollRuns(){
+  navigate('hr_orders');
+}
 const wmsSellerStatus=ref<SellerReportStatus>('idle');
 const wmsCabinetId=ref('');
 const wmsAllowedCabinets=shallowRef<{id:string;label:string}[]>([]);
@@ -1992,6 +2531,7 @@ function lockProtectedView(
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetHrOrdersState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
     reset(false);
@@ -2151,6 +2691,7 @@ function clearRoleContextUrlParams(clearPeriod=true){
   writeInstanceAdminRoute({pkgId:'',instId:''},'replace');
   writeWarehouseStockRoute({directionId:'',warehouseId:'',lotId:''},'replace');
   writeWarehouseSellersRoute({cabinetId:'',reportId:'',view:''},'replace');
+  writeHrOrdersRoute({period:'',employeeId:'',contractId:'',orderId:''},'replace');
   writeDetailRoute({day:'',detail:''},'replace');
   writeCashDayRoute({
     asOfDay:'',
@@ -4001,6 +4542,29 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       }
     }
   }
+  if(active.value?.role==='hr_payroll'){
+    const hRoute=readHrOrdersRoute();
+    const allowed=active.value.navSections??[];
+    if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
+      resetHrOrdersState(false);
+      const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+      writeHrOrdersRoute({section:fallback,period:'',employeeId:'',contractId:'',orderId:''},'replace');
+    } else if(hRoute.section && allowed.includes(hRoute.section)){
+      section.value=hRoute.section;
+      if(hRoute.section==='hr_orders'){
+        if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
+        hrSelectedEmployeeId.value=hRoute.employeeId;
+        hrSelectedContractId.value=hRoute.contractId;
+        setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
+        void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
+      } else if(!hasPendingHrDraft()){
+        hrPanelMode.value='none';
+        hrSelectedOrder.value=null;
+      }
+    }
+  }
   if(active.value?.role==='owner'){
       const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
       if(scrollAndFocus(heading))return;
@@ -4551,6 +5115,7 @@ function reset(clearOrgState=false) {
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetHrOrdersState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
     clearApprovalState(true);
@@ -4812,6 +5377,32 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
+      }
+    }
+    if(d.role==='hr_payroll'){
+      const hRoute=readHrOrdersRoute();
+      const allowed=d.navSections??[];
+      if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
+        resetHrOrdersState(false);
+        const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+        section.value=fallback;
+        routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+        writeHrOrdersRoute({section:fallback,period:'',employeeId:'',contractId:'',orderId:''},'replace');
+      } else {
+        const targetSection=hRoute.section && allowed.includes(hRoute.section)
+          ? hRoute.section
+          : (allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??''));
+        section.value=targetSection;
+        if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
+        hrSelectedEmployeeId.value=hRoute.employeeId;
+        hrSelectedContractId.value=hRoute.contractId;
+        if(targetSection==='hr_orders'){
+          setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
+          void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
+        } else if(!hasPendingHrDraft()){
+          hrPanelMode.value='none';
+          hrSelectedOrder.value=null;
+        }
       }
     }
     if(d.navSections?.includes('close')){
@@ -5710,6 +6301,29 @@ function onPopState(event?:PopStateEvent){
       resetWarehouseSellersState(false);
     }
   }
+  if(active.value?.role==='hr_payroll'){
+    const hRoute=readHrOrdersRoute();
+    const allowed=active.value.navSections??[];
+    if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
+      resetHrOrdersState(false);
+      const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+      writeHrOrdersRoute({section:fallback,period:'',employeeId:'',contractId:'',orderId:''},'replace');
+    } else {
+      const targetSection=hRoute.section && allowed.includes(hRoute.section)
+        ? hRoute.section
+        : (allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??''));
+      section.value=targetSection;
+      if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
+      hrSelectedEmployeeId.value=hRoute.employeeId;
+      hrSelectedContractId.value=hRoute.contractId;
+      if(targetSection==='hr_orders'){
+        setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
+        void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
+      }
+    }
+  }
   if(active.value?.navSections?.includes('close')){
     const mcRoute=readMonthCloseRoute();
     if(mcRoute.section==='close'){
@@ -5917,6 +6531,29 @@ function navigate(name:string) {
     }
     resetWarehouseStockState(false);
     resetWarehouseSellersState(false);
+  }
+  if(active.value?.role==='hr_payroll'){
+    if(name==='hr_orders'){
+      if(!active.value.navSections?.includes('hr_orders')){
+        routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+        return;
+      }
+      writeHrOrdersRoute({
+        section:'hr_orders',
+        period:hrOrdersPeriod.value,
+        ...(hrSelectedEmployeeId.value?{employeeId:hrSelectedEmployeeId.value}:{}),
+        ...(hrSelectedContractId.value?{contractId:hrSelectedContractId.value}:{}),
+        orderId:'',
+      },'push');
+      setHrFocusTarget('heading');
+      void loadHrOrders({preservePanel:hasPendingHrDraft()});
+      return;
+    }
+    writeHrOrdersRoute({section:name,orderId:''},'push');
+    if(!hasPendingHrDraft()){
+      hrPanelMode.value='none';
+      hrSelectedOrder.value=null;
+    }
   }
   if(name==='close' && active.value?.navSections?.includes('close')){
     if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
@@ -6555,6 +7192,48 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-choose-cabinet="()=>void loadSellerReports({resetSelected:false})"
           :on-reload="()=>void loadSellerReports({resetSelected:false})"
           :on-close-report="closeSellerReport"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
+        <HrPayrollRunsEntryCard
+          v-else-if="page && active?.role==='hr_payroll' && section==='payroll_runs'"
+          :period="hrOrdersPeriod"
+          :can-open-hr-orders="Boolean(active?.navSections?.includes('hr_orders'))"
+          :on-open-hr-orders="openHrOrdersFromPayrollRuns"
+        />
+        <HrOrdersPanel
+          v-else-if="page && active?.role==='hr_payroll' && section==='hr_orders'"
+          :status="hrOrdersStatus"
+          :period="hrOrdersPeriod"
+          :selected-employee-id="hrSelectedEmployeeId"
+          :selected-contract-id="hrSelectedContractId"
+          :available-contracts="hrAvailableContracts"
+          :items="hrOrderItems"
+          :selected-order="hrSelectedOrder"
+          :panel-mode="hrPanelMode"
+          :draft="hrOrderDraft"
+          :can-read-employee="hrCanReadEmployee"
+          :can-manage-order="hrCanManageOrder"
+          :can-access-date="hrCanAccessDate"
+          :period-responsible="hrPeriodResponsible"
+          :complete="hrOrdersComplete"
+          :next-cursor="hrOrdersNextCursor"
+          :snapshot-label="hrOrdersSnapshotLabel"
+          :error="hrOrdersError"
+          :support-ref="hrOrdersSupportRef"
+          :notice="hrOrdersNotice"
+          :focus-target="hrFocusTarget"
+          :on-select-contract="selectHrContract"
+          :on-open-order="openHrOrderDetail"
+          :on-close-detail="closeHrOrderDetail"
+          :on-return-to-date-and-contract="returnToHrOrderDateAndContract"
+          :on-open-prepare="openHrOrderPrepare"
+          :on-select-employee-step="handleHrSelectEmployeeStep"
+          :on-update-draft="updateHrOrderDraft"
+          :on-submit-prepare="()=>void submitHrOrderPrepare()"
+          :on-reread-pending="()=>void rereadHrPendingOrder()"
+          :on-close-prepare="closeHrOrderPrepare"
+          :on-load-more="()=>hrOrdersNextCursor && void loadHrOrders({cursor:hrOrdersNextCursor,preservePanel:true})"
+          :on-reload="()=>void loadHrOrders({preservePanel:hasPendingHrDraft()})"
           :on-open-help="()=>{helpOpen=true;}"
         />
         <MonthCloseReadinessPanel
