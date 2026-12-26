@@ -11,6 +11,7 @@ use aifina_core::{
     ActorId, ActorKind, CommandReceiptId, CurrencyCode, JournalEntryId, OrgId, PrefixedUlid,
     SessionId, TenantCtx, TenantId, WireMoney,
 };
+use aifina_ledger::adapters::month_close::MonthCloseQuery;
 use aifina_ledger::domain::coa::BookScope;
 use aifina_ledger::domain::month_close::CloseRunStatus;
 use aifina_ledger::domain::month_close::consent::{
@@ -25,11 +26,11 @@ use aifina_ledger::domain::month_close::readiness::{
 use aifina_ledger::ports::month_close::CloseRunOutcomeKind;
 use aifina_schema_gen::{DualDbDdlCompiler, baseline_table_specs, month_close_history_tables};
 use aifina_store_sqlite::adapters::month_close::history::{
-    ConfirmedAttemptReceiptInput, load_history_by_intent_key, load_history_by_run_id,
-    record_confirmed_attempt_receipt,
+    ConfirmedAttemptReceiptInput, LateDocPostingLinkInput, load_history_by_intent_key,
+    load_history_by_run_id, record_confirmed_attempt_receipt, record_late_doc_posting_link,
 };
 use aifina_store_sqlite::adapters::month_close::{
-    apply_month_close_history_migration, apply_month_close_migration,
+    apply_month_close_history_migration, apply_month_close_migration, query as month_close_query,
 };
 use aifina_store_sqlite::adapters::{journal, settlement};
 use aifina_store_sqlite::rusqlite::{Connection, params};
@@ -678,6 +679,91 @@ async fn z167_file_upgrade_interrupt_retry_reopen_and_legacy_isolation() -> Res 
             ..
         } if pred == &m1
     ));
+
+    // Second-amount replay (examples/month.md#L3): plan 12_000_000, actual 13_500_000 (+1_500_000).
+    let m1_alt = ulid("mcr", 302)?;
+    let cmd1_alt = build_confirmation(
+        "C1-alt",
+        &org_a,
+        &actor_a,
+        "p7",
+        None,
+        &r1.snapshot_digest,
+        FP_2,
+        "v2",
+        12_000_000,
+        13_500_000,
+    );
+    let rec1_alt = build_receipt_v2(
+        &cmd1_alt,
+        "rcp-m1-alt",
+        &m1_alt,
+        None,
+        CloseRunStatus::Succeeded,
+        CloseRunOutcomeKind::ExecutedFresh,
+        vec![entry_id(2)],
+        0,
+    )?;
+    let mut cmd_stale_alt = cmd1_alt.clone();
+    cmd_stale_alt.intent_key = "C1-alt-stale".to_owned();
+    cmd_stale_alt.expected_predecessor_run_id = Some(m1_alt.clone());
+    let stale_alt_err = validate_close_confirmation(
+        &cmd_stale_alt,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m1_alt),
+        None,
+        Some(&rec1_alt),
+    )
+    .expect_err("second-amount stale confirmation carrying r1 against live r2 must fail");
+    assert_eq!(stale_alt_err.status, 409);
+    assert_eq!(stale_alt_err.code, "aifina.ledger.readiness_stale");
+
+    let mut cmd_fresh_alt = cmd_stale_alt;
+    cmd_fresh_alt.intent_key = "C1-alt-fresh".to_owned();
+    cmd_fresh_alt.readiness_snapshot_digest = r2.snapshot_digest.clone();
+    let fresh_alt_dec = validate_close_confirmation(
+        &cmd_fresh_alt,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m1_alt),
+        None,
+        Some(&rec1_alt),
+    )
+    .expect("second-amount fresh confirmation with r2 must proceed to ExecuteNew");
+    assert!(matches!(
+        fresh_alt_dec,
+        CloseAdmissionDecision::ExecuteNew {
+            predecessor_run_id: Some(ref pred),
+            ..
+        } if pred == &m1_alt
+    ));
+
+    let mut legacy_alt = rec1_alt;
+    legacy_alt.origin_confirmed = false;
+    legacy_alt.readiness_snapshot_digest = None;
+    let mut cmd_legacy_alt_replay = cmd1_alt;
+    cmd_legacy_alt_replay.readiness_snapshot_digest = r2.snapshot_digest.clone();
+    let legacy_alt_err = validate_close_confirmation(
+        &cmd_legacy_alt_replay,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m1_alt),
+        Some(&legacy_alt),
+        Some(&legacy_alt),
+    )
+    .expect_err("second-amount replay against legacy v1 origin must fail closed");
+    assert_eq!(legacy_alt_err.status, 409);
+    assert_eq!(legacy_alt_err.code, "aifina.ledger.legacy_origin_unknown");
     Ok(())
 }
 
@@ -1216,6 +1302,227 @@ async fn z164_interrupted_c2_predecessor_guards_replay_and_old_reader() -> Res {
     assert_eq!(stale_err.status, 409);
     assert_eq!(stale_err.code, "aifina.ledger.predecessor_mismatch");
 
+    // Second-amount Z164 cycle on 2027-02 (plan 12_000_000, actual 13_500_000, variance +1_500_000,
+    // revenue 1_150_000 -> 1_405_500, delta 255_500) verifying rollback, replay, tamper, stale
+    // competitor, and dual reader isolation after reopen.
+    let m1_b = ulid("mcr", 411)?;
+    let m2_b = ulid("mcr", 412)?;
+    let e_sale_b = entry_id(20);
+    let e_m1_b = entry_id(21);
+    let e_m2_b = entry_id(22);
+    {
+        let tx = host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        insert_run(
+            conn,
+            &m1_b,
+            &org_a,
+            "RSBU",
+            "2027-02",
+            FP_1,
+            None,
+            PRECHECK_PASS_JCS,
+            ALL_STAGES_JCS,
+            "SUCCEEDED",
+            3_000,
+        )?;
+        record_confirmed_attempt_receipt(
+            conn,
+            &ctx_a,
+            &ConfirmedAttemptReceiptInput {
+                id: &ulid("mch", 411)?,
+                close_run_id: &m1_b,
+                book_code: "RSBU",
+                posting_period: "2027-02",
+                is_year_reformation: false,
+                intent_key: "C1-alt",
+                body_digest: SHA_A,
+                composite_input_digest: SHA_B,
+                financial_fingerprint: FP_1,
+                actor_id: &actor_a.to_string(),
+                permission_epoch: 1,
+                policy_version: "p7",
+                period_lock_epoch: 1,
+                superseded_run_id: None,
+                budget_version: "v2",
+                currency_code: "RUB",
+                budget_plan_minor: 12_000_000,
+                budget_actual_minor: 13_500_000,
+                readiness_snapshot_digest: SHA_C,
+                warning_acks_jcs: None,
+                source_versions_jcs: r#"{"budget":"v2"}"#,
+                emitted_entry_ids_jcs: &format!(r#"["{e_m1_b}"]"#),
+                reversed_entry_ids_jcs: "[]",
+                osv_snapshot_jcs: r#"{"revenue":"1150000"}"#,
+                outcome_kind: "EXECUTED_FRESH",
+                receipt_jcs: r#"{"run":"M1-alt"}"#,
+                recorded_at_ms: 3_100,
+            },
+        )?;
+        tx.commit()?;
+    }
+    let t_rb_alt = Instant::now();
+    {
+        let tx = host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        conn.execute(
+            "UPDATE fin_month_close_run SET status='SUPERSEDED' WHERE org_id=?1 AND id=?2 AND status='SUCCEEDED'",
+            params![org_a.as_str(), m1_b.as_str()],
+        )?;
+        insert_run(
+            conn,
+            &m2_b,
+            &org_a,
+            "RSBU",
+            "2027-02",
+            FP_2,
+            Some(&m1_b),
+            "{}",
+            "[]",
+            "RUNNING",
+            4_000,
+        )?;
+        drop(tx);
+    }
+    let c2_alt_rb_secs = t_rb_alt.elapsed().as_secs_f64();
+    eprintln!("J06c Z164 (alt) interrupted C2 rollback time: {c2_alt_rb_secs:.6}s");
+    {
+        let tx = host.begin_immediate_write().await?;
+        let conn = tx.conn()?;
+        let m1_b_row = load_history_by_run_id(conn, &ctx_a, &m1_b)?.ok_or("missing m1_b")?;
+        assert_eq!(m1_b_row.status, "SUCCEEDED");
+        assert!(load_history_by_run_id(conn, &ctx_a, &m2_b)?.is_none());
+
+        conn.execute(
+            "UPDATE fin_month_close_run SET status='SUPERSEDED' WHERE org_id=?1 AND id=?2 AND status='SUCCEEDED'",
+            params![org_a.as_str(), m1_b.as_str()],
+        )?;
+        insert_run(
+            conn,
+            &m2_b,
+            &org_a,
+            "RSBU",
+            "2027-02",
+            FP_2,
+            Some(&m1_b),
+            PRECHECK_PASS_JCS,
+            ALL_STAGES_JCS,
+            "SUCCEEDED",
+            4_000,
+        )?;
+        record_confirmed_attempt_receipt(
+            conn,
+            &ctx_a,
+            &ConfirmedAttemptReceiptInput {
+                id: &ulid("mch", 412)?,
+                close_run_id: &m2_b,
+                book_code: "RSBU",
+                posting_period: "2027-02",
+                is_year_reformation: false,
+                intent_key: "C2-alt",
+                body_digest: SHA_D,
+                composite_input_digest: SHA_C,
+                financial_fingerprint: FP_2,
+                actor_id: &actor_a.to_string(),
+                permission_epoch: 1,
+                policy_version: "p7",
+                period_lock_epoch: 2,
+                superseded_run_id: Some(&m1_b),
+                budget_version: "v2",
+                currency_code: "RUB",
+                budget_plan_minor: 12_000_000,
+                budget_actual_minor: 13_500_000,
+                readiness_snapshot_digest: SHA_D,
+                warning_acks_jcs: None,
+                source_versions_jcs: r#"{"budget":"v2","shift":"S2"}"#,
+                emitted_entry_ids_jcs: &format!(r#"["{e_m2_b}"]"#),
+                reversed_entry_ids_jcs: &format!(r#"["{e_m1_b}"]"#),
+                osv_snapshot_jcs: r#"{"revenue":"1405500"}"#,
+                outcome_kind: "SUPERSEDED_AND_REEXECUTED",
+                receipt_jcs: r#"{"run":"M2-alt","delta":"255500"}"#,
+                recorded_at_ms: 4_100,
+            },
+        )?;
+        tx.commit()?;
+    }
+    verify_supersede_entry_sets(
+        std::slice::from_ref(&e_m1_b),
+        std::slice::from_ref(&e_m1_b),
+        std::slice::from_ref(&e_m2_b),
+        std::slice::from_ref(&e_sale_b),
+    )?;
+    let cmd_c2_alt = build_confirmation(
+        "C2-alt",
+        &org_a,
+        &actor_a,
+        "p7",
+        Some(m1_b.clone()),
+        &r2.snapshot_digest,
+        FP_2,
+        "v2",
+        12_000_000,
+        13_500_000,
+    );
+    let rec_c2_alt = build_receipt_v2(
+        &cmd_c2_alt,
+        "rcp-m2-alt",
+        &m2_b,
+        Some(m1_b.clone()),
+        CloseRunStatus::Succeeded,
+        CloseRunOutcomeKind::SupersededAndReexecuted,
+        vec![e_m2_b],
+        1,
+    )?;
+    let replay_alt = validate_close_confirmation(
+        &cmd_c2_alt,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m2_b),
+        Some(&rec_c2_alt),
+        Some(&rec_c2_alt),
+    )?;
+    assert!(
+        matches!(replay_alt, CloseAdmissionDecision::ReplayStoredReceipt { receipt } if receipt.replayed_without_new_run)
+    );
+    let mut tampered_alt = cmd_c2_alt.clone();
+    tampered_alt.budget.actual_amount = WireMoney::new(13_500_001, CurrencyCode::RUB);
+    let tamper_alt_err = validate_close_confirmation(
+        &tampered_alt,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m2_b),
+        Some(&rec_c2_alt),
+        Some(&rec_c2_alt),
+    )
+    .expect_err("second-amount tampered C2 body must fail");
+    assert_eq!(tamper_alt_err.status, 409);
+    assert_eq!(tamper_alt_err.code, "aifina.idempotency.payload_mismatch");
+    let mut stale_alt_comp = cmd_c2_alt;
+    stale_alt_comp.intent_key = "C2-alt-competitor".to_owned();
+    let stale_alt_comp_err = validate_close_confirmation(
+        &stale_alt_comp,
+        &r2,
+        org_a.as_str(),
+        &actor_a.to_string(),
+        "p7",
+        perms,
+        Some(&m2_b),
+        None,
+        Some(&rec_c2_alt),
+    )
+    .expect_err("second-amount competitor citing superseded m1_b must fail");
+    assert_eq!(stale_alt_comp_err.status, 409);
+    assert_eq!(
+        stale_alt_comp_err.code,
+        "aifina.ledger.predecessor_mismatch"
+    );
+
     // Reopen file and confirm old reader (`MonthCloseQuery::Runs`) + new history view both work.
     drop(host);
     let host = open_host(&path)?;
@@ -1233,9 +1540,79 @@ async fn z164_interrupted_c2_predecessor_guards_replay_and_old_reader() -> Res {
         assert_eq!(m2_after.superseded_run_id.as_deref(), Some(m1.as_str()));
         assert_eq!(m2_after.budget_variance_minor, Some(-4_000_000));
 
-        // Cross-org: Org B cannot read Org A's C2 receipt or runs.
+        let m1_b_after = load_history_by_run_id(conn, &ctx_a, &m1_b)
+            .map_err(|e| be(e.to_string()))?
+            .ok_or_else(|| be("missing m1_b".into()))?;
+        let m2_b_after = load_history_by_intent_key(conn, &ctx_a, "C2-alt")
+            .map_err(|e| be(e.to_string()))?
+            .ok_or_else(|| be("missing C2-alt".into()))?;
+        assert_eq!(m1_b_after.status, "SUPERSEDED");
+        assert_eq!(m1_b_after.budget_variance_minor, Some(1_500_000));
+        assert_eq!(m2_b_after.status, "SUCCEEDED");
+        assert_eq!(m2_b_after.superseded_run_id.as_deref(), Some(m1_b.as_str()));
+        assert_eq!(m2_b_after.budget_variance_minor, Some(1_500_000));
+
+        // Real adapter reader `MonthCloseQuery::Runs` returns both superseded & active runs
+        // for Org A and zero foreign runs for Org B on both periods.
+        for (period, exp_sup, exp_act, exp_var) in [
+            ("2026-12", m1.as_str(), m2.as_str(), "-4000000"),
+            ("2027-02", m1_b.as_str(), m2_b.as_str(), "1500000"),
+        ] {
+            let runs_val = month_close_query(
+                conn,
+                &ctx_a,
+                MonthCloseQuery::Runs {
+                    book_code: BookScope::Rsbu,
+                    posting_period: period.to_owned(),
+                },
+            )
+            .map_err(|e| be(e.to_string()))?;
+            let runs = runs_val["runs"]
+                .as_array()
+                .ok_or_else(|| be("missing runs array".into()))?;
+            let sup_item = runs
+                .iter()
+                .find(|r| r["id"] == exp_sup)
+                .ok_or_else(|| be(format!("missing superseded {exp_sup} in {period}")))?;
+            assert_eq!(sup_item["status"], "SUPERSEDED");
+            let act_item = runs
+                .iter()
+                .find(|r| r["id"] == exp_act)
+                .ok_or_else(|| be(format!("missing active {exp_act} in {period}")))?;
+            assert_eq!(act_item["status"], "SUCCEEDED");
+            assert_eq!(act_item["budgetVariance"]["minor"], exp_var);
+            assert_eq!(act_item["budgetVariance"]["currency"], "RUB");
+            let active_in_reader = runs.iter().filter(|r| r["status"] == "SUCCEEDED").count();
+            assert_eq!(active_in_reader, 1);
+
+            let runs_b_val = month_close_query(
+                conn,
+                &ctx_b,
+                MonthCloseQuery::Runs {
+                    book_code: BookScope::Rsbu,
+                    posting_period: period.to_owned(),
+                },
+            )
+            .map_err(|e| be(e.to_string()))?;
+            let runs_b = runs_b_val["runs"]
+                .as_array()
+                .ok_or_else(|| be("missing Org B runs array".into()))?;
+            assert!(
+                !runs_b
+                    .iter()
+                    .any(|r| r["id"] == exp_sup || r["id"] == exp_act),
+                "Org B must not see Org A's runs via MonthCloseQuery::Runs in {period}"
+            );
+        }
+
+        // Cross-org: Org B cannot read Org A's C2/C2-alt receipts or runs.
         assert!(
             load_history_by_intent_key(conn, &ctx_b, "C2")
+                .map_err(|e| be(e.to_string()))?
+                .is_none()
+        );
+        assert!(
+            load_history_by_intent_key(conn, &ctx_b, "C2-alt")
                 .map_err(|e| be(e.to_string()))?
                 .is_none()
         );
@@ -1265,8 +1642,14 @@ async fn z164_interrupted_c2_predecessor_guards_replay_and_old_reader() -> Res {
         assert_eq!(active_count, 1, "exactly one active SUCCEEDED run M2");
         let org_b_runs_cnt: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM fin_month_close_run WHERE org_id=?1 AND id IN (?2,?3)",
-                params![org_b.as_str(), m1.as_str(), m2.as_str()],
+                "SELECT COUNT(*) FROM fin_month_close_run WHERE org_id=?1 AND id IN (?2,?3,?4,?5)",
+                params![
+                    org_b.as_str(),
+                    m1.as_str(),
+                    m2.as_str(),
+                    m1_b.as_str(),
+                    m2_b.as_str()
+                ],
                 |r| r.get(0),
             )
             .map_err(|e| be(e.to_string()))?;
@@ -1286,6 +1669,8 @@ async fn z162_d1_decision_and_late_doc_posting_link_guards() -> Res {
 
     let org_a = org_id(12);
     let org_b = org_id(22);
+    let ctx_a = tenant_ctx(&org_a, TENANT_A, ActorId::from_parts(26, 0, 1))?;
+    let ctx_b = tenant_ctx(&org_b, TENANT_B, ActorId::from_parts(26, 0, 2))?;
     let host = setup_base_db(&path, &org_a, &org_b).await?;
 
     let doc_1 = ulid("doc", 701)?;
@@ -1536,6 +1921,186 @@ async fn z162_d1_decision_and_late_doc_posting_link_guards() -> Res {
     )?;
     assert_eq!(links_a, 1);
     assert_eq!(links_b, 0);
+
+    // Second-amount Z162 replay (shift-S2, 255_500 / -255_500) exercising the real
+    // `record_late_doc_posting_link` adapter helper: fresh insert, idempotent replay,
+    // body digest tamper 409, amount mismatch 409, cross-org 409, and WORM protection.
+    let doc_2 = ulid("doc", 702)?;
+    let d1_ok_v2 = ulid("drf", 703)?;
+    let ent_2 = entry_id(702);
+    let pg_2 = ent_2.clone();
+    let lid_3 = PrefixedUlid::generate("jrn")?;
+    let lid_4 = PrefixedUlid::generate("jrn")?;
+    let corr_2 = PrefixedUlid::generate("jcr")?;
+    let payload_2 = serde_json::json!({
+        "id": ent_2.as_str(),
+        "identities": [{
+            "id": ent_2.as_str(),
+            "lineIds": [lid_3.as_str(), lid_4.as_str()],
+            "pairIds": [corr_2.as_str()],
+            "analyticSlices": [slice_hex, slice_hex],
+            "reversal": serde_json::Value::Null,
+        }],
+        "posting": {
+            "taxPeriodNu": serde_json::Value::Null,
+            "vatPeriod": serde_json::Value::Null,
+            "vatSheetKind": serde_json::Value::Null,
+            "functionalCurrency": "RUB",
+            "reconBridgeCode": "SCOPE_MGMT_ONLY",
+            "documentId": doc_2.as_str(),
+            "occurredOn": "2026-12-30",
+            "docSignedOn": "2026-12-30",
+            "edoReceivedOn": serde_json::Value::Null,
+            "economicDate": "2026-12-30",
+            "entries": [{
+                "bookCode": "MGMT",
+                "occurredOn": "2026-12-30",
+                "lines": [
+                    {
+                        "leg": {
+                            "accountVersionId": dver.as_str(),
+                            "side": "debit",
+                            "amount": { "currency": "RUB", "minor": "255500" },
+                            "baseAmount": { "currency": "RUB", "minor": "255500" },
+                            "hotSlots": {}
+                        },
+                        "nuAmount": { "currency": "RUB", "minor": "0" },
+                        "qtyMicro": "0"
+                    },
+                    {
+                        "leg": {
+                            "accountVersionId": cver.as_str(),
+                            "side": "credit",
+                            "amount": { "currency": "RUB", "minor": "255500" },
+                            "baseAmount": { "currency": "RUB", "minor": "255500" },
+                            "hotSlots": {}
+                        },
+                        "nuAmount": { "currency": "RUB", "minor": "0" },
+                        "qtyMicro": "0"
+                    }
+                ],
+                "pairs": [{
+                    "debitLineNo": 1,
+                    "creditLineNo": 2,
+                    "baseAmount": { "currency": "RUB", "minor": "255500" },
+                    "nuAmount": { "currency": "RUB", "minor": "0" }
+                }]
+            }]
+        }
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO fin_posting_group(id,org_id,created_at,entry_id,sequence,effective_date,payload,source_document_id,recon_bridge_code,is_sensitive_entry,direction_id) \
+         VALUES(?1,?2,1,?3,2,'2026-12-30',?4,?5,'SCOPE_MGMT_ONLY',0,NULL)",
+        params![pg_2.as_str(), org_a.as_str(), ent_2.as_str(), payload_2, doc_2.as_str()],
+    )?;
+    conn.execute(
+        "INSERT INTO fin_journal_entry(id,org_id,created_at,seal_entry_id,posting_group_id,sequence,book_code,occurred_on,economic_date,doc_signed_on,posting_period,posted_at,description,entry_kind,is_red_storno,posted_by,functional_currency,recon_bridge_code,request_hash,group_count,exact_emissions,is_sensitive_entry,direction_id,document_id) \
+         VALUES(?1,?2,1,?1,?3,2,'MGMT','2026-12-30','2026-12-30','2026-12-30','2026-12',2,'late shift S2','regular',0,'usr_01','RUB','SCOPE_MGMT_ONLY',?4,1,'[\"MGMT\"]',0,NULL,?5)",
+        params![ent_2.as_str(), org_a.as_str(), pg_2.as_str(), FP_2, doc_2.as_str()],
+    )?;
+    for (line_no, (lid, ver, side)) in [
+        (1_i64, (&lid_3, &dver, "debit")),
+        (2_i64, (&lid_4, &cver, "credit")),
+    ] {
+        conn.execute(
+            "INSERT INTO fin_journal_line(id,org_id,created_at,entry_id,book_code,line_no,side,account_version_id,amount_minor,currency,base_amount_minor,qty_micro,is_red_storno,is_sensitive_entry,nu_amount_minor,recon_bridge_code,analytic_slice_blake3) \
+             VALUES(?1,?2,1,?3,'MGMT',?4,?5,?6,255500,'RUB',255500,0,0,0,0,'SCOPE_MGMT_ONLY',?7)",
+            params![lid.as_str(), org_a.as_str(), ent_2.as_str(), line_no, side, ver.as_str(), slice_hex],
+        )?;
+    }
+    conn.execute(
+        "INSERT INTO fin_journal_corr_pair(id,org_id,entry_id,book_code,debit_line_no,credit_line_no,debit_account_ver_id,credit_account_ver_id,base_amount_minor,nu_amount_minor,is_sensitive_entry,direction_id) \
+         VALUES(?1,?2,?3,'MGMT',1,2,?4,?5,255500,0,0,NULL)",
+        params![corr_2.as_str(), org_a.as_str(), ent_2.as_str(), dver.as_str(), cver.as_str()],
+    )?;
+    conn.execute(
+        "INSERT INTO fin_entry_seal(org_id,entry_id,sealed_at,sealed_by) VALUES(?1,?2,2,'usr_01')",
+        params![org_a.as_str(), ent_2.as_str()],
+    )?;
+    conn.execute(
+        "INSERT INTO fin_late_doc_date_decision \
+         (id,org_id,book_code,document_id,external_part_key,economic_date,received_on,selected_date,\
+          target_period,schema_version,intent_key,body_digest,actor_id,policy_version,reason,\
+          expected_period_epoch,expected_document_version,currency_code,amount_minor,resolution,\
+          reopen_approval_id,decision_digest,decided_at_ms) \
+         VALUES (?1,?2,'MGMT',?3,'shift-S2','2026-12-30','2027-01-03','2026-12-30',\
+                 '2026-12',2,'D1-ok-v2',?4,'chief','p7','late shift S2 verified',1,'v2','RUB',-255500,\
+                 'admit_original_period',NULL,?5,1002)",
+        params![d1_ok_v2.as_str(), org_a.as_str(), doc_2.as_str(), SHA_A, SHA_D],
+    )?;
+
+    let ent_2_ulid = PrefixedUlid::parse(ent_2.as_str())?;
+    let pg_2_ulid = PrefixedUlid::parse(pg_2.as_str())?;
+    let link_2_id = ulid("mcl", 12)?;
+    let link_2_input = LateDocPostingLinkInput {
+        id: &link_2_id,
+        book_code: "MGMT",
+        document_id: &doc_2,
+        external_part_key: "shift-S2",
+        decision_id: &d1_ok_v2,
+        decision_digest: SHA_D,
+        posting_intent_key: "P-ok-v2",
+        body_digest: SHA_A,
+        entry_id: &ent_2_ulid,
+        posting_group_id: &pg_2_ulid,
+        target_period: "2026-12",
+        close_run_id: None,
+        origin: "shift_import",
+        recon_bridge_code: "SCOPE_MGMT_ONLY",
+        currency_code: "RUB",
+        net_amount_minor: -255_500,
+        nu_amount_minor: 0,
+        pack_sha256: FP_2,
+        rule_snapshot_hash: FP_2,
+        posted_at_ms: 2_002,
+    };
+
+    // Wrong amount (-250_000 vs -255_500) -> 409 ERR_LATE_AMOUNT_MISMATCH.
+    let mut bad_amt = link_2_input.clone();
+    bad_amt.posting_intent_key = "P-bad-amt-v2";
+    bad_amt.net_amount_minor = -250_000;
+    let bad_amt_err = record_late_doc_posting_link(conn, &ctx_a, &bad_amt)
+        .expect_err("second-amount mismatch must fail");
+    assert_eq!(bad_amt_err.status, 409);
+    assert!(bad_amt_err.detail.contains("ERR_LATE_AMOUNT_MISMATCH"));
+
+    // Cross-org link under ctx_b -> 409 ERR_LATE_DECISION_SCOPE_MISMATCH.
+    let mut xorg_link = link_2_input.clone();
+    xorg_link.posting_intent_key = "P-xorg-v2";
+    let xorg_err = record_late_doc_posting_link(conn, &ctx_b, &xorg_link)
+        .expect_err("second-amount cross-org link must fail");
+    assert_eq!(xorg_err.status, 409);
+    assert!(xorg_err.detail.contains("ERR_LATE_DECISION_SCOPE_MISMATCH"));
+
+    // Fresh insert -> (link_2_id, false); idempotent replay -> (link_2_id, true).
+    let (inserted_id, replayed_first) = record_late_doc_posting_link(conn, &ctx_a, &link_2_input)?;
+    assert_eq!(inserted_id, link_2_id);
+    assert!(!replayed_first);
+    let (replayed_id, replayed_second) = record_late_doc_posting_link(conn, &ctx_a, &link_2_input)?;
+    assert_eq!(replayed_id, link_2_id);
+    assert!(replayed_second);
+
+    // Same posting_intent_key with tampered body_digest -> 409 payload_mismatch.
+    let mut tampered_link = link_2_input;
+    tampered_link.body_digest = SHA_C;
+    let tamper_link_err = record_late_doc_posting_link(conn, &ctx_a, &tampered_link)
+        .expect_err("second-amount tampered posting link body must fail");
+    assert_eq!(tamper_link_err.status, 409);
+    assert_eq!(tamper_link_err.code, "aifina.idempotency.payload_mismatch");
+
+    let links_a_after: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fin_late_doc_posting_link WHERE org_id=?1",
+        params![org_a.as_str()],
+        |r| r.get(0),
+    )?;
+    let links_b_after: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fin_late_doc_posting_link WHERE org_id=?1",
+        params![org_b.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(links_a_after, 2);
+    assert_eq!(links_b_after, 0);
 
     // WORM on D1 decision and posting link.
     assert!(
