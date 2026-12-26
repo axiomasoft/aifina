@@ -23,8 +23,8 @@ use aifina_store_pg::{
     adapters::month_close::{
         apply_month_close_history_migration, apply_month_close_migration,
         history::{
-            ConfirmedAttemptReceiptInput, load_history_by_intent_key, load_history_by_run_id,
-            record_confirmed_attempt_receipt,
+            ConfirmedAttemptReceiptInput, LateDocPostingLinkInput, load_history_by_intent_key,
+            load_history_by_run_id, record_confirmed_attempt_receipt, record_late_doc_posting_link,
         },
     },
     begin_read_tx, begin_write_tx,
@@ -661,6 +661,116 @@ async fn z161_z164_predecessor_isolation_interrupted_supersede_and_retry() -> Re
     assert_eq!(c2_hist.status, "SUCCEEDED");
     assert_eq!(c2_hist.superseded_run_id.as_deref(), Some(m1.as_str()));
     rtx.commit().await?;
+
+    // Z161 second-amount replay (2027-01, budget v2: plan 12_000_000, actual 13_500_000, variance +1_500_000).
+    let m3 = ulid("mcr", 304)?;
+    let r3 = ulid("mch", 304)?;
+    let r3_dup = ulid("mch", 305)?;
+    insert_legacy_run(
+        &admin,
+        &m3,
+        &org_a,
+        "RSBU",
+        "2027-01",
+        FP_2,
+        None,
+        "SUCCEEDED",
+        50_000,
+    )
+    .await?;
+    let mut wtx_v2 = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    record_confirmed_attempt_receipt(
+        wtx_v2.conn(),
+        &ctx_a,
+        &ConfirmedAttemptReceiptInput {
+            id: &r3,
+            close_run_id: &m3,
+            book_code: "RSBU",
+            posting_period: "2027-01",
+            is_year_reformation: false,
+            intent_key: "C1-jan-2027-v2",
+            body_digest: SHA_B,
+            composite_input_digest: SHA_D,
+            financial_fingerprint: FP_2,
+            actor_id: &actor_a,
+            permission_epoch: 1,
+            policy_version: "p8",
+            period_lock_epoch: 4,
+            superseded_run_id: None,
+            budget_version: "v2",
+            currency_code: "RUB",
+            budget_plan_minor: 12_000_000,
+            budget_actual_minor: 13_500_000,
+            readiness_snapshot_digest: SHA_A,
+            warning_acks_jcs: None,
+            source_versions_jcs: r#"{"budget":"v2","policy":"p8"}"#,
+            emitted_entry_ids_jcs: "[]",
+            reversed_entry_ids_jcs: "[]",
+            osv_snapshot_jcs: "{}",
+            outcome_kind: "EXECUTED_FRESH",
+            receipt_jcs: r#"{"ok":true,"period":"2027-01"}"#,
+            recorded_at_ms: 50_500,
+        },
+    )
+    .await?;
+    wtx_v2.commit().await?;
+
+    // Duplicate intent_key for second amount is rejected.
+    let mut wtx_v2_dup = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    let dup_v2_err = record_confirmed_attempt_receipt(
+        wtx_v2_dup.conn(),
+        &ctx_a,
+        &ConfirmedAttemptReceiptInput {
+            id: &r3_dup,
+            close_run_id: &m_other_period,
+            book_code: "RSBU",
+            posting_period: "2026-11",
+            is_year_reformation: false,
+            intent_key: "C1-jan-2027-v2",
+            body_digest: SHA_B,
+            composite_input_digest: SHA_D,
+            financial_fingerprint: FP_1,
+            actor_id: &actor_a,
+            permission_epoch: 1,
+            policy_version: "p8",
+            period_lock_epoch: 4,
+            superseded_run_id: None,
+            budget_version: "v2",
+            currency_code: "RUB",
+            budget_plan_minor: 12_000_000,
+            budget_actual_minor: 13_500_000,
+            readiness_snapshot_digest: SHA_A,
+            warning_acks_jcs: None,
+            source_versions_jcs: "{}",
+            emitted_entry_ids_jcs: "[]",
+            reversed_entry_ids_jcs: "[]",
+            osv_snapshot_jcs: "{}",
+            outcome_kind: "EXECUTED_FRESH",
+            receipt_jcs: "{}",
+            recorded_at_ms: 50_600,
+        },
+    )
+    .await;
+    assert!(dup_v2_err.is_err(), "duplicate v2 intent_key must fail");
+    wtx_v2_dup.rollback().await?;
+
+    let mut rtx_v2 = begin_read_tx(&runtime, &prologue(&ctx_a)).await?;
+    let v2_hist = load_history_by_intent_key(rtx_v2.conn(), &ctx_a, "C1-jan-2027-v2")
+        .await?
+        .ok_or("missing jan 2027 v2 receipt")?;
+    assert_eq!(v2_hist.budget_version.as_deref(), Some("v2"));
+    assert_eq!(v2_hist.budget_variance_minor, Some(1_500_000));
+    assert_eq!(v2_hist.status, "SUCCEEDED");
+    rtx_v2.commit().await?;
+
+    let mut rtx_b_v2 = begin_read_tx(&runtime, &prologue(&ctx_b)).await?;
+    assert!(
+        load_history_by_intent_key(rtx_b_v2.conn(), &ctx_b, "C1-jan-2027-v2")
+            .await?
+            .is_none(),
+        "Org B must not see Org A's v2 receipt"
+    );
+    rtx_b_v2.commit().await?;
     Ok(())
 }
 
@@ -892,5 +1002,127 @@ async fn z162_d1_decision_and_posting_link_guards_under_rls() -> Res {
         "duplicate external_part_key posting link must fail"
     );
     wtx_dup.rollback().await?;
+
+    // Z162 second-amount replay (shift-S2: net 255_500, nu 250_000) via record_late_doc_posting_link.
+    let doc_id_2 = ulid("doc", 502)?;
+    let d2_id = ulid("drf", 503)?;
+    let je_id_2 = ulid("jel", 502)?;
+    let pg_id_2 = ulid("pgr", 502)?;
+    let link_id_2 = ulid("mcl", 503)?;
+    let mut seed_tx_2 = admin.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *seed_tx_2)
+        .await?;
+    sqlx::query(
+        "INSERT INTO public.fin_journal_entry \
+         (id,org_id,created_at,seal_entry_id,book_code,occurred_on,posting_period,posted_at,\
+          description,entry_kind,is_red_storno,posted_by,functional_currency,posting_group_id) \
+         VALUES ($1,$2,51000,$1,'RSBU','2026-12-31','2026-12',51000,\
+                 'shift S2','standard',FALSE,$3,'RUB',$4)",
+    )
+    .bind(je_id_2.as_str())
+    .bind(org_a.as_str())
+    .bind(&actor_a)
+    .bind(pg_id_2.as_str())
+    .execute(&mut *seed_tx_2)
+    .await?;
+    seed_tx_2.commit().await?;
+
+    let mut wtx_d2 = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    sqlx::query(
+        "INSERT INTO public.fin_late_doc_date_decision \
+         (id,org_id,book_code,document_id,external_part_key,economic_date,received_on,selected_date,\
+          target_period,schema_version,intent_key,body_digest,actor_id,policy_version,reason,\
+          expected_period_epoch,expected_document_version,currency_code,amount_minor,resolution,\
+          decision_digest,decided_at_ms) \
+         VALUES ($1,$2,'RSBU',$3,'shift-S2','2026-12-31','2027-01-04','2026-12-31','2026-12',\
+                 2,'D1-shift-S2',$4,$5,'p8','explicit Dec admit v2',3,'v2','RUB',255500,\
+                 'admit_original_period',$6,51100)",
+    )
+    .bind(d2_id.as_str())
+    .bind(org_a.as_str())
+    .bind(doc_id_2.as_str())
+    .bind(SHA_A)
+    .bind(&actor_a)
+    .bind(SHA_D)
+    .execute(wtx_d2.conn())
+    .await?;
+    wtx_d2.commit().await?;
+
+    let base_link = LateDocPostingLinkInput {
+        id: &link_id_2,
+        book_code: "RSBU",
+        document_id: &doc_id_2,
+        external_part_key: "shift-S2",
+        decision_id: &d2_id,
+        decision_digest: SHA_D,
+        posting_intent_key: "POST-shift-S2",
+        body_digest: SHA_C,
+        entry_id: &je_id_2,
+        posting_group_id: &pg_id_2,
+        target_period: "2026-12",
+        close_run_id: None,
+        origin: "shift_import",
+        recon_bridge_code: "RB01",
+        currency_code: "RUB",
+        net_amount_minor: 255_500,
+        nu_amount_minor: 250_000,
+        pack_sha256: FP_1,
+        rule_snapshot_hash: FP_2,
+        posted_at_ms: 51_300,
+    };
+
+    // Wrong second amount must be rejected by trigger.
+    let mut wtx_bad2 = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    let mut bad_amt_link = base_link.clone();
+    bad_amt_link.posting_intent_key = "POST-shift-S2-bad";
+    bad_amt_link.net_amount_minor = 255_501;
+    let bad_err = record_late_doc_posting_link(wtx_bad2.conn(), &ctx_a, &bad_amt_link)
+        .await
+        .expect_err("second-amount mismatch must fail");
+    assert!(
+        bad_err.detail.contains("ERR_LATE_AMOUNT_MISMATCH"),
+        "expected ERR_LATE_AMOUNT_MISMATCH, got {}",
+        bad_err.detail
+    );
+    wtx_bad2.rollback().await?;
+
+    // Fresh insert returns (id, false); idempotent replay returns (id, true); payload mismatch returns 409.
+    let mut wtx_l2 = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    let (inserted_id, replayed_first) =
+        record_late_doc_posting_link(wtx_l2.conn(), &ctx_a, &base_link).await?;
+    assert_eq!(inserted_id, link_id_2);
+    assert!(!replayed_first);
+    wtx_l2.commit().await?;
+
+    let mut wtx_l2_replay = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    let (replayed_id, replayed_second) =
+        record_late_doc_posting_link(wtx_l2_replay.conn(), &ctx_a, &base_link).await?;
+    assert_eq!(replayed_id, link_id_2);
+    assert!(replayed_second);
+    wtx_l2_replay.commit().await?;
+
+    let mut wtx_l2_conflict = begin_write_tx(&runtime, &prologue(&ctx_a)).await?;
+    let mut mismatch_link = base_link.clone();
+    mismatch_link.body_digest = SHA_A;
+    let conflict = record_late_doc_posting_link(wtx_l2_conflict.conn(), &ctx_a, &mismatch_link)
+        .await
+        .expect_err("payload mismatch on reused posting_intent_key must fail");
+    assert_eq!(conflict.status, 409);
+    assert_eq!(conflict.code, "aifina.idempotency.payload_mismatch");
+    wtx_l2_conflict.rollback().await?;
+
+    let mut rtx_l2 = begin_read_tx(&runtime, &prologue(&ctx_a)).await?;
+    let (cnt, net_v, nu_v): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM public.fin_late_doc_posting_link), \
+                net_amount_minor, nu_amount_minor \
+         FROM public.fin_late_doc_posting_link WHERE org_id=$1 AND id=$2",
+    )
+    .bind(org_a.as_str())
+    .bind(link_id_2.as_str())
+    .fetch_one(rtx_l2.conn())
+    .await?;
+    assert_eq!((cnt, net_v, nu_v), (2, 255_500, 250_000));
+    rtx_l2.commit().await?;
     Ok(())
 }

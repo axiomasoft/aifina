@@ -80,6 +80,18 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
         ));
     }
     ddl.push_str(crate::treasury::MIGRATION);
+    // Forward migration kept outside the published bank.sql baseline artifact.
+    ddl.push_str(
+        "CREATE TABLE IF NOT EXISTS public.bnk_draft_handoff_state (
+    org_id TEXT COLLATE \"C\" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    state_jcs TEXT COLLATE \"C\" NOT NULL CHECK ((state_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id),
+    FOREIGN KEY (org_id) REFERENCES core_organization (id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'bnk_draft_handoff_state', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_draft_handoff_state_trunc ON public.bnk_draft_handoff_state;
+CREATE TRIGGER trg_worm_bnk_draft_handoff_state_trunc BEFORE TRUNCATE ON public.bnk_draft_handoff_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();\n",
+    );
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)
         .await
