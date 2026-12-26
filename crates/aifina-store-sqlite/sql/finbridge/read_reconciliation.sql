@@ -1,5 +1,7 @@
-SELECT CASE WHEN EXISTS (SELECT 1 FROM org_setting k WHERE k.org_id=r.org_id
+SELECT r.id, CASE WHEN EXISTS (SELECT 1 FROM org_setting k WHERE k.org_id=r.org_id
     AND k.key='finbridge.checkpoint.' || r.id AND k.value='true') THEN '1' ELSE '0' END AS authenticated,
+    (SELECT k.value FROM org_setting k WHERE k.org_id=r.org_id
+    AND k.key='finbridge.three_way.' || r.id) AS three_way_jcs,
     signed_checkpoint_jcs, currency, CAST(subledger_exposure_minor AS TEXT) AS exposure,
     CAST(subledger_open_ar_minor AS TEXT) AS open_ar,
     CAST(subledger_unapplied_cash_minor AS TEXT) AS unapplied_cash,

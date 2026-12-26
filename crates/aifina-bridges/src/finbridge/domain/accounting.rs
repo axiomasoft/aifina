@@ -355,15 +355,8 @@ pub(in crate::finbridge) fn plan(
 }
 
 /// Versioned reconciliation rule metadata, including explicit methodologist sign-off.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct ReconciliationRuleVersion {
+pub struct ReconciliationRuleVersion {
     /// Immutable rule version identifier recorded with the reconciliation result.
     pub version: String,
     /// True only after methodologist approves signs, closure order, and 62<->76 mapping.
@@ -371,15 +364,8 @@ pub(in crate::finbridge) struct ReconciliationRuleVersion {
 }
 
 /// Account-62 side adjusted by an explained 62<->76 reclassification.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::finbridge) enum BalanceSide {
+pub enum BalanceSide {
     /// Debit balance on 62.01 (open receivables).
     Receivables,
     /// Credit balance on 62.02 (unapplied cash).
@@ -387,15 +373,8 @@ pub(in crate::finbridge) enum BalanceSide {
 }
 
 /// Classification of an open exposure basis held on account 76.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::finbridge) enum ExposureKind {
+pub enum ExposureKind {
     /// Excess capture reclassified from 62.02 to 76.09.
     OverCapture,
     /// Excess refund reclassified from 62.02 to 76.02.
@@ -407,15 +386,8 @@ pub(in crate::finbridge) enum ExposureKind {
 }
 
 /// Single explained 62<->76 adjustment linking the raw GL balance to a comparable value.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct ExplainedAdjustment {
+pub struct ExplainedAdjustment {
     /// Source fact carrying the reclassification posting.
     pub source_fact_ref: String,
     /// Inclusive source stream cursor of the fact.
@@ -433,15 +405,8 @@ pub(in crate::finbridge) struct ExplainedAdjustment {
 }
 
 /// Independently reconstructed open exposure item derived from local postings.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct OpenExposureBasis {
+pub struct OpenExposureBasis {
     /// Source fact owning this open exposure item.
     pub source_fact_ref: String,
     /// Inclusive source stream cursor of the fact.
@@ -455,14 +420,7 @@ pub(in crate::finbridge) struct OpenExposureBasis {
 }
 
 /// Planned posting paired with its inclusive source stream cursor.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
-pub(in crate::finbridge) struct RecordedPosting<'a> {
+pub struct RecordedPosting<'a> {
     /// Inclusive stream cursor of this posted fact.
     pub cursor: i64,
     /// Journal movements planned for the fact.
@@ -470,15 +428,8 @@ pub(in crate::finbridge) struct RecordedPosting<'a> {
 }
 
 /// Verification outcome for a three-way balance check.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::finbridge) enum ThreeWayStatus {
+pub enum ThreeWayStatus {
     /// Legacy two-sum receipt: third check is absent and cutover is prohibited.
     IncompleteTwoOfThree,
     /// Third total is present, but methodologist approval of the rule version is pending.
@@ -489,30 +440,16 @@ pub(in crate::finbridge) enum ThreeWayStatus {
     DriftDetected,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 impl ThreeWayStatus {
     /// True only when all three checks are complete, approved, and free of drift.
-    pub(in crate::finbridge) fn cutover_allowed(self) -> bool {
+    pub fn cutover_allowed(self) -> bool {
         self == Self::Verified
     }
 }
 
 /// Local balance reconstruction from movements, allocations, corrections, and 62<->76 reclasses.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct AccountBasisSummary {
+pub struct AccountBasisSummary {
     /// Owning tenant and organization.
     pub scope: AccountingScope,
     /// Inclusive cutoff cursor H.
@@ -551,16 +488,9 @@ pub(in crate::finbridge) struct AccountBasisSummary {
     pub excluded_outside_cutoff: usize,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 impl AccountBasisSummary {
     /// Evaluate local completeness when a donor third total may be absent (legacy two-sum receipt).
-    pub(in crate::finbridge) fn completeness_status(
+    pub fn completeness_status(
         &self,
         donor_open_exposures: Option<aifina_core::WireMoney>,
     ) -> Result<ThreeWayStatus, ProjectionError> {
@@ -578,36 +508,15 @@ impl AccountBasisSummary {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 fn add_i128(total: &mut i128, delta: i128) -> Result<(), MoneyError> {
     *total = total.checked_add(delta).ok_or(MoneyError::Overflow)?;
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 fn narrow_i64(value: i128) -> Result<i64, MoneyError> {
     i64::try_from(value).map_err(|_| MoneyError::Overflow)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 fn classify_reclass(
     debit: &str,
     credit: &str,
@@ -645,14 +554,7 @@ fn classify_reclass(
 
 /// Reconstruct raw GL 62.01/62.02 balances, explained 62<->76 adjustments, cash movements,
 /// and independent local open exposure bases at inclusive cursor `cutoff_cursor`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
-pub(in crate::finbridge) fn summarize_account_basis<'a>(
+pub fn summarize_account_basis<'a>(
     scope: &AccountingScope,
     cutoff_cursor: i64,
     currency: aifina_core::CurrencyCode,
@@ -771,15 +673,8 @@ pub(in crate::finbridge) fn summarize_account_basis<'a>(
 }
 
 /// Source-reported open exposure item for itemized three-way reconciliation.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct DonorExposureBasis {
+pub struct DonorExposureBasis {
     /// Source fact owning the open exposure item.
     pub source_fact_ref: String,
     /// Classification corresponding to the account-76 subaccount.
@@ -789,15 +684,8 @@ pub(in crate::finbridge) struct DonorExposureBasis {
 }
 
 /// Per-basis difference computed as `local - donor`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct ExposureBasisDiff {
+pub struct ExposureBasisDiff {
     /// Source fact owning the mismatched exposure item.
     pub source_fact_ref: String,
     /// Exposure classification compared.
@@ -811,15 +699,8 @@ pub(in crate::finbridge) struct ExposureBasisDiff {
 }
 
 /// Independent three-way reconciliation result with local-minus-source deltas and item diffs.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::finbridge) struct ThreeWayReconciliation {
+pub struct ThreeWayReconciliation {
     /// Rule version and methodologist approval flag evaluated.
     pub rule: ReconciliationRuleVersion,
     /// Currency verified across all totals and items.
@@ -841,29 +722,13 @@ pub(in crate::finbridge) struct ThreeWayReconciliation {
 }
 
 /// Legacy two-sum receipts cover only 62.01/62.02 and remain immutable as incomplete (2/3).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
-pub(in crate::finbridge) fn assess_legacy_receipt(
-    _receipt: &super::reconciliation::Reconciliation,
-) -> ThreeWayStatus {
+pub fn assess_legacy_receipt(_receipt: &super::reconciliation::Reconciliation) -> ThreeWayStatus {
     ThreeWayStatus::IncompleteTwoOfThree
 }
 
 /// Compare an independently built local summary against source totals and optional itemized bases.
 /// Every delta uses `local - donor`; equality of the first two totals never authorizes cutover.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to reconciliation adapters in follow-up cards"
-    )
-)]
-pub(in crate::finbridge) fn compare_three_way(
+pub fn compare_three_way(
     local: &AccountBasisSummary,
     donor_open_ar: aifina_core::WireMoney,
     donor_unapplied_cash: aifina_core::WireMoney,

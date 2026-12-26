@@ -144,18 +144,55 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             };
             let tail = self.tail(stream).await?;
             let lag = tail.saturating_sub(p.processed).max(0);
+            let three_way = if let Some(row) = &evidence {
+                if let Some(raw) = row.get("three_way_jcs") {
+                    serde_json::from_str::<Value>(raw).map_err(invalid)?
+                } else {
+                    checkpoint::legacy_three_way_json()
+                }
+            } else {
+                Value::Null
+            };
             let status = if q.currency.is_none() {
                 None
             } else if let Some(row) = &evidence {
-                Some(if row["authenticated"] != "1" {
-                    "SUBLEDGER_SYNC_STALE"
-                } else if row["delta_6201"] != "0" || row["delta_6202"] != "0" {
-                    "DRIFT_DETECTED"
-                } else if lag > 0 {
-                    "SUBLEDGER_SYNC_STALE"
+                if let Some(tw_status) = three_way
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|_| row.contains_key("three_way_jcs"))
+                {
+                    Some(match tw_status {
+                        "DRIFT_DETECTED" => "DRIFT_DETECTED",
+                        "INCOMPLETE_TWO_OF_THREE" | "UNVERIFIED_RULE_PENDING" => {
+                            "SUBLEDGER_SYNC_STALE"
+                        }
+                        "VERIFIED"
+                            if row["authenticated"] == "1"
+                                && three_way["cutoverAllowed"] == true
+                                && three_way["methodologistApproved"] == true
+                                && three_way["deltaReceivables"] == "0"
+                                && three_way["deltaUnappliedCash"] == "0"
+                                && three_way["deltaExposures"] == "0"
+                                && three_way["exposureDiffs"]
+                                    .as_array()
+                                    .is_some_and(Vec::is_empty)
+                                && lag == 0 =>
+                        {
+                            "VERIFIED"
+                        }
+                        _ => "SUBLEDGER_SYNC_STALE",
+                    })
                 } else {
-                    "VERIFIED"
-                })
+                    Some(if row["authenticated"] != "1" {
+                        "SUBLEDGER_SYNC_STALE"
+                    } else if row["delta_6201"] != "0" || row["delta_6202"] != "0" {
+                        "DRIFT_DETECTED"
+                    } else if lag > 0 {
+                        "SUBLEDGER_SYNC_STALE"
+                    } else {
+                        "VERIFIED"
+                    })
+                }
             } else {
                 Some("SUBLEDGER_SYNC_STALE")
             };
@@ -173,7 +210,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                     row.insert("responsible_role".into(), role.into());
                 }
             }
-            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
+            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"threeWay":three_way,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
                    "confirmed":p.confirmed.to_string(),"effectVersion":p.version.to_string(),
                    "openings":openings,"lines":lines})
         } else {

@@ -7,6 +7,11 @@ pub use advance_register::AdvanceRegister;
 mod capture;
 use aifina_ledger::domain::journal::sealed::SealedGroup;
 mod checkpoint;
+pub use checkpoint::{
+    LEGACY_TWO_OF_THREE_LABEL, StoredAdjustment, StoredDonorExposure, StoredExposureBasis,
+    StoredExposureDiff, StoredReconciliationReceipt, THREE_WAY_SCHEMA_VERSION,
+    ThreeWayReceiptRecord,
+};
 mod configuration;
 mod evidence;
 mod history;
