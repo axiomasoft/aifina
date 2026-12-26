@@ -502,7 +502,10 @@ pub(crate) async fn handle_get_action_result(
             env.insert("receiptId".into(), json!(record.receipt_id));
             env.insert("effects".into(), json!(1));
             env.insert("idempotencyReplayed".into(), json!(true));
-            if record.command_key == aifina_treasury::adapters::sql::treasury_requests::APPROVE {
+            if record.command_key == aifina_treasury::adapters::sql::treasury_requests::APPROVE
+                || record.command_key
+                    == aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
+            {
                 let status = cached_data
                     .as_ref()
                     .and_then(|v| v.get("status"))
@@ -530,6 +533,55 @@ pub(crate) async fn handle_get_action_result(
                             && is_valid_wire_money(money)
                         {
                             env.insert(dst.into(), money.clone());
+                        }
+                    }
+                    if let Some(role) = res.get("nextApproverRole").and_then(Value::as_str) {
+                        env.insert("nextApproverRole".into(), json!(role));
+                    }
+                    if let Some(reason) = res.get("reason").and_then(Value::as_str) {
+                        env.insert("reason".into(), json!(reason));
+                    }
+                }
+            } else if matches!(
+                record.command_key.as_str(),
+                aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                    | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
+                    | aifina_treasury::adapters::sql::treasury_requests::REPLACE
+            ) {
+                let result = if record.command_key
+                    == aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
+                {
+                    "rejected_no_effect"
+                } else {
+                    "cancelled_replaced"
+                };
+                env.insert("result".into(), json!(result));
+                env.insert("orderState".into(), json!("none"));
+                env.insert("paymentState".into(), json!("unconfirmed"));
+                env.insert("cancelAllowed".into(), json!(false));
+                env.insert("retryAllowed".into(), json!(false));
+                if let Some(res) = cached_data.as_ref() {
+                    for (src, dst) in [
+                        ("reservedAfter", "reservedAfter"),
+                        ("releasedAmount", "releasedAmount"),
+                    ] {
+                        if let Some(money) = res.get(src)
+                            && is_valid_wire_money(money)
+                        {
+                            env.insert(dst.into(), money.clone());
+                        }
+                    }
+                    for field in [
+                        "reason",
+                        "newRequestId",
+                        "newStatus",
+                        "newState",
+                        "linkedPreviousRequestId",
+                    ] {
+                        if let Some(val) = res.get(field)
+                            && !val.is_null()
+                        {
+                            env.insert(field.into(), val.clone());
                         }
                     }
                 }

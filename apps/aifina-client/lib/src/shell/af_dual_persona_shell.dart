@@ -10,6 +10,9 @@ import '../bank/bank_statement_import_view.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../grid/grid_edit_session.dart';
+import '../treasury/af_payment_approval_panel.dart';
+import '../treasury/live_payment_approval_transport.dart';
+import '../treasury/payment_approval_controller.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
 import '../workbench/detail_split_doc_workbench.dart';
@@ -466,6 +469,8 @@ class AfDualPersonaShell extends StatefulWidget {
     this.bankStatementsSource,
     this.bankFilePicker,
     this.bankAllowNewSubmission = true,
+    this.paymentApprovalSource,
+    this.paymentApprovalAllowConfirm = true,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -488,6 +493,8 @@ class AfDualPersonaShell extends StatefulWidget {
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final bool bankAllowNewSubmission;
+  final PaymentApprovalTransport? paymentApprovalSource;
+  final bool paymentApprovalAllowConfirm;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -532,6 +539,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
   final BankStatementImportController _bankImportController = BankStatementImportController();
+  late final PaymentApprovalController _paymentApprovalController =
+      PaymentApprovalController(clock: widget.clock);
   final FocusNode _bankFileBtnFocus = FocusNode(debugLabel: 'bank_import_file_btn');
   final FocusNode _bankSyncBtnFocus = FocusNode(debugLabel: 'bank_import_sync_btn');
   String _openedFromPaletteKey = '';
@@ -835,6 +844,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _ownerRowFocusNodes.clear();
+    _paymentApprovalController.dispose();
     super.dispose();
   }
 
@@ -1664,6 +1674,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
       expiresAtUtcMs: null,
     );
+    _paymentApprovalController.clearOnRevocation(preserveAttemptKey: preserveReceipt);
     _warehouseStockController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       directionId: widget.directionId,
@@ -4213,6 +4224,46 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
+  bool _isPaymentApprovalSection(String sec) =>
+      sec == 'treasury' || sec == 'approvals' || sec == 'bdds';
+
+  PaymentApprovalTransport? _resolvePaymentApprovalSource() =>
+      widget.paymentApprovalSource ?? tryCreateLivePaymentApprovalTransport(widget.api);
+
+  Widget _paymentApprovalView(PaymentApprovalTransport src) {
+    final epoch = int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    _paymentApprovalController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: epoch,
+      allowConfirm: widget.paymentApprovalAllowConfirm,
+      notify: false,
+    );
+    return AfPaymentApprovalPanel(
+      controller: _paymentApprovalController,
+      onRefresh: () => unawaited(_paymentApprovalController.loadQueue(src)),
+      onApprove: () => unawaited(_paymentApprovalController.approveSelected(src)),
+      onReject: () => unawaited(_paymentApprovalController.rejectSelected(src)),
+      onReReview: () => unawaited(
+        _paymentApprovalController.reReviewSelected(
+          src,
+          expectedBudgetRevisionNo: _paymentApprovalController.activeBudgetRevisionNo,
+        ),
+      ),
+      onSubmitReplacement: () {
+        final req = _paymentApprovalController.selectedRequest;
+        if (req == null) return;
+        unawaited(
+          _paymentApprovalController.submitReplacement(
+            src,
+            newRequestId: '${req.requestId}_r${req.requestRevisionNo + 1}',
+          ),
+        );
+      },
+      onRecoverByKey: () => unawaited(_paymentApprovalController.recoverByAttemptKey(src)),
+    );
+  }
+
   Widget _bankStatementsView() {
     _bankImportController.bindContext(
       orgId: widget.orgId ?? '',
@@ -4642,6 +4693,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _bankStatementsView())
             : _bankStatementsView()
+      else if ((active == 'cfo' || active == 'owner') &&
+          _isPaymentApprovalSection(section) &&
+          _resolvePaymentApprovalSource() != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _paymentApprovalView(_resolvePaymentApprovalSource()!))
+            : _paymentApprovalView(_resolvePaymentApprovalSource()!)
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(

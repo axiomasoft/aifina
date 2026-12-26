@@ -776,3 +776,136 @@ async fn pg19_completed_approve_without_in_memory_idempotency_returns_reserved_a
     assert_eq!(rec3["retryAllowed"], json!(false));
     Ok(())
 }
+
+#[tokio::test]
+async fn escalation_and_replacement_action_results_preserve_recovery_fields() -> TestResult {
+    let state = ApiState::new(
+        ApiConfig::default(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let org = OrgId::generate();
+    let tenant = TenantId::generate();
+    let actor = ActorId::generate();
+    let session_id = SessionId::generate();
+    grant(&state, &org, &actor, PersonaId::Owner, "g_esc_owner")?;
+    state.register_bearer_session(
+        "tok_esc_owner",
+        BearerSession {
+            tenant_id: tenant,
+            org_id: org.clone(),
+            actor_id: actor.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: session_id.clone(),
+            active_role_id: PersonaId::Owner.as_str().into(),
+            policy_epoch: 7,
+            staff_epoch: 1,
+            visible_direction_ids: "*".into(),
+            read_sensitive: true,
+        },
+    );
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state));
+
+    let cases = [
+        (
+            "att_esc_reject_01",
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT,
+            json!({
+                "aggregateId": PaymentId::generate().to_string(),
+                "status": "CANCELLED",
+                "reason": "over budget Q",
+                "reservedAfter": {"minor": "9000000", "currency": "RUB"},
+                "order": null,
+                "payment": "unconfirmed"
+            }),
+            "rejected_no_effect",
+            "none",
+        ),
+        (
+            "att_esc_rereview_01",
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW,
+            json!({
+                "aggregateId": PaymentId::generate().to_string(),
+                "status": "APPROVED_IN_CALENDAR",
+                "overAmount": {"minor": "0", "currency": "RUB"},
+                "reservedAfter": {"minor": "11000000", "currency": "RUB"},
+                "order": "draft",
+                "payment": "unconfirmed"
+            }),
+            "reserved",
+            "draft",
+        ),
+        (
+            "att_esc_replace_01",
+            aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE,
+            json!({
+                "aggregateId": PaymentId::generate().to_string(),
+                "newRequestId": PaymentId::generate().to_string(),
+                "newStatus": "BEC_HOLD",
+                "linkedPreviousRequestId": PaymentId::generate().to_string(),
+                "releasedAmount": {"minor": "2000000", "currency": "RUB"},
+                "reservedAfter": {"minor": "9000000", "currency": "RUB"},
+                "order": null,
+                "payment": "unconfirmed"
+            }),
+            "cancelled_replaced",
+            "none",
+        ),
+        (
+            "att_b44_replace_01",
+            aifina_treasury::adapters::sql::treasury_requests::REPLACE,
+            json!({
+                "aggregateId": PaymentId::generate().to_string(),
+                "newRequestId": PaymentId::generate().to_string(),
+                "newState": "BEC_HOLD",
+                "releasedAmount": {"minor": "2000000", "currency": "RUB"}
+            }),
+            "cancelled_replaced",
+            "none",
+        ),
+    ];
+
+    for (key, cmd_key, data, expected_result, expected_order) in cases {
+        let receipt_id = CommandReceiptId::generate().to_string();
+        let object_id = data["aggregateId"].as_str().map(ToOwned::to_owned);
+        state.action_attempts.record_pending(ActionAttemptRecord {
+            org_id: org.to_string(),
+            command_key: cmd_key.to_owned(),
+            idempotency_command_key: cmd_key.to_owned(),
+            attempt_key: key.to_owned(),
+            actor_id: actor.to_string(),
+            actor_kind: ActorKind::Human,
+            role_id: PersonaId::Owner.as_str().into(),
+            session_id: session_id.to_string(),
+            policy_epoch: 7,
+            intent_digest: payload_intent_digest(&data),
+            receipt_id: None,
+            object_id: object_id.clone(),
+            client_version: "1.0".into(),
+            response_jcs: None,
+        });
+        state.action_attempts.mark_committed(
+            org.as_str(),
+            key,
+            receipt_id.clone(),
+            json!({"data": data}).to_string(),
+            object_id,
+        );
+        let (st, _, rec) = send(
+            &app,
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/actions/{key}/result"))
+                .header("Authorization", "Bearer tok_esc_owner")
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "{key}: {rec}");
+        assert_eq!(rec["receiptId"], json!(receipt_id));
+        assert_eq!(rec["result"], json!(expected_result));
+        assert_eq!(rec["orderState"], json!(expected_order));
+        assert_eq!(rec["paymentState"], json!("unconfirmed"));
+        assert_eq!(rec["retryAllowed"], json!(false));
+    }
+    Ok(())
+}

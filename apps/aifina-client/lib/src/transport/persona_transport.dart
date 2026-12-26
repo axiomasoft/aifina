@@ -81,6 +81,15 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
       'meta': {'cmdReceiptId': ack.cmdReceiptId},
     };
   }
+
+  /// Reads a registered metadata view through the native bridge (`query_metadata`).
+  Future<PersonaJson> readMetadata(String viewKey, PersonaJson filters) =>
+      host._invoke(
+        () => (host._invoker as FrbNativeRustBridgeInvoker).readMigration(
+          viewKey,
+          _formJson(filters),
+        ),
+      );
 }
 
 class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, ForecastSnapshotApi {
