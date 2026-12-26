@@ -159,6 +159,7 @@ class _Launch extends State<AppLaunchGate> {
             child: AifinaApp(
               session: session!,
               initialSection: openStatements ? 'statements' : null,
+              initialOwnerRoute: config.initialOwnerRoute,
             ),
           ),
         ],

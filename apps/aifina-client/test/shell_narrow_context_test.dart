@@ -405,7 +405,16 @@ void main() {
           await t.pumpAndSettle();
           expect(find.byKey(const ValueKey('shell_narrow_menu')), findsNothing);
           expect(find.byKey(const ValueKey('shell_side_panel')), findsNothing);
-          expect(find.text('Раздел · $_longSection'), findsOneWidget);
+          // L03B-03: unregistered menu item must keep last allowed section in header, menu and workspace.
+          expect(find.byKey(const ValueKey('owner_route_error')), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('owner_route_error')),
+              matching: find.textContaining(_longSection),
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('Раздел · Обзор'), findsOneWidget);
           expect(find.text('День · 2026-12-28'), findsOneWidget);
 
           final ringFinder = find.byKey(const ValueKey('owner_heading_focus_ring'));
@@ -426,11 +435,11 @@ void main() {
         }
       }
 
-      // Return to 1366 at 100%: selected section, day, company, period and freshness are restored.
+      // Return to 1366 at 100%: last allowed section, day, company, period and freshness are restored.
       await t.binding.setSurfaceSize(const Size(1366, 768));
       t.platformDispatcher.textScaleFactorTestValue = 1.0;
       await t.pumpAndSettle();
-      expect(find.text('Раздел · $_longSection'), findsOneWidget);
+      expect(find.text('Раздел · Обзор'), findsOneWidget);
       expect(find.text('День · 2026-12-28'), findsOneWidget);
       expect(find.text('Период · 2026-12-01 — 2026-12-30'), findsOneWidget);
       expect(find.text('−120\u00a0000,00 RUB'), findsOneWidget);

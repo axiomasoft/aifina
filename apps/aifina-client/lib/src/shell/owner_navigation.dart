@@ -1,330 +1,16 @@
-/// Owner five-section navigation registry and thin section renderer for Flutter.
+/// Owner five-section thin renderer for Flutter.
 ///
-/// Mirrors `contracts/aifina-navigation.draft.json` (`role: "owner"`,
-/// `runtimePolicy: "deny_unresolved"`) and `apps/aifina-web/src/shell/ownerNavigation.ts`.
-/// Business decisions and authorization remain on the provider side.
+/// Registry, route parsing, and `deny_unresolved` resolution live in
+/// `owner_navigation_registry.dart` (re-exported here for callers).
 library;
 
 import 'package:aifina_ui/aifina_ui.dart';
 
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../transport/aifina_transport.dart';
+import 'owner_navigation_registry.dart';
 
-enum OwnerRouteKey {
-  cockpit('cockpit'),
-  cash('cash'),
-  taxes('taxes'),
-  pnl('pnl'),
-  approvals('approvals');
-
-  const OwnerRouteKey(this.key);
-  final String key;
-
-  static OwnerRouteKey? parse(String raw) {
-    final normalized = raw.trim().toLowerCase();
-    for (final value in values) {
-      if (value.key == normalized) return value;
-    }
-    return null;
-  }
-}
-
-final class OwnerNavPrimary {
-  const OwnerNavPrimary({
-    required this.actionId,
-    required this.label,
-    this.scope = 'view_or_prepare',
-  });
-
-  final String actionId;
-  final String label;
-  final String scope;
-}
-
-final class OwnerNavItem {
-  const OwnerNavItem({
-    required this.routeKey,
-    required this.screenId,
-    required this.label,
-    required this.content,
-    required this.sourceLabel,
-    required this.sourceBindings,
-    required this.primary,
-    required this.expected,
-    required this.whenEmpty,
-  });
-
-  final OwnerRouteKey routeKey;
-  final String screenId;
-  final String label;
-  final String content;
-  final String sourceLabel;
-  final List<String> sourceBindings;
-  final OwnerNavPrimary primary;
-  final String expected;
-  final String whenEmpty;
-}
-
-final class OwnerSearchEntry {
-  const OwnerSearchEntry({
-    required this.id,
-    required this.label,
-    required this.routeKey,
-    required this.filter,
-    required this.keywords,
-  });
-
-  final String id;
-  final String label;
-  final OwnerRouteKey routeKey;
-  final String filter;
-  final List<String> keywords;
-}
-
-final class OwnerRouteResolution {
-  const OwnerRouteResolution({required this.routeKey, this.filter = ''});
-
-  final OwnerRouteKey routeKey;
-  final String filter;
-}
-
-final class OwnerNavBackEntry {
-  const OwnerNavBackEntry({
-    required this.section,
-    required this.filter,
-    this.originSignalId = '',
-    this.selectedDay = '',
-    this.selectedRowId = '',
-    this.dayTarget,
-  });
-
-  final OwnerRouteKey section;
-  final String filter;
-  final String originSignalId;
-  final String selectedDay;
-  final String selectedRowId;
-  final OwnerDayDrilldownTarget? dayTarget;
-}
-
-const List<OwnerNavItem> kOwnerNavItems = <OwnerNavItem>[
-  OwnerNavItem(
-    routeKey: OwnerRouteKey.cockpit,
-    screenId: 'aifina.owner.cockpit',
-    label: 'Обзор',
-    content: 'Деньги на 30 дней, ближайшее решение, пять сигналов',
-    sourceLabel: 'studio.owner_cockpit · прогноз и пять сигналов',
-    sourceBindings: <String>[
-      'narrative',
-      'free_cash',
-      'tax_reserve',
-      'profit_mtd',
-      'forecast_minimum',
-      'overdue_receivables',
-    ],
-    primary: OwnerNavPrimary(actionId: 'open_risk', label: 'Показать причину'),
-    expected: 'Дата риска и состав суммы совпадают с прогнозом',
-    whenEmpty: 'Проверить источники данных',
-  ),
-  OwnerNavItem(
-    routeKey: OwnerRouteKey.cash,
-    screenId: 'aifina.owner.cash',
-    label: 'Деньги',
-    content: 'Остатки, календарь и платежи по дням',
-    sourceLabel: 'studio.owner_cockpit · остатки, минимум прогноза, дебиторская задолженность',
-    sourceBindings: <String>['free_cash', 'forecast_minimum', 'overdue_receivables'],
-    primary: OwnerNavPrimary(actionId: 'open_due', label: 'Показать платежи на 28 декабря'),
-    expected: 'Платежи раскрыты на выбранный день и снимок',
-    whenEmpty: 'Показать, как подключить данные банка',
-  ),
-  OwnerNavItem(
-    routeKey: OwnerRouteKey.taxes,
-    screenId: 'aifina.owner.taxes',
-    label: 'Налоги',
-    content: 'Резерв, что надо сделать и к какой дате',
-    sourceLabel: 'studio.owner_cockpit · резерв ЕНС',
-    sourceBindings: <String>['tax_reserve'],
-    primary: OwnerNavPrimary(actionId: 'open_deadline', label: 'Открыть ближайший срок'),
-    expected: 'Видны обязательство, основание и покрытие',
-    whenEmpty: 'Проверить настройку календаря с бухгалтером',
-  ),
-  OwnerNavItem(
-    routeKey: OwnerRouteKey.pnl,
-    screenId: 'aifina.owner.pnl',
-    label: 'Прибыль',
-    content: 'Изменение результата, статьи и вклад направлений',
-    sourceLabel: 'studio.owner_cockpit · прибыль MTD',
-    sourceBindings: <String>['profit_mtd'],
-    primary: OwnerNavPrimary(actionId: 'explain_change', label: 'Разобрать изменение'),
-    expected: 'Состав отклонения и источник доступны с учётом роли',
-    whenEmpty: 'Выбрать другой период',
-  ),
-  OwnerNavItem(
-    routeKey: OwnerRouteKey.approvals,
-    screenId: 'aifina.owner.approvals',
-    label: 'Согласования',
-    content: 'Мои решения с суммой, автором и сроком, отдельно исключения',
-    sourceLabel: 'page.approvals · очередь согласований',
-    sourceBindings: <String>[],
-    primary: OwnerNavPrimary(actionId: 'review', label: 'Рассмотреть'),
-    expected: 'Карточка объясняет последствия и историю решения',
-    whenEmpty: 'Открыть историю',
-  ),
-];
-
-OwnerNavItem ownerNavByKey(OwnerRouteKey key) => kOwnerNavItems[key.index];
-
-const Map<String, String> kOwnerFilterLabels = <String, String>{
-  'sales': 'Продажи',
-  'balance': 'Баланс',
-  'receivables': 'Долги',
-  'calendar': 'Календарь',
-  'forecast_minimum': 'Причина минимума прогноза',
-  'first_gap': 'Первый дефицит прогноза',
-  'pending_payments': 'Платежи к согласованию',
-  'due': 'Платежи по сроку',
-};
-
-String ownerFilterLabel(String filter) => kOwnerFilterLabels[filter] ?? filter;
-
-final List<OwnerSearchEntry> kOwnerSearchEntries = <OwnerSearchEntry>[
-  const OwnerSearchEntry(
-    id: 'search_sales',
-    label: 'Продажи',
-    routeKey: OwnerRouteKey.pnl,
-    filter: 'sales',
-    keywords: <String>['продажи', 'выручка', 'sales'],
-  ),
-  const OwnerSearchEntry(
-    id: 'search_debts',
-    label: 'Долги',
-    routeKey: OwnerRouteKey.cash,
-    filter: 'receivables',
-    keywords: <String>['долги', 'дебитор', 'задолженность', 'receivables', 'debt'],
-  ),
-  const OwnerSearchEntry(
-    id: 'search_balance',
-    label: 'Баланс',
-    routeKey: OwnerRouteKey.pnl,
-    filter: 'balance',
-    keywords: <String>['баланс', 'balance'],
-  ),
-  const OwnerSearchEntry(
-    id: 'search_calendar',
-    label: 'Календарь',
-    routeKey: OwnerRouteKey.cash,
-    filter: 'calendar',
-    keywords: <String>['календарь', 'сроки', 'calendar'],
-  ),
-  const OwnerSearchEntry(
-    id: 'search_pending_payments',
-    label: 'Платежи к согласованию',
-    routeKey: OwnerRouteKey.approvals,
-    filter: 'pending_payments',
-    keywords: <String>['платежи к согласованию', 'согласования', 'платежи', 'approvals'],
-  ),
-  for (final item in kOwnerNavItems)
-    OwnerSearchEntry(
-      id: 'nav_${item.routeKey.key}',
-      label: item.label,
-      routeKey: item.routeKey,
-      filter: '',
-      keywords: <String>[item.label.toLowerCase(), item.routeKey.key],
-    ),
-];
-
-const Map<String, OwnerRouteResolution> _kLegacyAliases = <String, OwnerRouteResolution>{
-  'cockpit': OwnerRouteResolution(routeKey: OwnerRouteKey.cockpit),
-  'overview': OwnerRouteResolution(routeKey: OwnerRouteKey.cockpit),
-  'dashboard': OwnerRouteResolution(routeKey: OwnerRouteKey.cockpit),
-  'home': OwnerRouteResolution(routeKey: OwnerRouteKey.cockpit),
-  'studio.owner_cockpit': OwnerRouteResolution(routeKey: OwnerRouteKey.cockpit),
-  'aifina.owner.cockpit': OwnerRouteResolution(routeKey: OwnerRouteKey.cockpit),
-  'cash': OwnerRouteResolution(routeKey: OwnerRouteKey.cash),
-  'money': OwnerRouteResolution(routeKey: OwnerRouteKey.cash),
-  'bank': OwnerRouteResolution(routeKey: OwnerRouteKey.cash),
-  'treasury': OwnerRouteResolution(routeKey: OwnerRouteKey.cash),
-  'calendar': OwnerRouteResolution(routeKey: OwnerRouteKey.cash, filter: 'calendar'),
-  'receivables': OwnerRouteResolution(routeKey: OwnerRouteKey.cash, filter: 'receivables'),
-  'debts': OwnerRouteResolution(routeKey: OwnerRouteKey.cash, filter: 'receivables'),
-  'debt': OwnerRouteResolution(routeKey: OwnerRouteKey.cash, filter: 'receivables'),
-  'aifina.owner.cash': OwnerRouteResolution(routeKey: OwnerRouteKey.cash),
-  'taxes': OwnerRouteResolution(routeKey: OwnerRouteKey.taxes),
-  'tax': OwnerRouteResolution(routeKey: OwnerRouteKey.taxes),
-  'enp': OwnerRouteResolution(routeKey: OwnerRouteKey.taxes),
-  'ens': OwnerRouteResolution(routeKey: OwnerRouteKey.taxes),
-  'aifina.owner.taxes': OwnerRouteResolution(routeKey: OwnerRouteKey.taxes),
-  'pnl': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl),
-  'profit': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl),
-  'income': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl),
-  'mgmt_pnl': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl),
-  'sales': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl, filter: 'sales'),
-  'balance': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl, filter: 'balance'),
-  'aifina.owner.pnl': OwnerRouteResolution(routeKey: OwnerRouteKey.pnl),
-  'approvals': OwnerRouteResolution(routeKey: OwnerRouteKey.approvals),
-  'review': OwnerRouteResolution(routeKey: OwnerRouteKey.approvals),
-  'inbox': OwnerRouteResolution(routeKey: OwnerRouteKey.approvals),
-  'pending_payments': OwnerRouteResolution(routeKey: OwnerRouteKey.approvals, filter: 'pending_payments'),
-  'payments_approval': OwnerRouteResolution(routeKey: OwnerRouteKey.approvals, filter: 'pending_payments'),
-  'aifina.owner.approvals': OwnerRouteResolution(routeKey: OwnerRouteKey.approvals),
-};
-
-final RegExp _kSafeTokenRe = RegExp(r'^[A-Za-z0-9._-]{1,80}$');
-
-/// Resolves a route key or legacy alias under `deny_unresolved`.
-OwnerRouteResolution? resolveOwnerRoute(String rawKey) {
-  final normalized = rawKey.trim().toLowerCase();
-  if (normalized.isEmpty) return null;
-  return _kLegacyAliases[normalized];
-}
-
-/// Parses either a bare key/alias (`"debts"`) or a query-style route (`"?section=debts&navFilter=..."`).
-({String section, String filter}) parseOwnerRouteInput(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return (section: '', filter: '');
-  if (trimmed.contains('=') || trimmed.startsWith('?')) {
-    final query = trimmed.startsWith('?') ? trimmed.substring(1) : trimmed;
-    final Map<String, String> params;
-    try {
-      params = Uri.splitQueryString(query);
-    } on FormatException {
-      return (section: '', filter: '');
-    } on ArgumentError {
-      return (section: '', filter: '');
-    }
-    final rawSection = (params['section'] ?? params['route'] ?? '').trim();
-    final rawFilter = (params['navFilter'] ?? '').trim();
-    return (
-      section: _kSafeTokenRe.hasMatch(rawSection) ? rawSection : '',
-      filter: _kSafeTokenRe.hasMatch(rawFilter) ? rawFilter : '',
-    );
-  }
-  return (section: trimmed, filter: '');
-}
-
-/// Filters owner search entries to destinations allowed by the current role.
-List<OwnerSearchEntry> searchOwnerNav(String query, Iterable<OwnerRouteKey> allowedKeys) {
-  final q = query.trim().toLowerCase();
-  if (q.isEmpty) return const <OwnerSearchEntry>[];
-  final allowed = allowedKeys.toSet();
-  return kOwnerSearchEntries
-      .where(
-        (entry) =>
-            allowed.contains(entry.routeKey) &&
-            (entry.label.toLowerCase().contains(q) || entry.keywords.any((k) => k.contains(q))),
-      )
-      .toList(growable: false);
-}
-
-/// Resolves allowed owner route keys from server `navSections` (defaults to `cockpit`).
-List<OwnerRouteKey> resolveAllowedOwnerKeys(List<String>? rawSections) {
-  if (rawSections == null) return const <OwnerRouteKey>[OwnerRouteKey.cockpit];
-  final allowed = <OwnerRouteKey>[];
-  for (final raw in rawSections) {
-    final parsed = OwnerRouteKey.parse(raw);
-    if (parsed != null && !allowed.contains(parsed)) allowed.add(parsed);
-  }
-  return allowed.isEmpty ? const <OwnerRouteKey>[OwnerRouteKey.cockpit] : allowed;
-}
+export 'owner_navigation_registry.dart';
 
 String _formatMoneySafe(Object? raw) {
   if (raw is! PersonaJson) return '';
@@ -446,6 +132,12 @@ class AfOwnerSectionView extends StatelessWidget {
     this.onRefreshDay,
     this.onRefreshAll,
     this.onBackToSignal,
+    this.approvalsState = OwnerApprovalsSourceState.available,
+    this.approvalsError = '',
+    this.approvalsSupportRef = '',
+    this.onRetryApprovals,
+    this.pendingRefusedRoute = '',
+    this.onRetryRoute,
   });
 
   final PersonaJson screen;
@@ -489,13 +181,12 @@ class AfOwnerSectionView extends StatelessWidget {
   final VoidCallback? onRefreshDay;
   final VoidCallback? onRefreshAll;
   final VoidCallback? onBackToSignal;
-
-  String _primaryLabel(OwnerNavItem item) {
-    if (item.routeKey == OwnerRouteKey.cash && activeDay.isNotEmpty) {
-      return 'Показать платежи на ${formatDayShortRu(activeDay)}';
-    }
-    return item.primary.label;
-  }
+  final OwnerApprovalsSourceState approvalsState;
+  final String approvalsError;
+  final String approvalsSupportRef;
+  final VoidCallback? onRetryApprovals;
+  final String pendingRefusedRoute;
+  final VoidCallback? onRetryRoute;
 
   Widget _signalCard(_BoundSignal sig) {
     final isSelected = selectedRowId.isNotEmpty && selectedRowId == sig.key;
@@ -513,7 +204,11 @@ class AfOwnerSectionView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (isSelected)
-                  Text('Выбранная строка: ${sig.label}', key: ValueKey('owner_selected_badge_${sig.key}'), softWrap: true),
+                  Text(
+                    'Выбранная строка: ${sig.label}',
+                    key: ValueKey('owner_selected_badge_${sig.key}'),
+                    softWrap: true,
+                  ),
                 if (sig.comparison.isNotEmpty)
                   Text('База сравнения: ${sig.comparison}', softWrap: true),
                 if (activeKey == OwnerRouteKey.taxes && sig.scheduledDays.isNotEmpty)
@@ -569,7 +264,11 @@ class AfOwnerSectionView extends StatelessWidget {
           children: [
             Text(targetId, softWrap: true),
             if (isSelected)
-              Text('Выбранная строка: $targetId', key: ValueKey('owner_selected_badge_$targetId'), softWrap: true),
+              Text(
+                'Выбранная строка: $targetId',
+                key: ValueKey('owner_selected_badge_$targetId'),
+                softWrap: true,
+              ),
             Text(bucket.isEmpty ? 'Состояние: $state' : 'Состояние: $state · $bucket', softWrap: true),
             if (before.isNotEmpty || after.isNotEmpty)
               Text('Было: $before · Станет: $after', softWrap: true),
@@ -591,12 +290,16 @@ class AfOwnerSectionView extends StatelessWidget {
     if (selectedRowId.isEmpty) return true;
     if (activeKey == OwnerRouteKey.cockpit) return true;
     if (activeKey == OwnerRouteKey.approvals) {
+      if (approvalsState != OwnerApprovalsSourceState.available) return true;
       for (var i = 0; i < approvals.length; i++) {
         final proposal = approvals[i]['proposal'] as PersonaJson? ?? const <String, Object?>{};
         final targetId = proposal['targetId']?.toString() ?? 'approval_$i';
         if (targetId == selectedRowId) return true;
       }
       return false;
+    }
+    if (activeKey == OwnerRouteKey.pnl && (filter == 'sales' || filter == 'balance')) {
+      return true;
     }
     return visibleSignals.any((s) => s.key == selectedRowId);
   }
@@ -607,6 +310,8 @@ class AfOwnerSectionView extends StatelessWidget {
     final rawSignals = _extractOwnerSignals(screen, item);
     final visibleSignals = _filterSignals(activeKey, filter, rawSignals);
     final trimmedQuery = searchQuery.trim();
+    final isUnavailablePnlSlice =
+        activeKey == OwnerRouteKey.pnl && (filter == 'sales' || filter == 'balance');
     return Semantics(
       container: true,
       label: '${item.label} (${item.screenId})',
@@ -672,10 +377,22 @@ class AfOwnerSectionView extends StatelessWidget {
                 spacing: 6,
                 children: [
                   Text(navNotice, softWrap: true),
-                  AfButton(
-                    key: const ValueKey('owner_route_recover'),
-                    onPressed: onRecover,
-                    child: Text('Вернуться к «${item.label}»', softWrap: true),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      AfButton(
+                        key: const ValueKey('owner_route_recover'),
+                        onPressed: onRecover,
+                        child: Text('Вернуться к «${item.label}»', softWrap: true),
+                      ),
+                      if (pendingRefusedRoute.isNotEmpty && onRetryRoute != null)
+                        AfButton(
+                          key: const ValueKey('owner_route_retry'),
+                          onPressed: onRetryRoute,
+                          child: const Text('Повторить исходную ссылку', softWrap: true),
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -746,7 +463,7 @@ class AfOwnerSectionView extends StatelessWidget {
                   key: ValueKey('owner_primary_${item.primary.actionId}'),
                   primary: true,
                   onPressed: onPrimary,
-                  child: Text(_primaryLabel(item), softWrap: true),
+                  child: Text(ownerPrimaryLabel(item, activeDay), softWrap: true),
                 ),
               ],
             ),
@@ -841,18 +558,108 @@ class AfOwnerSectionView extends StatelessWidget {
             for (final sig in rawSignals) _signalCard(sig),
             if (rawSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
           ] else if (activeKey == OwnerRouteKey.pnl) ...[
-            if (filter == 'sales' || filter == 'balance')
-              Text(
-                'Открыт срез «${ownerFilterLabel(filter)}». '
-                'Детализация по статьям и балансу появится после подключения источника.',
+            if (isUnavailablePnlSlice)
+              AfCard(
                 key: const ValueKey('owner_pnl_note'),
-                softWrap: true,
-              ),
-            for (final sig in rawSignals) _signalCard(sig),
-            if (rawSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
+                child: Column(
+                  key: const ValueKey('owner_filter_unavailable'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [
+                    Text(
+                      'Источник для среза «${ownerFilterLabel(filter)}» недоступен в текущем профиле. '
+                      'Показатель «Прибыль MTD» не подменяет данные по '
+                      '${filter == 'sales' ? 'продажам' : 'балансу'}.',
+                      softWrap: true,
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        AfButton(
+                          key: const ValueKey('owner_filter_unavailable_clear'),
+                          onPressed: onClearFilter,
+                          child: const Text('Вернуться к «Прибыль»', softWrap: true),
+                        ),
+                        if (canGoBack)
+                          AfButton(
+                            onPressed: onBack,
+                            child: const Text('Назад', softWrap: true),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              )
+            else ...[
+              for (final sig in rawSignals) _signalCard(sig),
+              if (rawSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
+            ],
           ] else if (activeKey == OwnerRouteKey.approvals) ...[
-            for (var i = 0; i < approvals.length; i++) _approvalCard(approvals[i], i),
-            if (approvals.isEmpty) Text(item.whenEmpty, softWrap: true),
+            if (approvalsState == OwnerApprovalsSourceState.unavailable)
+              AfCard(
+                key: const ValueKey('owner_approvals_unavailable'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [
+                    Text(
+                      approvalsError.isNotEmpty
+                          ? 'Получатель очереди согласований недоступен ($approvalsError). Пустая очередь не подставляется.'
+                          : 'Получатель очереди согласований не подключён в текущем ответе (GET /api/v1/personas/approvals). Пустая очередь не подставляется.',
+                      softWrap: true,
+                    ),
+                    if (approvalsSupportRef.isNotEmpty)
+                      Text('Код обращения · $approvalsSupportRef', softWrap: true),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (onRetryApprovals != null)
+                          AfButton(
+                            key: const ValueKey('owner_approvals_retry'),
+                            onPressed: onRetryApprovals,
+                            child: const Text('Повторить загрузку', softWrap: true),
+                          ),
+                        if (canGoBack)
+                          AfButton(
+                            onPressed: onBack,
+                            child: const Text('Назад', softWrap: true),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              )
+            else if (approvalsState == OwnerApprovalsSourceState.denied)
+              AfCard(
+                key: const ValueKey('owner_approvals_denied'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 6,
+                  children: [
+                    Text(
+                      approvalsError.isNotEmpty
+                          ? 'Доступ к очереди согласований отклонён ($approvalsError).'
+                          : 'Доступ к очереди согласований отклонён для текущей роли.',
+                      softWrap: true,
+                    ),
+                    if (approvalsSupportRef.isNotEmpty)
+                      Text('Код обращения · $approvalsSupportRef', softWrap: true),
+                    if (canGoBack)
+                      AfButton(
+                        onPressed: onBack,
+                        child: const Text('Назад', softWrap: true),
+                      ),
+                  ],
+                ),
+              )
+            else if (approvalsState == OwnerApprovalsSourceState.unknown)
+              const Text('Загрузка очереди согласований…', softWrap: true)
+            else ...[
+              for (var i = 0; i < approvals.length; i++) _approvalCard(approvals[i], i),
+              if (approvals.isEmpty) Text(item.whenEmpty, softWrap: true),
+            ],
           ],
         ],
       ),
@@ -860,12 +667,114 @@ class AfOwnerSectionView extends StatelessWidget {
   }
 }
 
+/// Explicit closed state rendered when `navSections` is empty or contains only unknown keys.
+class OwnerNoAllowedSectionsCard extends StatelessWidget {
+  const OwnerNoAllowedSectionsCard({
+    super.key,
+    required this.notice,
+    required this.onRetry,
+    required this.onOpenHelp,
+    this.pendingRefusedRoute = '',
+    this.onRetryRoute,
+  });
+
+  final String notice;
+  final VoidCallback onRetry;
+  final VoidCallback onOpenHelp;
+  final String pendingRefusedRoute;
+  final VoidCallback? onRetryRoute;
+
+  @override
+  Widget build(BuildContext context) => AfCard(
+    key: const ValueKey('owner_no_allowed_sections'),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 6,
+      children: [
+        const Text('Разделы руководителя недоступны', softWrap: true),
+        Text(notice, key: const ValueKey('owner_route_error'), softWrap: true),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AfButton(
+              key: const ValueKey('owner_no_sections_retry'),
+              onPressed: onRetry,
+              child: const Text('Повторить', softWrap: true),
+            ),
+            if (pendingRefusedRoute.isNotEmpty && onRetryRoute != null)
+              AfButton(
+                key: const ValueKey('owner_route_retry'),
+                onPressed: onRetryRoute,
+                child: const Text('Повторить исходную ссылку', softWrap: true),
+              ),
+            AfButton(
+              key: const ValueKey('owner_no_sections_help'),
+              onPressed: onOpenHelp,
+              child: const Text('Локальная помощь', softWrap: true),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
+/// Explicit unavailability notice rendered inside the side panel when a section's
+/// primary command has no live recipient in the current profile.
+class OwnerActionUnavailableCard extends StatelessWidget {
+  const OwnerActionUnavailableCard({
+    super.key,
+    required this.actionLabel,
+    required this.reason,
+    required this.returnLabel,
+    required this.onReturn,
+  });
+
+  final String actionLabel;
+  final String reason;
+  final String returnLabel;
+  final VoidCallback onReturn;
+
+  @override
+  Widget build(BuildContext context) => AfCard(
+    key: const ValueKey('owner_action_unavailable'),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 6,
+      children: [
+        Text('Команда «$actionLabel» недоступна', softWrap: true),
+        Text(reason, softWrap: true),
+        AfButton(
+          key: const ValueKey('owner_action_unavailable_back'),
+          onPressed: onReturn,
+          child: Text(returnLabel, softWrap: true),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Read-only approval review drawer for the owner section.
 class OwnerApprovalReviewCard extends StatelessWidget {
-  const OwnerApprovalReviewCard({super.key, required this.approvals, required this.whenEmpty});
+  const OwnerApprovalReviewCard({
+    super.key,
+    required this.approvals,
+    required this.whenEmpty,
+    this.approvalsState = OwnerApprovalsSourceState.available,
+    this.approvalsError = '',
+    this.approvalsSupportRef = '',
+    this.onRetryApprovals,
+    this.onReturn,
+  });
 
   final List<PersonaJson> approvals;
   final String whenEmpty;
+  final OwnerApprovalsSourceState approvalsState;
+  final String approvalsError;
+  final String approvalsSupportRef;
+  final VoidCallback? onRetryApprovals;
+  final VoidCallback? onReturn;
 
   @override
   Widget build(BuildContext context) => AfCard(
@@ -875,7 +784,42 @@ class OwnerApprovalReviewCard extends StatelessWidget {
       spacing: 6,
       children: [
         const Text('Согласования (только просмотр)', softWrap: true),
-        if (approvals.isEmpty)
+        if (approvalsState == OwnerApprovalsSourceState.unavailable ||
+            approvalsState == OwnerApprovalsSourceState.denied) ...[
+          Text(
+            approvalsState == OwnerApprovalsSourceState.denied
+                ? 'Доступ к очереди согласований отклонён${approvalsError.isNotEmpty ? ' ($approvalsError)' : ''}.'
+                : 'Получатель очереди согласований недоступен${approvalsError.isNotEmpty ? ' ($approvalsError)' : ''}. Пустая очередь не подставляется.',
+            key: ValueKey(
+              approvalsState == OwnerApprovalsSourceState.denied
+                  ? 'owner_review_denied'
+                  : 'owner_review_unavailable',
+            ),
+            softWrap: true,
+          ),
+          if (approvalsSupportRef.isNotEmpty)
+            Text('Код обращения · $approvalsSupportRef', softWrap: true),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (approvalsState == OwnerApprovalsSourceState.unavailable && onRetryApprovals != null)
+                AfButton(
+                  key: const ValueKey('owner_review_retry'),
+                  onPressed: onRetryApprovals,
+                  child: const Text('Повторить загрузку', softWrap: true),
+                ),
+              if (onReturn != null)
+                AfButton(
+                  key: const ValueKey('owner_review_back'),
+                  onPressed: onReturn,
+                  child: const Text('Вернуться к «Согласования»', softWrap: true),
+                ),
+            ],
+          ),
+        ] else if (approvalsState == OwnerApprovalsSourceState.unknown)
+          const Text('Загрузка очереди согласований…', softWrap: true)
+        else if (approvals.isEmpty)
           Text(whenEmpty, softWrap: true)
         else
           for (var i = 0; i < approvals.length; i++)

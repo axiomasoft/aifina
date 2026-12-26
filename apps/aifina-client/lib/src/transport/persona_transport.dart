@@ -26,6 +26,13 @@ abstract interface class ForecastSnapshotApi {
   });
 }
 
+/// Read-only approvals queue port (`GET /api/v1/personas/approvals`).
+///
+/// Separate from `studio.owner_cockpit`, which returns only `{"screen": ...}`.
+abstract interface class OwnerApprovalsApi {
+  Future<PersonaJson> loadApprovals();
+}
+
 class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
@@ -83,7 +90,7 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   }
 }
 
-class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, ForecastSnapshotApi {
+class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, ForecastSnapshotApi, OwnerApprovalsApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -140,6 +147,9 @@ class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, Foreca
     '&horizonDays=$horizonDays'
     '&currency=${Uri.encodeQueryComponent(currency)}',
   );
+
+  @override
+  Future<PersonaJson> loadApprovals() => request('personas/approvals');
 }
 
 extension MigrationWizardTransport on PersonaTransport {

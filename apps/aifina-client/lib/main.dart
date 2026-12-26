@@ -13,6 +13,7 @@ import 'src/routes/migration_wizard_slot.dart';
 import 'dart:io';
 
 import 'src/shell/af_dual_persona_shell.dart';
+import 'src/shell/owner_navigation_registry.dart';
 import 'src/ui_schema/af_form_renderer.dart';
 import 'src/grid/ax_windowed_grid_source.dart';
 import 'package:aifina_ui/aifina_ui.dart';
@@ -33,6 +34,7 @@ final class AifinaLaunchConfig {
     this.osVaultMode = 'native',
     this.nativeLibraryPath,
     this.initialSchemaId = 'ledger.manual_memo',
+    this.initialOwnerRoute,
   });
 
   final Uri? cloudServerUri;
@@ -42,6 +44,7 @@ final class AifinaLaunchConfig {
   final String osVaultMode;
   final String? nativeLibraryPath;
   final String initialSchemaId;
+  final String? initialOwnerRoute;
 
   bool get isCloudMode => cloudServerUri != null;
 
@@ -59,6 +62,19 @@ final class AifinaLaunchConfig {
       return null;
     }
 
+    String? readDeepLinkArg() {
+      for (final arg in args) {
+        if (arg.startsWith('aifina://') ||
+            arg.startsWith('?section=') ||
+            arg.startsWith('?route=') ||
+            arg.startsWith('section=') ||
+            arg.startsWith('route=')) {
+          return arg;
+        }
+      }
+      return null;
+    }
+
     final String? serverUrl =
         readFlag('server-url') ?? Platform.environment['AIFINA_SERVER_URL'];
     final String? dataDir = readFlag('data-dir') ?? Platform.environment['AIFINA_DATA_DIR'];
@@ -70,6 +86,12 @@ final class AifinaLaunchConfig {
         readFlag('native-lib') ?? Platform.environment['AIFINA_NATIVE_BRIDGE_LIB'];
     final String vaultMode =
         readFlag('os-vault-mode') ?? Platform.environment['AIFINA_OS_VAULT_MODE'] ?? 'native';
+    final String? rawRoute = readFlag('initial-route') ??
+        readFlag('owner-route') ??
+        readFlag('route') ??
+        readDeepLinkArg() ??
+        Platform.environment['AIFINA_INITIAL_ROUTE'] ??
+        Platform.environment['AIFINA_OWNER_ROUTE'];
 
     return AifinaLaunchConfig(
       cloudServerUri: serverUrl != null && serverUrl.isNotEmpty ? Uri.parse(serverUrl) : null,
@@ -78,6 +100,7 @@ final class AifinaLaunchConfig {
       orgId: orgId,
       osVaultMode: vaultMode,
       nativeLibraryPath: nativeLib,
+      initialOwnerRoute: extractOwnerRouteFromLaunchArg(rawRoute),
     );
   }
 
@@ -199,6 +222,7 @@ final class AifinaApp extends StatefulWidget {
     this.actionHandler,
     this.extensionActionHandler,
     this.initialSection,
+    this.initialOwnerRoute,
     this.onRetryBootstrap,
     super.key,
   });
@@ -211,6 +235,7 @@ final class AifinaApp extends StatefulWidget {
   final FormActionHandler? actionHandler;
   final FormActionHandler? extensionActionHandler;
   final String? initialSection;
+  final String? initialOwnerRoute;
   final Future<BootstrappedAifinaClient> Function()? onRetryBootstrap;
 
   @override
@@ -336,6 +361,7 @@ final class _AifinaAppState extends State<AifinaApp> {
                 account: account,
                 orgId: rawOrgId,
                 initialSection: widget.initialSection,
+                initialOwnerRoute: widget.initialOwnerRoute,
               )),
       );
     }
@@ -430,6 +456,7 @@ Future<void> main(List<String> args) async {
   runApp(AfAppRoot(home: config.orgId.isEmpty ? AppLaunchGate(config: config)
       : AifinaApp(
           session: await bootstrapAifinaClient(config),
+          initialOwnerRoute: config.initialOwnerRoute,
           onRetryBootstrap: () => bootstrapAifinaClient(config),
         )));
 }

@@ -764,6 +764,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
   OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
   String ownerFilter = '', ownerSearchQuery = '', ownerNavNotice = '', _ownerSelectedRowId = '';
+  String _pendingRefusedOwnerRoute = '';
+  String _ownerActionUnavailableLabel = '', _ownerActionUnavailableReason = '';
+  OwnerApprovalsSourceState _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+  String _ownerApprovalsError = '', _ownerApprovalsSupportRef = '';
+  int _ownerApprovalsRequestEpoch = 0;
   List<OwnerNavBackEntry> ownerBackStack = <OwnerNavBackEntry>[];
   List<PersonaJson> ownerApprovals = <PersonaJson>[];
   bool busy = true, account = false, railCollapsed = false, menuOpen = false, contextMismatch = false;
@@ -1292,6 +1297,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } else {
       panel = '';
       _panelReturnTo = '';
+      _ownerActionUnavailableLabel = '';
+      _ownerActionUnavailableReason = '';
       final restoreTarget = _panelOriginFocus;
       _panelOriginFocus = null;
       _restoreFocusNode(restoreTarget);
@@ -1416,7 +1423,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void _saveCurrentRoleState() {
     if (active.isEmpty) return;
     if (period.isNotEmpty) _rolePeriods[active] = period;
-    if (active == 'owner') {
+    if (active == 'owner' && ownerAllowedKeys.isNotEmpty) {
       _roleFilters[active] = ownerFilter;
       _roleSelectedRows[active] = _ownerSelectedRowId;
       _roleSections[active] = ownerActiveKey;
@@ -1523,6 +1530,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
     _monthCloseFilterController.clear();
     ownerNavNotice = '';
+    _pendingRefusedOwnerRoute = '';
+    _ownerActionUnavailableLabel = '';
+    _ownerActionUnavailableReason = '';
+    _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+    _ownerApprovalsError = '';
+    _ownerApprovalsSupportRef = '';
+    ++_ownerApprovalsRequestEpoch;
     _ownerSelectedRowId = '';
     _roleFilters.clear();
     _roleSelectedRows.clear();
@@ -1754,8 +1768,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (parsed.filter.isNotEmpty) ownerFilter = parsed.filter;
       return;
     }
+    if (ownerAllowedKeys.isEmpty) {
+      section = '';
+      _pendingRefusedOwnerRoute = rawRoute;
+      ownerNavNotice =
+          'Раздел «${parsed.section}» недоступен: для текущей роли нет разрешённых разделов.';
+      return;
+    }
     final resolved = resolveOwnerRoute(parsed.section);
     if (resolved != null && ownerAllowedKeys.contains(resolved.routeKey)) {
+      _pendingRefusedOwnerRoute = '';
       _goToOwnerSection(
         resolved.routeKey,
         filter: parsed.filter.isNotEmpty ? parsed.filter : resolved.filter,
@@ -1768,8 +1790,120 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         : ownerAllowedKeys.first;
     ownerActiveKey = fallback;
     section = fallback.key;
+    _pendingRefusedOwnerRoute = rawRoute;
     ownerNavNotice =
         'Раздел «${parsed.section}» недоступен для текущей роли. Показан последний разрешённый раздел.';
+  }
+
+  void _retryRefusedOwnerRoute() {
+    final pending = _pendingRefusedOwnerRoute;
+    if (pending.isEmpty) return;
+    unawaited(_reloadShellAndRetryRoute(pending));
+  }
+
+  Future<void> _reloadShellAndRetryRoute(String routeToRetry) async {
+    final hadRoute = routeToRetry;
+    final prevAllowed = ownerAllowedKeys.isNotEmpty;
+    final prevSection = ownerActiveKey;
+    final prevFilter = ownerFilter;
+    final prevSignal = _originSignalId;
+    final prevDay = selectedDay;
+    final prevRow = _ownerSelectedRowId;
+    final prevTarget = _activeDayTarget;
+    final prevBack = List<OwnerNavBackEntry>.from(ownerBackStack);
+    await open(notifyStart: false);
+    if (!mounted || active != 'owner') return;
+    setState(() {
+      if (prevAllowed && ownerAllowedKeys.contains(prevSection)) {
+        final alreadyOnTarget = ownerActiveKey != prevSection || ownerFilter != prevFilter;
+        if (alreadyOnTarget &&
+            (prevBack.isEmpty || prevBack.last.section != prevSection || prevBack.last.filter != prevFilter)) {
+          ownerBackStack = [
+            ...prevBack,
+            OwnerNavBackEntry(
+              section: prevSection,
+              filter: prevFilter,
+              originSignalId: prevSignal,
+              selectedDay: prevDay,
+              selectedRowId: prevRow,
+              dayTarget: prevTarget,
+            ),
+          ];
+        }
+      }
+      _applyOwnerRouteInput(hadRoute, recordBack: true);
+    });
+    if (ownerNavNotice.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || active != 'owner' || ownerAllowedKeys.isEmpty) return;
+        ownerHeadingFocus.requestFocus();
+      });
+    }
+  }
+
+  Future<void> _loadOwnerApprovals(int contextEpoch) async {
+    final api = widget.api;
+    final approvalsApi = api is OwnerApprovalsApi ? api as OwnerApprovalsApi : null;
+    if (approvalsApi == null) {
+      if (!mounted || contextEpoch != _contextEpoch || active != 'owner') return;
+      setState(() {
+        ownerApprovals = const <PersonaJson>[];
+        _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+        _ownerApprovalsError = '';
+        _ownerApprovalsSupportRef = '';
+      });
+      return;
+    }
+    final reqEpoch = ++_ownerApprovalsRequestEpoch;
+    final reqOrg = widget.orgId ?? '';
+    setState(() {
+      _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+      _ownerApprovalsError = '';
+      _ownerApprovalsSupportRef = '';
+    });
+    try {
+      final raw = await approvalsApi.loadApprovals();
+      if (!mounted ||
+          contextEpoch != _contextEpoch ||
+          reqEpoch != _ownerApprovalsRequestEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != 'owner') {
+        return;
+      }
+      final list = extractApprovalsPayload(raw);
+      if (list == null) {
+        setState(() {
+          ownerApprovals = const <PersonaJson>[];
+          _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+          _ownerApprovalsError = 'aifina.client.invalid_response';
+          _ownerApprovalsSupportRef = '';
+        });
+        return;
+      }
+      setState(() {
+        ownerApprovals = list;
+        _ownerApprovalsState = OwnerApprovalsSourceState.available;
+        _ownerApprovalsError = '';
+        _ownerApprovalsSupportRef = '';
+      });
+    } catch (e) {
+      if (!mounted ||
+          contextEpoch != _contextEpoch ||
+          reqEpoch != _ownerApprovalsRequestEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != 'owner') {
+        return;
+      }
+      final authDenied = _isAuthFailure(e);
+      setState(() {
+        ownerApprovals = const <PersonaJson>[];
+        _ownerApprovalsState = authDenied
+            ? OwnerApprovalsSourceState.denied
+            : OwnerApprovalsSourceState.unavailable;
+        _ownerApprovalsError = _message(e);
+        _ownerApprovalsSupportRef = _safeSupportRef(e);
+      });
+    }
   }
 
   void _requestRoleSwitch(PersonaJson destination) {
@@ -2343,7 +2477,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     bool recordBack = true,
     bool closeMenu = false,
   }) {
-    if (!ownerAllowedKeys.contains(nextKey)) {
+    if (ownerAllowedKeys.isEmpty || !ownerAllowedKeys.contains(nextKey)) {
       ownerNavNotice = 'Раздел «${_sectionLabel(nextKey.key)}» недоступен для текущей роли.';
       return;
     }
@@ -2373,6 +2507,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     section = nextKey.key;
     ownerNavNotice = '';
+    _pendingRefusedOwnerRoute = '';
     chat?.epoch++;
     if (closeMenu) menuOpen = false;
   }
@@ -2700,6 +2835,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     setState(() {
       ownerNavNotice = 'Раздел «$q» не найден или недоступен для текущей роли.';
+      _pendingRefusedOwnerRoute = q;
     });
   }
 
@@ -2716,6 +2852,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _executeOwnerPrimary() {
+    if (ownerAllowedKeys.isEmpty) return;
     final item = ownerNavByKey(ownerActiveKey);
     switch (item.routeKey) {
       case OwnerRouteKey.cockpit:
@@ -2730,22 +2867,45 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           });
         }
       case OwnerRouteKey.cash:
+        final screen = pages[active]?['screen'] as PersonaJson?;
+        final hasForecastRecipient =
+            widget.api is ForecastSnapshotApi || screen?['forecast'] is PersonaJson;
+        final hasDay = selectedDay.isNotEmpty;
         setState(() {
-          if (selectedDay.isEmpty) ownerFilter = 'due';
+          if (hasForecastRecipient && hasDay) {
+            _ownerActionUnavailableLabel = '';
+            _ownerActionUnavailableReason = '';
+          } else {
+            _ownerActionUnavailableLabel = ownerPrimaryLabel(item, selectedDay);
+            _ownerActionUnavailableReason = !hasDay
+                ? 'Дата платежей не выбрана в текущем снимке. Выберите дату в прогнозе или вернитесь к разделу «Деньги».'
+                : 'Получатель списка платежей на дату не подключён в текущем профиле. Показаны только данные снимка.';
+          }
           _setPanel('inspector');
         });
-        if (widget.api is ForecastSnapshotApi && selectedDay.isNotEmpty) {
+        if (hasForecastRecipient && hasDay) {
           _refreshActiveDay();
         }
       case OwnerRouteKey.taxes:
         setState(() {
-          ownerFilter = 'calendar';
+          _ownerActionUnavailableLabel = item.primary.label;
+          _ownerActionUnavailableReason =
+              'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
           _setPanel('inspector');
         });
       case OwnerRouteKey.pnl:
-        setState(() => _setPanel('inspector'));
+        setState(() {
+          _ownerActionUnavailableLabel = item.primary.label;
+          _ownerActionUnavailableReason =
+              'Получатель детализации прибыли по статьям и направлениям не подключён в текущем профиле.';
+          _setPanel('inspector');
+        });
       case OwnerRouteKey.approvals:
-        setState(() => _setPanel('review'));
+        setState(() {
+          _ownerActionUnavailableLabel = '';
+          _ownerActionUnavailableReason = '';
+          _setPanel('review');
+        });
     }
   }
 
@@ -3019,48 +3179,86 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (rail.isNotEmpty) section = rail.first;
       if (active == 'owner') {
         ownerAllowedKeys = resolveAllowedOwnerKeys(rawNavSections?.cast<String>());
-        final savedSection = _roleSections[active];
-        ownerActiveKey = savedSection != null && ownerAllowedKeys.contains(savedSection)
-            ? savedSection
-            : ownerAllowedKeys.first;
-        ownerFilter = _roleFilters[active] ?? '';
-        _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
-        final savedBack = _roleBackStacks[active];
-        ownerBackStack = savedBack != null
-            ? savedBack.where((e) => ownerAllowedKeys.contains(e.section)).toList()
-            : <OwnerNavBackEntry>[];
-        ownerNavNotice = '';
-        final savedPeriod = _rolePeriods[active];
-        if (serverPeriod == null && savedPeriod != null && savedPeriod.isNotEmpty) {
-          period = savedPeriod;
-        } else if (period.isNotEmpty) {
-          _rolePeriods[active] = period;
-        }
-        if (ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
-          final savedDay = _roleSelectedDays[active];
-          if (selectedDay.isEmpty && savedDay != null && savedDay.isNotEmpty) {
-            selectedDay = savedDay;
+        _ownerActionUnavailableLabel = '';
+        _ownerActionUnavailableReason = '';
+        _pendingRefusedOwnerRoute = '';
+        if (ownerAllowedKeys.isEmpty) {
+          ownerFilter = '';
+          _ownerSelectedRowId = '';
+          ownerBackStack = <OwnerNavBackEntry>[];
+          ownerApprovals = const <PersonaJson>[];
+          _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+          _ownerApprovalsError = '';
+          _ownerApprovalsSupportRef = '';
+          selectedDay = '';
+          _clearDayDrilldown(clearOrigin: true);
+          section = '';
+          final initialRoute = widget.initialOwnerRoute ??
+              _readContextString(page, const ['initialSection', 'section', 'route']);
+          if (initialRoute != null && initialRoute.isNotEmpty) {
+            _applyOwnerRouteInput(initialRoute, recordBack: false);
+          } else {
+            ownerNavNotice =
+                'Для текущей роли нет разрешённых разделов руководителя (deny_unresolved). Обратитесь к администратору или повторите вход.';
           }
-          final savedSignal = _roleOriginSignals[active];
-          if (savedSignal != null && savedSignal.isNotEmpty) {
-            _originSignalId = savedSignal;
+        } else {
+          final savedSection = _roleSections[active];
+          ownerActiveKey = savedSection != null && ownerAllowedKeys.contains(savedSection)
+              ? savedSection
+              : ownerAllowedKeys.first;
+          ownerFilter = _roleFilters[active] ?? '';
+          _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
+          final savedBack = _roleBackStacks[active];
+          ownerBackStack = savedBack != null
+              ? savedBack.where((e) => ownerAllowedKeys.contains(e.section)).toList()
+              : <OwnerNavBackEntry>[];
+          ownerNavNotice = '';
+          final savedPeriod = _rolePeriods[active];
+          if (serverPeriod == null && savedPeriod != null && savedPeriod.isNotEmpty) {
+            period = savedPeriod;
+          } else if (period.isNotEmpty) {
+            _rolePeriods[active] = period;
           }
-          final savedTarget = _roleDayTargets[active];
-          if (savedTarget != null) {
-            _activeDayTarget = savedTarget;
+          if (ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
+            final savedDay = _roleSelectedDays[active];
+            if (selectedDay.isEmpty && savedDay != null && savedDay.isNotEmpty) {
+              selectedDay = savedDay;
+            }
+            final savedSignal = _roleOriginSignals[active];
+            if (savedSignal != null && savedSignal.isNotEmpty) {
+              _originSignalId = savedSignal;
+            }
+            final savedTarget = _roleDayTargets[active];
+            if (savedTarget != null) {
+              _activeDayTarget = savedTarget;
+            }
+          }
+          final embeddedApprovals = extractApprovalsPayload(page);
+          if (embeddedApprovals != null) {
+            ownerApprovals = embeddedApprovals;
+            _ownerApprovalsState = OwnerApprovalsSourceState.available;
+            _ownerApprovalsError = '';
+            _ownerApprovalsSupportRef = '';
+          } else if (widget.api is OwnerApprovalsApi) {
+            ownerApprovals = const <PersonaJson>[];
+            _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+            _ownerApprovalsError = '';
+            _ownerApprovalsSupportRef = '';
+            unawaited(_loadOwnerApprovals(epoch));
+          } else {
+            ownerApprovals = const <PersonaJson>[];
+            _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+            _ownerApprovalsError = '';
+            _ownerApprovalsSupportRef = '';
+          }
+          section = ownerActiveKey.key;
+          final initialRoute = widget.initialOwnerRoute ??
+              _readContextString(page, const ['initialSection', 'section', 'route']);
+          if (initialRoute != null && initialRoute.isNotEmpty) {
+            _applyOwnerRouteInput(initialRoute, recordBack: false);
           }
         }
-        final rawApprovals = page['approvals'];
-        ownerApprovals = rawApprovals is List<Object?>
-            ? rawApprovals.whereType<PersonaJson>().toList(growable: false)
-            : const <PersonaJson>[];
-        section = ownerActiveKey.key;
-        final initialRoute = widget.initialOwnerRoute ??
-            _readContextString(page, const ['initialSection', 'section', 'route']);
-        if (initialRoute != null && initialRoute.isNotEmpty) {
-          _applyOwnerRouteInput(initialRoute, recordBack: false);
-        }
-        if (switchRole) {
+        if (switchRole && ownerAllowedKeys.isNotEmpty) {
           final restoreRowId = _ownerSelectedRowId;
           final restoreSignalId = _originSignalId;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3285,8 +3483,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     closeMenu: closeOnSelect,
                   );
                 } else {
-                  section = name;
-                  chat?.epoch++;
+                  if (ownerAllowedKeys.isNotEmpty) {
+                    final fallback = ownerAllowedKeys.contains(ownerActiveKey)
+                        ? ownerActiveKey
+                        : ownerAllowedKeys.first;
+                    ownerActiveKey = fallback;
+                    section = fallback.key;
+                  } else {
+                    section = '';
+                  }
+                  _pendingRefusedOwnerRoute = name;
                   if (closeOnSelect) menuOpen = false;
                   ownerNavNotice = rail.contains(name)
                       ? 'Назначение раздела «${_sectionLabel(name, role: active)}» не зарегистрировано в реестре владельца. Показан последний разрешённый раздел.'
@@ -3670,12 +3876,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     'review' => OwnerApprovalReviewCard(
       approvals: ownerApprovals,
       whenEmpty: ownerNavByKey(OwnerRouteKey.approvals).whenEmpty,
+      approvalsState: _ownerApprovalsState,
+      approvalsError: _ownerApprovalsError,
+      approvalsSupportRef: _ownerApprovalsSupportRef,
+      onRetryApprovals: widget.api is OwnerApprovalsApi
+          ? () => unawaited(_loadOwnerApprovals(_contextEpoch))
+          : null,
+      onReturn: _closeTopPanel,
     ),
     _ => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(section.isEmpty ? '' : _sectionLabel(section), softWrap: true),
-        if (selectedDay.isNotEmpty)
+        if (selectedDay.isNotEmpty && _ownerActionUnavailableLabel.isEmpty)
           Text('День · $selectedDay', key: const ValueKey('shell_inspector_day'), softWrap: true),
         if (active == 'owner' && ownerFilter.isNotEmpty)
           Text('Фильтр · ${ownerFilterLabel(ownerFilter)}', softWrap: true),
@@ -3695,7 +3908,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             ),
           ],
         ),
-        if (active == 'owner' &&
+        if (active == 'owner' && _ownerActionUnavailableLabel.isNotEmpty)
+          OwnerActionUnavailableCard(
+            actionLabel: _ownerActionUnavailableLabel,
+            reason: _ownerActionUnavailableReason,
+            returnLabel: ownerAllowedKeys.isNotEmpty
+                ? 'Вернуться к «${ownerNavByKey(ownerActiveKey).label}»'
+                : 'Закрыть',
+            onReturn: _closeTopPanel,
+          )
+        else if (active == 'owner' &&
             (_activeDayTarget != null || _dayLoading || _dayError.isNotEmpty || _daySnapshot != null))
           AfOwnerDayPaymentsView(
             keyPrefix: 'owner_inspector_day',
@@ -3712,9 +3934,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             onRefreshDay: _refreshActiveDay,
             onRefreshAll: _refreshAllOwner,
             onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
-          ),
-        for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
-          AfDisclosure(title: Text(tab), children: [Text(_activeLastDraft.isEmpty ? 'Документ не выбран' : _activeLastDraft)]),
+          )
+        else if (active != 'owner')
+          for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
+            AfDisclosure(title: Text(tab), children: [Text(_activeLastDraft.isEmpty ? 'Документ не выбран' : _activeLastDraft)]),
       ],
     ),
   };
@@ -4412,9 +4635,29 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   );
   }
 
-  Widget _ownerSectionView() => AfOwnerSectionView(
+  Widget _ownerSectionView() {
+    if (ownerAllowedKeys.isEmpty) {
+      return OwnerNoAllowedSectionsCard(
+        notice: ownerNavNotice.isNotEmpty
+            ? ownerNavNotice
+            : 'Для текущей роли нет разрешённых разделов руководителя (deny_unresolved).',
+        onRetry: () => unawaited(open(notifyStart: true)),
+        onOpenHelp: () => setState(() => _setPanel('help', pushReturn: panel.isNotEmpty)),
+        pendingRefusedRoute: _pendingRefusedOwnerRoute,
+        onRetryRoute: _pendingRefusedOwnerRoute.isNotEmpty ? _retryRefusedOwnerRoute : null,
+      );
+    }
+    return AfOwnerSectionView(
     screen: pages[active]!['screen'] as PersonaJson,
     approvals: ownerApprovals,
+    approvalsState: _ownerApprovalsState,
+    approvalsError: _ownerApprovalsError,
+    approvalsSupportRef: _ownerApprovalsSupportRef,
+    onRetryApprovals: widget.api is OwnerApprovalsApi
+        ? () => unawaited(_loadOwnerApprovals(_contextEpoch))
+        : null,
+    pendingRefusedRoute: _pendingRefusedOwnerRoute,
+    onRetryRoute: _pendingRefusedOwnerRoute.isNotEmpty ? _retryRefusedOwnerRoute : null,
     activeKey: ownerActiveKey,
     filter: ownerFilter,
     activeDay: selectedDay,
@@ -4435,7 +4678,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (active.isNotEmpty) _roleSelectedRows[active] = '';
     }),
     onPrimary: _executeOwnerPrimary,
-    onRecover: () => setState(() => ownerNavNotice = ''),
+    onRecover: () => setState(() {
+      ownerNavNotice = '';
+      _pendingRefusedOwnerRoute = '';
+    }),
     snapshotId: _snapshotId,
     asOfDay: _asOfDay,
     currency: _currency,
@@ -4469,6 +4715,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onRefreshAll: _refreshAllOwner,
     onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
   );
+  }
 
   Widget _contentFocusArea({required bool wrapOwnerScroll}) => ListenableBuilder(
     listenable: contentFocus,
