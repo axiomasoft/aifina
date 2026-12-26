@@ -590,13 +590,30 @@ pub fn evaluate_basis_access(
 
     let wildcard_scope = snapshot.direction_scope.iter().any(|d| d == "*");
     if !snapshot.has_effective_ability(PRIMARY_READ_ABILITY) {
+        let (explanation, retain_summary, summary_is_restricted, next_step) = if request
+            .summary_amount_available
+        {
+            (
+                "Недостаточно прав на чтение первичного документа. Вернитесь к сумме или обратитесь к ответственному.",
+                true,
+                !wildcard_scope,
+                BasisAccessStep::ReturnToSummaryWithContact,
+            )
+        } else {
+            (
+                "Недостаточно прав на чтение первичного документа. Панель очищена — выберите другую роль или обратитесь к ответственному.",
+                false,
+                false,
+                BasisAccessStep::ClearAndReevaluateRole,
+            )
+        };
         return BasisAccessDecision::deny(
             BasisDenialReason::MissingPrimaryRead,
-            "Недостаточно прав на чтение первичного документа. Вернитесь к сумме или обратитесь к ответственному.",
-            request.summary_amount_available,
-            !wildcard_scope && request.summary_amount_available,
+            explanation,
+            retain_summary,
+            summary_is_restricted,
             current_rules_version,
-            BasisAccessStep::ReturnToSummaryWithContact,
+            next_step,
         );
     }
 
@@ -612,13 +629,30 @@ pub fn evaluate_basis_access(
                     .any(|allowed| allowed == dir)
             });
         if !dir_allowed {
+            let (explanation, retain_summary, summary_is_restricted, next_step) = if request
+                .summary_amount_available
+            {
+                (
+                    "Документ вне доступных направлений. Итог ограничен; обратитесь к ответственному.",
+                    true,
+                    true,
+                    BasisAccessStep::ReturnToSummaryWithContact,
+                )
+            } else {
+                (
+                    "Документ недоступен в текущем контексте. Панель очищена — выберите роль или обратитесь к ответственному.",
+                    false,
+                    false,
+                    BasisAccessStep::ClearAndReevaluateRole,
+                )
+            };
             return BasisAccessDecision::deny(
                 BasisDenialReason::DirectionHidden,
-                "Документ вне доступных направлений. Итог ограничен; обратитесь к ответственному.",
-                request.summary_amount_available,
-                request.summary_amount_available,
+                explanation,
+                retain_summary,
+                summary_is_restricted,
                 current_rules_version,
-                BasisAccessStep::ReturnToSummaryWithContact,
+                next_step,
             );
         }
     }
@@ -635,9 +669,9 @@ pub fn evaluate_basis_access(
             document_id: Some(request.document_id.clone()),
             reason: None,
             explanation: None,
-            retain_summary: true,
+            retain_summary: request.summary_amount_available,
             clear_panel_and_hints: false,
-            summary_is_restricted: !wildcard_scope,
+            summary_is_restricted: request.summary_amount_available && !wildcard_scope,
             audit_read_required: decision.obligations.is_some_and(|o| o.audit_read),
             verified_rules_version: current_rules_version,
             next_step: BasisAccessStep::OpenDocument,
@@ -914,6 +948,132 @@ mod basis_access_tests {
         assert_eq!(retry_ok.next_step, BasisAccessStep::OpenDocument);
         // Existing persona spec contract remains intact.
         assert!(!PersonaId::Owner.spec().ability_mask.contains_bit(29));
+        Ok(())
+    }
+
+    #[test]
+    fn unavailable_summary_omits_return_to_summary_step() -> Result<(), String> {
+        let org = test_org("1")?;
+        let now = 1_775_000_000i64;
+        let mut reg = PersonaRoleRegistry::with_seeded_builtins();
+        grant(
+            &mut reg,
+            "g_owner",
+            &org,
+            "usr_owner",
+            "builtin.owner",
+            now,
+            None,
+        )?;
+        grant(
+            &mut reg,
+            "g_chief",
+            &org,
+            "usr_chief",
+            "builtin.chief_accountant",
+            now,
+            None,
+        )?;
+        let owner = SubjectSnapshot::compile(
+            &reg,
+            &org,
+            "usr_owner",
+            ActorKind::Human,
+            false,
+            PersonaId::Owner,
+            vec!["dir_open".to_owned()],
+            BTreeSet::new(),
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+        let scoped_chief = SubjectSnapshot::compile(
+            &reg,
+            &org,
+            "usr_chief",
+            ActorKind::Human,
+            false,
+            PersonaId::ChiefAccountant,
+            vec!["dir_open".to_owned()],
+            BTreeSet::new(),
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+        let wildcard_chief = SubjectSnapshot::compile(
+            &reg,
+            &org,
+            "usr_chief",
+            ActorKind::Human,
+            false,
+            PersonaId::ChiefAccountant,
+            vec!["*".to_owned()],
+            BTreeSet::new(),
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Owner without available summary must not be offered ReturnToSummaryWithContact.
+        let owner_no_sum = evaluate_basis_access(
+            &owner,
+            reg.rules_version(&org),
+            &BasisAccessRequest {
+                target_org_id: org.clone(),
+                target_direction_id: Some("dir_secret".to_owned()),
+                document_id: "doc_01J00000000000000000000041".to_owned(),
+                summary_amount_available: false,
+            },
+        );
+        assert!(!owner_no_sum.allowed);
+        assert_eq!(
+            owner_no_sum.reason,
+            Some(BasisDenialReason::MissingPrimaryRead)
+        );
+        assert!(!owner_no_sum.retain_summary);
+        assert!(!owner_no_sum.summary_is_restricted);
+        assert!(owner_no_sum.clear_panel_and_hints);
+        assert_eq!(
+            owner_no_sum.next_step,
+            BasisAccessStep::ClearAndReevaluateRole
+        );
+
+        // Scoped reader hitting hidden direction without available summary also clears & reevaluates.
+        let dir_no_sum = evaluate_basis_access(
+            &scoped_chief,
+            reg.rules_version(&org),
+            &BasisAccessRequest {
+                target_org_id: org.clone(),
+                target_direction_id: Some("dir_closed".to_owned()),
+                document_id: "doc_01J00000000000000000000042".to_owned(),
+                summary_amount_available: false,
+            },
+        );
+        assert!(!dir_no_sum.allowed);
+        assert_eq!(dir_no_sum.reason, Some(BasisDenialReason::DirectionHidden));
+        assert!(!dir_no_sum.retain_summary);
+        assert!(!dir_no_sum.summary_is_restricted);
+        assert!(dir_no_sum.clear_panel_and_hints);
+        assert_eq!(
+            dir_no_sum.next_step,
+            BasisAccessStep::ClearAndReevaluateRole
+        );
+
+        // Allowed read without available summary opens the document with retain_summary=false.
+        for snap in [&scoped_chief, &wildcard_chief] {
+            let allow_no_sum = evaluate_basis_access(
+                snap,
+                reg.rules_version(&org),
+                &BasisAccessRequest {
+                    target_org_id: org.clone(),
+                    target_direction_id: Some("dir_open".to_owned()),
+                    document_id: "doc_01J00000000000000000000043".to_owned(),
+                    summary_amount_available: false,
+                },
+            );
+            assert!(allow_no_sum.allowed);
+            assert!(!allow_no_sum.retain_summary);
+            assert!(!allow_no_sum.summary_is_restricted);
+            assert!(!allow_no_sum.clear_panel_and_hints);
+            assert_eq!(allow_no_sum.next_step, BasisAccessStep::OpenDocument);
+        }
         Ok(())
     }
 }

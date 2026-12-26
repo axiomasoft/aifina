@@ -329,5 +329,85 @@ async fn archive_wiring_smoke() -> Result<(), Error> {
     Ok(())
 }
 
+#[tokio::test]
+async fn primary_doc_direct_link_denies_owner_and_allows_authorized_role() -> Result<(), Error> {
+    let f = setup_schema(false, true).await?;
+    let chief_session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    f.state
+        .register_bearer_session("operator", chief_session.clone());
+    let tx = f.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    db.execute_batch("CREATE TABLE sys_doc_sequence(series_key TEXT PRIMARY KEY,last_number INTEGER NOT NULL) STRICT;")?;
+    db.execute_batch(
+        &include_str!("../../../aifina-testkit/fixtures/primary_document/seed.sql")
+            .replace("{org}", f.org.as_str()),
+    )?;
+    tx.commit()?;
+
+    let create: Value = serde_json::from_str(FIXTURE)?;
+    let doc_id = create["document"]["header"]["id"].as_str().ok_or("id")?;
+    let dir_id = create["directionId"].as_str().ok_or("directionId")?;
+    let path = format!("/api/v1/docs/primary/{doc_id}");
+    let (status, bytes) = call_with_key(
+        &f.app,
+        "/api/v1/docs/primary",
+        Some(&create),
+        "",
+        "basis-draft-test-0001",
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&bytes));
+
+    // Direct link under base Owner must be rejected with 403 and leak no document fields.
+    let mut owner_session = treasury::persona_session(&f, PersonaId::Owner)?;
+    owner_session.visible_direction_ids = dir_id.to_owned();
+    f.state.register_bearer_session("operator", owner_session);
+    let (status, denied_bytes) =
+        call_with_key(&f.app, &path, None, "", "basis-owner-direct-01").await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&denied_bytes));
+    let denied_text = String::from_utf8_lossy(&denied_bytes);
+    assert!(!denied_text.contains(doc_id));
+    assert!(!denied_text.contains(dir_id));
+    assert!(!denied_text.contains("12200"));
+    assert!(!denied_text.contains("\"lines\""));
+
+    // Repeat under authorized ChiefAccountant with matching direction opens the document.
+    let mut scoped_chief = chief_session.clone();
+    scoped_chief.visible_direction_ids = dir_id.to_owned();
+    f.state.register_bearer_session("operator", scoped_chief);
+    let (status, allowed_bytes) =
+        call_with_key(&f.app, &path, None, "", "basis-chief-direct-01").await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&allowed_bytes));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&allowed_bytes)?["data"]["header"]["id"],
+        json!(doc_id)
+    );
+
+    // Direction-restricted ChiefAccountant receives indistinguishable 404 for hidden vs missing.
+    let mut hidden_chief = chief_session;
+    hidden_chief.visible_direction_ids = "dir_01J00000000000000000000099".to_owned();
+    f.state.register_bearer_session("operator", hidden_chief);
+    let (hidden_status, hidden_bytes) =
+        call_with_key(&f.app, &path, None, "", "basis-hidden-dir-0001").await?;
+    let (missing_status, missing_bytes) = call_with_key(
+        &f.app,
+        "/api/v1/docs/primary/doc_01J00000000000000000000099",
+        None,
+        "",
+        "basis-missing-doc-001",
+    )
+    .await?;
+    assert_eq!(hidden_status, 404);
+    assert_eq!(missing_status, 404);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&hidden_bytes)?["code"],
+        serde_json::from_slice::<Value>(&missing_bytes)?["code"]
+    );
+    let hidden_text = String::from_utf8_lossy(&hidden_bytes);
+    assert!(!hidden_text.contains(dir_id));
+    assert!(!hidden_text.contains("12200"));
+    Ok(())
+}
+
 #[path = "persona_smoke.rs"]
 mod persona;
