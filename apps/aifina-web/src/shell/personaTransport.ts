@@ -1345,7 +1345,8 @@ export const personaTransport:PersonaTransport={
       if(!key){
         if(parsed && parsed.status==='found' && parsed.journalEntryId){
           let draft=journalDraft;
-          if(!draft){
+          let cmdReceiptId=parsed.cmdReceiptId;
+          if(!draft || !cmdReceiptId){
             const docRaw=await request<unknown>(
               'docs/primary/'+encodeURIComponent(docId),
               undefined,
@@ -1355,12 +1356,18 @@ export const personaTransport:PersonaTransport={
               if(e instanceof HttpProblem && (e.status===401 || e.status===403))throw e;
               return null;
             });
-            draft=parsePostedDraftSnapshot(docRaw, docId);
+            if(!draft)draft=parsePostedDraftSnapshot(docRaw, docId);
+            if(!cmdReceiptId && isRecord(docRaw) && isRecord(docRaw['meta'])){
+              const metaReceipt=docRaw['meta']['cmdReceiptId'];
+              if(typeof metaReceipt==='string' && CMD_RECEIPT_RE.test(metaReceipt)){
+                cmdReceiptId=metaReceipt;
+              }
+            }
           }
           return {
             outcome:'posted',
             journalEntryId:parsed.journalEntryId,
-            ...(parsed.cmdReceiptId?{cmdReceiptId:parsed.cmdReceiptId}:{}),
+            ...(cmdReceiptId?{cmdReceiptId}:{}),
             ...(draft?{draft}:{}),
           };
         }

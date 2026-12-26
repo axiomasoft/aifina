@@ -255,8 +255,19 @@ pub async fn query_in_tx(
         return ocr::storage::get(tx, ctx, filters["id"].as_str()).await;
     }
     if aifina_docs::storage::query_ability(key).is_some() {
-        return crate::engines::primary_print::query(tx, ctx, key, filters["id"].as_str(), now)
-            .await;
+        let mut page =
+            crate::engines::primary_print::query(tx, ctx, key, filters["id"].as_str(), now).await?;
+        if local
+            && key == "docs.workbench.journal"
+            && page.data["journalEntryId"].is_string()
+            && page.data.get("cmdReceiptId").is_none()
+            && let Some(doc_id) = filters["id"].as_str()
+            && let Some(receipt_id) = lookup_sqlite_post_receipt(tx, ctx, doc_id).await?
+            && let Some(obj) = page.data.as_object_mut()
+        {
+            obj.insert("cmdReceiptId".into(), json!(receipt_id));
+        }
+        return Ok(page);
     }
     if ukep::query_ability(key).is_some() {
         return ukep::query(tx, ctx, key, filters, now).await;
@@ -286,6 +297,60 @@ pub async fn query_in_tx(
         data: serde_json::from_str(&result).map_err(failure)?,
         next_cursor: None,
     })
+}
+
+/// Look up the durable posting command receipt ID for a visible posted document on SQLite hosts.
+/// Checks standalone `local_cmd_receipt` first, then server-mode `cmd_receipt`, returning `None`
+/// when neither table exists or no completed posting receipt matches `(org_id, doc_id)`.
+async fn lookup_sqlite_post_receipt(
+    tx: &mut impl aifina_tax::ports::TaxStorePort,
+    ctx: &TenantCtx,
+    doc_id: &str,
+) -> Result<Option<String>, ProblemDetails> {
+    let Ok(parsed_doc_id) = aifina_core::DocumentId::parse(doc_id) else {
+        return Ok(None);
+    };
+    let tables = tx
+        .rows(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('local_cmd_receipt', 'cmd_receipt')",
+            vec![],
+        )
+        .await?;
+    let has_local = tables
+        .iter()
+        .any(|r| r.get("name").map(String::as_str) == Some("local_cmd_receipt"));
+    let has_server = tables
+        .iter()
+        .any(|r| r.get("name").map(String::as_str) == Some("cmd_receipt"));
+    let rows = if has_local {
+        tx.rows(
+            "SELECT cmd_receipt_id AS id FROM local_cmd_receipt \
+             WHERE org_id = $1 AND aggregate_id = $2 AND command_type = 'docs.post_primary' \
+             ORDER BY committed_at_utc_ms DESC, cmd_receipt_id DESC LIMIT 1",
+            vec![ctx.org_id.as_str().into(), parsed_doc_id.as_str().into()],
+        )
+        .await?
+    } else if has_server {
+        tx.rows(
+            "SELECT id FROM cmd_receipt \
+             WHERE org_id = $1 \
+               AND command_type IN ('POST /api/v1/docs/primary/{docId}/post', 'docs.post_primary') \
+               AND status = 'COMPLETED' \
+               AND status_code = 200 \
+               AND result_json IS NOT NULL \
+               AND COALESCE(json_extract(result_json, '$.data.aggregateId'), json_extract(result_json, '$.aggregateId')) = $2 \
+             ORDER BY updated_at DESC, id DESC LIMIT 1",
+            vec![ctx.org_id.as_str().into(), parsed_doc_id.as_str().into()],
+        )
+        .await?
+    } else {
+        return Ok(None);
+    };
+    Ok(rows
+        .first()
+        .and_then(|r| r.get("id"))
+        .and_then(|raw| aifina_core::CommandReceiptId::parse(raw).ok())
+        .map(|id| id.to_string()))
 }
 
 // rusqlite finishes synchronously. Resolve before constructing the port's Send future.
@@ -432,5 +497,128 @@ impl Source {
         let group = json!({"documentId":self.doc,"economicDate":self.date,"docSignedOn":self.date,"occurredOn":self.date,"functionalCurrency":amount.currency,"reconBridgeCode":"IDENTICAL","entries":entries});
         db.transfer_journal(run, serde_json::from_value(group).map_err(invalid)?)
             .await
+    }
+}
+
+#[cfg(test)]
+mod post_receipt_lookup_tests {
+    use super::*;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, DocumentId, SessionId, TenantId};
+
+    fn test_ctx(org_id: OrgId) -> TenantCtx {
+        TenantCtx {
+            tenant_id: TenantId::generate(),
+            org_id,
+            actor_id: ActorId::generate(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "chief_accountant".into(),
+            visible_direction_ids: "*".into(),
+            read_sensitive: true,
+            correlation_id: CommandReceiptId::generate(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_post_receipt_lookup_covers_local_server_and_scope_isolation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let org_a = OrgId::generate();
+        let org_b = OrgId::generate();
+        let doc_a = DocumentId::generate();
+        let receipt_local = CommandReceiptId::generate();
+        let receipt_server = CommandReceiptId::generate();
+        let ctx_a = test_ctx(org_a.clone());
+        let ctx_b = test_ctx(org_b.clone());
+
+        // 1. Neither receipt table exists -> None.
+        let conn = Connection::open_in_memory()?;
+        assert_eq!(
+            lookup_sqlite_post_receipt(
+                &mut transaction::Transaction(&conn),
+                &ctx_a,
+                doc_a.as_str()
+            )
+            .await?,
+            None
+        );
+
+        // 2. Standalone local_cmd_receipt -> resolves org_a/doc_a, hides from org_b and other cmds.
+        conn.execute_batch(
+            "CREATE TABLE local_cmd_receipt (
+                org_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                cmd_receipt_id TEXT NOT NULL,
+                aggregate_id TEXT NOT NULL,
+                command_type TEXT NOT NULL,
+                committed_at_utc_ms INTEGER NOT NULL
+            ) STRICT;",
+        )?;
+        conn.execute(
+            "INSERT INTO local_cmd_receipt VALUES (?1, 'k-create', ?2, ?3, 'docs.create_primary', 100)",
+            rusqlite::params![org_a.as_str(), CommandReceiptId::generate().as_str(), doc_a.as_str()],
+        )?;
+        conn.execute(
+            "INSERT INTO local_cmd_receipt VALUES (?1, 'k-post', ?2, ?3, 'docs.post_primary', 200)",
+            rusqlite::params![org_a.as_str(), receipt_local.as_str(), doc_a.as_str()],
+        )?;
+        assert_eq!(
+            lookup_sqlite_post_receipt(
+                &mut transaction::Transaction(&conn),
+                &ctx_a,
+                doc_a.as_str()
+            )
+            .await?,
+            Some(receipt_local.to_string())
+        );
+        assert_eq!(
+            lookup_sqlite_post_receipt(
+                &mut transaction::Transaction(&conn),
+                &ctx_b,
+                doc_a.as_str()
+            )
+            .await?,
+            None
+        );
+
+        // 3. Server-mode cmd_receipt -> resolves COMPLETED 200 row, hides non-COMPLETED & foreign org.
+        let srv = Connection::open_in_memory()?;
+        srv.execute_batch(
+            "CREATE TABLE cmd_receipt (
+                id TEXT NOT NULL,
+                org_id TEXT NOT NULL,
+                command_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                status_code INTEGER,
+                result_json TEXT,
+                updated_at INTEGER NOT NULL
+            ) STRICT;",
+        )?;
+        srv.execute(
+            "INSERT INTO cmd_receipt VALUES (?1, ?2, 'POST /api/v1/docs/primary/{docId}/post', 'IN_PROGRESS', NULL, NULL, 300)",
+            rusqlite::params![CommandReceiptId::generate().as_str(), org_a.as_str()],
+        )?;
+        srv.execute(
+            "INSERT INTO cmd_receipt VALUES (?1, ?2, 'POST /api/v1/docs/primary/{docId}/post', 'COMPLETED', 200, ?3, 250)",
+            rusqlite::params![
+                receipt_server.as_str(),
+                org_a.as_str(),
+                json!({"data": {"aggregateId": doc_a.as_str()}}).to_string()
+            ],
+        )?;
+        assert_eq!(
+            lookup_sqlite_post_receipt(&mut transaction::Transaction(&srv), &ctx_a, doc_a.as_str())
+                .await?,
+            Some(receipt_server.to_string())
+        );
+        assert_eq!(
+            lookup_sqlite_post_receipt(&mut transaction::Transaction(&srv), &ctx_b, doc_a.as_str())
+                .await?,
+            None
+        );
+        Ok(())
     }
 }

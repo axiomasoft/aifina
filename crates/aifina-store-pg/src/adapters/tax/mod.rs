@@ -81,7 +81,7 @@ pub async fn query(
         }
         .stock_live()?;
     }
-    aifina_store_sqlite::adapters::tax::query_in_tx(
+    let mut page = aifina_store_sqlite::adapters::tax::query_in_tx(
         &mut transaction::Transaction(conn),
         ctx,
         key,
@@ -89,7 +89,37 @@ pub async fn query(
         now,
         false,
     )
-    .await
+    .await?;
+    if key == "docs.workbench.journal"
+        && page.data["journalEntryId"].is_string()
+        && page.data.get("cmdReceiptId").is_none()
+        && let Some(doc_id) = filters["id"].as_str()
+        && let Ok(parsed_doc_id) = aifina_core::DocumentId::parse(doc_id)
+    {
+        let receipt: Option<(String,)> = sqlx::query_as(
+            "SELECT id FROM cmd_receipt \
+             WHERE org_id = $1 \
+               AND command_type IN ('POST /api/v1/docs/primary/{docId}/post', 'docs.post_primary') \
+               AND status = 'COMPLETED' \
+               AND status_code = 200 \
+               AND result_json IS NOT NULL \
+               AND pg_input_is_valid(result_json, 'jsonb') \
+               AND COALESCE(result_json::jsonb -> 'data' ->> 'aggregateId', result_json::jsonb ->> 'aggregateId') = $2 \
+             ORDER BY updated_at DESC, id DESC LIMIT 1",
+        )
+        .bind(ctx.org_id.as_str())
+        .bind(parsed_doc_id.as_str())
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| aifina_tax::adapters::storage::failure(e.to_string()))?;
+        if let Some((raw_id,)) = receipt
+            && let Ok(valid_id) = aifina_core::CommandReceiptId::parse(&raw_id)
+            && let Some(obj) = page.data.as_object_mut()
+        {
+            obj.insert("cmdReceiptId".into(), serde_json::json!(valid_id));
+        }
+    }
+    Ok(page)
 }
 
 /// Persist a committed tax refusal as the same RFC 9457 response on replay.

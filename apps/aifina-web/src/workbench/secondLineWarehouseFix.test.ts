@@ -441,7 +441,7 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
       queueComplete: true,
     });
 
-    let mode: 'live-minimal' | 'same-session-action' | 'enriched' | 'doc-403' | 'action-403' | 'journal-403' | 'foreign-org' = 'live-minimal';
+    let mode: 'live-minimal' | 'same-session-action' | 'enriched' | 'doc-meta-receipt' | 'doc-403' | 'action-403' | 'journal-403' | 'foreign-org' = 'live-minimal';
     let serverPosted = false;
     let offline503 = false;
 
@@ -499,6 +499,9 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
         }
         if (mode === 'enriched' || mode === 'foreign-org') {
           return jsonRes(makePrimaryDocEnvelope(true, ORG_A));
+        }
+        if (mode === 'doc-meta-receipt') {
+          return jsonRes({...makePrimaryDocEnvelope(true, ORG_A), meta: {cmdReceiptId: CMD_1}});
         }
         // Live backend shape from crates/aifina-api/src/routes/primary_docs.rs:133-147
         return jsonRes(makePrimaryDocEnvelope(false));
@@ -595,6 +598,17 @@ describe('F03b second-line warehouse fix in Vue workbench (K4)', () => {
       expect(actionRec.cmdReceiptId).toBe(CMD_1);
       expect(actionRec.journalEntryId).toBe(JRN_1);
       expect(actionRec.draft?.lines).toHaveLength(2);
+    }
+
+    // Direct real-transport check B2: meta.cmdReceiptId fallback on docs/primary/{docId} when studio.journal lacks cmdReceiptId.
+    mode = 'doc-meta-receipt';
+    const metaReceiptRec = await personaTransport.reconcilePost!(DOC_1, 0, '');
+    expect(metaReceiptRec.outcome).toBe('posted');
+    if (metaReceiptRec.outcome === 'posted') {
+      expect(metaReceiptRec.cmdReceiptId).toBe(CMD_1);
+      expect(metaReceiptRec.journalEntryId).toBe(JRN_1);
+      expect(metaReceiptRec.draft?.resources['line_1']?.warehouseId).toBe('wh_1');
+      expect(metaReceiptRec.draft?.resources['line_2']?.warehouseId).toBe('wh_2');
     }
 
     // Negative check 1: 403 on journal, docs/primary, or actions/{key}/result MUST reject fail-closed.

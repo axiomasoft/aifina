@@ -21,7 +21,7 @@ use aifina_tax::{
     ports::{Param, TaxStorePort},
 };
 use batch::value_batches;
-pub(crate) use revisions::draft_conflict;
+pub(crate) use revisions::{draft_conflict, save_posted_resources};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

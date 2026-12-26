@@ -46,6 +46,7 @@ pub async fn command<T: PrimaryTransaction>(
                 .await?;
         tx.post_with_hooks(&post.doc_id, date, currency, base_group, idempotency)
             .await?;
+        storage::save_posted_resources(&mut tx.data(), ctx, &post.doc_id, &post.resources).await?;
         let node = tx.writer_node()?;
         if policy.is_mandatory() {
             let sealed_count = storage::verify_mandatory_sealed_group(

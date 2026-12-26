@@ -652,6 +652,29 @@ async fn mandatory_profile_k11_standard_receipt_and_partial_accepted_tax_split()
             NOW_MS,
         )?;
         assert!(j_page.data["journalEntryId"].as_str().is_some());
+        let print_page = tax::query(
+            conn,
+            &ctx1,
+            "docs.primary_print",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_1]["warehouseId"],
+            json!(WH_1)
+        );
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_1]["itemVariantId"],
+            json!(SKU_1)
+        );
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_2]["warehouseId"],
+            json!(WH_2)
+        );
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_2]["itemVariantId"],
+            json!(SKU_2)
+        );
         let p_page = tax::query(
             conn,
             &ctx1,

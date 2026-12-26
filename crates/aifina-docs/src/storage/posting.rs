@@ -9,7 +9,7 @@ pub(crate) struct Post {
     /// Compare-and-swap revision after the initial save.
     pub expected_draft_revision: i64,
     /// Scoped stock or cash resource for every source line.
-    pub(super) resources: BTreeMap<PrefixedUlid, Resource>,
+    pub(crate) resources: BTreeMap<PrefixedUlid, Resource>,
 }
 /// Value accepted quantities at net for stock and gross for cash settlement.
 pub(crate) async fn movements(

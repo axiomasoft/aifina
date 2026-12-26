@@ -5,7 +5,7 @@ use crate::{
     wire::jcs_problem_response,
 };
 use aifina_core::{DocumentId, ProblemDetails, TenantCtx, canonicalize_jcs_string};
-use aifina_docs::{commands::GET, storage};
+use aifina_docs::storage;
 
 use aifina_ports::QueryRequest;
 use aifina_render::StampMode;
@@ -136,17 +136,32 @@ pub(crate) async fn get(
     Extension(c): Extension<PipelineRequestContext>,
     Path(id): Path<String>,
 ) -> Response {
-    use aifina_ports::SemanticQuery;
-    let repo = aifina_docs::transaction::CqrsRepository {
-        commands: s.command_bus.as_ref(),
-        queries: s.semantic_query.as_ref(),
-    };
-    super::personas::query_response(
-        &c,
-        aifina_docs::commands::PrimaryDocHandlers(repo)
-            .execute(&c.tenant_ctx, document_query(GET, &id))
-            .await,
-    )
+    let result = s
+        .semantic_query
+        .execute(&c.tenant_ctx, document_query(storage::PRINT, &id))
+        .await
+        .map(|mut page| {
+            if let Some(mut doc) = page.data.get_mut("document").map(Value::take) {
+                if let (Some(doc_obj), Some(ext_obj)) = (
+                    doc.as_object_mut(),
+                    page.data.get("renderData").and_then(Value::as_object),
+                ) {
+                    let mut projected = serde_json::Map::new();
+                    if let Some(res) = ext_obj.get("resources").filter(|v| v.is_object()) {
+                        projected.insert("resources".into(), res.clone());
+                    }
+                    if let Some(seller) = ext_obj.get("sellerTitle").filter(|v| v.is_object()) {
+                        projected.insert("sellerTitle".into(), seller.clone());
+                    }
+                    if !projected.is_empty() {
+                        doc_obj.insert("ext".into(), Value::Object(projected));
+                    }
+                }
+                page.data = doc;
+            }
+            page
+        });
+    super::personas::query_response(&c, result)
 }
 #[utoipa::path(post,path="/api/v1/docs/primary/{docId}/post",tag="primary-docs",request_body(content=Object,description="expectedDraftRevision and resources keyed by primary line ID"),params(("docId"=String,Path),("Idempotency-Key"=String,Header)),responses((status=200,description="Posted and numbered inside the receipt transaction")))]
 pub(crate) async fn post_doc(
