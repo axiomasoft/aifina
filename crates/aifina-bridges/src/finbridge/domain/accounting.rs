@@ -770,6 +770,208 @@ pub(in crate::finbridge) fn summarize_account_basis<'a>(
     })
 }
 
+/// Source-reported open exposure item for itemized three-way reconciliation.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired to reconciliation adapters in follow-up cards"
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::finbridge) struct DonorExposureBasis {
+    /// Source fact owning the open exposure item.
+    pub source_fact_ref: String,
+    /// Classification corresponding to the account-76 subaccount.
+    pub kind: ExposureKind,
+    /// Signed exposure amount reported by the source.
+    pub amount: aifina_core::WireMoney,
+}
+
+/// Per-basis difference computed as `local - donor`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired to reconciliation adapters in follow-up cards"
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::finbridge) struct ExposureBasisDiff {
+    /// Source fact owning the mismatched exposure item.
+    pub source_fact_ref: String,
+    /// Exposure classification compared.
+    pub kind: ExposureKind,
+    /// Signed local exposure amount.
+    pub local_amount: i64,
+    /// Signed source exposure amount.
+    pub donor_amount: i64,
+    /// Signed difference (`local_amount - donor_amount`).
+    pub delta: i64,
+}
+
+/// Independent three-way reconciliation result with local-minus-source deltas and item diffs.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired to reconciliation adapters in follow-up cards"
+    )
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::finbridge) struct ThreeWayReconciliation {
+    /// Rule version and methodologist approval flag evaluated.
+    pub rule: ReconciliationRuleVersion,
+    /// Currency verified across all totals and items.
+    pub currency: aifina_core::CurrencyCode,
+    /// Inclusive cutoff cursor H.
+    pub cutoff_cursor: i64,
+    /// Comparable local receivables minus source open receivables.
+    pub delta_receivables: i64,
+    /// Comparable local unapplied cash minus source unapplied cash.
+    pub delta_unapplied_cash: i64,
+    /// Local open exposures total minus source open exposures total (`None` for legacy 2/3).
+    pub delta_exposures: Option<i64>,
+    /// True when itemized exposure bases were compared individually.
+    pub itemized_checked: bool,
+    /// Non-zero per-basis differences ordered by `(source_fact_ref, kind)`.
+    pub exposure_diffs: Vec<ExposureBasisDiff>,
+    /// Overall reconciliation status; only `Verified` allows cutover.
+    pub status: ThreeWayStatus,
+}
+
+/// Legacy two-sum receipts cover only 62.01/62.02 and remain immutable as incomplete (2/3).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired to reconciliation adapters in follow-up cards"
+    )
+)]
+pub(in crate::finbridge) fn assess_legacy_receipt(
+    _receipt: &super::reconciliation::Reconciliation,
+) -> ThreeWayStatus {
+    ThreeWayStatus::IncompleteTwoOfThree
+}
+
+/// Compare an independently built local summary against source totals and optional itemized bases.
+/// Every delta uses `local - donor`; equality of the first two totals never authorizes cutover.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired to reconciliation adapters in follow-up cards"
+    )
+)]
+pub(in crate::finbridge) fn compare_three_way(
+    local: &AccountBasisSummary,
+    donor_open_ar: aifina_core::WireMoney,
+    donor_unapplied_cash: aifina_core::WireMoney,
+    donor_open_exposures: Option<aifina_core::WireMoney>,
+    donor_items: Option<&[DonorExposureBasis]>,
+) -> Result<ThreeWayReconciliation, ProjectionError> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let currency = local.currency;
+    let delta_receivables = narrow_i64(
+        i128::from(local.comparable_receivables) - i128::from(donor_open_ar.minor_in(currency)?),
+    )?;
+    let delta_unapplied_cash = narrow_i64(
+        i128::from(local.comparable_unapplied_cash)
+            - i128::from(donor_unapplied_cash.minor_in(currency)?),
+    )?;
+    let Some(donor_exp_wire) = donor_open_exposures else {
+        if donor_items.is_some() {
+            return Err(State(
+                "donor aggregate exposure required with itemized list",
+            ));
+        }
+        return Ok(ThreeWayReconciliation {
+            rule: local.rule.clone(),
+            currency,
+            cutoff_cursor: local.cutoff_cursor,
+            delta_receivables,
+            delta_unapplied_cash,
+            delta_exposures: None,
+            itemized_checked: false,
+            exposure_diffs: Vec::new(),
+            status: ThreeWayStatus::IncompleteTwoOfThree,
+        });
+    };
+    let donor_exp = donor_exp_wire.minor_in(currency)?;
+    let delta_exp = narrow_i64(i128::from(local.open_exposures_total) - i128::from(donor_exp))?;
+
+    let mut exposure_diffs = Vec::new();
+    let itemized_checked = if let Some(items) = donor_items {
+        let mut local_map: BTreeMap<(&str, ExposureKind), i128> = BTreeMap::new();
+        for item in &local.open_exposures {
+            let key = (item.source_fact_ref.as_str(), item.kind);
+            if local_map.insert(key, i128::from(item.amount)).is_some() {
+                return Err(State("duplicate local exposure basis key"));
+            }
+        }
+        let mut donor_map: BTreeMap<(&str, ExposureKind), i128> = BTreeMap::new();
+        let mut donor_sum = 0_i128;
+        for item in items {
+            let minor = item.amount.minor_in(currency)?;
+            let key = (item.source_fact_ref.as_str(), item.kind);
+            if donor_map.insert(key, i128::from(minor)).is_some() {
+                return Err(State("duplicate donor exposure basis key"));
+            }
+            add_i128(&mut donor_sum, i128::from(minor))?;
+        }
+        if donor_sum != i128::from(donor_exp) {
+            return Err(State("donor itemized exposures differ from aggregate"));
+        }
+        let keys: BTreeSet<_> = local_map.keys().chain(donor_map.keys()).copied().collect();
+        for (fact_ref, kind) in keys {
+            let local_val = local_map.get(&(fact_ref, kind)).copied().unwrap_or(0);
+            let donor_val = donor_map.get(&(fact_ref, kind)).copied().unwrap_or(0);
+            let diff = local_val
+                .checked_sub(donor_val)
+                .ok_or(MoneyError::Overflow)?;
+            if diff != 0 {
+                exposure_diffs.push(ExposureBasisDiff {
+                    source_fact_ref: fact_ref.into(),
+                    kind,
+                    local_amount: narrow_i64(local_val)?,
+                    donor_amount: narrow_i64(donor_val)?,
+                    delta: narrow_i64(diff)?,
+                });
+            }
+        }
+        true
+    } else {
+        false
+    };
+
+    let status = if delta_receivables != 0
+        || delta_unapplied_cash != 0
+        || delta_exp != 0
+        || !exposure_diffs.is_empty()
+    {
+        ThreeWayStatus::DriftDetected
+    } else if !local.rule.methodologist_approved
+        || (!itemized_checked && (donor_exp != 0 || !local.open_exposures.is_empty()))
+    {
+        ThreeWayStatus::UnverifiedRulePending
+    } else {
+        ThreeWayStatus::Verified
+    };
+
+    Ok(ThreeWayReconciliation {
+        rule: local.rule.clone(),
+        currency,
+        cutoff_cursor: local.cutoff_cursor,
+        delta_receivables,
+        delta_unapplied_cash,
+        delta_exposures: Some(delta_exp),
+        itemized_checked,
+        exposure_diffs,
+        status,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1348,5 +1550,358 @@ mod tests {
             ThreeWayStatus::IncompleteTwoOfThree
         );
         assert!(!ThreeWayStatus::IncompleteTwoOfThree.cutover_allowed());
+    }
+
+    fn donor_item(fact_ref: &str, kind: ExposureKind, minor: i64) -> DonorExposureBasis {
+        DonorExposureBasis {
+            source_fact_ref: fact_ref.into(),
+            kind,
+            amount: WireMoney::new(minor, CurrencyCode::RUB),
+        }
+    }
+
+    #[test]
+    fn independent_exposure_detects_minus_one_drift_and_keeps_legacy_receipt_untrusted() {
+        let scope = test_scope();
+        let pay = planned_fact(&scope, "payment.captured", "exc-p", 10_000, "RUB");
+        // Local exposure is 499 while Billium reports 500; first two comparable totals match (0, 10_000).
+        let over_499 = planned_fact(&scope, "exposure.over_capture", "exc-o", 499, "RUB");
+        let local = summarize_account_basis(
+            &scope,
+            2,
+            CurrencyCode::RUB,
+            test_rule(true),
+            [
+                RecordedPosting {
+                    cursor: 1,
+                    plan: &pay,
+                },
+                RecordedPosting {
+                    cursor: 2,
+                    plan: &over_499,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                local.gl_unapplied_cash,
+                local.explained_unapplied_cash,
+                local.comparable_unapplied_cash,
+                local.open_exposures_total,
+                local.cash_movement_count,
+            ),
+            (9_501, 499, 10_000, 499, 1)
+        );
+        let donor_items = [donor_item("exc-o", ExposureKind::OverCapture, 500)];
+        let report = compare_three_way(
+            &local,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(10_000, CurrencyCode::RUB),
+            Some(WireMoney::new(500, CurrencyCode::RUB)),
+            Some(&donor_items),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                report.delta_receivables,
+                report.delta_unapplied_cash,
+                report.delta_exposures,
+                report.itemized_checked,
+                report.status,
+            ),
+            (0, 0, Some(-1), true, ThreeWayStatus::DriftDetected)
+        );
+        assert!(!report.status.cutover_allowed());
+        assert_eq!(
+            report.exposure_diffs,
+            [ExposureBasisDiff {
+                source_fact_ref: "exc-o".into(),
+                kind: ExposureKind::OverCapture,
+                local_amount: 499,
+                donor_amount: 500,
+                delta: -1,
+            }]
+        );
+
+        // Old two-sum receipt remains untouched (drift_detected=false) yet cannot authorize cutover.
+        let legacy = super::super::reconciliation::reconcile(
+            super::super::reconciliation::BalanceCheckpoint {
+                scope: scope.clone(),
+                cursor: 2,
+                open_ar: WireMoney::new(0, CurrencyCode::RUB),
+                unapplied_cash: WireMoney::new(10_000, CurrencyCode::RUB),
+            },
+            [
+                super::super::reconciliation::BalanceRow {
+                    scope: &scope,
+                    origin: "finbridge",
+                    cursor: 1,
+                    currency: CurrencyCode::RUB,
+                    effect: super::super::reconciliation::BalanceEffect::Cash(10_000),
+                },
+                super::super::reconciliation::BalanceRow {
+                    scope: &scope,
+                    origin: "finbridge",
+                    cursor: 2,
+                    currency: CurrencyCode::RUB,
+                    effect: super::super::reconciliation::BalanceEffect::Cash(-499),
+                },
+                super::super::reconciliation::BalanceRow {
+                    scope: &scope,
+                    origin: "finbridge",
+                    cursor: 2,
+                    currency: CurrencyCode::RUB,
+                    effect: super::super::reconciliation::BalanceEffect::OpenQuarantine {
+                        ar: 0,
+                        cash: 499,
+                    },
+                },
+            ],
+        )
+        .unwrap();
+        assert!(!legacy.drift_detected());
+        assert_eq!(
+            assess_legacy_receipt(&legacy),
+            ThreeWayStatus::IncompleteTwoOfThree
+        );
+        assert!(!assess_legacy_receipt(&legacy).cutover_allowed());
+
+        // Missing third total on the new comparator also reports IncompleteTwoOfThree.
+        let no_third = compare_three_way(
+            &local,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(10_000, CurrencyCode::RUB),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(no_third.delta_exposures, None);
+        assert_eq!(no_third.status, ThreeWayStatus::IncompleteTwoOfThree);
+        assert!(!no_third.status.cutover_allowed());
+
+        // Unapproved rule version stays UnverifiedRulePending even when all three totals and items match.
+        let over_500 = planned_fact(&scope, "exposure.over_capture", "exc-o", 500, "RUB");
+        let unapproved = summarize_account_basis(
+            &scope,
+            2,
+            CurrencyCode::RUB,
+            test_rule(false),
+            [
+                RecordedPosting {
+                    cursor: 1,
+                    plan: &pay,
+                },
+                RecordedPosting {
+                    cursor: 2,
+                    plan: &over_500,
+                },
+            ],
+        )
+        .unwrap();
+        let pending = compare_three_way(
+            &unapproved,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(10_000, CurrencyCode::RUB),
+            Some(WireMoney::new(500, CurrencyCode::RUB)),
+            Some(&donor_items),
+        )
+        .unwrap();
+        assert_eq!(pending.delta_exposures, Some(0));
+        assert!(pending.exposure_diffs.is_empty());
+        assert_eq!(pending.status, ThreeWayStatus::UnverifiedRulePending);
+        assert!(!pending.status.cutover_allowed());
+
+        // Approved rule with aggregate-only match still requires itemized verification when non-zero.
+        let approved = summarize_account_basis(
+            &scope,
+            2,
+            CurrencyCode::RUB,
+            test_rule(true),
+            [
+                RecordedPosting {
+                    cursor: 1,
+                    plan: &pay,
+                },
+                RecordedPosting {
+                    cursor: 2,
+                    plan: &over_500,
+                },
+            ],
+        )
+        .unwrap();
+        let agg_only = compare_three_way(
+            &approved,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(10_000, CurrencyCode::RUB),
+            Some(WireMoney::new(500, CurrencyCode::RUB)),
+            None,
+        )
+        .unwrap();
+        assert!(!agg_only.itemized_checked);
+        assert_eq!(agg_only.status, ThreeWayStatus::UnverifiedRulePending);
+        assert!(!agg_only.status.cutover_allowed());
+
+        let verified = compare_three_way(
+            &approved,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(10_000, CurrencyCode::RUB),
+            Some(WireMoney::new(500, CurrencyCode::RUB)),
+            Some(&donor_items),
+        )
+        .unwrap();
+        assert_eq!(verified.status, ThreeWayStatus::Verified);
+        assert!(verified.status.cutover_allowed());
+    }
+
+    #[test]
+    fn offsetting_disputes_report_plus_one_and_minus_one_and_stop_cutover() {
+        let scope = test_scope();
+        let over_refund = planned_fact(&scope, "exposure.over_refund", "disp-r", 201, "RUB");
+        let discrepancy = planned_fact(&scope, "exposure.discrepancy", "disp-d", 299, "RUB");
+        let local = summarize_account_basis(
+            &scope,
+            2,
+            CurrencyCode::RUB,
+            test_rule(true),
+            [
+                RecordedPosting {
+                    cursor: 1,
+                    plan: &over_refund,
+                },
+                RecordedPosting {
+                    cursor: 2,
+                    plan: &discrepancy,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                local.comparable_receivables,
+                local.comparable_unapplied_cash,
+                local.open_exposures_total,
+                local.cash_movement_count,
+            ),
+            (0, 0, 500, 0)
+        );
+        let donor_items = [
+            donor_item("disp-r", ExposureKind::OverRefund, 200),
+            donor_item("disp-d", ExposureKind::DiscrepancyShortage, 300),
+        ];
+        let report = compare_three_way(
+            &local,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(0, CurrencyCode::RUB),
+            Some(WireMoney::new(500, CurrencyCode::RUB)),
+            Some(&donor_items),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                report.delta_receivables,
+                report.delta_unapplied_cash,
+                report.delta_exposures,
+                report.status,
+            ),
+            (0, 0, Some(0), ThreeWayStatus::DriftDetected)
+        );
+        assert!(!report.status.cutover_allowed());
+        assert_eq!(
+            report.exposure_diffs,
+            [
+                ExposureBasisDiff {
+                    source_fact_ref: "disp-d".into(),
+                    kind: ExposureKind::DiscrepancyShortage,
+                    local_amount: 299,
+                    donor_amount: 300,
+                    delta: -1,
+                },
+                ExposureBasisDiff {
+                    source_fact_ref: "disp-r".into(),
+                    kind: ExposureKind::OverRefund,
+                    local_amount: 201,
+                    donor_amount: 200,
+                    delta: 1,
+                },
+            ]
+        );
+
+        // Kind mismatch and missing/extra basis also trigger drift even at equal aggregate total.
+        let wrong_kind = [
+            donor_item("disp-r", ExposureKind::OverCapture, 201),
+            donor_item("disp-d", ExposureKind::DiscrepancyShortage, 299),
+        ];
+        let kind_report = compare_three_way(
+            &local,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(0, CurrencyCode::RUB),
+            Some(WireMoney::new(500, CurrencyCode::RUB)),
+            Some(&wrong_kind),
+        )
+        .unwrap();
+        assert_eq!(kind_report.delta_exposures, Some(0));
+        assert_eq!(kind_report.exposure_diffs.len(), 2);
+        assert_eq!(kind_report.status, ThreeWayStatus::DriftDetected);
+        assert!(!kind_report.status.cutover_allowed());
+
+        // Sign flip is detected with exact local - donor delta.
+        let flipped = [
+            donor_item("disp-r", ExposureKind::OverRefund, -201),
+            donor_item("disp-d", ExposureKind::DiscrepancyShortage, 299),
+        ];
+        let sign_report = compare_three_way(
+            &local,
+            WireMoney::new(0, CurrencyCode::RUB),
+            WireMoney::new(0, CurrencyCode::RUB),
+            Some(WireMoney::new(98, CurrencyCode::RUB)),
+            Some(&flipped),
+        )
+        .unwrap();
+        assert_eq!(sign_report.exposure_diffs.len(), 1);
+        assert_eq!(sign_report.exposure_diffs[0].delta, 402);
+
+        // Inconsistent donor aggregate vs itemized sum, duplicate key, and foreign currency fail closed.
+        assert!(matches!(
+            compare_three_way(
+                &local,
+                WireMoney::new(0, CurrencyCode::RUB),
+                WireMoney::new(0, CurrencyCode::RUB),
+                Some(WireMoney::new(501, CurrencyCode::RUB)),
+                Some(&donor_items),
+            ),
+            Err(ProjectionError::State(
+                "donor itemized exposures differ from aggregate"
+            ))
+        ));
+        let dup_donor = [
+            donor_item("disp-r", ExposureKind::OverRefund, 250),
+            donor_item("disp-r", ExposureKind::OverRefund, 250),
+        ];
+        assert!(matches!(
+            compare_three_way(
+                &local,
+                WireMoney::new(0, CurrencyCode::RUB),
+                WireMoney::new(0, CurrencyCode::RUB),
+                Some(WireMoney::new(500, CurrencyCode::RUB)),
+                Some(&dup_donor),
+            ),
+            Err(ProjectionError::State("duplicate donor exposure basis key"))
+        ));
+        let fx_item = [DonorExposureBasis {
+            source_fact_ref: "disp-r".into(),
+            kind: ExposureKind::OverRefund,
+            amount: WireMoney::new(500, CurrencyCode::USD),
+        }];
+        assert!(matches!(
+            compare_three_way(
+                &local,
+                WireMoney::new(0, CurrencyCode::RUB),
+                WireMoney::new(0, CurrencyCode::RUB),
+                Some(WireMoney::new(500, CurrencyCode::RUB)),
+                Some(&fx_item),
+            ),
+            Err(ProjectionError::Money(MoneyError::CurrencyMismatch { .. }))
+        ));
     }
 }
