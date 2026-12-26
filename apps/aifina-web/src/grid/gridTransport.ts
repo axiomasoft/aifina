@@ -66,6 +66,15 @@ export type RangeKeysResponse = {
   revision: number;
   rowKeys: string[];
 };
+export type AttemptOutcomeRequest = {
+  kind: 'QueryAttemptOutcome';
+  documentId: string;
+  instanceId: string;
+  clientOpId: string;
+};
+export type AttemptOutcomeResponse =
+  | { status: 'unknown'; ackClientOpId: string; documentId?: string }
+  | ({ status: 'applied' } & Receipt);
 export type Receipt = {
   ackClientOpId: string;
   patch: {path?: string; value: unknown}[];
@@ -243,6 +252,27 @@ function compareCellValues(a: unknown, b: unknown): number {
   return as < bs ? -1 : as > bs ? 1 : 0;
 }
 
+export function cellValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return a == null && b == null;
+  if (typeof a === 'object' && 'minor' in a && typeof b === 'object' && 'minor' in b) {
+    const am = a as { minor: unknown; currency?: unknown };
+    const bm = b as { minor: unknown; currency?: unknown };
+    try {
+      return BigInt(String(am.minor)) === BigInt(String(bm.minor)) && String(am.currency ?? '') === String(bm.currency ?? '');
+    } catch {
+      return String(am.minor) === String(bm.minor) && String(am.currency ?? '') === String(bm.currency ?? '');
+    }
+  }
+  if (typeof a === 'object' && 'text' in a && typeof b === 'object' && 'text' in b) {
+    return String((a as { text: unknown }).text) === String((b as { text: unknown }).text);
+  }
+  if (typeof a === 'object' && 'ref' in a && typeof b === 'object' && 'ref' in b) {
+    return String((a as { ref: unknown }).ref) === String((b as { ref: unknown }).ref);
+  }
+  return false;
+}
+
 /** Sort rows per window spec: empty values always last, tie-break always by ULID ascending. */
 export function sortGridRows(rows: readonly GridRow[], field: string, dir: 'asc' | 'desc'): GridRow[] {
   return [...rows].sort((a, b) => {
@@ -358,6 +388,7 @@ export interface FormTransport {
   editRef?(input: RefEdit): Promise<Receipt>;
   paste?(input: PasteEdit): Promise<Receipt>;
   rangeKeys?(input: RangeKeysRequest): Promise<RangeKeysResponse>;
+  queryAttemptOutcome?(input: AttemptOutcomeRequest): Promise<AttemptOutcomeResponse>;
 }
 
 function problemFromResponse(status: number, rawText: string): GridWindowError {
@@ -422,7 +453,7 @@ function problemFromResponse(status: number, rawText: string): GridWindowError {
   });
 }
 
-async function post<T>(path: string, input: WindowInput | Edit | RefEdit | PasteEdit | RangeKeysRequest, signal?: AbortSignal): Promise<T> {
+async function post<T>(path: string, input: WindowInput | Edit | RefEdit | PasteEdit | RangeKeysRequest | AttemptOutcomeRequest, signal?: AbortSignal): Promise<T> {
   const res = await bff.request(path, {method: 'POST', ...(signal ? {signal} : {}), credentials: 'same-origin',
     headers: {'Content-Type':'application/json'},
     body: canonicalBody(input)});
@@ -436,9 +467,10 @@ export const apiTransport: FormTransport = {
   editRef: input => post('/api/v1/ui/form-preview', input),
   paste: input => post('/api/v1/ui/form-preview', input),
   rangeKeys: input => post('/api/v1/ui/form-preview', input),
+  queryAttemptOutcome: input => post('/api/v1/ui/form-preview', input),
 };
 export function siblingFormTransport(client: AifinaApiClient): FormTransport {
-  const send = async <T>(path: string, input: WindowInput | Edit | RefEdit | PasteEdit | RangeKeysRequest, signal?: AbortSignal): Promise<T> => {
+  const send = async <T>(path: string, input: WindowInput | Edit | RefEdit | PasteEdit | RangeKeysRequest | AttemptOutcomeRequest, signal?: AbortSignal): Promise<T> => {
     const response = await client.request(path, { method: 'POST', ...(signal ? {signal} : {}),
       headers: { 'Content-Type': 'application/json' }, body: canonicalBody(input) });
     const text = await response.text();
@@ -451,6 +483,7 @@ export function siblingFormTransport(client: AifinaApiClient): FormTransport {
     editRef: input => send('/api/v1/ui/form-preview', input),
     paste: input => send('/api/v1/ui/form-preview', input),
     rangeKeys: input => send('/api/v1/ui/form-preview', input),
+    queryAttemptOutcome: input => send('/api/v1/ui/form-preview', input),
   };
 }
 
@@ -737,6 +770,7 @@ export class GridWindows {
   private displayedIndex: number | null = null;
   private activeAbort: AbortController | null = null;
   private prefetchAbort: AbortController | null = null;
+  private revoked = false;
 
   constructor(private transport: FormTransport, filters: Filters, private epoch: number) {
     this.wireFilters = canonicalFilters(filters);
@@ -750,6 +784,7 @@ export class GridWindows {
   get snapshotWatermark(): string | null { return this.pin; }
   get currentEpoch(): number { return this.epoch; }
   get currentFilters(): Filters { return canonicalFilters(this.wireFilters); }
+  get isRevoked(): boolean { return this.revoked; }
 
   anchorAt(index: number): Cursor | null | undefined {
     return this.anchors[index];
@@ -761,6 +796,17 @@ export class GridWindows {
     this.activeAbort = null;
     this.prefetchAbort?.abort();
     this.prefetchAbort = null;
+  }
+
+  /** Clear all cached pages, cursors, and snapshot pin after 401/403 so navigation cannot re-expose stale rows. */
+  revoke(): void {
+    this.revoked = true;
+    this.cancelPending();
+    this.pages.clear();
+    this.anchors.length = 0;
+    this.anchors.push(null);
+    this.pin = null;
+    this.displayedIndex = null;
   }
 
   private evictOverflow(): void {
@@ -789,6 +835,9 @@ export class GridWindows {
   }
 
   async page(index: number, signal?: AbortSignal) {
+    if (this.revoked) {
+      throw new GridWindowError('Недостаточно прав для просмотра строк.', { status: 403 });
+    }
     signal?.throwIfAborted();
     const issued = ++this.request;
     const gen = this.cancelGen;
@@ -809,6 +858,9 @@ export class GridWindows {
         cursor, filters: this.wireFilters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
       }, wireSignal);
       signal?.throwIfAborted();
+      if (this.revoked) {
+        throw new GridWindowError('Недостаточно прав для просмотра строк.', { status: 403 });
+      }
       this.validatePage(page);
       // Cancelled or superseded replies must not pin, advance anchors, or evict the displayed window.
       if (gen !== this.cancelGen || issued !== this.request) return page;
@@ -825,7 +877,7 @@ export class GridWindows {
 
   /** Background prefetch never alters active position, never throws on stale/error replies, and never evicts the displayed window. */
   async prefetch(index: number, signal?: AbortSignal): Promise<WindowPage | null> {
-    if (signal?.aborted) return null;
+    if (this.revoked || signal?.aborted) return null;
     const cached = this.pages.get(index);
     if (cached) return cached;
     const cursor = this.anchors[index];
@@ -840,9 +892,9 @@ export class GridWindows {
       const page = await this.transport.window({
         cursor, filters: this.wireFilters, limit: 80, queryEpoch: this.epoch, pinnedWatermark: this.pin,
       }, localAbort.signal);
-      if (signal?.aborted || localAbort.signal.aborted || gen !== this.cancelGen) return null;
+      if (this.revoked || signal?.aborted || localAbort.signal.aborted || gen !== this.cancelGen) return null;
       this.validatePage(page);
-      if (gen !== this.cancelGen) return null;
+      if (this.revoked || gen !== this.cancelGen) return null;
       if (this.pin === null) this.pin = page.pinnedWatermark;
       if (page.cursor && this.anchors[index + 1] === undefined) this.anchors[index + 1] = page.cursor;
       this.pages.set(index, page);
@@ -871,6 +923,7 @@ export class GridWindows {
     },
   ): Promise<LocateRowResult> {
     const signal = options?.signal;
+    if (this.revoked) return { status: 'access_denied', statusCode: 403, message: 'Недостаточно прав для просмотра строк.' };
     const maxWindows = Math.max(1, options?.maxWindows ?? 16);
     const startWindow = Math.max(0, options?.resumeFromWindow ?? 0);
     const gen = this.cancelGen;
@@ -880,6 +933,7 @@ export class GridWindows {
     const prevDisplayed = this.displayedIndex;
 
     for (let offset = 0; offset < maxWindows; offset++) {
+      if (this.revoked) return { status: 'access_denied', statusCode: 403, message: 'Недостаточно прав для просмотра строк.' };
       if (signal?.aborted || gen !== this.cancelGen) return { status: 'cancelled' };
       const windowIndex = startWindow + offset;
       const cursor = this.anchors[windowIndex];

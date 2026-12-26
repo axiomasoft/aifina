@@ -14,6 +14,7 @@ export type Binding={
   filters?:Filters; gridSessionId?:string; epoch?:number; pinnedFooterRows?:Record<string,unknown>[];
   documentId?:string; instanceId?:string; schemaId?:string; revision?:string|number;
   rowId?:string; maxPasteRows?:number; rangeRowKeys?:readonly string[];
+  serverSort?:boolean; editorIdentity?:string;
   lookup?:LookupProvider; transport?:FormTransport;
 };
 </script>
@@ -97,8 +98,13 @@ function restoreFilters(next:Filters) {
 const gridProps=computed(()=>{
   const {
     rows,filters:remote,currency,epoch:version,pinnedFooterRows,gridSessionId,
-    documentId,instanceId,schemaId,revision,maxPasteRows,rangeRowKeys,lookup,transport,
+    documentId,instanceId,schemaId,revision,maxPasteRows,rangeRowKeys,serverSort,editorIdentity,lookup,transport,
   }=binding.value;
+  const resolvedDocId=documentId??props.documentId;
+  const resolvedInstId=instanceId??props.instanceId;
+  const resolvedEditorIdentity=editorIdentity
+    ?? gridSessionId
+    ?? (resolvedDocId && resolvedInstId ? `${resolvedDocId}::${resolvedInstId}` : `${props.formSession}::${n.value.id}`);
   return {
     rows,
     filters:filters.value??remote,
@@ -106,12 +112,14 @@ const gridProps=computed(()=>{
     epoch:epoch.value||version,
     pinnedFooterRows,
     gridSessionId,
-    documentId:documentId??props.documentId,
-    instanceId:instanceId??props.instanceId,
+    documentId:resolvedDocId,
+    instanceId:resolvedInstId,
     schemaId:schemaId??props.schema.schemaId,
     revision:revision??props.revision,
     maxPasteRows:maxPasteRows??props.maxPasteRows,
     rangeRowKeys:rangeRowKeys??props.rangeRowKeys,
+    serverSort,
+    editorIdentity:resolvedEditorIdentity,
     lookup:lookup??props.lookup,
     transport:transport??props.transport,
   };

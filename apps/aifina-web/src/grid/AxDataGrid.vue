@@ -13,6 +13,7 @@ import {
   apiTransport,
   buildRevisionConflicts,
   canonicalFilters,
+  cellValuesEqual,
   clearSharedEditorStore,
   extractErrorMeta,
   filtersEqual,
@@ -62,6 +63,8 @@ const props=defineProps<{
   rangeRowKeys?:readonly string[]|undefined;
   sortField?:string|undefined;
   sortDir?:'asc'|'desc'|undefined;
+  serverSort?:boolean|undefined;
+  editorIdentity?:string|undefined;
   editorStore?:GridEditorStore|undefined;
 }>();
 const emit=defineEmits<{
@@ -88,11 +91,21 @@ const activeScopeKey=computed(()=>{
   return [props.documentId??'',props.instanceId??'',props.gridSessionId??'',f?.accountId??'',f?.bookCode??'',f?.currency??''].join('::');
 });
 const localStore=new GridEditorStore();
+const sharedStoreIdentity=computed(()=>{
+  if(props.editorIdentity) return props.editorIdentity;
+  if(props.gridSessionId) return props.gridSessionId;
+  if(props.documentId && props.instanceId) return `${props.documentId}::${props.instanceId}`;
+  const f=effectiveFilters.value;
+  if(f) return `grid-scope::${props.schemaId??'default'}::${f.accountId}::${f.bookCode}::${f.currency}`;
+  return '';
+});
 const store=computed<GridEditorStore>(()=>{
   if(props.editorStore) return props.editorStore;
-  const identity=props.gridSessionId ?? (props.documentId && props.instanceId ? `${props.documentId}::${props.instanceId}` : '');
-  return identity ? getSharedEditorStore(identity) : localStore;
+  return sharedStoreIdentity.value ? getSharedEditorStore(sharedStoreIdentity.value) : localStore;
 });
+const knownMultiWindow=ref(false);
+const isMultiWindow=computed(()=>Boolean(page.value?.cursor) || index.value>0 || knownMultiWindow.value);
+const isMultiWindowSortUnavailable=computed(()=>isMultiWindow.value && !props.serverSort);
 const rows=computed<GridRow[]>(()=>{
   if(denied.value)return [];
   const base=!page.value || !pivot.value
@@ -100,7 +113,9 @@ const rows=computed<GridRow[]>(()=>{
     : outline(page.value.rows,collapsed.value).map(row=>'label' in row
       ? {key:{ulid:row.label,sortKey:row.label},cells:{heading:row.label,depth:row.depth}}
       : row);
-  if(sortApplied.value && sortableField.value && !pivot.value) {
+  // Real WindowRequest has deny_unknown_fields and no sort order parameters:
+  // only sort locally when the entire dataset fits in one window and serverSort is false.
+  if(sortApplied.value && sortableField.value && !pivot.value && !isMultiWindow.value && !props.serverSort) {
     return sortGridRows(base,sortableField.value,sortDirection.value);
   }
   return base;
@@ -136,7 +151,9 @@ const fence=new EditFence();
 const drafts=shallowRef<Record<string,string>>({});
 const pasteStaging=shallowRef<Record<string,string>>({});
 const patches=shallowRef<Record<string,unknown>>({});
+const patchRevisions=new Map<string,string>();
 const serverTotal=shallowRef<unknown>(undefined);
+let serverTotalRevision:string|null=null;
 const pasteRawText=ref('');
 const pasteErrors=shallowRef<PasteCellError[]>([]);
 const pasteErrorFixes=ref<Record<string,string>>({});
@@ -147,12 +164,16 @@ const conflictList=computed(()=>Object.values(revisionConflicts.value));
 const canRetryPaste=computed(()=>Boolean(lastPasteCommand.value && conflictList.value.length===0 && !denied.value));
 const inFlightEdits=new Map<string,{seq:number; draft:string; clientOpId:string}>();
 const committedEdits=new Map<string,string>();
+const committedMeta=new Map<string,{rowId:string; field:string; value:string; rawValue:unknown; revision:string}>();
 const pendingOps=shallowRef<Record<string,PendingGridOp>>({});
 const recalcInFlight=new Set<string>();
 const savedEditor=shallowRef<SavedEditorState|null>(null);
 let lastAcceptedTotalSeq=0;
 let lastAcceptedServerSeq=0;
 let accessEpoch=0;
+let pasteGen=0;
+let skipNextIndexWatch=false;
+let reconcilingPending=false;
 const rowStatus=shallowRef<{
   reason:RowAbsenceReason;
   rowId:string;
@@ -204,8 +225,9 @@ function hydrateEditorState(scopeKey:string) {
   if(snap.rawPasteText) pasteRawText.value=snap.rawPasteText;
 }
 
-function clearAllScopeData(wipeShared=false) {
+function clearAllScopeData(wipeShared=false, clearStoreKey:string|null|undefined=activeScopeKey.value) {
   accessEpoch++;
+  pasteGen++;
   activeWindows?.cancelPending();
   loadGen++;
   timers.forEach(t=>clearTimeout(t));
@@ -214,12 +236,16 @@ function clearAllScopeData(wipeShared=false) {
   activeLookup.value=null;
   inFlightEdits.clear();
   committedEdits.clear();
+  committedMeta.clear();
   recalcInFlight.clear();
   page.value=undefined;
+  knownMultiWindow.value=false;
   drafts.value={};
   pasteStaging.value={};
   patches.value={};
+  patchRevisions.clear();
   serverTotal.value=undefined;
+  serverTotalRevision=null;
   lastAcceptedTotalSeq=0;
   lastAcceptedServerSeq=0;
   localRevision.value=null;
@@ -234,10 +260,11 @@ function clearAllScopeData(wipeShared=false) {
   rowStatus.value=null;
   cellErrorAnnouncement.value='';
   fence.focusAnchor=undefined;
-  store.value.clear(activeScopeKey.value);
-  if(wipeShared) {
-    const identity=props.gridSessionId ?? (props.documentId && props.instanceId ? `${props.documentId}::${props.instanceId}` : '');
-    if(identity) clearSharedEditorStore(identity);
+  if(clearStoreKey) {
+    store.value.clear(clearStoreKey);
+  }
+  if(wipeShared && sharedStoreIdentity.value) {
+    clearSharedEditorStore(sharedStoreIdentity.value);
   }
 }
 
@@ -252,7 +279,10 @@ function acceptServerTotal(localSeq:number, result:Receipt):boolean {
     if(localSeq<lastAcceptedTotalSeq) return false;
     lastAcceptedTotalSeq=localSeq;
   }
-  if(result.total!==undefined) serverTotal.value=result.total;
+  if(result.total!==undefined) {
+    serverTotal.value=result.total;
+    serverTotalRevision=result.revision!==undefined ? String(result.revision) : currentRevision.value;
+  }
   return true;
 }
 
@@ -262,9 +292,216 @@ function filterFooterPatches(localSeq:number, result:Receipt, list:{path:string;
 }
 
 function denyAccess(message:string) {
+  const prevStoreKey=lastScopeKey;
   denied.value=true;
-  clearAllScopeData(true);
+  activeWindows?.revoke();
+  clearAllScopeData(true, prevStoreKey);
+  if(index.value!==0) {
+    skipNextIndexWatch=true;
+    index.value=0;
+  }
   error.value=message;
+}
+
+function isRowWriteBlocked(rowId:string, field:string):boolean {
+  if(denied.value) return true;
+  const key=rowId+':'+field;
+  if(revisionConflicts.value[key]) return true;
+  const status=rowStatus.value;
+  if(status && status.rowId===rowId && (!status.field || status.field===field)) {
+    return true;
+  }
+  return false;
+}
+
+function isPatchValidForRow(patchRev:string|undefined, rowRev:string):boolean {
+  if(patchRev===undefined || patchRev===rowRev) return true;
+  if(/^\d+$/.test(patchRev) && /^\d+$/.test(rowRev)) {
+    return BigInt(patchRev)>BigInt(rowRev);
+  }
+  return false;
+}
+
+function reconcilePatchesWithPage(nextPage:WindowPage) {
+  if(serverTotalRevision!==null && !isPatchValidForRow(serverTotalRevision,nextPage.pinnedWatermark)) {
+    serverTotal.value=undefined;
+    serverTotalRevision=null;
+    const nextPatches={...patches.value};
+    let changed=false;
+    for(const k of Object.keys(nextPatches)) {
+      if(k.startsWith('/pinnedFooterRows')) {
+        delete nextPatches[k];
+        patchRevisions.delete(k);
+        changed=true;
+      }
+    }
+    if(changed) patches.value=nextPatches;
+  }
+  const rowsById=new Map(nextPage.rows.map(r=>[r.key.ulid,r]));
+  const nextPatches={...patches.value};
+  let changed=false;
+  for(const k of Object.keys(nextPatches)) {
+    if(k.startsWith('/')) continue;
+    const patchRev=patchRevisions.get(k);
+    if(patchRev===undefined) continue;
+    const sep=k.indexOf(':');
+    const rowId=sep>=0 ? k.slice(0,sep) : k;
+    const hit=rowsById.get(rowId);
+    if(!hit) continue;
+    const hitRev=rowRevisionOf(hit,nextPage.pinnedWatermark);
+    if(!isPatchValidForRow(patchRev,hitRev)) {
+      delete nextPatches[k];
+      patchRevisions.delete(k);
+      changed=true;
+    }
+  }
+  if(changed) patches.value=nextPatches;
+}
+
+async function reconcileCommittedMeta(windows:GridWindows, nextPage:WindowPage, signal:AbortSignal, gen:number) {
+  if(!committedMeta.size || savedEditor.value) return;
+  const rowsById=new Map(nextPage.rows.map(r=>[r.key.ulid,r]));
+  for(const [key,meta] of Array.from(committedMeta.entries())) {
+    if(signal.aborted || gen!==loadGen || denied.value) return;
+    const hit=rowsById.get(meta.rowId);
+    if(hit) {
+      const hitRev=rowRevisionOf(hit,nextPage.pinnedWatermark);
+      if(hitRev===meta.revision) continue;
+      const serverVal=hit.cells[meta.field];
+      const nextPatches={...patches.value};
+      if(key in nextPatches) {
+        delete nextPatches[key];
+        patchRevisions.delete(key);
+        patches.value=nextPatches;
+      }
+      if(cellValuesEqual(serverVal,meta.rawValue)) {
+        committedMeta.set(key,{...meta,revision:hitRev});
+        continue;
+      }
+      // Server version diverged from the previously confirmed local edit -> show comparison without auto-write!
+      committedEdits.delete(key);
+      committedMeta.delete(key);
+      savedEditor.value={rowId:meta.rowId,field:meta.field,draft:meta.value,baseRevision:meta.revision};
+      applyLocateOutcome({
+        status:'found',
+        windowIndex:index.value,
+        rowIndex:nextPage.rows.indexOf(hit),
+        row:hit,
+        revision:hitRev,
+        versionChanged:true,
+        page:nextPage,
+      },savedEditor.value);
+      return;
+    }
+    // Not in window 0 -> check if moved or deleted on the server.
+    const outcome=await windows.locateRowByKey(meta.rowId,{
+      expectedRevision:meta.revision,
+      signal,
+      maxWindows:16,
+    });
+    if(signal.aborted || gen!==loadGen || denied.value) return;
+    if(outcome.status==='found') {
+      const nextPatches={...patches.value};
+      if(key in nextPatches) {
+        delete nextPatches[key];
+        patchRevisions.delete(key);
+        patches.value=nextPatches;
+      }
+      const serverVal=outcome.row.cells[meta.field];
+      if(!outcome.versionChanged || cellValuesEqual(serverVal,meta.rawValue)) {
+        committedMeta.set(key,{...meta,revision:outcome.revision});
+        continue;
+      }
+      committedEdits.delete(key);
+      committedMeta.delete(key);
+      savedEditor.value={rowId:meta.rowId,field:meta.field,draft:meta.value,baseRevision:meta.revision};
+      applyLocateOutcome(outcome,savedEditor.value);
+      return;
+    }
+    if(outcome.status==='deleted' || outcome.status==='snapshot_expired' || outcome.status==='search_exhausted' || outcome.status==='access_denied') {
+      const nextPatches={...patches.value};
+      if(key in nextPatches) {
+        delete nextPatches[key];
+        patchRevisions.delete(key);
+        patches.value=nextPatches;
+      }
+      committedEdits.delete(key);
+      committedMeta.delete(key);
+      savedEditor.value={rowId:meta.rowId,field:meta.field,draft:meta.value,baseRevision:meta.revision};
+      applyLocateOutcome(outcome,savedEditor.value);
+      return;
+    }
+  }
+}
+
+async function reconcilePendingOp(op:PendingGridOp):Promise<'applied'|'unknown'|'unavailable'> {
+  if(!props.transport?.queryAttemptOutcome || !props.documentId || !props.instanceId || denied.value) {
+    return 'unavailable';
+  }
+  const attemptScope=activeScopeKey.value;
+  const attemptAccess=accessEpoch;
+  reconcilingPending=true;
+  try {
+    const resp=await props.transport.queryAttemptOutcome({
+      kind:'QueryAttemptOutcome',
+      documentId:props.documentId,
+      instanceId:props.instanceId,
+      clientOpId:op.clientOpId,
+    });
+    if(activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return 'unavailable';
+    if(resp.status!=='applied' || resp.ackClientOpId!==op.clientOpId) {
+      return 'unknown';
+    }
+    const ackRev=resp.revision!==undefined ? String(resp.revision) : op.expectedRevision;
+    const rawPatchList=resp.patch.map(p=>({path:p.path ?? `/rows/${op.rowId}/${op.field}`,value:p.value}));
+    const opSeq=fence.issue([op.key]);
+    const patchList=filterFooterPatches(opSeq,resp,rawPatchList);
+    const update={...patches.value};
+    const local={...drafts.value};
+    let appliedValue:unknown=undefined;
+    for(const p of patchList) {
+      const m=/^\/rows\/([^/]+)\/(?:cells\/)?([^/]+)$/.exec(p.path);
+      const targetKey=m ? `${m[1]}:${m[2]}` : p.path;
+      update[targetKey]=p.value;
+      patchRevisions.set(targetKey,ackRev);
+      if(targetKey===op.key) {
+        appliedValue=p.value;
+        if(local[targetKey]===op.draft) delete local[targetKey];
+      }
+    }
+    patches.value=update;
+    drafts.value=local;
+    if(resp.revision!==undefined) localRevision.value=String(resp.revision);
+    const nextPending={...pendingOps.value};
+    if(nextPending[op.key]?.clientOpId===op.clientOpId) delete nextPending[op.key];
+    pendingOps.value=nextPending;
+    if(savedEditor.value?.rowId===op.rowId && savedEditor.value.field===op.field && savedEditor.value.clientOpId===op.clientOpId) {
+      savedEditor.value=null;
+    }
+    committedEdits.set(op.key,op.draft);
+    if(appliedValue!==undefined) {
+      committedMeta.set(op.key,{rowId:op.rowId,field:op.field,value:op.draft,rawValue:appliedValue,revision:ackRev});
+    }
+    error.value='';
+    cellErrorAnnouncement.value='';
+    persistEditorState();
+    return 'applied';
+  } catch(e) {
+    if(activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess) return 'unavailable';
+    if(isAccessDeniedError(e)) {
+      denyAccess('Недостаточно прав для проверки операции.');
+      return 'unavailable';
+    }
+    return 'unknown';
+  } finally {
+    reconcilingPending=false;
+  }
+}
+
+async function reconcileAllPendingOps() {
+  for(const op of Object.values(pendingOps.value)) {
+    await reconcilePendingOp(op);
+  }
 }
 
 function recordSavedEditor(rowId:string, field:string, draft:string, clientOpId?:string) {
@@ -292,6 +529,9 @@ function applyLocateOutcome(outcome:LocateRowResult, editor:SavedEditorState) {
     return;
   }
   if(outcome.status==='snapshot_expired') {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    fence.issue([key]);
     rowStatus.value={
       reason:'snapshot_expired',
       rowId:editor.rowId,
@@ -305,6 +545,9 @@ function applyLocateOutcome(outcome:LocateRowResult, editor:SavedEditorState) {
     return;
   }
   if(outcome.status==='search_exhausted') {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    fence.issue([key]);
     rowStatus.value={
       reason:'search_exhausted',
       rowId:editor.rowId,
@@ -321,6 +564,9 @@ function applyLocateOutcome(outcome:LocateRowResult, editor:SavedEditorState) {
     return;
   }
   if(outcome.status==='deleted') {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    fence.issue([key]);
     if(isFilteredFromBaseline.value) {
       rowStatus.value={
         reason:'hidden_by_filter',
@@ -363,11 +609,19 @@ function applyLocateOutcome(outcome:LocateRowResult, editor:SavedEditorState) {
     return;
   }
   // Found!
+  reconcilePatchesWithPage(outcome.page);
   page.value=outcome.page;
-  index.value=outcome.windowIndex;
+  if(outcome.page.cursor || outcome.windowIndex>0) knownMultiWindow.value=true;
+  if(index.value!==outcome.windowIndex) {
+    skipNextIndexWatch=true;
+    index.value=outcome.windowIndex;
+  }
   const serverCell=outcome.row.cells[editor.field];
   const serverText=serverCell===undefined ? '' : display(serverCell,false);
   if(outcome.versionChanged) {
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    fence.issue([key]);
     rowStatus.value={
       reason:'version_changed',
       rowId:editor.rowId,
@@ -453,7 +707,7 @@ async function continueRowSearch() {
 }
 
 function toggleSortDirection() {
-  if(denied.value || !sortableField.value) return;
+  if(denied.value || !sortableField.value || isMultiWindowSortUnavailable.value) return;
   const nextDir:('asc'|'desc')=sortDirection.value==='asc'?'desc':'asc';
   sortDirection.value=nextDir;
   sortApplied.value=true;
@@ -466,7 +720,10 @@ function toggleSortDirection() {
     activeWindows?.cancelPending();
     loadGen++;
     localEpochOffset.value++;
-    index.value=0;
+    if(index.value!==0) {
+      skipNextIndexWatch=true;
+      index.value=0;
+    }
   } else if(savedEditor.value) {
     const editor=savedEditor.value;
     void nextTick(()=>{
@@ -499,12 +756,16 @@ function dismissDeletedOrStatus(key?:string) {
 }
 
 hydrateEditorState(activeScopeKey.value);
+if(Object.keys(pendingOps.value).length && props.transport?.queryAttemptOutcome && props.documentId && props.instanceId) {
+  void reconcileAllPendingOps();
+}
 
 watch(()=>props.filters,(next)=>{
   if(!next) return;
   const canon=canonicalFilters(next);
   // Clear override when parent pushes a new filter object distinct from last observed parent prop.
-  if(lastObservedFilters && !filtersEqual(canon,lastObservedFilters)) {
+  const filterChanged=lastObservedFilters && !filtersEqual(canon,lastObservedFilters);
+  if(filterChanged) {
     filterOverride.value=null;
   }
   lastObservedFilters=canon;
@@ -512,22 +773,32 @@ watch(()=>props.filters,(next)=>{
     baselineFilters.value=canon;
     persistEditorState();
   } else if(!sameGridScope(canon,baselineFilters.value)) {
-    // Different account/book/currency -> hard scope isolation.
-    clearAllScopeData(false);
+    // Different account/book/currency -> hard scope isolation without wiping the new scope's stored state.
+    clearAllScopeData(false, null);
     denied.value=false;
     error.value='';
     baselineFilters.value=canon;
     lastScopeKey=activeScopeKey.value;
     localEpochOffset.value++;
-    index.value=0;
+    if(index.value!==0) {
+      skipNextIndexWatch=true;
+      index.value=0;
+    }
     hydrateEditorState(activeScopeKey.value);
+  } else if(filterChanged) {
+    // Period filter changed inside the same scope -> always restart from window 0.
+    activeWindows?.cancelPending();
+    if(index.value!==0) {
+      skipNextIndexWatch=true;
+      index.value=0;
+    }
   }
 },{deep:true});
 
 watch(activeScopeKey,(nextKey)=>{
   if(nextKey===lastScopeKey) return;
   lastScopeKey=nextKey;
-  clearAllScopeData(false);
+  clearAllScopeData(false, null);
   denied.value=false;
   error.value='';
   baselineFilters.value=effectiveFilters.value ? canonicalFilters(effectiveFilters.value) : null;
@@ -535,10 +806,12 @@ watch(activeScopeKey,(nextKey)=>{
 });
 const footer=computed(()=>{
   if(denied.value)return [];
-  const replacement=patches.value['/pinnedFooterRows'];
+  const activeWatermark=page.value?.pinnedWatermark;
+  const footerStale=serverTotalRevision!==null && activeWatermark!==undefined && !isPatchValidForRow(serverTotalRevision,activeWatermark);
+  const replacement=!footerStale ? patches.value['/pinnedFooterRows'] : undefined;
   if(Array.isArray(replacement))return replacement as Record<string,unknown>[];
   const base=page.value?.pinnedFooterRows ?? props.pinnedFooterRows ?? [];
-  if(serverTotal.value!==undefined) {
+  if(serverTotal.value!==undefined && !footerStale) {
     const moneyCol=props.columns.find(c=>c.editable && c.fieldKind!=='ref')?.key ?? props.columns[props.columns.length-1]?.key;
     if(moneyCol) return [{...(base[0] ?? {}),[moneyCol]:serverTotal.value}];
   }
@@ -558,9 +831,21 @@ scope.run(()=>{
   watch([source,index],async ([windows,i])=>{
     if(!windows)return;
     const isNewSource=activeWindows!==windows;
+    if(skipNextIndexWatch && !isNewSource) {
+      skipNextIndexWatch=false;
+      return;
+    }
+    skipNextIndexWatch=false;
+    // Never clear 401/403 denial or serve cached windows via PageUp/PageDown/index navigation.
+    if(denied.value && !isNewSource) return;
     if(isNewSource) {
       activeWindows?.cancelPending();
       activeWindows=windows;
+    }
+    const targetIndex=isNewSource ? 0 : i;
+    if(isNewSource && index.value!==0) {
+      skipNextIndexWatch=true;
+      index.value=0;
     }
     const controller=new AbortController();
     const gen=++loadGen;
@@ -570,9 +855,11 @@ scope.run(()=>{
     error.value='';
     denied.value=false;
     try {
-      const result=await windows.page(i,controller.signal);
-      if(controller.signal.aborted || gen!==loadGen || windows.currentEpoch!==expectedEpoch)return;
+      const result=await windows.page(targetIndex,controller.signal);
+      if(controller.signal.aborted || gen!==loadGen || windows.currentEpoch!==expectedEpoch || denied.value)return;
+      reconcilePatchesWithPage(result);
       page.value=result;
+      if(result.cursor || targetIndex>0 || windows.lastWindow>0) knownMultiWindow.value=true;
       if(viewport.value) viewport.value.scrollTop=0;
       const editor=savedEditor.value;
       if(editor && isNewSource) {
@@ -582,7 +869,7 @@ scope.run(()=>{
           const hitRev=rowRevisionOf(hitRow,result.pinnedWatermark);
           applyLocateOutcome({
             status:'found',
-            windowIndex:i,
+            windowIndex:targetIndex,
             rowIndex:hitIdx,
             row:hitRow,
             revision:hitRev,
@@ -595,9 +882,11 @@ scope.run(()=>{
             signal:controller.signal,
             maxWindows:16,
           });
-          if(controller.signal.aborted || gen!==loadGen) return;
+          if(controller.signal.aborted || gen!==loadGen || denied.value) return;
           applyLocateOutcome(outcome,editor);
         }
+      } else if(isNewSource && committedMeta.size) {
+        await reconcileCommittedMeta(windows,result,controller.signal,gen);
       } else if(!editor && rowStatus.value?.reason==='snapshot_expired') {
         rowStatus.value=null;
       }
@@ -607,6 +896,12 @@ scope.run(()=>{
         denyAccess('Недостаточно прав для просмотра строк.');
       } else if(isSnapshotExpiredError(e)) {
         const editor=savedEditor.value;
+        if(editor) {
+          const key=editor.rowId+':'+editor.field;
+          clearTimeout(timers.get(key));
+          timers.delete(key);
+          fence.issue([key]);
+        }
         rowStatus.value={
           reason:'snapshot_expired',
           rowId:editor?.rowId ?? '',
@@ -644,6 +939,7 @@ onBeforeUnmount(()=>{
   close();
 });
 async function density() {
+  if(denied.value) return;
   const el=viewport.value;
   if(!el)return;
   const top=Math.floor(scaler.value.logical(el.scrollTop)/height.value);
@@ -667,7 +963,10 @@ function cell(row:GridRow,col:Column) {
   const staged=pasteStaging.value[key];
   if(drafts.value[key]!==undefined) return drafts.value[key]!;
   if(staged!==undefined) return staged;
-  const val=patches.value[key] ?? row.cells[col.key];
+  const rowRev=rowRevisionOf(row,currentRevision.value);
+  const patchRev=patchRevisions.get(key);
+  const usePatch=key in patches.value && isPatchValidForRow(patchRev,rowRev);
+  const val=usePatch ? patches.value[key] : row.cells[col.key];
   if(val && typeof val==='object' && 'ref' in val && 'label' in val && typeof (val as {label?:unknown}).label==='string') {
     return (val as {label:string}).label;
   }
@@ -796,18 +1095,27 @@ async function recalculateConflict(key:string) {
     const patchList=filterFooterPatches(opSeq,result,rawPatchList);
     if(result.revision!==undefined) localRevision.value=String(result.revision);
     if(isCurrentDraft && attemptGen===loadGen) {
+      const ackRev=result.revision!==undefined ? String(result.revision) : attemptRev;
+      let appliedRaw:unknown=value;
       fence.accept(opSeq,patchList,(k,v)=>{
         update[k]=v;
+        patchRevisions.set(k,ackRev);
+        if(k===key) appliedRaw=v;
         delete local[k];
       });
       patches.value=update;
       drafts.value=local;
+      committedMeta.set(key,{rowId:existing.rowId,field:existing.field,value:attemptDraft,rawValue:appliedRaw,revision:ackRev});
     } else {
+      const ackRev=result.revision!==undefined ? String(result.revision) : attemptRev;
       // Only apply non-conflicting server fields; never wipe a newer user draft.
       for(const p of patchList) {
         const m=/^\/rows\/([^/]+)\/(?:cells\/)?([^/]+)$/.exec(p.path);
         const targetKey=m ? `${m[1]}:${m[2]}` : p.path;
-        if(targetKey!==key) update[targetKey]=p.value;
+        if(targetKey!==key) {
+          update[targetKey]=p.value;
+          patchRevisions.set(targetKey,ackRev);
+        }
       }
       patches.value=update;
     }
@@ -931,6 +1239,7 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
   const clientOpId=payload.clientOpId ?? operationId();
   const attemptScope=activeScopeKey.value;
   const attemptAccess=accessEpoch;
+  const attemptPasteGen=pasteGen;
   const body:PasteEdit={
     ...payload.command,
     clientOpId,
@@ -946,10 +1255,13 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
     const result=props.transport?.paste
       ? await props.transport.paste(body)
       : await request<Delta>('ui/form-preview',body,undefined,edits.signal);
-    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || pasteGen!==attemptPasteGen || denied.value) return;
     if(result.ackClientOpId!==clientOpId) throw Error('ack_mismatch');
     // HTTP 200 with matching clientOpId commits the transition (e.g. revision 1 -> 2).
     // Never treat a successful revision increment as a conflict.
+    const ackRev='revision' in result && result.revision!==undefined
+      ? String(result.revision)
+      : ('currentRevision' in result && result.currentRevision!==undefined ? String(result.currentRevision) : payload.expectedRevision);
     if('revision' in result && result.revision!==undefined) {
       localRevision.value=String(result.revision);
     } else if('currentRevision' in result && result.currentRevision!==undefined) {
@@ -963,6 +1275,7 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
     const patchList=filterFooterPatches(seq,result,rawPatchList);
     fence.accept(seq,patchList,(key,value)=>{
       update[key]=value;
+      patchRevisions.set(key,ackRev);
       delete local[key];
       delete staged[key];
     });
@@ -980,7 +1293,7 @@ async function sendPaste(seq:number, payload:{clientOpId?:string; command:Omit<P
     lastPasteCommand.value=null;
     error.value='';
   } catch(e) {
-    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess) return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || pasteGen!==attemptPasteGen) return;
     // Priority 1: access denial (401/403) wipes all data & raw TSV before any other branch.
     if(isAccessDeniedError(e)) {
       denyAccess('Недостаточно прав для изменения строк.');
@@ -1038,12 +1351,14 @@ async function retryPaste() {
   await sendPaste(fence.issue(keys),{...payload,clientOpId:payload.clientOpId,expectedRevision:payload.expectedRevision});
 }
 async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'clientOpId'>) {
-  if(denied.value) return;
+  if(denied.value || isRowWriteBlocked(body.rowId,body.field) || reconcilingPending) return;
   const existingPending=pendingOps.value[key];
-  const clientOpId=
-    existingPending && existingPending.draft===rawDraft && existingPending.expectedRevision===currentRevision.value
-      ? existingPending.clientOpId
-      : operationId();
+  const samePending=existingPending && existingPending.draft===rawDraft && existingPending.expectedRevision===currentRevision.value;
+  if(samePending && props.transport?.queryAttemptOutcome && props.documentId && props.instanceId) {
+    const status=await reconcilePendingOp(existingPending);
+    if(status==='applied' || status==='unavailable' || denied.value || isRowWriteBlocked(body.rowId,body.field)) return;
+  }
+  const clientOpId=samePending ? existingPending.clientOpId : operationId();
   const attemptScope=activeScopeKey.value;
   const attemptAccess=accessEpoch;
   const attemptRev=currentRevision.value;
@@ -1065,7 +1380,7 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
       ? await props.transport.edit(payload)
       : await request<Delta>('ui/form-preview',payload,undefined,edits.signal);
     if(inFlightEdits.get(key)?.clientOpId===clientOpId) inFlightEdits.delete(key);
-    if(activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
+    if(edits.signal.aborted || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || denied.value) return;
     if(result.ackClientOpId!==clientOpId) return;
     const nextPending={...pendingOps.value};
     if(nextPending[key]?.clientOpId===clientOpId) delete nextPending[key];
@@ -1074,6 +1389,7 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
     // Always fence document-level total & footer patches by sequence, even when the reply is for a different cell.
     const rawPatchList=result.patch.map(p=>({path:p.path ?? `/rows/${body.rowId}/${body.field}`,value:p.value}));
     const patchList=filterFooterPatches(seq,result,rawPatchList);
+    const ackRev=result.revision!==undefined ? String(result.revision) : attemptRev;
     if(result.revision!==undefined) {
       const srvSeq=typeof result.sequence==='number' ? result.sequence : undefined;
       if(srvSeq===undefined || srvSeq>=lastAcceptedServerSeq) {
@@ -1085,8 +1401,11 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
       return;
     }
     const update={...patches.value}, local={...drafts.value};
+    let appliedRaw:unknown=body.value;
     fence.accept(seq,patchList,(k,value)=>{
       update[k]=value;
+      patchRevisions.set(k,ackRev);
+      if(k===key) appliedRaw=value;
       if(local[k]===rawDraft) delete local[k];
     });
     patches.value=update;
@@ -1095,6 +1414,7 @@ async function send(seq:number, key:string, rawDraft:string, body:Omit<Edit,'cli
       savedEditor.value=null;
     }
     committedEdits.set(key,rawDraft);
+    committedMeta.set(key,{rowId:body.rowId,field:body.field,value:rawDraft,rawValue:appliedRaw,revision:ackRev});
     cellErrorAnnouncement.value='';
     error.value='';
     persistEditorState();
@@ -1143,6 +1463,8 @@ function flush(rowId:string,field:string,seq?:number,reason:'enter'|'blur'|'debo
   const key=rowId+':'+field;
   const hadTimer=timers.has(key);
   if(hadTimer) { clearTimeout(timers.get(key)); timers.delete(key); }
+  // Never auto-submit while denied, conflicted, deleted, snapshot-expired, or hidden by filter.
+  if(isRowWriteBlocked(rowId,field)) return;
   const col=props.columns.find(c=>c.key===field);
   if(col?.fieldKind==='ref') return;
   // Never flush staged paste cells as single-cell edits.
@@ -1307,6 +1629,9 @@ async function paste(e:ClipboardEvent,row:number,col:number) {
   const raw=e.clipboardData.getData('text/plain');
   const maxRows=props.maxPasteRows ?? LEGACY_MAX_PASTE_ROWS;
   const lineCount=raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n').length;
+  const attemptScope=activeScopeKey.value;
+  const attemptAccess=accessEpoch;
+  const attemptPasteGen=pasteGen;
   let available:readonly string[];
   if(props.rangeRowKeys && props.rangeRowKeys.length>=row+lineCount) {
     available=props.rangeRowKeys.slice(row,row+maxRows);
@@ -1322,9 +1647,10 @@ async function paste(e:ClipboardEvent,row:number,col:number) {
         count:lineCount,
         allocate:true,
       });
-      if(denied.value) return;
+      if(denied.value || activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || pasteGen!==attemptPasteGen) return;
       available=resolved.rowKeys;
     } catch(err) {
+      if(activeScopeKey.value!==attemptScope || accessEpoch!==attemptAccess || pasteGen!==attemptPasteGen) return;
       if(isAccessDeniedError(err)) {
         denyAccess('Недостаточно прав для изменения строк.');
         return;
@@ -1429,11 +1755,28 @@ function keys(e:KeyboardEvent) {
         const nextDrafts={...drafts.value};
         delete nextDrafts[key];
         drafts.value=nextDrafts;
+        const nextPending={...pendingOps.value};
+        delete nextPending[key];
+        pendingOps.value=nextPending;
+        if(savedEditor.value && savedEditor.value.rowId===rowId && savedEditor.value.field===field) {
+          savedEditor.value=null;
+        }
+        if(rowStatus.value && rowStatus.value.rowId===rowId && rowStatus.value.field===field && rowStatus.value.reason!=='deleted' && rowStatus.value.reason!=='version_changed') {
+          rowStatus.value=null;
+        }
+        fence.issue([key]);
         cellErrorAnnouncement.value='';
         error.value='';
+        persistEditorState();
       }
       cell?.focus();
       return;
+    }
+    return;
+  }
+  if(denied.value) {
+    if(['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End','PageDown','PageUp','Enter','F2','F4'].includes(e.code)) {
+      e.preventDefault();
     }
     return;
   }
@@ -1472,13 +1815,22 @@ function keys(e:KeyboardEvent) {
 
 <template>
   <section @keydown="keys">
-    <button type="button" :aria-pressed="height===28" @click="density">Плотность · {{height}} px</button>
-    <button v-if="sortableField" type="button" data-af-grid-sort-toggle :disabled="denied"
+    <button type="button" :disabled="denied" :aria-pressed="height===28" @click="density">Плотность · {{height}} px</button>
+    <button v-if="sortableField" type="button" data-af-grid-sort-toggle
+      :disabled="denied || isMultiWindowSortUnavailable"
+      :aria-disabled="(denied || isMultiWindowSortUnavailable) ? 'true' : undefined"
       :aria-pressed="sortDirection==='desc'" @click="toggleSortDirection">
       Сортировка · {{sortDirection==='asc'?'↑':'↓'}}
     </button>
+    <span v-if="isMultiWindowSortUnavailable && !denied" role="status" data-af-sort-unavailable>
+      Сортировка по всем окнам недоступна в текущем контракте WindowRequest
+    </span>
+    <button v-if="Object.keys(pendingOps).length && props.transport?.queryAttemptOutcome && props.documentId && props.instanceId && !denied"
+      type="button" data-af-reconcile-pending @click="reconcileAllPendingOps">
+      Сверить исход операции
+    </button>
     <button v-if="filters && columns.some(c=>c.key==='date') && !columns.some(c=>c.editable)"
-      :aria-pressed="pivot" @click="pivot=!pivot">Date pivot</button>
+      :disabled="denied" :aria-pressed="pivot" @click="pivot=!pivot">Date pivot</button>
     <p v-if="error" role="alert" data-af-grid-error :data-af-cell-error="cellErrorAnnouncement ? 'true' : undefined">{{error}}</p>
     <section v-if="rowStatus && !denied" role="status" aria-label="Состояние редактируемой строки"
       data-af-row-status-panel :data-reason="rowStatus.reason" class="af-paste-panel">
@@ -1600,8 +1952,8 @@ function keys(e:KeyboardEvent) {
       </div>
     </div>
     <template v-if="filters">
-      <button :disabled="!index" @click="index--">Назад</button>
-      <button :disabled="!page?.cursor" @click="index++">Далее</button>
+      <button :disabled="denied || !index" @click="index--">Назад</button>
+      <button :disabled="denied || !page?.cursor" @click="index++">Далее</button>
     </template>
   </section>
 </template>
