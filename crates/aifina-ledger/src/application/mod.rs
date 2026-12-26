@@ -158,6 +158,7 @@ pub mod month_close_dag;
 mod month_close_post;
 pub mod posting_pipeline;
 pub mod profit_reconciliation_bridge_metric;
+pub mod red_storno_once;
 pub mod red_storno_service;
 pub mod rollup_projection_builder;
 pub mod settlement_account_roles;

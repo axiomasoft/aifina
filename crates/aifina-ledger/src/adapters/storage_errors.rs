@@ -7,6 +7,9 @@ pub fn journal(error: impl ToString) -> ProblemDetails {
     let detail = error.to_string();
     let code = if detail.contains("I3_STORNO_OVERFLOW")
         || detail.contains("fin_entry_full_storno_once_uq")
+        || detail.contains(
+            "fin_journal_entry.org_id, fin_journal_entry.book_code, fin_journal_entry.reversal_of_id",
+        )
     {
         "aifina.ledger.storno_overflow"
     } else if detail.contains("ERR_STORNO_REQUIRES_UNALLOCATION") {
