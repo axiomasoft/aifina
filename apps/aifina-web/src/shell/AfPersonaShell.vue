@@ -80,6 +80,8 @@ import {
 import {
   GlobalPalettePanel,
   SEARCH_SCHEMA_V1,
+  canonicalDirectionScope,
+  checkSearchScope,
   isSearchTargetAllowed,
   mergePaletteItems,
   parseSearchV1Response,
@@ -2310,6 +2312,13 @@ function chooseOrgStudioSample(){
   adminStudioNotice.value='';
   void loadOrgSandboxes({resetOpened:true});
 }
+function currentDirectionScope():string {
+  return canonicalDirectionScope(
+    readMetaString(page.value,['directionScope','direction_scope','visibleDirectionIds','directionId','direction_id'])
+    || readMetaString(active.value,['directionScope','direction_scope','visibleDirectionIds','directionId','direction_id'])
+    || (active.value?.role==='warehouse_marketplace'?wmsDirectionId.value:''),
+  );
+}
 function isModuleEpochActive(moduleId:string,expectedVersion?:number):boolean {
   const reg=registry.value as unknown as {isModuleActive?:(id:string,ver?:number)=>boolean};
   return typeof reg.isModuleActive==='function'?reg.isModuleActive(moduleId,expectedVersion):true;
@@ -2344,6 +2353,7 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
   const org=activeOrg.value;
   const role=active.value.role;
   const perms=activePermissionsVersion.value;
+  const expectedDir=currentDirectionScope()||(cursorOverride?canonicalDirectionScope(paletteScope.value?.directionScope??''):'');
   const allowedRoles=choices.value.map(c=>c.role);
   const allowedSections=active.value.navSections??[];
   const signal=session.value?.signal?AbortSignal.any([session.value.signal,ctrl.signal]):ctrl.signal;
@@ -2362,10 +2372,27 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
       ? await props.api.searchV1({schemaVersion:SEARCH_SCHEMA_V1,query,limit:3,...(cursorOverride?{cursor:cursorOverride}:{})},signal)
       : parseSearchV1Response({items:await props.api.search(query)},role);
     if(signal.aborted||reqSeq!==paletteRequestSeq||ctxEpoch!==paletteContextEpoch||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
-    if(res.scope){
-      if((res.scope.orgId&&org&&res.scope.orgId!==org)||(res.scope.role&&role&&res.scope.role!==role)||(res.scope.permissionsVersion&&perms&&res.scope.permissionsVersion!==perms)){
+    if(res.status!=='legacy_limited' && res.status!=='forbidden'){
+      const scopeCheck=checkSearchScope(res.scope,{
+        orgId:org,
+        role,
+        permissionsVersion:perms,
+        directionScope:expectedDir,
+      });
+      if(scopeCheck!=='ok'){
+        paletteItems.value=[];
+        paletteNextCursor.value=null;
+        paletteSelectedKey.value='';
+        paletteScope.value=null;
+        paletteStatus.value='error';
+        paletteError.value=scopeCheck==='missing'
+          ? 'Ответ поиска не содержит подтверждённую область.'
+          : 'Область ответа поиска не совпадает с текущим контекстом. Начните поиск заново.';
+        paletteFocusTargetKey.value='';
         return;
       }
+      paletteScope.value=res.scope;
+    } else if(res.scope){
       paletteScope.value=res.scope;
     }
     if(res.status==='forbidden'){
@@ -2373,6 +2400,7 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
       paletteItems.value=[];
       paletteNextCursor.value=null;
       paletteSelectedKey.value='';
+      paletteScope.value=null;
       paletteStatus.value='forbidden';
       paletteError.value='Поиск недоступен для текущей роли или срока назначения.';
       return;
@@ -2382,6 +2410,7 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
       activeRole:role,
       allowedRoles,
       allowedSections,
+      activeDirectionScope:expectedDir||canonicalDirectionScope(res.scope?.directionScope??''),
       isModuleActive:isModuleEpochActive,
     }));
     paletteItems.value=cursorOverride?mergePaletteItems(paletteItems.value,allowed):mergePaletteItems([],allowed);
@@ -2429,6 +2458,7 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
     activeRole:role,
     allowedRoles,
     allowedSections,
+    activeDirectionScope:currentDirectionScope()||canonicalDirectionScope(paletteScope.value?.directionScope??''),
     isModuleActive:isModuleEpochActive,
   })){
     paletteStatus.value='error';
@@ -2465,6 +2495,10 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
         paletteReturnActive.value=true;
         return;
       }
+      paletteStatus.value='error';
+      paletteError.value='Обработчик команды модуля недоступен в текущем окне.';
+      paletteFocusTargetKey.value='';
+      return;
     }
     if(item.routeKey==='reports' && allowedSections.includes('reports')){
       paletteOpen.value=false;
@@ -4263,6 +4297,11 @@ function clearExtensionPanelIfStale(){
   }
 }
 watch([plugins,toolbar,extra],()=>{clearExtensionPanelIfStale();});
+watch(currentDirectionScope,(next,prev)=>{
+  if(next!==prev){
+    resetGlobalPalette(true);
+  }
+});
 watch(domain,next=>{
   if(!next){
     activeExtensionBinding.value=null;
@@ -5298,7 +5337,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     return;
   }
   const prevRole=active.value?.role??'';
-  if(activate && prevRole && prevRole!==d.role){
+  if(prevRole && prevRole!==d.role){
     resetGlobalPalette(true);
   }
   if(activate && prevRole && prevRole!==d.role && !mismatch.value && !errorIsAuth.value){
@@ -6262,7 +6301,9 @@ function reverifyRoleOnPopState(targetRole:string,switchRole:boolean){
         rejectOrgMismatch();
         return;
       }
+      updateServerClock(nav);
       const navValidTo=readValidToSecs(nav);
+      lastNavValidToSecs=navValidTo;
       if(isExpiredAt(navValidTo,effectiveNowSecs())){
         lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
         return;
@@ -7141,7 +7182,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       :support-ref="paletteSupportRef"
       :selected-key="paletteSelectedKey"
       :focus-target-key="paletteFocusTargetKey"
-      :on-query-change="q=>{paletteQuery=q;paletteAbort?.abort();paletteRequestSeq++;}"
+      :on-query-change="q=>{paletteQuery=q;paletteAbort?.abort();paletteRequestSeq++;paletteNextCursor=null;if(paletteStatus==='loading')paletteStatus='idle';}"
       :on-search="q=>void runGlobalSearch(q)"
       :on-load-more="()=>void runGlobalSearch(paletteQuery,paletteNextCursor??undefined)"
       :on-select="item=>void selectGlobalSearchItem(item)"

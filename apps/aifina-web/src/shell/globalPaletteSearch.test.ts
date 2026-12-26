@@ -13,6 +13,8 @@ import {
 } from './personaTransport';
 import {
   SEARCH_SCHEMA_V1,
+  canonicalDirectionScope,
+  checkSearchScope,
   parseSearchV1Response,
   type GlobalPalettePage,
   type GlobalPaletteRequest,
@@ -539,5 +541,273 @@ describe('AfPersonaShell global palette search v1 (L77b / Z242 / Z243)', () => {
     registry.applyModuleEpoch('mod_ext_m', {generation: 4, state: 'ACTIVE'});
     await submit();
     expect(host.textContent).not.toContain('Команда модуля М v3');
+  });
+
+  it('switches role cleanly, fails closed on missing plugin slot, and restores 4th row on popstate', async () => {
+    const delayedChiefSearch = deferred<GlobalPalettePage>();
+    const delayedOwnerScreen = deferred<Page>();
+    const scopeA = {
+      orgId: ORG_A,
+      role: 'chief_accountant',
+      permissionsVersion: 'p7',
+      directionScope: 'dir_b, dir_a, dir_b',
+      snapshotEpoch: 1,
+    };
+
+    const api: PersonaTransport = {
+      shell: vi.fn(async (): Promise<Navigation> => ({
+        active: CHIEF,
+        destinations: [CHIEF, OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Север»',
+        permissionsVersion: 'p7',
+      })),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async (key: string, after = '') => {
+        if (key === 'studio.owner_cockpit') return delayedOwnerScreen.promise;
+        if (after === `=${DOC_184}`) {
+          return makeChiefPage(ORG_A, [makeDraft(DOC_184, ORG_A, 'УПД №184')]);
+        }
+        return makeChiefPage(ORG_A, [makeDraft(DOC_181, ORG_A, 'УПД №181')]);
+      }),
+      search: vi.fn(async () => []),
+      searchV1: vi.fn(async (req: GlobalPaletteRequest): Promise<GlobalPalettePage> => {
+        if (req.query === 'Поздний') return delayedChiefSearch.promise;
+        if (req.query === 'Кедр' && !req.cursor) {
+          return parseSearchV1Response({
+            schemaVersion: SEARCH_SCHEMA_V1,
+            status: 'incomplete',
+            items: [
+              {kind: 'document', key: DOC_181, label: 'УПД №181 · Кедр', version: 1, role: 'chief_accountant', routeKey: 'primary_docs'},
+              {kind: 'document', key: DOC_182, label: 'УПД №182 · Кедр', version: 1, role: 'chief_accountant', routeKey: 'primary_docs'},
+              {kind: 'document', key: DOC_183, label: 'УПД №183 · Кедр', version: 1, role: 'chief_accountant', routeKey: 'primary_docs'},
+            ],
+            nextCursor: 'cur_2',
+            scope: scopeA,
+          });
+        }
+        if (req.query === 'Кедр' && req.cursor === 'cur_2') {
+          return parseSearchV1Response({
+            schemaVersion: SEARCH_SCHEMA_V1,
+            status: 'ok',
+            items: [
+              {kind: 'document', key: DOC_184, label: 'УПД №184 · Кедр', version: 1, role: 'chief_accountant', routeKey: 'primary_docs'},
+            ],
+            nextCursor: null,
+            scope: {...scopeA, directionScope: 'dir_a,dir_b'},
+          });
+        }
+        if (req.query === 'слот') {
+          return parseSearchV1Response({
+            schemaVersion: SEARCH_SCHEMA_V1,
+            status: 'ok',
+            items: [
+              {
+                kind: 'command',
+                key: 'cmd_missing_slot',
+                label: 'Команда без слота',
+                version: 3,
+                role: 'chief_accountant',
+                routeKey: 'reports',
+                screenId: 'ext.m',
+                actionId: 'run',
+                moduleId: 'mod_active_no_slot',
+                moduleVersion: 3,
+              },
+            ],
+            nextCursor: null,
+            scope: scopeA,
+          });
+        }
+        return parseSearchV1Response({
+          schemaVersion: SEARCH_SCHEMA_V1,
+          status: 'empty',
+          items: [],
+          nextCursor: null,
+          scope: scopeA,
+        });
+      }),
+      post: vi.fn(async () => ({aggregateId: DOC_184, cmdReceiptId: 'rcp_184'})),
+    };
+
+    const registry = new ContributionRegistry();
+    registry.applyModuleEpoch('mod_active_no_slot', {generation: 3, state: 'ACTIVE'});
+    const {host} = mountShell(api, registry);
+    await flush();
+
+    // Open palette, search «Кедр», verify `incomplete` banner + pagination + canonical directionScope match.
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-toggle]')?.click();
+    await flush(2);
+    const submit = async (q: string) => {
+      const input = host.querySelector<HTMLInputElement>('[data-af-global-search-input]')!;
+      input.value = q;
+      input.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLFormElement>('.af-global-palette-form')!.dispatchEvent(new Event('submit', {cancelable: true}));
+      await flush(4);
+    };
+
+    await submit('Кедр');
+    expect(host.querySelector('[data-af-global-search-incomplete]')).not.toBeNull();
+    expect(host.querySelector('[data-af-global-search-more]')).not.toBeNull();
+
+    // Typing new query clears stale cursor immediately so old cursor cannot be reused.
+    const inputEl = host.querySelector<HTMLInputElement>('[data-af-global-search-input]')!;
+    inputEl.value = 'Нов';
+    inputEl.dispatchEvent(new Event('input'));
+    await flush(2);
+    expect(host.querySelector('[data-af-global-search-more]')).toBeNull();
+
+    // Re-search «Кедр», load page 2 (canonical directionScope `dir_a,dir_b` matches `dir_b, dir_a, dir_b`).
+    await submit('Кедр');
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-more]')?.click();
+    await flush(4);
+    expect(host.querySelectorAll('[data-af-global-search-row]').length).toBe(4);
+
+    // Open 4th document DOC_184, then navigate Back via real PopStateEvent.
+    host.querySelector<HTMLButtonElement>(`[data-af-global-search-row="${DOC_184}"]`)?.click();
+    await flush(5);
+    expect(window.location.search).toContain(`doc=${DOC_184}`);
+    window.history.replaceState({}, '', '/');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush(4);
+    expect(host.querySelector<HTMLInputElement>('[data-af-global-search-input]')?.value).toBe('Кедр');
+    expect(host.querySelectorAll('[data-af-global-search-row]').length).toBe(4);
+    const row4 = host.querySelector<HTMLButtonElement>(`[data-af-global-search-row="${DOC_184}"]`);
+    expect(row4?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement).toBe(row4);
+
+    // Active module command without a plugin slot must fail closed (no navigate('reports')).
+    await submit('слот');
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-row="cmd_missing_slot"]')?.click();
+    await flush(3);
+    expect(host.querySelector('[data-af-global-search-error]')?.textContent).toContain('Обработчик команды модуля недоступен');
+    expect(host.querySelector('[data-af-context-section]')?.textContent ?? '').not.toContain('Отчёты');
+
+    // Start delayed chief search, then switch role chief_accountant -> owner.
+    // Palette must close & clear immediately BEFORE owner screen finishes loading.
+    await submit('Поздний');
+    const ownerBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.workspace-nav button')).find(b =>
+      b.textContent?.includes('Руководитель'),
+    );
+    expect(ownerBtn).toBeDefined();
+    ownerBtn?.click();
+    await flush(3);
+    expect(host.querySelector('[data-af-global-search-panel]')).toBeNull();
+
+    // Resolve late chief response and owner screen; chief query/results must remain cleared.
+    delayedChiefSearch.resolve(
+      parseSearchV1Response({
+        schemaVersion: SEARCH_SCHEMA_V1,
+        status: 'ok',
+        items: [{kind: 'document', key: DOC_181, label: 'УТЕЧКА ГЛАВБУХА', version: 1, role: 'chief_accountant', routeKey: 'primary_docs'}],
+        nextCursor: null,
+        scope: scopeA,
+      }),
+    );
+    delayedOwnerScreen.resolve(makeOwnerPage(ORG_A));
+    await flush(5);
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-toggle]')?.click();
+    await flush(2);
+    expect(host.querySelector<HTMLInputElement>('[data-af-global-search-input]')?.value).toBe('');
+    expect(host.textContent).not.toContain('УТЕЧКА ГЛАВБУХА');
+  });
+
+  it('enforces canonicalDirectionScope and fails closed on missing/mismatched scope without staying in loading', async () => {
+    expect(canonicalDirectionScope(' dir_b, dir_a , dir_b ')).toBe('dir_a,dir_b');
+    expect(canonicalDirectionScope(' * ')).toBe('*');
+    expect(canonicalDirectionScope('   ')).toBe('');
+    expect(
+      checkSearchScope(
+        {orgId: ORG_A, role: 'chief_accountant', permissionsVersion: 'p7', directionScope: 'dir_b,dir_a', snapshotEpoch: 1},
+        {orgId: ORG_A, role: 'chief_accountant', permissionsVersion: 'p7', directionScope: 'dir_a, dir_b'},
+      ),
+    ).toBe('ok');
+    expect(
+      checkSearchScope(
+        {orgId: ORG_A, role: 'chief_accountant', permissionsVersion: 'p7', directionScope: 'dir_hidden', snapshotEpoch: 1},
+        {orgId: ORG_A, role: 'chief_accountant', permissionsVersion: 'p7', directionScope: 'dir_main'},
+      ),
+    ).toBe('mismatch');
+    expect(
+      checkSearchScope(null, {orgId: ORG_A, role: 'chief_accountant', permissionsVersion: 'p7', directionScope: 'dir_main'}),
+    ).toBe('missing');
+
+    let mode: 'missing' | 'dir_main' | 'dir_hidden' = 'dir_main';
+    const api: PersonaTransport = {
+      shell: vi.fn(async (): Promise<Navigation> => ({
+        active: CHIEF,
+        destinations: [CHIEF],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Север»',
+        permissionsVersion: 'p7',
+      })),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async () => ({
+        ...makeChiefPage(ORG_A),
+        directionScope: 'dir_main',
+      }) as Page),
+      search: vi.fn(async () => []),
+      searchV1: vi.fn(async (req: GlobalPaletteRequest): Promise<GlobalPalettePage> => {
+        if (mode === 'missing') {
+          return parseSearchV1Response({
+            schemaVersion: SEARCH_SCHEMA_V1,
+            status: 'ok',
+            items: [{kind: 'document', key: DOC_181, label: 'БЕЗ ОБЛАСТИ', version: 1, role: 'chief_accountant', routeKey: 'primary_docs'}],
+            nextCursor: null,
+          });
+        }
+        return parseSearchV1Response({
+          schemaVersion: SEARCH_SCHEMA_V1,
+          status: 'ok',
+          items: [
+            {
+              kind: 'document',
+              key: mode === 'dir_hidden' ? DOC_182 : DOC_181,
+              label: mode === 'dir_hidden' ? 'СКРЫТОЕ НАПРАВЛЕНИЕ' : 'РАЗРЕШЁННОЕ НАПРАВЛЕНИЕ',
+              version: 1,
+              role: 'chief_accountant',
+              routeKey: 'primary_docs',
+            },
+          ],
+          nextCursor: req.cursor ? null : 'cur_dir_2',
+          scope: {
+            orgId: ORG_A,
+            role: 'chief_accountant',
+            permissionsVersion: 'p7',
+            directionScope: mode,
+            snapshotEpoch: 1,
+          },
+        });
+      }),
+      post: vi.fn(async () => ({aggregateId: DOC_184, cmdReceiptId: 'rcp_184'})),
+    };
+
+    const {host} = mountShell(api);
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-toggle]')?.click();
+    await flush(2);
+    const submit = async () => {
+      host.querySelector<HTMLFormElement>('.af-global-palette-form')!.dispatchEvent(new Event('submit', {cancelable: true}));
+      await flush(4);
+    };
+
+    await submit();
+    expect(host.textContent).toContain('РАЗРЕШЁННОЕ НАПРАВЛЕНИЕ');
+
+    // Continuation with dir_hidden fails closed (no hidden leak, not stuck in loading).
+    mode = 'dir_hidden';
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-more]')?.click();
+    await flush(4);
+    expect(host.querySelector('[data-af-global-search-loading]')).toBeNull();
+    expect(host.querySelector('[data-af-global-search-error]')).not.toBeNull();
+    expect(host.textContent).not.toContain('СКРЫТОЕ НАПРАВЛЕНИЕ');
+    expect(host.querySelectorAll('[data-af-global-search-row]').length).toBe(0);
+
+    // Missing scope fails closed with error (not stuck in loading).
+    mode = 'missing';
+    await submit();
+    expect(host.querySelector('[data-af-global-search-loading]')).toBeNull();
+    expect(host.querySelector('[data-af-global-search-error]')).not.toBeNull();
+    expect(host.textContent).not.toContain('БЕЗ ОБЛАСТИ');
   });
 });
