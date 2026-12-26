@@ -15,6 +15,10 @@ impl ApiState {
         (v >= 0).then_some(v)
     }
 
+    pub(crate) fn clock_override_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicI64> {
+        std::sync::Arc::clone(&self.clock_override_secs)
+    }
+
     /// Flips `/readyz` readiness flag (`false` -> `503 Service Unavailable`).
     pub fn set_ready(&self, ready: bool) {
         self.ready.store(ready, Ordering::Release);

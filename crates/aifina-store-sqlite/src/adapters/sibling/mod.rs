@@ -9,6 +9,7 @@ use aifina_bridges::sibling::{
 };
 pub mod deals;
 pub mod deals_v1;
+pub mod deals_window;
 
 tokio::task_local! { static EXTERNAL_SYSTEM: String; }
 /// Apply a host-admitted namespace to CQRS operations within this request.
@@ -72,6 +73,14 @@ const POLICY: SeamCommandPolicy = SeamCommandPolicy {
         (aifina_bridges::sibling::deal::LIST, "doc.primary.read"),
         (aifina_bridges::sibling::deal::LIST_V1, "doc.primary.read"),
         (aifina_bridges::sibling::deal::GET, "doc.primary.read"),
+        (
+            aifina_bridges::sibling::deal::GRID_WINDOW_VIEW,
+            "doc.primary.read",
+        ),
+        (
+            aifina_bridges::sibling::deal::FORM_PREVIEW_VIEW,
+            "doc.primary.read",
+        ),
         (aifina_bridges::sibling::deal::BIND, "doc.primary.draft"),
         (
             aifina_bridges::sibling::deal::LINK_STATUS,

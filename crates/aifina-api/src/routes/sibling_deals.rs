@@ -30,13 +30,19 @@ pub(crate) struct LocalReceipt {
 }
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
+pub(crate) const SCREENS_INVOICE_PATH: &str = "/api/v1/seams/sibling/screens/invoice";
 pub(crate) const GRID_WINDOW_PATH: &str = "/api/v1/seams/sibling/invoice/grid-window";
 pub(crate) const FORM_PREVIEW_PATH: &str = "/api/v1/seams/sibling/invoice/form-preview";
 
-const F1_GRID_WINDOW_VIEW: &str = "sibling.invoice.grid_window";
-const F1_FORM_PREVIEW_VIEW: &str = "sibling.invoice.form_preview";
-const F1_MAX_GRID_LIMIT: u32 = 50;
+const F1_GRID_WINDOW_VIEW: &str = deal::GRID_WINDOW_VIEW;
+const F1_FORM_PREVIEW_VIEW: &str = deal::FORM_PREVIEW_VIEW;
+const F1_MAX_GRID_LIMIT: u32 = deal::F1_MAX_PAGE_LIMIT;
 const LINK_ADMIN_ABILITY: &str = "seams.finbridge.manage";
+
+const ALLOWED_GRID_BODY_KEYS: &[&str] =
+    &["dealUuid", "snapshot", "filter", "sort", "cursor", "limit"];
+const ALLOWED_PREVIEW_BODY_KEYS: &[&str] =
+    &["dealUuid", "invoiceId", "snapshot", "revision", "fields"];
 
 const FORBIDDEN_F1_KEYS: &[&str] = &[
     "command",
@@ -56,13 +62,178 @@ const FORBIDDEN_F1_KEYS: &[&str] = &[
     "action",
 ];
 
-/// Registers the sibling deal seams and F1 read-only seams (`grid-window`, `form-preview`).
+/// Registers the sibling deal seams and F1 read-only seams (`screens/invoice`, `grid-window`, `form-preview`).
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(DETAIL_PATH, get(get_invoice))
+        .route(SCREENS_INVOICE_PATH, get(screen_invoice))
         .route(GRID_WINDOW_PATH, post(grid_window))
         .route(FORM_PREVIEW_PATH, post(form_preview))
+}
+
+fn validate_grid_window_body(
+    fields: &serde_json::Map<String, Value>,
+) -> Result<(), ProblemDetails> {
+    for key in fields.keys() {
+        if !ALLOWED_GRID_BODY_KEYS.contains(&key.as_str()) {
+            return Err(deal::invalid(format!(
+                "field '{key}' is not allowed in invoice.grid_window"
+            )));
+        }
+    }
+    if let Some(lim) = fields.get("limit") {
+        let ok = lim
+            .as_u64()
+            .is_some_and(|n| (1..=u64::from(F1_MAX_GRID_LIMIT)).contains(&n));
+        if !ok {
+            return Err(deal::invalid("limit must be between 1 and 50"));
+        }
+    }
+    if let Some(filter) = fields.get("filter").filter(|v| !v.is_null()) {
+        let obj = filter
+            .as_object()
+            .ok_or_else(|| deal::invalid("grid filter must be a JSON object"))?;
+        for (fk, fv) in obj {
+            if !deal::ALLOWED_GRID_FILTER_KEYS.contains(&fk.as_str()) {
+                return Err(deal::invalid(format!(
+                    "grid filter field '{fk}' is not allowed"
+                )));
+            }
+            if !fv.is_null() && !fv.is_string() {
+                return Err(deal::invalid(format!(
+                    "grid filter '{fk}' must be a string or null"
+                )));
+            }
+        }
+    }
+    if let Some(sort) = fields.get("sort").filter(|v| !v.is_null()) {
+        let obj = sort
+            .as_object()
+            .ok_or_else(|| deal::invalid("grid sort must be a JSON object with field and dir"))?;
+        let field_ok = obj
+            .get("field")
+            .and_then(Value::as_str)
+            .is_some_and(|f| deal::ALLOWED_GRID_SORT_FIELDS.contains(&f));
+        let dir_ok = obj
+            .get("dir")
+            .and_then(Value::as_str)
+            .is_some_and(|d| matches!(d, "asc" | "desc"));
+        if obj.len() != 2 || !field_ok || !dir_ok {
+            return Err(deal::invalid(
+                "grid sort must specify an allowlisted field and dir (asc|desc)",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_form_preview_body(
+    fields: &serde_json::Map<String, Value>,
+) -> Result<(), ProblemDetails> {
+    for key in fields.keys() {
+        if !ALLOWED_PREVIEW_BODY_KEYS.contains(&key.as_str()) {
+            return Err(deal::invalid(format!(
+                "field '{key}' is not allowed in invoice.form_preview"
+            )));
+        }
+    }
+    if let Some(req_fields) = fields.get("fields").filter(|v| !v.is_null()) {
+        let arr = req_fields
+            .as_array()
+            .ok_or_else(|| deal::invalid("fields must be a list of allowlisted field names"))?;
+        for item in arr {
+            if !item
+                .as_str()
+                .is_some_and(|s| deal::ALLOWED_INVOICE_FIELDS.contains(&s))
+            {
+                return Err(deal::invalid(
+                    "preview requested a forbidden or unknown field",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_validated_invoice_screen(
+    ctx: &TenantCtx,
+) -> Result<deal::InvoiceScreenV2, ProblemDetails> {
+    use aifina_core::jcs_sha256_hex;
+    use aifina_ports::UiSchemaDocument;
+    use aifina_studio::domain::catalog_guard::CatalogGuard;
+
+    let schema_json = json!({
+        "schemaVersion": deal::UI_SCHEMA_V2,
+        "schemaId": "invoice",
+        "revisionId": "cst_01J9Z8K4M2N6P8Q0R2S4T6V8W1",
+        "title": "Invoice read view",
+        "entityRef": "sibling.invoice",
+        "brandOklch": ["0.62", "0.14", "245"],
+        "root": {
+            "id": "invoice_read_page",
+            "component": "AfPage",
+            "children": [
+                {
+                    "id": "invoice_read_form",
+                    "component": "AfForm",
+                    "children": [
+                        {"id": "f_number", "component": "AfField", "bind": "/number", "fieldKind": "text", "label": "Number", "readOnly": true},
+                        {"id": "f_date", "component": "AfField", "bind": "/date", "fieldKind": "date", "label": "Date", "readOnly": true},
+                        {"id": "f_status", "component": "AfField", "bind": "/status", "fieldKind": "text", "label": "Status", "readOnly": true},
+                        {"id": "f_total_gross", "component": "AfField", "bind": "/totalGross", "fieldKind": "money", "label": "Total gross", "readOnly": true},
+                        {"id": "f_paid", "component": "AfField", "bind": "/paid", "fieldKind": "money", "label": "Paid", "readOnly": true},
+                        {"id": "f_balance", "component": "AfField", "bind": "/balance", "fieldKind": "money", "label": "Balance", "readOnly": true},
+                        {
+                            "id": "invoice_register_grid",
+                            "component": "AfDataGrid",
+                            "queryRef": F1_GRID_WINDOW_VIEW,
+                            "columns": [
+                                {"key": "invoiceId", "title": "Invoice ID", "kind": "text"},
+                                {"key": "number", "title": "Number", "kind": "text"},
+                                {"key": "date", "title": "Date", "kind": "date"},
+                                {"key": "status", "title": "Status", "kind": "text"},
+                                {"key": "totalGross", "title": "Total gross", "kind": "money"},
+                                {"key": "paid", "title": "Paid", "kind": "money"},
+                                {"key": "balance", "title": "Balance", "kind": "money"},
+                                {"key": "currency", "title": "Currency", "kind": "text"},
+                                {"key": "revision", "title": "Revision", "kind": "text"}
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    let invalid =
+        |e: String| ProblemDetails::from_code("aifina.studio.invalid_schema", e).with_status(500);
+    let digest = jcs_sha256_hex(&schema_json).map_err(|e| invalid(e.to_string()))?;
+    let document = UiSchemaDocument {
+        form_key: "invoice".to_owned(),
+        version: 2,
+        schema_sha256: digest.clone(),
+        schema_json,
+    };
+    CatalogGuard::from_schema()
+        .map_err(|e| invalid(format!("{e:?}")))?
+        .validate_renderer_document(&document)?;
+
+    Ok(deal::InvoiceScreenV2 {
+        schema: deal::UI_SCHEMA_V2.to_owned(),
+        catalog_version: deal::UI_SCHEMA_V2.to_owned(),
+        version: deal::F1_CONTRACT_VERSION.to_owned(),
+        org_id: ctx.org_id.clone(),
+        role: ctx.active_role_id.clone(),
+        revision: format!("rev_{}", &digest[..16]),
+        fields: deal::ALLOWED_INVOICE_FIELDS
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect(),
+        allowed_actions: deal::ALLOWED_READ_ACTIONS
+            .iter()
+            .map(|&s| s.to_owned())
+            .collect(),
+    })
 }
 
 fn reject_f1_mutation_payload(value: &Value) -> Result<(), ProblemDetails> {
@@ -166,16 +337,31 @@ pub(super) async fn admit(
             );
         }
     }
+    if template == SCREENS_INVOICE_PATH {
+        if f1_read.is_none_or(|f1| f1.operation != "screens.invoice") || method != "GET" {
+            return Err(denied().with_hint("F1 delegated read seam requires F1 profile."));
+        }
+        if state
+            .authz
+            .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
+            .1
+            .is_some()
+        {
+            return Err(deal::forbidden_invoice_access());
+        }
+        return Ok(());
+    }
     if matches!(template, GRID_WINDOW_PATH | FORM_PREVIEW_PATH) {
         if f1_read.is_none() {
             return Err(denied().with_hint("F1 delegated read seam requires F1 profile."));
         }
-        if let Some(problem) = state
+        if state
             .authz
             .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
             .1
+            .is_some()
         {
-            return Err(problem);
+            return Err(deal::forbidden_invoice_access());
         }
         let fields = body
             .as_object()
@@ -184,15 +370,10 @@ pub(super) async fn admit(
         if let Some(deal_id) = fields.get("dealUuid").and_then(Value::as_str) {
             uuid_v7(deal_id).map_err(|_| deal::hidden())?;
         }
-        if template == GRID_WINDOW_PATH
-            && let Some(lim) = fields.get("limit")
-        {
-            let ok = lim
-                .as_u64()
-                .is_some_and(|n| (1..=u64::from(F1_MAX_GRID_LIMIT)).contains(&n));
-            if !ok {
-                return Err(deal::invalid("limit must be between 1 and 50"));
-            }
+        if template == GRID_WINDOW_PATH {
+            validate_grid_window_body(fields)?;
+        } else {
+            validate_form_preview_body(fields)?;
         }
         return Ok(());
     }
@@ -282,6 +463,39 @@ pub(crate) struct Page {
 pub(crate) struct DetailQuery {
     revision: Option<String>,
     snapshot: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScreenQuery {
+    version: Option<String>,
+}
+
+#[utoipa::path(get,path="/api/v1/seams/sibling/screens/invoice",operation_id="sibling_f1_screen_invoice",tag="sibling",security(("siblingToken"=[])),params(("version"=Option<String>,Query)),responses((status=200,description="Validated read-only aifina.ui/v2 invoice screen schema with zero write actions"),(status=403,description="Missing doc.primary.read or F1 profile"),(status=422,description="Unsupported schema version")))]
+pub(crate) async fn screen_invoice(
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+    query: Result<Query<ScreenQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Some(Extension(_f1)) = f1.filter(|Extension(f)| f.operation == "screens.invoice") else {
+        return jcs_problem_response(&denied());
+    };
+    let query = match query {
+        Ok(Query(q)) => q,
+        Err(e) => return jcs_problem_response(&deal::invalid(e)),
+    };
+    if let Some(version) = query.version.as_deref()
+        && version != deal::UI_SCHEMA_V2
+    {
+        return jcs_problem_response(&deal::unsupported_schema_version(format!(
+            "unsupported UI schema version '{version}'; expected {}",
+            deal::UI_SCHEMA_V2
+        )));
+    }
+    match build_validated_invoice_screen(&c.tenant_ctx) {
+        Ok(screen) => jcs_json_response(StatusCode::OK, &screen, &[]),
+        Err(prob) => jcs_problem_response(&prob),
+    }
 }
 
 #[utoipa::path(get,path="/api/v1/seams/sibling/deals/{dealUuid}/invoices",operation_id="sibling_list_deal_invoice",tag="sibling",security(("siblingToken"=[])),params(("dealUuid"=String,Path),("cursor"=Option<String>,Query),("limit"=Option<u32>,Query)),responses((status=200,description="Visible invoice register (legacy or F1 v1 snapshot-bound format)"),(status=403,description="Missing doc.primary.read"),(status=404,description="Unknown deal or missing link for admitted admin"),(status=409,description="Stale cursor or snapshot")))]

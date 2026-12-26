@@ -113,7 +113,10 @@ impl ApiState {
         self.reghub_capabilities.get_or_insert_with(|| {
             crate::routes::reghub::CapabilityTokenStore::sqlite(host.clone())
         });
-        self.sibling.sqlite = Some(host);
+        self.sibling.sqlite = Some(host.clone());
+        let inner = self.semantic_query.clone();
+        let clock = self.clock_override_handle();
+        self.semantic_query = Arc::new(SiblingSqliteSemanticQuery { host, clock, inner });
         Ok(())
     }
 
@@ -522,5 +525,48 @@ impl SiblingAdmission for ApiState {
             },
             aifina_bridges::sibling::saga::Subject::admitted(&launch, scope),
         ))
+    }
+}
+
+/// Adapts standalone `LocalDeals` SQLite F1 read projections into the `SemanticQuery` port.
+struct SiblingSqliteSemanticQuery {
+    host: Arc<SqliteLifecycleHost>,
+    clock: Arc<std::sync::atomic::AtomicI64>,
+    inner: Arc<dyn aifina_ports::SemanticQuery>,
+}
+
+impl aifina_ports::SemanticQuery for SiblingSqliteSemanticQuery {
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        query: aifina_ports::QueryRequest,
+    ) -> aifina_ports::BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
+        if matches!(
+            query.view_key.as_str(),
+            aifina_bridges::sibling::deal::GRID_WINDOW_VIEW
+                | aifina_bridges::sibling::deal::FORM_PREVIEW_VIEW
+        ) {
+            let now_secs = {
+                let v = self.clock.load(Ordering::Acquire);
+                if v >= 0 {
+                    v
+                } else {
+                    jiff::Timestamp::now().as_second()
+                }
+            };
+            let host = self.host.clone();
+            return Box::pin(async move {
+                aifina_ports::SemanticQuery::execute(
+                    &aifina_store_sqlite::adapters::sibling::deals::LocalDeals(
+                        host.as_ref(),
+                        now_secs.saturating_mul(1000),
+                    ),
+                    ctx,
+                    query,
+                )
+                .await
+            });
+        }
+        self.inner.execute(ctx, query)
     }
 }

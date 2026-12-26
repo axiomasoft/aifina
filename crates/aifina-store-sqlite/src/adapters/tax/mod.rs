@@ -231,7 +231,13 @@ pub async fn query_in_tx(
     }
     if matches!(
         key,
-        deal::LIST | deal::LIST_V1 | deal::GET | deal::BIND | deal::LINK_STATUS
+        deal::LIST
+            | deal::LIST_V1
+            | deal::GET
+            | deal::GRID_WINDOW_VIEW
+            | deal::FORM_PREVIEW_VIEW
+            | deal::BIND
+            | deal::LINK_STATUS
     ) {
         return super::sibling::deals::query(tx, ctx, key, filters, now).await;
     }

@@ -449,6 +449,58 @@ export function siblingFormTransport(client: AifinaApiClient): FormTransport {
     rangeKeys: input => send('/api/v1/ui/form-preview', input),
   };
 }
+
+export type F1InvoiceGridWindowRequest = {
+  dealUuid: string;
+  snapshot?: string;
+  filter?: Partial<Record<'status' | 'number' | 'dateFrom' | 'dateTo' | 'currency', string | null>>;
+  sort?: { field: 'date' | 'number' | 'totalGross' | 'paid' | 'balance' | 'status'; dir: 'asc' | 'desc' };
+  cursor?: string;
+  limit?: number;
+};
+
+export type F1InvoiceFormPreviewRequest = {
+  dealUuid: string;
+  invoiceId: string;
+  snapshot?: string;
+  revision?: string;
+  fields?: readonly string[];
+};
+
+/** Read-only F1 delegated invoice transport targeting the closed sibling seams (zero edit/command methods). */
+export function siblingF1InvoiceTransport(client: AifinaApiClient): {
+  gridWindow(input: F1InvoiceGridWindowRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  formPreview(input: F1InvoiceFormPreviewRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
+} {
+  const sendRead = async (
+    path: '/api/v1/seams/sibling/invoice/grid-window' | '/api/v1/seams/sibling/invoice/form-preview',
+    body: F1InvoiceGridWindowRequest | F1InvoiceFormPreviewRequest,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> => {
+    const response = await client.request(path, {
+      method: 'POST',
+      ...(signal ? { signal } : {}),
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: canonicalBody(body),
+    });
+    const text = await response.text();
+    if (!response.ok) throw problemFromResponse(response.status, text);
+    return parseWireJson(text) as Record<string, unknown>;
+  };
+  return {
+    gridWindow: (input, signal) => {
+      if (
+        input.limit !== undefined &&
+        (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 50)
+      ) {
+        return Promise.reject(new GridWindowError('limit must be between 1 and 50', { status: 422 }));
+      }
+      return sendRead('/api/v1/seams/sibling/invoice/grid-window', input, signal);
+    },
+    formPreview: (input, signal) =>
+      sendRead('/api/v1/seams/sibling/invoice/form-preview', input, signal),
+  };
+}
 export function cellText(value: unknown): string {
   if (value == null) return '';
   if (typeof value === 'object' && 'text' in value && typeof value.text === 'string') return value.text;

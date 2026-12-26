@@ -59,7 +59,7 @@ const GET_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,d
  AND COALESCE(l.valid_from,l.created_at)<=$3 AND (l.valid_to IS NULL OR l.valid_to>$3))
  LIMIT 1";
 
-fn parse_limit(filters: &Value) -> Result<u32, ProblemDetails> {
+pub(super) fn parse_limit(filters: &Value) -> Result<u32, ProblemDetails> {
     let Some(raw) = filters.get("limit") else {
         return Ok(F1_MAX_PAGE_LIMIT);
     };
@@ -74,7 +74,7 @@ fn parse_limit(filters: &Value) -> Result<u32, ProblemDetails> {
     Ok(val)
 }
 
-fn require_binding_versions(filters: &Value) -> Result<(u64, u64), ProblemDetails> {
+pub(super) fn require_binding_versions(filters: &Value) -> Result<(u64, u64), ProblemDetails> {
     let mapping = filters
         .get("mappingVersion")
         .and_then(Value::as_u64)
@@ -88,7 +88,7 @@ fn require_binding_versions(filters: &Value) -> Result<(u64, u64), ProblemDetail
     Ok((mapping, assignment))
 }
 
-async fn compute_snapshot(
+pub(super) async fn compute_snapshot(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     deal: &str,
@@ -136,7 +136,34 @@ async fn compute_snapshot(
     Ok(format!("v1:{}:{}", ctx.policy_epoch, &digest[..24]))
 }
 
-async fn build_row_v1(
+pub(super) async fn load_snapshot_rows(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    deal: &str,
+    now: i64,
+    external_system: &str,
+) -> Result<Vec<InvoiceRowV1>, ProblemDetails> {
+    let raw_rows = db
+        .rows(
+            SNAPSHOT_SQL,
+            vec![
+                ctx.org_id.as_str().into(),
+                deal.into(),
+                now.into(),
+                ctx.visible_direction_ids.as_str().into(),
+                external_system.into(),
+            ],
+        )
+        .await?;
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for r in &raw_rows {
+        let (row, _has_pdf) = build_row_v1(db, ctx, r, now).await?;
+        out.push(row);
+    }
+    Ok(out)
+}
+
+pub(super) async fn build_row_v1(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     r: &BTreeMap<String, String>,

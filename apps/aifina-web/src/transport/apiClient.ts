@@ -190,6 +190,38 @@ export interface UiSchemaV2 {
   readonly root: UiNodeBase & { readonly component: 'AfPage' };
 }
 
+export const SIBLING_INVOICE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
+  'invoiceId',
+  'number',
+  'date',
+  'status',
+  'totalGross',
+  'paid',
+  'balance',
+  'currency',
+  'version',
+  'revision',
+  'snapshot',
+  'allowedActions',
+]);
+
+export const SIBLING_INVOICE_READ_ACTIONS: ReadonlySet<string> = new Set([
+  'view',
+  'open',
+  'pdf',
+]);
+
+export interface SiblingInvoiceScreenV2 {
+  readonly schema: 'aifina.ui/v2';
+  readonly catalogVersion: 'aifina.ui/v2';
+  readonly version: string;
+  readonly orgId: string;
+  readonly role: string;
+  readonly revision: string;
+  readonly fields: readonly string[];
+  readonly allowedActions: readonly string[];
+}
+
 export function validateUiSchemaCatalog(schema: UiSchemaV2): void {
   if (schema.schemaVersion !== 'aifina.ui/v2') {
     throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
@@ -240,9 +272,35 @@ export class AifinaApiClient {
     const res = await this.request(`/api/v1/ui/screens/${encodeURIComponent(schemaId)}`, {
       headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}),
     });
+    if (!res.ok) {
+      throw new Error(`UI_SCHEMA_FETCH_FAILED:${res.status}`);
+    }
     const schema = (await res.json()) as UiSchemaV2;
     validateUiSchemaCatalog(schema);
     return schema;
+  }
+
+  async fetchSiblingInvoiceScreenV2(signal?: AbortSignal): Promise<SiblingInvoiceScreenV2> {
+    const res = await this.request(
+      `/api/v1/seams/sibling/screens/invoice?version=${encodeURIComponent('aifina.ui/v2')}`,
+      { headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}) },
+    );
+    if (!res.ok) {
+      throw new Error(`SIBLING_INVOICE_SCHEMA_FAILED:${res.status}`);
+    }
+    const raw = (await res.json()) as Record<string, unknown>;
+    if (raw['schema'] !== 'aifina.ui/v2' || raw['catalogVersion'] !== 'aifina.ui/v2') {
+      throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+    }
+    const fields = raw['fields'];
+    const actions = raw['allowedActions'];
+    if (!Array.isArray(fields) || !fields.every((f) => typeof f === 'string' && SIBLING_INVOICE_ALLOWED_FIELDS.has(f))) {
+      throw new Error('FORBIDDEN_INVOICE_FIELD');
+    }
+    if (!Array.isArray(actions) || !actions.every((a) => typeof a === 'string' && SIBLING_INVOICE_READ_ACTIONS.has(a))) {
+      throw new Error('FORBIDDEN_WRITE_ACTION');
+    }
+    return raw as unknown as SiblingInvoiceScreenV2;
   }
 
   async dispatchCommand<TResp>(
