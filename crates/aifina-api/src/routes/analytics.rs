@@ -745,6 +745,14 @@ impl FormSessions {
                 .with_status(503)
                 .into());
             }
+            let owned_doc_rows: Vec<aifina_core::PrefixedUlid> = reg
+                .row_owners
+                .iter()
+                .filter(|((t, o, _), doc)| {
+                    t == &ctx.tenant_id && o == &ctx.org_id && doc.as_str() == document_id.as_str()
+                })
+                .filter_map(|((_, _, rid), _)| aifina_core::PrefixedUlid::parse(rid).ok())
+                .collect();
             let form = reg
                 .instances
                 .entry(key)
@@ -755,6 +763,7 @@ impl FormSessions {
                     .with_schema(authoritative_paste_schema(&schema_id))
                     .with_max_rows(EXTENDED_MAX_ROWS)
             });
+            paste_doc.set_allowed_rows(owned_doc_rows);
             let req = TypedPasteRequest {
                 document_id: &doc_ulid,
                 client_op_id: op.clone(),
