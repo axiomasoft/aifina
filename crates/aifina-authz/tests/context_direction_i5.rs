@@ -586,3 +586,262 @@ fn i5_read_to_write_context_drift_pool_reuse_and_expiry_recovery() -> Result<(),
     assert_eq!(retry_commit.recovery, ContextRecoveryAction::Proceed);
     Ok(())
 }
+
+#[test]
+fn i5_restricted_scope_write_and_drilldown_require_target_direction_and_actor_kind_match()
+-> Result<(), String> {
+    let org_a = org_a()?;
+    let now = 1_776_000_000i64;
+    let chief_id = "usr_01J00000000000000000000301";
+
+    let mut reg = PersonaRoleRegistry::with_seeded_builtins();
+    grant(
+        &mut reg,
+        "asn_chief_a_strict",
+        &org_a,
+        chief_id,
+        "builtin.chief_accountant",
+        now - 60,
+        None,
+    )?;
+    let rv_a = reg.rules_version(&org_a);
+    let snap = SubjectSnapshot::compile(
+        &reg,
+        &org_a,
+        chief_id,
+        ActorKind::Human,
+        false,
+        PersonaId::ChiefAccountant,
+        vec!["dir_a".to_owned()],
+        BTreeSet::new(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
+    let ctx = make_ctx(&org_a, chief_id, "chief_accountant", rv_a, 1, "dir_a")?;
+
+    // Restricted scope without target direction fails closed on RowDrilldown and WriteCommit.
+    let drill_missing = Pdp.evaluate_for_context(
+        &reg,
+        &ctx,
+        &snap,
+        ScopeCheckStage::RowDrilldown,
+        "doc.primary.read",
+        &AbacContext::default(),
+        now,
+    );
+    assert_eq!(drill_missing.effect, DecisionEffect::Deny);
+    assert_eq!(
+        drill_missing.reason_code,
+        "aifina.auth.direction_scope_unknown"
+    );
+    assert_eq!(
+        drill_missing.recovery,
+        ContextRecoveryAction::ReturnToOrgSelection
+    );
+
+    let write_missing = Pdp.prepare_bound_command(
+        &reg,
+        &ctx,
+        &snap,
+        "doc.primary.post",
+        AbacContext {
+            resource_direction_id: None,
+            resource_amount_minor: Some(100_000),
+            ..Default::default()
+        },
+        now,
+    );
+    let write_err = write_missing
+        .err()
+        .ok_or_else(|| "expected write commit without target direction to fail".to_owned())?;
+    assert_eq!(write_err.reason_code, "aifina.auth.direction_scope_unknown");
+    assert_eq!(
+        write_err.recovery,
+        ContextRecoveryAction::ReturnToOrgSelection
+    );
+    assert!(write_err.keep_previous_profile);
+
+    // Mismatched actor_kind between live TenantCtx and Human snapshot fails closed.
+    let mut ai_ctx = ctx;
+    ai_ctx.actor_kind = ActorKind::Ai;
+    let actor_kind_drift = Pdp.evaluate_for_context(
+        &reg,
+        &ai_ctx,
+        &snap,
+        ScopeCheckStage::BeforeAggregation,
+        "report.mgmt.read",
+        &AbacContext {
+            resource_direction_id: Some("dir_a".to_owned()),
+            ..Default::default()
+        },
+        now,
+    );
+    assert_eq!(actor_kind_drift.effect, DecisionEffect::Deny);
+    assert_eq!(actor_kind_drift.reason_code, "aifina.auth.context_mismatch");
+    assert_eq!(
+        actor_kind_drift.recovery,
+        ContextRecoveryAction::CancelWriteAndReRead
+    );
+    Ok(())
+}
+
+#[test]
+fn i5_rollback_adapter_parity_between_legacy_pdp_and_context_bound_branch() -> Result<(), String> {
+    let org_a = org_a()?;
+    let now = 1_776_000_000i64;
+    let owner_id = "usr_01J00000000000000000000401";
+    let chief_id = "usr_01J00000000000000000000402";
+
+    let mut reg = PersonaRoleRegistry::with_seeded_builtins();
+    grant(
+        &mut reg,
+        "asn_owner_parity",
+        &org_a,
+        owner_id,
+        "builtin.owner",
+        now - 60,
+        None,
+    )?;
+    grant(
+        &mut reg,
+        "asn_chief_parity",
+        &org_a,
+        chief_id,
+        "builtin.chief_accountant",
+        now - 60,
+        None,
+    )?;
+    let rv_a = reg.rules_version(&org_a);
+
+    let owner_snap = SubjectSnapshot::compile(
+        &reg,
+        &org_a,
+        owner_id,
+        ActorKind::Human,
+        false,
+        PersonaId::Owner,
+        vec!["dir_a".to_owned()],
+        BTreeSet::new(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
+    let owner_ctx = make_ctx(&org_a, owner_id, "owner", rv_a, 1, "dir_a")?;
+
+    let chief_snap = SubjectSnapshot::compile(
+        &reg,
+        &org_a,
+        chief_id,
+        ActorKind::Human,
+        false,
+        PersonaId::ChiefAccountant,
+        vec!["dir_a".to_owned()],
+        BTreeSet::new(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
+    let chief_ctx = make_ctx(&org_a, chief_id, "chief_accountant", rv_a, 1, "dir_a")?;
+
+    // Compare legacy Pdp::evaluate vs new Pdp::evaluate_for_context on identical inputs.
+    let cases = [
+        (
+            &owner_ctx,
+            &owner_snap,
+            ScopeCheckStage::BeforeAggregation,
+            "report.mgmt.read",
+            "dir_a",
+            DecisionEffect::Allow,
+        ),
+        (
+            &owner_ctx,
+            &owner_snap,
+            ScopeCheckStage::BeforeAggregation,
+            "report.mgmt.read",
+            "dir_forbidden",
+            DecisionEffect::Deny,
+        ),
+        (
+            &owner_ctx,
+            &owner_snap,
+            ScopeCheckStage::RowDrilldown,
+            "doc.primary.read",
+            "dir_a",
+            DecisionEffect::Deny,
+        ),
+        (
+            &chief_ctx,
+            &chief_snap,
+            ScopeCheckStage::RowDrilldown,
+            "doc.primary.read",
+            "dir_a",
+            DecisionEffect::Allow,
+        ),
+        (
+            &chief_ctx,
+            &chief_snap,
+            ScopeCheckStage::RowDrilldown,
+            "doc.primary.read",
+            "dir_forbidden",
+            DecisionEffect::Deny,
+        ),
+    ];
+
+    for (ctx, snap, stage, ability, dir, expected_effect) in cases {
+        let abac = AbacContext {
+            resource_direction_id: Some(dir.to_owned()),
+            ..Default::default()
+        };
+        let legacy = Pdp.evaluate(snap, rv_a, ability, &abac);
+        let bound = Pdp.evaluate_for_context(&reg, ctx, snap, stage, ability, &abac, now);
+        assert_eq!(legacy.effect, expected_effect);
+        assert_eq!(bound.effect, legacy.effect);
+        assert_eq!(bound.reason_code, legacy.reason_code);
+    }
+
+    // Compare legacy verify_prepared_at_commit vs verify_bound_command_at_commit on same command.
+    let bound_cmd = Pdp
+        .prepare_bound_command(
+            &reg,
+            &chief_ctx,
+            &chief_snap,
+            "doc.primary.post",
+            AbacContext {
+                resource_direction_id: Some("dir_a".to_owned()),
+                resource_amount_minor: Some(50_000),
+                ..Default::default()
+            },
+            now,
+        )
+        .map_err(|d| format!("expected prepare allow, got {}", d.reason_code))?;
+
+    let legacy_ok = Pdp.verify_prepared_at_commit(&bound_cmd.prepared, &chief_snap, rv_a);
+    let bound_ok =
+        Pdp.verify_bound_command_at_commit(&reg, &bound_cmd, &chief_ctx, &chief_snap, now);
+    assert_eq!(legacy_ok.effect, DecisionEffect::Allow);
+    assert_eq!(bound_ok.effect, legacy_ok.effect);
+
+    // After policy epoch bump, both legacy and bound commit fail with policy_epoch_stale.
+    let rv_bumped = reg.revoke_user_role(&org_a, owner_id, "builtin.owner");
+    let mut bumped_ctx = chief_ctx;
+    bumped_ctx.policy_epoch = rv_bumped;
+    let fresh_chief_snap = SubjectSnapshot::compile(
+        &reg,
+        &org_a,
+        chief_id,
+        ActorKind::Human,
+        false,
+        PersonaId::ChiefAccountant,
+        vec!["dir_a".to_owned()],
+        BTreeSet::new(),
+        now,
+    )
+    .map_err(|e| e.to_string())?;
+    let legacy_stale =
+        Pdp.verify_prepared_at_commit(&bound_cmd.prepared, &fresh_chief_snap, rv_bumped);
+    let bound_stale =
+        Pdp.verify_bound_command_at_commit(&reg, &bound_cmd, &bumped_ctx, &fresh_chief_snap, now);
+    assert_eq!(legacy_stale.effect, DecisionEffect::Deny);
+    assert_eq!(legacy_stale.reason_code, "aifina.auth.policy_epoch_stale");
+    assert_eq!(bound_stale.effect, legacy_stale.effect);
+    assert_eq!(bound_stale.reason_code, legacy_stale.reason_code);
+    Ok(())
+}

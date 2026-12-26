@@ -493,6 +493,19 @@ impl Pdp {
                 ContextRecoveryAction::ReturnToOrgSelection,
             );
         }
+        if ctx.actor_kind != snapshot.actor_kind {
+            return ContextBoundDecision::deny(
+                "aifina.auth.context_mismatch",
+                ProblemDetails::from_code(
+                    "aifina.auth.context_mismatch",
+                    format!(
+                        "context actor_kind `{:?}` does not match snapshot actor_kind `{:?}`",
+                        ctx.actor_kind, snapshot.actor_kind
+                    ),
+                ),
+                ContextRecoveryAction::CancelWriteAndReRead,
+            );
+        }
         if PersonaId::parse(&ctx.active_role_id) != Some(snapshot.active_persona) {
             return ContextBoundDecision::deny(
                 "aifina.auth.context_mismatch",
@@ -594,15 +607,17 @@ impl Pdp {
         }
 
         let wildcard_scope = snapshot.direction_scope.iter().any(|d| d == "*");
-        if stage == ScopeCheckStage::RowDrilldown
-            && !wildcard_scope
+        if matches!(
+            stage,
+            ScopeCheckStage::RowDrilldown | ScopeCheckStage::WriteCommit
+        ) && !wildcard_scope
             && abac.resource_direction_id.is_none()
         {
             return ContextBoundDecision::deny(
                 "aifina.auth.direction_scope_unknown",
                 ProblemDetails::from_code(
                     "aifina.auth.direction_scope_unknown",
-                    "row drilldown requires an explicit target direction_id under restricted scope",
+                    "restricted scope requires an explicit target direction_id for row drilldown and write commit",
                 ),
                 ContextRecoveryAction::ReturnToOrgSelection,
             );
