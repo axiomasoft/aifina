@@ -343,7 +343,7 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
         client_version: "1.0".into(),
         response_jcs: None,
     });
-    let (st_amb, _, amb_json) = send(
+    let (st_amb, amb_replayed, amb_json) = send(
         &app,
         Request::builder()
             .method("GET")
@@ -353,6 +353,8 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
     )
     .await?;
     assert_eq!(st_amb, StatusCode::OK, "{amb_json}");
+    assert_eq!(amb_replayed.as_deref(), Some("false"));
+    assert_eq!(amb_json["idempotencyReplayed"], json!(false));
     assert_eq!(amb_json["result"], json!("unknown_outcome"));
     assert_eq!(amb_json["effects"], json!(0));
     assert_eq!(amb_json["receiptId"], Value::Null);

@@ -607,13 +607,18 @@ pub(crate) async fn handle_get_action_result(
         )),
     );
 
+    let replayed_header = if env.get("idempotencyReplayed").and_then(Value::as_bool) == Some(true) {
+        "true"
+    } else {
+        "false"
+    };
     match canonicalize_jcs_string(&Value::Object(env)) {
         Ok(raw) => {
             let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
             jcs_json_response(
                 StatusCode::OK,
                 &parsed,
-                &[("X-Idempotency-Replayed", "true".into())],
+                &[("X-Idempotency-Replayed", replayed_header.into())],
             )
         }
         Err(e) => jcs_problem_response(
