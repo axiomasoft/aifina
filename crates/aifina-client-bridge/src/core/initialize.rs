@@ -379,6 +379,7 @@ impl LocalCoreEngine {
                 session_keys: command_bus.migration_keyring.clone(),
                 command_bus,
                 cas,
+                palette_db_guard: Default::default(),
             },
             recovery_mnemonic_24_words: mnemonic,
             canonical_db_id,

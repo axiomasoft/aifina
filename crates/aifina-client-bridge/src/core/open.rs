@@ -368,6 +368,7 @@ impl LocalCoreEngine {
             session_keys: command_bus.migration_keyring.clone(),
             command_bus,
             cas,
+            palette_db_guard: Default::default(),
         };
         if !engine.host.is_read_only()
             && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(Arc::clone)

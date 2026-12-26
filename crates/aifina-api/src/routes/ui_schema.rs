@@ -44,6 +44,15 @@ pub(crate) struct UiShellResponseDto {
     pub active: Option<UiDestinationDto>,
     /// All persona destinations currently permitted for the authenticated actor.
     pub destinations: Vec<UiDestinationDto>,
+    /// Current organization authorization rules version (`p<N>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions_version: Option<String>,
+    /// Authoritative server UTC epoch seconds used by clients to anchor expiry timers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_time_secs: Option<i64>,
+    /// Earliest future assignment transition/expiry epoch seconds for the authenticated actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_to_secs: Option<i64>,
 }
 
 fn destination_dto(role: &str) -> Result<Option<UiDestinationDto>, ProblemDetails> {
@@ -97,9 +106,16 @@ pub(crate) async fn shell(
                 destinations.push(dto);
             }
         }
+        let permissions_version = Some(format!("p{}", s.registry.rules_version(&ctx.org_id)));
+        let valid_to_secs =
+            s.registry
+                .next_assignment_transition_secs(&ctx.org_id, ctx.actor_id.as_str(), now);
         Ok(UiShellResponseDto {
             active,
             destinations,
+            permissions_version,
+            server_time_secs: Some(now),
+            valid_to_secs,
         })
     }));
     if resp.status().is_success()
@@ -295,6 +311,9 @@ mod tests {
         let payload = UiShellResponseDto {
             active: Some(active.clone()),
             destinations: vec![active, chief],
+            permissions_version: Some("p7".to_owned()),
+            server_time_secs: Some(1_766_000_050),
+            valid_to_secs: Some(1_766_000_100),
         };
 
         // Parity with legacy serde_json::to_value(destination(...)) wire shape.

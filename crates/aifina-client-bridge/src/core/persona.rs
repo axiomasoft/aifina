@@ -330,7 +330,7 @@ impl LocalCoreEngine {
                 &ctx,
                 term,
                 now_secs,
-                None,
+                Some(&self.palette_db_guard),
             )
             .await?;
             return canonicalize_jcs_string(&value)

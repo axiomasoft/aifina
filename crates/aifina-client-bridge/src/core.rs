@@ -221,6 +221,7 @@ pub(crate) struct LocalCoreEngine {
     command_bus: Arc<dyn CommandBus>,
     session_keys: Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
     cas: Arc<LocalVaultCasAdapter>,
+    palette_db_guard: palette_search::LocalDbSearchGuard,
 }
 
 impl LocalCoreEngine {
