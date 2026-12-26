@@ -1248,6 +1248,20 @@ async fn invoice_form_preview_is_read_only_and_preserves_form_session_and_docume
     // Seed a live transient draft in standalone FormSessions (separate tab / session).
     let draft_doc = "doc_01J0000000000000000000000A";
     let draft_row = "row_01J000000000000000000000A1";
+    let (reg_st, reg_ack) = send_bearer(
+        &app_a,
+        "/api/v1/ui/form-preview",
+        json!({
+            "kind": "RegisterDocument",
+            "documentId": draft_doc,
+            "instanceId": "tab-a",
+            "schemaId": "docs.goods_receipt",
+            "currency": "RUB",
+            "rows": [draft_row]
+        }),
+    )
+    .await?;
+    assert_eq!(reg_st, 200, "{reg_ack}");
     let (st, draft_ack) = send_bearer(
         &app_a,
         "/api/v1/ui/form-preview",
