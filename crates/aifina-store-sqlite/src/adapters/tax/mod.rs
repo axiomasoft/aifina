@@ -84,7 +84,7 @@ pub use dispatch::command_ability;
 use dispatch::{Dispatch, Host};
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    (key == ocr::GET)
+    (matches!(key, ocr::GET | ocr::GET_ATTEMPT | ocr::GET_VERIFIED_DRAFT))
         .then_some("doc.primary.read")
         .or_else(|| {
             (matches!(
@@ -253,6 +253,12 @@ pub async fn query_in_tx(
     }
     if key == ocr::GET {
         return ocr::storage::get(tx, ctx, filters["id"].as_str()).await;
+    }
+    if key == ocr::GET_ATTEMPT {
+        return ocr::attempt_binding::query_attempt(tx, ctx, filters, local).await;
+    }
+    if key == ocr::GET_VERIFIED_DRAFT {
+        return ocr::verified_fields::query_snapshot(tx, ctx, filters, local).await;
     }
     if aifina_docs::storage::query_ability(key).is_some() {
         let mut page =

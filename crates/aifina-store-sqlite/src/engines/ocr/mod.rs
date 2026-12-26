@@ -23,6 +23,22 @@ use std::{
 pub const INTAKE: &str = "docs.ocr_intake";
 /// Authorized OCR draft projection.
 pub const GET: &str = "docs.ocr_draft";
+/// Command key binding an immutable OCR source file to an extraction attempt.
+pub const BIND_SOURCE: &str = "docs.ocr_bind_source";
+/// Command key replacing an unreadable OCR source file while preserving history.
+pub const REPLACE_SOURCE: &str = "docs.ocr_replace_source";
+/// Query key recovering an OCR attempt by attempt key under active permission.
+pub const GET_ATTEMPT: &str = "docs.ocr_attempt";
+/// Command key confirming an author field overlay over an OCR proposal.
+pub const CONFIRM_FIELD: &str = "docs.ocr_confirm_field";
+/// Command key recording a late re-OCR proposal without overwriting verified fields.
+pub const RECORD_LATE_REOCR: &str = "docs.ocr_record_late_reocr";
+/// Command key exporting only author-confirmed fields for F06 handoff.
+pub const EXPORT_CONFIRMED_F06: &str = "docs.ocr_export_confirmed_f06";
+/// Command key evaluating scan/EDO arrival through `ocr::storage::identify`.
+pub const EVALUATE_SOURCE_ARRIVAL: &str = "docs.ocr_evaluate_source_arrival";
+/// Query key reading a verified OCR draft snapshot and pending unaccepted edit.
+pub const GET_VERIFIED_DRAFT: &str = "docs.ocr_verified_draft";
 
 use crate::engines::upd_503_ukd_502::invalid;
 fn unavailable(detail: &str) -> ProblemDetails {

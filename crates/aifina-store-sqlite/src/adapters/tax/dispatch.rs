@@ -55,30 +55,40 @@ enum Route {
 }
 
 fn resolve(key: &str) -> Option<(Route, &'static str)> {
-    matches!(key, ocr::INTAKE | ocr::REJECT)
-        .then_some((Route::Ocr, "doc.primary.draft"))
-        .or_else(|| seller_reports::ability(key).map(|a| (Route::Seller, a)))
-        .or_else(|| stock::command_ability(key).map(|a| (Route::Stock, a)))
-        .or_else(|| {
-            sibling::command_ability(key).map(|a| {
-                (
-                    if key == deal::CREATE {
-                        Route::Deal
-                    } else {
-                        Route::Tax
-                    },
-                    a,
-                )
-            })
+    matches!(
+        key,
+        ocr::INTAKE
+            | ocr::REJECT
+            | ocr::BIND_SOURCE
+            | ocr::REPLACE_SOURCE
+            | ocr::CONFIRM_FIELD
+            | ocr::RECORD_LATE_REOCR
+            | ocr::EXPORT_CONFIRMED_F06
+            | ocr::EVALUATE_SOURCE_ARRIVAL
+    )
+    .then_some((Route::Ocr, "doc.primary.draft"))
+    .or_else(|| seller_reports::ability(key).map(|a| (Route::Seller, a)))
+    .or_else(|| stock::command_ability(key).map(|a| (Route::Stock, a)))
+    .or_else(|| {
+        sibling::command_ability(key).map(|a| {
+            (
+                if key == deal::CREATE {
+                    Route::Deal
+                } else {
+                    Route::Tax
+                },
+                a,
+            )
         })
-        .or_else(|| bfo::ability(key).map(|a| (Route::Filing, a)))
-        .or_else(|| assets_repo::command_ability(key).map(|a| (Route::Assets, a)))
-        .or_else(|| archive::command_ability(key).map(|a| (Route::Archive, a)))
-        .or_else(|| primary_docs::command_ability(key).map(|a| (Route::Primary, a)))
-        .or_else(|| ukep::command_ability(key).map(|a| (Route::Signature, a)))
-        .or_else(|| edo::command_ability(key).map(|a| (Route::Edo, a)))
-        .or_else(|| bank::command_ability(key).map(|a| (Route::Bank, a)))
-        .or_else(|| tks::command_ability(key).map(|a| (Route::Tax, a)))
+    })
+    .or_else(|| bfo::ability(key).map(|a| (Route::Filing, a)))
+    .or_else(|| assets_repo::command_ability(key).map(|a| (Route::Assets, a)))
+    .or_else(|| archive::command_ability(key).map(|a| (Route::Archive, a)))
+    .or_else(|| primary_docs::command_ability(key).map(|a| (Route::Primary, a)))
+    .or_else(|| ukep::command_ability(key).map(|a| (Route::Signature, a)))
+    .or_else(|| edo::command_ability(key).map(|a| (Route::Edo, a)))
+    .or_else(|| bank::command_ability(key).map(|a| (Route::Bank, a)))
+    .or_else(|| tks::command_ability(key).map(|a| (Route::Tax, a)))
 }
 
 /// The public capability lookup uses the same registry as the writer.
@@ -142,6 +152,25 @@ pub async fn command_in_tx(
         Route::Assets => assets_repo::command(tx, ctx, key, &raw, now).await?,
         Route::Archive => archive::command(tx, ctx, key, &raw, now, !local).await?,
         Route::Ocr if key == ocr::REJECT => ocr::storage::rejection(tx, ctx, now).await?,
+        Route::Ocr if key == ocr::BIND_SOURCE => {
+            ocr::attempt_binding::command_bind_source(tx, ctx, &raw, now, local).await?
+        }
+        Route::Ocr if key == ocr::REPLACE_SOURCE => {
+            ocr::attempt_binding::command_replace_source(tx, ctx, &raw, now, local).await?
+        }
+        Route::Ocr if key == ocr::CONFIRM_FIELD => {
+            ocr::verified_fields::command_confirm_field(tx, ctx, &raw, now, local).await?
+        }
+        Route::Ocr if key == ocr::RECORD_LATE_REOCR => {
+            ocr::verified_fields::command_late_reocr(tx, ctx, &raw, now, local).await?
+        }
+        Route::Ocr if key == ocr::EXPORT_CONFIRMED_F06 => {
+            ocr::verified_fields::command_export_confirmed_for_f06(tx, ctx, &raw, now, local)
+                .await?
+        }
+        Route::Ocr if key == ocr::EVALUATE_SOURCE_ARRIVAL => {
+            ocr::verified_fields::command_evaluate_source_arrival(tx, ctx, &raw, local).await?
+        }
         Route::Ocr => ocr::storage::save(tx, ctx, &raw, now).await?,
         Route::Primary => return Ok(Dispatch::Primary(raw)),
         Route::Signature => return Ok(Dispatch::Signature),

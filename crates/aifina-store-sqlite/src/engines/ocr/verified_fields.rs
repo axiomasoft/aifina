@@ -1,25 +1,36 @@
 //! Author-verified OCR field overlays preserved over late re-OCR proposals (`B58b`).
 //!
 //! Links each verified field and 1-indexed source page to both the immutable OCR proposal
-//! (for comparison) and the author-confirmed value, exports ONLY the confirmed edition
-//! toward F06, stops stale-revision overwrites with full conflict context, and blocks
-//! asymmetric EDO/scan auto-merges (`Z148`, `Z150`).
+//! (for comparison) and the author-confirmed value, persists unaccepted edits on `409`
+//! stale-revision conflicts so they survive response loss, protects late re-OCR updates
+//! with draft locks + CAS `revision` checks, enforces real `authorize` + exact
+//! `policy_epoch` checks, exports ONLY the confirmed edition toward F06, and routes
+//! scan/EDO arrival evaluation through real `ocr::storage::identify` (`Z148`, `Z150`).
 
+use super::{
+    Evidence, Facts,
+    attempt_binding::{check_policy_epoch, recompute_facts_hash},
+};
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::archive::jcs;
 use crate::engines::upd_503_ukd_502::invalid;
 use aifina_core::{
-    ActorId, DocumentId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
-    jcs_sha256_hex,
+    ActorId, DocumentId, PartyId, PrefixedUlid, ProblemDetails, TenantCtx, canonicalize_jcs_string,
 };
 use aifina_docs::ocr::scan_edo_dedup::{
     DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine,
 };
-use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_ports::{CustodyBlobRef, DualDbSqlTx, OcrExtractionResult, QueryPage};
+use aifina_tax::{
+    adapters::dispatch::{authorize, verify_org},
+    ports::TaxStorePort,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+const MAX_REOCR_CAS_ATTEMPTS: usize = 3;
 
 /// Verified overlay record for a single OCR-extracted field on one page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,8 +74,11 @@ pub struct VerifiedDraftSnapshot {
     pub latest_ocr_proposed_minor: Option<String>,
     /// Count of recorded OCR proposals kept for comparison.
     pub ocr_history_len: usize,
-    /// Optional unaccepted pending edit retained on conflict.
+    /// Unaccepted pending edit durably persisted on conflict for post-drop recovery.
     pub pending_unaccepted_edit: Option<Value>,
+    /// Last confirmed F06 handoff record (if exported).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub f06_handoff: Option<Value>,
 }
 
 /// F06 handoff payload carrying ONLY author-confirmed field values.
@@ -77,6 +91,9 @@ pub struct ConfirmedF06Edition {
     pub source_blob_ref: String,
     /// Confirmed draft revision.
     pub confirmed_revision: i64,
+    /// Target F06 primary document identifier when linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_document_id: Option<DocumentId>,
     /// Confirmed field values (`field_name` -> `confirmed_value` minor/string).
     pub confirmed_fields: BTreeMap<String, String>,
     /// Source page reference for each confirmed field.
@@ -86,7 +103,12 @@ pub struct ConfirmedF06Edition {
 }
 
 /// Outcome of evaluating a second source arrival (EDO vs scan) under `Z150`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "decision"
+)]
 pub enum SourceArrivalDecision {
     /// Exact EDO original may attach to the existing scan record (single group).
     AttachExactEdo {
@@ -96,27 +118,45 @@ pub enum SourceArrivalDecision {
     /// Automatic merge halted; both versions must remain visible for authorized review.
     AutoMergeStopped {
         /// Stable conflict code (`POSSIBLE_DUPLICATE_HARD_BLOCK`).
-        reason: &'static str,
-        /// Existing source channel.
-        existing_source: OriginalSource,
-        /// Incoming source channel.
-        incoming_source: OriginalSource,
+        reason: String,
+        /// Existing source channel label (`"SCAN"` or `"EDO"`).
+        existing_source: String,
+        /// Incoming source channel label (`"SCAN"` or `"EDO"`).
+        incoming_source: String,
         /// Existing total minor string.
         existing_total_minor: String,
         /// Incoming total minor string.
         incoming_total_minor: String,
+        /// Review path returned by `ocr::storage::identify` when available.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        review_path: Option<String>,
     },
-    /// Economically distinct document.
-    Distinct,
+    /// Economically distinct document (or initial catalog registration).
+    Distinct {
+        /// Registered primary document identifier when evaluated against the DB.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        registered_doc_id: Option<DocumentId>,
+    },
 }
 
-fn forbidden(detail: &str) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.auth.permission_revoked", detail).with_status(403)
+fn source_label(src: OriginalSource) -> &'static str {
+    match src {
+        OriginalSource::Scan => "SCAN",
+        OriginalSource::Edo => "EDO",
+    }
 }
 
 fn is_valid_minor_decimal(s: &str) -> bool {
     let trimmed = s.strip_prefix('-').unwrap_or(s);
     !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn direction_allowed(ctx: &TenantCtx, direction_id: Option<&str>) -> bool {
+    ctx.visible_direction_ids == "*"
+        || ctx
+            .visible_direction_ids
+            .split(',')
+            .any(|d| direction_id.is_some_and(|id| id == d))
 }
 
 async fn write_audit(
@@ -125,26 +165,54 @@ async fn write_audit(
     draft_id: &DocumentId,
     action: &str,
     reason: &str,
+    new_json: Option<String>,
     now_secs: i64,
 ) -> Result<(), ProblemDetails> {
     let kind = canonicalize_jcs_string(&ctx.actor_kind).map_err(invalid)?;
-    db.execute(
-        "INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,action,object_type,object_id,reason,correlation_id) \
-         VALUES($1,$2,$3,$4,$5,$6,'doc_draft_entry',$7,$8,$9)",
-        vec![
-            ctx.org_id.as_str().into(),
-            PrefixedUlid::generate("aud").map_err(invalid)?.to_string().into(),
-            now_secs.into(),
-            kind.trim_matches('"').into(),
-            ctx.actor_id.as_str().into(),
-            action.into(),
-            draft_id.as_str().into(),
-            reason.into(),
-            ctx.correlation_id.as_str().into(),
-        ],
-    )
-    .await?;
+    if let Some(payload) = new_json {
+        db.execute(
+            "INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,action,object_type,object_id,new_json,reason,correlation_id) \
+             VALUES($1,$2,$3,$4,$5,$6,'doc_draft_entry',$7,$8,$9,$10)",
+            vec![
+                ctx.org_id.as_str().into(),
+                PrefixedUlid::generate("aud").map_err(invalid)?.to_string().into(),
+                now_secs.into(),
+                kind.trim_matches('"').into(),
+                ctx.actor_id.as_str().into(),
+                action.into(),
+                draft_id.as_str().into(),
+                payload.into(),
+                reason.into(),
+                ctx.correlation_id.as_str().into(),
+            ],
+        )
+        .await?;
+    } else {
+        db.execute(
+            "INSERT INTO sys_audit_record(org_id,id,created_at,actor_kind,actor_id,action,object_type,object_id,reason,correlation_id) \
+             VALUES($1,$2,$3,$4,$5,$6,'doc_draft_entry',$7,$8,$9)",
+            vec![
+                ctx.org_id.as_str().into(),
+                PrefixedUlid::generate("aud").map_err(invalid)?.to_string().into(),
+                now_secs.into(),
+                kind.trim_matches('"').into(),
+                ctx.actor_id.as_str().into(),
+                action.into(),
+                draft_id.as_str().into(),
+                reason.into(),
+                ctx.correlation_id.as_str().into(),
+            ],
+        )
+        .await?;
+    }
     Ok(())
+}
+
+fn stored_blob_ref(stored: &Value) -> &str {
+    stored["source"]["blobRef"]
+        .as_str()
+        .or_else(|| stored["facts"]["blobRef"].as_str())
+        .unwrap_or_default()
 }
 
 fn parse_snapshot(
@@ -165,6 +233,13 @@ fn parse_snapshot(
         .and_then(|p| p.get("total"))
         .and_then(|t| t.get("minor"))
         .and_then(Value::as_str)
+        .or_else(|| {
+            stored
+                .get("facts")
+                .and_then(|f| f.get("amount"))
+                .and_then(|t| t.get("minor"))
+                .and_then(Value::as_str)
+        })
         .map(str::to_owned);
     let ocr_history_len = stored
         .get("ocrHistory")
@@ -172,10 +247,7 @@ fn parse_snapshot(
         .map_or(0, Vec::len);
     Ok(VerifiedDraftSnapshot {
         draft_id,
-        source_blob_ref: stored["source"]["blobRef"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
+        source_blob_ref: stored_blob_ref(stored).to_owned(),
         revision,
         last_confirmed_revision: stored["lastConfirmedRevision"].as_i64().unwrap_or(0),
         facts_hash: stored["factsHash"].as_str().unwrap_or_default().to_owned(),
@@ -186,6 +258,7 @@ fn parse_snapshot(
             .get("pendingUnacceptedEdit")
             .cloned()
             .filter(|v| !v.is_null()),
+        f06_handoff: stored.get("f06Handoff").cloned().filter(|v| !v.is_null()),
     })
 }
 
@@ -215,17 +288,15 @@ async fn load_draft(
     }
     let rev: i64 = row["revision"].parse().map_err(invalid)?;
     let stored: Value = serde_json::from_str(&row["fields"]).map_err(invalid)?;
-    let bound_epoch = stored["policyEpoch"].as_i64().unwrap_or(0);
-    if ctx.policy_epoch < u64::try_from(bound_epoch.max(0)).unwrap_or(0) {
-        return Err(forbidden("policy epoch insufficient to access OCR draft"));
-    }
+    check_policy_epoch(ctx, stored["policyEpoch"].as_i64().unwrap_or(0))?;
     Ok((rev, stored))
 }
 
 /// Confirm an author correction for one OCR field on a specific source page.
 ///
-/// Rejects stale `expected_revision` with `409` while preserving the confirmed value,
-/// the original OCR proposal, and recording the unaccepted edit for comparison.
+/// Rejects stale `expected_revision` with `409` while durably persisting
+/// `pendingUnacceptedEdit` in `doc_draft_entry` and `sys_audit_record` so it
+/// survives response loss without modifying `verifiedFields` or `revision`.
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit dual-db optimistic confirmation parameters"
@@ -240,7 +311,9 @@ pub async fn confirm_field_edit(
     proposed_value: &str,
     confirmed_value: &str,
     now_secs: i64,
+    standalone: bool,
 ) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
+    authorize(ctx, Some("doc.primary.draft"), standalone)?;
     verify_org(db, ctx).await?;
     if field_name.trim().is_empty() || page == 0 {
         return Err(invalid("fieldName must be non-empty and page must be >= 1"));
@@ -253,11 +326,13 @@ pub async fn confirm_field_edit(
         ));
     }
 
+    let org = ctx.org_id.as_str();
+    db.lock(org, draft_id.as_str()).await?;
     let (cur_rev, mut stored) = load_draft(db, ctx, draft_id).await?;
-    let source_blob_ref = stored["source"]["blobRef"]
-        .as_str()
-        .ok_or_else(|| invalid("missing bound source blobRef"))?
-        .to_owned();
+    let source_blob_ref = stored_blob_ref(&stored).to_owned();
+    if source_blob_ref.is_empty() {
+        return Err(invalid("missing bound source blobRef"));
+    }
 
     if cur_rev != expected_revision {
         let mut conflict_prob = ProblemDetails::from_code(
@@ -283,7 +358,31 @@ pub async fn confirm_field_edit(
             "authorId": ctx.actor_id,
             "recordedAt": now_secs
         });
-        conflict_prob.instance = Some(jcs(&pending)?);
+        stored["pendingUnacceptedEdit"] = pending.clone();
+        let facts_hash = recompute_facts_hash(&mut stored)?;
+        let pending_jcs = jcs(&pending)?;
+        db.execute(
+            "UPDATE doc_draft_entry SET proposed_fields=$1 \
+             WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
+            vec![
+                jcs(&stored)?.into(),
+                org.into(),
+                draft_id.as_str().into(),
+                cur_rev.into(),
+            ],
+        )
+        .await?;
+        write_audit(
+            db,
+            ctx,
+            draft_id,
+            "OCR_FIELD_EDIT_CONFLICT",
+            &facts_hash,
+            Some(pending_jcs.clone()),
+            now_secs,
+        )
+        .await?;
+        conflict_prob.instance = Some(pending_jcs);
         return Err(conflict_prob);
     }
 
@@ -321,9 +420,7 @@ pub async fn confirm_field_edit(
     );
     obj.insert("lastConfirmedRevision".to_owned(), json!(next_rev));
     obj.remove("pendingUnacceptedEdit");
-    obj.remove("factsHash");
-    let facts_hash = jcs_sha256_hex(&stored).map_err(invalid)?;
-    stored["factsHash"] = json!(facts_hash);
+    let facts_hash = recompute_facts_hash(&mut stored)?;
 
     let updated = db
         .execute(
@@ -332,7 +429,7 @@ pub async fn confirm_field_edit(
             vec![
                 jcs(&stored)?.into(),
                 next_rev.into(),
-                ctx.org_id.as_str().into(),
+                org.into(),
                 draft_id.as_str().into(),
                 expected_revision.into(),
             ],
@@ -351,13 +448,67 @@ pub async fn confirm_field_edit(
         draft_id,
         "OCR_FIELD_CONFIRMED",
         &facts_hash,
+        None,
         now_secs,
     )
     .await?;
     parse_snapshot(draft_id.clone(), next_rev, &stored)
 }
 
+/// Persist an unaccepted stale-revision conflict in its own transaction after a `CommandBus` `409` rollback.
+pub async fn record_pending_conflict_sqlite(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    draft_id: &DocumentId,
+    conflict_instance_jcs: &str,
+    now_secs: i64,
+) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
+    authorize(ctx, Some("doc.primary.draft"), true)?;
+    let mut db = Transaction(conn);
+    verify_org(&mut db, ctx).await?;
+    let org = ctx.org_id.as_str();
+    db.lock(org, draft_id.as_str()).await?;
+    let (cur_rev, mut stored) = load_draft(&mut db, ctx, draft_id).await?;
+    let pending: Value = serde_json::from_str(conflict_instance_jcs).map_err(invalid)?;
+    stored["pendingUnacceptedEdit"] = pending;
+    let facts_hash = recompute_facts_hash(&mut stored)?;
+    let updated = db
+        .execute(
+            "UPDATE doc_draft_entry SET proposed_fields=$1 \
+             WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
+            vec![
+                jcs(&stored)?.into(),
+                org.into(),
+                draft_id.as_str().into(),
+                cur_rev.into(),
+            ],
+        )
+        .await?;
+    if updated != 1 {
+        return Err(ProblemDetails::from_code(
+            "aifina.ocr.draft_revision_conflict",
+            "concurrent modification while recording conflict",
+        )
+        .with_status(409));
+    }
+    write_audit(
+        &mut db,
+        ctx,
+        draft_id,
+        "OCR_FIELD_EDIT_CONFLICT",
+        &facts_hash,
+        Some(conflict_instance_jcs.to_owned()),
+        now_secs,
+    )
+    .await?;
+    parse_snapshot(draft_id.clone(), cur_rev, &stored)
+}
+
 /// Record a late re-OCR proposal without overwriting any author-confirmed field.
+///
+/// Serialized by `db.lock(org, draft_id)` and guarded by CAS `AND revision=$4` with
+/// bounded retries so a concurrent `confirm_field_edit` can never be clobbered.
+#[expect(clippy::too_many_arguments, reason = "explicit dual-db CAS parameters")]
 pub async fn record_late_reocr_proposal(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -366,67 +517,93 @@ pub async fn record_late_reocr_proposal(
     proposed_minor: &str,
     currency: &str,
     now_secs: i64,
+    standalone: bool,
 ) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
+    authorize(ctx, Some("doc.primary.draft"), standalone)?;
     verify_org(db, ctx).await?;
+    if attempt_key.trim().is_empty() {
+        return Err(invalid("attemptKey must be non-empty"));
+    }
     if !is_valid_minor_decimal(proposed_minor) {
         return Err(invalid("OCR proposal requires integer minor-unit string"));
     }
-    let (cur_rev, mut stored) = load_draft(db, ctx, draft_id).await?;
+    let org = ctx.org_id.as_str();
+    db.lock(org, draft_id.as_str()).await?;
 
-    let obj = stored
-        .as_object_mut()
-        .ok_or_else(|| invalid("stored fields must be object"))?;
-    let history = obj
-        .entry("ocrHistory")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| invalid("ocrHistory must be array"))?;
-    history.push(json!({
-        "attemptKey": attempt_key,
-        "total": { "minor": proposed_minor, "currency": currency },
-        "recordedAt": now_secs,
-        "lateReplay": true
-    }));
-    obj.insert(
-        "latestOcrProposal".to_owned(),
-        json!({ "total": { "minor": proposed_minor, "currency": currency } }),
-    );
-    obj.remove("factsHash");
-    let facts_hash = jcs_sha256_hex(&stored).map_err(invalid)?;
-    stored["factsHash"] = json!(facts_hash);
+    for _ in 0..MAX_REOCR_CAS_ATTEMPTS {
+        let (cur_rev, mut stored) = load_draft(db, ctx, draft_id).await?;
+        let obj = stored
+            .as_object_mut()
+            .ok_or_else(|| invalid("stored fields must be object"))?;
+        let history = obj
+            .entry("ocrHistory")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| invalid("ocrHistory must be array"))?;
+        history.push(json!({
+            "attemptKey": attempt_key,
+            "total": { "minor": proposed_minor, "currency": currency },
+            "recordedAt": now_secs,
+            "lateReplay": true
+        }));
+        obj.insert(
+            "latestOcrProposal".to_owned(),
+            json!({ "total": { "minor": proposed_minor, "currency": currency } }),
+        );
+        let _facts_hash = recompute_facts_hash(&mut stored)?;
 
-    // Keep revision & verifiedFields intact: late OCR never reverts confirmed author edits.
-    db.execute(
-        "UPDATE doc_draft_entry SET proposed_fields=$1 WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT'",
-        vec![jcs(&stored)?.into(), ctx.org_id.as_str().into(), draft_id.as_str().into()],
+        let updated = db
+            .execute(
+                "UPDATE doc_draft_entry SET proposed_fields=$1 \
+                 WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
+                vec![
+                    jcs(&stored)?.into(),
+                    org.into(),
+                    draft_id.as_str().into(),
+                    cur_rev.into(),
+                ],
+            )
+            .await?;
+        if updated == 1 {
+            write_audit(
+                db,
+                ctx,
+                draft_id,
+                "OCR_LATE_PROPOSAL_RECORDED",
+                attempt_key,
+                None,
+                now_secs,
+            )
+            .await?;
+            return parse_snapshot(draft_id.clone(), cur_rev, &stored);
+        }
+    }
+    Err(ProblemDetails::from_code(
+        "aifina.ocr.draft_revision_conflict",
+        "concurrent draft modification while recording late OCR proposal",
     )
-    .await?;
-    write_audit(
-        db,
-        ctx,
-        draft_id,
-        "OCR_LATE_PROPOSAL_RECORDED",
-        attempt_key,
-        now_secs,
-    )
-    .await?;
-    parse_snapshot(draft_id.clone(), cur_rev, &stored)
+    .with_status(409))
 }
 
 /// Export ONLY author-confirmed field values for F06 handoff.
+///
+/// When `target_document_id` is provided, verifies the target F06 primary document
+/// exists in the caller's org and direction scope, is still `DRAFT`, and that
+/// `gross_total` matches `doc_primary_header.gross_minor` (rejecting OCR-wrong sums).
+/// Persists the `f06Handoff` record on the draft and in `sys_audit_record`.
 pub async fn export_confirmed_for_f06(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     draft_id: &DocumentId,
-    active_permission: bool,
+    target_document_id: Option<&DocumentId>,
+    now_secs: i64,
+    standalone: bool,
 ) -> Result<ConfirmedF06Edition, ProblemDetails> {
-    if !active_permission {
-        return Err(forbidden(
-            "permission revoked before exporting confirmed OCR fields",
-        ));
-    }
+    authorize(ctx, Some("doc.primary.draft"), standalone)?;
     verify_org(db, ctx).await?;
-    let (rev, stored) = load_draft(db, ctx, draft_id).await?;
+    let org = ctx.org_id.as_str();
+    db.lock(org, draft_id.as_str()).await?;
+    let (rev, mut stored) = load_draft(db, ctx, draft_id).await?;
     let snap = parse_snapshot(draft_id.clone(), rev, &stored)?;
     if snap.verified_fields.is_empty() {
         return Err(invalid(
@@ -441,48 +618,118 @@ pub async fn export_confirmed_for_f06(
         field_pages.insert(k.clone(), overlay.page);
         ocr_proposals_for_comparison.insert(k, overlay.proposed_value);
     }
-    Ok(ConfirmedF06Edition {
+
+    if let Some(target_id) = target_document_id {
+        let row = db
+            .rows(
+                "SELECT h.status,h.direction_id,CAST(p.gross_minor AS TEXT) AS gross \
+                 FROM doc_header h JOIN doc_primary_header p ON p.org_id=h.org_id AND p.id=h.id \
+                 WHERE h.org_id=$1 AND h.id=$2",
+                vec![org.into(), target_id.as_str().into()],
+            )
+            .await?
+            .pop()
+            .ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.resource.not_found",
+                    "primary document unavailable",
+                )
+                .with_status(404)
+            })?;
+        if !direction_allowed(ctx, row.get("direction_id").map(String::as_str)) {
+            return Err(ProblemDetails::from_code(
+                "aifina.resource.not_found",
+                "primary document unavailable",
+            )
+            .with_status(404));
+        }
+        if row["status"] != "DRAFT" {
+            return Err(ProblemDetails::from_code(
+                "aifina.ocr.draft_locked",
+                "target primary document is not editable",
+            )
+            .with_status(409));
+        }
+        if let Some(confirmed_gross) = confirmed_fields.get("gross_total")
+            && confirmed_gross != &row["gross"]
+        {
+            return Err(invalid("ARITHMETIC_MISMATCH"));
+        }
+    }
+
+    let edition = ConfirmedF06Edition {
         draft_id: snap.draft_id,
         source_blob_ref: snap.source_blob_ref,
         confirmed_revision: snap.last_confirmed_revision,
+        target_document_id: target_document_id.cloned(),
         confirmed_fields,
         field_pages,
         ocr_proposals_for_comparison,
-    })
+    };
+    let handoff_value = serde_json::to_value(&edition).map_err(invalid)?;
+    stored["f06Handoff"] = handoff_value.clone();
+    let facts_hash = recompute_facts_hash(&mut stored)?;
+    let updated = db
+        .execute(
+            "UPDATE doc_draft_entry SET proposed_fields=$1 \
+             WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
+            vec![
+                jcs(&stored)?.into(),
+                org.into(),
+                draft_id.as_str().into(),
+                rev.into(),
+            ],
+        )
+        .await?;
+    if updated != 1 {
+        return Err(ProblemDetails::from_code(
+            "aifina.ocr.draft_revision_conflict",
+            "concurrent modification during F06 handoff export",
+        )
+        .with_status(409));
+    }
+    write_audit(
+        db,
+        ctx,
+        draft_id,
+        "OCR_CONFIRMED_F06_EXPORTED",
+        &facts_hash,
+        Some(jcs(&handoff_value)?),
+        now_secs,
+    )
+    .await?;
+    Ok(edition)
 }
 
-/// Read the current verified draft snapshot under active permission.
+/// Read the current verified draft snapshot under active permission and exact `policy_epoch`.
 pub async fn read_snapshot(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     draft_id: &DocumentId,
-    active_permission: bool,
+    standalone: bool,
 ) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
-    if !active_permission {
-        return Err(forbidden(
-            "permission revoked; both scan and EDO sources withheld",
-        ));
-    }
+    authorize(ctx, Some("doc.primary.read"), standalone)?;
     verify_org(db, ctx).await?;
     let (rev, stored) = load_draft(db, ctx, draft_id).await?;
     parse_snapshot(draft_id.clone(), rev, &stored)
 }
 
-/// Evaluate asymmetric EDO/scan arrival order (`Z150`) with permission gating.
+/// Evaluate asymmetric EDO/scan arrival order (`Z150`) via real `authorize`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit scan/EDO comparison parameters"
+)]
 pub fn evaluate_source_arrival(
-    active_permission: bool,
+    ctx: &TenantCtx,
     incoming: &DealIdentity<'_>,
     incoming_source: OriginalSource,
     line_count: usize,
     existing: &DealIdentity<'_>,
     existing_source: OriginalSource,
     existing_doc_id: &DocumentId,
+    standalone: bool,
 ) -> Result<SourceArrivalDecision, ProblemDetails> {
-    if !active_permission {
-        return Err(forbidden(
-            "permission revoked; both scan and EDO sources withheld",
-        ));
-    }
+    authorize(ctx, Some("doc.primary.read"), standalone)?;
     Ok(
         match ScanEdoDedupEngine::compare(
             incoming,
@@ -492,19 +739,255 @@ pub fn evaluate_source_arrival(
             existing_source,
             existing_doc_id,
         ) {
-            DedupAction::Distinct => SourceArrivalDecision::Distinct,
+            DedupAction::Distinct => SourceArrivalDecision::Distinct {
+                registered_doc_id: None,
+            },
             DedupAction::AttachEdoOriginalToExistingRecord(id) => {
                 SourceArrivalDecision::AttachExactEdo { target_doc_id: id }
             }
             DedupAction::PossibleDuplicateHardBlock => SourceArrivalDecision::AutoMergeStopped {
-                reason: "POSSIBLE_DUPLICATE_HARD_BLOCK",
-                existing_source,
-                incoming_source,
+                reason: "POSSIBLE_DUPLICATE_HARD_BLOCK".into(),
+                existing_source: source_label(existing_source).into(),
+                incoming_source: source_label(incoming_source).into(),
                 existing_total_minor: existing.total.minor.to_string(),
                 incoming_total_minor: incoming.total.minor.to_string(),
+                review_path: None,
             },
         },
     )
+}
+
+/// Evaluate scan/EDO arrival order (`Z150`) directly against `doc_primary_dedup_idx`
+/// and `doc_edo_envelope` via `ocr::storage::identify`.
+pub async fn evaluate_source_arrival_db(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc_id: &DocumentId,
+    scan_facts: Option<&Facts>,
+    linked: Option<&str>,
+    standalone: bool,
+) -> Result<SourceArrivalDecision, ProblemDetails> {
+    authorize(ctx, Some("doc.primary.read"), standalone)?;
+    verify_org(db, ctx).await?;
+    match super::storage::identify(db, ctx, doc_id, scan_facts, linked).await {
+        Ok(Some((target_doc_id, _))) if scan_facts.is_none() && target_doc_id != *doc_id => {
+            Ok(SourceArrivalDecision::AttachExactEdo { target_doc_id })
+        }
+        Ok(Some((registered_doc_id, _))) => Ok(SourceArrivalDecision::Distinct {
+            registered_doc_id: Some(registered_doc_id),
+        }),
+        Ok(None) => Ok(SourceArrivalDecision::Distinct {
+            registered_doc_id: None,
+        }),
+        Err(err) if err.status == 409 && err.code == "aifina.ocr.possible_duplicate" => {
+            let detail: Value = err
+                .instance
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(invalid)?
+                .unwrap_or_else(|| json!({}));
+            Ok(SourceArrivalDecision::AutoMergeStopped {
+                reason: detail["reason"]
+                    .as_str()
+                    .unwrap_or("POSSIBLE_DUPLICATE_HARD_BLOCK")
+                    .to_owned(),
+                existing_source: detail["existingSource"].as_str().unwrap_or("").to_owned(),
+                incoming_source: detail["incomingSource"].as_str().unwrap_or("").to_owned(),
+                existing_total_minor: detail["existingTotal"]["minor"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+                incoming_total_minor: detail["incomingTotal"]["minor"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+                review_path: detail["reviewPath"].as_str().map(str::to_owned),
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConfirmFieldCommand {
+    draft_id: DocumentId,
+    expected_revision: i64,
+    field_name: String,
+    page: u32,
+    proposed_value: String,
+    confirmed_value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LateReocrCommand {
+    draft_id: DocumentId,
+    attempt_key: String,
+    proposed_minor: String,
+    currency: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExportF06Command {
+    draft_id: DocumentId,
+    #[serde(default)]
+    target_document_id: Option<DocumentId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EvaluateArrivalCommand {
+    document_id: DocumentId,
+    source: String,
+    #[serde(default)]
+    supplier_party_id: Option<PartyId>,
+    #[serde(default)]
+    blob_ref: Option<String>,
+    #[serde(default)]
+    linked_document_id: Option<String>,
+}
+
+/// Shared `CommandBus` handler for `docs.ocr_confirm_field`.
+pub(crate) async fn command_confirm_field(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    raw: &str,
+    now_secs: i64,
+    standalone: bool,
+) -> Result<String, ProblemDetails> {
+    let cmd: ConfirmFieldCommand = serde_json::from_str(raw).map_err(invalid)?;
+    let snap = confirm_field_edit(
+        db,
+        ctx,
+        &cmd.draft_id,
+        cmd.expected_revision,
+        &cmd.field_name,
+        cmd.page,
+        &cmd.proposed_value,
+        &cmd.confirmed_value,
+        now_secs,
+        standalone,
+    )
+    .await?;
+    let mut out = serde_json::to_value(&snap).map_err(invalid)?;
+    out["aggregateId"] = json!(snap.draft_id);
+    jcs(&out)
+}
+
+/// Shared `CommandBus` handler for `docs.ocr_record_late_reocr`.
+pub(crate) async fn command_late_reocr(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    raw: &str,
+    now_secs: i64,
+    standalone: bool,
+) -> Result<String, ProblemDetails> {
+    let cmd: LateReocrCommand = serde_json::from_str(raw).map_err(invalid)?;
+    let snap = record_late_reocr_proposal(
+        db,
+        ctx,
+        &cmd.draft_id,
+        &cmd.attempt_key,
+        &cmd.proposed_minor,
+        &cmd.currency,
+        now_secs,
+        standalone,
+    )
+    .await?;
+    let mut out = serde_json::to_value(&snap).map_err(invalid)?;
+    out["aggregateId"] = json!(snap.draft_id);
+    jcs(&out)
+}
+
+/// Shared `CommandBus` handler for `docs.ocr_export_confirmed_f06`.
+pub(crate) async fn command_export_confirmed_for_f06(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    raw: &str,
+    now_secs: i64,
+    standalone: bool,
+) -> Result<String, ProblemDetails> {
+    let cmd: ExportF06Command = serde_json::from_str(raw).map_err(invalid)?;
+    let edition = export_confirmed_for_f06(
+        db,
+        ctx,
+        &cmd.draft_id,
+        cmd.target_document_id.as_ref(),
+        now_secs,
+        standalone,
+    )
+    .await?;
+    let mut out = serde_json::to_value(&edition).map_err(invalid)?;
+    out["aggregateId"] = json!(edition.draft_id);
+    jcs(&out)
+}
+
+/// Shared `CommandBus` handler for `docs.ocr_evaluate_source_arrival`.
+pub(crate) async fn command_evaluate_source_arrival(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    raw: &str,
+    standalone: bool,
+) -> Result<String, ProblemDetails> {
+    let cmd: EvaluateArrivalCommand = serde_json::from_str(raw).map_err(invalid)?;
+    let scan_facts = match cmd.source.as_str() {
+        "SCAN" => {
+            let blob = cmd
+                .blob_ref
+                .ok_or_else(|| invalid("blobRef required for SCAN arrival"))?;
+            let digest = super::attempt_binding::parse_blob_digest(&blob)?.to_owned();
+            Some(Facts {
+                blob_ref: CustodyBlobRef(blob.clone()),
+                supplier_party_id: cmd.supplier_party_id,
+                amount: None,
+                payee_account: None,
+                bic: None,
+                evidence: Evidence::Ocr(OcrExtractionResult {
+                    blob_ref: CustodyBlobRef(blob),
+                    cells: Vec::new(),
+                    security_flags: Default::default(),
+                    raw_text_hash_sha256: digest,
+                }),
+                suppressed_spans: 0,
+                scanner_version: [0, 0, 0],
+                sanitized_pages: 0,
+                confirmation: None,
+            })
+        }
+        "EDO" => None,
+        _ => return Err(invalid("source must be SCAN or EDO")),
+    };
+    let decision = evaluate_source_arrival_db(
+        db,
+        ctx,
+        &cmd.document_id,
+        scan_facts.as_ref(),
+        cmd.linked_document_id.as_deref(),
+        standalone,
+    )
+    .await?;
+    let mut out = serde_json::to_value(&decision).map_err(invalid)?;
+    out["aggregateId"] = json!(cmd.document_id);
+    jcs(&out)
+}
+
+/// Shared `SemanticQuery` handler for `docs.ocr_verified_draft`.
+pub(crate) async fn query_snapshot(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &Value,
+    standalone: bool,
+) -> Result<QueryPage, ProblemDetails> {
+    let draft_id =
+        DocumentId::parse(filters["id"].as_str().unwrap_or_default()).map_err(invalid)?;
+    let snap = read_snapshot(db, ctx, &draft_id, standalone).await?;
+    Ok(QueryPage {
+        data: serde_json::to_value(&snap).map_err(invalid)?,
+        next_cursor: None,
+    })
 }
 
 /// SQLite wrapper for `confirm_field_edit`.
@@ -533,6 +1016,7 @@ pub async fn confirm_field_edit_sqlite(
         proposed_value,
         confirmed_value,
         now_secs,
+        true,
     )
     .await
 }
@@ -555,6 +1039,7 @@ pub async fn record_late_reocr_proposal_sqlite(
         proposed_minor,
         currency,
         now_secs,
+        true,
     )
     .await
 }
@@ -564,9 +1049,18 @@ pub async fn export_confirmed_for_f06_sqlite(
     conn: &Connection,
     ctx: &TenantCtx,
     draft_id: &DocumentId,
-    active_permission: bool,
+    target_document_id: Option<&DocumentId>,
+    now_secs: i64,
 ) -> Result<ConfirmedF06Edition, ProblemDetails> {
-    export_confirmed_for_f06(&mut Transaction(conn), ctx, draft_id, active_permission).await
+    export_confirmed_for_f06(
+        &mut Transaction(conn),
+        ctx,
+        draft_id,
+        target_document_id,
+        now_secs,
+        true,
+    )
+    .await
 }
 
 /// SQLite wrapper for `read_snapshot`.
@@ -574,7 +1068,25 @@ pub async fn read_snapshot_sqlite(
     conn: &Connection,
     ctx: &TenantCtx,
     draft_id: &DocumentId,
-    active_permission: bool,
 ) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
-    read_snapshot(&mut Transaction(conn), ctx, draft_id, active_permission).await
+    read_snapshot(&mut Transaction(conn), ctx, draft_id, true).await
+}
+
+/// SQLite wrapper for `evaluate_source_arrival_db`.
+pub async fn evaluate_source_arrival_db_sqlite(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    doc_id: &DocumentId,
+    scan_facts: Option<&Facts>,
+    linked: Option<&str>,
+) -> Result<SourceArrivalDecision, ProblemDetails> {
+    evaluate_source_arrival_db(
+        &mut Transaction(conn),
+        ctx,
+        doc_id,
+        scan_facts,
+        linked,
+        true,
+    )
+    .await
 }
