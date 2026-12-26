@@ -188,6 +188,14 @@ import {
   type McWarningAck,
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
+import {AfBankStatementImportPanel} from '../bank/AfBankStatementImportPanel';
+import {
+  httpBankStatementImportClient,
+  readBankImportRoute,
+  writeBankImportRoute,
+  type BankStatementImportClient,
+} from '../bank/bankStatementImport';
+import {useBankStatementImportShell} from '../bank/useBankStatementImportShell';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -196,7 +204,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined}>();
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -1985,6 +1993,7 @@ function lockProtectedView(
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
     resetMonthCloseState(true);
+    bankImport.reset(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -2982,6 +2991,15 @@ function formatApprovalMoney(raw:unknown):string {
 }
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
 const monthCloseActive=computed(()=>section.value==='close' && Boolean(active.value?.navSections?.includes('close')));
+const bankStatementsActive=computed(()=>
+  (section.value==='statements' || section.value==='bank_statements')
+  && Boolean(active.value?.navSections?.some(s=>s==='statements'||s==='bank_statements')));
+const bankImport=useBankStatementImportShell({
+  getClient:()=>props.bankImportClient??httpBankStatementImportClient,
+  getOrgId:()=>activeOrg.value||props.orgId||'',
+  getRole:()=>active.value?.role??'',
+  getPeriod:()=>activePeriod.value,
+});
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
   {code:'RSBU',title:'РСБУ (RSBU)'},
   {code:'MGMT',title:'Управленческая (MGMT)'},
@@ -4534,6 +4552,7 @@ function reset(clearOrgState=false) {
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
     resetMonthCloseState(true);
+    bankImport.reset(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -4814,6 +4833,13 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
             preserveFilters:true,
           });
         }
+      }
+    }
+    if(d.navSections?.some(s=>s==='statements'||s==='bank_statements')){
+      const bankRoute=readBankImportRoute();
+      if(bankRoute.section==='statements'||bankRoute.section==='bank_statements'){
+        section.value=bankRoute.section;
+        void bankImport.openSection(bankRoute.section,{route:bankRoute});
       }
     }
     if(d.role==='owner'){
@@ -5714,6 +5740,15 @@ function onPopState(event?:PopStateEvent){
       resetMonthCloseState(false);
     }
   }
+  if(active.value?.navSections?.some(s=>s==='statements'||s==='bank_statements')){
+    const bankRoute=readBankImportRoute();
+    if(bankRoute.section==='statements'||bankRoute.section==='bank_statements'){
+      section.value=bankRoute.section;
+      void bankImport.openSection(bankRoute.section,{route:bankRoute});
+    } else if(section.value==='statements'||section.value==='bank_statements'){
+      bankImport.reset(false);
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -5899,6 +5934,14 @@ function navigate(name:string) {
   if(name!=='close' && mcStatus.value!=='idle'){
     resetMonthCloseState(false);
     writeMonthCloseRoute({section:'',findingKey:'',pos:null},'replace');
+  }
+  if((name==='statements'||name==='bank_statements') && active.value?.navSections?.includes(name)){
+    void bankImport.openSection(name,{pushRoute:true});
+    return;
+  }
+  if(name!=='statements' && name!=='bank_statements' && (bankImport.attempt.value||bankImport.receipt.value||bankImport.authDenied.value)){
+    bankImport.reset(false);
+    writeBankImportRoute({section:'',accountId:'',intentKey:'',view:''},'replace');
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -6566,6 +6609,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-select-run="id=>void loadMonthCloseHistory(id)"
           :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'replace');}"
         />
+        <AfBankStatementImportPanel
+          v-else-if="page && bankStatementsActive"
+          :session="bankImport.session"
+          :accounts="bankImport.accounts.value"
+          :selected-account-id="bankImport.selectedAccountId.value"
+          :missing-account-notice="bankImport.missingAccountNotice.value"
+          :attempt="bankImport.attempt.value"
+          :receipt="bankImport.receipt.value"
+          :unprocessed="bankImport.unprocessed.value"
+          :error-message="bankImport.errorMessage.value"
+          :error-code="bankImport.errorCode.value"
+          :auth-denied="bankImport.authDenied.value"
+          :access-requested="bankImport.accessRequested.value"
+          :allow-new-submission="bankImport.allowNewSubmission.value"
+          :busy="bankImport.busy.value"
+          :on-select-account="bankImport.selectAccount"
+          :on-file-picked="file=>void bankImport.stagePickedFile(file)"
+          :on-request-sync="()=>void bankImport.requestSync()"
+          :on-recover-by-intent="key=>void bankImport.recoverByIntent(key)"
+          :on-toggle-line="bankImport.toggleLine"
+          :on-accept-selected="()=>void bankImport.acceptSelected()"
+          :on-cancel-preview="bankImport.cancelPreview"
+          :on-open-unprocessed="()=>void bankImport.openUnprocessed()"
+          :on-back-to-accounts="bankImport.backToAccounts"
+          :on-request-access="bankImport.requestAccess"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -6683,7 +6752,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
