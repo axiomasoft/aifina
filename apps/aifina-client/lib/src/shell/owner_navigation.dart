@@ -124,6 +124,11 @@ class AfOwnerSectionView extends StatelessWidget {
     this.daySnapshotMissing = false,
     this.dayMissingInSnapshot = false,
     this.dayAuthDenied = false,
+    this.dayReconciliationBasis,
+    this.dayShowBreakdown = true,
+    this.dayLastConfirmedVersion = '',
+    this.onOpenDayBasis,
+    this.onRequestDayAccess,
     this.originPeriod = '',
     this.signalFocusNodes,
     this.highlightedSignalId = '',
@@ -174,6 +179,11 @@ class AfOwnerSectionView extends StatelessWidget {
   final bool daySnapshotMissing;
   final bool dayMissingInSnapshot;
   final bool dayAuthDenied;
+  final OwnerBankReconciliationBasis? dayReconciliationBasis;
+  final bool dayShowBreakdown;
+  final String dayLastConfirmedVersion;
+  final ValueChanged<OwnerDayFlowLine>? onOpenDayBasis;
+  final VoidCallback? onRequestDayAccess;
   final String originPeriod;
   final Map<String, FocusNode>? signalFocusNodes;
   final String highlightedSignalId;
@@ -550,6 +560,11 @@ class AfOwnerSectionView extends StatelessWidget {
                 snapshotMissing: daySnapshotMissing,
                 dayMissing: dayMissingInSnapshot,
                 authDenied: dayAuthDenied,
+                reconciliationBasis: dayReconciliationBasis,
+                showBreakdown: dayShowBreakdown,
+                lastConfirmedVersion: dayLastConfirmedVersion,
+                onOpenBasis: onOpenDayBasis,
+                onRequestAccess: onRequestDayAccess,
                 originPeriod: originPeriod,
                 onRefreshDay: onRefreshDay,
                 onRefreshAll: onRefreshAll,
