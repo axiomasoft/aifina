@@ -1603,9 +1603,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           setDirtyDraftIds(prev=>prev[draft.id]?prev:{...prev, [draft.id]:true});
           rejectedPostKeys.set(draft.id, draft.idempotencyKey);
         }
-        const msg = e instanceof PersonaProblem && e.status===409
-          ? `Конфликт редакции документа (${e.code||'HTTP 409'})${ref}. Обновите черновик перед повтором.`
-          : `${String(e)}${ref}`;
+        const msg = e instanceof PersonaProblem && e.status===426
+          ? `Требуется обновление клиента (${e.code||'HTTP 426'})${ref}. Черновик сохранён; обновите страницу перед повтором проведения.`
+          : e instanceof PersonaProblem && e.status===409
+            ? `Конфликт редакции документа (${e.code||'HTTP 409'})${ref}. Обновите черновик перед повтором.`
+            : `${String(e)}${ref}`;
         setError(msg);
         setStatuses(s=>({...s,[draft.id]:'Posting failed'}));
         restoreDraftToQueue(draft);

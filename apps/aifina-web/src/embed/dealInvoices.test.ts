@@ -75,7 +75,12 @@ it('refreshes sibling credentials and delivers confirmed invoice, settlement and
     await act(async()=>{cleanup=mount(slot,{schema,route,getSiblingToken:token});});
     expect(slot.querySelector('[data-route]')?.getAttribute('data-route')).toBe(route);
     expect(slot.textContent).toContain(schema.root.title);
-    await act(async()=>{slot.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});
+    await act(async()=>{
+      const input=slot.querySelector('input')!;
+      input.value=money.minor;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    });
     expect(fetch.mock.calls.at(-1)?.[0]).toContain('/form-preview');
     const filters=slot.querySelector('form')!;
     await act(async()=>filters.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));

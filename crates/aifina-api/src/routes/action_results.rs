@@ -30,6 +30,10 @@ mod tests;
 pub(crate) const ROUTE_PATH: &str = "/api/v1/actions/{attemptKey}/result";
 /// HTTP header carrying the caller's B38 client contract version.
 pub(crate) const CLIENT_VERSION_HEADER: &str = "X-Aifina-Client-Version";
+/// HTTP header carrying the caller's REST API contract version.
+pub(crate) const API_VERSION_HEADER: &str = "AiFina-Version";
+/// REST API contract version supported by this server.
+pub(crate) const SUPPORTED_API_VERSION: &str = "2026-10-01";
 /// B38 contract version supported by this API.
 pub(crate) const CONTRACT_VERSION: &str = "1";
 /// Core contract implementation version reported in compatibility probes.
@@ -69,12 +73,37 @@ pub(crate) fn evaluate_compatibility(client_version: &str) -> CompatibilityDecis
     }
 }
 
-/// Enforces `X-Aifina-Client-Version` compatibility at admission before dispatching mutations.
+/// Enforces `AiFina-Version` and `X-Aifina-Client-Version` compatibility at admission before dispatching mutations.
 pub(crate) fn check_admission_client_version(
     headers: &HeaderMap,
     method: &Method,
     path: &str,
 ) -> Result<(), ProblemDetails> {
+    if let Some(raw_value) = headers.get(API_VERSION_HEADER) {
+        let raw_api_ver = raw_value.to_str().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.contract.incompatible_version",
+                format!("AiFina-Version header must be valid ASCII for {method} {path}"),
+            )
+            .with_status(426)
+            .with_hint(format!(
+                "upgrade client to AiFina-Version {SUPPORTED_API_VERSION} before continuing"
+            ))
+        })?;
+        let trimmed = raw_api_ver.trim();
+        if trimmed != SUPPORTED_API_VERSION {
+            return Err(ProblemDetails::from_code(
+                "aifina.contract.incompatible_version",
+                format!(
+                    "AiFina-Version '{trimmed}' is not supported for {method} {path}; expected '{SUPPORTED_API_VERSION}'"
+                ),
+            )
+            .with_status(426)
+            .with_hint(format!(
+                "upgrade client to AiFina-Version {SUPPORTED_API_VERSION} before continuing"
+            )));
+        }
+    }
     let Some(raw) = headers
         .get(CLIENT_VERSION_HEADER)
         .and_then(|v| v.to_str().ok())

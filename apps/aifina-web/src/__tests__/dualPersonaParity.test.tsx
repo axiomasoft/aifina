@@ -65,7 +65,7 @@ it('renders Rust signals and posts the focused draft only on a matching receipt'
     ]);
     await click(chief.title);
     expect(host.querySelector<HTMLInputElement>('#axf-doc_number')?.value).toBe('Paper 2');
-  }finally{await act(async()=>root.unmount());host.remove();}
+  }finally{await act(async()=>root.unmount());host.remove();window.history.replaceState(null,'','/');sessionStorage.clear();}
 });
 
 it('cancels the old workspace and ignores late activation after transport replacement',async()=>{

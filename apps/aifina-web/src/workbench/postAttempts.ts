@@ -52,14 +52,14 @@ const DEFINITIVE_CONFLICT_CODES = new Set([
 ]);
 
 /**
- * Only a non-retryable 400/403/422 or an explicit semantic revision/precondition 409
+ * Only a non-retryable 400/403/422/426 or an explicit semantic revision/precondition 409
  * proves the command was rejected before commit. Idempotency conflicts, placement fencing,
  * generic 409, network drops, timeouts, 5xx, 401, and malformed bodies remain uncertain.
  */
 export function isDefinitivePostRejection(error: unknown): boolean {
   if (!(error instanceof HttpProblem)) return false;
   if (error.retryable) return false;
-  if (error.status === 400 || error.status === 403 || error.status === 422) return true;
+  if (error.status === 400 || error.status === 403 || error.status === 422 || error.status === 426) return true;
   if (error.status === 409) return DEFINITIVE_CONFLICT_CODES.has(error.code);
   return false;
 }

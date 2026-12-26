@@ -557,6 +557,44 @@ async fn b46b_z130_z137_z147_z155_http_action_recovery_origin_revocation_and_com
 
     // Confirmed write count stays strictly 1 across all retries, revocations, and legacy probes.
     assert_eq!(state.committed_business_writes.load(Ordering::Acquire), 1);
+
+    // Unsupported AiFina-Version is rejected with 426 before admission on both POST and GET.
+    for (method, uri) in [
+        ("POST", "/api/v1/ledger/manual-operations".to_owned()),
+        ("GET", format!("/api/v1/actions/{attempt_key}/result")),
+    ] {
+        let (st_ver, _, ver_err) = send(
+            &app,
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("Authorization", "Bearer tok_chief_s2")
+                .header("AiFina-Version", "2025-01-01")
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(st_ver, StatusCode::UPGRADE_REQUIRED);
+        assert_eq!(
+            ver_err["code"],
+            json!("aifina.contract.incompatible_version")
+        );
+        assert!(!ver_err.to_string().contains("11000000"));
+    }
+
+    // Current supported AiFina-Version passes admission cleanly on GET.
+    let (st_ok_ver, _, ok_ver_body) = send(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/v1/actions/{attempt_key}/result"))
+            .header("Authorization", "Bearer tok_chief_s2")
+            .header("AiFina-Version", super::SUPPORTED_API_VERSION)
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st_ok_ver, StatusCode::OK);
+    assert_eq!(ok_ver_body["receiptId"], json!(expected_receipt_id));
+    assert_eq!(state.committed_business_writes.load(Ordering::Acquire), 1);
     Ok(())
 }
 

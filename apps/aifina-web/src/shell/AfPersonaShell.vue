@@ -3633,6 +3633,10 @@ function problem(e:unknown) {
   }
   if (e instanceof PersonaProblem) {
     errorSupportRef.value = safeRef(e.requestId);
+    if (e.status === 426) {
+      error.value = `Требуется обновление клиента (${e.code || 'HTTP 426'}). Обновите страницу и повторите.`;
+      return;
+    }
     if (e.code === 'aifina.transport.unexpected_content_type') {
       error.value = `Ошибка подключения к службе (получен некорректный ответ вместо JSON). ${e.code}`;
       return;

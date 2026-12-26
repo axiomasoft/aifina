@@ -84,6 +84,7 @@ describe('W10 posting outcome recovery (V7)', () => {
     expect(isValidPostReceipt(draft, null)).toBe(false);
 
     expect(isDefinitivePostRejection(await problem(422, 'aifina.validation.invalid_payload', false))).toBe(true);
+    expect(isDefinitivePostRejection(await problem(426, 'aifina.contract.incompatible_version', false))).toBe(true);
     expect(isDefinitivePostRejection(await problem(403, 'aifina.auth.permission_denied', false))).toBe(true);
     expect(isDefinitivePostRejection(await problem(409, 'aifina.docs.revision_conflict', false))).toBe(true);
     expect(isDefinitivePostRejection(await problem(409, 'aifina.ledger.draft_revision_conflict', false))).toBe(true);
@@ -610,6 +611,39 @@ describe('W10 posting outcome recovery (V7)', () => {
       expect(post).toHaveBeenCalledTimes(1);
     } finally {
       appA.unmount();
+    }
+  });
+
+  it('V8: HTTP 426 rejects post definitively before commit, keeps draft in queue, and requests upgrade', async () => {
+    const draft = makeDraft(1, ORG_A);
+    const post = vi.fn(async (): Promise<Ack> => {
+      throw await problem(426, 'aifina.contract.incompatible_version', false);
+    });
+    const api: PersonaTransport = {
+      shell: async () => ({active: null, destinations: [], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makePage(draft),
+      search: async () => [],
+      post,
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {page: makePage(draft), api, active: true, orgId: ORG_A, bookmark: () => {}});
+    app.mount(host);
+    try {
+      await nextTick();
+      const postBtn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Post document')!;
+      postBtn.click();
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain('Требуется обновление клиента');
+        expect(host.textContent).toContain('aifina.contract.incompatible_version');
+      });
+      expect(host.querySelector(`[data-af-attempt-doc="${DOC_D}"]`)).toBeNull();
+      expect(sessionStorage.getItem(`aifina:pending-posts:${ORG_A}`)).toBeNull();
+      expect(host.textContent).toContain('Счёт Д-340');
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+      app.unmount();
     }
   });
 });
