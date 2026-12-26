@@ -233,6 +233,15 @@ import {
   type PaymentOrderHandoffClient,
 } from '../bank/paymentOrderHandoff';
 import {usePaymentOrderHandoffShell} from '../bank/usePaymentOrderHandoffShell';
+import {AfHoldingConsolidationPanel} from '../holding/AfHoldingConsolidationPanel';
+import {
+  createHoldingConsolidationController,
+  httpHoldingTransport,
+  readHoldingRoute,
+  writeBrowserHoldingRoute,
+  type HoldingContextScope,
+  type HoldingTransportPort,
+} from '../holding/holdingConsolidation';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -241,7 +250,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>();
+const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>();
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -2591,6 +2600,7 @@ function lockProtectedView(
     resetMonthCloseState(true);
     bankImport.reset(true);
     paymentHandoff.reset(true);
+    holdingCtrl.handleSessionExpired();
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -3621,6 +3631,57 @@ const paymentHandoff=usePaymentOrderHandoffShell({
   allowDraftHandoff:()=>props.allowDraftHandoff!==false,
   ...(props.clock?{nowMs:props.clock}:{}),
 });
+function readHoldingAllowedDirections():readonly string[] {
+  for(const src of [active.value,page.value]){
+    if(!src)continue;
+    const rec=src as unknown as Record<string,unknown>;
+    for(const key of ['allowedDirections','directionIds'] as const){
+      const raw=rec[key];
+      if(Array.isArray(raw)){
+        const dirs=raw.filter((x):x is string=>typeof x==='string' && x.trim().length>0).map(x=>x.trim());
+        if(dirs.length>0)return dirs;
+      }
+    }
+  }
+  return ['*'];
+}
+const holdingAllowedDirections=computed<readonly string[]>(()=>readHoldingAllowedDirections());
+function buildHoldingScope(overrideOrgId?:string):HoldingContextScope {
+  const parsedEpoch=Number(String(activePermissionsVersion.value).replace(/\D+/g,''));
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:active.value?.role??'',
+    policyEpoch:Number.isFinite(parsedEpoch) && parsedEpoch>0 ? parsedEpoch : 0,
+    allowedDirections:readHoldingAllowedDirections(),
+    canRead:Boolean(active.value?.navSections?.includes('consolidation'))
+      && !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value,
+  };
+}
+const holdingConsolidationActive=computed(()=>
+  section.value==='consolidation'
+  && Boolean(active.value?.navSections?.includes('consolidation')));
+const holdingCtrl=createHoldingConsolidationController(
+  {
+    readConsolidated:(scope,input)=>(props.holdingTransport??httpHoldingTransport).readConsolidated(scope,input),
+  },
+  buildHoldingScope(),
+  activePeriod.value||'2026-03',
+);
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    Boolean(active.value?.navSections?.includes('consolidation')),
+    holdingAllowedDirections.value.join(','),
+    protectedViewLocked.value,
+  ] as const,
+  ([_org,_role,_ver,_canNav,_dirs,locked])=>{
+    if(locked)return;
+    holdingCtrl.setScope(buildHoldingScope());
+  },
+);
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
   {code:'RSBU',title:'РСБУ (RSBU)'},
   {code:'MGMT',title:'Управленческая (MGMT)'},
@@ -5361,6 +5422,7 @@ function reset(clearOrgState=false) {
     resetMonthCloseState(true);
     bankImport.reset(true);
     paymentHandoff.reset(true);
+    holdingCtrl.setScope({...buildHoldingScope(''),canRead:false});
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -5689,6 +5751,17 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
         section.value=handoffRoute.section;
         void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
+      }
+    }
+    if(d.navSections?.includes('consolidation')){
+      const hRoute=readHoldingRoute(typeof window==='undefined'?'':window.location.search);
+      if(hRoute.period||hRoute.direction||hRoute.snapshotId||hRoute.lineId||hRoute.pairId){
+        section.value='consolidation';
+        holdingCtrl.setScope(buildHoldingScope());
+        holdingCtrl.restoreFromRoute(hRoute);
+        void holdingCtrl.openComposition({
+          ...(hRoute.snapshotId?{snapshotId:hRoute.snapshotId}:{}),
+        });
       }
     }
     if(d.role==='owner'){
@@ -6655,6 +6728,19 @@ function onPopState(event?:PopStateEvent){
       paymentHandoff.reset(false);
     }
   }
+  if(active.value?.navSections?.includes('consolidation')){
+    const hRoute=readHoldingRoute(typeof window==='undefined'?'':window.location.search);
+    if(hRoute.period||hRoute.direction||hRoute.snapshotId||hRoute.lineId||hRoute.pairId){
+      section.value='consolidation';
+      holdingCtrl.setScope(buildHoldingScope());
+      holdingCtrl.restoreFromRoute(hRoute);
+      void holdingCtrl.openComposition({
+        ...(hRoute.snapshotId?{snapshotId:hRoute.snapshotId}:{}),
+      });
+    } else if(section.value==='consolidation'){
+      holdingCtrl.setScope({...buildHoldingScope(),canRead:true});
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -6890,6 +6976,19 @@ function navigate(name:string) {
   if(name!=='treasury' && name!=='payment_drafts' && (paymentHandoff.state.selectedOrder||paymentHandoff.state.authDenied)){
     paymentHandoff.reset(false);
     writePaymentOrderHandoffRoute({section:'',orderId:'',attemptKey:'',tab:'order'},'replace');
+  }
+  if(name==='consolidation' && active.value?.navSections?.includes('consolidation')){
+    holdingCtrl.setScope(buildHoldingScope());
+    if(activePeriod.value && !holdingCtrl.period.value)holdingCtrl.period.value=activePeriod.value;
+    writeBrowserHoldingRoute(holdingCtrl.snapshotRoute(),'push');
+    void nextTick(()=>{
+      const openBtn=document.querySelector<HTMLElement>('[data-af-holding-open]');
+      openBtn?.focus();
+    });
+    return;
+  }
+  if(name!=='consolidation' && holdingCtrl.viewState.value.kind!=='idle'){
+    writeBrowserHoldingRoute({period:'',direction:'',snapshotId:'',lineId:'',pairId:''},'replace');
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -7647,6 +7746,11 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-request-access="paymentHandoff.requestAccess"
           :on-retry-load="()=>void paymentHandoff.openSection(section||'payment_drafts')"
         />
+        <AfHoldingConsolidationPanel
+          v-else-if="page && holdingConsolidationActive"
+          :controller="holdingCtrl"
+          :allowed-directions="holdingAllowedDirections"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -7779,7 +7883,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
