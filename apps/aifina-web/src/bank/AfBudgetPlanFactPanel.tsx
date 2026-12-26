@@ -24,7 +24,7 @@ export const AfBudgetPlanFactPanel = defineComponent({
       default: true,
     },
     onPublishDraft: {
-      type: Function as PropType<() => PublishPlanInput>,
+      type: Function as PropType<(() => PublishPlanInput) | undefined>,
       default: undefined,
     },
   },

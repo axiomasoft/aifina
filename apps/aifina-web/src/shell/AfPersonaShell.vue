@@ -14,6 +14,7 @@ import {
   type CashDayDrilldownTarget,
   type CashDayKind,
   type ForecastSnapshot,
+  type ForecastTraceEntry,
 } from '../cockpit/cashDaySnapshot';
 import {AfLogisticsVariancePanel,type LogisticsPanelState,type LogisticsPeriodSelection} from '../analytics/AfLogisticsVariancePanel';
 import {
@@ -242,6 +243,27 @@ import {
   type HoldingContextScope,
   type HoldingTransportPort,
 } from '../holding/holdingConsolidation';
+import {AfCalendarDeferralPanel} from '../cockpit/AfCalendarDeferralPanel';
+import {
+  computeDeferralSeriesSummary,
+  createCalendarDeferralController,
+  readDeferralRoute,
+  writeDeferralRoute,
+  type DeferralPermissions,
+  type DeferralScope,
+  type DeferralTransportPort,
+} from '../cockpit/calendarDeferral';
+import {httpDeferralTransport} from '../cockpit/calendarDeferralHttp';
+import {AfBudgetPlanFactPanel} from '../bank/AfBudgetPlanFactPanel';
+import {
+  createBudgetPlanFactController,
+  readPlanFactRoute,
+  writePlanFactRoute,
+  type BudgetPlanFactTransportPort,
+  type PlanFactScope,
+  type PublishPlanInput,
+} from '../bank/budgetPlanFact';
+import {httpBudgetPlanFactTransport} from '../bank/budgetPlanFactHttp';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -250,7 +272,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>();
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>(),{deferralShowRequest:true,budgetPlanFactShowPublish:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -2601,6 +2623,8 @@ function lockProtectedView(
     bankImport.reset(true);
     paymentHandoff.reset(true);
     holdingCtrl.handleSessionExpired();
+    deferralCtrl.setScope({...buildDeferralScope(),permissions:{...buildDeferralScope().permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:true});
+    planFactCtrl.setScope({...buildPlanFactScope(),canRead:false,canPublish:false});
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -3680,6 +3704,157 @@ watch(
   ([_org,_role,_ver,_canNav,_dirs,locked])=>{
     if(locked)return;
     holdingCtrl.setScope(buildHoldingScope());
+  },
+);
+const deferralPanelOpen=ref(false);
+function parsePolicyEpochNum():number {
+  const parsedEpoch=Number(String(activePermissionsVersion.value).replace(/\D+/g,''));
+  return Number.isFinite(parsedEpoch) && parsedEpoch>0 ? parsedEpoch : 0;
+}
+function buildDeferralScope(overrideOrgId?:string):DeferralScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value || errorIsAuth.value || mismatch.value;
+  const epoch=cashSnapshot.value?.policyEpoch ?? parsePolicyEpochNum();
+  const perms:DeferralPermissions=props.deferralPermissions ?? {
+    canViewDay:!locked,
+    canRequestDeferral:!locked && (role==='owner'||role==='bank_treasury_operator'||role==='cfo'),
+    canDecideDeferral:!locked && role==='bank_treasury_operator',
+    basisAccessible:!locked && !ownerBasisDenied.value,
+    policyEpoch:epoch,
+  };
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissions:perms,
+  };
+}
+const deferralCtrl=createCalendarDeferralController(
+  props.deferralTransport ?? httpDeferralTransport,
+  buildDeferralScope(),
+  props.clock,
+);
+const deferralVisible=computed(()=>
+  deferralPanelOpen.value
+  || Boolean(deferralCtrl.draft.value)
+  || Boolean(deferralCtrl.activeRecord.value)
+  || Boolean(deferralCtrl.pendingOutcome.value)
+  || deferralCtrl.phase.value==='unknown_outcome'
+  || deferralCtrl.phase.value==='stale_snapshot');
+let lastDeferralScopeKey='';
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    protectedViewLocked.value,
+    errorIsAuth.value,
+    mismatch.value,
+    ownerBasisDenied.value,
+    props.deferralPermissions,
+  ] as const,
+  ()=>{
+    const next=buildDeferralScope();
+    const key=`${next.orgId}|${next.roleId}|${next.permissions.policyEpoch}|${next.permissions.canViewDay}|${next.permissions.canRequestDeferral}|${next.permissions.canDecideDeferral}|${next.permissions.basisAccessible}`;
+    if(key===lastDeferralScopeKey)return;
+    lastDeferralScopeKey=key;
+    deferralCtrl.setScope(next);
+  },
+);
+function requestCashDayDeferral(flow:ForecastTraceEntry):void {
+  const snap=cashSnapshot.value;
+  const sourceDay=flow.day || activeDay.value || cashAsOfDay.value || snap?.asOfDay || '';
+  const targetDay=(()=>{
+    if(!SAFE_DAY_RE.test(sourceDay))return sourceDay;
+    const d=new Date(`${sourceDay}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate()+2);
+    return d.toISOString().slice(0,10);
+  })();
+  const flowMinor=BigInt(flow.contribution.p50.minor);
+  const absFlowAmount={
+    minor:(flowMinor<0n ? -flowMinor : flowMinor).toString() as typeof flow.contribution.p50.minor,
+    currency:flow.contribution.p50.currency,
+  };
+  if(snap){
+    const dayMoves=snap.drilldownTrace
+      .filter(item=>item.day)
+      .map((item,idx)=>{
+        const m=BigInt(item.contribution.p50.minor);
+        return {
+          id:item.sourceId || `mov_${idx}`,
+          label:item.reason || item.sourceId || 'Платёж',
+          day:item.day,
+          amount:{
+            minor:(m<0n ? -m : m).toString() as typeof item.contribution.p50.minor,
+            currency:item.contribution.p50.currency,
+          },
+        };
+      });
+    deferralCtrl.setBaselineSeries(computeDeferralSeriesSummary({
+      snapshotId:snap.id,
+      currency:snap.currency,
+      openingCash:snap.freeCashB0,
+      paidRPreserved:{minor:'0' as typeof snap.freeCashB0.minor,currency:snap.currency},
+      movements:dayMoves,
+      linkConfirmed:true,
+    }));
+  }
+  const obligationId=safeRef(flow.sourceId || sourceDay) || `pay_${sourceDay||'day'}`;
+  const snapId=safeRef(snap?.id || cashExpectedSnapshotId.value) || 'snap_live';
+  deferralCtrl.setScope(buildDeferralScope());
+  deferralCtrl.startDraft({
+    attemptKey:`def_${obligationId}_${snapId}`.slice(0,96),
+    obligationId,
+    sourceDay,
+    requestedDay:targetDay,
+    reason:'',
+    snapshotId:snapId,
+    requestedRemainder:absFlowAmount,
+  });
+  deferralPanelOpen.value=true;
+}
+function closeDeferralPanel():void {
+  deferralPanelOpen.value=false;
+  writeDeferralRoute({deferralAttemptKey:'',deferralId:'',obligationId:''},'replace');
+}
+function buildPlanFactScope(overrideOrgId?:string):PlanFactScope {
+  const role=active.value?.role??'';
+  const hasBdds=Boolean(active.value?.navSections?.includes('bdds'));
+  const locked=protectedViewLocked.value || errorIsAuth.value || mismatch.value;
+  const periods=props.budgetPlanFactAllowedPeriods
+    ?? (activePeriod.value ? [activePeriod.value] : ['2026-12','2027-01']);
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    canRead:hasBdds && !locked,
+    canPublish:hasBdds && !locked && (role==='cfo'||role==='org_admin'),
+    policyEpoch:parsePolicyEpochNum(),
+    allowedPeriods:periods,
+    clientVersion:props.budgetPlanFactClientVersion ?? '1.0',
+  };
+}
+const budgetPlanFactActive=computed(()=>
+  section.value==='bdds' && Boolean(active.value?.navSections?.includes('bdds')));
+const planFactCtrl=createBudgetPlanFactController(
+  props.budgetPlanFactTransport ?? httpBudgetPlanFactTransport,
+  buildPlanFactScope(),
+  props.clock,
+);
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    Boolean(active.value?.navSections?.includes('bdds')),
+    activePeriod.value,
+    protectedViewLocked.value,
+    errorIsAuth.value,
+    mismatch.value,
+    props.budgetPlanFactClientVersion,
+  ] as const,
+  ()=>{
+    planFactCtrl.setScope(buildPlanFactScope());
   },
 );
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
@@ -5423,6 +5598,9 @@ function reset(clearOrgState=false) {
     bankImport.reset(true);
     paymentHandoff.reset(true);
     holdingCtrl.setScope({...buildHoldingScope(''),canRead:false});
+    deferralCtrl.setScope({...buildDeferralScope(''),permissions:{...buildDeferralScope('').permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:false});
+    deferralPanelOpen.value=false;
+    planFactCtrl.setScope({...buildPlanFactScope(''),canRead:false,canPublish:false});
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -5763,6 +5941,26 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
           ...(hRoute.snapshotId?{snapshotId:hRoute.snapshotId}:{}),
         });
       }
+    }
+    if(d.navSections?.includes('bdds')){
+      const pRoute=readPlanFactRoute(typeof window==='undefined'?'':window.location.search);
+      planFactCtrl.setScope(buildPlanFactScope());
+      if(pRoute.period||pRoute.articleId||pRoute.revisionId||pRoute.attemptKey){
+        section.value='bdds';
+        if(pRoute.attemptKey){
+          void planFactCtrl.restoreFromRoute(pRoute);
+        }else{
+          void planFactCtrl.load(pRoute.period||undefined);
+        }
+      }
+    }
+    const defRoute=readDeferralRoute(typeof window==='undefined'?'':window.location.search);
+    if(defRoute.deferralAttemptKey){
+      const next=buildDeferralScope();
+      lastDeferralScopeKey=`${next.orgId}|${next.roleId}|${next.permissions.policyEpoch}|${next.permissions.canViewDay}|${next.permissions.canRequestDeferral}|${next.permissions.canDecideDeferral}|${next.permissions.basisAccessible}`;
+      deferralCtrl.setScope(next);
+      deferralPanelOpen.value=true;
+      void deferralCtrl.restoreFromRoute(defRoute);
     }
     if(d.role==='owner'){
       const cashRoute=readCashDayRoute();
@@ -6990,6 +7188,15 @@ function navigate(name:string) {
   if(name!=='consolidation' && holdingCtrl.viewState.value.kind!=='idle'){
     writeBrowserHoldingRoute({period:'',direction:'',snapshotId:'',lineId:'',pairId:''},'replace');
   }
+  if(name==='bdds' && active.value?.navSections?.includes('bdds')){
+    planFactCtrl.setScope(buildPlanFactScope());
+    writePlanFactRoute({period:planFactCtrl.activePeriod.value},'push');
+    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+    return;
+  }
+  if(name!=='bdds' && planFactCtrl.activeRevision.value){
+    writePlanFactRoute({period:'',articleId:'',revisionId:'',attemptKey:''},'replace');
+  }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
     const target=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(name)+'"]') ?? contentEl.value;
@@ -7751,6 +7958,13 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :controller="holdingCtrl"
           :allowed-directions="holdingAllowedDirections"
         />
+        <AfBudgetPlanFactPanel
+          v-else-if="page && budgetPlanFactActive"
+          :controller="planFactCtrl"
+          :scope="buildPlanFactScope()"
+          :show-publish-button="props.budgetPlanFactShowPublish!==false"
+          :on-publish-draft="props.budgetPlanFactPublishDraft"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -7822,7 +8036,15 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <AfCashDayPanel :state="cashPanelState" :period="activePeriod" :freshness="activeFreshness"
               :origin-label="OWNER_NAV_BY_KEY.cockpit.label" surface="main"
               :on-switch-day="switchOwnerCashDay" :on-refresh="refreshOwnerCashDay"
-              :on-refresh-all="refreshAllOwnerCashDay" :on-back-to-signal="backToOriginSignal"/>
+              :on-refresh-all="refreshAllOwnerCashDay" :on-back-to-signal="backToOriginSignal"
+              :on-request-deferral="requestCashDayDeferral"/>
+            <AfCalendarDeferralPanel
+              v-if="deferralVisible"
+              :controller="deferralCtrl"
+              :permissions="buildDeferralScope().permissions"
+              :show-request-action="props.deferralShowRequest!==false"
+              :on-close="closeDeferralPanel"
+            />
             <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
               <button type="button" :data-af-owner-row-select="sig.key" :aria-pressed="ownerSelectedRow===sig.key" @click="selectOwnerRow(sig.key)">
                 {{sig.label}}
@@ -7883,8 +8105,15 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !extension"
           :bookmark="bookmarkDoc"/>
+        <AfCalendarDeferralPanel
+          v-if="page && active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')"
+          :controller="deferralCtrl"
+          :permissions="buildDeferralScope().permissions"
+          :show-request-action="props.deferralShowRequest!==false"
+          :on-close="closeDeferralPanel"
+        />
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
         <button ref="chatClose" type="button" @click="closePanel(true)">Закрыть</button>
@@ -7898,7 +8127,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
             :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
             surface="inspector" :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
-            :on-back-to-signal="backToOriginSignal"/>
+            :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
+          <AfCalendarDeferralPanel
+            v-if="active?.role==='owner' && deferralVisible"
+            :controller="deferralCtrl"
+            :permissions="buildDeferralScope().permissions"
+            :show-request-action="props.deferralShowRequest!==false"
+            :on-close="closeDeferralPanel"
+          />
           <slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>

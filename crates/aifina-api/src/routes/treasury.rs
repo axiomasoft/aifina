@@ -8,11 +8,12 @@ use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
 use aifina_treasury::adapters::sql::treasury_requests as treasury;
 use axum::{
     Router,
-    extract::{Extension, State},
+    extract::{Extension, Path as AxumPath, Query, State},
     http::StatusCode,
     response::Response,
     routing::{get, post},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -20,13 +21,28 @@ const REQUESTS: &str = "/api/v1/treasury/requests";
 pub(crate) const APPROVAL: &str = "/api/v1/treasury/requests/{reqId}/approve";
 const CALENDAR: &str = "/api/v1/treasury/calendar";
 const LIMITS: &str = "/api/v1/treasury/bdds-limits";
+const LIMITS_PUBLISH: &str = "/api/v1/treasury/bdds-limits/publish";
+const LIMITS_HISTORY: &str = "/api/v1/treasury/bdds-limits/{limitId}/history";
+const LIMITS_PLAN_FACT: &str = "/api/v1/treasury/bdds-limits/{limitId}/plan-fact";
+const DEFERRALS: &str = "/api/v1/treasury/deferrals";
+const DEFERRAL_DECIDE: &str = "/api/v1/treasury/deferrals/decide";
+const DEFERRAL_LOOKUP: &str = "/api/v1/treasury/deferrals/{attemptKey}";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     match (method, path) {
-        ("GET", CALENDAR | LIMITS | "/api/v1/treasury/forecast") => Some(treasury::READ),
-        ("PUT", LIMITS) => Some(treasury::MANAGE),
+        (
+            "GET",
+            CALENDAR
+            | LIMITS
+            | "/api/v1/treasury/forecast"
+            | LIMITS_HISTORY
+            | LIMITS_PLAN_FACT
+            | DEFERRAL_LOOKUP,
+        ) => Some(treasury::READ),
+        ("PUT", LIMITS) | ("POST", LIMITS_PUBLISH) => Some(treasury::MANAGE),
         ("POST", REQUESTS | "/api/v1/treasury/forecast") => Some(treasury::CREATE),
         ("POST", APPROVAL) => Some(treasury::APPROVE),
+        ("POST", DEFERRALS | DEFERRAL_DECIDE) => Some(treasury::READ),
         _ => None,
     }
 }
@@ -36,6 +52,12 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(APPROVAL, post(approve))
         .route(CALENDAR, get(calendar))
         .route(LIMITS, get(limits).put(manage))
+        .route(LIMITS_PUBLISH, post(publish_limit))
+        .route(LIMITS_HISTORY, get(limit_history))
+        .route(LIMITS_PLAN_FACT, get(limit_plan_fact))
+        .route(DEFERRALS, post(request_deferral))
+        .route(DEFERRAL_DECIDE, post(decide_deferral))
+        .route(DEFERRAL_LOOKUP, get(lookup_deferral))
 }
 /// Bind the path and trusted payment facts before the receipt fingerprint and MFA checks.
 pub(crate) async fn bind(
@@ -134,6 +156,120 @@ pub(crate) async fn limits(
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
     execute_query_view(s, c, treasury::LIMITS, json!({})).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetHistoryQuery {
+    #[serde(default)]
+    schema_version: Option<i64>,
+    #[serde(default)]
+    period_month: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetPlanFactQuery {
+    #[serde(default)]
+    schema_version: Option<i64>,
+    #[serde(default)]
+    period_month: Option<String>,
+    #[serde(default)]
+    revision_no: Option<i64>,
+    #[serde(default)]
+    as_of_epoch_ms: Option<i64>,
+    #[serde(default)]
+    org_tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    reconciliation_complete: Option<bool>,
+    #[serde(default)]
+    fact_snapshot_id: Option<String>,
+}
+
+pub(crate) async fn publish_limit(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::PUBLISH, StatusCode::CREATED).await
+}
+
+pub(crate) async fn limit_history(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(limit_id): AxumPath<String>,
+    Query(q): Query<BudgetHistoryQuery>,
+) -> Response {
+    let mut filters = json!({ "limitId": limit_id });
+    if let Some(obj) = filters.as_object_mut() {
+        if let Some(v) = q.schema_version {
+            obj.insert("schemaVersion".into(), json!(v));
+        }
+        if let Some(m) = q.period_month {
+            obj.insert("periodMonth".into(), json!(m));
+        }
+    }
+    execute_query_view(s, c, treasury::HISTORY, filters).await
+}
+
+pub(crate) async fn limit_plan_fact(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(limit_id): AxumPath<String>,
+    Query(q): Query<BudgetPlanFactQuery>,
+) -> Response {
+    let mut filters = json!({ "limitId": limit_id });
+    if let Some(obj) = filters.as_object_mut() {
+        if let Some(v) = q.schema_version {
+            obj.insert("schemaVersion".into(), json!(v));
+        }
+        if let Some(m) = q.period_month {
+            obj.insert("periodMonth".into(), json!(m));
+        }
+        if let Some(r) = q.revision_no {
+            obj.insert("revisionNo".into(), json!(r));
+        }
+        if let Some(ms) = q.as_of_epoch_ms {
+            obj.insert("asOfEpochMs".into(), json!(ms));
+        }
+        if let Some(off) = q.org_tz_offset_minutes {
+            obj.insert("orgTzOffsetMinutes".into(), json!(off));
+        }
+        if let Some(done) = q.reconciliation_complete {
+            obj.insert("reconciliationComplete".into(), json!(done));
+        }
+        if let Some(snap) = q.fact_snapshot_id {
+            obj.insert("factSnapshotId".into(), json!(snap));
+        }
+    }
+    execute_query_view(s, c, treasury::PLAN_FACT, filters).await
+}
+
+pub(crate) async fn request_deferral(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::DEFERRAL_REQUEST, StatusCode::CREATED).await
+}
+
+pub(crate) async fn decide_deferral(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::DEFERRAL_DECIDE, StatusCode::OK).await
+}
+
+pub(crate) async fn lookup_deferral(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(attempt_key): AxumPath<String>,
+) -> Response {
+    execute_query_view(
+        s,
+        c,
+        treasury::DEFERRAL_LOOKUP,
+        json!({ "attemptKey": attempt_key }),
+    )
+    .await
 }
 
 #[expect(

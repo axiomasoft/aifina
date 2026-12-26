@@ -195,7 +195,7 @@ function makeFakeDeferralServer(initial: {
       if (payload.currentSnapshotId !== snapshotId) {
         throw { status: 409, code: 'aifina.treasury.snapshot_version_changed', message: 'Снимок изменился перед решением', retryable: false } satisfies DeferralProblem;
       }
-      if (payload.currentRemainder.minor !== actualRemainderMinor) {
+      if (payload.currentRemainder && payload.currentRemainder.minor !== actualRemainderMinor) {
         throw { status: 409, code: 'aifina.treasury.remainder_changed', message: 'Остаток изменился перед решением', retryable: false } satisfies DeferralProblem;
       }
       const nextRev = rec.revision + 1;

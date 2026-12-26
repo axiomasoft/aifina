@@ -53,6 +53,7 @@ function makeFakePlanServer(opts: { empty?: boolean; dropNextPublish?: boolean }
 
   if (!opts.empty) {
     const dec: BudgetPlanRevision = {
+      orgId: 'org_a',
       revisionId: 'bdr_2026_12_v1',
       versionNo: 1,
       period: '2026-12',
@@ -107,6 +108,7 @@ function makeFakePlanServer(opts: { empty?: boolean; dropNextPublish?: boolean }
       }
       const nextVer = currentVer + 1;
       const saved: BudgetPlanRevision = {
+        orgId: scope.orgId,
         revisionId: `bdr_${input.period.replace('-', '_')}_v${nextVer}`,
         versionNo: nextVer,
         period: input.period,
@@ -184,6 +186,7 @@ function mountPlanFact(
 describe('B47b budget plan-fact and version history in Vue (Z130, Z133, Z155)', () => {
   it('Z130 preview against published plan Q shows 1M available, 1M overrun, Signal reserve 11M without transfer', () => {
     const rev: BudgetPlanRevision = {
+      orgId: 'org_a',
       revisionId: 'bdr_q_v1',
       versionNo: 1,
       period: '2026-12',
@@ -211,12 +214,41 @@ describe('B47b budget plan-fact and version history in Vue (Z130, Z133, Z155)', 
   });
 
   it('Z133 Dec v1 (-4M variance) → midnight Jan v2 publish drop/retry → conflict → return to Dec without re-offering publish', async () => {
-    // Empty DB shows no hidden default plan before first publication
+    // Empty DB shows no hidden default plan, while authorized v1 user CAN publish the first plan (B47B-02)
     const emptySrv = makeFakePlanServer({ empty: true });
     const emptyCtrl = createBudgetPlanFactController(emptySrv.transport, CFO_V1_SCOPE_A);
     await emptyCtrl.load();
     expect(emptyCtrl.phase.value).toBe('empty');
     expect(emptyCtrl.activeRevision.value).toBeNull();
+    expect(emptyCtrl.offerRepublishForPeriod.value).toBe(true);
+    const mEmpty = createApp({
+      render: () =>
+        h(AfBudgetPlanFactPanel, {
+          controller: emptyCtrl,
+          scope: CFO_V1_SCOPE_A,
+          showPublishButton: true,
+          onPublishDraft: () => ({
+            attemptKey: 'att_first_empty',
+            period: '2026-12',
+            articleId: 'lim_q',
+            articleTitle: 'Статья Q',
+            expectedVersionNo: 0,
+            planAmount: rub('10000000'),
+            requestPolicy: 'SIGNAL' as const,
+            executionPolicy: 'BLOCKING_ESCALATE' as const,
+            basisSummary: 'Первая публикация',
+            validFrom: '2026-12-01',
+            validTo: '2026-12-31',
+          }),
+        }),
+    });
+    const emptyHost = document.createElement('div');
+    document.body.append(emptyHost);
+    mEmpty.mount(emptyHost);
+    await nextTick();
+    expect(emptyHost.querySelector('[data-af-plan-publish-btn]')).not.toBeNull();
+    mEmpty.unmount();
+    emptyHost.remove();
 
     // Populated DB: Dec v1 plan 10M, fact 6M -> -4M variance
     const srv = makeFakePlanServer({ dropNextPublish: true });

@@ -38,6 +38,9 @@ export interface DeferralRecord {
   readonly status: DeferralStatus;
   readonly policyEpoch: number;
   readonly dateHistory: readonly DeferralDateHistoryEntry[];
+  readonly latestSnapshotId?: string;
+  readonly currentRemainder?: MoneyDto;
+  readonly linkConfirmed?: boolean;
 }
 
 export interface DeferralMovementItem {
@@ -111,15 +114,17 @@ export interface DeferralAppealRecord {
 
 export interface DeferralDecisionPayload {
   readonly deferralId: string;
+  readonly attemptKey?: string;
   readonly decidedBy: string;
   readonly approve: boolean;
   readonly decisionReason: string;
-  readonly currentSnapshotId: string;
-  readonly currentRemainder: MoneyDto;
-  readonly hasInFlightHandoff: boolean;
-  readonly rescheduleAllowed: boolean;
-  readonly executionLimitOk: boolean;
-  readonly monthLimitTransferVerified: boolean;
+  readonly targetLimitId?: string;
+  readonly currentSnapshotId?: string;
+  readonly currentRemainder?: MoneyDto;
+  readonly hasInFlightHandoff?: boolean;
+  readonly rescheduleAllowed?: boolean;
+  readonly executionLimitOk?: boolean;
+  readonly monthLimitTransferVerified?: boolean;
 }
 
 export interface DeferralProblem {
@@ -313,6 +318,13 @@ export function parseDeferralRecord(raw: unknown): DeferralRecord {
     status,
     policyEpoch: typeof r['policyEpoch'] === 'number' ? r['policyEpoch'] : 0,
     dateHistory,
+    ...(typeof r['latestSnapshotId'] === 'string' && r['latestSnapshotId']
+      ? { latestSnapshotId: r['latestSnapshotId'] }
+      : {}),
+    ...(r['currentRemainder'] && typeof r['currentRemainder'] === 'object'
+      ? { currentRemainder: parseMoneyDto(r['currentRemainder']) }
+      : {}),
+    ...(typeof r['linkConfirmed'] === 'boolean' ? { linkConfirmed: r['linkConfirmed'] } : {}),
   };
 }
 
@@ -708,6 +720,7 @@ export function createCalendarDeferralController(
       const updated = await transport.submitDecision(scope, {
         ...payload,
         deferralId: rec.deferralId,
+        attemptKey: payload.attemptKey ?? rec.attemptKey,
         decidedBy: scope.actorId,
       });
       if (!isCurrentScope(seq, orgId, epoch)) return null;

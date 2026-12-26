@@ -425,6 +425,9 @@ where
                 | aifina_treasury::adapters::sql::treasury_requests::SETTLE
                 | aifina_treasury::adapters::sql::treasury_requests::BATCH
                 | aifina_treasury::adapters::sql::treasury_requests::MANAGE
+                | aifina_treasury::adapters::sql::treasury_requests::PUBLISH
+                | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_REQUEST
+                | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_DECIDE
                 | aifina_treasury::adapters::sql::forecast::GENERATE
                 | aifina_treasury::adapters::bank::acquiring::RECONCILE
                 | aifina_treasury::adapters::bank::statement::IMPORT

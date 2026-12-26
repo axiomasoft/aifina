@@ -11,6 +11,7 @@ export interface FactBasisEntry {
 }
 
 export interface BudgetPlanRevision {
+  readonly orgId: string;
   readonly revisionId: string;
   readonly versionNo: number;
   readonly period: string;
@@ -450,8 +451,16 @@ export function createBudgetPlanFactController(
 
       if (res.revisions.length === 0) {
         activeRevision.value = null;
-        offerRepublishForPeriod.value = false;
+        // Empty database must allow the first publication for authorized v1 users.
+        offerRepublishForPeriod.value = true;
         phase.value = 'empty';
+        return;
+      }
+
+      if (res.revisions.some(r => r.orgId !== orgId)) {
+        clearReport();
+        errorMessage.value = 'Ответ содержит данные другой организации и отклонён.';
+        phase.value = 'denied';
         return;
       }
 
@@ -538,6 +547,12 @@ export function createBudgetPlanFactController(
     try {
       const saved = await transport.publishRevision(scope, input);
       if (!isCurrent(reqSeq, orgId, epoch)) return null;
+      if (saved.orgId !== orgId) {
+        clearReport();
+        errorMessage.value = 'Ответ публикации относится к другой организации и отклонён.';
+        phase.value = 'denied';
+        return null;
+      }
       pendingOutcome.value = null;
       const rest = revisions.value.filter(r => r.revisionId !== saved.revisionId);
       revisions.value = [saved, ...rest];
@@ -612,6 +627,14 @@ export function createBudgetPlanFactController(
         focusReturnKey.value = '';
         errorMessage.value = `Публикация по ключу ${key} не найдена в текущей организации.`;
         phase.value = 'vanished';
+        return null;
+      }
+      if (!found.orgId || found.orgId !== orgId) {
+        // Fail closed: never display or focus a recovered revision from another org.
+        activeRevision.value = null;
+        focusReturnKey.value = '';
+        errorMessage.value = 'Публикация по ключу относится к другой организации и отклонена.';
+        phase.value = 'denied';
         return null;
       }
       lastRecoverySeconds.value = Number(Math.max(0, (clock() - startMs) / 1000).toFixed(6));
