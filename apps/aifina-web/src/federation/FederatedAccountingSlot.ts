@@ -60,12 +60,33 @@ function f1ReadOnlyFormTransport(gateway: F1HostGateway, dealUuid: string, versi
   };
 }
 
+function f2ReadOnlyFormTransport(getSiblingToken?: () => Promise<string>): FormTransport {
+  const denyWrite = () =>
+    Promise.reject(
+      new GridWindowError('F2 read-only profile forbids commands, confirmations, and edits', {
+        status: 403,
+        code: 'aifina.authz.denied',
+      }),
+    );
+  const base = getSiblingToken
+    ? siblingFormTransport(new AifinaApiClient('', undefined, getSiblingToken))
+    : null;
+  return {
+    window: (input, signal) => (base ? base.window(input, signal) : denyWrite()),
+    edit: denyWrite,
+    editRef: denyWrite,
+    paste: denyWrite,
+    rangeKeys: denyWrite,
+  };
+}
+
 export function mount(container: Element, props: {
   route: string;
   schema: UiSchemaV2;
   getSiblingToken?: () => Promise<string>;
   hostGateway?: F1HostGateway;
   dealUuid?: string;
+  profile?: 'legacy' | 'f1' | 'f2';
 }): () => void {
   const url = new URL(props.route, location.origin);
   if (!props.route.startsWith('/app/accounting/') || url.origin !== location.origin ||
@@ -77,6 +98,10 @@ export function mount(container: Element, props: {
     validateF1UiSchemaV2(props.schema);
     if (!props.dealUuid) throw new Error('F1 host gateway requires dealUuid');
     transport = f1ReadOnlyFormTransport(props.hostGateway, props.dealUuid);
+    readOnly = true;
+  } else if (props.profile === 'f1' || props.profile === 'f2') {
+    // C40b: F1/F2 profiles never gain write/dispatch capability even with a sibling token provider.
+    transport = f2ReadOnlyFormTransport(props.getSiblingToken);
     readOnly = true;
   } else {
     if (!props.getSiblingToken) throw new Error('Sibling token provider or hostGateway required');

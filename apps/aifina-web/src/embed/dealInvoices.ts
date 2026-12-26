@@ -143,12 +143,13 @@ function button(label: string, action: () => void) {
 }
 
 export class DealInvoices extends HTMLElement {
-  static observedAttributes = ['deal-uuid', 'seam-base-path'];
+  static observedAttributes = ['deal-uuid', 'seam-base-path', 'profile'];
   readonly #root = this.attachShadow({mode: 'open'});
   readonly #list = document.createElement('ul');
   readonly #notice = document.createElement('output');
   readonly #create = button('Выставить счёт', () => void this.issue());
   readonly #ledger = button('В бухгалтерию', () => this.navigate(route));
+  readonly #openForm = button('Открыть форму', () => this.requestOpenReadForm());
   readonly #retry = button('Повторить', () => void this.refresh());
   readonly #back = button('Вернуться к сделке', () => this.requestReturn());
   readonly #preview = document.createElement('section');
@@ -191,6 +192,14 @@ export class DealInvoices extends HTMLElement {
   get f1Rows(): readonly F1InvoiceRow[] { return Array.from(this.#f1Rows.values()); }
   get snapshot() { return this.#snapshot; }
   get selectedPreview() { return this.#selectedPreview; }
+  get profile(): string { return (this.getAttribute('profile') ?? '').toLowerCase(); }
+  set profile(value: string) {
+    if (!value) this.removeAttribute('profile');
+    else this.setAttribute('profile', value);
+  }
+  get isReadOnlyNavigationMode(): boolean {
+    return Boolean(this.#hostGateway) || this.profile === 'f1' || this.profile === 'f2';
+  }
   get dealUuid() { return this.getAttribute('deal-uuid') ?? ''; }
   set dealUuid(id: string) { this.setAttribute('deal-uuid', id); }
   get currencyCode() { return this.getAttribute('currency-code') ?? 'RUB'; }
@@ -211,6 +220,8 @@ export class DealInvoices extends HTMLElement {
     this.#notice.setAttribute('aria-live','polite');
     this.#retry.hidden = true;
     this.#retry.dataset.retry = 'true';
+    this.#openForm.hidden = true;
+    this.#openForm.dataset.openForm = 'true';
     this.#back.hidden = true;
     this.#back.dataset.return = 'true';
     this.#preview.dataset.preview = 'true';
@@ -247,10 +258,18 @@ export class DealInvoices extends HTMLElement {
     this.#retry.hidden = true;
     this.#back.hidden = true;
     const isF1 = Boolean(this.#hostGateway);
-    if (isF1) {
+    const isReadOnlyMode = this.isReadOnlyNavigationMode;
+    if (isReadOnlyMode) {
       this.#create.remove();
       this.#ledger.remove();
+      this.#openForm.hidden = false;
+      this.#openForm.disabled = !this.dealUuid;
+      if (!this.#openForm.isConnected) {
+        this.#root.insertBefore(this.#openForm, this.#retry);
+      }
     } else {
+      this.#openForm.remove();
+      this.#openForm.hidden = true;
       if (!this.#create.isConnected && this.#create.parentNode !== this.#root) {
         this.#root.insertBefore(this.#create, this.#list.nextSibling);
       }
@@ -258,9 +277,12 @@ export class DealInvoices extends HTMLElement {
         this.#root.insertBefore(this.#ledger, this.#create.nextSibling);
       }
     }
-    this.#create.hidden = isF1;
+    this.#create.hidden = isReadOnlyMode;
     this.#create.disabled = true;
     if (load && this.isConnected && this.dealUuid && (this.#hostGateway || this.#provider)) void this.refresh();
+    if (!isF1 && isReadOnlyMode && this.#openForm.isConnected) {
+      this.#openForm.disabled = !this.dealUuid;
+    }
   }
   #setNotice(state: F1RegisterState, message: string) {
     this.#registerState = state;
@@ -282,8 +304,32 @@ export class DealInvoices extends HTMLElement {
     this.dispatchEvent(new CustomEvent('aifina:' + name, {detail, bubbles:true, composed:true}));
   }
   private navigate(target: string) {
-    if (this.#hostGateway) return;
+    if (this.isReadOnlyNavigationMode) return;
     if (this.#admitted) this.emit('open-full-ledger',{route:target,orgId:this.#org});
+  }
+  private requestOpenReadForm(invoiceId?: string, revision?: string) {
+    if (!this.dealUuid || !UUIDV7_RE.test(this.dealUuid)) {
+      this.#setNotice('error', 'Некорректная сделка для открытия формы.');
+      return;
+    }
+    if (invoiceId && !INVOICE_ID_RE.test(invoiceId)) return;
+    // Pure navigation only: never calls confirmInvoice or dispatchCommand (C40b, Z285).
+    const detail: {
+      dealUuid: string;
+      mode: 'read';
+      invoiceId?: string;
+      revision?: string;
+      orgId?: string;
+      effectsCount: 0;
+    } = {
+      dealUuid: this.dealUuid,
+      mode: 'read',
+      effectsCount: 0,
+    };
+    if (invoiceId) detail.invoiceId = invoiceId;
+    if (revision) detail.revision = revision;
+    if (this.#org) detail.orgId = this.#org;
+    this.emit('open-invoice-form', detail);
   }
   private requestReturn() {
     if (!this.dealUuid) return;
@@ -357,7 +403,9 @@ export class DealInvoices extends HTMLElement {
       });
       const openBtn = button('Открыть', () => void this.openInvoice(r.invoiceId, r.revision));
       openBtn.disabled = !canOpen;
-      item.append(' ', openBtn);
+      const openFormBtn = button('Открыть форму', () => this.requestOpenReadForm(r.invoiceId, r.revision));
+      openFormBtn.dataset.openInvoiceForm = 'true';
+      item.append(' ', openBtn, ' ', openFormBtn);
       return item;
     });
     this.#list.replaceChildren(...items);
@@ -640,7 +688,7 @@ export class DealInvoices extends HTMLElement {
   }
 
   private async issue() {
-    if (this.#hostGateway || this.#busy || !this.#admitted) return;
+    if (this.isReadOnlyNavigationMode || this.#busy || !this.#admitted) return;
     if (!this.confirmInvoice && !this.#pending) {
       this.navigate(route + '/new?dealUuid=' + encodeURIComponent(this.dealUuid)); return;
     }
