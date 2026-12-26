@@ -242,6 +242,8 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::catering::status,
         crate::routes::sibling_deals::list,
         crate::routes::sibling_deals::create,
+        crate::routes::sibling_deals::grid_window,
+        crate::routes::sibling_deals::form_preview,
         crate::routes::sibling_saga::step, crate::routes::sibling_saga::compensate,
         crate::routes::primary_docs::create,
         crate::routes::primary_docs::intake,

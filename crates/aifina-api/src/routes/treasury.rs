@@ -136,6 +136,10 @@ pub(crate) async fn limits(
     execute_query_view(s, c, treasury::LIMITS, json!({})).await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "centralized barrier-5 admission dispatches route + verified F1 context"
+)]
 pub(crate) async fn admit(
     state: &ApiState,
     ctx: &TenantCtx,
@@ -144,9 +148,18 @@ pub(crate) async fn admit(
     path: &str,
     body: &mut Value,
     now: i64,
+    f1_read: Option<&crate::middleware::authentication::wire::VerifiedF1Read>,
 ) -> Result<(), ProblemDetails> {
-    if template == super::sibling_deals::PATH {
-        return super::sibling_deals::admit(state, ctx, method, path, body, now).await;
+    if f1_read.is_some()
+        || matches!(
+            template,
+            super::sibling_deals::PATH
+                | super::sibling_deals::GRID_WINDOW_PATH
+                | super::sibling_deals::FORM_PREVIEW_PATH
+        )
+    {
+        return super::sibling_deals::admit(state, ctx, method, template, path, body, now, f1_read)
+            .await;
     }
     super::assets::admit(state, ctx, method, template, path, body, now)?;
     super::primary_docs::admit(state, ctx, template, path, body, now)?;

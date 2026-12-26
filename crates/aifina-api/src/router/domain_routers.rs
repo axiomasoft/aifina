@@ -203,10 +203,7 @@ pub(super) fn platform_and_verticals_router() -> OpenApiRouter<Arc<ApiState>> {
                 crate::routes::attendance::PATH,
                 post(crate::routes::attendance::import),
             )
-            .route(
-                crate::routes::sibling_deals::PATH,
-                get(crate::routes::sibling_deals::list).post(crate::routes::sibling_deals::create),
-            )
+            .merge(crate::routes::sibling_deals::router())
             .merge(crate::routes::entitlements::entitlements_router())
             .merge(crate::adapters::metadata::router())
             .merge(crate::routes::ui_schema::router())

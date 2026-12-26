@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod admission;
-mod authentication;
+pub(crate) mod authentication;
 mod authorized;
 mod replay_response;
 use admission::execute_barriers_2_to_9;
@@ -206,11 +206,17 @@ pub(crate) fn is_public_route(path: &str) -> bool {
         || path == "/api/v1/auth/bff/session"
 }
 
+pub(crate) fn is_f1_read_only_post_route(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && aifina_bridges::sibling::delegated_read_operation(method.as_str(), path).is_some()
+}
+
 fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
     matches!(
         *method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-    ) && path != "/mcp/v1"
+    ) && !is_f1_read_only_post_route(method, path)
+        && path != "/mcp/v1"
         && path != "/api/v1/ai/mcp"
         && !(path.starts_with("/api/v1/ai/runs/") && path.ends_with("/cancel"))
         && path != "/api/v1/assistant/report"

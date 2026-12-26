@@ -1,18 +1,24 @@
 //! Sibling deal invoices use the sibling identity and the admitted data-plane writer.
 use crate::{
     ApiState,
-    middleware::{PipelineRequestContext, current_epoch_secs},
+    middleware::{
+        PipelineRequestContext, authentication::wire::VerifiedF1Read, current_epoch_secs,
+    },
     router::dispatch_idempotent_command,
     wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response},
 };
-use aifina_bridges::sibling::{deal, uuid_v7};
+use aifina_bridges::sibling::{
+    DELEGATED_READ_PROFILE_V1, deal, delegated_read_operation, denied, uuid_v7,
+};
 use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_ports::{CommandBus, CommandEnvelope, QueryPage, QueryRequest, SemanticQuery};
 use aifina_store_sqlite::adapters::sibling::deals::{LocalCommand, LocalDeals};
 use axum::{
+    Router,
     extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::Response,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +29,63 @@ pub(crate) struct LocalReceipt {
     pub fingerprint: String,
 }
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
+pub(crate) const GRID_WINDOW_PATH: &str = "/api/v1/seams/sibling/invoice/grid-window";
+pub(crate) const FORM_PREVIEW_PATH: &str = "/api/v1/seams/sibling/invoice/form-preview";
+
+const F1_GRID_WINDOW_VIEW: &str = "sibling.invoice.grid_window";
+const F1_FORM_PREVIEW_VIEW: &str = "sibling.invoice.form_preview";
+const F1_MAX_GRID_LIMIT: u32 = 50;
+
+const FORBIDDEN_F1_KEYS: &[&str] = &[
+    "command",
+    "commands",
+    "edit",
+    "mutation",
+    "patch",
+    "changes",
+    "draft",
+    "draftId",
+    "formSessionId",
+    "sessionId",
+    "manualMemo",
+    "ledger.manual_memo",
+    "operations",
+    "op",
+    "action",
+];
+
+/// Registers the sibling deal seam and F1 read-only seams (`grid-window`, `form-preview`).
+pub(crate) fn router() -> Router<Arc<ApiState>> {
+    Router::new()
+        .route(PATH, get(list).post(create))
+        .route(GRID_WINDOW_PATH, post(grid_window))
+        .route(FORM_PREVIEW_PATH, post(form_preview))
+}
+
+fn reject_f1_mutation_payload(value: &Value) -> Result<(), ProblemDetails> {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if FORBIDDEN_F1_KEYS.contains(&k.as_str()) {
+                    return Err(denied()
+                        .with_hint("F1 delegated read forbids command or form-edit fields."));
+                }
+                if k == "schemaId" && v.as_str() == Some("ledger.manual_memo") {
+                    return Err(denied().with_hint("F1 delegated read forbids ledger.manual_memo."));
+                }
+                reject_f1_mutation_payload(v)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                reject_f1_mutation_payload(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 
 async fn query(
     state: &ApiState,
@@ -47,14 +110,65 @@ async fn query(
         Err(aifina_bridges::sibling::unavailable("missing deal store"))
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "barrier-5 seam admission validates route template, path, body, and F1 profile"
+)]
 pub(super) async fn admit(
     state: &ApiState,
     ctx: &TenantCtx,
     method: &str,
+    template: &str,
     path: &str,
     body: &mut Value,
     now: i64,
+    f1_read: Option<&VerifiedF1Read>,
 ) -> Result<(), ProblemDetails> {
+    if let Some(f1) = f1_read {
+        if f1.binding.profile != DELEGATED_READ_PROFILE_V1
+            || delegated_read_operation(method, path) != Some(f1.operation)
+        {
+            return Err(denied());
+        }
+        if template == PATH && method == "POST" {
+            return Err(
+                denied().with_hint("F1 delegated read profile forbids accounting commands.")
+            );
+        }
+    }
+    if matches!(template, GRID_WINDOW_PATH | FORM_PREVIEW_PATH) {
+        if f1_read.is_none() {
+            return Err(denied().with_hint("F1 delegated read seam requires F1 profile."));
+        }
+        if let Some(problem) = state
+            .authz
+            .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
+            .1
+        {
+            return Err(problem);
+        }
+        let fields = body
+            .as_object()
+            .ok_or_else(|| deal::invalid("expected JSON object body"))?;
+        reject_f1_mutation_payload(body)?;
+        if let Some(deal_id) = fields.get("dealUuid").and_then(Value::as_str) {
+            uuid_v7(deal_id).map_err(|_| deal::hidden())?;
+        }
+        if template == GRID_WINDOW_PATH
+            && let Some(lim) = fields.get("limit")
+        {
+            let ok = lim
+                .as_u64()
+                .is_some_and(|n| (1..=u64::from(F1_MAX_GRID_LIMIT)).contains(&n));
+            if !ok {
+                return Err(deal::invalid("limit must be between 1 and 50"));
+            }
+        }
+        return Ok(());
+    }
+    if template != PATH {
+        return Ok(());
+    }
     let create = method == "POST";
     let ability = if create {
         "doc.primary.draft"
@@ -117,8 +231,14 @@ pub(crate) async fn list(
 pub(crate) async fn create(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
     local: Option<Extension<LocalReceipt>>,
 ) -> Response {
+    if f1.is_some() {
+        return jcs_problem_response(
+            &denied().with_hint("F1 delegated read profile forbids accounting commands."),
+        );
+    }
     let Some(host) = s.sibling.sqlite.as_deref() else {
         return dispatch_idempotent_command(s, c, deal::CREATE, StatusCode::CREATED, |_| json!({}))
             .await;
@@ -143,6 +263,65 @@ pub(crate) async fn create(
         Err(p) => return jcs_problem_response(&p),
     };
     receipt_response(&c.tenant_ctx, receipt)
+}
+
+#[utoipa::path(post,path="/api/v1/seams/sibling/invoice/grid-window",operation_id="sibling_f1_invoice_grid_window",tag="sibling",security(("siblingToken"=[])),request_body(content=Object,description="Read-only F1 invoice grid window request (dealUuid, snapshot, filter, sort, cursor, limit <= 50)"),responses((status=200,description="Read-only invoice grid window via SemanticQuery"),(status=403,description="Denied by F1 read-only seam")))]
+pub(crate) async fn grid_window(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+) -> Response {
+    let Some(Extension(f1)) = f1.filter(|Extension(f)| f.operation == "invoice.grid_window") else {
+        return jcs_problem_response(&denied());
+    };
+    let cursor = c
+        .parsed_body
+        .get("cursor")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let limit = c
+        .parsed_body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| (1..=F1_MAX_GRID_LIMIT).contains(n))
+        .unwrap_or(F1_MAX_GRID_LIMIT);
+    let request = QueryRequest {
+        view_key: F1_GRID_WINDOW_VIEW.into(),
+        filters: json!({
+            "operation": f1.operation,
+            "mappingVersion": f1.binding.mapping_version,
+            "assignmentEpoch": f1.binding.assignment_epoch,
+            "request": c.parsed_body,
+        }),
+        cursor,
+        limit,
+    };
+    super::personas::query_response(&c, s.semantic_query.execute(&c.tenant_ctx, request).await)
+}
+
+#[utoipa::path(post,path="/api/v1/seams/sibling/invoice/form-preview",operation_id="sibling_f1_invoice_form_preview",tag="sibling",security(("siblingToken"=[])),request_body(content=Object,description="Read-only F1 invoice form preview request (dealUuid, invoiceId, snapshot; no edit or FormSession mutation)"),responses((status=200,description="Read-only invoice form preview via SemanticQuery"),(status=403,description="Denied by F1 read-only seam")))]
+pub(crate) async fn form_preview(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+) -> Response {
+    let Some(Extension(f1)) = f1.filter(|Extension(f)| f.operation == "invoice.form_preview")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let request = QueryRequest {
+        view_key: F1_FORM_PREVIEW_VIEW.into(),
+        filters: json!({
+            "operation": f1.operation,
+            "mappingVersion": f1.binding.mapping_version,
+            "assignmentEpoch": f1.binding.assignment_epoch,
+            "request": c.parsed_body,
+        }),
+        cursor: None,
+        limit: 1,
+    };
+    super::personas::query_response(&c, s.semantic_query.execute(&c.tenant_ctx, request).await)
 }
 pub(crate) fn receipt_response(
     ctx: &TenantCtx,

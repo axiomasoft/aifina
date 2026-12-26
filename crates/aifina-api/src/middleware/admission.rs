@@ -117,6 +117,9 @@ pub(super) async fn execute_barriers_2_to_9(
         }
     }
 
+    let f1_read = parts
+        .extensions
+        .get::<crate::middleware::authentication::wire::VerifiedF1Read>();
     let admission = crate::routes::treasury::admit(
         &state,
         &tenant_ctx,
@@ -125,6 +128,7 @@ pub(super) async fn execute_barriers_2_to_9(
         &path,
         &mut parsed_body,
         now_secs,
+        f1_read,
     );
     let admission = match parts.extensions.get::<Subject>() {
         Some(s) => with_system(s.external_system.clone(), admission).await,
@@ -289,8 +293,9 @@ pub(super) async fn execute_barriers_2_to_9(
         };
     let held_shared_pod_permit = _shared_pod_permit.is_some();
 
-    // Logout revokes only the control-plane session, even while pod writes are fenced.
+    // Logout and F1 read-only POST seams never mutate pod state, even while pod writes are fenced.
     if !matches!(method, Method::GET | Method::HEAD)
+        && !is_f1_read_only_post_route(&method, &path)
         && path != "/api/v1/authority/claim-dr-writer"
         && !(method == Method::POST && route_template == "/api/v1/auth/bff/logout")
     {
