@@ -2,7 +2,10 @@
 use super::transaction::Transaction;
 use crate::engines::usn::command;
 use aifina_core::*;
-use aifina_ledger::{domain::coa::BookScope, ports::month_close::MonthCloseRepository};
+use aifina_ledger::{
+    domain::{coa::BookScope, month_close::CloseRunStatus},
+    ports::month_close::{MonthCloseRepository, MonthCloseRunRecord},
+};
 use aifina_tax_host::CountryPackHost;
 use aifina_testkit::{usn_scenario, vat_scenario::fixtures};
 use rusqlite::{Connection, params};
@@ -122,10 +125,45 @@ async fn asset_wiring_smoke_paid_quarters() -> Result<(), Box<dyn std::error::Er
         String::new(),
         "quarter-close",
     );
-    for month in ["2026-06", "2026-09", "2026-12", "2026-12"] {
-        repo.lock_and_load_active_close_run(BookScope::Rsbu, month)
+    assert!(
+        repo.lock_and_load_active_close_run(BookScope::Rsbu, "2026-06")
             .await
-            .map_err(|e| e.detail)?;
+            .map_err(|e| e.detail)?
+            .is_none()
+    );
+    let charges_before_admit: i64 = conn.query_row(
+        "SELECT count(*) FROM fa_depreciation_entry WHERE org_id=?1 AND asset_id=?2",
+        params![org.as_str(), asset.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(charges_before_admit, 0);
+    let shares_before_admit: i64 = conn.query_row(
+        "SELECT count(*) FROM ru_usn_kudir_entry WHERE org_id=?1 AND entry_category='FA_QUARTERLY_SHARE'",
+        params![org.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(shares_before_admit, 0);
+    for (idx, month) in ["2026-06", "2026-09", "2026-12", "2026-12"]
+        .into_iter()
+        .enumerate()
+    {
+        repo.admit_close_run(&MonthCloseRunRecord {
+            id: PrefixedUlid::generate("mcr")?,
+            book_code: BookScope::Rsbu,
+            posting_period: month.to_owned(),
+            is_year_reformation: false,
+            license_admission_epoch: 1,
+            input_fingerprint: format!("{:064x}", idx + 1),
+            superseded_run_id: None,
+            precheck_36_report_jcs: "{}".to_owned(),
+            pbu18_rounded_terms_count: 0,
+            pbu18_identity_residual_minor: 0,
+            status: CloseRunStatus::Running,
+            started_at: now.as_millisecond(),
+            completed_at: None,
+        })
+        .await
+        .map_err(|e| e.detail)?;
     }
     let charges: i64 = conn.query_row(
         "SELECT count(*) FROM fa_depreciation_entry WHERE org_id=?1 AND asset_id=?2",
