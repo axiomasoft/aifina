@@ -16,6 +16,11 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 
+#[path = "finbridge_compare.rs"]
+mod compare;
+pub use compare::{
+    ComparisonError, ComparisonSnapshot, VerifiedComparisonPage, verify_sequence_parity,
+};
 #[path = "finbridge_schedule.rs"]
 mod schedule;
 pub use schedule::{FinBridgeAdmissionReport, start_finbridge, start_finbridge_with_report};
