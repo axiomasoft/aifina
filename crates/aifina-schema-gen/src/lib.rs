@@ -16,6 +16,7 @@ pub mod rls_compiler;
 pub mod rls_manifest;
 pub mod schemas;
 pub mod seat_lease_tables;
+pub mod sibling_basis;
 
 pub use dual_db_ddl_generator::{
     ColumnSemantic, ColumnSpec, DialectScope, DualDbDdlCompiler, IndexSpec, LogicalType,
