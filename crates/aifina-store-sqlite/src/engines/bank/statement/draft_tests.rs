@@ -1,15 +1,17 @@
-//! Real SQLite tests for Z122 categorize-to-draft idempotency, link isolation, and ambiguity refusal.
+//! Real file-backed SQLite tests for Z122 categorize-to-draft idempotency, RBAC, closed period, and recovery.
 use super::categorize;
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
-use crate::engines::bank::statement::{Account, CATEGORIZE, TRANSACTIONS, merge};
+use crate::engines::bank::statement::{Account, CATEGORIZE, TRANSACTIONS, merge, rows};
 use aifina_core::{
     AccountId, ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, DocumentId, Money,
     OrgId, PaymentId, PrefixedUlid, SessionId, TenantCtx,
 };
 use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
 use aifina_treasury::adapters::bank::command_ability;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Instant;
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -18,30 +20,41 @@ const ACC20: &str = "40702810200000000001";
 const DAY: &str = "2026-12-21";
 const INN: &str = "7727406020";
 
-async fn setup() -> Result<(Connection, TenantCtx, TenantCtx, String, String), Err> {
-    let mut conn = Connection::open_in_memory()?;
-    conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+fn open_wal(path: &Path) -> Result<Connection, Err> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+    )?;
+    Ok(conn)
+}
+
+fn make_ctx(tenant: &str, org: &OrgId, role: &str, n: u64) -> Result<TenantCtx, Err> {
+    Ok(serde_json::from_value(json!({
+        "tenantId": tenant,
+        "orgId": org,
+        "actorId": ActorId::from_parts(1, 0, n),
+        "actorKind": "human",
+        "sessionId": SessionId::generate(),
+        "activeRoleId": role,
+        "policyEpoch": 1,
+        "staffEpoch": 1,
+        "correlationId": CommandReceiptId::generate(),
+        "visibleDirectionIds": "*",
+        "readSensitive": true
+    }))?)
+}
+
+async fn setup(db_path: &Path) -> Result<(TenantCtx, TenantCtx, TenantCtx, String, String), Err> {
+    let mut conn = open_wal(db_path)?;
     let org_a = OrgId::from_parts(1, 0, 1);
     let org_b = OrgId::from_parts(1, 0, 2);
     let cid = PaymentId::from_parts(1, 0, 9);
     let acc = PrefixedUlid::from_parts("bnk", 1, 0, 1)?;
     let gl = AccountId::generate();
     let tenant = "ten_01J00000000000000000000001";
-    let make_ctx = |org: &OrgId, role: &str, n: u64| -> Result<TenantCtx, Err> {
-        Ok(serde_json::from_value(json!({
-            "tenantId": tenant,
-            "orgId": org,
-            "actorId": ActorId::from_parts(1, 0, n),
-            "actorKind": "human",
-            "sessionId": SessionId::generate(),
-            "activeRoleId": role,
-            "policyEpoch": 1,
-            "staffEpoch": 1,
-            "correlationId": CommandReceiptId::generate(),
-            "visibleDirectionIds": "*",
-            "readSensitive": true
-        }))?)
-    };
     let tx = conn.transaction()?;
     for spec in aifina_schema_gen::baseline_table_specs() {
         tx.execute_batch(&aifina_schema_gen::DualDbDdlCompiler::compile_sqlite_strict(&spec)?)?;
@@ -84,8 +97,9 @@ async fn setup() -> Result<(Connection, TenantCtx, TenantCtx, String, String), E
     )?;
     tx.commit()?;
 
-    let ctx_a = make_ctx(&org_a, "accountant", 1)?;
-    let ctx_b = make_ctx(&org_b, "accountant", 2)?;
+    let ctx_a = make_ctx(tenant, &org_a, "chief_accountant", 1)?;
+    let ctx_auditor = make_ctx(tenant, &org_a, "external_auditor", 3)?;
+    let ctx_b = make_ctx(tenant, &org_b, "chief_accountant", 2)?;
     let day = BusinessDate::parse(DAY)?;
     let batch = RawBankStatementBatch {
         account20: ACC20.into(),
@@ -152,7 +166,7 @@ async fn setup() -> Result<(Connection, TenantCtx, TenantCtx, String, String), E
         params![org_a.as_str()],
         |r| r.get(0),
     )?;
-    Ok((conn, ctx_a, ctx_b, r_id, u_id))
+    Ok((ctx_a, ctx_auditor, ctx_b, r_id, u_id))
 }
 
 #[tokio::test]
@@ -162,7 +176,36 @@ async fn z122_categorize_creates_one_draft_for_r_preserves_edit_on_replay_and_is
     assert_eq!(command_ability(CATEGORIZE), Some("bank.statement.post"));
     assert_ne!(command_ability(TRANSACTIONS), Some("bank.statement.post"));
 
-    let (mut conn, ctx_a, ctx_b, r_id, u_id) = setup().await?;
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("draft_link.sqlite");
+    let (ctx_a, ctx_auditor, ctx_b, r_id, u_id) = setup(&db_path).await?;
+    let mut conn = open_wal(&db_path)?;
+
+    // Read-only role (external_auditor) gets real 403 on categorize, yet can read transactions.
+    {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let err = categorize(
+            &mut SqlTx(&tx),
+            &ctx_auditor,
+            &json!({"txId": r_id}).to_string(),
+            90,
+        )
+        .await
+        .expect_err("read-only role must receive 403 on categorize");
+        assert_eq!(err.status, 403);
+        let history = rows::load(
+            &mut SqlTx(&tx),
+            &ctx_auditor,
+            "",
+            vec![ctx_auditor.org_id.as_str().into()],
+        )
+        .await?;
+        assert_eq!(
+            history.len(),
+            2,
+            "read-only role keeps access to statement history"
+        );
+    }
 
     // Cross-org call must fail without creating any draft.
     {
@@ -178,7 +221,7 @@ async fn z122_categorize_creates_one_draft_for_r_preserves_edit_on_replay_and_is
         assert_eq!(err.status, 422);
     }
 
-    // Create draft for R; verify single DRAFT row, no posting, no bank order, no U link.
+    // Create draft for R; verify single DRAFT row, revision 1, no posting, no bank order, no U link.
     let first: Value = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let raw = categorize(
@@ -197,6 +240,9 @@ async fn z122_categorize_creates_one_draft_for_r_preserves_edit_on_replay_and_is
         .to_owned();
     assert_eq!(first["draft"]["statementTxId"], r_id);
     assert_eq!(first["draft"]["accountCode"], "60.01");
+    assert_eq!(first["revision"], 1);
+    assert_eq!(first["status"], "DRAFT");
+    assert_eq!(first["replayed"], false);
 
     let count_for = |conn: &Connection, fp: &str| -> Result<i64, Err> {
         Ok(conn.query_row(
@@ -226,7 +272,10 @@ async fn z122_categorize_creates_one_draft_for_r_preserves_edit_on_replay_and_is
         params![edited.to_string(), ctx_a.org_id.as_str(), draft_id],
     )?;
 
-    // Replay categorize after lost reply: returns the exact same draftId and preserves edited article!
+    // Restart WAL DB and measure recovery time in seconds on replay.
+    drop(conn);
+    let t0 = Instant::now();
+    let mut conn = open_wal(&db_path)?;
     let replay: Value = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let raw = categorize(
@@ -239,10 +288,74 @@ async fn z122_categorize_creates_one_draft_for_r_preserves_edit_on_replay_and_is
         tx.commit()?;
         serde_json::from_str(&raw)?
     };
+    let recovery_secs = t0.elapsed().as_secs_f64();
+    eprintln!("B30 SQLite categorize recovery_secs={recovery_secs:.6}");
     assert_eq!(replay["aggregateId"], draft_id);
     assert_eq!(replay["draft"]["accountCode"], "76.09");
+    assert_eq!(replay["revision"], 2);
+    assert_eq!(replay["status"], "DRAFT");
+    assert_eq!(replay["replayed"], true);
     assert_eq!(count_for(&conn, &r_id)?, 1);
     assert_eq!(count_for(&conn, &u_id)?, 0);
+
+    // Competing proposal from a second session exposes current revision + field-level diff without overwriting.
+    let competing: Value = {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw = categorize(
+            &mut SqlTx(&tx),
+            &ctx_a,
+            &json!({"txId": r_id, "proposedAccountCode": "91.02"}).to_string(),
+            102,
+        )
+        .await?;
+        tx.commit()?;
+        serde_json::from_str(&raw)?
+    };
+    assert_eq!(competing["aggregateId"], draft_id);
+    assert_eq!(competing["revision"], 2);
+    assert_eq!(competing["status"], "DRAFT");
+    assert_eq!(competing["replayed"], true);
+    assert_eq!(competing["draft"]["accountCode"], "76.09");
+    assert_eq!(
+        competing["differences"],
+        json!([{"field": "accountCode", "existing": "76.09", "proposed": "91.02"}])
+    );
+
+    // Closed period in fin_period_lock blocks both new draft creation (U) and competing proposals (R).
+    conn.execute(
+        "INSERT INTO fin_period_lock(org_id,book_code,period_id,lock_status,lock_epoch,updated_by,updated_at)
+         VALUES(?1,'RSBU','2026-12','HARD_CLOSED',1,'cfo',103)",
+        params![ctx_a.org_id.as_str()],
+    )?;
+    {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let err_new = categorize(
+            &mut SqlTx(&tx),
+            &ctx_a,
+            &json!({"txId": u_id}).to_string(),
+            104,
+        )
+        .await
+        .expect_err("closed period must block new draft creation");
+        assert_eq!(
+            (err_new.status, err_new.code.as_str()),
+            (409, "aifina.ledger.period_closed")
+        );
+        let err_diff = categorize(
+            &mut SqlTx(&tx),
+            &ctx_a,
+            &json!({"txId": r_id, "proposedAccountCode": "91.02"}).to_string(),
+            105,
+        )
+        .await
+        .expect_err("closed period must block competing proposal on existing draft");
+        assert_eq!(
+            (err_diff.status, err_diff.code.as_str()),
+            (409, "aifina.ledger.period_closed")
+        );
+    }
+    assert_eq!(count_for(&conn, &u_id)?, 0);
+    assert_eq!(count_for(&conn, &r_id)?, 1);
 
     // Out-of-band duplicate draft for R must fail closed with 409 instead of silently picking one.
     conn.execute(
@@ -254,7 +367,7 @@ async fn z122_categorize_creates_one_draft_for_r_preserves_edit_on_replay_and_is
         &mut SqlTx(&tx),
         &ctx_a,
         &json!({"txId": r_id}).to_string(),
-        103,
+        106,
     )
     .await
     .expect_err("ambiguous duplicate draft link must fail closed");

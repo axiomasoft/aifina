@@ -174,3 +174,7 @@ pub(super) async fn command(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "treasury_requests_tests.rs"]
+mod tests;

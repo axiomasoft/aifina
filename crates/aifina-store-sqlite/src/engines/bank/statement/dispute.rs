@@ -124,7 +124,7 @@ fn denied(detail: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code("aifina.authz.access_denied", detail.into()).with_status(403)
 }
 
-fn require_ability(
+pub(super) fn require_ability(
     ctx: &TenantCtx,
     ability: &str,
     require_human: bool,
@@ -150,7 +150,7 @@ fn require_ability(
     Ok(())
 }
 
-async fn check_period_open(
+pub(super) async fn check_period_open(
     db: &mut impl TaxStorePort,
     org: &str,
     booking_date: aifina_core::BusinessDate,
