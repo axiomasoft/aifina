@@ -271,6 +271,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   void _revokeAdmission(String message, {Object? failure}) {
     _session.revokeAdmission();
+    if (widget.api is HttpPersonaTransport) {
+      (widget.api as HttpPersonaTransport).resetSupplierMatchCapability();
+    }
     ++queueEpoch;
     ++searchEpoch;
     loading = false;

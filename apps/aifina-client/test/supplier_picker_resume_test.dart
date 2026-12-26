@@ -906,4 +906,251 @@ void main() {
     expect(find.byKey(const ValueKey('supplier_picker_panel')), findsNothing);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets('C04 single-instance cloud path: main.dart constructor negotiates capability fail-closed, runs F02a matchOnly, resets on downgrade/role/legacy/403', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    var serverMode = 'legacy';
+    var partyPostCount = 0;
+    final recordedMatchBodies = <PersonaJson>[];
+    final httpHost = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:1'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        final path = uri.path;
+        if (path == '/api/v1/ui/shell') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _orgA,
+              'active': null,
+              'destinations': <Object?>[],
+              if (serverMode == 'f02a_shell' ||
+                  serverMode == 'f02a_legacy_party' ||
+                  serverMode == 'f02a_reconcile_403')
+                'capabilities': <String, Object?>{'supplierMatch': true},
+            },
+          );
+        }
+        if (path == '/api/v1/ui/screens/studio.chief_workbench') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              ..._emptyPage(_orgA),
+              if (serverMode == 'f02a_page_only')
+                'capabilities': <String, Object?>{'supplierMatch': true},
+              if (serverMode == 'page_revoke')
+                'capabilities': <String, Object?>{'supplierMatch': false},
+            },
+          );
+        }
+        if (path == '/api/v1/personas/activate') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{'ok': true},
+          );
+        }
+        if (path.startsWith('/api/v1/actions/') && path.endsWith('/result')) {
+          return (
+            statusCode: 404,
+            body: <String, Object?>{
+              'type': 'urn:aifina:problem:not_found',
+              'code': 'aifina.action.not_found',
+              'status': 404,
+              'title': 'Not found',
+              'detail': 'no receipt',
+            },
+          );
+        }
+        if (path == '/api/v1/org/parties') {
+          partyPostCount++;
+          final body = bodyJson == null
+              ? <String, Object?>{}
+              : jsonDecode(bodyJson) as PersonaJson;
+          final isMatchOnly = body['matchOnly'] == true;
+          if (isMatchOnly) {
+            recordedMatchBodies.add(body);
+            if (serverMode == 'f02a_legacy_party') {
+              return (
+                statusCode: 201,
+                body: <String, Object?>{
+                  'data': <String, Object?>{
+                    'partyId': _lateId,
+                    'name': 'Случайный дубль',
+                  },
+                },
+              );
+            }
+            if (serverMode == 'f02a_reconcile_403') {
+              return (
+                statusCode: 403,
+                body: <String, Object?>{
+                  'type': 'urn:aifina:problem:auth:denied',
+                  'code': 'aifina.auth.permission_denied',
+                  'status': 403,
+                  'title': 'Forbidden',
+                  'detail': _secretLeak,
+                  'traceId': 'req-rec-403-single',
+                },
+              );
+            }
+            return (
+              statusCode: 200,
+              body: <String, Object?>{
+                'data': <String, Object?>{
+                  'matches': <Object?>[
+                    <String, Object?>{
+                      'partyId': _winnerId,
+                      'kind': 'org',
+                      'name': 'ООО «Кандидат F02a»',
+                      'matchReason': 'normalized_name',
+                    },
+                  ],
+                  'duplicateFound': true,
+                  'created': false,
+                },
+              },
+            );
+          }
+          // Write call in reconcile-403 step simulates lost response.
+          throw const SocketException('lost');
+        }
+        throw StateError('Unexpected request: $method $path');
+      },
+    );
+
+    // Constructed identically to main.dart:169 (no supportsSupplierMatch override).
+    final api = HttpPersonaTransport(httpHost);
+
+    Future<void> mountWithPage(PersonaJson page, String keyTag) async {
+      await t.pumpWidget(
+        _wrap(
+          DetailSplitDocWorkbench(
+            key: ValueKey('c04_single_$keyTag'),
+            page: page,
+            api: api,
+            orgId: _orgA,
+            active: true,
+            bookmark: (_) {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    // 1. Legacy server (no capabilities on shell or page) -> disabled, 0 POSTs.
+    await api.load('studio.shell');
+    final legacyPage = await api.load('studio.chief_workbench');
+    expect(api.hasConfirmedSupplierMatch, isFalse);
+    await mountWithPage(legacyPage, 'legacy_1');
+    await _tap(t, 'chief_create_receipt_btn');
+    final disabledBtn = t.widget<AfButton>(find.byKey(const ValueKey('chief_pick_supplier_btn')));
+    expect(disabledBtn.onPressed, isNull);
+    expect(find.byKey(const ValueKey('chief_supplier_unavailable_note')), findsOneWidget);
+    await expectLater(
+      api.upsertSupplierParty(
+        {'orgId': _orgA, 'kind': 'org', 'name': 'ООО «Кандидат»', 'matchOnly': true},
+        idempotencyKey: 'idem_pm_01J00000000000000000000101',
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 501)),
+    );
+    expect(partyPostCount, 0);
+
+    // 2. Same instance on F02a server (shell confirms, page omits capabilities) -> enabled & returns candidates.
+    serverMode = 'f02a_shell';
+    await api.load('studio.shell');
+    final f02aPage = await api.load('studio.chief_workbench');
+    expect(api.hasConfirmedSupplierMatch, isTrue);
+    await mountWithPage(f02aPage, 'f02a_shell');
+    await _tap(t, 'chief_create_receipt_btn');
+    await _tap(t, 'chief_pick_supplier_btn');
+    await t.enterText(find.byKey(const ValueKey('supplier_search_input')), 'ООО «Кандидат F02a»');
+    await _tap(t, 'supplier_match_btn');
+    expect(partyPostCount, 1);
+    expect(recordedMatchBodies.last['matchOnly'], isTrue);
+    expect(find.byKey(const ValueKey('supplier_candidate_$_winnerId')), findsOneWidget);
+
+    // 3. Page explicitly revoking capability resets the shared state immediately.
+    serverMode = 'page_revoke';
+    final revokedPage = await api.load('studio.chief_workbench');
+    expect(api.hasConfirmedSupplierMatch, isFalse);
+    expect(supplierMatchingUnavailableReason(api, page: revokedPage), isNotNull);
+
+    // 4. Page-only confirmation (without shell) updates BOTH UI and transport consistently.
+    serverMode = 'f02a_page_only';
+    final pageOnlyConfirm = await api.load('studio.chief_workbench');
+    expect(api.hasConfirmedSupplierMatch, isTrue);
+    expect(supplierMatchingUnavailableReason(api, page: pageOnlyConfirm), isNull);
+    final pageOnlyResp = await api.upsertSupplierParty(
+      {'orgId': _orgA, 'kind': 'org', 'name': 'ООО «Кандидат F02a»', 'matchOnly': true},
+      idempotencyKey: 'idem_pm_01J00000000000000000000102',
+    );
+    expect(parseSupplierMatchResponseStrict(pageOnlyResp).single.partyId, _winnerId);
+    expect(partyPostCount, 2);
+
+    // 5. Downgrade back to legacy shell unconditionally resets capability -> 0 extra POSTs.
+    serverMode = 'legacy';
+    await api.load('studio.shell');
+    expect(api.hasConfirmedSupplierMatch, isFalse);
+    await expectLater(
+      api.upsertSupplierParty(
+        {'orgId': _orgA, 'kind': 'org', 'name': 'ООО «Кандидат»', 'matchOnly': true},
+        idempotencyKey: 'idem_pm_01J00000000000000000000103',
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 501)),
+    );
+    expect(partyPostCount, 2);
+
+    // 6. Role switch clears negotiated capability before shell reload.
+    serverMode = 'f02a_shell';
+    await api.load('studio.shell');
+    expect(api.hasConfirmedSupplierMatch, isTrue);
+    await api.activate('owner');
+    expect(api.hasConfirmedSupplierMatch, isFalse);
+
+    // 7. Legacy 201 reply on matchOnly throws 501 and downgrades capability (0 follow-up POSTs).
+    serverMode = 'f02a_legacy_party';
+    await api.load('studio.shell');
+    expect(api.hasConfirmedSupplierMatch, isTrue);
+    await expectLater(
+      api.upsertSupplierParty(
+        {'orgId': _orgA, 'kind': 'org', 'name': 'ООО «Кандидат»', 'matchOnly': true},
+        idempotencyKey: 'idem_pm_01J00000000000000000000104',
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 501)),
+    );
+    expect(partyPostCount, 3);
+    expect(api.hasConfirmedSupplierMatch, isFalse);
+    await expectLater(
+      api.upsertSupplierParty(
+        {'orgId': _orgA, 'kind': 'org', 'name': 'ООО «Кандидат»', 'matchOnly': true},
+        idempotencyKey: 'idem_pm_01J00000000000000000000105',
+      ),
+      throwsA(isA<ProblemDetails>().having((p) => p.status, 'status', 501)),
+    );
+    expect(partyPostCount, 3);
+
+    // 8. 403 during reconcile clears capability, closes picker, hides secret, shows supportRef.
+    serverMode = 'f02a_reconcile_403';
+    await api.load('studio.shell');
+    final recPage = await api.load('studio.chief_workbench');
+    expect(api.hasConfirmedSupplierMatch, isTrue);
+    await mountWithPage(recPage, 'reconcile_403');
+    await _tap(t, 'chief_create_receipt_btn');
+    await _tap(t, 'chief_pick_supplier_btn');
+    await t.enterText(find.byKey(const ValueKey('supplier_search_input')), 'ООО «Сверка»');
+    await _tap(t, 'supplier_create_btn');
+    await _tap(t, 'supplier_reconcile_btn');
+    expect(api.hasConfirmedSupplierMatch, isFalse);
+    expect(find.byKey(const ValueKey('chief_error_banner')), findsOneWidget);
+    expect(find.textContaining('req-rec-403-single'), findsWidgets);
+    expect(find.textContaining(_secretLeak), findsNothing);
+    expect(find.byKey(const ValueKey('supplier_picker_panel')), findsNothing);
+    expect(t.takeException(), isNull);
+  });
 }

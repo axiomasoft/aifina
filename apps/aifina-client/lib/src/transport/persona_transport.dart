@@ -24,12 +24,17 @@ bool _pageConfirmsSupplierMatch(PersonaJson? page) {
 
 /// Returns a user-facing reason when read-only supplier matching (`matchOnly`)
 /// is unavailable on [api], preventing blind writes to incompatible routes.
+///
+/// For [HttpPersonaTransport], both the UI gate and `upsertSupplierParty` read
+/// the single fail-closed authority [HttpPersonaTransport.hasConfirmedSupplierMatch],
+/// populated from `ui/shell` / `ui/screens/...` `capabilities.supplierMatch === true`
+/// (or an explicit constructor override).
 String? supplierMatchingUnavailableReason(PersonaTransport api, {PersonaJson? page}) {
   if (api is NativePersonaTransport) {
     return 'Подбор и проверка дублей поставщика пока недоступны в автономном (native) режиме — используйте онлайн-подключение.';
   }
   if (api is HttpPersonaTransport) {
-    if (api.supportsSupplierMatch == true || _pageConfirmsSupplierMatch(page)) {
+    if (api.hasConfirmedSupplierMatch) {
       return null;
     }
     return 'Сервер не подтвердил поддержку безопасного поиска поставщиков (matchOnly).';
@@ -179,28 +184,74 @@ class HttpPersonaTransport
   HttpPersonaTransport(this.host, {this.supportsSupplierMatch});
   final HttpWsTransport host;
 
-  /// Explicit capability flag confirming the server implements read-only
-  /// `matchOnly: true` on `POST /api/v1/org/parties` (`F02a`). When null/false,
-  /// `matchOnly` requests fail closed without sending a POST to legacy writers.
+  /// Explicit capability override confirming whether the server implements
+  /// read-only `matchOnly: true` on `POST /api/v1/org/parties` (`F02a`).
+  /// When `null` (the default used by `main.dart`), capability starts
+  /// fail-closed (`false`) and is negotiated dynamically from `ui/shell` and
+  /// `ui/screens/...` responses carrying `capabilities.supplierMatch === true`.
   final bool? supportsSupplierMatch;
+  bool _supplierMatchCapabilityConfirmed = false;
+
+  /// Single source of truth for whether read-only `matchOnly` requests are
+  /// permitted on this transport instance, shared by UI gating and transport
+  /// enforcement.
+  bool get hasConfirmedSupplierMatch =>
+      supportsSupplierMatch == true ||
+      (supportsSupplierMatch != false && _supplierMatchCapabilityConfirmed);
+
+  /// Clears any negotiated `supplierMatch` capability confirmation (fail-closed).
+  void resetSupplierMatchCapability() {
+    _supplierMatchCapabilityConfirmed = false;
+  }
+
+  void _updateSupplierMatchCapability(
+    PersonaJson payload, {
+    required bool resetIfMissing,
+  }) {
+    if (payload.containsKey('capabilities')) {
+      _supplierMatchCapabilityConfirmed = _pageConfirmsSupplierMatch(payload);
+    } else if (resetIfMissing) {
+      _supplierMatchCapabilityConfirmed = false;
+    }
+  }
+
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
-    final reply = await host._sendJson(
-      method: body == null ? 'GET' : 'POST',
-      path: '/api/v1/$path',
-      bodyJson: body == null ? null : _formJson(body),
-      extraHeaders: {if (key != null) 'Idempotency-Key': key},
-    );
-    return reply.body;
+    try {
+      final reply = await host._sendJson(
+        method: body == null ? 'GET' : 'POST',
+        path: '/api/v1/$path',
+        bodyJson: body == null ? null : _formJson(body),
+        extraHeaders: {if (key != null) 'Idempotency-Key': key},
+      );
+      return reply.body;
+    } on ProblemDetails catch (e) {
+      if (e.status == 401 || e.status == 403) {
+        resetSupplierMatchCapability();
+      }
+      rethrow;
+    }
   }
 
   @override
-  Future<PersonaJson> load(String screen, [String term = '']) => switch (screen) {
-    'studio.shell' => request('ui/shell'),
-    'studio.palette' => request('ui/command-palette/search', body: {'query': term}),
-    _ => request('ui/screens/${Uri.encodeComponent(screen)}?after=${Uri.encodeQueryComponent(term)}'),
-  };
+  Future<PersonaJson> load(String screen, [String term = '']) async {
+    if (screen == 'studio.shell') {
+      final body = await request('ui/shell');
+      _updateSupplierMatchCapability(body, resetIfMissing: true);
+      return body;
+    }
+    if (screen == 'studio.palette') {
+      return request('ui/command-palette/search', body: {'query': term});
+    }
+    final body = await request(
+      'ui/screens/${Uri.encodeComponent(screen)}?after=${Uri.encodeQueryComponent(term)}',
+    );
+    _updateSupplierMatchCapability(body, resetIfMissing: false);
+    return body;
+  }
+
   @override
   Future<void> activate(String role) async {
+    resetSupplierMatchCapability();
     await request(
       'personas/activate',
       body: {'targetPersona': role},
@@ -224,23 +275,32 @@ class HttpPersonaTransport
   @override
   Future<PersonaJson> upsertSupplierParty(PersonaJson payload, {required String idempotencyKey}) async {
     final isMatchOnly = payload['matchOnly'] == true;
-    if (isMatchOnly && supportsSupplierMatch != true) {
+    if (isMatchOnly && !hasConfirmedSupplierMatch) {
       throw _supplierMatchUnsupportedProblem(
         'Server capability for read-only supplier matching is not confirmed; POST /api/v1/org/parties was not sent.',
       );
     }
-    final reply = await host._sendJson(
-      method: 'POST',
-      path: '/api/v1/org/parties',
-      bodyJson: _formJson(payload),
-      extraHeaders: {'Idempotency-Key': idempotencyKey},
-    );
+    final ({int statusCode, Map<String, Object?> body}) reply;
+    try {
+      reply = await host._sendJson(
+        method: 'POST',
+        path: '/api/v1/org/parties',
+        bodyJson: _formJson(payload),
+        extraHeaders: {'Idempotency-Key': idempotencyKey},
+      );
+    } on ProblemDetails catch (e) {
+      if (e.status == 401 || e.status == 403) {
+        resetSupplierMatchCapability();
+      }
+      rethrow;
+    }
     if (isMatchOnly) {
       final rawData = reply.body['data'];
       final data = rawData is PersonaJson ? rawData : reply.body;
       if (reply.statusCode != 200 ||
           data['matches'] is! List<Object?> ||
           data['created'] != false) {
+        resetSupplierMatchCapability();
         throw _supplierMatchUnsupportedProblem(
           'Unexpected response from /api/v1/org/parties for matchOnly request (status ${reply.statusCode}).',
         );
