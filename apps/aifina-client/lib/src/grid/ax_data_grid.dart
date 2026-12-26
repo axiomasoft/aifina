@@ -47,6 +47,17 @@ typedef _Heading = ({String label, int depth});
 
 class _GridState extends State<AxDataGrid> {
   late final source = AxWindowedGridSource(widget.fetch);
+  static const _filterFieldKeys = <String>[
+    'accountId',
+    'bookCode',
+    'currency',
+    'start',
+    'end',
+  ];
+  late final Map<String, TextEditingController> _filterControllers = {
+    for (final k in _filterFieldKeys)
+      k: TextEditingController(text: initial(k) ?? ''),
+  };
   final filters = <String, String>{};
   final focus = FocusNode(debugLabel: "Grid");
   final vertical = ScrollController();
@@ -78,10 +89,16 @@ class _GridState extends State<AxDataGrid> {
   bool _isResetting = false;
   int _editorToken = 0;
   int _editorCommittedToken = -1;
+  int _savedEditorGen = 0;
+  int _recalcSeq = 0;
+  bool _recalcInFlight = false;
+  String? _recalcClientOpId;
+  String? _scopeOrgId;
   String? _selectedRowId;
   String? _selectedColKey;
   Json? _baselineFilters;
   bool _filterActive = false;
+  int? _locateNextWindow;
   String? _pickerPath;
   String? _pickerRowId;
   String? _pickerColKey;
@@ -274,7 +291,7 @@ class _GridState extends State<AxDataGrid> {
     );
     if (!mounted || session != edits) return;
     if (res.status == GridPasteOutcomeStatus.applied) {
-      source.clearEditor();
+      _clearEditorState();
       setState(() {
         if (closeEditorOnSuccess) {
           editor = null;
@@ -350,12 +367,76 @@ class _GridState extends State<AxDataGrid> {
     );
   }
 
+  String _scopeKey(String? orgId, Json f) => [
+    orgId ?? '',
+    f['accountId'] ?? '',
+    f['bookCode'] ?? '',
+    f['currency'] ?? '',
+  ].join('|');
+
+  Json _cloneFilters(Json raw) {
+    final wire = wireGridFilters(raw);
+    if (wire['period'] is Map) {
+      wire['period'] = Map<String, Object?>.of(
+        (wire['period'] as Map).cast<String, Object?>(),
+      );
+    }
+    return wire;
+  }
+
+  void _syncFilterControllers(Json sourceFilters) {
+    final period = sourceFilters['period'] as Map?;
+    for (final k in _filterFieldKeys) {
+      final Object? raw =
+          (k == 'start' || k == 'end') ? (period?[k]) : sourceFilters[k];
+      final text = raw is String ? raw : '';
+      filters[k] = text;
+      final ctrl = _filterControllers[k];
+      if (ctrl != null && ctrl.text != text) {
+        ctrl.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      }
+    }
+  }
+
+  void _saveEditorState(GridSavedEditor next) {
+    _savedEditorGen++;
+    source.saveEditor(next);
+    edits.savedEditor = next;
+    edits.selectedRowId = next.rowId;
+    edits.selectedColKey = next.column;
+    edits.savedEditorScope = _scopeKey(_scopeOrgId, source.filters);
+    edits.locateNextWindow = _locateNextWindow;
+  }
+
+  void _clearEditorState() {
+    _savedEditorGen++;
+    _locateNextWindow = null;
+    source.clearEditor();
+    edits.savedEditor = null;
+    edits.locateNextWindow = null;
+  }
+
+  void _clearContextState() {
+    _savedEditorGen++;
+    _locateNextWindow = null;
+    source.clearContext();
+    edits.savedEditor = null;
+    edits.selectedRowId = null;
+    edits.selectedColKey = null;
+    edits.savedEditorScope = null;
+    edits.locateNextWindow = null;
+  }
+
   void _syncSelection(List<Object> rows) {
     if (row >= 0 && row < rows.length) {
       final id = rowId(rows[row]);
       if (id != null) {
         _selectedRowId = id;
         source.selectedRowId = id;
+        edits.selectedRowId = id;
       }
     }
     if (col >= 0 && col < widget.columns.length) {
@@ -363,6 +444,7 @@ class _GridState extends State<AxDataGrid> {
       if (colKey != null) {
         _selectedColKey = colKey;
         source.selectedColKey = colKey;
+        edits.selectedColKey = colKey;
       }
     }
   }
@@ -371,7 +453,7 @@ class _GridState extends State<AxDataGrid> {
     final id = _editorRowId;
     final colKey = _editorColKey;
     if (editor == null || id == null || colKey == null) return;
-    source.saveEditor(
+    _saveEditorState(
       GridSavedEditor(
         rowId: id,
         column: colKey,
@@ -406,7 +488,7 @@ class _GridState extends State<AxDataGrid> {
   void _cancelActiveEditor({bool moveFocus = true}) {
     if (editor == null) return;
     _editorCommittedToken = _editorToken;
-    source.clearEditor();
+    _clearEditorState();
     setState(() {
       editor = null;
       _editorRowId = null;
@@ -476,7 +558,7 @@ class _GridState extends State<AxDataGrid> {
           .where((o) => o.value == trimmed || o.label == trimmed)
           .firstOrNull;
       if (matched != null && targetRowId != null) {
-        source.clearEditor();
+        _clearEditorState();
         editor = null;
         _editorRowId = null;
         _editorColKey = null;
@@ -520,7 +602,7 @@ class _GridState extends State<AxDataGrid> {
     _editorBaseRevision = null;
     _editorDirty = false;
     edits.focusAnchor = null;
-    if (wasDirty) source.clearEditor();
+    if (wasDirty) _clearEditorState();
     focus.requestFocus();
     if (located == null) {
       warning = 'Строка ${targetRowId ?? '—'} не найдена. Перечитайте ячейку по ключу.';
@@ -873,7 +955,25 @@ class _GridState extends State<AxDataGrid> {
     super.initState();
     _editorFocus.addListener(_onEditorFocusChange);
     final initial = widget.initialFilters;
-    if (initial != null) reset(initial);
+    _scopeOrgId = initial?['orgId'] as String?;
+    final restored = edits.savedEditor;
+    final initialMatchesScope = initial == null ||
+        edits.savedEditorScope == null ||
+        edits.savedEditorScope == _scopeKey(_scopeOrgId, initial);
+    if (restored != null && initialMatchesScope) {
+      source.saveEditor(restored);
+      _selectedRowId = edits.selectedRowId ?? restored.rowId;
+      _selectedColKey = edits.selectedColKey ?? restored.column;
+      _locateNextWindow = edits.locateNextWindow;
+    } else if (edits.selectedRowId != null && initialMatchesScope) {
+      _selectedRowId = edits.selectedRowId;
+      _selectedColKey = edits.selectedColKey;
+      source.selectedRowId = _selectedRowId;
+      source.selectedColKey = _selectedColKey;
+    }
+    if (initial != null) {
+      reset(initial, preserveEditor: restored != null && initialMatchesScope);
+    }
   }
 
   @override
@@ -883,6 +983,10 @@ class _GridState extends State<AxDataGrid> {
     _filterBarFocus.dispose();
     _pickerCloseFocus.dispose();
     _pickerFirstOptionFocus.dispose();
+    for (final ctrl in _filterControllers.values) {
+      ctrl.dispose();
+    }
+    _filterControllers.clear();
     focus.dispose();
     correctionFocus.dispose();
     retryFocus.dispose();
@@ -925,7 +1029,8 @@ class _GridState extends State<AxDataGrid> {
           watermark != null &&
           source.previousWatermark != watermark;
       if (versionChanged || snapshotAdvanced) {
-        source.saveEditor(
+        _locateNextWindow = null;
+        _saveEditorState(
           saved.copyWith(
             reason: GridRowAbsenceReason.none,
             serverRevision: actualRev,
@@ -939,7 +1044,8 @@ class _GridState extends State<AxDataGrid> {
         );
       } else {
         final target = path(entry, located.col);
-        source.saveEditor(
+        _locateNextWindow = null;
+        _saveEditorState(
           saved.copyWith(
             reason: GridRowAbsenceReason.none,
             serverRevision: actualRev,
@@ -964,24 +1070,40 @@ class _GridState extends State<AxDataGrid> {
       }
       return;
     }
-    if (_filterActive) {
-      source.saveEditor(
+    if (nextCursor == null && windowIndex == 0) {
+      _locateNextWindow = null;
+      if (_filterActive) {
+        _saveEditorState(
+          saved.copyWith(
+            reason: GridRowAbsenceReason.hiddenByFilter,
+            clearServerValue: true,
+            clearServerRevision: true,
+            needsRecalculation: false,
+            message: 'Строка ${saved.rowId} скрыта фильтром. Ввод «${saved.draft}» сохранён.',
+          ),
+        );
+      } else {
+        _saveEditorState(
+          saved.copyWith(
+            reason: GridRowAbsenceReason.deleted,
+            clearServerValue: true,
+            clearServerRevision: true,
+            needsRecalculation: true,
+            message: 'Строка ${saved.rowId} отсутствует в выборке (возможно, удалена). Ввод сохранён; запись в соседнюю строку запрещена.',
+          ),
+        );
+      }
+    } else if (nextCursor != null && windowIndex == 0 && !saved.isSearchIncomplete) {
+      _locateNextWindow = windowIndex + 1;
+      _saveEditorState(
         saved.copyWith(
-          reason: GridRowAbsenceReason.hiddenByFilter,
-          clearServerValue: true,
-          clearServerRevision: true,
-          needsRecalculation: false,
-          message: 'Строка ${saved.rowId} скрыта фильтром. Ввод «${saved.draft}» сохранён.',
-        ),
-      );
-    } else if (nextCursor == null && windowIndex == 0) {
-      source.saveEditor(
-        saved.copyWith(
-          reason: GridRowAbsenceReason.deleted,
+          reason: GridRowAbsenceReason.searchIncomplete,
           clearServerValue: true,
           clearServerRevision: true,
           needsRecalculation: true,
-          message: 'Строка ${saved.rowId} отсутствует в выборке (возможно, удалена). Ввод сохранён; запись в соседнюю строку запрещена.',
+          message: _filterActive
+              ? 'Строка ${saved.rowId} не найдена в первом окне. Ввод «${saved.draft}» сохранён — продолжите поиск или снимите фильтр.'
+              : 'Строка ${saved.rowId} не найдена в первом окне. Ввод «${saved.draft}» сохранён — продолжите поиск по курсору.',
         ),
       );
     }
@@ -990,33 +1112,49 @@ class _GridState extends State<AxDataGrid> {
   Future<void> _clearFilterAndRestore() async {
     final base = _baselineFilters ?? widget.initialFilters;
     if (base == null) return;
-    final savedId = source.savedEditor?.rowId ?? _selectedRowId;
+    final cleanBase = _cloneFilters(base);
+    final savedId = source.savedEditor?.rowId ?? edits.savedEditor?.rowId ?? _selectedRowId;
     setState(() {
-      reset(base, preserveEditor: true, clearFilterFlag: true);
+      _syncFilterControllers(cleanBase);
+      reset(cleanBase, preserveEditor: true, clearFilterFlag: true);
     });
     if (savedId != null) {
       await _locateSavedRow(refreshSnapshot: false, targetId: savedId);
     }
   }
 
-  Future<void> _locateSavedRow({bool refreshSnapshot = false, String? targetId}) async {
+  Future<void> _locateSavedRow({
+    bool refreshSnapshot = false,
+    String? targetId,
+    int startWindowIndex = 0,
+  }) async {
     final saved = source.savedEditor;
     final rowKey = targetId ?? saved?.rowId ?? _selectedRowId;
     if (rowKey == null || _forbidden) return;
+    final session = edits;
     if (refreshSnapshot) {
       setState(() {
         reset(source.filters, preserveEditor: true);
       });
     }
+    final requestEpoch = source.epoch;
     try {
       final result = await source.locateRowByKey(
         rowKey,
         column: saved?.column ?? _selectedColKey,
+        startWindowIndex: refreshSnapshot ? 0 : startWindowIndex,
         expectedRevision: saved?.baseRevision,
         filtered: _filterActive,
         snapshotChanged: refreshSnapshot,
       );
-      if (!mounted) return;
+      if (!mounted || !identical(edits, session) || source.epoch != requestEpoch) {
+        return;
+      }
+      _locateNextWindow = result.exhausted ? null : result.nextWindowIndex;
+      if (source.savedEditor != null) {
+        edits.savedEditor = source.savedEditor;
+        edits.locateNextWindow = _locateNextWindow;
+      }
       if (result.found && result.windowIndex != null) {
         final winIdx = result.windowIndex!;
         setState(() {
@@ -1030,17 +1168,18 @@ class _GridState extends State<AxDataGrid> {
         });
       }
     } catch (error) {
+      if (!mounted || !identical(edits, session) || source.epoch != requestEpoch) {
+        return;
+      }
       final ex = GridEditException.fromObject(error);
       if (ex.status == 403 || ex.status == 401) {
         edits.clearServerValuesForForbidden();
-        source.clearContext();
-        if (mounted) {
-          setState(() {
-            _forbidden = true;
-            warning = ex.message;
-          });
-        }
-      } else if (mounted) {
+        _clearContextState();
+        setState(() {
+          _forbidden = true;
+          warning = ex.message;
+        });
+      } else {
         setState(() => warning = ex.message);
       }
     }
@@ -1052,9 +1191,12 @@ class _GridState extends State<AxDataGrid> {
     if (saved == null ||
         ack == null ||
         _forbidden ||
+        _recalcInFlight ||
+        edits.isSubmitting ||
         saved.isDeleted ||
         saved.isHidden ||
-        saved.isSnapshotExpired) {
+        saved.isSnapshotExpired ||
+        saved.isSearchIncomplete) {
       return;
     }
     final colIdx = widget.columns.indexWhere((c) => c['key'] == saved.column);
@@ -1065,38 +1207,66 @@ class _GridState extends State<AxDataGrid> {
       return;
     }
     final targetRev = saved.serverRevision ?? saved.baseRevision;
+    final session = edits;
+    final startEpoch = source.epoch;
+    final startToken = _editorToken;
+    final startSavedGen = _savedEditorGen;
+    final startSaved = saved;
+    final opSeq = ++_recalcSeq;
+    final opId = operationId();
+    _recalcInFlight = true;
+    _recalcClientOpId = opId;
+    setState(() {});
     // Clear the ephemeral editor focus fence so the authoritative recalculated patch updates the cell.
-    if (edits.focusAnchor == '/rows/${saved.rowId}/${saved.column}') {
-      edits.focusAnchor = null;
+    if (session.focusAnchor == '/rows/${saved.rowId}/${saved.column}') {
+      session.focusAnchor = null;
     }
-    final outcome = await edits.paste(
-      ack,
-      [saved.rowId],
-      [saved.column],
-      rawCurrency,
-      saved.draft.replaceAll('\u2212', '-'),
-      validate: !_columnIsLookupOrText(colIdx),
-      expectedRevisions: targetRev != null ? {saved.rowId: targetRev} : null,
-      maxPasteRows: _effectiveMaxPasteRows,
-      pinnedWatermark: _latestWatermark,
-    );
-    if (!mounted) return;
-    if (outcome == GridPasteOutcomeStatus.applied) {
-      source.clearEditor();
-      setState(() {
-        editor = null;
-        _editorRowId = null;
-        _editorColKey = null;
-        _editorDirty = false;
-        draft = '';
-        warning = '';
-      });
-      focus.requestFocus();
-    } else {
-      setState(() {
-        _forbidden = outcome == GridPasteOutcomeStatus.forbidden;
-        warning = edits.pendingPaste?.errorSummary ?? '';
-      });
+    try {
+      final outcome = await session.paste(
+        ack,
+        [saved.rowId],
+        [saved.column],
+        rawCurrency,
+        saved.draft.replaceAll('\u2212', '-'),
+        clientOpId: opId,
+        validate: !_columnIsLookupOrText(colIdx),
+        expectedRevisions: targetRev != null ? {saved.rowId: targetRev} : null,
+        maxPasteRows: _effectiveMaxPasteRows,
+        pinnedWatermark: _latestWatermark,
+      );
+      final sameContext = mounted &&
+          identical(edits, session) &&
+          source.epoch == startEpoch;
+      final sameEditor = sameContext &&
+          _editorToken == startToken &&
+          _savedEditorGen == startSavedGen &&
+          identical(source.savedEditor, startSaved);
+      if (!sameContext) return;
+      if (outcome == GridPasteOutcomeStatus.applied) {
+        if (sameEditor) {
+          _clearEditorState();
+          setState(() {
+            editor = null;
+            _editorRowId = null;
+            _editorColKey = null;
+            _editorDirty = false;
+            draft = '';
+            warning = '';
+          });
+          focus.requestFocus();
+        }
+      } else {
+        setState(() {
+          _forbidden = outcome == GridPasteOutcomeStatus.forbidden;
+          warning = session.pendingPaste?.errorSummary ?? '';
+        });
+      }
+    } finally {
+      if (_recalcSeq == opSeq && _recalcClientOpId == opId) {
+        _recalcInFlight = false;
+        _recalcClientOpId = null;
+        if (mounted) setState(() {});
+      }
     }
   }
 
@@ -1148,10 +1318,11 @@ class _GridState extends State<AxDataGrid> {
       return result;
     } catch (error) {
       if (source.epoch != requestEpoch) return null;
-      if (error is FormatException && error.message.contains('snapshot changed')) {
+      if (isGridSnapshotExpiredError(error)) {
         final saved = source.savedEditor;
         if (saved != null) {
-          source.saveEditor(
+          _locateNextWindow = null;
+          _saveEditorState(
             saved.copyWith(
               reason: GridRowAbsenceReason.snapshotExpired,
               needsRecalculation: true,
@@ -1164,20 +1335,31 @@ class _GridState extends State<AxDataGrid> {
       final ex = GridEditException.fromObject(error);
       if (ex.status == 403 || ex.status == 401) {
         edits.clearServerValuesForForbidden();
-        source.clearContext();
-        if (mounted) _forbidden = true;
+        _clearContextState();
+        if (mounted) {
+          _forbidden = true;
+          warning = ex.message;
+        }
       }
       rethrow;
     }
   }
 
-  void reset(Json filter, {bool preserveEditor = false, bool clearFilterFlag = false}) {
+  void reset(
+    Json filter, {
+    bool preserveEditor = false,
+    bool clearFilterFlag = false,
+    String? orgId,
+  }) {
     final prev = source.filters;
+    final nextOrgId = orgId ??
+        (filter.containsKey('orgId') ? filter['orgId'] as String? : _scopeOrgId);
+    final wireFilter = _cloneFilters(filter);
     final scopeChanged = prev.isNotEmpty &&
-        ((prev['orgId'] ?? '') != (filter['orgId'] ?? '') ||
-            (prev['accountId'] ?? '') != (filter['accountId'] ?? '') ||
-            (prev['bookCode'] ?? '') != (filter['bookCode'] ?? '') ||
-            (prev['currency'] ?? '') != (filter['currency'] ?? ''));
+        ((_scopeOrgId ?? '') != (nextOrgId ?? '') ||
+            (prev['accountId'] ?? '') != (wireFilter['accountId'] ?? '') ||
+            (prev['bookCode'] ?? '') != (wireFilter['bookCode'] ?? '') ||
+            (prev['currency'] ?? '') != (wireFilter['currency'] ?? ''));
     final keepDraft =
         !scopeChanged &&
         (preserveEditor ||
@@ -1185,14 +1367,15 @@ class _GridState extends State<AxDataGrid> {
             source.savedEditor != null);
     _isResetting = true;
     try {
+      _scopeOrgId = nextOrgId;
       if (scopeChanged) {
         if (widget.session == null) {
           edits = GridEditSession();
         } else {
           edits.clearForContextChange();
         }
-        source.clearContext();
-        _baselineFilters = Map<String, Object?>.of(filter);
+        _clearContextState();
+        _baselineFilters = _cloneFilters(wireFilter);
         _filterActive = false;
         _selectedRowId = null;
         _selectedColKey = null;
@@ -1200,13 +1383,14 @@ class _GridState extends State<AxDataGrid> {
         _latestWatermark = null;
       } else if (keepDraft) {
         if (editor != null) _snapshotActiveEditor();
+        _baselineFilters ??= _cloneFilters(wireFilter);
         _filterActive =
-            !clearFilterFlag && _filtersDiffer(filter, _baselineFilters);
+            !clearFilterFlag && _filtersDiffer(wireFilter, _baselineFilters);
       } else {
         if (widget.session == null) edits = GridEditSession();
-        _baselineFilters ??= Map<String, Object?>.of(filter);
+        _baselineFilters ??= _cloneFilters(wireFilter);
         _filterActive =
-            !clearFilterFlag && _filtersDiffer(filter, _baselineFilters);
+            !clearFilterFlag && _filtersDiffer(wireFilter, _baselineFilters);
       }
       editor = null;
       _editorRowId = null;
@@ -1218,9 +1402,15 @@ class _GridState extends State<AxDataGrid> {
       _pickerPath = null;
       _pickerRowId = null;
       _pickerColKey = null;
+      _locateNextWindow = null;
+      edits.locateNextWindow = null;
       warning = '';
       _forbidden = false;
-      source.reset(filter, preserveEditor: keepDraft);
+      source.reset(wireFilter, preserveEditor: keepDraft);
+      if (keepDraft && source.savedEditor != null) {
+        edits.savedEditor = source.savedEditor;
+        edits.savedEditorScope = _scopeKey(_scopeOrgId, wireFilter);
+      }
       collapsed.clear();
       index = row = col = 0;
       page = load(index)..ignore();
@@ -1494,12 +1684,13 @@ class _GridState extends State<AxDataGrid> {
           skipTraversal: true,
           child: Wrap(
           children: [
-            for (final k in ['accountId', 'bookCode', 'currency', 'start', 'end'])
+            for (final k in _filterFieldKeys)
               SizedBox(
                 width: 145,
                 child: AfTextField(
+                  key: ValueKey('grid-filter-$k'),
                   label: k,
-                  initialValue: initial(k),
+                  controller: _filterControllers[k],
                   onChanged: (v) => filters[k] = v,
                 ),
               ),
@@ -1507,8 +1698,6 @@ class _GridState extends State<AxDataGrid> {
               onPressed: () {
                 final initial = widget.initialFilters;
                 final next = <String, Object?>{
-                  if (initial != null && initial.containsKey('orgId'))
-                    'orgId': initial['orgId'],
                   for (final k in ['accountId', 'bookCode', 'currency'])
                     k: filters[k] ?? initial?[k] ?? '',
                   'period': {
@@ -1516,7 +1705,13 @@ class _GridState extends State<AxDataGrid> {
                       k: filters[k] ?? (initial?['period'] as Json?)?[k] ?? '',
                   },
                 };
-                setState(() => reset(next, preserveEditor: true));
+                setState(
+                  () => reset(
+                    next,
+                    preserveEditor: true,
+                    orgId: _scopeOrgId ?? (initial?['orgId'] as String?),
+                  ),
+                );
               },
               child: const Text('Apply filters'),
             ),
@@ -1615,6 +1810,7 @@ class _GridState extends State<AxDataGrid> {
                     (saved.isHidden ||
                         saved.isDeleted ||
                         saved.isSnapshotExpired ||
+                        saved.isSearchIncomplete ||
                         saved.needsRecalculation))
                   Semantics(
                     liveRegion: true,
@@ -1643,18 +1839,33 @@ class _GridState extends State<AxDataGrid> {
                                 : 'Ввод «${saved.draft}» для строки ${saved.rowId} сохранён.',
                             key: const ValueKey('grid-row-status-message'),
                           ),
-                          if (saved.needsRecalculation && !saved.isHidden)
+                          if (saved.needsRecalculation &&
+                              !saved.isHidden &&
+                              !saved.isSearchIncomplete)
                             Text(
                               'Введено: ${saved.draft} · Текущее: ${saved.isDeleted ? 'удалена' : cell(saved.serverValue)}',
                               key: const ValueKey('grid-row-compare'),
                             ),
-                          if (saved.isHidden)
+                          if (saved.isHidden || (saved.isSearchIncomplete && _filterActive))
                             AfButton(
                               key: const ValueKey('grid-clear-filter'),
                               onPressed: _forbidden
                                   ? null
                                   : () => unawaited(_clearFilterAndRestore()),
                               child: const Text('Снять фильтр'),
+                            ),
+                          if (saved.isSearchIncomplete)
+                            AfButton(
+                              key: const ValueKey('grid-continue-locate'),
+                              onPressed: _forbidden
+                                  ? null
+                                  : () => unawaited(
+                                        _locateSavedRow(
+                                          startWindowIndex:
+                                              _locateNextWindow ?? 0,
+                                        ),
+                                      ),
+                              child: const Text('Продолжить поиск'),
                             ),
                           if (saved.isSnapshotExpired)
                             AfButton(
@@ -1678,11 +1889,15 @@ class _GridState extends State<AxDataGrid> {
                               !saved.isDeleted &&
                               !saved.isHidden &&
                               !saved.isSnapshotExpired &&
+                              !saved.isSearchIncomplete &&
                               widget.edit != null) ...[
                             AfButton(
                               key: const ValueKey('grid-keep-draft-recalc'),
-                              primary: !_forbidden,
-                              onPressed: _forbidden
+                              primary: !_forbidden && !_recalcInFlight,
+                              busy: _recalcInFlight,
+                              onPressed: _forbidden ||
+                                      _recalcInFlight ||
+                                      edits.isSubmitting
                                   ? null
                                   : () => unawaited(
                                         _applySavedDraftOnNewVersion(),
@@ -1691,30 +1906,34 @@ class _GridState extends State<AxDataGrid> {
                             ),
                             AfButton(
                               key: const ValueKey('grid-accept-server-row'),
-                              onPressed: () {
-                                source.clearEditor();
-                                setState(() {
-                                  warning = '';
-                                });
-                                focus.requestFocus();
-                              },
+                              onPressed: _recalcInFlight
+                                  ? null
+                                  : () {
+                                      _clearEditorState();
+                                      setState(() {
+                                        warning = '';
+                                      });
+                                      focus.requestFocus();
+                                    },
                               child: const Text('Принять текущее'),
                             ),
                           ],
                           AfButton(
                             key: const ValueKey('grid-discard-draft'),
-                            onPressed: () {
-                              source.clearEditor();
-                              setState(() {
-                                editor = null;
-                                _editorRowId = null;
-                                _editorColKey = null;
-                                _editorDirty = false;
-                                draft = '';
-                                warning = '';
-                              });
-                              focus.requestFocus();
-                            },
+                            onPressed: _recalcInFlight
+                                ? null
+                                : () {
+                                    _clearEditorState();
+                                    setState(() {
+                                      editor = null;
+                                      _editorRowId = null;
+                                      _editorColKey = null;
+                                      _editorDirty = false;
+                                      draft = '';
+                                      warning = '';
+                                    });
+                                    focus.requestFocus();
+                                  },
                             child: const Text('Отменить правку'),
                           ),
                         ],
@@ -1758,7 +1977,7 @@ class _GridState extends State<AxDataGrid> {
                   onKeyEvent: (_, event) => ready ? navigate(event, rows) : KeyEventResult.ignored,
                   child: ready ? table(window, rows) : const SizedBox.shrink(),
                 )),
-                if (snapshot.hasError)
+                if (snapshot.hasError && !_forbidden)
                   AfButton(onPressed: () => move(index), child: Text('Retry: ${snapshot.error}')),
                 Row(
                   children: [

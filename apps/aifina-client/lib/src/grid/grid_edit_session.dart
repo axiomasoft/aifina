@@ -686,10 +686,17 @@ class GridEditSession {
   String? focusAnchor;
   String? lastErrorFocusPath;
   GridPendingPaste? pendingPaste;
+  GridSavedEditor? savedEditor;
+  String? selectedRowId;
+  String? selectedColKey;
+  String? savedEditorScope;
+  int? locateNextWindow;
   bool isSubmitting = false;
   int _seq = 0;
+  int _contextGen = 0;
 
-  bool get hasPendingWork => pendingPaste != null || pendingDrafts.isNotEmpty;
+  bool get hasPendingWork =>
+      pendingPaste != null || pendingDrafts.isNotEmpty || savedEditor != null;
 
   void typing(String path) {
     focusAnchor = path;
@@ -790,6 +797,7 @@ class GridEditSession {
     final id = operationId();
     final targetPath = '/rows/$rowId/$field';
     final issued = ++_seq;
+    final startContextGen = _contextGen;
     pendingFieldSeq[targetPath] = issued;
     isSubmitting = true;
     try {
@@ -802,6 +810,9 @@ class GridEditSession {
         if (rev != null && rev.isNotEmpty) 'expectedRevision': rev,
       };
       final reply = await send(request);
+      if (_contextGen != startContextGen) {
+        return (status: GridPasteOutcomeStatus.failed, message: 'Контекст изменился');
+      }
       final replyStatus = reply['status'] is int ? reply['status'] as int : 0;
       if (replyStatus >= 400 && reply['ackClientOpId'] == null) {
         throw GridEditException.fromObject(reply);
@@ -840,6 +851,9 @@ class GridEditSession {
       if (pendingFieldSeq[targetPath] == issued) {
         pendingFieldSeq.remove(targetPath);
       }
+      if (_contextGen != startContextGen) {
+        return (status: GridPasteOutcomeStatus.failed, message: 'Контекст изменился');
+      }
       final ex = GridEditException.fromObject(error);
       if (ex.status == 403 || ex.status == 401) {
         clearServerValuesForForbidden();
@@ -870,18 +884,24 @@ class GridEditSession {
         message: ex.message,
       );
     } finally {
-      isSubmitting = false;
+      if (_contextGen == startContextGen) isSubmitting = false;
     }
   }
 
   /// Clear server snapshots and draft scope on role/org/filter change.
   void clearForContextChange() {
+    _contextGen++;
     pendingFieldSeq.clear();
     applied.clear();
     values.clear();
     rowRevisions.clear();
     pendingDrafts.clear();
     pendingPaste = null;
+    savedEditor = null;
+    selectedRowId = null;
+    selectedColKey = null;
+    savedEditorScope = null;
+    locateNextWindow = null;
     focusAnchor = null;
     lastErrorFocusPath = null;
     isSubmitting = false;
@@ -960,6 +980,7 @@ class GridEditSession {
     }
 
     final issued = ++_seq;
+    final startContextGen = _contextGen;
     for (final r in rows) {
       for (final f in fields) {
         pendingFieldSeq['/rows/$r/$f'] = issued;
@@ -979,6 +1000,7 @@ class GridEditSession {
           'pinnedWatermark': pinnedWatermark,
       };
       final reply = await send(request);
+      if (_contextGen != startContextGen) return GridPasteOutcomeStatus.failed;
       // Treat structured HTTP error payloads returned without throwing as failures.
       final replyStatus = reply['status'] is int ? reply['status'] as int : 0;
       if (replyStatus >= 400 && reply['ackClientOpId'] == null) {
@@ -1009,6 +1031,7 @@ class GridEditSession {
     } on FormatException {
       rethrow;
     } catch (error) {
+      if (_contextGen != startContextGen) return GridPasteOutcomeStatus.failed;
       // Clear only fences created by this failed attempt so old/new edits are not masked.
       for (final r in rows) {
         for (final f in fields) {
@@ -1033,7 +1056,7 @@ class GridEditSession {
         pinnedWatermark: pinnedWatermark,
       );
     } finally {
-      isSubmitting = false;
+      if (_contextGen == startContextGen) isSubmitting = false;
     }
   }
 
