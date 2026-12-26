@@ -95,6 +95,9 @@ pub async fn resolve(
         return Err(denied());
     }
     if let Some(d) = destination(key).filter(|d| d.screen_key == key) {
+        if matches!(key, "org_admin" | "instance_admin") {
+            return admin_section_page(&d, ctx, &permits);
+        }
         return section_page(&d);
     }
     let read = async |view: &str, filters: Value| {
@@ -184,6 +187,101 @@ impl PersonaPage {
             words,
         )
     }
+}
+
+fn admin_section_ability(role: &str, section: &str) -> Option<&'static str> {
+    match (role, section) {
+        ("org_admin", "roles") | ("instance_admin", "roles") => Some("authz.role.read"),
+        ("org_admin", "plugins") | ("instance_admin", "plugins") => Some("plugin.catalog.read"),
+        ("org_admin", "studio") => Some("studio.package.read"),
+        ("org_admin", "org_settings") => Some("org.profile.read"),
+        ("instance_admin", "licensing") | ("instance_admin", "system") => Some("lic.envelope.read"),
+        _ => None,
+    }
+}
+
+fn admin_section_page(
+    d: &Destination,
+    ctx: &TenantCtx,
+    permits: &impl Fn(&str) -> bool,
+) -> Result<PersonaPage, ProblemDetails> {
+    let permitted: Vec<&'static str> = d
+        .nav_sections
+        .iter()
+        .copied()
+        .filter(|sec| admin_section_ability(d.role, sec).is_some_and(permits))
+        .collect();
+    if permitted.is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "No permitted administrative sections for active assignment",
+        )
+        .with_status(403));
+    }
+    let scope_kind = if d.role == "instance_admin" {
+        "instance"
+    } else {
+        "org"
+    };
+    let sections: Vec<_> = permitted
+        .iter()
+        .map(|name| {
+            json!({
+                "component": "AfSection",
+                "id": name,
+                "title": name,
+                "children": [{
+                    "component": "AfField",
+                    "id": format!("{name}_state"),
+                    "fieldKind": "text",
+                    "readOnly": true,
+                    "label": format!("{scope_kind}:{name}"),
+                }]
+            })
+        })
+        .collect();
+    let mut section_endpoints = serde_json::Map::new();
+    for name in &permitted {
+        let endpoint = match *name {
+            "roles" => "/api/v1/roles",
+            "plugins" => "/api/v1/plugins",
+            "studio" => "/api/v1/studio/sandboxes",
+            _ => continue,
+        };
+        section_endpoints.insert((*name).to_owned(), json!(endpoint));
+    }
+    let schema = json!({
+        "schemaVersion": "aifina.ui/v2",
+        "schemaId": d.screen_key,
+        "title": d.title,
+        "root": {
+            "component": "AfPage",
+            "id": "page_root",
+            "children": sections,
+        }
+    });
+    super::ux::validate(&schema, d.nav_sections, false, &[])?;
+    let document = aifina_ports::UiSchemaDocument {
+        form_key: d.screen_key.into(),
+        version: 1,
+        schema_sha256: aifina_core::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
+        schema_json: schema,
+    };
+    crate::domain::catalog_guard::CatalogGuard::from_schema()
+        .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
+        .validate_renderer_document(&document)?;
+    Ok(PersonaPage(json!({
+        "screen": { "document": document },
+        "scope": {
+            "scopeKind": scope_kind,
+            "orgId": if scope_kind == "org" { ctx.org_id.as_str() } else { "" },
+            "role": d.role,
+            "permittedSections": permitted,
+            "sectionEndpoints": section_endpoints,
+            "financialData": false,
+            "permissionsVersion": format!("p{}", ctx.policy_epoch),
+        }
+    })))
 }
 
 pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetails> {

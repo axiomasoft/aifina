@@ -4,6 +4,7 @@ use crate::{
     router::ApiState,
     wire::{jcs_json_response, jcs_problem_response},
 };
+use aifina_authz::PersonaId;
 use aifina_core::{BusinessDate, ProblemDetails};
 use aifina_studio::adapters::{
     palette_search::{SEARCH_SCHEMA_V1, SearchHostState, SearchRequestV1, resolve_search_v1},
@@ -99,7 +100,11 @@ pub(crate) async fn shell(
         let roles = s
             .registry
             .allowed_personas(&ctx.org_id, ctx.actor_id.as_str(), now);
-        let active = destination_dto(&ctx.active_role_id)?;
+        let active = PersonaId::for_navigation(&ctx.active_role_id)
+            .filter(|persona| roles.contains(persona))
+            .map(|persona| destination_dto(persona.as_str()))
+            .transpose()?
+            .flatten();
         let mut destinations = Vec::new();
         for role in roles {
             if let Some(dto) = destination_dto(role.as_str())? {
@@ -378,6 +383,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn ui_shell_drops_active_when_assignment_expired() {
+        let org = aifina_core::OrgId::from_parts(1, 0, 2);
+        let actor = aifina_core::ActorId::from_parts(1, 0, 3);
+        let state = Arc::new(ApiState::new(
+            crate::router::ApiConfig::default(),
+            tokio_util::sync::CancellationToken::new(),
+        ));
+        let now = 1_766_000_050i64;
+        state.set_clock_override_epoch_secs(Some(now));
+        state
+            .authz
+            .with_lock(|authz| {
+                authz.registry.grant_role_to_user(
+                    aifina_authz::UserRoleAssignment {
+                        id: "asgn_shell_exp".into(),
+                        org_id: org.clone(),
+                        user_id: actor.to_string(),
+                        role_id: PersonaId::OrgAdmin.builtin_role_key().into(),
+                        valid_from_secs: now - 10,
+                        valid_to_secs: Some(now + 10),
+                        granted_by: "owner".into(),
+                        grant_reason: "shell_expiry_test".into(),
+                    },
+                    |_| Ok(()),
+                )?;
+                Ok(())
+            })
+            .expect("grant org_admin");
+        let tenant_ctx = aifina_core::TenantCtx {
+            tenant_id: aifina_core::TenantId::from_parts(1, 0, 1),
+            org_id: org,
+            actor_id: actor,
+            actor_kind: aifina_core::ActorKind::Human,
+            session_id: aifina_core::SessionId::from_parts(1, 0, 4),
+            active_role_id: "org_admin".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: aifina_core::CommandReceiptId::from_parts(1, 0, 5),
+            visible_direction_ids: String::new(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let pctx = PipelineRequestContext {
+            rls_prologue: crate::middleware::pdp_and_rls_prologue::build_validated_8guc_prologue(
+                &tenant_ctx,
+                false,
+                1,
+            )
+            .expect("prologue"),
+            tenant_ctx,
+            parsed_body: Value::Null,
+            traceparent: "00-00000000000000000000000000000001-0000000000000001-01".into(),
+            idempotency_claim: None,
+            human_actor_proof: None,
+            held_shared_pod_permit: false,
+            partner_binding: None,
+            partner_context: None,
+            distributed_epochs: None,
+        };
+
+        // Before expiry: active is populated.
+        let ok_resp = shell(State(state.clone()), Extension(pctx.clone())).await;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let ok_body: UiShellResponseDto = serde_json::from_slice(
+            &to_bytes(ok_resp.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("dto");
+        assert_eq!(
+            ok_body.active.as_ref().map(|d| d.role.as_str()),
+            Some("org_admin")
+        );
+        assert_eq!(ok_body.destinations.len(), 1);
+
+        // At expiry (now == valid_to_secs): active MUST be None even when called without Barrier 4.
+        state.set_clock_override_epoch_secs(Some(now + 10));
+        let exp_resp = shell(State(state), Extension(pctx)).await;
+        assert_eq!(exp_resp.status(), StatusCode::OK);
+        let exp_body: UiShellResponseDto = serde_json::from_slice(
+            &to_bytes(exp_resp.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("dto");
+        assert!(exp_body.active.is_none());
+        assert!(exp_body.destinations.is_empty());
     }
 }
 

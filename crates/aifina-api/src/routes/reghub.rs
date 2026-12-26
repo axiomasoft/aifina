@@ -7,9 +7,9 @@ use aifina_core::{ProblemDetails, TenantCtx};
 use aifina_reghub::FourBarrierKillSwitchCoordinator;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{Response, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -267,13 +267,136 @@ async fn module_details(
     store.module_response(&pctx.tenant_ctx, &module).await
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginCatalogQuery {
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+fn plugin_denied(detail: &str) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.auth.permission_denied", detail)
+        .with_status(403)
+        .with_retryable(false)
+}
+
+async fn handle_list_plugins(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+    Query(q): Query<PluginCatalogQuery>,
+) -> Response<Body> {
+    let ctx = &pctx.tenant_ctx;
+    let now = current_epoch_secs(&state);
+    let persona = match aifina_authz::PersonaId::for_navigation(&ctx.active_role_id) {
+        Some(p) => p,
+        None => return jcs_problem_response(&plugin_denied("Unsupported persona")),
+    };
+    let snap = match state.authz.compile_snapshot_for_ctx(ctx, now) {
+        Ok(s) => s,
+        Err(_) => return jcs_problem_response(&plugin_denied("Assignment expired or revoked")),
+    };
+    let instance_scope = persona == aifina_authz::PersonaId::InstanceAdmin;
+    let expected_scope = if instance_scope { "instance" } else { "org" };
+    if let Some(req_scope) = q.scope.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && req_scope != expected_scope
+    {
+        return jcs_problem_response(&plugin_denied("Requested scope does not match active role"));
+    }
+    if !super::admin_access::permits_live(&state, ctx, "plugin.catalog.read", now) {
+        return jcs_problem_response(&plugin_denied("Missing plugin.catalog.read ability"));
+    }
+    let can_enable_org =
+        !instance_scope && super::admin_access::permits_live(&state, ctx, "plugin.org.enable", now);
+    let Some(store) = &state.reghub_capabilities else {
+        return jcs_problem_response(&store::unavailable());
+    };
+    match store
+        .read(
+            ctx,
+            "catalog",
+            json!({
+                "cursor": q.cursor.unwrap_or_default(),
+                "limit": q.limit.unwrap_or(50).clamp(1, 100),
+            }),
+        )
+        .await
+    {
+        Ok(mut data) => {
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("scopeKind".to_owned(), json!(expected_scope));
+                obj.insert(
+                    "permissionsVersion".to_owned(),
+                    json!(format!("p{}", snap.rules_version)),
+                );
+                obj.insert("canReadCatalog".to_owned(), json!(true));
+                obj.insert("canEnableOrg".to_owned(), json!(can_enable_org));
+                obj.insert("financialData".to_owned(), json!(false));
+            }
+            jcs_json_response(
+                StatusCode::OK,
+                &data,
+                &[("cache-control", "private, no-store".to_owned())],
+            )
+        }
+        Err(p) => jcs_problem_response(&p),
+    }
+}
+
+async fn handle_review_plugin(
+    State(state): State<Arc<ApiState>>,
+    Path(module_id): Path<String>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+) -> Response<Body> {
+    let ctx = &pctx.tenant_ctx;
+    let now = current_epoch_secs(&state);
+    let snap = match state.authz.compile_snapshot_for_ctx(ctx, now) {
+        Ok(s) => s,
+        Err(_) => return jcs_problem_response(&plugin_denied("Assignment expired or revoked")),
+    };
+    if !super::admin_access::permits_live(&state, ctx, "plugin.catalog.read", now) {
+        return jcs_problem_response(&plugin_denied("Missing plugin.catalog.read ability"));
+    }
+    let Some(store) = &state.reghub_capabilities else {
+        return jcs_problem_response(&store::unavailable());
+    };
+    match store
+        .read(ctx, "module", json!({"module": module_id}))
+        .await
+    {
+        Ok(module) => {
+            let body = json!({
+                "orgId": ctx.org_id.as_str(),
+                "permissionsVersion": format!("p{}", snap.rules_version),
+                "module": module,
+                "financialData": false,
+            });
+            jcs_json_response(
+                StatusCode::OK,
+                &body,
+                &[("cache-control", "private, no-store".to_owned())],
+            )
+        }
+        Err(p) if p.status == 409 => jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.reghub.not_found",
+                "Module not found in organization catalog",
+            )
+            .with_status(404),
+        ),
+        Err(p) => jcs_problem_response(&p),
+    }
+}
+
 /// Mounts `RegHub` capability and module command routes.
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
-        .route(
-            "/api/v1/reghub/installed/{module}",
-            axum::routing::get(module_details),
-        )
+        .route("/api/v1/plugins", get(handle_list_plugins))
+        .route("/api/v1/plugins/{moduleId}", get(handle_review_plugin))
+        .route("/api/v1/reghub/installed/{module}", get(module_details))
         .route(CAPABILITY_MINT_PATH, post(handle_capability_mint))
         .route(CAPABILITY_VERIFY_PATH, post(handle_capability_verify))
         .route(

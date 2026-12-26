@@ -284,10 +284,15 @@ fn mask_for_org_admin() -> AbilityBitMask {
 }
 
 fn mask_for_instance_admin() -> AbilityBitMask {
-    mask_for_org_admin().union(AbilityBitMask::from_keys(&[
+    AbilityBitMask::from_keys(&[
+        "org.session.switch",
+        "authz.role.read",
+        "authz.persona.switch",
+        "lic.envelope.read",
         "lic.envelope.override",
         "pii.subject.shred",
-    ]))
+        "plugin.catalog.read",
+    ])
 }
 
 pub(crate) fn build_persona_spec(id: PersonaId) -> PersonaSpec {

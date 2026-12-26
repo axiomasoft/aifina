@@ -511,3 +511,94 @@ fn date_decision_ability_catalog_grants_and_zero_ttl_revocation() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn org_admin_and_instance_admin_masks_are_strictly_separated() {
+    let org_mask = PersonaId::OrgAdmin.spec().ability_mask;
+    let inst_mask = PersonaId::InstanceAdmin.spec().ability_mask;
+
+    // Instance admin MUST NOT inherit company-level org_admin abilities.
+    for org_only in [
+        "org.profile.read",
+        "org.profile.update",
+        "org.direction.manage",
+        "org.migration.execute",
+        "authz.role.clone_edit",
+        "authz.role.grant",
+        "studio.package.read",
+        "studio.package.edit_sandbox",
+        "studio.package.publish_prod",
+        "tax.regcontent.manage",
+        "plugin.org.enable",
+        "edo.mchd.manage",
+        "partner.pool.manage",
+        "seams.finbridge.read",
+        "seams.finbridge.manage",
+    ] {
+        let bit = aifina_authz::lookup_ability(org_only)
+            .expect("known org_admin ability")
+            .bit_index;
+        assert!(
+            org_mask.contains_bit(bit),
+            "org_admin should hold `{org_only}`"
+        );
+        assert!(
+            !inst_mask.contains_bit(bit),
+            "instance_admin MUST NOT inherit org_admin ability `{org_only}`"
+        );
+    }
+
+    // Org admin MUST NOT receive installation-level instance_admin abilities.
+    for inst_only in ["lic.envelope.override", "pii.subject.shred"] {
+        let bit = aifina_authz::lookup_ability(inst_only)
+            .expect("known instance_admin ability")
+            .bit_index;
+        assert!(
+            inst_mask.contains_bit(bit),
+            "instance_admin should hold `{inst_only}`"
+        );
+        assert!(
+            !org_mask.contains_bit(bit),
+            "org_admin MUST NOT hold instance_admin ability `{inst_only}`"
+        );
+    }
+
+    // Both retain only shared admin navigation/read abilities, with zero finance rights.
+    for shared in [
+        "org.session.switch",
+        "authz.role.read",
+        "authz.persona.switch",
+        "lic.envelope.read",
+        "plugin.catalog.read",
+    ] {
+        let bit = aifina_authz::lookup_ability(shared)
+            .expect("known shared admin ability")
+            .bit_index;
+        assert!(org_mask.contains_bit(bit), "org_admin missing `{shared}`");
+        assert!(
+            inst_mask.contains_bit(bit),
+            "instance_admin missing `{shared}`"
+        );
+    }
+    for finance in [
+        "ledger.entry.read",
+        "ledger.entry.post",
+        "bank.statement.read",
+        "bank.payment.sign_send",
+        "bank.draft.push_signed",
+        "payroll.sensitive.read",
+        "doc.primary.read",
+    ] {
+        let bit = aifina_authz::lookup_ability(finance)
+            .expect("known finance ability")
+            .bit_index;
+        assert!(
+            !org_mask.contains_bit(bit),
+            "org_admin must not hold `{finance}`"
+        );
+        assert!(
+            !inst_mask.contains_bit(bit),
+            "instance_admin must not hold `{finance}`"
+        );
+    }
+}

@@ -291,22 +291,270 @@ pub async fn read(
             }
             Ok(Value::Array(active))
         }
+        "catalog" => {
+            let cursor = p["cursor"].as_str().unwrap_or("");
+            let limit = p["limit"].as_i64().unwrap_or(50).clamp(1, 100);
+            let fetch = limit + 1;
+            let rows = db
+                .query_rows(
+                    "SELECT d.module_id,d.release_id,d.vendor_id,d.version,d.revoked_at_ms,e.generation,e.state,e.reason,
+                            COALESCE(i.status,'') AS install_status,
+                            COALESCE(g.granted_by_module,'[]') AS granted_scopes,
+                            COALESCE(t.display_name,d.display_name) AS title
+                     FROM reghub_delivery d
+                     JOIN plg_module_epoch e USING(module_id)
+                     LEFT JOIN reghub_org_installation i ON i.org_id=d.org_id AND i.module_id=d.module_id
+                     LEFT JOIN reghub_capability_tokens g ON g.org_id=d.org_id AND g.module_id=d.module_id AND g.token_sha256 IS NULL
+                     LEFT JOIN axioma_ref_tombstone t ON t.ref_id=d.id AND t.tenant_id=$2
+                     WHERE d.org_id=$1 AND ($3='' OR d.module_id>$3)
+                     ORDER BY d.module_id
+                     LIMIT $4",
+                    vec![org.into(), c.tenant_id.as_str().into(), cursor.into(), fetch.into()],
+                )
+                .await?;
+            let has_more = rows.len() > limit as usize;
+            let page_rows = if has_more {
+                &rows[..limit as usize]
+            } else {
+                &rows[..]
+            };
+            let mut items = Vec::with_capacity(page_rows.len());
+            let mut next_cursor: Option<String> = None;
+            for r in page_rows {
+                let m = r.text("module_id")?;
+                next_cursor = Some(m.to_owned());
+                let links = module_links(db, c, m).await?;
+                items.push(plugin_item_json(org, r, links)?);
+            }
+            Ok(json!({
+                "orgId": org,
+                "complete": !has_more,
+                "nextCursor": if has_more { json!(next_cursor) } else { Value::Null },
+                "items": items
+            }))
+        }
         "module" => {
             let m = text(p, "module")?;
-            let rows=db.query_rows("SELECT e.generation,e.state,coalesce(t.display_name,d.display_name) AS title FROM reghub_delivery d JOIN plg_module_epoch e USING(module_id)
-                LEFT JOIN axioma_ref_tombstone t ON t.ref_id=d.id AND t.tenant_id=$3 WHERE d.org_id=$1 AND d.module_id=$2",vec![org.into(),m.into(),c.tenant_id.as_str().into()]).await?;
+            let rows = db
+                .query_rows(
+                    "SELECT d.module_id,d.release_id,d.vendor_id,d.version,d.revoked_at_ms,e.generation,e.state,e.reason,
+                            COALESCE(i.status,'') AS install_status,
+                            COALESCE(g.granted_by_module,'[]') AS granted_scopes,
+                            COALESCE(t.display_name,d.display_name) AS title
+                     FROM reghub_delivery d
+                     JOIN plg_module_epoch e USING(module_id)
+                     LEFT JOIN reghub_org_installation i ON i.org_id=d.org_id AND i.module_id=d.module_id
+                     LEFT JOIN reghub_capability_tokens g ON g.org_id=d.org_id AND g.module_id=d.module_id AND g.token_sha256 IS NULL
+                     LEFT JOIN axioma_ref_tombstone t ON t.ref_id=d.id AND t.tenant_id=$3
+                     WHERE d.org_id=$1 AND d.module_id=$2",
+                    vec![org.into(), m.into(), c.tenant_id.as_str().into()],
+                )
+                .await?;
             let r = rows.first().ok_or_else(conflict)?;
-            let mut links = vec![];
-            for link in db.query_rows("SELECT l.target_id,coalesce(t.entity_type,l.target_entity) AS entity FROM cst_module_link l
-                LEFT JOIN axioma_ref_tombstone t ON t.ref_id=l.target_id AND t.tenant_id=$3
-                WHERE l.org_id=$1 AND NOT l.is_sandbox AND substr(l.target_entity,1,length($2)+1)=$2||'.' ORDER BY l.id",
-                vec![org.into(),m.into(),c.tenant_id.as_str().into()]).await? {
-                links.push(json!({"id":link.text("target_id")?,"entity":link.text("entity")?}));
+            let links = module_links(db, c, m).await?;
+            plugin_item_json(org, r, links)
+        }
+        "studio_sandboxes" => {
+            let cursor = p["cursor"].as_str().unwrap_or("");
+            let limit = p["limit"].as_i64().unwrap_or(50).clamp(1, 100);
+            let fetch = limit + 1;
+            let rows = db
+                .query_rows(
+                    "SELECT h.module_key,CASE WHEN h.is_sandbox THEN 1 ELSE 0 END AS is_sandbox_flag,h.generation,r.bundle_jcs
+                     FROM studio_schema_head h
+                     JOIN studio_schema_revision r
+                       ON r.org_id=h.org_id AND r.is_sandbox=h.is_sandbox
+                      AND r.module_key=h.module_key AND r.revision_id=h.revision_id
+                     WHERE h.org_id=$1 AND ($2='' OR h.module_key>$2)
+                     ORDER BY h.module_key, h.is_sandbox DESC
+                     LIMIT $3",
+                    vec![org.into(), cursor.into(), fetch.into()],
+                )
+                .await?;
+            let has_more = rows.len() > limit as usize;
+            let page_rows = if has_more {
+                &rows[..limit as usize]
+            } else {
+                &rows[..]
+            };
+            let mut items = Vec::with_capacity(page_rows.len());
+            let mut next_cursor: Option<String> = None;
+            for r in page_rows {
+                let project_id = r.text("module_key")?;
+                next_cursor = Some(project_id.to_owned());
+                items.push(studio_sandbox_json(org, r)?);
             }
-            Ok(
-                json!({"generation":r.i("generation")?,"title":r.text("title")?,"mode":if r.text("state")?=="ACTIVE"{"ACTIVE"}else{"READ_ONLY"},"links":links}),
+            Ok(json!({
+                "orgId": org,
+                "complete": !has_more,
+                "nextCursor": if has_more { json!(next_cursor) } else { Value::Null },
+                "items": items
+            }))
+        }
+        "studio_sandbox" => {
+            let project_id = text(p, "projectId")?;
+            let sb_rows = db
+                .query_rows(
+                    "SELECT h.module_key,CASE WHEN h.is_sandbox THEN 1 ELSE 0 END AS is_sandbox_flag,h.generation,r.bundle_jcs
+                     FROM studio_schema_head h
+                     JOIN studio_schema_revision r
+                       ON r.org_id=h.org_id AND r.is_sandbox=h.is_sandbox
+                      AND r.module_key=h.module_key AND r.revision_id=h.revision_id
+                     WHERE h.org_id=$1 AND h.module_key=$2 AND h.is_sandbox",
+                    vec![org.into(), project_id.into()],
+                )
+                .await?;
+            if let Some(r) = sb_rows.first() {
+                return studio_sandbox_json(org, r);
+            }
+            let prod_rows = db
+                .query_rows(
+                    "SELECT h.module_key FROM studio_schema_head h
+                     WHERE h.org_id=$1 AND h.module_key=$2 AND NOT h.is_sandbox LIMIT 1",
+                    vec![org.into(), project_id.into()],
+                )
+                .await?;
+            if !prod_rows.is_empty() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.studio.production_target_refused",
+                    "Reference targets production company instead of isolated sandbox",
+                )
+                .with_status(403));
+            }
+            Err(ProblemDetails::from_code(
+                "aifina.studio.unknown_sandbox",
+                "Sandbox project not found",
             )
+            .with_status(404))
         }
         _ => Err(denied()),
     }
+}
+
+async fn module_links(db: &mut impl DualDbSqlTx, c: &TenantCtx, m: &str) -> Result<Vec<Value>> {
+    let mut links = Vec::new();
+    for link in db
+        .query_rows(
+            "SELECT l.target_id,COALESCE(t.entity_type,l.target_entity) AS entity
+             FROM cst_module_link l
+             LEFT JOIN axioma_ref_tombstone t ON t.ref_id=l.target_id AND t.tenant_id=$3
+             WHERE l.org_id=$1 AND NOT l.is_sandbox AND substr(l.target_entity,1,length($2)+1)=$2||'.'
+             ORDER BY l.id",
+            vec![c.org_id.as_str().into(), m.into(), c.tenant_id.as_str().into()],
+        )
+        .await?
+    {
+        links.push(json!({"id": link.text("target_id")?, "entity": link.text("entity")?}));
+    }
+    Ok(links)
+}
+
+fn plugin_item_json(org: &str, r: &aifina_ports::SqlRow, links: Vec<Value>) -> Result<Value> {
+    let module_id = r.text("module_id")?;
+    let state = r.text("state")?;
+    let reason = r.text("reason")?;
+    let install_status = r.text("install_status")?;
+    let revoked = r.oi("revoked_at_ms")?.is_some();
+    let version = r.text("version")?;
+    let vendor_id = r.text("vendor_id")?;
+    let release_id = r.text("release_id")?;
+    let generation = r.i("generation")?;
+    let title = r.text("title")?;
+    let required_abilities: Value =
+        serde_json::from_str(r.text("granted_scopes")?).unwrap_or_else(|_| json!([]));
+    let mode = if revoked || state == "SECURITY_REVOKED" || install_status == "UNINSTALLED" {
+        "DISABLED"
+    } else if state == "ACTIVE" && install_status != "PARKED" {
+        "ACTIVE"
+    } else {
+        "READ_ONLY"
+    };
+    let compatible = reason != "COMPAT_GATE";
+    let compatibility_note = if compatible {
+        ""
+    } else {
+        "Несовместимая версия зависимости (COMPAT_GATE)"
+    };
+    let unavailable_reason = if mode == "DISABLED" {
+        "Модуль отключён или отозван"
+    } else if mode != "ACTIVE" {
+        "Модуль приостановлен и доступен только для чтения"
+    } else if !compatible {
+        "Модуль несовместим с текущей версией платформы"
+    } else {
+        ""
+    };
+    Ok(json!({
+        "moduleId": module_id,
+        "version": version,
+        "generation": generation,
+        "title": title,
+        "origin": format!("Каталог RegHub · {vendor_id} · {release_id}"),
+        "mode": mode,
+        "requiredAbilities": required_abilities,
+        "compatible": compatible,
+        "compatibilityNote": compatibility_note,
+        "unavailableReason": unavailable_reason,
+        "orgId": org,
+        "links": links,
+        "sourceConfirmed": true
+    }))
+}
+
+fn studio_sandbox_json(org: &str, r: &aifina_ports::SqlRow) -> Result<Value> {
+    let project_id = r.text("module_key")?;
+    let generation = r.i("generation")?;
+    let is_sandbox = r.i("is_sandbox_flag")? != 0;
+    let bundle: Value = serde_json::from_str(r.text("bundle_jcs")?).unwrap_or(Value::Null);
+    let version = bundle["version"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("v{generation}"));
+    let title = bundle["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(project_id);
+    let revoked =
+        bundle["revoked"].as_bool().unwrap_or(false) || bundle["mode"].as_str() == Some("REVOKED");
+    let raw_sb_org = bundle["sandboxOrgId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != org);
+    let sandbox_org_id = if is_sandbox {
+        raw_sb_org
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("sbx_{}", org.strip_prefix("org_").unwrap_or(org)))
+    } else {
+        String::new()
+    };
+    let mode = if revoked {
+        "REVOKED"
+    } else if is_sandbox {
+        "ACTIVE"
+    } else {
+        "READ_ONLY"
+    };
+    let unavailable_reason = if revoked {
+        bundle["unavailableReason"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Доступ к песочнице отозван")
+    } else if !is_sandbox {
+        "Опубликованное решение рабочей базы; открытие песочницы недоступно"
+    } else {
+        ""
+    };
+    Ok(json!({
+        "projectId": project_id,
+        "title": title,
+        "version": version,
+        "sandboxOrgId": sandbox_org_id,
+        "isSandbox": is_sandbox,
+        "mode": mode,
+        "published": !is_sandbox,
+        "unavailableReason": unavailable_reason,
+        "orgId": org,
+        "sourceConfirmed": true
+    }))
 }

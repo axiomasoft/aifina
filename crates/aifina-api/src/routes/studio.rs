@@ -1,20 +1,142 @@
 //! Read the tenant's current Studio schema through the protected SemanticQuery.
 use crate::{
-    middleware::PipelineRequestContext,
+    middleware::{PipelineRequestContext, current_epoch_secs},
     router::ApiState,
     wire::{jcs_json_response, jcs_problem_response},
 };
 use aifina_ports::QueryRequest;
 use axum::{
     Router,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
     routing::get,
 };
+use serde::Deserialize;
+use serde_json::json;
 use std::sync::Arc;
 pub(crate) fn router() -> Router<Arc<ApiState>> {
-    Router::new().route("/api/v1/studio/modules/{module}/schema", get(schema))
+    Router::new()
+        .route("/api/v1/studio/modules/{module}/schema", get(schema))
+        .route("/api/v1/studio/sandboxes", get(list_sandboxes))
+        .route("/api/v1/studio/sandboxes/{projectId}", get(open_sandbox))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SandboxListQuery {
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+fn studio_denied(detail: &str) -> aifina_core::ProblemDetails {
+    aifina_core::ProblemDetails::from_code("aifina.auth.permission_denied", detail)
+        .with_status(403)
+        .with_retryable(false)
+}
+
+async fn list_sandboxes(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Query(q): Query<SandboxListQuery>,
+) -> Response {
+    let ctx = &c.tenant_ctx;
+    let now = current_epoch_secs(&s);
+    let snap = match s.authz.compile_snapshot_for_ctx(ctx, now) {
+        Ok(v) => v,
+        Err(_) => return jcs_problem_response(&studio_denied("Assignment expired or revoked")),
+    };
+    if !super::admin_access::permits_live(&s, ctx, "studio.package.read", now) {
+        return jcs_problem_response(&studio_denied("Missing studio.package.read ability"));
+    }
+    let can_edit = super::admin_access::permits_live(&s, ctx, "studio.package.edit_sandbox", now);
+    let can_publish =
+        super::admin_access::permits_live(&s, ctx, "studio.package.publish_prod", now);
+    let Some(store) = &s.reghub_capabilities else {
+        return jcs_problem_response(
+            &aifina_core::ProblemDetails::from_code(
+                "aifina.studio.unavailable",
+                "Studio sandbox storage unavailable",
+            )
+            .with_status(503),
+        );
+    };
+    match store
+        .read(
+            ctx,
+            "studio_sandboxes",
+            json!({
+                "cursor": q.cursor.unwrap_or_default(),
+                "limit": q.limit.unwrap_or(50).clamp(1, 100),
+            }),
+        )
+        .await
+    {
+        Ok(mut data) => {
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert(
+                    "permissionsVersion".to_owned(),
+                    json!(format!("p{}", snap.rules_version)),
+                );
+                obj.insert("canReadStudio".to_owned(), json!(true));
+                obj.insert("canEditSandbox".to_owned(), json!(can_edit));
+                obj.insert("canPublishProd".to_owned(), json!(can_publish));
+                obj.insert("canChooseSample".to_owned(), json!(true));
+            }
+            jcs_json_response(
+                StatusCode::OK,
+                &data,
+                &[("cache-control", "private, no-store".to_owned())],
+            )
+        }
+        Err(e) => jcs_problem_response(&e),
+    }
+}
+
+async fn open_sandbox(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(project_id): Path<String>,
+) -> Response {
+    let ctx = &c.tenant_ctx;
+    let now = current_epoch_secs(&s);
+    let snap = match s.authz.compile_snapshot_for_ctx(ctx, now) {
+        Ok(v) => v,
+        Err(_) => return jcs_problem_response(&studio_denied("Assignment expired or revoked")),
+    };
+    if !super::admin_access::permits_live(&s, ctx, "studio.package.read", now) {
+        return jcs_problem_response(&studio_denied("Missing studio.package.read ability"));
+    }
+    let Some(store) = &s.reghub_capabilities else {
+        return jcs_problem_response(
+            &aifina_core::ProblemDetails::from_code(
+                "aifina.studio.unavailable",
+                "Studio sandbox storage unavailable",
+            )
+            .with_status(503),
+        );
+    };
+    match store
+        .read(ctx, "studio_sandbox", json!({"projectId": project_id}))
+        .await
+    {
+        Ok(sandbox) => {
+            let body = json!({
+                "orgId": ctx.org_id.as_str(),
+                "permissionsVersion": format!("p{}", snap.rules_version),
+                "sandbox": sandbox,
+                "sampleFallbackAllowed": true,
+            });
+            jcs_json_response(
+                StatusCode::OK,
+                &body,
+                &[("cache-control", "private, no-store".to_owned())],
+            )
+        }
+        Err(e) => jcs_problem_response(&e),
+    }
 }
 #[utoipa::path(get,path="/api/v1/studio/modules/{module}/schema",tag="studio",params(("module"=String,Path)),responses((status=200,description="Active revision, generation and canonical signed IR"),(status=404,description="No published revision")))]
 pub(crate) async fn schema(

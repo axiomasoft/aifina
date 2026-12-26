@@ -57,6 +57,7 @@ pub(super) fn org_and_personas_router() -> OpenApiRouter<Arc<ApiState>> {
             .route("/api/v1/org/switch", post(handle_org_switch))
             .merge(crate::routes::partner::partner_router())
             .merge(crate::routes::personas::personas_router())
+            .merge(crate::routes::admin_access::router())
             .merge(crate::routes::pii_vault::pii_vault_router()),
     )
 }
