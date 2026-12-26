@@ -74,6 +74,10 @@ const POLICY: SeamCommandPolicy = SeamCommandPolicy {
         (aifina_bridges::sibling::deal::LIST_V1, "doc.primary.read"),
         (aifina_bridges::sibling::deal::GET, "doc.primary.read"),
         (
+            aifina_bridges::sibling::deal::PDF,
+            "doc.archive.export_93nk",
+        ),
+        (
             aifina_bridges::sibling::deal::GRID_WINDOW_VIEW,
             "doc.primary.read",
         ),

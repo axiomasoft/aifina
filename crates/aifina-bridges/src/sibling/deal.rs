@@ -432,6 +432,8 @@ pub const LIST: &str = "sibling.deal.list_invoices";
 pub const LIST_V1: &str = "sibling.deal.list_invoices_v1";
 /// Single deal-linked invoice read (F1 delegated-read v1 profile).
 pub const GET: &str = "sibling.deal.get_invoice";
+/// Internal metadata lookup for a bound deal-invoice PDF artifact (`C20a`, never exposes `blobRef` over HTTP).
+pub const PDF: &str = "sibling.deal.get_invoice_pdf";
 /// Read-only deal-scoped invoice grid window (`C18b`).
 pub const GRID_WINDOW_VIEW: &str = "sibling.invoice.grid_window";
 /// Read-only single-invoice form preview without touching `FormSession` (`C18c`).
@@ -476,6 +478,135 @@ pub fn forbidden_invoice_access() -> ProblemDetails {
     super::denied().with_hint(
         "Contact your organization administrator to grant doc.primary.read for invoice access.",
     )
+}
+/// Returned without any PDF bytes or storage references when invoice PDF access is denied.
+pub fn forbidden_invoice_pdf_access() -> ProblemDetails {
+    super::denied().with_hint(
+        "Contact your organization administrator to grant doc.primary.read and doc.archive.export_93nk for invoice PDF access, or request the document from the responsible person.",
+    )
+}
+/// Internal verified binding between a deal-linked invoice and its immutable PDF archive artifact (`C20a`).
+///
+/// Server-internal only: `blob_ref` MUST NEVER be serialized directly into HTTP responses or logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InvoicePdfBinding {
+    /// External deal identifier.
+    pub deal_uuid: Uuid,
+    /// Bound local organization.
+    pub org_id: OrgId,
+    /// Deterministic snapshot token over the visible deal invoices.
+    pub snapshot: String,
+    /// Local document identifier (`doc_...`).
+    pub invoice_id: DocumentId,
+    /// Document revision (`doc_header.draft_revision`).
+    pub revision: String,
+    /// Unique `doc_archive_artifact.id` bound to `invoice_id`.
+    pub artifact_id: String,
+    /// Canonical custody reference (`vault://sha256/<64 lowercase hex>`).
+    pub blob_ref: String,
+    /// Verified lowercase hex SHA-256 digest matching `blob_ref` and `artifact_sha256`.
+    pub sha256_hex: String,
+    /// Validated `.pdf` filename (no path separators or control chars).
+    pub filename: String,
+}
+/// Machine code emitted when F1 PDF streaming is disabled, unconfigured, or unsupported.
+pub const PDF_UNAVAILABLE_CODE: &str = "aifina.sibling.pdf_unavailable";
+/// Machine code emitted when the bound PDF exceeds the installation's configured size limit.
+pub const PDF_SIZE_LIMIT_CODE: &str = "aifina.sibling.pdf_size_limit_exceeded";
+/// Machine code emitted when fetched PDF bytes fail format validation.
+pub const PDF_INVALID_FORMAT_CODE: &str = "aifina.sibling.pdf_invalid_format";
+
+/// Returned when PDF streaming is unavailable without leaking storage links or document bytes.
+pub fn pdf_unavailable(detail: impl ToString) -> ProblemDetails {
+    ProblemDetails::from_code(PDF_UNAVAILABLE_CODE, detail.to_string())
+        .with_status(503)
+        .with_hint("Close the preview and return to the invoice row, or request the document from the responsible person.")
+}
+
+/// Returned when the PDF exceeds the installation's configured byte limit.
+pub fn pdf_size_limit_exceeded() -> ProblemDetails {
+    ProblemDetails::from_code(
+        PDF_SIZE_LIMIT_CODE,
+        "invoice PDF exceeds the installation size limit",
+    )
+    .with_status(413)
+    .with_hint("Request the document directly from the responsible person.")
+}
+
+/// Validates that a stored custody reference is strictly canonical `vault://sha256/<64 lowercase hex>`.
+///
+/// Rejects arbitrary `vault://`, `http://`, `https://`, and `file://` URLs without echoing them.
+pub fn validate_canonical_vault_blob_ref(blob_ref: &str) -> Result<&str, ProblemDetails> {
+    let Some(digest) = blob_ref.strip_prefix("vault://sha256/") else {
+        return Err(pdf_unavailable("unsupported attachment storage reference"));
+    };
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(pdf_unavailable("unsupported attachment storage reference"));
+    }
+    Ok(digest)
+}
+
+/// Validates a bound PDF filename (non-empty `.pdf`, no separators, traversal, or control chars).
+pub fn validate_pdf_filename(filename: &str) -> Result<(), ProblemDetails> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 100
+        || !trimmed.to_ascii_lowercase().ends_with(".pdf")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(pdf_unavailable("invalid PDF attachment filename"));
+    }
+    Ok(())
+}
+
+/// Validates fetched PDF bytes against size limit, bound SHA-256 digest, magic header, and EOF marker.
+pub fn validate_pdf_bytes(
+    bytes: &[u8],
+    expected_sha256_hex: &str,
+    max_bytes: u64,
+) -> Result<(), ProblemDetails> {
+    if bytes.is_empty() {
+        return Err(
+            ProblemDetails::from_code(PDF_INVALID_FORMAT_CODE, "empty PDF payload")
+                .with_status(502)
+                .with_hint("Return to the invoice row or request the document from the responsible person."),
+        );
+    }
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(pdf_size_limit_exceeded());
+    }
+    let actual_sha = format!("{:x}", Sha256::digest(bytes));
+    if actual_sha != expected_sha256_hex {
+        return Err(snapshot_stale(
+            "bound PDF integrity mismatch; reload the invoice row",
+        ));
+    }
+    let header_ok = bytes.len() >= 8
+        && bytes.starts_with(b"%PDF-")
+        && matches!(bytes[5], b'1' | b'2')
+        && bytes[6] == b'.'
+        && bytes[7].is_ascii_digit();
+    let tail_start = bytes.len().saturating_sub(2048);
+    let eof_ok = bytes[tail_start..].windows(5).any(|w| w == b"%%EOF");
+    if !header_ok || !eof_ok {
+        return Err(ProblemDetails::from_code(
+            PDF_INVALID_FORMAT_CODE,
+            "invalid PDF document format",
+        )
+        .with_status(502)
+        .with_hint(
+            "Return to the invoice row or request the document from the responsible person.",
+        ));
+    }
+    Ok(())
 }
 /// Invalid confirmed form fields.
 pub fn invalid(detail: impl ToString) -> ProblemDetails {

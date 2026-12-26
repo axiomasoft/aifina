@@ -116,6 +116,9 @@ pub async fn query(
     if key == deal::GET {
         return super::deals_v1::get_v1(db, ctx, filters, now).await;
     }
+    if key == deal::PDF {
+        return super::deals_v1::pdf_binding_v1(db, ctx, filters, now).await;
+    }
     if key == deal::GRID_WINDOW_VIEW {
         return super::deals_window::grid_window_v1(db, ctx, filters, now).await;
     }
@@ -226,6 +229,7 @@ impl SemanticQuery for LocalDeals<'_> {
                     | deal::LIST
                     | deal::LIST_V1
                     | deal::GET
+                    | deal::PDF
                     | deal::GRID_WINDOW_VIEW
                     | deal::FORM_PREVIEW_VIEW
                     | crate::adapters::catering::DELTA

@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use aifina_bridges::sibling::{
     deal::{
         CursorScopeV1, DealInvoicesV1, F1_CONTRACT_VERSION, F1_MAX_PAGE_LIMIT, InvoiceDetailV1,
-        InvoiceRowV1, decode_cursor_v1, encode_cursor_v1, hidden, invalid, snapshot_stale,
+        InvoicePdfBinding, InvoiceRowV1, decode_cursor_v1, encode_cursor_v1, hidden, invalid,
+        pdf_unavailable, snapshot_stale, validate_canonical_vault_blob_ref, validate_pdf_filename,
     },
     unavailable, uuid_v7,
 };
@@ -58,6 +59,20 @@ const GET_V1_SQL: &str = "SELECT d.id,COALESCE(d.number,'') AS number,d.status,d
  AND l.entity_kind='deal_document' AND l.external_system=$6 AND l.external_id=$2 || '/' || d.id
  AND COALESCE(l.valid_from,l.created_at)<=$3 AND (l.valid_to IS NULL OR l.valid_to>$3))
  LIMIT 1";
+
+const PDF_DOC_SQL: &str = "SELECT d.id,CAST(d.draft_revision AS TEXT) AS rev
+ FROM doc_header d WHERE d.org_id=$1 AND d.id=$4
+ AND ($5='*' OR replace(',' || $5 || ',', ',' || d.direction_id || ',', '') <> ',' || $5 || ',')
+ AND EXISTS (SELECT 1 FROM ext_identity_link l WHERE l.org_id=d.org_id AND l.internal_id=d.id
+ AND l.entity_kind='deal_document' AND l.external_system=$6 AND l.external_id=$2 || '/' || d.id
+ AND COALESCE(l.valid_from,l.created_at)<=$3 AND (l.valid_to IS NULL OR l.valid_to>$3))
+ LIMIT 1";
+
+const PDF_ARTIFACTS_SQL: &str = "SELECT a.id AS artifact_id,m.document_id AS document_id,a.blob_ref,a.filename,lower(hex(a.artifact_sha256)) AS sha256_hex
+ FROM doc_archive_artifact a
+ JOIN doc_archive_manifest m ON m.id=a.manifest_id AND m.org_id=a.org_id
+ WHERE m.org_id=$1 AND m.document_id=$2 AND lower(a.filename) LIKE '%.pdf'
+ ORDER BY a.id DESC LIMIT 2";
 
 pub(super) fn parse_limit(filters: &Value) -> Result<u32, ProblemDetails> {
     let Some(raw) = filters.get("limit") else {
@@ -374,6 +389,120 @@ pub async fn get_v1(
     };
     Ok(QueryPage {
         data: serde_json::to_value(detail).map_err(failure)?,
+        next_cursor: None,
+    })
+}
+
+/// Resolves the unique, version-bound archive PDF metadata for a deal-linked invoice (`C20a`).
+///
+/// Enforces deal membership, direction scope, optional `revision`/`snapshot` checks,
+/// strict canonical `vault://sha256/<64 hex>` format, digest consistency, and non-ambiguity.
+pub async fn pdf_binding_v1(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &Value,
+    now: i64,
+) -> Result<QueryPage, ProblemDetails> {
+    let deal = super::deals::uuid(filters)?;
+    let invoice_id = DocumentId::parse(filters["invoiceId"].as_str().unwrap_or_default())
+        .map_err(|_| hidden())?;
+    super::deals::require_deal(db, ctx, &deal, now).await?;
+    let (mapping_version, assignment_epoch) = require_binding_versions(filters)?;
+    let external_system = super::external_system();
+    let docs = db
+        .rows(
+            PDF_DOC_SQL,
+            vec![
+                ctx.org_id.as_str().into(),
+                deal.as_str().into(),
+                now.into(),
+                invoice_id.as_str().into(),
+                ctx.visible_direction_ids.as_str().into(),
+                external_system.as_str().into(),
+            ],
+        )
+        .await?;
+    let Some(doc_row) = docs.first() else {
+        return Err(hidden());
+    };
+    let rev_raw = doc_row
+        .get("rev")
+        .ok_or_else(|| failure("missing document revision"))?;
+    let rev_num: u64 = rev_raw
+        .parse()
+        .map_err(|_| unavailable("invalid document revision"))?;
+    let revision = rev_num.to_string();
+    let snapshot = compute_snapshot(
+        db,
+        ctx,
+        &deal,
+        now,
+        mapping_version,
+        assignment_epoch,
+        &external_system,
+    )
+    .await?;
+    if let Some(expected_rev) = filters.get("revision").and_then(Value::as_str)
+        && expected_rev != revision
+    {
+        return Err(snapshot_stale("document revision changed; reload snapshot"));
+    }
+    if let Some(expected_snap) = filters.get("snapshot").and_then(Value::as_str)
+        && expected_snap != snapshot
+    {
+        return Err(snapshot_stale("deal snapshot changed; reload snapshot"));
+    }
+    let artifacts = db
+        .rows(
+            PDF_ARTIFACTS_SQL,
+            vec![ctx.org_id.as_str().into(), invoice_id.as_str().into()],
+        )
+        .await?;
+    if artifacts.is_empty() {
+        return Err(hidden());
+    }
+    if artifacts.len() > 1 {
+        return Err(snapshot_stale(
+            "ambiguous PDF attachment binding for document",
+        ));
+    }
+    let art = &artifacts[0];
+    let bound_doc = art.get("document_id").map(String::as_str).unwrap_or("");
+    if bound_doc != invoice_id.as_str() {
+        return Err(hidden());
+    }
+    let blob_ref = art
+        .get("blob_ref")
+        .ok_or_else(|| pdf_unavailable("missing attachment storage reference"))?;
+    let ref_digest = validate_canonical_vault_blob_ref(blob_ref)?;
+    let sha256_hex = art
+        .get("sha256_hex")
+        .ok_or_else(|| pdf_unavailable("missing attachment digest"))?
+        .to_ascii_lowercase();
+    if sha256_hex.len() != 64 || sha256_hex != ref_digest {
+        return Err(pdf_unavailable("attachment integrity binding mismatch"));
+    }
+    let filename = art
+        .get("filename")
+        .ok_or_else(|| pdf_unavailable("missing attachment filename"))?;
+    validate_pdf_filename(filename)?;
+    let artifact_id = art
+        .get("artifact_id")
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| pdf_unavailable("missing attachment identity"))?;
+    let binding = InvoicePdfBinding {
+        deal_uuid: uuid_v7(&deal)?,
+        org_id: ctx.org_id.clone(),
+        snapshot,
+        invoice_id,
+        revision,
+        artifact_id: artifact_id.clone(),
+        blob_ref: blob_ref.clone(),
+        sha256_hex,
+        filename: filename.clone(),
+    };
+    Ok(QueryPage {
+        data: serde_json::to_value(binding).map_err(failure)?,
         next_cursor: None,
     })
 }

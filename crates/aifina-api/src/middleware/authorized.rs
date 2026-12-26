@@ -39,6 +39,7 @@ pub(super) async fn dispatch(
             path == "/mcp/v1"
                 || route_template == crate::routes::sibling_deals::PATH
                 || route_template == crate::routes::sibling_deals::DETAIL_PATH
+                || route_template == crate::routes::sibling_deals::PDF_PATH
                 || route_template == crate::routes::sibling_deals::SCREENS_INVOICE_PATH
                 || route_template == crate::routes::sibling_deals::GRID_WINDOW_PATH
                 || route_template == crate::routes::sibling_deals::FORM_PREVIEW_PATH

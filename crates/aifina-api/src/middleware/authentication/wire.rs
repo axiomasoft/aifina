@@ -41,6 +41,10 @@ pub(in crate::middleware) fn extract_sibling_token_header(
 pub(crate) struct VerifiedF1Read {
     pub operation: &'static str,
     pub binding: aifina_bridges::sibling::DelegatedReadBinding,
+    pub account_id: String,
+    pub company_id: String,
+    pub active_role_id: String,
+    pub sibling_policy_epoch: u64,
 }
 
 pub(super) async fn sibling(
@@ -79,12 +83,17 @@ pub(super) async fn sibling(
     if verified_binding.is_none() && f1_op.is_some_and(|op| op != "deals.invoices.list") {
         return Err(denied().with_hint("F1 delegated read seam requires a signed request_binding."));
     }
-    let verified_f1 = verified_binding
-        .zip(f1_op)
-        .map(|(binding, operation)| VerifiedF1Read {
+    let verified_f1 = verified_binding.zip(f1_op).map(|(binding, operation)| {
+        let claims = launch.claims();
+        VerifiedF1Read {
             operation,
             binding: binding.clone(),
-        });
+            account_id: claims.account_id.clone(),
+            company_id: claims.company_id.clone(),
+            active_role_id: claims.active_role_id.clone(),
+            sibling_policy_epoch: claims.sibling_policy_epoch,
+        }
+    });
     let (mut ctx, subject) = state.admit(launch, now_ms, correlation_id).await?;
     ctx.visible_direction_ids = state
         .authz

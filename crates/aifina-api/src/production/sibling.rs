@@ -15,7 +15,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -57,6 +57,8 @@ pub(crate) struct SiblingHost {
     pub(crate) sqlite: Option<Arc<SqliteLifecycleHost>>,
     f1_read_enabled: AtomicBool,
     f1_require_binding: AtomicBool,
+    f1_pdf_enabled: AtomicBool,
+    f1_max_pdf_bytes: AtomicU64,
     resolver_available: AtomicBool,
     sibling_policy_epochs: Mutex<HashMap<(String, String), u64>>,
     delegated_read_grants: Mutex<HashMap<GrantKey, DelegatedReadGrant>>,
@@ -75,6 +77,8 @@ impl Default for SiblingHost {
             sqlite: None,
             f1_read_enabled: AtomicBool::new(false),
             f1_require_binding: AtomicBool::new(false),
+            f1_pdf_enabled: AtomicBool::new(true),
+            f1_max_pdf_bytes: AtomicU64::new(0),
             resolver_available: AtomicBool::new(true),
             sibling_policy_epochs: Mutex::new(HashMap::new()),
             delegated_read_grants: Mutex::new(HashMap::new()),
@@ -165,6 +169,106 @@ impl ApiState {
         self.sibling
             .f1_read_enabled
             .store(enabled, Ordering::Release);
+    }
+
+    /// Enables or disables the F1 PDF streaming path independently of list/detail reads (for surgical rollback).
+    pub fn set_f1_pdf_enabled(&self, enabled: bool) {
+        self.sibling
+            .f1_pdf_enabled
+            .store(enabled, Ordering::Release);
+    }
+
+    /// Returns whether the F1 PDF streaming path is currently enabled.
+    #[must_use]
+    pub fn is_f1_pdf_enabled(&self) -> bool {
+        self.sibling.f1_pdf_enabled.load(Ordering::Acquire)
+    }
+
+    /// Configures the installation PDF size ceiling in bytes (`None` or `0` fails closed with `503`).
+    pub fn set_f1_max_pdf_bytes(&self, max_bytes: Option<u64>) {
+        self.sibling
+            .f1_max_pdf_bytes
+            .store(max_bytes.unwrap_or(0), Ordering::Release);
+    }
+
+    /// Returns the configured installation PDF size ceiling in bytes (`None` when unknown -> fail closed).
+    #[must_use]
+    pub fn f1_max_pdf_bytes(&self) -> Option<u64> {
+        let v = self.sibling.f1_max_pdf_bytes.load(Ordering::Acquire);
+        (v > 0).then_some(v)
+    }
+
+    /// Re-verifies live F1 delegated-read admission state right before releasing sensitive bytes.
+    pub(crate) fn reverify_f1_read_live(
+        &self,
+        ctx: &TenantCtx,
+        f1: &crate::middleware::authentication::wire::VerifiedF1Read,
+        now_secs: i64,
+    ) -> Result<(), ProblemDetails> {
+        if !self.sibling.f1_read_enabled.load(Ordering::Acquire)
+            || !self.sibling.resolver_available.load(Ordering::Acquire)
+        {
+            return Err(unavailable("delegated read profile is unavailable"));
+        }
+        let expected_c = self
+            .sibling
+            .sibling_policy_epochs
+            .lock()
+            .map_err(|_| unavailable("sibling policy epoch lock poisoned"))?
+            .get(&(f1.account_id.clone(), f1.company_id.clone()))
+            .copied()
+            .filter(|&e| e > 0)
+            .ok_or_else(|| unavailable("unknown sibling policy epoch"))?;
+        if f1.sibling_policy_epoch != expected_c {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "sibling_policy_epoch changed before response",
+            )
+            .with_status(409));
+        }
+        let grant = self
+            .sibling
+            .delegated_read_grants
+            .lock()
+            .map_err(|_| unavailable("delegated read grant lock poisoned"))?
+            .get(&(
+                f1.account_id.clone(),
+                f1.company_id.clone(),
+                ctx.actor_id.as_str().to_owned(),
+                f1.active_role_id.clone(),
+            ))
+            .cloned()
+            .ok_or_else(denied)?;
+        if grant.revoked || now_secs >= grant.expires_at_secs || grant.sibling_policy_epoch == 0 {
+            return Err(denied());
+        }
+        if f1.sibling_policy_epoch != grant.sibling_policy_epoch {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "grant sibling_policy_epoch changed before response",
+            )
+            .with_status(409));
+        }
+        if f1.binding.mapping_version != grant.mapping_version
+            || f1.binding.assignment_epoch != grant.assignment_epoch
+            || f1.binding.seat_allocation_id != grant.seat_allocation_id
+            || f1.binding.seat_epoch != grant.seat_epoch
+        {
+            return Err(denied());
+        }
+        if let Some(local_policy) = self.explicit_policy_epoch(&ctx.org_id)
+            && local_policy != ctx.policy_epoch
+        {
+            return Err(ProblemDetails::from_code(
+                "axioma.auth.policy_epoch_stale",
+                "local policy epoch changed before response",
+            )
+            .with_status(409));
+        }
+        if self.current_staff_epoch(&ctx.actor_id) != ctx.staff_epoch {
+            return Err(denied());
+        }
+        Ok(())
     }
 
     /// Requires every sibling launch on this host to carry a verified F1 [`DelegatedReadBinding`].

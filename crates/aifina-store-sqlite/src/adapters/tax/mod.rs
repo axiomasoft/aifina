@@ -234,6 +234,7 @@ pub async fn query_in_tx(
         deal::LIST
             | deal::LIST_V1
             | deal::GET
+            | deal::PDF
             | deal::GRID_WINDOW_VIEW
             | deal::FORM_PREVIEW_VIEW
             | deal::BIND

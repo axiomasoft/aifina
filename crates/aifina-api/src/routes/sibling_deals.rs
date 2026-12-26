@@ -30,6 +30,7 @@ pub(crate) struct LocalReceipt {
 }
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
+pub(crate) const PDF_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}/pdf";
 pub(crate) const SCREENS_INVOICE_PATH: &str = "/api/v1/seams/sibling/screens/invoice";
 pub(crate) const GRID_WINDOW_PATH: &str = "/api/v1/seams/sibling/invoice/grid-window";
 pub(crate) const FORM_PREVIEW_PATH: &str = "/api/v1/seams/sibling/invoice/form-preview";
@@ -67,6 +68,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(DETAIL_PATH, get(get_invoice))
+        .route(PDF_PATH, get(super::sibling_deals_pdf::get_invoice_pdf))
         .route(SCREENS_INVOICE_PATH, get(screen_invoice))
         .route(GRID_WINDOW_PATH, post(grid_window))
         .route(FORM_PREVIEW_PATH, post(form_preview))
@@ -261,7 +263,7 @@ fn reject_f1_mutation_payload(value: &Value) -> Result<(), ProblemDetails> {
     }
 }
 
-async fn execute_deal_query(
+pub(super) async fn execute_deal_query(
     state: &ApiState,
     ctx: &TenantCtx,
     key: &str,
@@ -376,6 +378,9 @@ pub(super) async fn admit(
             validate_form_preview_body(fields)?;
         }
         return Ok(());
+    }
+    if template == PDF_PATH {
+        return super::sibling_deals_pdf::admit_pdf(state, ctx, method, path, now, f1_read);
     }
     if template == DETAIL_PATH {
         if f1_read.is_none_or(|f1| f1.operation != "deals.invoices.get") || method != "GET" {
