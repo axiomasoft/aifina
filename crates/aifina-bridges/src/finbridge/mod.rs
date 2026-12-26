@@ -31,6 +31,10 @@ pub use domain::{
     },
     posting::*,
     reconciliation::*,
+    sequence::{
+        DuplicateReplay, FactField, SequenceComparison, SequenceDiscrepancy, SequenceMismatch,
+        SequenceReplayRequest, SequenceStart, compare_fact_sequences, compare_fact_sequences_then,
+    },
 };
 pub use ports::{AppliedReceipt, PostingReadPort};
 

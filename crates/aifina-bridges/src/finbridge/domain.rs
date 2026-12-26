@@ -2,6 +2,7 @@ pub(super) mod accounting;
 pub(super) mod deferred_revenue;
 pub(super) mod posting;
 pub(super) mod reconciliation;
+pub(super) mod sequence;
 
 use aifina_core::{
     BusinessDate, CurrencyCode, DateRange, Money, MoneyError, OrgId, WireMoney, money::decimal_i64,
