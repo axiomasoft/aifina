@@ -39,6 +39,7 @@ pub(super) async fn dispatch(
             path == "/mcp/v1"
                 || route_template == crate::routes::sibling_deals::PATH
                 || route_template == crate::routes::sibling_deals::DETAIL_PATH
+                || route_template == crate::routes::sibling_deals::ATTEMPT_PATH
                 || route_template == crate::routes::sibling_deals::SCREENS_INVOICE_PATH
                 || route_template == crate::routes::sibling_deals::GRID_WINDOW_PATH
                 || route_template == crate::routes::sibling_deals::FORM_PREVIEW_PATH
@@ -166,18 +167,19 @@ pub(super) async fn dispatch(
                     let status_u16 = u16::try_from(rec.status_code.unwrap_or(200)).unwrap_or(200);
                     let mut stored_str = rec.result_json.unwrap_or_else(|| "{}".to_owned());
                     if route_template == crate::routes::sibling_deals::PATH {
-                        stored_str = match crate::routes::sibling_deals::v2::rewrite_replayed_jcs_if_v2(
-                            &stored_str,
-                        ) {
-                            Ok(rewritten) => rewritten,
-                            Err(prob) => {
-                                return jcs_problem_response(
-                                    &prob
-                                        .with_instance(path)
-                                        .with_correlation_id(tenant_ctx.correlation_id.to_string()),
-                                );
-                            }
-                        };
+                        stored_str =
+                            match crate::routes::sibling_deals::v2::rewrite_replayed_jcs_if_v2(
+                                &stored_str,
+                            ) {
+                                Ok(rewritten) => rewritten,
+                                Err(prob) => {
+                                    return jcs_problem_response(
+                                        &prob.with_instance(path).with_correlation_id(
+                                            tenant_ctx.correlation_id.to_string(),
+                                        ),
+                                    );
+                                }
+                            };
                     }
                     let outcome = parse_pg_stored_receipt_outcome(status_u16, stored_str);
                     reconcile(status_u16, &idemp_key);

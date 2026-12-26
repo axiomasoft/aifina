@@ -28,8 +28,13 @@ pub(crate) struct LocalReceipt {
     pub key: String,
     pub fingerprint: String,
 }
+#[path = "sibling_deals_attempt.rs"]
+pub(crate) mod attempt;
+
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
+pub(crate) const ATTEMPT_PATH: &str =
+    "/api/v1/seams/sibling/deals/{dealUuid}/invoice-attempts/{attemptKey}";
 pub(crate) const SCREENS_INVOICE_PATH: &str = "/api/v1/seams/sibling/screens/invoice";
 pub(crate) const GRID_WINDOW_PATH: &str = "/api/v1/seams/sibling/invoice/grid-window";
 pub(crate) const FORM_PREVIEW_PATH: &str = "/api/v1/seams/sibling/invoice/form-preview";
@@ -67,6 +72,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(DETAIL_PATH, get(get_invoice))
+        .route(ATTEMPT_PATH, get(attempt::attempt_status))
         .route(SCREENS_INVOICE_PATH, get(screen_invoice))
         .route(GRID_WINDOW_PATH, post(grid_window))
         .route(FORM_PREVIEW_PATH, post(form_preview))
@@ -375,6 +381,26 @@ pub(super) async fn admit(
         } else {
             validate_form_preview_body(fields)?;
         }
+        return Ok(());
+    }
+    if template == ATTEMPT_PATH {
+        if method != "GET" {
+            return Err(denied());
+        }
+        if state
+            .authz
+            .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
+            .1
+            .is_some()
+        {
+            return Err(deal::forbidden_invoice_access());
+        }
+        let mut segments = path.split('/').rev();
+        let attempt_key = segments.next().ok_or_else(deal::hidden)?;
+        let _attempts = segments.next().ok_or_else(deal::hidden)?;
+        let deal_id = segments.next().ok_or_else(deal::hidden)?;
+        uuid_v7(deal_id).map_err(|_| deal::hidden())?;
+        attempt::validate_attempt_key(attempt_key)?;
         return Ok(());
     }
     if template == DETAIL_PATH {

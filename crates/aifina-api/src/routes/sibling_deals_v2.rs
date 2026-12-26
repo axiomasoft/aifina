@@ -26,7 +26,9 @@ pub(crate) const RECEIPT_V2_FIELDS: &[&str] = &[
 ];
 
 pub(crate) fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(crate) fn receipt_mismatch(detail: impl Into<String>) -> ProblemDetails {
@@ -37,7 +39,9 @@ pub(crate) fn receipt_mismatch(detail: impl Into<String>) -> ProblemDetails {
 /// `data.cmdReceiptId` agrees with `receipt.cmd_receipt_id` and `data.idempotencyReplayed`
 /// agrees with `receipt.idempotency_replayed` (which matches `meta.idempotencyReplayed` and
 /// the `X-Idempotency-Replayed` HTTP header).
-pub(crate) fn validate_and_sync_receipt_v2(receipt: &mut CommandReceipt) -> Result<(), ProblemDetails> {
+pub(crate) fn validate_and_sync_receipt_v2(
+    receipt: &mut CommandReceipt,
+) -> Result<(), ProblemDetails> {
     if !(200..300).contains(&receipt.status_code) {
         return Err(receipt_mismatch(format!(
             "unexpected non-success status code {} for receiptV2",
@@ -163,9 +167,7 @@ pub(crate) fn rewrite_replayed_jcs_if_v2(stored_json: &str) -> Result<String, Pr
         };
         if version.as_str() != Some(RECEIPT_SCHEMA_V2) {
             return Err(aifina_bridges::sibling::deal::unsupported_schema_version(
-                format!(
-                    "unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"
-                ),
+                format!("unsupported sibling receipt schemaVersion; expected {RECEIPT_SCHEMA_V2}"),
             ));
         }
         let meta_rcp = root

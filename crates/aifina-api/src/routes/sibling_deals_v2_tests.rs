@@ -189,7 +189,8 @@ async fn z288_receipt_v2_primary_and_replay_sync_flags_and_preserve_ids() -> Tes
     assert_eq!(rewritten_env["data"]["invoiceId"], json!(DOC_P3));
     assert_eq!(rewritten_env["data"]["cmdReceiptId"], json!(q4.to_string()));
 
-    let bare_jcs = canonicalize_jcs_string(&receipt_v2_data(&basis, &k4, &digest, DOC_P3, &q4, false))?;
+    let bare_jcs =
+        canonicalize_jcs_string(&receipt_v2_data(&basis, &k4, &digest, DOC_P3, &q4, false))?;
     let rewritten_bare: Value = serde_json::from_str(&rewrite_replayed_jcs_if_v2(&bare_jcs)?)?;
     assert_eq!(rewritten_bare["idempotencyReplayed"], json!(true));
     assert_eq!(rewritten_bare["invoiceId"], json!(DOC_P3));
@@ -208,7 +209,10 @@ async fn z288_receipt_v2_primary_and_replay_sync_flags_and_preserve_ids() -> Tes
     let (p4_status, _, p4_body) = read_response(receipt_response(&ctx, p4)).await?;
     assert_eq!(p4_status, 201);
     assert_eq!(p4_body["data"]["invoiceId"], json!(DOC_P4));
-    assert_ne!(p4_body["data"]["cmdReceiptId"], body["data"]["cmdReceiptId"]);
+    assert_ne!(
+        p4_body["data"]["cmdReceiptId"],
+        body["data"]["cmdReceiptId"]
+    );
     Ok(())
 }
 
@@ -381,7 +385,10 @@ async fn z291_corrupted_or_mismatched_v2_receipt_fails_closed_and_never_looks_li
     ))
     .await?;
     assert_eq!(status, 422);
-    assert_eq!(body["code"], json!("aifina.studio.unsupported_schema_version"));
+    assert_eq!(
+        body["code"],
+        json!("aifina.studio.unsupported_schema_version")
+    );
 
     // 6. Legacy N-1 (no schemaVersion): preserves exact v1 payload and meta.idempotencyReplayed=false.
     let legacy = CommandReceipt {
@@ -402,7 +409,8 @@ async fn z291_corrupted_or_mismatched_v2_receipt_fails_closed_and_never_looks_li
 }
 
 #[tokio::test]
-async fn z291_http_sqlite_replay_and_body_conflict_preserve_single_draft_and_receipt() -> TestResult {
+async fn z291_http_sqlite_replay_and_body_conflict_preserve_single_draft_and_receipt() -> TestResult
+{
     let mut state = ApiState::new(ApiConfig::default(), Default::default());
     let (_dir, host) = sibling_host::configure(&mut state).await?;
     state.set_clock_override_epoch_secs(Some(NOW));
@@ -475,8 +483,14 @@ async fn z291_http_sqlite_replay_and_body_conflict_preserve_single_draft_and_rec
     let (s1, h1, b1) = send(&form, "jti-1").await?;
     assert_eq!(s1, 201, "{b1}");
     assert_eq!(h1.as_deref(), Some("false"));
-    let doc_id = b1["data"]["invoiceId"].as_str().ok_or("invoiceId")?.to_owned();
-    let rcp_id = b1["meta"]["cmdReceiptId"].as_str().ok_or("cmdReceiptId")?.to_owned();
+    let doc_id = b1["data"]["invoiceId"]
+        .as_str()
+        .ok_or("invoiceId")?
+        .to_owned();
+    let rcp_id = b1["meta"]["cmdReceiptId"]
+        .as_str()
+        .ok_or("cmdReceiptId")?
+        .to_owned();
 
     // Replay with fresh jti returns exact same d and q4, X-Idempotency-Replayed: true.
     let (s2, h2, b2) = send(&form, "jti-2").await?;
