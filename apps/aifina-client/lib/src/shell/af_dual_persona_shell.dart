@@ -17,6 +17,7 @@ import '../docs/ukep_signing_controller.dart';
 import '../docs/ukep_signing_view.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
+import '../webview/af_webview_slot.dart';
 import '../grid/grid_edit_session.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
@@ -411,6 +412,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.moduleEpoch = '',
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
+    this.linuxBwrapSandboxAvailable = false,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.instanceId,
@@ -451,6 +453,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final String moduleEpoch;
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
+  final bool linuxBwrapSandboxAvailable;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final String? instanceId;
@@ -1542,9 +1545,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _closeTopPanel() {
     if (panel.isEmpty) return;
+    final closingExtension = panel == 'extension';
     if (_panelReturnTo.isNotEmpty) {
       final backPanel = _panelReturnTo;
       setState(() {
+        if (closingExtension) _clearExtensionState();
         _panelReturnTo = '';
         panel = backPanel;
       });
@@ -1554,7 +1559,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
       return;
     }
-    setState(() => _setPanel(''));
+    setState(() {
+      if (closingExtension) _clearExtensionState();
+      _setPanel('');
+    });
   }
 
   void toggle(String value) {
@@ -4414,6 +4422,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             loading: _extensionLoading,
             resultText: _extensionResultText,
             errorText: _extensionErrorText,
+            slotWidget: AfWebViewBridgeValidator.canMountSlot(
+              isThirdPartyMarketplace: false,
+              linuxBwrapSandboxAvailable: widget.linuxBwrapSandboxAvailable,
+            )
+                ? AfWebViewSlot(
+                    key: ValueKey('extension_webview_slot_${_activeExtensionRecipient!.identityKey}'),
+                    extension: _activeExtensionRecipient!.extensionId,
+                    resource:
+                        'aifina-ext://${_activeExtensionRecipient!.extensionId}/${_activeExtensionRecipient!.commandId}',
+                    height: 240,
+                  )
+                : const AfCard(
+                    key: ValueKey('extension_slot_sandbox_unavailable'),
+                    child: Text(
+                      'Изолированный слот расширения недоступен без подтверждённой песочницы платформы.',
+                      softWrap: true,
+                    ),
+                  ),
             onClose: () {
               setState(() {
                 _clearExtensionState();

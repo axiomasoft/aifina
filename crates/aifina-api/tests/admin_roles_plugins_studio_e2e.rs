@@ -465,6 +465,47 @@ async fn live_admin_z241_z232_z233_sqlite_http_e2e() -> Result<(), Box<dyn std::
     assert_eq!(st, StatusCode::OK, "{plg_b}");
     assert_eq!(plg_b["items"].as_array().unwrap().len(), 0);
 
+    let run_flutter_live = std::env::var("AIFINA_RUN_FLUTTER_ADMIN_LIVE").as_deref() == Ok("1");
+    let client_dir = format!("{}/../../apps/aifina-client", env!("CARGO_MANIFEST_DIR"));
+    let run_flutter_phase = |phase: String, token: String, base: String, dir: String| async move {
+        if !run_flutter_live {
+            return;
+        }
+        let status = tokio::process::Command::new("flutter")
+            .current_dir(dir)
+            .args([
+                "test",
+                "--plain-name",
+                "Live loopback aifina-api E2E",
+                "test/admin_http_sources_live_test.dart",
+            ])
+            .env("AIFINA_LIVE_ADMIN_URL", &base)
+            .env("AIFINA_LIVE_PHASE", &phase)
+            .env("AIFINA_BEARER_TOKEN", &token)
+            .status()
+            .await
+            .expect("spawn flutter live test");
+        assert!(
+            status.success(),
+            "flutter live test failed in phase={phase}"
+        );
+    };
+
+    run_flutter_phase(
+        "active".into(),
+        tok_org_a.to_owned(),
+        base.clone(),
+        client_dir.clone(),
+    )
+    .await;
+    run_flutter_phase(
+        "org_b".into(),
+        tok_org_b.to_owned(),
+        base.clone(),
+        client_dir.clone(),
+    )
+    .await;
+
     // Revoke mod_m in real DB -> mode becomes DISABLED with unavailableReason.
     {
         let tx = host.begin_immediate_write().await?;
@@ -486,6 +527,13 @@ async fn live_admin_z241_z232_z233_sqlite_http_e2e() -> Result<(), Box<dyn std::
             .unwrap_or("")
             .is_empty()
     );
+    run_flutter_phase(
+        "revoked".into(),
+        tok_org_a.to_owned(),
+        base.clone(),
+        client_dir.clone(),
+    )
+    .await;
 
     // --- Z233 (L67b): live studio sandboxes, prod refusal, instance_admin 403 ---
     let (st, sb_list) = get_json(
@@ -545,6 +593,13 @@ async fn live_admin_z241_z232_z233_sqlite_http_e2e() -> Result<(), Box<dyn std::
             "expected 403 after expiry on {url}"
         );
     }
+    run_flutter_phase(
+        "expired".into(),
+        tok_org_a.to_owned(),
+        base.clone(),
+        client_dir.clone(),
+    )
+    .await;
 
     server.abort();
     Ok(())

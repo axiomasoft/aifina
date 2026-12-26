@@ -335,12 +335,15 @@ void main() {
       await _setWidth(t, 1367);
       expect(find.byKey(const ValueKey('shell_wide_rail')), findsOneWidget);
 
-      // 5. Revoke access in another tab (403 on repeat open): clears opened sandbox,
-      //    exposes sample fallback per right, zero publish/copy/working-switch.
+      // 5. Revoke access in another tab (403 on repeat open): clears opened sandbox AND
+      //    closed row data (_items) while exposing sample fallback per right, zero publish/copy/working-switch.
       mode = 'revoked';
       await t.tap(find.byKey(const ValueKey('org_studio_open_proj_p_v4')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('org_studio_opened_proj_p_v4')), findsNothing);
+      expect(find.byKey(const ValueKey('org_studio_row_proj_p_v4')), findsNothing);
+      expect(find.byKey(const ValueKey('org_studio_open_proj_p_v4')), findsNothing);
+      expect(find.textContaining(_sbEnv4), findsNothing);
       expect(find.byKey(const ValueKey('org_admin_studio_notice')), findsOneWidget);
       expect(find.byKey(const ValueKey('org_admin_choose_sample_btn')), findsOneWidget);
       expect(source.publishCalls, 0);
@@ -388,6 +391,8 @@ void main() {
       expect(find.textContaining('УТЕЧКА_СТУДИИ_А'), findsNothing);
 
       // 7. App collapse clears studio view on very first wake frame until re-verified.
+      //    Verify p8 wipes closed text/hints, refuses old prod link repeat, and keeps counts.
+      final openCallsBeforeP8 = source.openCalls;
       holdResume = true;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
@@ -397,9 +402,41 @@ void main() {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
       expect(find.byKey(const ValueKey('org_admin_studio_view')), findsNothing);
+      expect(find.textContaining('Проект П'), findsNothing);
+      expect(find.textContaining(_sbEnv4), findsNothing);
       holdResume = false;
       resumeGate.complete((statusCode: 200, body: _adminShell(_orgB, permissionsVersion: 'p8')));
       await t.pumpAndSettle();
+      // Closed text/hints must NOT reappear after p8.
+      expect(find.textContaining('Проект П'), findsNothing);
+      expect(find.textContaining(_sbEnv4), findsNothing);
+      expect(find.textContaining('Рабочее решение'), findsNothing);
+      expect(find.textContaining('УТЕЧКА_СТУДИИ_А'), findsNothing);
+      expect(find.byKey(const ValueKey('org_studio_row_proj_p_v4')), findsNothing);
+      expect(find.byKey(const ValueKey('org_studio_opened_proj_p_v4')), findsNothing);
+      // Old link targeting working company is refused with zero side effects.
+      final prodRefuseCtrl = OrgAdminStudioController();
+      prodRefuseCtrl.clearOnContextChange(orgId: _orgB, permissionsVersion: 'p8');
+      await prodRefuseCtrl.openSandbox(
+        source,
+        orgId: _orgB,
+        permissionsVersion: 'p8',
+        item: const OrgStudioSandboxItem(
+          projectId: 'proj_p',
+          title: 'Проект П',
+          version: 'v4',
+          sandboxOrgId: _orgB,
+          isSandbox: false,
+          mode: OrgStudioSandboxMode.active,
+          orgId: _orgB,
+        ),
+        onChanged: () {},
+      );
+      expect(prodRefuseCtrl.opened, isNull);
+      expect(prodRefuseCtrl.items, isEmpty);
+      expect(prodRefuseCtrl.notice, kOrgStudioProdRefusedMsg);
+      expect(source.openCalls, openCallsBeforeP8);
+      // Record counts before/after: zero publish, copy, or working-DB switch.
       expect(source.publishCalls, 0);
       expect(source.copyCalls, 0);
       expect(source.workingSwitchCalls, 0);

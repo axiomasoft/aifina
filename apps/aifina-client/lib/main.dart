@@ -15,7 +15,12 @@ import 'dart:io';
 import 'src/bank/bank_file_picker.dart';
 import 'src/bank/bank_statement_import_controller.dart';
 import 'src/bank/payment_order_handoff_controller.dart';
+import 'src/extensions/af_webview_sep1865_slot.dart';
 import 'src/shell/af_dual_persona_shell.dart';
+import 'src/shell/extension_command_registry.dart';
+import 'src/shell/org_admin_http_sources.dart';
+import 'src/shell/org_admin_plugins_view.dart';
+import 'src/shell/org_admin_studio_view.dart';
 import 'src/shell/owner_navigation_registry.dart';
 import 'src/ui_schema/af_form_renderer.dart';
 import 'src/grid/ax_windowed_grid_source.dart';
@@ -138,6 +143,10 @@ final class BootstrappedAifinaClient {
     this.personaTransport,
     this.bankStatementsSource,
     this.bankFilePicker,
+    this.orgPluginsSource,
+    this.orgStudioSource,
+    this.extensionCommands = const <ExtensionCommandEntry>[],
+    this.extensionSlotController,
     this.writeMode,
     this.unlockProblem,
   });
@@ -151,6 +160,10 @@ final class BootstrappedAifinaClient {
   final PersonaTransport? personaTransport;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
+  final OrgAdminPluginsDataSource? orgPluginsSource;
+  final OrgAdminStudioDataSource? orgStudioSource;
+  final List<ExtensionCommandEntry> extensionCommands;
+  final AfWebViewSlotController? extensionSlotController;
   final String? writeMode;
   final ProblemDetails? unlockProblem;
 }
@@ -169,6 +182,12 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     final HttpPersonaTransport persona = HttpPersonaTransport(transport);
     final BankStatementImportDataSource bankSource =
         HttpBankStatementImportDataSource.fromPersonaTransport(persona);
+    final OrgAdminPluginsDataSource orgPluginsSource =
+        HttpOrgAdminPluginsDataSource(persona);
+    final OrgAdminStudioDataSource orgStudioSource =
+        HttpOrgAdminStudioDataSource(persona);
+    final AfWebViewSlotController slotController =
+        buildHttpExtensionSlotController(persona);
     try {
       final UiSchemaV2 schema = await transport.fetchUiSchemaV2(config.initialSchemaId);
       return BootstrappedAifinaClient(
@@ -181,6 +200,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         personaTransport: persona,
         bankStatementsSource: bankSource,
         bankFilePicker: defaultSystemBankFilePicker,
+        orgPluginsSource: orgPluginsSource,
+        orgStudioSource: orgStudioSource,
+        extensionSlotController: slotController,
       );
     } on ProblemDetails catch (problem) {
       return BootstrappedAifinaClient(
@@ -191,6 +213,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         personaTransport: persona,
         bankStatementsSource: bankSource,
         bankFilePicker: defaultSystemBankFilePicker,
+        orgPluginsSource: orgPluginsSource,
+        orgStudioSource: orgStudioSource,
+        extensionSlotController: slotController,
         unlockProblem: problem,
       );
     }
@@ -242,6 +267,11 @@ final class AifinaApp extends StatefulWidget {
     this.bankFilePicker,
     this.onBankRequestAccess,
     this.paymentOrderHandoffSource,
+    this.orgPluginsSource,
+    this.orgStudioSource,
+    this.extensionCommands,
+    this.extensionSlotController,
+    this.linuxBwrapSandboxAvailable = false,
     this.allowDraftHandoff = true,
     this.isAssistantActor = false,
     this.onRetryBootstrap,
@@ -261,6 +291,11 @@ final class AifinaApp extends StatefulWidget {
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
   final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
+  final OrgAdminPluginsDataSource? orgPluginsSource;
+  final OrgAdminStudioDataSource? orgStudioSource;
+  final List<ExtensionCommandEntry>? extensionCommands;
+  final AfWebViewSlotController? extensionSlotController;
+  final bool linuxBwrapSandboxAvailable;
   final bool allowDraftHandoff;
   final bool isAssistantActor;
   final Future<BootstrappedAifinaClient> Function()? onRetryBootstrap;
@@ -272,17 +307,39 @@ final class AifinaApp extends StatefulWidget {
 final class _AifinaAppState extends State<AifinaApp> {
   final FormActionSessionController _actionController = FormActionSessionController();
   BootstrappedAifinaClient? _retriedSession;
+  AfWebViewSlotController? _ownedExtensionSlotController;
+  HttpPersonaTransport? _ownedExtensionSlotApi;
   bool _showPreMenuHelp = false;
   bool _retryingBootstrap = false;
 
   BootstrappedAifinaClient get _activeSession => _retriedSession ?? widget.session;
 
+  void _disposeOwnedSlotController() {
+    _ownedExtensionSlotController?.dispose();
+    _ownedExtensionSlotController = null;
+    _ownedExtensionSlotApi = null;
+  }
+
+  AfWebViewSlotController? _resolveExtensionSlotController(PersonaTransport? api) {
+    final explicit = widget.extensionSlotController ?? _activeSession.extensionSlotController;
+    if (explicit != null) return explicit;
+    if (api is! HttpPersonaTransport) return null;
+    if (!identical(_ownedExtensionSlotApi, api) || _ownedExtensionSlotController == null) {
+      _disposeOwnedSlotController();
+      _ownedExtensionSlotApi = api;
+      _ownedExtensionSlotController = buildHttpExtensionSlotController(api);
+    }
+    return _ownedExtensionSlotController;
+  }
+
   @override
   void didUpdateWidget(AifinaApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.session != oldWidget.session) {
+      _retriedSession?.extensionSlotController?.dispose();
       _retriedSession?.lifecycle?.dispose();
       _retriedSession = null;
+      _disposeOwnedSlotController();
       _showPreMenuHelp = false;
     }
   }
@@ -290,7 +347,10 @@ final class _AifinaAppState extends State<AifinaApp> {
   @override
   void dispose() {
     _actionController.dispose();
+    _disposeOwnedSlotController();
+    _retriedSession?.extensionSlotController?.dispose();
     _retriedSession?.lifecycle?.dispose();
+    widget.session.extensionSlotController?.dispose();
     widget.session.lifecycle?.dispose();
     super.dispose();
   }
@@ -387,6 +447,18 @@ final class _AifinaAppState extends State<AifinaApp> {
       final BankFilePicker? bankPicker = widget.bankFilePicker ??
           activeSession.bankFilePicker ??
           (bankSource != null ? defaultSystemBankFilePicker : null);
+      final OrgAdminPluginsDataSource? orgPluginsSource =
+          widget.orgPluginsSource ??
+              activeSession.orgPluginsSource ??
+              (api is HttpPersonaTransport ? HttpOrgAdminPluginsDataSource(api) : null);
+      final OrgAdminStudioDataSource? orgStudioSource =
+          widget.orgStudioSource ??
+              activeSession.orgStudioSource ??
+              (api is HttpPersonaTransport ? HttpOrgAdminStudioDataSource(api) : null);
+      final List<ExtensionCommandEntry> extensionCommands =
+          widget.extensionCommands ?? activeSession.extensionCommands;
+      final AfWebViewSlotController? extensionSlotController =
+          _resolveExtensionSlotController(api);
       return AfWhitelabelThemeScope(
         theme: brandTheme,
         child: AfBrand(brandTheme.partnerFirmId == null ? null : brandTheme.colors, child: api == null
@@ -400,6 +472,11 @@ final class _AifinaAppState extends State<AifinaApp> {
                 bankFilePicker: bankPicker,
                 onBankRequestAccess: widget.onBankRequestAccess,
                 paymentOrderHandoffSource: widget.paymentOrderHandoffSource,
+                orgPluginsSource: orgPluginsSource,
+                orgStudioSource: orgStudioSource,
+                extensionCommands: extensionCommands,
+                extensionSlotController: extensionSlotController,
+                linuxBwrapSandboxAvailable: widget.linuxBwrapSandboxAvailable,
                 allowDraftHandoff: widget.allowDraftHandoff,
                 isAssistantActor: widget.isAssistantActor,
                 initialSection: widget.initialSection,

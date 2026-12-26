@@ -180,6 +180,7 @@ final class ExtensionCommandPanel extends StatelessWidget {
     required this.errorText,
     required this.onClose,
     required this.onOpenHelp,
+    this.slotWidget,
   });
 
   final ExtensionCommandRecipient recipient;
@@ -188,6 +189,7 @@ final class ExtensionCommandPanel extends StatelessWidget {
   final String errorText;
   final VoidCallback onClose;
   final VoidCallback onOpenHelp;
+  final Widget? slotWidget;
 
   @override
   Widget build(BuildContext context) {
@@ -220,6 +222,7 @@ final class ExtensionCommandPanel extends StatelessWidget {
               key: const ValueKey('extension_panel_error'),
               child: Text(errorText, softWrap: true),
             ),
+          if (slotWidget != null) slotWidget!,
           Wrap(
             spacing: 8,
             runSpacing: 6,
