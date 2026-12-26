@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const DRAFTS: &str = "docs.workbench.drafts";
 pub(crate) const SEARCH: &str = "docs.workbench.search";
+pub(crate) const JOURNAL_GROUP: &str = "docs.workbench.journal_group";
 pub(crate) const POSTED_SNAPSHOT: &str = "docs.workbench.posted_snapshot";
 
 pub(crate) async fn page(
@@ -160,6 +161,62 @@ pub(crate) async fn journal(
       ORDER BY e.id LIMIT 1",vec![ctx.org_id.as_str().into(),id.as_str().into(),ctx.visible_direction_ids.clone().into(),i64::from(ctx.read_sensitive).into()]).await?;
     Ok(QueryPage {
         data: json!({"journalEntryId":rows.first().and_then(|r|r.get("id"))}),
+        next_cursor: None,
+    })
+}
+
+/// Look up every sealed ledger entry (all linked books) for the visible, posted aggregate.
+pub(crate) async fn journal_group(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &DocumentId,
+) -> Result<QueryPage, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let rows = db
+        .rows(
+            "SELECT e.id, e.book_code, e.posting_group_id
+             FROM doc_header d
+             JOIN fin_journal_entry e ON e.org_id=d.org_id AND e.document_id=d.id
+             JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
+             WHERE d.org_id=$1 AND d.id=$2 AND d.status='POSTED' AND $3='*' AND (NOT e.is_sensitive_entry OR $4=1)
+             ORDER BY e.id",
+            vec![
+                ctx.org_id.as_str().into(),
+                id.as_str().into(),
+                ctx.visible_direction_ids.clone().into(),
+                i64::from(ctx.read_sensitive).into(),
+            ],
+        )
+        .await?;
+    let entries: Vec<Value> = rows
+        .iter()
+        .filter_map(|r| {
+            let entry_id = r.get("id")?;
+            let book_code = r.get("book_code");
+            let posting_group_id = r.get("posting_group_id");
+            Some(json!({
+                "journalEntryId": entry_id,
+                "bookCode": book_code,
+                "postingGroupId": posting_group_id,
+                "orgId": ctx.org_id,
+            }))
+        })
+        .collect();
+    let first_entry_id = entries
+        .first()
+        .and_then(|v| v.get("journalEntryId"))
+        .and_then(Value::as_str);
+    let posting_group_id = entries
+        .first()
+        .and_then(|v| v.get("postingGroupId"))
+        .and_then(Value::as_str);
+    Ok(QueryPage {
+        data: json!({
+            "orgId": ctx.org_id,
+            "postingGroupId": posting_group_id,
+            "journalEntryId": first_entry_id,
+            "entries": entries,
+        }),
         next_cursor: None,
     })
 }

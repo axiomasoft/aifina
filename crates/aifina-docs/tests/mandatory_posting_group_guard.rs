@@ -652,6 +652,33 @@ async fn mandatory_profile_k11_standard_receipt_and_partial_accepted_tax_split()
             NOW_MS,
         )?;
         assert!(j_page.data["journalEntryId"].as_str().is_some());
+        let jg_page = tax::query(
+            conn,
+            &ctx1,
+            "docs.workbench.journal_group",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(jg_page.data["orgId"], json!(org1.as_str()));
+        assert!(jg_page.data["postingGroupId"].as_str().is_some());
+        let jg_entries = jg_page.data["entries"].as_array().ok_or("entries array")?;
+        assert!(!jg_entries.is_empty());
+        assert_eq!(
+            jg_entries[0]["journalEntryId"],
+            j_page.data["journalEntryId"]
+        );
+        assert!(jg_entries[0]["bookCode"].as_str().is_some());
+        let mut wrong_dir_ctx = ctx1.clone();
+        wrong_dir_ctx.visible_direction_ids = "dir_none".into();
+        let jg_hidden = tax::query(
+            conn,
+            &wrong_dir_ctx,
+            "docs.workbench.journal_group",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(jg_hidden.data["entries"], json!([]));
+        assert!(jg_hidden.data["journalEntryId"].is_null());
         let print_page = tax::query(
             conn,
             &ctx1,

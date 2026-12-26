@@ -29,7 +29,7 @@ import {
 } from '../analytics/logisticsVariance';
 const DEFAULT_LOGISTICS_CURRENCY='RUB' as CurrencyCode;
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
-import {PersonaProblem,readQueueRoute,readRoleRoute,writeQueueRoute,writeRoleRoute,type Destination,type Draft,type DraftSaveInput,type Page,type PersonaTransport} from './personaTransport';
+import {PersonaProblem,readQueueRoute,readRoleRoute,writeQueueRoute,writeRoleRoute,type Destination,type Draft,type DraftSaveInput,type JournalEntryRef,type JournalReadStatus,type Page,type PersonaTransport} from './personaTransport';
 import {
   OWNER_FILTER_LABELS,
   OWNER_NAV_BY_KEY,
@@ -44,8 +44,8 @@ import {
 import {formatMoneyDto,parseMoneyDto,type CurrencyCode} from '../transport/apiClient';
 import AfFormRenderer from '../ui-schema/AfFormRenderer.vue';
 import AfHitlApprovalDrawer,{type Handoff} from '../renderers/AfHitlApprovalDrawer.vue';
-import WormReversalWizard from '../workbench/WormReversalWizard.vue';
-import TrialBalance from '../workbench/TrialBalance.vue';
+import WormReversalWizard,{type ReversalSourceCheck} from '../workbench/WormReversalWizard.vue';
+import TrialBalance,{type OsvSide} from '../workbench/TrialBalance.vue';
 import {mock_wave1,type SigningBridgePort,type SigningIntentEnvelope} from '../crypto/SigningBridgePort';
 import {formatMoneyMinor} from '../money/wireMoney';
 import ChatDrawer from '../ai-chat/ChatDrawer.vue';
@@ -274,7 +274,20 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
+export type ReversalTargetContext={
+  readonly sourceVersion?:string|number;
+  readonly sourceCurrency?:string;
+  readonly originalTotalMinor?:string;
+  readonly originalLineMinor?:string;
+  readonly proposedLineMinor?:string;
+  readonly periodClosed?:boolean;
+  readonly periodLabel?:string;
+  readonly allowedFallbackPeriod?:string;
+  readonly canReverse?:boolean;
+  readonly partialEmissions?:readonly unknown[];
+  readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
+};
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -303,6 +316,11 @@ type LastActionState={
   idempotencyKey:string;
   receiptRef:string;
   journalEntryId:string|null;
+  journalReadStatus?:JournalReadStatus|undefined;
+  journalEntries?:readonly JournalEntryRef[]|undefined;
+  journalPostingGroupId?:string|undefined;
+  journalRequestId?:string|undefined;
+  journalReason?:string|undefined;
   supportRef:string;
   note:string;
 };
@@ -2863,9 +2881,14 @@ const lastAction=computed<LastActionState|null>({
 });
 const helpToggle=ref<HTMLButtonElement>(),errorHelpToggle=ref<HTMLButtonElement>();
 const lastActionStatusLabel=computed(()=>{
-  const s=lastAction.value?.status;
-  if(s==='committed')return 'Подтверждено';
-  if(s==='rejected')return 'Отклонено';
+  const act=lastAction.value;
+  if(act?.status==='committed'){
+    if(act.journalReadStatus==='forbidden')return 'Подтверждено · нет доступа к журналу';
+    if(act.journalReadStatus==='unavailable')return 'Подтверждено · журнал недоступен';
+    if(act.journalReadStatus==='not_found')return 'Подтверждено · проводки обновляются';
+    return 'Подтверждено';
+  }
+  if(act?.status==='rejected')return 'Отклонено';
   return 'Проверяем результат';
 });
 const lastActionSummary=computed(()=>{
@@ -2873,7 +2896,13 @@ const lastActionSummary=computed(()=>{
   if(!act)return '';
   const parts=[`Последнее действие · ${act.goal}`,lastActionStatusLabel.value,act.attemptKey];
   if(act.receiptRef)parts.push(act.receiptRef);
-  if(act.journalEntryId)parts.push(act.journalEntryId);
+  if(act.journalPostingGroupId)parts.push(`группа ${act.journalPostingGroupId}`);
+  if(act.journalEntries && act.journalEntries.length>0){
+    parts.push(act.journalEntries.map(e=>e.bookCode?`${e.bookCode}:${e.journalEntryId}`:e.journalEntryId).join(', '));
+  } else if(act.journalEntryId){
+    parts.push(act.journalEntryId);
+  }
+  if(act.journalRequestId)parts.push(`Код обращения (журнал): ${act.journalRequestId}`);
   if(act.supportRef)parts.push(`Код обращения: ${act.supportRef}`);
   return parts.join(' · ');
 });
@@ -2899,6 +2928,13 @@ const canReconcileLastAction=computed(()=>Boolean(
   && !mismatch.value
   && !errorIsAuth.value
   && (props.api.reconcilePost || props.api.lookupJournal),
+));
+const canRetryJournalReadLastAction=computed(()=>Boolean(
+  lastAction.value?.status==='committed'
+  && lastAction.value.journalReadStatus==='unavailable'
+  && !mismatch.value
+  && !errorIsAuth.value
+  && props.api.readJournalGroup,
 ));
 const shellRoot=ref<HTMLElement>();
 type PanelInitiator={
@@ -2941,7 +2977,7 @@ const showPersistentStatusBar=computed(()=>Boolean(
   && !protectedViewLocked.value
   && (
     uncertainApprovalsForScope.value.length>0
-    || (!error.value && canReconcileLastAction.value)
+    || (!error.value && (canReconcileLastAction.value || canRetryJournalReadLastAction.value))
   ),
 ));
 function clearApprovalStateForScope(orgId:string,role:string){
@@ -4660,6 +4696,113 @@ function toggleHelp(){
 function closeHelp(restoreFocus=false){
   helpOpen.value=false;
   if(restoreFocus)void nextTick(()=>(errorHelpToggle.value??helpToggle.value)?.focus());
+}
+async function retryJournalReadLastAction(){
+  const act=lastAction.value;
+  if(!act || act.status!=='committed' || !props.api.readJournalGroup || mismatch.value)return;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const read=await props.api.readJournalGroup(act.docId,{
+    ...(org?{expectedOrgId:org}:{}),
+    ...(act.receiptRef?{expectedReceiptId:act.receiptRef}:{}),
+  });
+  if(seq!==scopeSeq.value || org!==activeOrg.value || lastAction.value?.attemptKey!==act.attemptKey)return;
+  lastAction.value={
+    ...act,
+    status:'committed',
+    receiptRef:act.receiptRef,
+    journalEntryId:read.status==='found'?(read.journalEntryId??act.journalEntryId):act.journalEntryId,
+    journalReadStatus:read.status,
+    journalEntries:read.entries,
+    journalPostingGroupId:read.postingGroupId??act.journalPostingGroupId,
+    journalRequestId:read.requestId,
+    journalReason:read.reason,
+  };
+  if(read.status==='found' && read.journalEntryId){
+    entry.value=read.journalEntryId;
+    reversed.value=false;
+  }
+}
+const lastOsvDocument=shallowRef<{documentId:string;accountId:string;entryId:string;bookCode:string;side:OsvSide}|null>(null);
+function onTrialBalanceOpenDocument(documentId:string,context:{accountId:string;entryId:string;bookCode:string;side:OsvSide}){
+  lastOsvDocument.value={documentId,...context};
+  entry.value=context.entryId;
+  reversed.value=false;
+  lastAction.value={
+    goal:'Переход из ОСВ к документу',
+    status:'committed',
+    attemptKey:documentId,
+    docId:documentId,
+    revision:0,
+    idempotencyKey:'',
+    receiptRef:'',
+    journalEntryId:context.entryId,
+    supportRef:'',
+    note:`Открыт документ ${documentId} по счёту ${context.accountId} (${context.side==='debit'?'Дт':'Кт'}, книга ${context.bookCode}).`,
+  };
+}
+const resolvedReversalContext=computed<ReversalTargetContext>(()=>{
+  if(props.reversalContext)return props.reversalContext;
+  const act=lastAction.value;
+  if(act && act.journalEntryId===entry.value){
+    return {
+      sourceVersion:act.revision,
+      sourceCurrency:'RUB',
+      canReverse:!errorIsAuth.value && !mismatch.value,
+    };
+  }
+  return {
+    sourceCurrency:'RUB',
+    canReverse:!errorIsAuth.value && !mismatch.value,
+  };
+});
+async function checkReversalSourceState(entryId:string,expectedVersion?:string|number):Promise<ReversalSourceCheck>{
+  if(mismatch.value || errorIsAuth.value){
+    return {status:'forbidden',reason:'Контекст компании или полномочия не подтверждены.'};
+  }
+  if(props.checkReversalSourceState){
+    return props.checkReversalSourceState(entryId,expectedVersion);
+  }
+  const act=lastAction.value;
+  if(act && act.docId && act.journalEntryId===entryId && props.api.readJournalGroup){
+    const read=await props.api.readJournalGroup(act.docId,{
+      ...(activeOrg.value?{expectedOrgId:activeOrg.value}:{}),
+      ...(act.receiptRef?{expectedReceiptId:act.receiptRef}:{}),
+    });
+    if(read.status==='forbidden'){
+      return {status:'forbidden',...(read.requestId?{requestId:read.requestId}:{}),...(read.reason?{reason:read.reason}:{})};
+    }
+    if(read.status==='found' && read.journalEntryId && read.journalEntryId!==entryId){
+      return {status:'stale_version',currentVersion:read.journalEntryId};
+    }
+  }
+  return {status:'ok',...(expectedVersion!==undefined?{currentVersion:expectedVersion}:{})};
+}
+function onReversalRefreshSource(){
+  const dest=active.value;
+  if(dest){
+    void rereadCurrentScreenAfterAction(scopeSeq.value,activeOrg.value,dest.role,dest.screenKey);
+  }
+}
+function onReversalEscalate(reason:'authority_revoked'|'period_closed'|'version_conflict'){
+  const label=reason==='authority_revoked'
+    ?'Передано решение: отзыв полномочий'
+    :reason==='period_closed'
+      ?'Передано решение: закрытый период'
+      :'Передано решение: конфликт версий';
+  lastAction.value={
+    goal:'Эскалация исправления',
+    status:'rejected',
+    attemptKey:entry.value,
+    docId:lastAction.value?.docId??entry.value,
+    revision:lastAction.value?.revision??0,
+    idempotencyKey:'',
+    receiptRef:lastAction.value?.receiptRef??'',
+    journalEntryId:entry.value||null,
+    supportRef:'',
+    note:label,
+  };
+  closePanel(true);
 }
 async function reconcileLastAction(){
   const act=lastAction.value;
@@ -6646,7 +6789,7 @@ const workbenchApi=computed<PersonaTransport>(()=>{
       try {
         const ack=seatGrant?await api.post(draft,seatGrant):await api.post(draft);
         if(stillCurrent(c)){
-          if(isValidPostReceipt(draft,ack)){
+          if(!ack.foreignReceipt && isValidPostReceipt(draft,ack)){
             lastAction.value={
               goal:'Проведение документа',
               status:'committed',
@@ -6656,8 +6799,17 @@ const workbenchApi=computed<PersonaTransport>(()=>{
               idempotencyKey:draft.idempotencyKey,
               receiptRef:ack.cmdReceiptId,
               journalEntryId:ack.journalEntryId??null,
+              journalReadStatus:ack.journalReadStatus,
+              journalEntries:ack.journalEntries,
+              journalPostingGroupId:ack.journalPostingGroupId,
+              journalRequestId:ack.journalRequestId,
+              journalReason:ack.journalReason,
               supportRef:'',
-              note:'Квитанция получена.',
+              note:ack.journalReadStatus==='unavailable'
+                ?'Квитанция получена. Журнал недоступен — повторите только чтение.'
+                :ack.journalReadStatus==='forbidden'
+                  ?'Квитанция получена. Нет доступа к чтению журнала.'
+                  :'Квитанция получена.',
             };
             if(page.value===current && ack.journalEntryId){
               entry.value=ack.journalEntryId;
@@ -6733,6 +6885,29 @@ const workbenchApi=computed<PersonaTransport>(()=>{
           }
         }
         return result;
+      },
+    }:{}),
+    ...(api.readJournalGroup?{
+      readJournalGroup:async(docId,options)=>{
+        const c=capture();
+        const read=await api.readJournalGroup!(docId,options);
+        if(stillCurrent(c) && lastAction.value?.docId===docId && lastAction.value.status==='committed'){
+          const prev=lastAction.value;
+          lastAction.value={
+            ...prev,
+            journalEntryId:read.status==='found'?(read.journalEntryId??prev.journalEntryId):prev.journalEntryId,
+            journalReadStatus:read.status,
+            journalEntries:read.entries,
+            journalPostingGroupId:read.postingGroupId??prev.journalPostingGroupId,
+            journalRequestId:read.requestId,
+            journalReason:read.reason,
+          };
+          if(read.status==='found' && read.journalEntryId){
+            entry.value=read.journalEntryId;
+            reversed.value=false;
+          }
+        }
+        return read;
       },
     }:{}),
     ...(api.lookupJournal?{
@@ -7870,6 +8045,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <span>{{lastActionSummary}}</span>
         <button type="button" data-af-persistent-reconcile :disabled="reconcilingLastAction" @click="reconcileLastAction">Сверить квитанцию</button>
       </article>
+      <article v-if="!error && canRetryJournalReadLastAction" data-af-pending-journal-read>
+        <span>{{lastActionSummary}}</span>
+        <button type="button" data-af-retry-journal-read @click="retryJournalReadLastAction">Повторить чтение журнала</button>
+      </article>
     </section>
     <section v-if="helpOpen" class="af-local-help" data-af-local-help role="region" aria-label="Локальная помощь">
       <div class="af-local-help-head">
@@ -7977,7 +8156,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <AfFormRenderer v-if="extension" :key="extension.extensionUlid + ':' + extension.generation" :schema="extension.schema"
           :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
-        <div v-else-if="report" v-target="'studio.journal'"><TrialBalance/></div>
+        <div v-else-if="report" v-target="'studio.journal'"><TrialBalance @open-document="onTrialBalanceOpenDocument"/></div>
         <OrgAdminPluginsPanel
           v-else-if="page && active?.role==='org_admin' && section==='plugins'"
           :status="adminPluginsStatus"
@@ -8471,7 +8650,23 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :save-draft-account="onApprovalDraftAccount"
           :record-done="onApprovalDone"
           @cancel="closePanel(true)"/>
-        <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="closePanel(true)"
+        <WormReversalWizard v-else-if="entry"
+          :entry-id="entry"
+          :source-version="resolvedReversalContext.sourceVersion"
+          :source-currency="resolvedReversalContext.sourceCurrency"
+          :original-total-minor="resolvedReversalContext.originalTotalMinor"
+          :original-line-minor="resolvedReversalContext.originalLineMinor"
+          :proposed-line-minor="resolvedReversalContext.proposedLineMinor"
+          :period-closed="resolvedReversalContext.periodClosed"
+          :period-label="resolvedReversalContext.periodLabel"
+          :allowed-fallback-period="resolvedReversalContext.allowedFallbackPeriod"
+          :can-reverse="resolvedReversalContext.canReverse"
+          :partial-emissions="resolvedReversalContext.partialEmissions"
+          :build-partial-payload="resolvedReversalContext.buildPartialPayload"
+          :check-source-state="checkReversalSourceState"
+          @refresh-source="onReversalRefreshSource"
+          @escalate="onReversalEscalate"
+          @close="closePanel(true)"
           @reversed="lastAction={goal:'Исправление записи',status:'committed',attemptKey:entry,docId:entry,revision:0,idempotencyKey:'',receiptRef:'',journalEntryId:entry,supportRef:'',note:'Сторно подтверждено'};entry='';reversed=true;closePanel(true)"/>
       </aside>
     </div>

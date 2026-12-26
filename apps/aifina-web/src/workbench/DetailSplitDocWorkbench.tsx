@@ -1862,9 +1862,49 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   async function openResult(docId:string){
     setSelectedResult(docId);
     const attempt = attemptsRef.value[docId];
-    if(!attempt || attempt.state!=='posted' || !api.lookupJournal)return;
+    if(!attempt || attempt.state!=='posted')return;
     const sentAccessEpoch = accessEpoch;
     const org = props.orgId;
+    if(api.readJournalGroup){
+      try{
+        const read = await api.readJournalGroup(docId,{
+          ...(attempt.orgId?{expectedOrgId:attempt.orgId}:{}),
+          ...(attempt.cmdReceiptId?{expectedReceiptId:attempt.cmdReceiptId}:{}),
+        });
+        if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
+        updateAttempts(prev=>{
+          const cur = prev[docId] ?? attempt;
+          const nextEntryId = read.status==='found' ? (read.journalEntryId ?? cur.journalEntryId) : cur.journalEntryId;
+          return {
+            ...prev,
+            [docId]:{
+              ...cur,
+              // Keep confirmed posting state and cmdReceiptId untouched on journal read errors.
+              state:'posted',
+              cmdReceiptId:cur.cmdReceiptId,
+              journalEntryId:nextEntryId,
+              journalReadStatus:read.status,
+              journalEntries:read.entries,
+              ...(read.postingGroupId?{journalPostingGroupId:read.postingGroupId}:{}),
+              ...(read.requestId?{journalRequestId:read.requestId}:{}),
+              ...(read.reason && read.status!=='found'?{journalReason:read.reason}:{}),
+            },
+          };
+        });
+        if(read.status==='found' && read.journalEntryId){
+          setStatuses(s=>({...s,[docId]:['POSTED',read.journalEntryId].filter(Boolean).join(' ')}));
+        }
+      }catch(e){
+        if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
+        if(isAccessOrSchemaError(e)){
+          handleAccessError(e);
+          setErrorKind(isAuthProblem(e)?'auth':'schema');
+        }
+        setError(describeReadError(e));
+      }
+      return;
+    }
+    if(!api.lookupJournal)return;
     try{
       const journalEntryId = await api.lookupJournal(docId);
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
@@ -1917,10 +1957,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const requestPromise = grant ? api.post(draft, grant) : api.post(draft);
     void requestPromise.then(ack=>{
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==sentOrg || errorKindRef.value==='auth' || accessDeniedRef.value)return;
-      if(isValidPostReceipt(draft, ack)){
+      if(!ack.foreignReceipt && isValidPostReceipt(draft, ack)){
         attemptDrafts.delete(draft.id);
         clearDocEditState(draft.id);
         setQueueNeedsRefresh(true);
+        const readStatus = ack.journalReadStatus;
         updateAttempts(prev=>({
           ...prev,
           [draft.id]:{
@@ -1934,6 +1975,11 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
             journalEntryId:ack.journalEntryId ?? null,
             reason:'',
             requestId:'',
+            ...(readStatus?{journalReadStatus:readStatus}:{}),
+            ...(ack.journalEntries?{journalEntries:ack.journalEntries}:{}),
+            ...(ack.journalPostingGroupId?{journalPostingGroupId:ack.journalPostingGroupId}:{}),
+            ...(ack.journalRequestId?{journalRequestId:ack.journalRequestId}:{}),
+            ...(ack.journalReason?{journalReason:ack.journalReason}:{}),
           },
         }));
         setStatuses(s=>({...s,[draft.id]:['POSTED',ack.journalEntryId].filter(Boolean).join(' ')}));
@@ -2201,15 +2247,28 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     </div>}
     {seatNotice&&<p role="status" data-af-seat-notice="1">{seatNotice}</p>}
     {!isAccessBlocked&&attemptEntries.length>0&&<section aria-label="Отправленные операции" data-af-attempts="1">
-      {attemptEntries.map(a=><article key={a.docId} data-af-attempt-doc={a.docId} data-af-attempt-state={a.state}>
-        <p role="status">{a.docId} · r{a.revision} · {attemptStatusText(a)}{a.cmdReceiptId?` · ${a.cmdReceiptId}`:''}{a.journalEntryId?` · ${a.journalEntryId}`:''}{a.requestId?` · Код обращения: ${a.requestId}`:''}</p>
+      {attemptEntries.map(a=><article key={a.docId} data-af-attempt-doc={a.docId} data-af-attempt-state={a.state} data-af-journal-read-status={a.journalReadStatus}>
+        <p role="status">{a.docId} · r{a.revision} · {attemptStatusText(a)}{a.cmdReceiptId?` · ${a.cmdReceiptId}`:''}{a.journalEntryId?` · ${a.journalEntryId}`:''}{a.requestId?` · Код обращения: ${a.requestId}`:''}{a.journalRequestId?` · Код обращения: ${a.journalRequestId}`:''}</p>
         {a.state==='uncertain'&&<button type="button" disabled={Boolean(reconciling[a.docId])} onClick={()=>void reconcileAttempt(a.docId)}>Проверить результат</button>}
-        {a.state==='posted'&&<button type="button" onClick={()=>void openResult(a.docId)}>Открыть результат</button>}
+        {a.state==='posted'&&a.journalReadStatus==='unavailable'&&<button type="button" data-af-retry-journal-read={a.docId} onClick={()=>void openResult(a.docId)}>Повторить чтение журнала</button>}
+        {a.state==='posted'&&a.journalReadStatus!=='unavailable'&&<button type="button" onClick={()=>void openResult(a.docId)}>Открыть результат</button>}
       </article>)}
       {selectedResult&&<aside aria-label="Результат проведения" data-af-post-result={selectedResult.docId}>
         <p>Документ: {selectedResult.docId}</p>
-        {selectedResult.cmdReceiptId&&<p>Квитанция: {selectedResult.cmdReceiptId}</p>}
-        <p>{selectedResult.journalEntryId?`Проводка: ${selectedResult.journalEntryId}`:'Проводки обновляются'}</p>
+        {selectedResult.cmdReceiptId&&<p data-af-post-receipt={selectedResult.cmdReceiptId}>Квитанция: {selectedResult.cmdReceiptId}</p>}
+        {selectedResult.journalReadStatus==='forbidden'
+          ?<p role="alert" data-af-journal-forbidden="1">Нет полномочий для чтения журнала.{selectedResult.journalReason?` ${selectedResult.journalReason}`:''}{selectedResult.journalRequestId?` Код обращения: ${selectedResult.journalRequestId}`:''}</p>
+          :selectedResult.journalReadStatus==='unavailable'
+            ?<div role="status" data-af-journal-unavailable="1">
+              <p>Квитанция сохранена. Не удалось прочитать журнал.{selectedResult.journalRequestId?` Код обращения: ${selectedResult.journalRequestId}`:''}</p>
+              <button type="button" data-af-retry-journal-read={selectedResult.docId} onClick={()=>void openResult(selectedResult.docId)}>Повторить чтение журнала</button>
+            </div>
+            :selectedResult.journalEntries&&selectedResult.journalEntries.length>0
+              ?<div data-af-journal-group={selectedResult.journalPostingGroupId??''}>
+                {selectedResult.journalPostingGroupId&&<p>Группа проводок: {selectedResult.journalPostingGroupId}</p>}
+                {selectedResult.journalEntries.map(e=><p key={e.journalEntryId} data-af-journal-entry={e.journalEntryId} data-af-journal-book={e.bookCode??''}>Проводка{e.bookCode?` (${e.bookCode})`:''}: {e.journalEntryId}</p>)}
+              </div>
+              :<p data-af-journal-not-found={selectedResult.journalReadStatus==='not_found'?'1':undefined}>{selectedResult.journalEntryId?`Проводка: ${selectedResult.journalEntryId}`:'Проводки обновляются'}</p>}
         {selectedPostedDraft&&<div data-af-posted-lines={selectedResult.docId}>
           {selectedPostedDraft.lines.map(l=>{
             const res = safeResourcesOf(selectedPostedDraft)[l.id];

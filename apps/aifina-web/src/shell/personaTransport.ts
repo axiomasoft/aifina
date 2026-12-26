@@ -529,7 +529,8 @@ export function parseJournalLookupResponse(
       scopeMismatch = true;
       continue;
     }
-    // Legacy single-entry response without bookCode cannot be attributed to a specific selected book.
+    // Legacy single-entry responses without bookCode are kept compatible with older servers;
+    // structured multi-book entries without bookCode cannot be attributed to a selected book.
     if (options?.bookCode && !item.bookCode && !isLegacy) {
       scopeMismatch = true;
       continue;
@@ -1454,10 +1455,17 @@ export const personaTransport:PersonaTransport={
           && action.receiptId
           && (action.effects===undefined || action.effects===1)
         ){
+          const scopedParsed = raw ? parseJournalLookupResponse(raw, {
+            ...(finalDraft?.orgId ? {expectedOrgId: finalDraft.orgId} : {}),
+            expectedReceiptId: action.receiptId,
+          }) : null;
           if(parsed?.cmdReceiptId && parsed.cmdReceiptId!==action.receiptId){
             return {outcome:'unknown',reason:'Квитанция журнала не совпадает с квитанцией исходной попытки. Повтор заблокирован.'};
           }
-          const journalEntryId=parsed?.status==='found'?parsed.journalEntryId:null;
+          if(scopedParsed?.scopeMismatch && scopedParsed.status!=='found'){
+            return {outcome:'unknown',reason:'Запись журнала не соответствует организации или квитанции исходной попытки. Повтор заблокирован.'};
+          }
+          const journalEntryId=scopedParsed?.status==='found'?scopedParsed.journalEntryId:null;
           return {
             outcome:'posted',
             journalEntryId,

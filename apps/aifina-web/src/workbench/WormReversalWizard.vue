@@ -14,17 +14,19 @@ export type ReversalSourceCheck =
 
 const props = withDefaults(defineProps<{
   entryId: string;
-  sourceVersion?: string | number;
-  sourceCurrency?: string;
-  originalTotalMinor?: string;
-  originalLineMinor?: string;
-  proposedLineMinor?: string;
-  periodClosed?: boolean;
-  periodLabel?: string;
-  allowedFallbackPeriod?: string;
-  canReverse?: boolean;
-  initialMode?: ReversalMode;
-  checkSourceState?: (entryId: string, expectedVersion?: string | number) => Promise<ReversalSourceCheck>;
+  sourceVersion?: string | number | undefined;
+  sourceCurrency?: string | undefined;
+  originalTotalMinor?: string | undefined;
+  originalLineMinor?: string | undefined;
+  proposedLineMinor?: string | undefined;
+  periodClosed?: boolean | undefined;
+  periodLabel?: string | undefined;
+  allowedFallbackPeriod?: string | undefined;
+  canReverse?: boolean | undefined;
+  initialMode?: ReversalMode | undefined;
+  partialEmissions?: readonly unknown[] | undefined;
+  buildPartialPayload?: ((deltaMinor: string, currency: string) => unknown[] | null) | undefined;
+  checkSourceState?: ((entryId: string, expectedVersion?: string | number) => Promise<ReversalSourceCheck>) | undefined;
 }>(), {
   sourceCurrency: 'RUB',
   canReverse: true,
@@ -146,6 +148,7 @@ const amountError = computed(() => {
   const after = parsedLineAfter.value;
   if (after === null) return 'Укажите корректную сумму исправления.';
   if (after < 0n) return 'Сумма не может быть отрицательной.';
+  if (deltaMinor.value === 0n) return 'Новая сумма совпадает с исходной — укажите изменение для частичного исправления.';
   return '';
 });
 
@@ -335,11 +338,31 @@ async function submit() {
   if (!idempotencyKey) {
     idempotencyKey = crypto.randomUUID();
   }
+  const baseBody: Record<string, unknown> = {
+    occurredOn: date.value,
+    reason: reason.value.trim(),
+  };
+  if (mode.value === 'partial') {
+    const resolvedDelta = deltaMinor.value !== null ? deltaMinor.value.toString() : '0';
+    const partial = props.buildPartialPayload
+      ? props.buildPartialPayload(resolvedDelta, currency.value)
+      : (props.partialEmissions ? [...props.partialEmissions] : null);
+    if (!partial || partial.length === 0) {
+      setError(
+        'validation',
+        'Для частичного исправления требуется подготовленный состав строк (partial[]). Отправка полного сторно заблокирована — передайте расчёт или выберите «Полное сторно».',
+      );
+      busy.value = false;
+      return;
+    }
+    baseBody['mode'] = 'red_negative';
+    baseBody['partial'] = partial;
+  }
   try {
     // Strictly match ReverseCommand (deny_unknown_fields on backend).
     await request(
       'ledger/entries/' + encodeURIComponent(props.entryId) + '/red-storno',
-      {occurredOn: date.value, reason: reason.value.trim()},
+      baseBody,
       idempotencyKey,
       controller.signal,
     );

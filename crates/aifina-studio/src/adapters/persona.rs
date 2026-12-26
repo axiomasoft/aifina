@@ -143,6 +143,23 @@ pub async fn resolve(
         }
         "studio.journal" if permits("ledger.entry.read") => {
             let mut page = read("docs.workbench.journal", json!({"id":term})).await?;
+            match read("docs.workbench.journal_group", json!({"id":term})).await {
+                Ok(group) => {
+                    if let (Some(obj), Some(g_obj)) = (page.as_object_mut(), group.as_object()) {
+                        if let Some(entries) = g_obj.get("entries") {
+                            obj.insert("entries".into(), entries.clone());
+                        }
+                        if let Some(pg) = g_obj.get("postingGroupId").filter(|v| !v.is_null()) {
+                            obj.insert("postingGroupId".into(), pg.clone());
+                        }
+                        if let Some(org) = g_obj.get("orgId") {
+                            obj.insert("orgId".into(), org.clone());
+                        }
+                    }
+                }
+                Err(e) if matches!(e.status, 401 | 403) => return Err(e),
+                Err(_) => {}
+            }
             if page["journalEntryId"].is_string() && permits("doc.primary.read") {
                 match read("docs.workbench.posted_snapshot", json!({"id":term})).await {
                     Ok(snapshot) => {

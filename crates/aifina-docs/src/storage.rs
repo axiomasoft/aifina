@@ -45,7 +45,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     if key == "docs.workbench.dimensions" {
         return Some("inventory.stock.read");
     }
-    if key == "docs.workbench.journal" {
+    if key == "docs.workbench.journal" || key == crate::workbench::JOURNAL_GROUP {
         return Some("ledger.entry.read");
     }
     matches!(
@@ -476,6 +476,9 @@ pub async fn query(
         .map_err(invalid)?;
     if key == "docs.workbench.journal" {
         return crate::workbench::journal(db, ctx, &id).await;
+    }
+    if key == crate::workbench::JOURNAL_GROUP {
+        return crate::workbench::journal_group(db, ctx, &id).await;
     }
     if key == crate::workbench::POSTED_SNAPSHOT {
         return crate::workbench::posted_snapshot(db, ctx, &id).await;
