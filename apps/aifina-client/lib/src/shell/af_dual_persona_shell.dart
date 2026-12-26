@@ -624,6 +624,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, String> _roleSelectedDays = <String, String>{};
   final Map<String, String> _roleOriginSignals = <String, String>{};
   final Map<String, OwnerDayDrilldownTarget?> _roleDayTargets = <String, OwnerDayDrilldownTarget?>{};
+  final Map<String, String> _rolePermissionsVersions = <String, String>{};
   final Map<String, List<OwnerNavBackEntry>> _roleBackStacks = <String, List<OwnerNavBackEntry>>{};
   final Set<String> _chiefSentIds = <String>{};
   final ChiefWorkbenchSessionState _chiefSession = ChiefWorkbenchSessionState();
@@ -832,6 +833,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         target.currency != _currency) {
       return false;
     }
+    if (_permissionsVersion.isNotEmpty &&
+        target.permissionsVersion.isNotEmpty &&
+        target.permissionsVersion != _permissionsVersion) {
+      return false;
+    }
     return true;
   }
 
@@ -970,7 +976,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _originSignalId = '', _dayError = '', _dayErrorSupportRef = '';
   OwnerDayDrilldownTarget? _activeDayTarget;
   OwnerCashDaySnapshot? _daySnapshot;
-  bool _dayLoading = false, _daySnapshotMismatch = false, _dayMissingInSnapshot = false, _dayAuthDenied = false;
+  bool _dayLoading = false,
+      _daySnapshotMismatch = false,
+      _daySnapshotMissing = false,
+      _dayMissingInSnapshot = false,
+      _dayAuthDenied = false;
   List<String> rail = [], help = [];
   List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
   OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
@@ -1663,6 +1673,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _roleOriginSignals.remove(active);
       }
       _roleDayTargets[active] = _activeDayTarget;
+      if (_permissionsVersion.isNotEmpty) {
+        _rolePermissionsVersions[active] = _permissionsVersion;
+      } else {
+        _rolePermissionsVersions.remove(active);
+      }
       _roleBackStacks[active] = List<OwnerNavBackEntry>.from(ownerBackStack);
     }
   }
@@ -1782,6 +1797,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _roleSelectedDays.clear();
     _roleOriginSignals.clear();
     _roleDayTargets.clear();
+    _rolePermissionsVersions.clear();
     _roleBackStacks.clear();
     _chiefSentIds.clear();
     _chiefSession.clear();
@@ -1808,6 +1824,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _daySnapshot = null;
     _dayLoading = false;
     _daySnapshotMismatch = false;
+    _daySnapshotMissing = false;
     _dayMissingInSnapshot = false;
     _dayAuthDenied = false;
     _dayError = '';
@@ -2933,6 +2950,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final prev = ownerBackStack.last;
     final returnSignal = prev.originSignalId.isNotEmpty ? prev.originSignalId : _originSignalId;
     final returnRowId = prev.selectedRowId;
+    OwnerDayDrilldownTarget? targetToReload;
     setState(() {
       ++_dayRequestEpoch;
       ownerBackStack = ownerBackStack.sublist(0, ownerBackStack.length - 1);
@@ -2951,19 +2969,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       section = prev.section.key;
       if (prev.selectedDay.isNotEmpty) selectedDay = prev.selectedDay;
-      _activeDayTarget = prev.dayTarget;
-      if (prev.section == OwnerRouteKey.cockpit) {
-        _dayLoading = false;
-        _dayError = '';
-        _dayErrorSupportRef = '';
-        _daySnapshotMismatch = false;
-        _dayMissingInSnapshot = false;
-        _dayAuthDenied = false;
-        _daySnapshot = null;
+      _dayLoading = false;
+      _dayError = '';
+      _dayErrorSupportRef = '';
+      _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
+      _dayMissingInSnapshot = false;
+      _dayAuthDenied = false;
+      _daySnapshot = null;
+      if (prev.section == OwnerRouteKey.cash && ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
+        final restored = prev.dayTarget;
+        if (restored != null && _isDayTargetCompatible(restored)) {
+          _activeDayTarget = restored;
+          targetToReload = restored;
+        } else {
+          _activeDayTarget = null;
+        }
+      } else {
+        _activeDayTarget = prev.dayTarget;
       }
       ownerNavNotice = '';
       chat?.epoch++;
     });
+    if (targetToReload != null) {
+      unawaited(_loadDaySnapshot(targetToReload!));
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (returnRowId.isNotEmpty) {
@@ -3020,6 +3050,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void _openOwnerDay(OwnerDayDrilldownTarget target, {bool openInspector = false}) {
     if (!ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
       setState(() {
+        _clearDayDrilldown(clearOrigin: true);
         ownerNavNotice = 'Раздел «Деньги» недоступен для текущей роли.';
       });
       return;
@@ -3054,6 +3085,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
     });
@@ -3074,6 +3106,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (forecastApi == null && embeddedForecast == null) {
       return;
     }
+    if (target.snapshotId.isEmpty) {
+      if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
+      setState(() {
+        _dayLoading = false;
+        _daySnapshot = null;
+        _daySnapshotMismatch = true;
+        _daySnapshotMissing = false;
+        _dayMissingInSnapshot = false;
+        _dayAuthDenied = false;
+        _dayError = 'Отсутствует проверяемая версия снимка. Раскрытие остановлено до полного обновления.';
+        _dayErrorSupportRef = '';
+      });
+      return;
+    }
     final queryAsOf = target.asOfDay.isNotEmpty ? target.asOfDay : _asOfDay;
     final queryCurrency = target.currency.isNotEmpty ? target.currency : _currency;
     if (forecastApi != null && (queryAsOf.isEmpty || queryCurrency.isEmpty)) {
@@ -3081,6 +3127,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() {
         _dayLoading = false;
         _daySnapshot = null;
+        _daySnapshotMismatch = false;
+        _daySnapshotMissing = false;
+        _dayMissingInSnapshot = false;
+        _dayAuthDenied = false;
         _dayError = 'Недостаточно параметров снимка (дата расчёта или валюта) для чтения платежей.';
       });
       return;
@@ -3091,6 +3141,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
     });
@@ -3100,7 +3151,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               asOfDay: queryAsOf,
               currency: queryCurrency,
               horizonDays: target.horizonDays,
-              expectedSnapshotId: target.snapshotId.isNotEmpty ? target.snapshotId : null,
+              expectedSnapshotId: target.snapshotId,
             )
           : embeddedForecast!;
       if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
@@ -3119,6 +3170,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         setState(() {
           _daySnapshot = null;
           _daySnapshotMismatch = true;
+          _daySnapshotMissing = false;
           _dayError = mismatch;
         });
         return;
@@ -3126,6 +3178,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (snap.findDay(target.day) == null) {
         setState(() {
           _daySnapshot = null;
+          _daySnapshotMissing = false;
           _dayMissingInSnapshot = true;
           _dayError =
               'Выбранная дата ${formatDayShortRu(target.day)} (${target.day}) отсутствует в снимке ${snap.id}. '
@@ -3136,6 +3189,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() {
         _daySnapshot = snap;
         _daySnapshotMismatch = false;
+        _daySnapshotMissing = false;
         _dayMissingInSnapshot = false;
         _dayAuthDenied = false;
         _dayError = '';
@@ -3144,10 +3198,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } catch (e) {
       if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
       final authDenied = _isAuthFailure(e);
+      final snapshotMissing = !authDenied &&
+          e is ProblemDetails &&
+          (e.status == 404 || e.code == 'aifina.treasury.forecast_missing');
       setState(() {
         _daySnapshot = null;
         _dayAuthDenied = authDenied;
-        _dayError = e is FormatException ? e.message : _message(e);
+        _daySnapshotMissing = snapshotMissing;
+        _daySnapshotMismatch = false;
+        _dayMissingInSnapshot = false;
+        _dayError = snapshotMissing
+            ? 'Снимок ${target.snapshotId} недоступен (${_message(e)}). '
+                'Раскрытие остановлено до полного обновления.'
+            : (e is FormatException ? e.message : _message(e));
         _dayErrorSupportRef = _safeSupportRef(e);
       });
     } finally {
@@ -3189,6 +3252,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
       _daySnapshot = null;
@@ -3215,7 +3279,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       unawaited(_loadDaySnapshot(target));
       return;
     }
-    if (selectedDay.isNotEmpty && _asOfDay.isNotEmpty && _currency.isNotEmpty) {
+    if (selectedDay.isNotEmpty &&
+        _snapshotId.isNotEmpty &&
+        _asOfDay.isNotEmpty &&
+        _currency.isNotEmpty) {
       final fallbackTarget = OwnerDayDrilldownTarget(
         signalId: _originSignalId.isNotEmpty ? _originSignalId : 'forecast_minimum',
         day: selectedDay,
@@ -3236,6 +3303,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _currency = '';
       _permissionsVersion = '';
       _horizonDays = 30;
+      if (active.isNotEmpty) {
+        _roleSelectedDays.remove(active);
+        _roleOriginSignals.remove(active);
+        _roleDayTargets.remove(active);
+        _rolePermissionsVersions.remove(active);
+      }
       _clearDayDrilldown(clearOrigin: false);
     });
     unawaited(open(notifyStart: false));
@@ -3490,6 +3563,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final prevPanel = panel;
     ChatSession? prevChat = chat;
     final prevPeriod = period;
+    final prevPermissionsVersion = _permissionsVersion;
     final prevSelectedDay = selectedDay;
     final prevOriginSignal = _originSignalId;
     final prevDayTarget = _activeDayTarget;
@@ -3644,7 +3718,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         () => mounted && panel == 'assistant',
         focusTarget,
       );
-      final rawNavSections = d['navSections'] as List<Object?>?;
+      final pageNavSections = page['navSections'] as List<Object?>?;
+      final rawNavSections = pageNavSections ?? (d['navSections'] as List<Object?>?);
       rail = (rawNavSections ?? []).cast<String>();
       if (rail.isNotEmpty) section = rail.first;
       if (active == 'owner') {
@@ -3680,23 +3755,38 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
           final savedBack = _roleBackStacks[active];
           final savedPeriod = _rolePeriods[active];
+          final savedPermVersion = _rolePermissionsVersions[active];
           final periodChanged = serverPeriod != null &&
               savedPeriod != null &&
               savedPeriod.isNotEmpty &&
               serverPeriod != savedPeriod;
+          final permChanged = (savedPermVersion != null &&
+                  savedPermVersion.isNotEmpty &&
+                  _permissionsVersion.isNotEmpty &&
+                  savedPermVersion != _permissionsVersion) ||
+              (!switchRole &&
+                  prevPermissionsVersion.isNotEmpty &&
+                  _permissionsVersion.isNotEmpty &&
+                  prevPermissionsVersion != _permissionsVersion);
           if (serverPeriod == null && savedPeriod != null && savedPeriod.isNotEmpty) {
             period = savedPeriod;
           } else if (period.isNotEmpty) {
             _rolePeriods[active] = period;
           }
-          if (periodChanged) {
+          if (_permissionsVersion.isNotEmpty) {
+            _rolePermissionsVersions[active] = _permissionsVersion;
+          }
+          if (periodChanged || permChanged) {
             _roleSelectedDays.remove(active);
             _roleOriginSignals.remove(active);
             _roleDayTargets.remove(active);
+            if (permChanged) {
+              _clearDayDrilldown(clearOrigin: true);
+            }
           }
           ownerBackStack = savedBack != null
               ? savedBack
-                  .where((e) => ownerAllowedKeys.contains(e.section))
+                  .where((e) => ownerAllowedKeys.contains(e.section) && !(permChanged && e.section == OwnerRouteKey.cash))
                   .map(_sanitizeBackEntry)
                   .toList()
               : <OwnerNavBackEntry>[];
@@ -3705,8 +3795,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             if (!_isDayCompatibleWithPeriod(selectedDay, period)) {
               selectedDay = '';
               _clearDayDrilldown(clearOrigin: true);
+            } else if (!switchRole && _activeDayTarget != null && !_isDayTargetCompatible(_activeDayTarget!)) {
+              _clearDayDrilldown(clearOrigin: true);
             }
-            if (!periodChanged) {
+            if (!periodChanged && !permChanged) {
               final savedDay = _roleSelectedDays[active];
               if (selectedDay.isEmpty &&
                   savedDay != null &&
@@ -3731,6 +3823,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 }
               }
             }
+          } else {
+            selectedDay = '';
+            _clearDayDrilldown(clearOrigin: true);
+            _roleSelectedDays.remove(active);
+            _roleOriginSignals.remove(active);
+            _roleDayTargets.remove(active);
+            _rolePermissionsVersions.remove(active);
           }
           final embeddedApprovals = extractApprovalsPayload(page);
           if (embeddedApprovals != null) {
@@ -4462,6 +4561,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             onReturn: _closeTopPanel,
           )
         else if (active == 'owner' &&
+            ownerAllowedKeys.contains(OwnerRouteKey.cash) &&
             (_activeDayTarget != null || _dayLoading || _dayError.isNotEmpty || _daySnapshot != null))
           AfOwnerDayPaymentsView(
             keyPrefix: 'owner_inspector_day',
@@ -4472,6 +4572,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             error: _dayError,
             errorSupportRef: _dayErrorSupportRef,
             snapshotMismatch: _daySnapshotMismatch,
+            snapshotMissing: _daySnapshotMissing,
             dayMissing: _dayMissingInSnapshot,
             authDenied: _dayAuthDenied,
             originPeriod: period,
@@ -5733,6 +5834,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     dayError: _dayError,
     dayErrorSupportRef: _dayErrorSupportRef,
     daySnapshotMismatch: _daySnapshotMismatch,
+    daySnapshotMissing: _daySnapshotMissing,
     dayMissingInSnapshot: _dayMissingInSnapshot,
     dayAuthDenied: _dayAuthDenied,
     originPeriod: period,

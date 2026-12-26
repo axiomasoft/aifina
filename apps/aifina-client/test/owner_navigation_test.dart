@@ -213,8 +213,19 @@ void main() {
       expect(find.text('Источник: ${expected.sourceLabel}'), findsOneWidget);
       final primaryBtn = find.byKey(ValueKey('owner_primary_${expected.primary.actionId}'));
       expect(primaryBtn, findsOneWidget);
-      expect(find.descendant(of: primaryBtn, matching: find.text(expected.primary.label)), findsOneWidget);
+      expect(
+        find.descendant(
+          of: primaryBtn,
+          matching: find.text(ownerPrimaryLabel(expected, '2026-12-28')),
+        ),
+        findsOneWidget,
+      );
     }
+    // Without a confirmed selected day, open_due must never show a hardcoded example date.
+    expect(
+      ownerPrimaryLabel(ownerNavByKey(OwnerRouteKey.cash), ''),
+      'Показать платежи (дата не выбрана)',
+    );
 
     // Section content strictly changes (not just focus).
     await t.tap(find.byKey(const ValueKey('shell_nav_cash')));

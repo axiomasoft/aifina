@@ -121,6 +121,7 @@ class AfOwnerSectionView extends StatelessWidget {
     this.dayError = '',
     this.dayErrorSupportRef = '',
     this.daySnapshotMismatch = false,
+    this.daySnapshotMissing = false,
     this.dayMissingInSnapshot = false,
     this.dayAuthDenied = false,
     this.originPeriod = '',
@@ -170,6 +171,7 @@ class AfOwnerSectionView extends StatelessWidget {
   final String dayError;
   final String dayErrorSupportRef;
   final bool daySnapshotMismatch;
+  final bool daySnapshotMissing;
   final bool dayMissingInSnapshot;
   final bool dayAuthDenied;
   final String originPeriod;
@@ -545,6 +547,7 @@ class AfOwnerSectionView extends StatelessWidget {
                 error: dayError,
                 errorSupportRef: dayErrorSupportRef,
                 snapshotMismatch: daySnapshotMismatch,
+                snapshotMissing: daySnapshotMissing,
                 dayMissing: dayMissingInSnapshot,
                 authDenied: dayAuthDenied,
                 originPeriod: originPeriod,

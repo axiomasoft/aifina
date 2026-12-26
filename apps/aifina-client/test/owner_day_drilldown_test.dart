@@ -122,6 +122,7 @@ PersonaJson _makeCockpitScreen({
   String currency = 'RUB',
   String permissionsVersion = 'p7',
   bool legacyBare = false,
+  bool omitSnapshotId = false,
 }) {
   final fixture = jsonDecode(
     File('../../crates/aifina-studio/tests/fixtures/dual_persona.json').readAsStringSync(),
@@ -134,7 +135,7 @@ PersonaJson _makeCockpitScreen({
       'intent': 'danger',
       'value': _money(minMinor, currency),
       'comparison': _money('10000000', currency),
-      'snapshotId': snapshotId,
+      if (!omitSnapshotId && snapshotId.isNotEmpty) 'snapshotId': snapshotId,
       'asOfDay': asOfDay,
       'currency': currency,
       'horizonDays': 30,
@@ -151,7 +152,7 @@ PersonaJson _makeCockpitScreen({
         },
     };
     screen['operationContext'] = <String, Object?>{
-      'snapshotId': snapshotId,
+      if (!omitSnapshotId && snapshotId.isNotEmpty) 'snapshotId': snapshotId,
       'asOfDay': asOfDay,
       'permissionsVersion': permissionsVersion,
     };
@@ -160,6 +161,13 @@ PersonaJson _makeCockpitScreen({
   }
   screen['bindings'] = bindings;
   return screen;
+}
+
+PersonaJson _makeChiefScreen() {
+  final fixture = jsonDecode(
+    File('../../crates/aifina-studio/tests/fixtures/dual_persona.json').readAsStringSync(),
+  ) as PersonaJson;
+  return Map<String, Object?>.from(fixture['chiefAccountant'] as PersonaJson);
 }
 
 class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
@@ -172,6 +180,8 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
     this.navSections = _ownerSections,
     this.selectedDay = '2026-12-28',
     this.asOfDay = '2026-12-21',
+    this.permissionsVersion = 'p7',
+    this.includeChiefRole = false,
   });
 
   PersonaJson Function() screenBuilder;
@@ -180,9 +190,12 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
   final String orgId;
   final String orgTitle;
   final String period;
-  final List<String> navSections;
-  final String selectedDay;
-  final String asOfDay;
+  List<String> navSections;
+  String selectedDay;
+  String asOfDay;
+  String permissionsVersion;
+  final bool includeChiefRole;
+  String activeRole = 'owner';
   int writes = 0;
   int forecastReads = 0;
   int shellReads = 0;
@@ -190,12 +203,27 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
   final List<({String asOfDay, String currency, int horizonDays, String? expectedSnapshotId})> readLog =
       <({String asOfDay, String currency, int horizonDays, String? expectedSnapshotId})>[];
 
-  PersonaJson get _destination => <String, Object?>{
+  PersonaJson get _ownerDestination => <String, Object?>{
     'role': 'owner',
     'title': 'Руководитель',
     'screenKey': 'studio.owner_cockpit',
     'navSections': navSections,
   };
+
+  PersonaJson get _chiefDestination => <String, Object?>{
+    'role': 'chief_accountant',
+    'title': 'Главный бухгалтер',
+    'screenKey': 'studio.chief_workbench',
+    'navSections': const <String>['primary_docs'],
+  };
+
+  PersonaJson get _activeDestination =>
+      activeRole == 'chief_accountant' ? _chiefDestination : _ownerDestination;
+
+  List<PersonaJson> get _destinations => <PersonaJson>[
+    _ownerDestination,
+    if (includeChiefRole) _chiefDestination,
+  ];
 
   @override
   Future<PersonaJson> load(String screen, [String term = '']) async {
@@ -207,9 +235,10 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
         'orgTitle': orgTitle,
         'period': period,
         'freshness': 'as-of $asOfDay',
-        'selectedDay': selectedDay,
-        'active': _destination,
-        'destinations': <PersonaJson>[_destination],
+        if (selectedDay.isNotEmpty) 'selectedDay': selectedDay,
+        'permissionsVersion': permissionsVersion,
+        'active': _activeDestination,
+        'destinations': _destinations,
       };
     }
     if (screen == 'studio.owner_cockpit') {
@@ -218,8 +247,21 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
         'orgTitle': orgTitle,
         'period': period,
         'freshness': 'as-of $asOfDay',
-        'selectedDay': selectedDay,
+        if (selectedDay.isNotEmpty) 'selectedDay': selectedDay,
+        'permissionsVersion': permissionsVersion,
+        'navSections': navSections,
         'screen': screenBuilder(),
+      };
+    }
+    if (screen == 'studio.chief_workbench') {
+      return <String, Object?>{
+        'orgId': orgId,
+        'orgTitle': orgTitle,
+        'period': period,
+        'freshness': 'as-of $asOfDay',
+        'permissionsVersion': permissionsVersion,
+        'drafts': const <PersonaJson>[],
+        'screen': _makeChiefScreen(),
       };
     }
     throw ArgumentError('Unexpected screen: $screen');
@@ -243,7 +285,9 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
   }
 
   @override
-  Future<void> activate(String role) async {}
+  Future<void> activate(String role) async {
+    activeRole = role;
+  }
 
   @override
   Future<PersonaJson> postDraft(PersonaJson draft) async {
@@ -253,7 +297,10 @@ class _ForecastPersonaApi implements PersonaTransport, ForecastSnapshotApi {
 }
 
 Future<void> _tapVisible(WidgetTester t, Finder finder) async {
-  await t.ensureVisible(finder);
+  await Scrollable.ensureVisible(
+    t.element(finder),
+    alignment: 0.5,
+  );
   await t.pumpAndSettle();
   await t.tap(finder);
   await t.pumpAndSettle();
@@ -295,14 +342,27 @@ void main() {
     expect(apiDec.readLog.last.expectedSnapshotId, 's7_dec');
     expect(apiDec.writes, 0);
 
-    // Refresh day does another pure read (0 writes, 0 bank commands).
+    // Press open_due explicitly on Dataset 1 and verify wide panel sync.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsOneWidget);
+    expect(find.text('Снимок: s7_dec'), findsNWidgets(2));
+    expect(find.text('Аргумент дня: 2026-12-28'), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('owner_inspector_day_payments_card')),
+        matching: find.textContaining('−540\u00a0000,00 RUB'),
+      ),
+      findsOneWidget,
+    );
+
+    // Refresh day from the active inspector panel (pure read, 0 writes, 0 bank commands).
     final readsBefore = apiDec.forecastReads;
-    await _tapVisible(t, find.byKey(const ValueKey('owner_day_refresh_btn')));
+    await _tapVisible(t, find.byKey(const ValueKey('owner_inspector_day_refresh_btn')));
     expect(apiDec.forecastReads, readsBefore + 1);
     expect(apiDec.writes, 0);
 
     // Back returns to cockpit AND restores focus to forecast_minimum signal card.
-    await _tapVisible(t, find.byKey(const ValueKey('owner_day_back_to_signal_btn')));
+    await _tapVisible(t, find.byKey(const ValueKey('owner_inspector_day_back_to_signal_btn')));
     expect(find.byKey(const ValueKey('owner_section_cockpit')), findsOneWidget);
     final originNode = FocusManager.instance.primaryFocus;
     expect(originNode?.debugLabel, 'owner_signal_forecast_minimum');
@@ -340,7 +400,32 @@ void main() {
     expect(find.text('Начало горизонта: 310\u00a0000,00 RUB'), findsOneWidget);
     expect(find.text('Остаток на конец дня (25 ноября): −135\u00a0000,00 RUB'), findsOneWidget);
     expect(find.textContaining('−445\u00a0000,00 RUB'), findsOneWidget);
+
+    // Explicit open_due on phone dataset 2.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('owner_inspector_day_payments_card')),
+        matching: find.textContaining('−445\u00a0000,00 RUB'),
+      ),
+      findsOneWidget,
+    );
+    expect(t.takeException(), isNull);
+
+    // Refresh day on phone dataset 2 from the active panel (pure read, 0 writes).
+    final novReadsBefore = apiNov.forecastReads;
+    await _tapVisible(t, find.byKey(const ValueKey('owner_inspector_day_refresh_btn')));
+    expect(apiNov.forecastReads, novReadsBefore + 1);
     expect(apiNov.writes, 0);
+
+    // Back returns to cockpit and restores focus to forecast_minimum on phone too.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_inspector_day_back_to_signal_btn')));
+    expect(find.byKey(const ValueKey('owner_section_cockpit')), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'owner_signal_forecast_minimum');
+    expect(find.byKey(const ValueKey('owner_signal_origin_marker')), findsOneWidget);
+    expect(apiNov.writes, 0);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('E21 distinguishes 26 Dec and 28 Dec on s7, syncs wide panel, and blocks s7→s8 substitution until full refresh', (t) async {
@@ -388,20 +473,26 @@ void main() {
     expect(find.textContaining('−440\u00a0000,00 RUB'), findsOneWidget);
     expect(find.textContaining('−540\u00a0000,00 RUB'), findsNothing);
 
-    // 2. Switch sequentially to 28 Dec on s7: outflow ONLY −100 000 (not −540 000!).
-    await _tapVisible(t, find.byKey(const ValueKey('owner_cash_pick_minimum_2026-12-28')));
-    expect(find.text('Показать платежи на 28 декабря'), findsOneWidget);
-    expect(find.text('Аргумент дня: 2026-12-28'), findsOneWidget);
-    expect(find.text('Остаток на конец дня (28 декабря): −120\u00a0000,00 RUB'), findsOneWidget);
-    expect(find.textContaining('−100\u00a0000,00 RUB'), findsOneWidget);
-    expect(find.textContaining('−540\u00a0000,00 RUB'), findsNothing);
-
-    // 3. Open wide side panel via cash primary button: label, arg, snapshot and flow stay in sync (no dup keys).
+    // 2. Open wide side panel on 26 Dec via cash primary button: verify 26 Dec inside wide panel.
     await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
     expect(find.byKey(const ValueKey('shell_side_panel')), findsOneWidget);
     expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsOneWidget);
+    expect(find.text('Аргумент дня: 2026-12-26'), findsNWidgets(2));
+    expect(find.text('Снимок: s7'), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('owner_inspector_day_payments_card')),
+        matching: find.textContaining('−440\u00a0000,00 RUB'),
+      ),
+      findsOneWidget,
+    );
+
+    // 3. Switch to 28 Dec WHILE wide panel is open: label, arg, snapshot and flow update in sync.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_cash_pick_minimum_2026-12-28')));
+    expect(find.text('Показать платежи на 28 декабря'), findsOneWidget);
     expect(find.text('Аргумент дня: 2026-12-28'), findsNWidgets(2));
     expect(find.text('Снимок: s7'), findsNWidgets(2));
+    expect(find.text('Остаток на конец дня (28 декабря): −120\u00a0000,00 RUB'), findsNWidgets(2));
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('owner_inspector_day_payments_card')),
@@ -409,6 +500,8 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.textContaining('−440\u00a0000,00 RUB'), findsNothing);
+    expect(find.textContaining('−540\u00a0000,00 RUB'), findsNothing);
     expect(t.takeException(), isNull);
 
     // 4. Return to cockpit (on s7), then publish s8 on server BEFORE clicking detail!
@@ -600,8 +693,11 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Снимок: s9_b'), findsOneWidget);
 
-    // 8. Legacy bare server response renders safely with no fabricated snapshot or dates.
+    // 8. Legacy bare server response (without selectedDay/snapshotId/dates) renders safely
+    // and never displays an unconfirmed hardcoded date on open_due.
     final legacyApi = _ForecastPersonaApi(
+      selectedDay: '',
+      asOfDay: '',
       screenBuilder: () => _makeCockpitScreen(
         snapshotId: '',
         asOfDay: '',
@@ -615,6 +711,13 @@ void main() {
     expect(find.byKey(const ValueKey('owner_signal_open_minimum_forecast_minimum')), findsNothing);
     expect(find.byKey(const ValueKey('free_cash')), findsOneWidget);
     expect(legacyApi.forecastReads, 0);
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_risk')));
+    expect(find.byKey(const ValueKey('owner_section_cash')), findsOneWidget);
+    expect(find.text('Показать платежи на 28 декабря'), findsNothing);
+    expect(find.text('Показать платежи (дата не выбрана)'), findsOneWidget);
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
+    expect(find.byKey(const ValueKey('owner_action_unavailable')), findsOneWidget);
+    expect(legacyApi.forecastReads, 0);
 
     // 9. Mixed currency in drilldownTrace fails closed.
     final mixed = _snapshotS8E6();
@@ -626,6 +729,272 @@ void main() {
       throwsA(isA<FormatException>()),
     );
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('L09-01 clears day breakdown and inspector when role/permissions downgrade in same org', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final api = _ForecastPersonaApi(
+      includeChiefRole: true,
+      navSections: _ownerSections,
+      permissionsVersion: 'p7',
+      screenBuilder: () => _makeCockpitScreen(
+        snapshotId: 's7',
+        asOfDay: '2026-12-21',
+        minMinor: '-12000000',
+        firstGapDay: '2026-12-26',
+        minimumDay: '2026-12-28',
+        permissionsVersion: 'p7',
+      ),
+      snapshotBuilder: (_, _, _, _) async => <String, Object?>{
+        ..._snapshotS7E7(),
+        'permissionsVersion': 'p7',
+      },
+    );
+
+    await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+    await t.pumpAndSettle();
+
+    // Open 28 Dec and wide inspector under full owner role.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_signal_open_minimum_forecast_minimum')));
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsOneWidget);
+    expect(find.textContaining('−100\u00a0000,00 RUB'), findsNWidgets(2));
+
+    // Switch to chief accountant in the same organization.
+    await _tapVisible(t, find.text('Главный бухгалтер'));
+    expect(find.byKey(const ValueKey('owner_section_cockpit')), findsNothing);
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsNothing);
+
+    // Downgrade owner permissions in the SAME org (remove cash section, p7 -> p8).
+    api.navSections = const <String>['cockpit'];
+    api.permissionsVersion = 'p8';
+    api.screenBuilder = () => _makeCockpitScreen(
+      snapshotId: 's8',
+      asOfDay: '2026-12-21',
+      minMinor: '-12000000',
+      minimumDay: '2026-12-28',
+      permissionsVersion: 'p8',
+    );
+    await _tapVisible(t, find.text('Руководитель'));
+
+    expect(find.byKey(const ValueKey('owner_section_cockpit')), findsOneWidget);
+    expect(find.byKey(const ValueKey('owner_day_flow_0')), findsNothing);
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsNothing);
+    expect(find.textContaining('−100\u00a0000,00 RUB'), findsNothing);
+    expect(find.textContaining('Снимок: s7'), findsNothing);
+
+    // Even attempting to open the day from overview fails closed with no stale rows.
+    final readsBeforeDenied = api.forecastReads;
+    await _tapVisible(t, find.byKey(const ValueKey('owner_signal_open_minimum_forecast_minimum')));
+    expect(find.byKey(const ValueKey('owner_route_error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsNothing);
+    expect(api.forecastReads, readsBeforeDenied);
+
+    // Same check when cash IS allowed again, but permissionsVersion changed (p8 -> p9):
+    // stale day snapshot/target must not survive the role switch.
+    api.navSections = _ownerSections;
+    api.permissionsVersion = 'p9';
+    await _tapVisible(t, find.text('Главный бухгалтер'));
+    await _tapVisible(t, find.text('Руководитель'));
+    expect(find.byKey(const ValueKey('owner_day_flow_0')), findsNothing);
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsNothing);
+    expect(find.textContaining('−100\u00a0000,00 RUB'), findsNothing);
+    expect(api.writes, 0);
+  });
+
+  testWidgets('L09-02 refuses unpinned drilldown when snapshotId is missing even with dates/asOfDay/currency', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final partialApi = _ForecastPersonaApi(
+      screenBuilder: () => _makeCockpitScreen(
+        snapshotId: '',
+        asOfDay: '2026-12-21',
+        minMinor: '-12000000',
+        firstGapDay: '2026-12-26',
+        firstGapMinor: '-2000000',
+        minimumDay: '2026-12-28',
+        omitSnapshotId: true,
+      ),
+      // Server already replaced s7 with s8 (−540 000 on 28 Dec) — must NEVER be fetched unpinned!
+      snapshotBuilder: (_, _, _, _) async => _snapshotS8E6(id: 's8'),
+    );
+
+    await t.pumpWidget(AfDualPersonaShell(api: partialApi, orgId: _orgA, account: const SizedBox()));
+    await t.pumpAndSettle();
+
+    // Signal remains readable (compatible mode), but drilldown buttons are suppressed.
+    expect(find.byKey(const ValueKey('forecast_minimum')), findsOneWidget);
+    expect(find.byKey(const ValueKey('owner_signal_open_first_gap_forecast_minimum')), findsNothing);
+    expect(find.byKey(const ValueKey('owner_signal_open_minimum_forecast_minimum')), findsNothing);
+
+    // Pressing open_risk navigates to cash overview without issuing an unpinned forecast read.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_risk')));
+    expect(find.byKey(const ValueKey('owner_section_cash')), findsOneWidget);
+    expect(find.textContaining('−540\u00a0000,00 RUB'), findsNothing);
+    expect(partialApi.forecastReads, 0);
+
+    // Unit guard: validateMatches itself rejects an empty expectedSnapshotId.
+    final snap = OwnerCashDaySnapshot.fromForecastJson(_snapshotS8E6(id: 's8'));
+    expect(
+      snap.validateMatches(
+        expectedOrgId: _orgA,
+        expectedSnapshotId: '',
+        expectedAsOfDay: '2026-12-21',
+        expectedCurrency: 'RUB',
+        expectedPermissionsVersion: '',
+        expectedHorizonDays: 30,
+      ),
+      isNotNull,
+    );
+  });
+
+  testWidgets('L09-03 treats 404 aifina.treasury.forecast_missing as unavailable snapshot requiring full refresh', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    var s7Deleted = false;
+    final api = _ForecastPersonaApi(
+      screenBuilder: () => s7Deleted
+          ? _makeCockpitScreen(
+              snapshotId: 's8',
+              asOfDay: '2026-12-21',
+              minMinor: '-12000000',
+              firstGapDay: '2026-12-28',
+              firstGapMinor: '-12000000',
+              minimumDay: '2026-12-28',
+            )
+          : _makeCockpitScreen(
+              snapshotId: 's7',
+              asOfDay: '2026-12-21',
+              minMinor: '-12000000',
+              firstGapDay: '2026-12-26',
+              firstGapMinor: '-2000000',
+              minimumDay: '2026-12-28',
+            ),
+      snapshotBuilder: (_, _, _, expectedSnapshotId) async {
+        if (expectedSnapshotId == 's7' && s7Deleted) {
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:treasury:forecast_missing',
+            code: 'aifina.treasury.forecast_missing',
+            status: 404,
+            title: 'Not Found',
+            detail: 'No forecast for these filters',
+            traceId: 'trace-404-s7',
+          );
+        }
+        return _snapshotS8E6(id: 's8');
+      },
+    );
+
+    await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+    await t.pumpAndSettle();
+
+    // Server removes s7 before the user opens day details.
+    s7Deleted = true;
+    await _tapVisible(t, find.byKey(const ValueKey('owner_signal_open_minimum_forecast_minimum')));
+
+    expect(find.byKey(const ValueKey('owner_day_error')), findsOneWidget);
+    expect(find.textContaining('aifina.treasury.forecast_missing'), findsOneWidget);
+    expect(find.text('Код обращения · trace-404-s7'), findsOneWidget);
+    expect(find.byKey(const ValueKey('owner_day_snapshot_id')), findsNothing);
+    expect(find.byKey(const ValueKey('owner_day_flow_0')), findsNothing);
+    expect(find.textContaining('−540\u00a0000,00 RUB'), findsNothing);
+    // Must offer full refresh ("Обновить всё"), NOT simple retry ("Повторить").
+    expect(find.byKey(const ValueKey('owner_day_refresh_all_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('owner_day_refresh_btn')), findsNothing);
+
+    // Clicking "Обновить всё" reloads cockpit on s8; opening 28 Dec now shows s8 cleanly.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_day_refresh_all_btn')));
+    expect(find.byKey(const ValueKey('owner_section_cockpit')), findsOneWidget);
+    await _tapVisible(t, find.byKey(const ValueKey('owner_signal_open_minimum_forecast_minimum')));
+    expect(find.byKey(const ValueKey('owner_day_error')), findsNothing);
+    expect(find.text('Снимок: s8'), findsOneWidget);
+    expect(find.textContaining('−540\u00a0000,00 RUB'), findsOneWidget);
+    expect(api.writes, 0);
+  });
+
+  testWidgets('L09-04 cancels pending day load on owner_back_btn, restores 26 Dec without stuck spinner, syncs wide panel and focus', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final pendingDec28 = Completer<PersonaJson>();
+    var holdNextRead = false;
+    final api = _ForecastPersonaApi(
+      screenBuilder: () => _makeCockpitScreen(
+        snapshotId: 's7',
+        asOfDay: '2026-12-21',
+        minMinor: '-12000000',
+        firstGapDay: '2026-12-26',
+        firstGapMinor: '-2000000',
+        minimumDay: '2026-12-28',
+      ),
+      snapshotBuilder: (_, _, _, _) {
+        if (holdNextRead) {
+          holdNextRead = false;
+          return pendingDec28.future;
+        }
+        return Future<PersonaJson>.value(_snapshotS7E7());
+      },
+    );
+
+    await t.pumpWidget(AfDualPersonaShell(api: api, orgId: _orgA, account: const SizedBox()));
+    await t.pumpAndSettle();
+
+    // 1. Open 26 Dec and wide panel.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_signal_open_first_gap_forecast_minimum')));
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
+    expect(find.byKey(const ValueKey('owner_inspector_day_payments_card')), findsOneWidget);
+    expect(find.text('Аргумент дня: 2026-12-26'), findsNWidgets(2));
+    expect(find.textContaining('−440\u00a0000,00 RUB'), findsNWidgets(2));
+
+    // 2. Start loading 28 Dec while wide panel is open; both panels show loading (not stale 26 Dec rows).
+    holdNextRead = true;
+    await Scrollable.ensureVisible(
+      t.element(find.byKey(const ValueKey('owner_cash_pick_minimum_2026-12-28'))),
+      alignment: 0.5,
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('owner_cash_pick_minimum_2026-12-28')));
+    await t.pump();
+    expect(find.byKey(const ValueKey('owner_day_loading')), findsOneWidget);
+    expect(find.byKey(const ValueKey('owner_inspector_day_loading')), findsOneWidget);
+    expect(find.textContaining('−440\u00a0000,00 RUB'), findsNothing);
+
+    // 3. Press owner_back_btn BEFORE 28 Dec resolves.
+    await t.tap(find.byKey(const ValueKey('owner_back_btn')));
+    await t.pumpAndSettle();
+
+    // Delayed 28 Dec completes and must be discarded.
+    pendingDec28.complete(_snapshotS7E7());
+    await t.pumpAndSettle();
+
+    // 4. 26 Dec is cleanly reloaded with NO stuck spinner and NO 28 Dec outflow.
+    expect(find.byKey(const ValueKey('owner_day_loading')), findsNothing);
+    expect(find.text('Аргумент дня: 2026-12-26'), findsOneWidget);
+    expect(find.text('Показать платежи на 26 декабря'), findsOneWidget);
+    expect(find.textContaining('−440\u00a0000,00 RUB'), findsOneWidget);
+    expect(find.textContaining('−100\u00a0000,00 RUB'), findsNothing);
+
+    // 5. Re-open wide panel: shows consistent 26 Dec data without spinner.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_primary_open_due')));
+    expect(find.byKey(const ValueKey('owner_inspector_day_loading')), findsNothing);
+    expect(find.text('Аргумент дня: 2026-12-26'), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('owner_inspector_day_payments_card')),
+        matching: find.textContaining('−440\u00a0000,00 RUB'),
+      ),
+      findsOneWidget,
+    );
+
+    // 6. Return to cockpit via owner_back_btn and verify focus returns to forecast_minimum signal.
+    await _tapVisible(t, find.byKey(const ValueKey('owner_back_btn')));
+    expect(find.byKey(const ValueKey('owner_section_cockpit')), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'owner_signal_forecast_minimum');
+    expect(api.writes, 0);
   });
 
   test('HttpPersonaTransport sends only legal CashGapForecastQuery params (GET, no snapshotId leak)', () async {

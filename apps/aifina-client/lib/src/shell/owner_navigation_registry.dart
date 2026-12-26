@@ -133,7 +133,7 @@ const List<OwnerNavItem> kOwnerNavItems = <OwnerNavItem>[
     content: 'Остатки, календарь и платежи по дням',
     sourceLabel: 'studio.owner_cockpit · остатки, минимум прогноза, дебиторская задолженность',
     sourceBindings: <String>['free_cash', 'forecast_minimum', 'overdue_receivables'],
-    primary: OwnerNavPrimary(actionId: 'open_due', label: 'Показать платежи на 28 декабря'),
+    primary: OwnerNavPrimary(actionId: 'open_due', label: 'Показать платежи по сроку'),
     expected: 'Платежи раскрыты на выбранный день и снимок',
     whenEmpty: 'Показать, как подключить данные банка',
   ),
