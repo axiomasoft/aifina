@@ -408,6 +408,17 @@ export function validateF1FormPreview(
       }
     }
   }
+  if (totalGross && paid && balance) {
+    if (
+      totalGross.currency !== paid.currency ||
+      totalGross.currency !== balance.currency
+    ) {
+      throw new F1HostGatewayError('Preview currency mismatch', 502, 'aifina.f1.currency_mismatch');
+    }
+    if (BigInt(totalGross.minor) - BigInt(paid.minor) !== BigInt(balance.minor)) {
+      throw new F1HostGatewayError('Invoice balance mismatch', 502, 'aifina.f1.balance_mismatch');
+    }
+  }
   const allowedActions =
     data['allowedActions'] !== undefined ? assertAllowedActions(data['allowedActions']) : undefined;
   const date = typeof data['date'] === 'string' ? data['date'] : undefined;

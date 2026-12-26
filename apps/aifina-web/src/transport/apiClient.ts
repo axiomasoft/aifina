@@ -262,14 +262,80 @@ export function assertNoF1ForbiddenPayload(value: unknown): void {
   }
 }
 
+const UUIDV7_TARGET_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const INVOICE_TARGET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export interface F1InvoiceOpenTarget {
+  readonly kind: 'invoice';
+  readonly dealUuid: string;
+  readonly invoiceId: string;
+  readonly orgId: string;
+  readonly role: string;
+  readonly snapshot: string;
+  readonly revision: string;
+  readonly version: 'v1';
+}
+
+export function createF1InvoiceOpenTarget(
+  input: Omit<F1InvoiceOpenTarget, 'kind'>,
+): F1InvoiceOpenTarget {
+  assertNoF1ForbiddenPayload(input);
+  if (!UUIDV7_TARGET_RE.test(input.dealUuid)) {
+    throw new Error('INVALID_F1_DEAL_TARGET');
+  }
+  if (!INVOICE_TARGET_ID_RE.test(input.invoiceId)) {
+    throw new Error('INVALID_F1_INVOICE_TARGET');
+  }
+  if (!input.orgId || !input.role || !input.snapshot || !input.revision) {
+    throw new Error('MISSING_F1_TARGET_SCOPE');
+  }
+  if (input.version !== F1_CONTRACT_VERSION) {
+    throw new Error('UNSUPPORTED_F1_TARGET_VERSION');
+  }
+  return Object.freeze({
+    kind: 'invoice',
+    dealUuid: input.dealUuid,
+    invoiceId: input.invoiceId,
+    orgId: input.orgId,
+    role: input.role,
+    snapshot: input.snapshot,
+    revision: input.revision,
+    version: F1_CONTRACT_VERSION,
+  });
+}
+
+const SIBLING_INVOICE_SCREEN_KEYS: ReadonlySet<string> = new Set([
+  'schema',
+  'catalogVersion',
+  'version',
+  'orgId',
+  'role',
+  'revision',
+  'fields',
+  'allowedActions',
+]);
+
 export function validateSiblingInvoiceScreenV2(raw: unknown): SiblingInvoiceScreenV2 {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
   }
   assertNoF1ForbiddenPayload(raw);
   const rec = raw as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (!SIBLING_INVOICE_SCREEN_KEYS.has(key)) {
+      throw new Error(`FORBIDDEN_INVOICE_SCREEN_KEY:${key}`);
+    }
+  }
   if (rec['schema'] !== F1_UI_SCHEMA_VERSION || rec['catalogVersion'] !== F1_UI_SCHEMA_VERSION) {
     throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  if (rec['version'] !== F1_CONTRACT_VERSION) {
+    throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  for (const key of ['orgId', 'role', 'revision'] as const) {
+    if (typeof rec[key] !== 'string' || !rec[key]) {
+      throw new Error(`MISSING_SCREEN_FIELD:${key}`);
+    }
   }
   const fields = rec['fields'];
   const actions = rec['allowedActions'];

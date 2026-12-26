@@ -3,8 +3,10 @@ import {
   F1_CONTRACT_VERSION,
   F1_MAX_PAGE_LIMIT,
   F1_UI_SCHEMA_VERSION,
+  createF1InvoiceOpenTarget,
   formatMoneyDto,
   parseMoneyDto,
+  type F1InvoiceOpenTarget,
   type MoneyDto,
   type SiblingInvoiceScreenV2,
 } from '../transport/apiClient';
@@ -32,6 +34,37 @@ export type F1RegisterState =
 const LINK_MISSING_CODE = 'aifina.sibling.deal_link_missing';
 const SNAPSHOT_STALE_CODE = 'aifina.conflict.snapshot_stale';
 const SCOPE_MISMATCH_CODE = 'aifina.f1.scope_mismatch';
+const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const INVOICE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function previewMatchesRow(preview: F1InvoiceFormPreview, row: F1InvoiceRow): boolean {
+  if (preview.revision !== row.revision || preview.version !== row.version) return false;
+  if (preview.number !== undefined && preview.number !== row.number) return false;
+  if (preview.date !== undefined && preview.date !== row.date) return false;
+  if (preview.status !== undefined && preview.status !== row.status) return false;
+  if (preview.currency !== undefined && preview.currency !== row.currency) return false;
+  if (
+    preview.totalGross !== undefined &&
+    (preview.totalGross.minor !== row.totalGross.minor ||
+      preview.totalGross.currency !== row.totalGross.currency)
+  ) {
+    return false;
+  }
+  if (
+    preview.paid !== undefined &&
+    (preview.paid.minor !== row.paid.minor || preview.paid.currency !== row.paid.currency)
+  ) {
+    return false;
+  }
+  if (
+    preview.balance !== undefined &&
+    (preview.balance.minor !== row.balance.minor ||
+      preview.balance.currency !== row.balance.currency)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 function rowFingerprint(r: F1InvoiceRow): string {
   return [
@@ -115,7 +148,9 @@ export class DealInvoices extends HTMLElement {
   readonly #list = document.createElement('ul');
   readonly #notice = document.createElement('output');
   readonly #create = button('Выставить счёт', () => void this.issue());
+  readonly #ledger = button('В бухгалтерию', () => this.navigate(route));
   readonly #retry = button('Повторить', () => void this.refresh());
+  readonly #back = button('Вернуться к сделке', () => this.requestReturn());
   readonly #preview = document.createElement('section');
   #provider: (() => Promise<string>) | undefined;
   #hostGateway: F1HostGateway | undefined;
@@ -125,6 +160,8 @@ export class DealInvoices extends HTMLElement {
   #snapshot = '';
   #role = '';
   #selectedPreview: F1InvoiceFormPreview | undefined;
+  #lastFocusedInvoiceId = '';
+  #previewingInvoiceId = '';
   #generation = 0;
   #read = 0;
   #org = '';
@@ -174,9 +211,11 @@ export class DealInvoices extends HTMLElement {
     this.#notice.setAttribute('aria-live','polite');
     this.#retry.hidden = true;
     this.#retry.dataset.retry = 'true';
+    this.#back.hidden = true;
+    this.#back.dataset.return = 'true';
     this.#preview.dataset.preview = 'true';
     this.#preview.hidden = true;
-    this.#root.append(this.#list, this.#preview, this.#create, button('В бухгалтерию', () => this.navigate(route)), this.#retry, this.#notice);
+    this.#root.append(this.#list, this.#preview, this.#create, this.#ledger, this.#retry, this.#back, this.#notice);
   }
   connectedCallback() { this.reset(); }
   disconnectedCallback() { this.reset(false); }
@@ -198,17 +237,26 @@ export class DealInvoices extends HTMLElement {
       this.#lastWindow = undefined;
     }
     this.#selectedPreview = undefined;
+    this.#lastFocusedInvoiceId = '';
+    this.#previewingInvoiceId = '';
     this.#preview.replaceChildren();
     this.#preview.hidden = true;
     this.#admitted = false; this.#busy = false; this.#pending = undefined;
     this.#created.clear(); this.#rows.clear(); this.#f1Rows.clear();
     this.#list.replaceChildren(); this.#setNotice('idle', '');
     this.#retry.hidden = true;
+    this.#back.hidden = true;
     const isF1 = Boolean(this.#hostGateway);
     if (isF1) {
       this.#create.remove();
-    } else if (!this.#create.isConnected && this.#create.parentNode !== this.#root) {
-      this.#root.insertBefore(this.#create, this.#list.nextSibling);
+      this.#ledger.remove();
+    } else {
+      if (!this.#create.isConnected && this.#create.parentNode !== this.#root) {
+        this.#root.insertBefore(this.#create, this.#list.nextSibling);
+      }
+      if (!this.#ledger.isConnected && this.#ledger.parentNode !== this.#root) {
+        this.#root.insertBefore(this.#ledger, this.#create.nextSibling);
+      }
     }
     this.#create.hidden = isF1;
     this.#create.disabled = true;
@@ -234,7 +282,32 @@ export class DealInvoices extends HTMLElement {
     this.dispatchEvent(new CustomEvent('aifina:' + name, {detail, bubbles:true, composed:true}));
   }
   private navigate(target: string) {
+    if (this.#hostGateway) return;
     if (this.#admitted) this.emit('open-full-ledger',{route:target,orgId:this.#org});
+  }
+  private requestReturn() {
+    if (!this.dealUuid) return;
+    const detail: { dealUuid: string; invoiceId?: string } = { dealUuid: this.dealUuid };
+    if (this.#lastFocusedInvoiceId && INVOICE_ID_RE.test(this.#lastFocusedInvoiceId)) {
+      detail.invoiceId = this.#lastFocusedInvoiceId;
+    }
+    this.emit('return-to-deal', detail);
+  }
+  private returnToList() {
+    const restoreId = this.#lastFocusedInvoiceId;
+    this.#selectedPreview = undefined;
+    this.#preview.replaceChildren();
+    this.#preview.hidden = true;
+    if (restoreId && this.#f1Rows.has(restoreId)) {
+      const target = Array.from(this.#list.querySelectorAll('li')).find(
+        (li) => li.dataset.invoiceId === restoreId,
+      );
+      target?.focus();
+    } else {
+      this.#lastFocusedInvoiceId = '';
+      this.#list.tabIndex = -1;
+      this.#list.focus();
+    }
   }
 
   private render(rows: Map<string, Invoice>) {
@@ -254,8 +327,10 @@ export class DealInvoices extends HTMLElement {
   }
 
   private renderF1Rows(rows: Map<string, F1InvoiceRow>) {
+    const canOpen = this.#screen?.allowedActions.includes('open') ?? false;
     const items = Array.from(rows.values(), (r) => {
       const item = document.createElement('li');
+      item.tabIndex = 0;
       item.dataset.invoiceId = r.invoiceId;
       item.dataset.revision = r.revision;
       item.dataset.number = r.number;
@@ -273,7 +348,15 @@ export class DealInvoices extends HTMLElement {
         'Оплачено ' + formatMoneyDto(r.paid),
         'Остаток ' + formatMoneyDto(r.balance),
       ].join(' · ');
+      item.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.target !== item || event.repeat) return;
+        event.preventDefault();
+        if (canOpen) {
+          void this.openInvoice(r.invoiceId, r.revision);
+        }
+      });
       const openBtn = button('Открыть', () => void this.openInvoice(r.invoiceId, r.revision));
+      openBtn.disabled = !canOpen;
       item.append(' ', openBtn);
       return item;
     });
@@ -287,6 +370,13 @@ export class DealInvoices extends HTMLElement {
 
   private showFailure(message: string, state: F1RegisterState = 'error') {
     this.#admitted = false;
+    this.#org = '';
+    this.#role = '';
+    this.#snapshot = '';
+    this.#screen = undefined;
+    this.#lastWindow = undefined;
+    this.#lastFocusedInvoiceId = '';
+    this.#previewingInvoiceId = '';
     this.#rows.clear();
     this.#f1Rows.clear();
     this.#selectedPreview = undefined;
@@ -295,20 +385,34 @@ export class DealInvoices extends HTMLElement {
     this.#list.replaceChildren();
     this.#create.disabled = true;
     this.#retry.hidden = false;
+    this.#back.hidden = !this.#hostGateway;
     this.#setNotice(state, message);
   }
 
   async openInvoice(invoiceId: string, expectedRevision?: string): Promise<F1InvoiceFormPreview | undefined> {
     const gateway = this.#hostGateway;
     if (!gateway || !this.#admitted || !this.#screen || !this.#lastWindow) return undefined;
+    if (!UUIDV7_RE.test(this.dealUuid) || !INVOICE_ID_RE.test(invoiceId)) return undefined;
+    const screenActions = this.#screen.allowedActions;
+    if (!screenActions.includes('view') && !screenActions.includes('open')) {
+      this.showFailure(
+        'Недостаточно прав для просмотра счёта. Обратитесь к администратору организации.',
+        'contact_admin',
+      );
+      return undefined;
+    }
+    if (this.#loading && this.#previewingInvoiceId === invoiceId) return undefined;
     this.cancelInFlight();
     const controller = new AbortController();
     this.#abort = controller;
+    this.#previewingInvoiceId = invoiceId;
+    this.#lastFocusedInvoiceId = invoiceId;
     const generation = this.#generation, read = ++this.#read;
     const current = () => generation === this.#generation && read === this.#read && !controller.signal.aborted;
     this.#loading = true;
     this.setAttribute('aria-busy', 'true');
     this.#retry.hidden = true;
+    this.#back.hidden = true;
     try {
       const preview = await gateway.formPreview(
         {
@@ -322,8 +426,34 @@ export class DealInvoices extends HTMLElement {
       );
       if (!current()) return undefined;
       reconcileF1ReadContext({ screen: this.#screen, window: this.#lastWindow, preview });
-      if (preview.orgId !== this.#org || preview.role !== this.#role) {
-        this.showFailure('Область доступа изменилась. Повторите загрузку.', 'version_conflict');
+      if (
+        preview.dealUuid !== this.dealUuid ||
+        preview.invoiceId !== invoiceId ||
+        preview.orgId !== this.#org ||
+        preview.role !== this.#role ||
+        preview.snapshot !== this.#snapshot ||
+        (expectedRevision !== undefined && preview.revision !== expectedRevision)
+      ) {
+        this.showFailure(
+          'Область доступа или версия документа изменились. Обновите список и вернитесь к сделке.',
+          'version_conflict',
+        );
+        return undefined;
+      }
+      const sourceRow = this.#f1Rows.get(invoiceId);
+      if (sourceRow && !previewMatchesRow(preview, sourceRow)) {
+        this.showFailure(
+          'Состояние или версия документа изменились. Обновите список и вернитесь к сделке.',
+          'version_conflict',
+        );
+        return undefined;
+      }
+      const previewActions = preview.allowedActions ?? screenActions;
+      if (!previewActions.includes('view') && !previewActions.includes('open')) {
+        this.showFailure(
+          'Недостаточно прав для просмотра счёта. Обратитесь к администратору организации.',
+          'contact_admin',
+        );
         return undefined;
       }
       this.#selectedPreview = preview;
@@ -335,9 +465,23 @@ export class DealInvoices extends HTMLElement {
         preview.paid ? 'Оплачено ' + formatMoneyDto(preview.paid) : undefined,
         preview.balance ? 'Остаток ' + formatMoneyDto(preview.balance) : undefined,
       ].filter(Boolean);
-      this.#preview.textContent = lines.join(' · ');
+      const backToList = button('Вернуться к списку', () => this.returnToList());
+      backToList.dataset.returnList = 'true';
+      this.#preview.replaceChildren(document.createTextNode(lines.join(' · ') + ' '), backToList);
       this.#preview.hidden = false;
       this.#setNotice(this.#f1Rows.size > 0 ? 'ready' : 'empty_confirmed', '');
+      if (screenActions.includes('open') && previewActions.includes('open')) {
+        const target: F1InvoiceOpenTarget = createF1InvoiceOpenTarget({
+          dealUuid: preview.dealUuid,
+          invoiceId: preview.invoiceId,
+          orgId: preview.orgId,
+          role: preview.role,
+          snapshot: preview.snapshot,
+          revision: preview.revision,
+          version: F1_CONTRACT_VERSION,
+        });
+        this.emit('open-invoice', target);
+      }
       return preview;
     } catch (error) {
       if (current()) {
@@ -349,6 +493,7 @@ export class DealInvoices extends HTMLElement {
       if (this.#abort === controller) {
         this.#abort = undefined;
         this.#loading = false;
+        this.#previewingInvoiceId = '';
         this.removeAttribute('aria-busy');
       }
     }
@@ -363,11 +508,18 @@ export class DealInvoices extends HTMLElement {
     this.#loading = true;
     this.setAttribute('aria-busy', 'true');
     this.#retry.hidden = true;
+    this.#back.hidden = true;
     this.#setNotice('loading', 'Загрузка…');
     let pageIndex = 0;
     try {
       const screen = await gateway.getInvoiceScreen({ version: F1_UI_SCHEMA_VERSION }, controller.signal);
       if (!current()) return;
+      if (!screen.allowedActions.some((a) => a === 'view' || a === 'open')) {
+        throw Object.assign(new Error('Недостаточно прав для просмотра счетов.'), {
+          status: 403,
+          code: 'aifina.authz.denied',
+        });
+      }
       const rows = new Map<string, F1InvoiceRow>();
       const fingerprints = new Map<string, string>();
       const seen = new Set<string>();
@@ -425,6 +577,7 @@ export class DealInvoices extends HTMLElement {
       this.#f1Rows = rows;
       this.#admitted = true;
       this.#create.remove();
+      this.#ledger.remove();
       this.#create.hidden = true;
       this.#create.disabled = true;
       this.renderF1Rows(rows);
