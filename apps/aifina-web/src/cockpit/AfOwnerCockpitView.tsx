@@ -2,11 +2,13 @@ import { defineComponent, type PropType } from 'vue';
 import { formatMoneyDto, parseMoneyDto } from '../transport/apiClient';
 import { nodes, type Screen } from '../shell/personaTransport';
 import {
+  extractOwnerSignalDetails,
   formatCashDayRu,
   resolveFirstGapDay,
   resolveMinimumDay,
   type CashDayDrilldownTarget,
   type ForecastSnapshot,
+  type OwnerSignalActionTarget,
 } from './cashDaySnapshot';
 
 export interface AfOwnerCockpitProps {
@@ -59,10 +61,30 @@ export const AfOwnerCockpitView = defineComponent({
       });
     };
 
+    const openFromTarget = (target: OwnerSignalActionTarget) => {
+      if (!props.onOpenDay) return;
+      props.onOpenDay({
+        signalId: 'forecast_minimum',
+        day: target.day,
+        dayKind: target.isFirstGap ? 'first_gap' : 'minimum',
+        snapshotId: target.snapshotId,
+        asOfDay: target.asOfDay,
+        horizonDays: target.horizonDays,
+        currency: target.currency,
+        ...(target.permissionsVersion ? { permissionsVersion: target.permissionsVersion } : {}),
+      });
+    };
+
     return () => {
       const { screen, snapshot, activeSignalId, onOpenDay, onOpenBasis } = props;
-      const firstGapDay = snapshot ? resolveFirstGapDay(snapshot) : null;
-      const minimumDay = snapshot ? resolveMinimumDay(snapshot) : null;
+      const signalDetails = extractOwnerSignalDetails(screen, 'forecast_minimum');
+      const serverUnavailable = signalDetails?.state === 'unavailable';
+      const firstGapTarget = signalDetails?.firstGapTarget ?? null;
+      const minimumTarget = signalDetails?.minimumTarget ?? null;
+      const hasServerTargets = Boolean(firstGapTarget || minimumTarget);
+
+      const firstGapDay = !hasServerTargets && !serverUnavailable && snapshot ? resolveFirstGapDay(snapshot) : null;
+      const minimumDay = !hasServerTargets && !serverUnavailable && snapshot ? resolveMinimumDay(snapshot) : null;
       const firstGapPoint =
         snapshot && firstGapDay
           ? snapshot.dailySeries.find(p => p.day === firstGapDay) ?? null
@@ -72,14 +94,18 @@ export const AfOwnerCockpitView = defineComponent({
           ? snapshot.dailySeries.find(p => p.day === minimumDay) ?? null
           : null;
       const hasDistinctRiskDays = Boolean(firstGapDay && minimumDay && firstGapDay !== minimumDay);
+      const hasDistinctServerDays = Boolean(firstGapTarget && minimumTarget && firstGapTarget.day !== minimumTarget.day);
+      const metaSnapshotId = signalDetails?.snapshotId ?? (snapshot ? (snapshot.legacyBare ? 'без версии' : snapshot.id || 'не указан') : '');
+      const metaAsOfDay = signalDetails?.asOfDay ?? snapshot?.asOfDay ?? '';
+      const metaCurrency = signalDetails?.currency ?? snapshot?.currency ?? '';
 
       return (
         <section>
           <h2>{screen.document.schemaJson.title}</h2>
-          {snapshot && (
+          {(snapshot || signalDetails) && (
             <p data-af-cockpit-snapshot-meta>
-              Снимок: {snapshot.legacyBare ? 'без версии' : snapshot.id || 'не указан'} · Дата
-              расчёта: {snapshot.asOfDay} · Валюта: {snapshot.currency}
+              Снимок: {metaSnapshotId || 'не указан'} · Дата
+              расчёта: {metaAsOfDay} · Валюта: {metaCurrency}
             </p>
           )}
           {nodes(screen.document.schemaJson.root).map(n => {
@@ -115,7 +141,36 @@ export const AfOwnerCockpitView = defineComponent({
                       Открыть основание
                     </button>
                   )}
-                  {isForecastMin && snapshot && onOpenDay && (firstGapDay || minimumDay) && (
+                  {isForecastMin && serverUnavailable && (
+                    <p role="status" data-af-cockpit-unavailable>
+                      Запрошенная версия снимка недоступна. Раскрытие остановлено до полного обновления.
+                    </p>
+                  )}
+                  {isForecastMin && hasServerTargets && onOpenDay && (
+                    <div class="af-cockpit-day-links">
+                      {firstGapTarget && (
+                        <button
+                          type="button"
+                          data-af-signal-trigger={n.id}
+                          data-af-open-first-gap={firstGapTarget.day}
+                          onClick={() => openFromTarget(firstGapTarget)}
+                        >
+                          {firstGapTarget.label}
+                        </button>
+                      )}
+                      {minimumTarget && (hasDistinctServerDays || !firstGapTarget) && (
+                        <button
+                          type="button"
+                          data-af-signal-trigger={!firstGapTarget ? n.id : undefined}
+                          data-af-open-minimum={minimumTarget.day}
+                          onClick={() => openFromTarget(minimumTarget)}
+                        >
+                          {minimumTarget.label}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {isForecastMin && !hasServerTargets && !serverUnavailable && snapshot && onOpenDay && (firstGapDay || minimumDay) && (
                     <div class="af-cockpit-day-links">
                       {firstGapDay && (
                         <button

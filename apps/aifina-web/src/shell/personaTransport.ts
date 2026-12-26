@@ -90,7 +90,13 @@ export type Draft = {id:string; orgId:string; cmdId:string; revision:number; ide
   lines:DraftLine[]; rsbu_preview?:Record<string,unknown>[]; mgmt_preview?:Record<string,unknown>[]; resources:Record<string,Resource>};
 export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   kind:string; value?:unknown; comparison?:unknown; intent?:string; text?:string; scheduledDays?:number[];
-  sectionChords?:Record<string,string>; basisDocId?:string
+  sectionChords?:Record<string,string>; basisDocId?:string;
+  snapshotId?:string; asOfDay?:string; currency?:string; horizonDays?:number;
+  permissionsVersion?:string; state?:string; period?:Record<string,unknown>;
+  comparisonState?:Record<string,unknown>;
+  firstGap?:{day:string; balance:unknown};
+  minimum?:{day:string; balance:unknown};
+  actionTargets?:{firstGap?:Record<string,unknown>; minimum?:Record<string,unknown>};
 }>; forecast?:unknown; logisticsAlert?:unknown} & AssignmentMeta;
 export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
   role?:string;

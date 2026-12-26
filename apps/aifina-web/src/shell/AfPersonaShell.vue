@@ -3,6 +3,7 @@ import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRe
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
 import {AfCashDayPanel,type CashDayPanelState} from '../cockpit/AfCashDayPanel';
 import {
+  extractOwnerSignalDetails,
   formatCashDayRu,
   parseForecastSnapshot,
   readCashDayRoute,
@@ -2651,6 +2652,7 @@ let ownerBasisSeq=0;
 const cashSnapshot=shallowRef<ForecastSnapshot|null>(null);
 const cashExpectedSnapshotId=ref('');
 const cashExpectedPermissionsVersion=ref('');
+const cashExpectedPolicyEpoch=ref<number|null>(null);
 const cashAsOfDay=ref('');
 const cashHorizonDays=ref<30|90>(30);
 const cashCurrency=ref('');
@@ -4702,6 +4704,7 @@ function clearCashDayState(clearUrl=false){
   cashSnapshot.value=null;
   cashExpectedSnapshotId.value='';
   cashExpectedPermissionsVersion.value='';
+  cashExpectedPolicyEpoch.value=null;
   cashAsOfDay.value='';
   cashHorizonDays.value=30;
   cashCurrency.value='';
@@ -4896,7 +4899,32 @@ function backFromLogistics(){
   });
 }
 function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDay=false){
-  if(!screen || screen.forecast===undefined || screen.forecast===null)return;
+  if(!screen)return;
+  if(screen.forecast===undefined || screen.forecast===null){
+    const details=extractOwnerSignalDetails(screen,'forecast_minimum');
+    if(!details)return;
+    if(details.state==='unavailable'){
+      cashSnapshot.value=null;
+      cashExpectedSnapshotId.value='';
+      cashPanelState.value={
+        kind:'unavailable',
+        expectedId:details.snapshotId??'',
+        message:'Запрошенная версия снимка недоступна. Обновите прогноз целиком.',
+      };
+      return;
+    }
+    if(!cashAsOfDay.value && details.asOfDay)cashAsOfDay.value=details.asOfDay;
+    if(!cashCurrency.value && details.currency)cashCurrency.value=details.currency;
+    if(details.horizonDays)cashHorizonDays.value=details.horizonDays;
+    if(!cashExpectedSnapshotId.value && details.snapshotId)cashExpectedSnapshotId.value=details.snapshotId;
+    if(!cashExpectedPermissionsVersion.value && details.permissionsVersion){
+      cashExpectedPermissionsVersion.value=details.permissionsVersion;
+    }
+    if(!skipDefaultDay && !activeDay.value){
+      activeDay.value=details.minimumTarget?.day??details.firstGapTarget?.day??details.minimum?.day??details.firstGap?.day??'';
+    }
+    return;
+  }
   try{
     const parsed=parseForecastSnapshot(screen.forecast);
     if(activeOrg.value && parsed.orgId && parsed.orgId!==activeOrg.value){
@@ -4911,6 +4939,9 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDa
     if(!cashExpectedSnapshotId.value && parsed.id)cashExpectedSnapshotId.value=parsed.id;
     if(!cashExpectedPermissionsVersion.value && parsed.permissionsVersion){
       cashExpectedPermissionsVersion.value=parsed.permissionsVersion;
+    }
+    if(cashExpectedPolicyEpoch.value===null && parsed.policyEpoch!==null){
+      cashExpectedPolicyEpoch.value=parsed.policyEpoch;
     }
     if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
@@ -4947,6 +4978,7 @@ async function loadOwnerCashDay(opts:{
   const day=opts.day;
   const expectedSnapshotId=opts.replaceSnapshot?'':(opts.snapshotId??cashExpectedSnapshotId.value);
   const expectedPermissionsVersion=opts.replaceSnapshot?'':(opts.permissionsVersion??cashExpectedPermissionsVersion.value);
+  const expectedPolicyEpoch=opts.replaceSnapshot?null:cashExpectedPolicyEpoch.value;
   if(opts.dayKind!==undefined)cashDayKind.value=opts.dayKind;
   activeDay.value=day;
   if(asOfDay)cashAsOfDay.value=asOfDay;
@@ -4985,6 +5017,7 @@ async function loadOwnerCashDay(opts:{
         asOfDay,
         horizonDays,
         ...(expectedPermissionsVersion?{permissionsVersion:expectedPermissionsVersion}:{}),
+        ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
         ...(day?{day}:{}),
       });
       if(verification.status==='ok'){
@@ -4994,6 +5027,9 @@ async function loadOwnerCashDay(opts:{
         }
         if(opts.replaceSnapshot || !cashExpectedPermissionsVersion.value){
           cashExpectedPermissionsVersion.value=verification.snapshot.permissionsVersion??'';
+        }
+        if(opts.replaceSnapshot || cashExpectedPolicyEpoch.value===null){
+          cashExpectedPolicyEpoch.value=verification.snapshot.policyEpoch;
         }
         if(!opts.preserveEmptyDay && verification.day)activeDay.value=verification.day;
         if(opts.syncUrl!==false){
@@ -5068,6 +5104,7 @@ async function loadOwnerCashDay(opts:{
     ...(asOfDay?{asOfDay}:{}),
     horizonDays,
     ...(expectedPermissionsVersion?{permissionsVersion:expectedPermissionsVersion}:{}),
+    ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
     ...(day?{day}:{}),
   });
   cashPanelState.value={kind:'verified',verification};
@@ -5124,17 +5161,77 @@ function refreshOwnerCashDay(){
   });
 }
 function refreshAllOwnerCashDay(){
-  // Explicit full refresh: accepts the latest snapshot version cleanly and re-reads header + series + rows.
-  void loadOwnerCashDay({
-    day:activeDay.value,
-    dayKind:cashDayKind.value,
-    asOfDay:cashAsOfDay.value,
-    horizonDays:cashHorizonDays.value,
-    currency:cashCurrency.value,
-    replaceSnapshot:true,
-    syncUrl:true,
-    urlMode:'replace',
-  });
+  // Explicit full refresh: re-reads cockpit header/signals + period/freshness AND forecast composition atomically.
+  const dest=active.value;
+  if(!dest || dest.role!=='owner' || !ownerAllowedKeys.value.includes('cash')){
+    cashSnapshot.value=null;
+    cashPanelState.value={kind:'error',message:'Раздел «Деньги» недоступен для текущей роли.',retryable:false};
+    return;
+  }
+  const reqId=++cashRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const signal=session.value?.signal;
+  const targetDay=activeDay.value;
+  const targetKind=cashDayKind.value;
+  cashPanelState.value={kind:'loading',day:targetDay,snapshotId:''};
+  void (async()=>{
+    let nextAsOf=cashAsOfDay.value;
+    let nextHorizon:30|90=cashHorizonDays.value;
+    let nextCurrency=cashCurrency.value;
+    try{
+      const refreshedPage=await props.api.screen(dest.screenKey,undefined,signal);
+      if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || active.value?.role!=='owner'){
+        return;
+      }
+      if(org && refreshedPage.orgId && refreshedPage.orgId!==org){
+        rejectOrgMismatch();
+        return;
+      }
+      applyContextMeta(refreshedPage);
+      applyContextMeta(refreshedPage.screen);
+      page.value=refreshedPage;
+      const details=extractOwnerSignalDetails(refreshedPage.screen,'forecast_minimum');
+      if(details){
+        if(details.asOfDay)nextAsOf=details.asOfDay;
+        if(details.horizonDays)nextHorizon=details.horizonDays;
+        if(details.currency)nextCurrency=details.currency;
+      } else if(refreshedPage.screen.forecast!==undefined && refreshedPage.screen.forecast!==null){
+        const emb=parseForecastSnapshot(refreshedPage.screen.forecast);
+        if(emb.orgId && org && emb.orgId!==org){
+          rejectOrgMismatch();
+          return;
+        }
+        nextAsOf=emb.asOfDay;
+        nextHorizon=emb.horizonDays;
+        nextCurrency=emb.currency;
+        cashSnapshot.value=emb;
+      }
+    }catch(e){
+      if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || active.value?.role!=='owner'){
+        return;
+      }
+      const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      cashSnapshot.value=null;
+      cashPanelState.value={
+        kind:'error',
+        message:e instanceof PersonaProblem?e.message:'Не удалось обновить заголовок и состав дня.',
+        ...(supportRef?{supportRef}:{}),
+        retryable:!isAuthFailure(e) && isNetworkFailure(e),
+      };
+      return;
+    }
+    await loadOwnerCashDay({
+      day:targetDay,
+      dayKind:targetKind,
+      asOfDay:nextAsOf,
+      horizonDays:nextHorizon,
+      currency:nextCurrency,
+      replaceSnapshot:true,
+      syncUrl:true,
+      urlMode:'replace',
+    });
+  })();
 }
 function focusOriginSignal(){
   const signalId=cashOriginSignalId.value||'forecast_minimum';
@@ -5579,7 +5676,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     }
     if(d.role==='owner'){
       const cashRoute=readCashDayRoute();
-      if(cashRoute.period && !activePeriod.value)activePeriod.value=cashRoute.period;
+      if(cashRoute.period)activePeriod.value=cashRoute.period;
       if(cashRoute.asOfDay)cashAsOfDay.value=cashRoute.asOfDay;
       if(cashRoute.horizonDays)cashHorizonDays.value=cashRoute.horizonDays;
       if(cashRoute.currency)cashCurrency.value=cashRoute.currency;
@@ -5684,7 +5781,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       const routeDayCompatible=Boolean(
         cashRoute.day
         && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
-        && (!cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day)),
+        && (!cashSnapshot.value || (cashRoute.snapshotId && cashSnapshot.value.id!==cashRoute.snapshotId) || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day)),
       );
       if(ownerActiveKey.value==='cash' && (validatedReturnDay || routeDayCompatible || cashSnapshot.value || cashRoute.snapshotId || cashRoute.asOfDay)){
         const targetDay=returnDayRejected
@@ -6254,6 +6351,21 @@ function executeOwnerPrimary(){
       },true);
       return;
     }
+    const details=extractOwnerSignalDetails(page.value?.screen,'forecast_minimum');
+    const serverTarget=details?.firstGapTarget??details?.minimumTarget??null;
+    if(serverTarget){
+      openOwnerDayDrilldown({
+        signalId:'forecast_minimum',
+        day:serverTarget.day,
+        dayKind:serverTarget.isFirstGap?'first_gap':'minimum',
+        snapshotId:serverTarget.snapshotId,
+        asOfDay:serverTarget.asOfDay,
+        horizonDays:serverTarget.horizonDays,
+        currency:serverTarget.currency,
+        ...(serverTarget.permissionsVersion?{permissionsVersion:serverTarget.permissionsVersion}:{}),
+      },true);
+      return;
+    }
     goToOwnerSection('cash','forecast_minimum',true);
   } else if(item.routeKey==='cash'){
     if(activeDay.value){
@@ -6549,16 +6661,27 @@ function onPopState(event?:PopStateEvent){
   }
   const route=readDetailRoute();
   const cashRoute=readCashDayRoute();
+  if(active.value?.role==='owner' && ownerActiveKey.value==='cash' && cashRoute.period){
+    activePeriod.value=cashRoute.period;
+  }
+  const sameSnapLoaded=Boolean(
+    cashSnapshot.value && (!cashRoute.snapshotId || cashSnapshot.value.id===cashRoute.snapshotId)
+    && (!cashRoute.asOfDay || cashSnapshot.value.asOfDay===cashRoute.asOfDay),
+  );
   const nextRouteDay=route.day && isDayCompatibleWithPeriod(route.day,activePeriod.value)
-    && (!cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===route.day))
+    && (!sameSnapLoaded || !cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===route.day))
     ? route.day
     : '';
   if(nextRouteDay)activeDay.value=nextRouteDay;
   if(active.value?.role==='owner' && ownerActiveKey.value==='cash' && (cashRoute.day || cashRoute.snapshotId || cashRoute.asOfDay)){
     const nextCashDay=cashRoute.day && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
-      && (!cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day))
+      && (!sameSnapLoaded || !cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day))
       ? cashRoute.day
       : '';
+    if(cashRoute.snapshotId)cashExpectedSnapshotId.value=cashRoute.snapshotId;
+    if(cashRoute.asOfDay)cashAsOfDay.value=cashRoute.asOfDay;
+    if(cashRoute.horizonDays)cashHorizonDays.value=cashRoute.horizonDays;
+    if(cashRoute.currency)cashCurrency.value=cashRoute.currency;
     void loadOwnerCashDay({
       day:nextCashDay||activeDay.value,
       dayKind:cashRoute.dayKind,

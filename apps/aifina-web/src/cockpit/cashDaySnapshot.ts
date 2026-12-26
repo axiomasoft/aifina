@@ -1,4 +1,14 @@
 import { formatMoneyDto, parseMoneyDto, type CurrencyCode, type MoneyDto } from '../transport/apiClient';
+import { parseServerDayComposition, type ServerDayComposition } from './ownerSignalTargets';
+
+export {
+  extractOwnerSignalDetails,
+  parseServerDayComposition,
+  type OwnerSignalActionTarget,
+  type OwnerSignalDatedAmount,
+  type OwnerSignalDetails,
+  type ServerDayComposition,
+} from './ownerSignalTargets';
 
 export type CashDayKind = 'first_gap' | 'minimum' | 'day';
 
@@ -45,6 +55,7 @@ export interface ForecastSnapshot {
   readonly id: string;
   readonly orgId: string | null;
   readonly permissionsVersion: string | null;
+  readonly policyEpoch: number | null;
   readonly freshness: string | null;
   readonly asOfDay: string;
   readonly horizonDays: 30 | 90;
@@ -53,6 +64,8 @@ export interface ForecastSnapshot {
   readonly ensUpcomingReserve: MoneyDto;
   readonly minBalance: ForecastQuantiles;
   readonly firstGapDays: readonly [string | null, string | null, string | null];
+  readonly minimumDay?: string | null;
+  readonly serverDayComposition?: ServerDayComposition | null;
   readonly dailySeries: readonly ForecastDayPoint[];
   readonly narrativeSummaryRu: string;
   readonly drilldownTrace: readonly ForecastTraceEntry[];
@@ -74,6 +87,7 @@ export interface CashDayExpectation {
   readonly asOfDay?: string;
   readonly horizonDays?: 30 | 90 | null;
   readonly permissionsVersion?: string;
+  readonly policyEpoch?: number | null;
   readonly day?: string;
 }
 
@@ -433,15 +447,25 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
     }
   }
 
+  const rawMetaEpoch = meta ? meta['policyEpoch'] : undefined;
+  const policyEpoch =
+    typeof rawMetaEpoch === 'number' && Number.isInteger(rawMetaEpoch) && rawMetaEpoch >= 0
+      ? rawMetaEpoch
+      : typeof rec['policyEpoch'] === 'number' && Number.isInteger(rec['policyEpoch']) && rec['policyEpoch'] >= 0
+        ? rec['policyEpoch']
+        : null;
   const metaEpoch =
-    meta && meta['policyEpoch'] !== undefined && meta['policyEpoch'] !== null
-      ? `epoch:${String(meta['policyEpoch'])}`
+    rawMetaEpoch !== undefined && rawMetaEpoch !== null
+      ? `epoch:${String(rawMetaEpoch)}`
       : null;
+  const minimumDay = optionalSafeString(rec['minimumDay']);
+  const serverDayComposition = parseServerDayComposition(rec['dayComposition']);
 
   return {
     id,
     orgId: optionalSafeString(rec['orgId']),
     permissionsVersion: optionalSafeString(rec['permissionsVersion']) ?? metaEpoch,
+    policyEpoch,
     freshness: optionalSafeString(rec['freshness']),
     asOfDay: rawAsOf,
     horizonDays,
@@ -450,6 +474,8 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
     ensUpcomingReserve,
     minBalance,
     firstGapDays,
+    ...(minimumDay && SAFE_DAY_RE.test(minimumDay) ? { minimumDay } : {}),
+    ...(serverDayComposition ? { serverDayComposition } : {}),
     dailySeries,
     narrativeSummaryRu: typeof rec['narrativeSummaryRu'] === 'string' ? rec['narrativeSummaryRu'] : '',
     drilldownTrace,
@@ -457,7 +483,7 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
   };
 }
 
-/** Lossless BigInt sum of minor units for a single currency. */
+/** Lossless BigInt sum of minor units for a single currency (consistency check / legacy fallback). */
 export function sumMoneyMinor(items: readonly MoneyDto[], currency: CurrencyCode): MoneyDto {
   let total = 0n;
   for (const item of items) {
@@ -470,8 +496,9 @@ export function sumMoneyMinor(items: readonly MoneyDto[], currency: CurrencyCode
   };
 }
 
-/** First negative p50 day strictly after `asOfDay` (from `firstGapDays[1]` or series scan). */
+/** First negative p50 day strictly after `asOfDay` (prefers Rust `firstGapDays[1]` / `serverDayComposition`). */
 export function resolveFirstGapDay(snapshot: ForecastSnapshot): string | null {
+  if (snapshot.serverDayComposition?.firstGapDay) return snapshot.serverDayComposition.firstGapDay;
   if (snapshot.firstGapDays[1]) return snapshot.firstGapDays[1];
   for (const point of snapshot.dailySeries) {
     if (point.day > snapshot.asOfDay && BigInt(point.p50.minor) < 0n) {
@@ -481,8 +508,10 @@ export function resolveFirstGapDay(snapshot: ForecastSnapshot): string | null {
   return null;
 }
 
-/** Minimum p50 day across the series. Tie-break: earliest day per specs/cash.md. */
+/** Minimum p50 day (prefers Rust `minimumDay` / `serverDayComposition.minimumDay`; scans series only for legacy payloads). */
 export function resolveMinimumDay(snapshot: ForecastSnapshot): string | null {
+  if (snapshot.serverDayComposition?.minimumDay) return snapshot.serverDayComposition.minimumDay;
+  if (snapshot.minimumDay) return snapshot.minimumDay;
   let best: ForecastDayPoint | null = null;
   for (const point of snapshot.dailySeries) {
     if (
@@ -498,10 +527,20 @@ export function resolveMinimumDay(snapshot: ForecastSnapshot): string | null {
 
 export function extractDayFacts(snapshot: ForecastSnapshot, targetDay: string): CashDayFacts | null {
   if (!targetDay) return null;
+  const flows = snapshot.drilldownTrace.filter(entry => entry.day === targetDay);
+  const srv = snapshot.serverDayComposition;
+  if (srv && srv.day === targetDay && srv.snapshotId === snapshot.id && srv.currency === snapshot.currency) {
+    return {
+      day: targetDay,
+      opening: srv.dayOpeningBalance,
+      closing: srv.dayCloseP50,
+      netFlow: srv.dayNetFlow,
+      flows,
+    };
+  }
   const idx = snapshot.dailySeries.findIndex(p => p.day === targetDay);
   if (idx < 0) return null;
   const point = snapshot.dailySeries[idx]!;
-  const flows = snapshot.drilldownTrace.filter(entry => entry.day === targetDay);
   const netFlow = sumMoneyMinor(
     flows.map(f => f.contribution.p50),
     snapshot.currency,
@@ -531,16 +570,34 @@ export function verifyCashDaySnapshot(
       message: 'Снимок относится к другой организации. Раскрытие остановлено.',
     };
   }
+  if (expected.permissionsVersion) {
+    if (!snapshot.permissionsVersion) {
+      return {
+        status: 'permissions_changed',
+        expectedVersion: expected.permissionsVersion,
+        actualVersion: 'unproven',
+        message: `Версия прав не подтверждена сервером (ожидалась ${expected.permissionsVersion}). Раскрытие остановлено.`,
+      };
+    }
+    if (snapshot.permissionsVersion !== expected.permissionsVersion) {
+      return {
+        status: 'permissions_changed',
+        expectedVersion: expected.permissionsVersion,
+        actualVersion: snapshot.permissionsVersion,
+        message: `Версия прав изменилась (${expected.permissionsVersion} → ${snapshot.permissionsVersion}). Требуется полное обновление.`,
+      };
+    }
+  }
   if (
-    expected.permissionsVersion &&
-    snapshot.permissionsVersion &&
-    snapshot.permissionsVersion !== expected.permissionsVersion
+    expected.policyEpoch !== undefined &&
+    expected.policyEpoch !== null &&
+    (snapshot.policyEpoch === null || snapshot.policyEpoch !== expected.policyEpoch)
   ) {
     return {
       status: 'permissions_changed',
-      expectedVersion: expected.permissionsVersion,
-      actualVersion: snapshot.permissionsVersion,
-      message: `Версия прав изменилась (${expected.permissionsVersion} → ${snapshot.permissionsVersion}). Требуется полное обновление.`,
+      expectedVersion: `epoch:${expected.policyEpoch}`,
+      actualVersion: snapshot.policyEpoch === null ? 'unproven' : `epoch:${snapshot.policyEpoch}`,
+      message: `Эпоха прав изменилась или не подтверждена (${expected.policyEpoch} → ${snapshot.policyEpoch ?? 'не указана'}). Требуется полное обновление.`,
     };
   }
   if (expected.currency && snapshot.currency !== expected.currency) {
@@ -583,6 +640,13 @@ export function verifyCashDaySnapshot(
         firstGapDay,
         minimumDay,
         message: `Выбранный день ${formatCashDayRu(expected.day)} отсутствует в снимке ${snapshot.id || 'без версии'}. Дата не подменяется автоматически.`,
+      };
+    }
+    const srv = snapshot.serverDayComposition;
+    if (srv && srv.day === expected.day && BigInt(facts.opening.minor) + BigInt(facts.netFlow.minor) !== BigInt(facts.closing.minor)) {
+      return {
+        status: 'context_mismatch',
+        message: `Нарушена сходимость состава дня ${formatCashDayRu(expected.day)} (открытие + движение ≠ закрытие). Раскрытие остановлено.`,
       };
     }
     const firstGapPoint = firstGapDay
