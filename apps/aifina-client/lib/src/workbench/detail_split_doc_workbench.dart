@@ -1637,7 +1637,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       queue.removeWhere((item) => item['id'] == id);
       _queueNeedsBaseRefresh = true;
       statuses[id] = 'PENDING_SERVER_ACK';
-      attempts[id] = _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey);
+      attempts[id] = _PostAttempt(
+        status: _PostAttemptStatus.pending,
+        attemptKey: attemptKey,
+        snapshot: cloneWorkbenchJson(snapshot),
+      );
       lookup = false;
       if (queue.isNotEmpty) {
         selectedId = queue.first['id'] as String;
@@ -1651,6 +1655,96 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _syncTsvControllerForActiveDraft();
     host.requestFocus();
     unawaited(fetch(last, false));
+    await _sendPostAttempt(
+      id: id,
+      snapshot: snapshot,
+      attemptKey: attemptKey,
+      expectedInstance: expectedInstance,
+      org: org,
+      session: session,
+      startSessionEpoch: startSessionEpoch,
+      startOrgEpoch: startOrgEpoch,
+      startAdmissionEpoch: startAdmissionEpoch,
+      onSentIdRemoved: onSentIdRemoved,
+    );
+  }
+
+  Future<void> _retryPostWithSameKey(String docId) async {
+    final current = attempts[docId];
+    if (current == null ||
+        current.status != _PostAttemptStatus.uncertain ||
+        current.journalOutcome != JournalLookupOutcome.missing ||
+        !current.allowSameKeyRetry ||
+        current.snapshot == null ||
+        current.cmdReceiptId.isNotEmpty ||
+        current.reconciling ||
+        current.journalLoading ||
+        !canPost ||
+        errorKind == QueueErrorKind.auth) {
+      return;
+    }
+    final retired = _retiredKeysByDoc[docId] ?? const <String>{};
+    if (current.attemptKey.isEmpty || retired.contains(current.attemptKey)) return;
+    final org = widget.orgId;
+    final snapshot = cloneWorkbenchJson(current.snapshot!);
+    final snapshotOrg = (snapshot['orgId'] as String?) ?? '';
+    if (org != null && org.isNotEmpty && snapshotOrg.isNotEmpty && snapshotOrg != org) {
+      return;
+    }
+    final session = _session;
+    final startSessionEpoch = session.epoch;
+    final startAdmissionEpoch = session.admissionEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final expectedInstance = postAttemptRequestInstance(
+      orgId: snapshotOrg.isNotEmpty ? snapshotOrg : (org ?? ''),
+      idempotencyKey: current.attemptKey,
+      docId: docId,
+      expectedDraftRevision: snapshot['revision'],
+      resources: snapshot['resources'],
+    );
+    setState(() {
+      statuses[docId] = 'PENDING_SERVER_ACK';
+      attempts[docId] = current.copyWith(
+        status: _PostAttemptStatus.pending,
+        clearJournalOutcome: true,
+        allowSameKeyRetry: false,
+        snapshot: cloneWorkbenchJson(snapshot),
+        note: 'Повторная отправка с тем же ключом операции.',
+      );
+      if (errorKind == QueueErrorKind.network ||
+          errorKind == QueueErrorKind.delayed ||
+          errorKind == QueueErrorKind.server) {
+        error = '';
+        errorSupportRef = '';
+        errorKind = QueueErrorKind.none;
+      }
+    });
+    await _sendPostAttempt(
+      id: docId,
+      snapshot: snapshot,
+      attemptKey: current.attemptKey,
+      expectedInstance: expectedInstance,
+      org: org,
+      session: session,
+      startSessionEpoch: startSessionEpoch,
+      startOrgEpoch: startOrgEpoch,
+      startAdmissionEpoch: startAdmissionEpoch,
+      onSentIdRemoved: widget.onSentIdRemoved,
+    );
+  }
+
+  Future<void> _sendPostAttempt({
+    required String id,
+    required PersonaJson snapshot,
+    required String attemptKey,
+    required String expectedInstance,
+    required String? org,
+    required ChiefWorkbenchSessionState session,
+    required int startSessionEpoch,
+    required int startOrgEpoch,
+    required int startAdmissionEpoch,
+    required ValueChanged<String>? onSentIdRemoved,
+  }) async {
     try {
       final ack = await widget.api.postDraft(snapshot);
       if (session.epoch != startSessionEpoch) return;
@@ -1674,6 +1768,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               status: _PostAttemptStatus.posted,
               cmdReceiptId: cmdReceiptId,
               journalLoading: false,
+              clearSnapshot: true,
+              allowSameKeyRetry: false,
               note: 'Проведение подтверждено квитанцией.',
             );
       } else {
@@ -1685,6 +1781,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: foreignOrg
                   ? JournalLookupOutcome.orgMismatch
                   : JournalLookupOutcome.foreignReceipt,
+              clearSnapshot: true,
+              allowSameKeyRetry: false,
               note: foreignOrg
                   ? 'Ответ проведения относится к другой компании. Сверьте исход без повтора.'
                   : 'Получена квитанция другого документа или неверный формат. Повтор не выполнялся.',
@@ -1745,6 +1843,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             attemptKey: attemptKey,
             supportRef: safeQueueSupportRef(e),
             errorCode: safeQueueCode(e),
+            snapshot: isConflict ? null : cloneWorkbenchJson(snapshot),
+            allowSameKeyRetry: !isConflict,
             note: isConflict
                 ? 'Конфликт повторного использования ключа. Исходная попытка сохранена для сверки.'
                 : 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
@@ -1894,6 +1994,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             final resolvedGroup = chosen.postingGroupId.isNotEmpty
                 ? chosen.postingGroupId
                 : parsed.postingGroupId;
+            _session.postedIds.add(docId);
+            _session.retiredKeysByDoc.putIfAbsent(docId, () => <String>{}).add(current.attemptKey);
             attempts[docId] = current.copyWith(
               status: _PostAttemptStatus.posted,
               cmdReceiptId: current.cmdReceiptId.isNotEmpty
@@ -1906,6 +2008,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: JournalLookupOutcome.found,
               journalLoading: false,
               reconciling: false,
+              clearSnapshot: true,
+              allowSameKeyRetry: false,
               errorCode: '',
               supportRef: '',
               note: isPosted
@@ -1923,6 +2027,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             }
           case JournalLookupOutcome.missing:
             final receiptConfirmed = !isPosted && parsed.cmdReceiptId.isNotEmpty;
+            if (receiptConfirmed) {
+              _session.postedIds.add(docId);
+              _session.retiredKeysByDoc.putIfAbsent(docId, () => <String>{}).add(current.attemptKey);
+            }
             attempts[docId] = current.copyWith(
               status: receiptConfirmed ? _PostAttemptStatus.posted : current.status,
               cmdReceiptId: current.cmdReceiptId.isNotEmpty
@@ -1931,11 +2039,15 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: JournalLookupOutcome.missing,
               journalLoading: false,
               reconciling: false,
+              clearSnapshot: receiptConfirmed,
+              allowSameKeyRetry: receiptConfirmed ? false : current.allowSameKeyRetry,
               errorCode: '',
               supportRef: '',
               note: receiptConfirmed
                   ? 'Квитанция подтверждена, но запись журнала пока не найдена — повторите только чтение.'
-                  : parsed.message,
+                  : (current.allowSameKeyRetry && current.snapshot != null
+                      ? 'Запись в журнале не найдена. Доступен повтор того же запроса с тем же ключом операции.'
+                      : parsed.message),
             );
             if (receiptConfirmed) {
               statuses[docId] = 'POSTED';
@@ -1955,6 +2067,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: parsed.outcome,
               journalLoading: false,
               reconciling: false,
+              allowSameKeyRetry: false,
               note: parsed.message,
             );
           case JournalLookupOutcome.failed:
@@ -2207,14 +2320,31 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 ),
               ),
           ],
-          AfButton(
-            key: ValueKey(
-              isUncertain ? 'chief_reconcile_btn_$docId' : 'chief_journal_retry_btn_$docId',
-            ),
-            onPressed: busyRead ? null : () => unawaited(_lookupJournalForAttempt(docId)),
-            child: Text(
-              isUncertain ? 'Проверить результат' : 'Повторить чтение журнала',
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: ValueKey(
+                  isUncertain ? 'chief_reconcile_btn_$docId' : 'chief_journal_retry_btn_$docId',
+                ),
+                onPressed: busyRead ? null : () => unawaited(_lookupJournalForAttempt(docId)),
+                child: Text(
+                  isUncertain ? 'Проверить результат' : 'Повторить чтение журнала',
+                ),
+              ),
+              if (isUncertain &&
+                  attempt.journalOutcome == JournalLookupOutcome.missing &&
+                  attempt.allowSameKeyRetry &&
+                  attempt.snapshot != null &&
+                  attempt.cmdReceiptId.isEmpty &&
+                  canPost)
+                AfButton(
+                  key: ValueKey('chief_retry_same_key_btn_$docId'),
+                  onPressed: busyRead ? null : () => unawaited(_retryPostWithSameKey(docId)),
+                  child: const Text('Повторить с тем же ключом'),
+                ),
+            ],
           ),
         ],
       ),

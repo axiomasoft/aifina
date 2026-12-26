@@ -528,16 +528,18 @@ JournalLookupResult parseJournalLookupResponse(
         attemptKey.startsWith('post-') && _kCmdReceiptRe.hasMatch(attemptKey.substring(5))
             ? attemptKey.substring(5)
             : '';
+    final idempOk = !hasIdemp ||
+        (rawIdemp is String && attemptKey.isNotEmpty && rawIdemp == attemptKey);
+    final idempMatched = hasIdemp && idempOk;
     final receiptOk = !hasReceipt ||
         (rawReceipt is String &&
             ((expectedCmdReceiptId.isNotEmpty && rawReceipt == expectedCmdReceiptId) ||
                 (expectedCmdReceiptId.isEmpty &&
-                    ((attemptKey.isNotEmpty && rawReceipt == attemptKey) ||
+                    ((idempMatched && _kCmdReceiptRe.hasMatch(rawReceipt)) ||
+                        (attemptKey.isNotEmpty && rawReceipt == attemptKey) ||
                         (normalizedAttemptCmd.isNotEmpty &&
                             rawReceipt == normalizedAttemptCmd)))));
-    final idempOk = !hasIdemp ||
-        (rawIdemp is String && attemptKey.isNotEmpty && rawIdemp == attemptKey);
-    final atLeastOneMatched = (hasReceipt && receiptOk) || (hasIdemp && idempOk);
+    final atLeastOneMatched = (hasReceipt && receiptOk) || idempMatched;
     if (!receiptOk || !idempOk || !atLeastOneMatched) {
       return const JournalLookupResult(
         outcome: JournalLookupOutcome.foreignReceipt,
@@ -727,6 +729,8 @@ final class PostAttempt {
     this.errorCode = '',
     this.note = '',
     this.reconciling = false,
+    this.snapshot,
+    this.allowSameKeyRetry = false,
   });
 
   final PostAttemptStatus status;
@@ -743,6 +747,8 @@ final class PostAttempt {
   final String errorCode;
   final String note;
   final bool reconciling;
+  final PersonaJson? snapshot;
+  final bool allowSameKeyRetry;
 
   List<String> get books {
     final seen = <String>{};
@@ -784,6 +790,9 @@ final class PostAttempt {
     String? errorCode,
     String? note,
     bool? reconciling,
+    PersonaJson? snapshot,
+    bool clearSnapshot = false,
+    bool? allowSameKeyRetry,
   }) => PostAttempt(
     status: status ?? this.status,
     attemptKey: attemptKey,
@@ -799,6 +808,8 @@ final class PostAttempt {
     errorCode: errorCode ?? this.errorCode,
     note: note ?? this.note,
     reconciling: reconciling ?? this.reconciling,
+    snapshot: clearSnapshot ? null : (snapshot ?? this.snapshot),
+    allowSameKeyRetry: allowSameKeyRetry ?? this.allowSameKeyRetry,
   );
 }
 
@@ -851,6 +862,9 @@ final class ChiefWorkbenchSessionState {
     admissionEpoch++;
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    attempts.updateAll(
+      (_, attempt) => attempt.copyWith(clearSnapshot: true, allowSameKeyRetry: false),
+    );
     clearNavigation();
   }
 
