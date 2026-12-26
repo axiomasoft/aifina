@@ -709,3 +709,536 @@ fn disconnected_forbidden_midstream_gap_dedup_and_genuine_empty_page() {
     assert_eq!(z.snapshot.state, ProviderState::ConfirmedZero);
     assert!(z.exceptions.is_empty());
 }
+
+#[test]
+fn forbidden_on_second_page_redacts_page_one_details() {
+    let mut pages = BTreeMap::new();
+    pages.insert(
+        None,
+        Ok(ExchangeReceiptPage {
+            items: vec![rec(
+                "dk-secret-p1",
+                ExchangeDeliveryStage::Refused {
+                    receipt_id: "rcp-secret-01".to_owned(),
+                    reason_code: "SECRET_REJECT".to_owned(),
+                    recorded_at_ms: EVAL_AT_MS - 15_000,
+                },
+                Some(EVAL_AT_MS - 15_000),
+                1,
+                ExchangeTransition::InspectOperatorRefusal,
+            )],
+            next_cursor: Some("c2".to_owned()),
+            watermark: "wm:p1".to_owned(),
+            snapshot_version: "p1-v1".to_owned(),
+            expected_total: Some(2),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    pages.insert(
+        Some("c2".to_owned()),
+        Err(
+            ProblemDetails::from_code("aifina.auth.permission_denied", "secret page-2 detail")
+                .with_status(403),
+        ),
+    );
+    let src = PagedExchangeSource::new(pages);
+    let res = evaluate_exchange_readiness(
+        Some(&src),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        EVAL_AT_MS,
+        MAX_AGE_SECS,
+        DEFAULT_MAX_EXCHANGE_PAGES,
+    );
+    assert_eq!(src.read_calls.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        res.snapshot.state,
+        ProviderState::Forbidden {
+            reason_code: "aifina.auth.permission_denied".to_owned()
+        }
+    );
+    assert!(res.snapshot.details_redacted);
+    assert!(res.snapshot.case_ref.is_none());
+    assert_eq!(res.snapshot.count, 0);
+    assert_eq!(res.exceptions.len(), 1);
+    assert_eq!(res.exceptions[0].code, "EXCHANGE_READ_ERROR");
+    assert!(res.exceptions[0].case_ref.is_none());
+    assert!(res.exceptions[0].resolution_note.is_none());
+
+    let serialized_snapshot = serde_json::to_string(&res.snapshot).expect("snapshot json");
+    let serialized_exceptions = serde_json::to_string(&res.exceptions).expect("exceptions json");
+    for leaked in [
+        "dk-secret-p1",
+        "env_dk-secret-p1",
+        "rcp-secret-01",
+        "SECRET_REJECT",
+        "secret page-2 detail",
+    ] {
+        assert!(!serialized_snapshot.contains(leaked), "leaked {leaked}");
+        assert!(!serialized_exceptions.contains(leaked), "leaked {leaked}");
+    }
+
+    let readiness = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "p1-v1",
+        vec![res.snapshot],
+        res.exceptions,
+        vec![],
+        chief_perms(),
+    )
+    .expect("readiness forbidden");
+    assert!(!readiness.can_execute_close);
+    assert!(
+        !readiness
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose)
+    );
+}
+
+#[test]
+fn unknown_outcome_with_neighboring_findings_preserves_reconcile_action() {
+    // UnknownOutcome + Refused keeps UnknownOutcome signal and ReconcileByOriginalKey.
+    let mixed = evaluate_exchange_readiness(
+        Some(&single_page(
+            vec![
+                rec(
+                    "dk-unk-1",
+                    ExchangeDeliveryStage::UnknownOutcome {
+                        job_id: "job_unk_1".to_owned(),
+                        last_exchange_at_ms: Some(EVAL_AT_MS - 60_000),
+                    },
+                    Some(EVAL_AT_MS - 60_000),
+                    1,
+                    ExchangeTransition::ReconcileByOriginalKey,
+                ),
+                rec(
+                    "dk-ref-1",
+                    ExchangeDeliveryStage::Refused {
+                        receipt_id: "rcp_ref_neighbor".to_owned(),
+                        reason_code: "REJECTED".to_owned(),
+                        recorded_at_ms: EVAL_AT_MS - 20_000,
+                    },
+                    Some(EVAL_AT_MS - 20_000),
+                    1,
+                    ExchangeTransition::InspectOperatorRefusal,
+                ),
+            ],
+            "mix-v1",
+        )),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        EVAL_AT_MS,
+        MAX_AGE_SECS,
+        DEFAULT_MAX_EXCHANGE_PAGES,
+    );
+    assert_eq!(
+        mixed.snapshot.state,
+        ProviderState::UnknownOutcome {
+            source_key: "dk-unk-1".to_owned()
+        }
+    );
+    assert_eq!(mixed.snapshot.count, 2);
+    let mixed_codes: Vec<&str> = mixed.exceptions.iter().map(|e| e.code.as_str()).collect();
+    assert!(mixed_codes.contains(&"EXCHANGE_OUTCOME_UNKNOWN"));
+    assert!(mixed_codes.contains(&"EXCHANGE_OPERATOR_REFUSED"));
+
+    let readiness_mixed = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "mix-v1",
+        vec![mixed.snapshot.clone()],
+        mixed.exceptions.clone(),
+        vec![],
+        chief_perms(),
+    )
+    .expect("readiness mixed");
+    assert!(!readiness_mixed.can_execute_close);
+    assert!(
+        readiness_mixed
+            .allowed_actions
+            .contains(&ReadinessAction::ReconcileByOriginalKey)
+    );
+
+    // Caller without view ability does not receive ReconcileByOriginalKey.
+    let no_perms = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "mix-v1",
+        vec![mixed.snapshot],
+        mixed.exceptions,
+        vec![],
+        ReadinessPermissions::from_abilities(&[]),
+    )
+    .expect("readiness no perms");
+    assert!(
+        !no_perms
+            .allowed_actions
+            .contains(&ReadinessAction::ReconcileByOriginalKey)
+    );
+
+    // Two UnknownOutcome entries still expose ReconcileByOriginalKey.
+    let double_unknown = evaluate_exchange_readiness(
+        Some(&single_page(
+            vec![
+                rec(
+                    "dk-unk-a",
+                    ExchangeDeliveryStage::UnknownOutcome {
+                        job_id: "job_unk_a".to_owned(),
+                        last_exchange_at_ms: Some(EVAL_AT_MS - 90_000),
+                    },
+                    Some(EVAL_AT_MS - 90_000),
+                    1,
+                    ExchangeTransition::ReconcileByOriginalKey,
+                ),
+                rec(
+                    "dk-unk-b",
+                    ExchangeDeliveryStage::UnknownOutcome {
+                        job_id: "job_unk_b".to_owned(),
+                        last_exchange_at_ms: Some(EVAL_AT_MS - 45_000),
+                    },
+                    Some(EVAL_AT_MS - 45_000),
+                    1,
+                    ExchangeTransition::ReconcileByOriginalKey,
+                ),
+            ],
+            "mix-v2",
+        )),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        EVAL_AT_MS,
+        MAX_AGE_SECS,
+        DEFAULT_MAX_EXCHANGE_PAGES,
+    );
+    assert_eq!(
+        double_unknown.snapshot.state,
+        ProviderState::UnknownOutcome {
+            source_key: "dk-unk-a".to_owned()
+        }
+    );
+    assert_eq!(double_unknown.snapshot.count, 2);
+    let readiness_double = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "mix-v2",
+        vec![double_unknown.snapshot],
+        double_unknown.exceptions,
+        vec![],
+        chief_perms(),
+    )
+    .expect("readiness double unknown");
+    assert!(!readiness_double.can_execute_close);
+    assert!(
+        readiness_double
+            .allowed_actions
+            .contains(&ReadinessAction::ReconcileByOriginalKey)
+    );
+
+    // Once the last UnknownOutcome resolves to Refused, ReconcileByOriginalKey disappears.
+    let resolved = evaluate_exchange_readiness(
+        Some(&single_page(
+            vec![
+                rec(
+                    "dk-unk-1",
+                    ExchangeDeliveryStage::Refused {
+                        receipt_id: "rcp_ref_resolved".to_owned(),
+                        reason_code: "FINAL_REJECTED".to_owned(),
+                        recorded_at_ms: EVAL_AT_MS - 5_000,
+                    },
+                    Some(EVAL_AT_MS - 5_000),
+                    1,
+                    ExchangeTransition::InspectOperatorRefusal,
+                ),
+                rec(
+                    "dk-ref-1",
+                    ExchangeDeliveryStage::Refused {
+                        receipt_id: "rcp_ref_neighbor".to_owned(),
+                        reason_code: "REJECTED".to_owned(),
+                        recorded_at_ms: EVAL_AT_MS - 20_000,
+                    },
+                    Some(EVAL_AT_MS - 20_000),
+                    1,
+                    ExchangeTransition::InspectOperatorRefusal,
+                ),
+            ],
+            "mix-v3",
+        )),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        EVAL_AT_MS,
+        MAX_AGE_SECS,
+        DEFAULT_MAX_EXCHANGE_PAGES,
+    );
+    assert_eq!(
+        resolved.snapshot.state,
+        ProviderState::HasFindings {
+            blocking_count: 2,
+            warning_count: 0
+        }
+    );
+    let readiness_resolved = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "mix-v3",
+        vec![resolved.snapshot],
+        resolved.exceptions,
+        vec![],
+        chief_perms(),
+    )
+    .expect("readiness resolved");
+    assert!(
+        !readiness_resolved
+            .allowed_actions
+            .contains(&ReadinessAction::ReconcileByOriginalKey)
+    );
+}
+
+#[test]
+fn z159_three_copies_repeated_with_second_amount() {
+    // Copy 1 (Z146 alt): 18 sealed groups out of 19 -> single blocking mismatch.
+    let mut rows = Vec::new();
+    for i in 1..=18 {
+        rows.push(PostingBatchRow {
+            batch_id: "batch_z146_alt".to_owned(),
+            doc_id: format!("doc_alt_{i:02}"),
+            source_key: None,
+            outcome: BatchItemOutcome::Posted {
+                posting_group_id: format!("grp_alt_{i:02}"),
+                sealed_entry_count: 2,
+            },
+            case_ref: format!("{POSTING_BATCH_ROUTE}/doc_alt_{i:02}"),
+            assignee_role: "batch_operator".to_owned(),
+            available_transition: BatchTransition::None,
+        });
+    }
+    rows.push(PostingBatchRow {
+        batch_id: "batch_z146_alt".to_owned(),
+        doc_id: "doc_alt_19".to_owned(),
+        source_key: Some("src_alt_19".to_owned()),
+        outcome: BatchItemOutcome::Failed {
+            code: "validation_failed".to_owned(),
+        },
+        case_ref: format!("{POSTING_BATCH_ROUTE}/doc_alt_19"),
+        assignee_role: "batch_operator".to_owned(),
+        available_transition: BatchTransition::OpenBatchRow,
+    });
+    let batch_res = evaluate_batch_readiness(
+        Some(&SingleBatchSource(PostingBatchPage {
+            batch_id: "batch_z146_alt".to_owned(),
+            expected_group_count: 19,
+            items: rows,
+            next_cursor: None,
+            watermark: "b:19".to_owned(),
+            snapshot_version: "bv2".to_owned(),
+            expected_total: Some(19),
+            as_of_date: "2026-12-31".to_owned(),
+        })),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        DEFAULT_MAX_BATCH_PAGES,
+    );
+    assert_eq!(batch_res.snapshot.boundary.observed_count, 18);
+    assert_eq!(batch_res.snapshot.boundary.expected_count, Some(19));
+    assert!(
+        batch_res
+            .exceptions
+            .iter()
+            .any(|e| e.code == "BATCH_GROUP_COUNT_MISMATCH")
+    );
+
+    // Copy 2 (Z150 alt): 248501 vs 248500 minor units -> both versions visible before choice.
+    let orig_res = evaluate_original_readiness(
+        Some(&SingleOriginalSource(OriginalPairPage {
+            items: vec![OriginalPairRecord {
+                pair_key: "pair_z150_alt".to_owned(),
+                existing: OriginalSideVersion {
+                    doc_id: "doc_scan_alt".to_owned(),
+                    revision: 1,
+                    source_channel: "SCAN".to_owned(),
+                    currency: CurrencyCode::RUB,
+                    total_minor: 248_501,
+                    signed_date: "2026-12-29".to_owned(),
+                },
+                candidate: OriginalSideVersion {
+                    doc_id: "doc_edo_alt".to_owned(),
+                    revision: 1,
+                    source_channel: "EDO".to_owned(),
+                    currency: CurrencyCode::RUB,
+                    total_minor: 248_500,
+                    signed_date: "2026-12-29".to_owned(),
+                },
+                state: PairResolutionState::UnresolvedConflict,
+                compare_ref: format!("{ORIGINAL_MATCH_ROUTE}?pair=pair_z150_alt"),
+                assignee_role: "archive_reviewer".to_owned(),
+                available_transition: OriginalTransition::CompareBothVersions,
+            }],
+            next_cursor: None,
+            watermark: "o:2".to_owned(),
+            snapshot_version: "ov2".to_owned(),
+            expected_total: Some(1),
+            as_of_date: "2026-12-31".to_owned(),
+        })),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        DEFAULT_MAX_ORIGINAL_PAGES,
+    );
+    assert!(matches!(
+        orig_res.snapshot.state,
+        ProviderState::VersionConflict { .. }
+    ));
+    let orig_note = orig_res.exceptions[0]
+        .resolution_note
+        .as_deref()
+        .expect("alt diff");
+    assert!(orig_note.contains("248501") && orig_note.contains("248500"));
+
+    // Copy 3 (Z153 alt): full UnknownOutcome -> Refused transition without new dispatch.
+    let alt_key = "dk-z153-alt-2";
+    let unk_src = single_page(
+        vec![rec(
+            alt_key,
+            ExchangeDeliveryStage::UnknownOutcome {
+                job_id: "job_alt_02".to_owned(),
+                last_exchange_at_ms: Some(EVAL_AT_MS - 180_000),
+            },
+            Some(EVAL_AT_MS - 180_000),
+            1,
+            ExchangeTransition::ReconcileByOriginalKey,
+        )],
+        "ex-alt-u1",
+    );
+    let ex_unk = evaluate_exchange_readiness(
+        Some(&unk_src),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        EVAL_AT_MS,
+        MAX_AGE_SECS,
+        DEFAULT_MAX_EXCHANGE_PAGES,
+    );
+    assert_eq!(
+        ex_unk.snapshot.state,
+        ProviderState::UnknownOutcome {
+            source_key: alt_key.to_owned()
+        }
+    );
+    assert_eq!(unk_src.read_calls.load(Ordering::Relaxed), 1);
+    let readiness_unk = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "z159-alt-u",
+        vec![
+            batch_res.snapshot.clone(),
+            orig_res.snapshot.clone(),
+            ex_unk.snapshot,
+        ],
+        [
+            batch_res.exceptions.clone(),
+            orig_res.exceptions.clone(),
+            ex_unk.exceptions,
+        ]
+        .concat(),
+        vec![],
+        chief_perms(),
+    )
+    .expect("z159 alt unknown");
+    assert!(!readiness_unk.can_execute_close);
+    assert!(
+        readiness_unk
+            .allowed_actions
+            .contains(&ReadinessAction::ReconcileByOriginalKey)
+    );
+
+    let ref_src = single_page(
+        vec![rec(
+            alt_key,
+            ExchangeDeliveryStage::Refused {
+                receipt_id: "rcp_ref_alt_02".to_owned(),
+                reason_code: "DISCREPANCY".to_owned(),
+                recorded_at_ms: EVAL_AT_MS - 12_000,
+            },
+            Some(EVAL_AT_MS - 12_000),
+            1,
+            ExchangeTransition::InspectOperatorRefusal,
+        )],
+        "ex-alt-r2",
+    );
+    let ex_ref = evaluate_exchange_readiness(
+        Some(&ref_src),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        EVAL_AT_MS,
+        MAX_AGE_SECS,
+        DEFAULT_MAX_EXCHANGE_PAGES,
+    );
+    assert_eq!(
+        ex_ref.snapshot.state,
+        ProviderState::HasFindings {
+            blocking_count: 1,
+            warning_count: 0
+        }
+    );
+    assert_eq!(ex_ref.exceptions[0].code, "EXCHANGE_OPERATOR_REFUSED");
+    assert_eq!(ref_src.read_calls.load(Ordering::Relaxed), 1);
+    let note_r = ex_ref.exceptions[0]
+        .resolution_note
+        .as_deref()
+        .expect("alt refused note");
+    assert!(note_r.contains("sendCount=1"));
+    assert!(note_r.contains("resendAllowed=false"));
+
+    let readiness_ref = evaluate_readiness(
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "z159-alt-r",
+        vec![batch_res.snapshot, orig_res.snapshot, ex_ref.snapshot],
+        [batch_res.exceptions, orig_res.exceptions, ex_ref.exceptions].concat(),
+        vec![],
+        chief_perms(),
+    )
+    .expect("z159 alt refused");
+    assert!(!readiness_ref.can_execute_close);
+    assert!(
+        !readiness_ref
+            .allowed_actions
+            .contains(&ReadinessAction::ReconcileByOriginalKey)
+    );
+    assert_eq!(readiness_ref.exceptions.len(), 4);
+}

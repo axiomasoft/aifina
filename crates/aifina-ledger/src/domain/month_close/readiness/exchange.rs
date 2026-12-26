@@ -454,20 +454,24 @@ pub fn evaluate_exchange_readiness(
         ) {
             Ok(p) => p,
             Err(err) => {
-                if items.is_empty() && cursor.is_none() {
-                    let state = if err.status == 403 {
-                        ProviderState::Forbidden {
-                            reason_code: err.code.clone(),
-                        }
-                    } else {
-                        ProviderState::Unavailable {
-                            reason_code: err.code.clone(),
-                        }
-                    };
+                if err.status == 403 {
                     return unavailable_result(
                         policy_version,
                         as_of_date,
-                        state,
+                        ProviderState::Forbidden {
+                            reason_code: err.code.clone(),
+                        },
+                        "EXCHANGE_READ_ERROR",
+                        err.detail,
+                    );
+                }
+                if items.is_empty() && cursor.is_none() {
+                    return unavailable_result(
+                        policy_version,
+                        as_of_date,
+                        ProviderState::Unavailable {
+                            reason_code: err.code.clone(),
+                        },
                         "EXCHANGE_READ_ERROR",
                         err.detail,
                     );
@@ -551,8 +555,7 @@ pub fn evaluate_exchange_readiness(
             observed_count: observed,
             expected_count: expected_total,
         }
-    } else if unknown_count == 1
-        && open_count == 1
+    } else if unknown_count >= 1
         && let Some(source_key) = single_unknown_key
     {
         ProviderState::UnknownOutcome { source_key }
