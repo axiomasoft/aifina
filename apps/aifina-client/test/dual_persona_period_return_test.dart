@@ -960,6 +960,7 @@ void main() {
               'queueCount': emptyQueue ? 0 : 1,
               'queueComplete': true,
               'queueEmptyConfirmed': emptyQueue,
+              'canCreateDraft': true,
             },
           );
         }

@@ -157,11 +157,48 @@ void main() {
       isFalse,
     );
     expect(
+      canCreateReceipt(pageCanCreate: null, hasPostingToolbar: true),
+      isFalse,
+    );
+    expect(
+      canCreateReceipt(pageCanCreate: true, hasPostingToolbar: false),
+      isTrue,
+    );
+    expect(
       isQueueEmptyConfirmed(
         hasDraftsArray: true,
         queueCount: 0,
         queueEmptyConfirmedFlag: true,
         queueComplete: false,
+        visibleQueueCount: 0,
+        attemptsCount: 0,
+        hasError: false,
+        loading: false,
+        hasFilter: false,
+      ),
+      isFalse,
+    );
+    expect(
+      isQueueEmptyConfirmed(
+        hasDraftsArray: true,
+        queueCount: null,
+        queueEmptyConfirmedFlag: null,
+        queueComplete: null,
+        visibleQueueCount: 0,
+        attemptsCount: 0,
+        hasError: false,
+        loading: false,
+        hasFilter: false,
+      ),
+      isFalse,
+    );
+    expect(
+      isQueueEmptyConfirmed(
+        hasDraftsArray: true,
+        queueCount: 0,
+        queueEmptyConfirmedFlag: true,
+        queueComplete: true,
+        queueNeedsRefresh: true,
         visibleQueueCount: 0,
         attemptsCount: 0,
         hasError: false,
@@ -367,7 +404,7 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
-    expect(find.byKey(const ValueKey('chief_create_denied')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_queue_unconfirmed_notice')), findsOneWidget);
     expect(api.activateCalls, 0);
     expect(api.postCalls, 0);
     expect(t.takeException(), isNull);
@@ -566,6 +603,7 @@ void main() {
               'drafts': [_act42()],
               'queueCount': 1,
               'queueComplete': true,
+              'canCreateDraft': true,
             };
           }
           return {
@@ -685,6 +723,343 @@ void main() {
     await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
     await t.pumpAndSettle();
     expect(find.textContaining(_secretJournal), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Q01: shell bookmark restore reloads base queue when positional slice is empty and keeps earlier doc without offering create', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    var shellRole = 'chief_accountant';
+    var updGone = false;
+    final chiefTerms = <String>[];
+    final destinations = <PersonaJson>[
+      {
+        'role': 'chief_accountant',
+        'screenKey': 'studio.chief_workbench',
+        'title': 'Главный бухгалтер',
+        'navSections': ['primary_docs', 'ledger'],
+      },
+      {
+        'role': 'owner',
+        'screenKey': 'studio.owner_cockpit',
+        'title': 'Руководитель',
+        'navSections': ['cockpit', 'cash'],
+      },
+    ];
+    final api = _StubTransport(
+      onActivate: (role) async => shellRole = role,
+      onLoad: (screen, term) async {
+        if (screen == 'studio.shell') {
+          return {
+            'orgId': _orgA,
+            'orgTitle': 'ООО «Альфа»',
+            'period': '2026-12',
+            'active': destinations.firstWhere((d) => d['role'] == shellRole),
+            'destinations': destinations,
+          };
+        }
+        if (screen == 'studio.owner_cockpit') {
+          return {'orgId': _orgA, 'screen': _ownerScreen()};
+        }
+        if (screen == 'studio.chief_workbench') {
+          chiefTerms.add(term);
+          if (!updGone) {
+            return {
+              'orgId': _orgA,
+              'screen': _chiefScreen(),
+              'drafts': [_upd184()],
+            };
+          }
+          // Server executes `d.id >= $3 LIMIT 3`: earlier doc_act_42 < doc_upd_184 is omitted.
+          if (term == '=doc_upd_184') {
+            return {
+              'orgId': _orgA,
+              'screen': _chiefScreen(),
+              'drafts': <PersonaJson>[],
+              'queueEmptyConfirmed': true,
+              'queueComplete': true,
+              'canCreateDraft': true,
+            };
+          }
+          return {
+            'orgId': _orgA,
+            'screen': _chiefScreen(),
+            'drafts': [_act42()],
+            'dimensions': <PersonaJson>[],
+          };
+        }
+        throw ArgumentError(screen);
+      },
+    );
+
+    await t.pumpWidget(
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgA,
+        account: const Text('Account'),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.textContaining('№184'), findsWidgets);
+
+    // Leave to owner, remove bookmarked doc_upd_184, return to chief_accountant.
+    await t.tap(find.text('Руководитель'));
+    await t.pumpAndSettle();
+    updGone = true;
+    await t.tap(find.text('Главный бухгалтер'));
+    await t.pumpAndSettle();
+
+    expect(chiefTerms, containsAllInOrder(['=doc_upd_184', '']));
+    expect(find.byKey(const ValueKey('chief_doc_missing_notice')), findsOneWidget);
+    expect(find.textContaining('№42'), findsWidgets);
+    expect(find.byKey(const ValueKey('chief_detail_title')), findsNothing);
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
+
+    // Direct widget mount with empty positional slice never flashes create before base reload resolves.
+    final baseReload = Completer<PersonaJson>();
+    final directApi = _StubTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.chief_workbench' && term.isEmpty) {
+          return baseReload.future;
+        }
+        return {'items': <PersonaJson>[]};
+      },
+    );
+    await t.pumpWidget(
+      _wrap(
+        DetailSplitDocWorkbench(
+          key: const ValueKey('q01_direct'),
+          page: {
+            'orgId': _orgA,
+            'screen': _chiefScreen(),
+            'drafts': <PersonaJson>[],
+            'queueEmptyConfirmed': true,
+            'queueComplete': true,
+            'canCreateDraft': true,
+          },
+          preferredDocId: 'doc_upd_184',
+          expectExactDocOnRestore: true,
+          api: directApi,
+          orgId: _orgA,
+          active: true,
+          bookmark: (_) {},
+        ),
+      ),
+    );
+    await t.pump();
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
+    baseReload.complete({
+      'orgId': _orgA,
+      'screen': _chiefScreen(),
+      'drafts': [_act42()],
+      'dimensions': <PersonaJson>[],
+    });
+    await t.pumpAndSettle();
+    expect(find.textContaining('№42'), findsWidgets);
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Q02: concurrent refresh and search with org mismatch keep retry enabled in both completion orders', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    const orgB = 'org_01J0000000000000000000000B';
+    for (final searchFinishesFirst in [true, false]) {
+      final refreshC = Completer<PersonaJson>();
+      final searchC = Completer<PersonaJson>();
+      var round = 0;
+      final api = _StubTransport(
+        onLoad: (screen, term) async {
+          if (screen == 'studio.palette') return searchC.future;
+          if (screen == 'studio.chief_workbench') {
+            round++;
+            if (round == 1) return refreshC.future;
+            return {
+              'orgId': _orgA,
+              'screen': _chiefScreen(),
+              'drafts': [_upd184()],
+            };
+          }
+          throw ArgumentError(screen);
+        },
+      );
+
+      await t.pumpWidget(
+        _wrap(
+          DetailSplitDocWorkbench(
+            key: ValueKey('q02_$searchFinishesFirst'),
+            page: {
+              'orgId': _orgA,
+              'screen': _chiefScreen(),
+              'drafts': [_act42()],
+            },
+            api: api,
+            orgId: _orgA,
+            active: true,
+            bookmark: (_) {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      // Start parallel refresh and search.
+      await t.enterText(find.byKey(const ValueKey('chief_queue_filter_input')), 'alien');
+      await t.tap(find.byKey(const ValueKey('chief_filter_apply_btn')));
+      await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+      await t.pump();
+
+      if (searchFinishesFirst) {
+        searchC.complete({
+          'items': [
+            {'id': 'doc_foreign', 'orgId': orgB, 'label': _secretLeak},
+          ],
+        });
+        await t.pump();
+        refreshC.complete({
+          'orgId': _orgA,
+          'screen': _chiefScreen(),
+          'drafts': [_upd184()],
+        });
+        await t.pumpAndSettle();
+      } else {
+        refreshC.complete({
+          'orgId': _orgA,
+          'screen': _chiefScreen(),
+          'drafts': [_upd184()],
+        });
+        await t.pump();
+        searchC.complete({
+          'items': [
+            {'id': 'doc_foreign', 'orgId': orgB, 'label': _secretLeak},
+          ],
+        });
+        await t.pumpAndSettle();
+      }
+
+      // Foreign data hidden, BOTH retry buttons enabled (not stuck loading).
+      expect(find.byKey(const ValueKey('chief_error_banner')), findsOneWidget);
+      expect(find.textContaining(_secretLeak), findsNothing);
+      final retryBtn = t.widget<AfButton>(find.byKey(const ValueKey('chief_retry_btn')));
+      final refreshBtn = t.widget<AfButton>(find.byKey(const ValueKey('chief_refresh_btn')));
+      expect(retryBtn.onPressed, isNotNull);
+      expect(refreshBtn.onPressed, isNotNull);
+
+      // Retry by same role recovers allowed orgA data.
+      await t.tap(find.byKey(const ValueKey('chief_retry_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chief_error_banner')), findsNothing);
+      expect(find.textContaining('№184'), findsWidgets);
+      expect(find.textContaining(_secretLeak), findsNothing);
+    }
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Q03: live legacy response without meta is unconfirmed and fail-closed; stale timestamp clears; post invalidates emptiness', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    PersonaJson nextPage = {
+      'screen': _chiefScreen(includePostingToolbar: true),
+      'drafts': <PersonaJson>[],
+      'dimensions': <PersonaJson>[],
+    };
+    final api = _StubTransport(
+      onLoad: (screen, term) async {
+        if (screen == 'studio.journal') {
+          return {'journalEntryId': _secretJournal, 'cmdReceiptId': _sampleReceipt};
+        }
+        return nextPage;
+      },
+    );
+
+    // 1. Exact live backend shape (`persona.rs`: screen + drafts + dimensions, no flags/asOf/canCreateDraft).
+    await t.pumpWidget(
+      _wrap(
+        DetailSplitDocWorkbench(
+          key: const ValueKey('q03_legacy'),
+          page: nextPage,
+          api: api,
+          orgId: _orgA,
+          active: true,
+          bookmark: (_) {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Состояние: unconfirmed'), findsOneWidget);
+    expect(find.text('Не подтверждена (неполный срез)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_queue_unconfirmed_notice')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_queue_timestamp')), findsNothing);
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
+
+    // 2. Confirmed empty with missing canCreateDraft stays fail-closed even when posting_toolbar exists.
+    nextPage = {
+      'orgId': _orgA,
+      'screen': _chiefScreen(includePostingToolbar: true),
+      'drafts': <PersonaJson>[],
+      'queueComplete': true,
+      'queueEmptyConfirmed': true,
+      'asOf': '2026-12-24T01:00:00Z',
+    };
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    expect(find.text('Состояние: empty'), findsOneWidget);
+    expect(find.text('Время · 2026-12-24T01:00:00Z'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('chief_create_denied')), findsOneWidget);
+
+    // 3. Transition from fresh response (with asOf) to response without timestamp clears stale timestamp.
+    nextPage = {
+      'orgId': _orgA,
+      'screen': _chiefScreen(includePostingToolbar: true),
+      'drafts': <PersonaJson>[],
+      'dimensions': <PersonaJson>[],
+    };
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_queue_timestamp')), findsNothing);
+    expect(find.text('Состояние: unconfirmed'), findsOneWidget);
+
+    // 4. Posting last document invalidates emptiness confirmation until a fresh base refresh runs.
+    nextPage = {
+      'orgId': _orgA,
+      'screen': _chiefScreen(includePostingToolbar: true),
+      'drafts': <PersonaJson>[],
+      'queueCount': 0,
+      'queueComplete': true,
+      'queueEmptyConfirmed': true,
+      'canCreateDraft': true,
+    };
+    await t.pumpWidget(
+      _wrap(
+        DetailSplitDocWorkbench(
+          key: const ValueKey('q03_post_invalidates'),
+          page: {
+            'orgId': _orgA,
+            'screen': _chiefScreen(includePostingToolbar: true),
+            'drafts': [_upd184()],
+            'queueCount': 1,
+            'queueComplete': true,
+            'canCreateDraft': true,
+          },
+          api: api,
+          orgId: _orgA,
+          active: true,
+          bookmark: (_) {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsNothing);
+    expect(find.text('Состояние: unconfirmed'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('chief_refresh_btn')));
+    await t.pumpAndSettle();
+    expect(find.text('Состояние: empty'), findsOneWidget);
     expect(find.byKey(const ValueKey('chief_create_receipt_btn')), findsOneWidget);
     expect(t.takeException(), isNull);
   });

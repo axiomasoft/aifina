@@ -285,31 +285,33 @@ int? parseOptionalCount(Object? raw) => raw is int && raw >= 0 ? raw : null;
 
 bool canCreateReceipt({
   required bool? pageCanCreate,
-  required bool hasPostingToolbar,
-}) {
-  if (pageCanCreate == false) return false;
-  if (pageCanCreate == true) return true;
-  return hasPostingToolbar;
-}
+  bool hasPostingToolbar = false,
+}) => pageCanCreate == true;
 
 bool isQueueEmptyConfirmed({
   required bool hasDraftsArray,
   required int? queueCount,
   required bool? queueEmptyConfirmedFlag,
   bool? queueComplete,
+  bool queueNeedsRefresh = false,
   required int visibleQueueCount,
   required int attemptsCount,
   required bool hasError,
   required bool loading,
   required bool hasFilter,
 }) {
-  if (hasError || loading || hasFilter || visibleQueueCount > 0 || attemptsCount > 0) {
+  if (hasError ||
+      loading ||
+      hasFilter ||
+      queueNeedsRefresh ||
+      visibleQueueCount > 0 ||
+      attemptsCount > 0) {
     return false;
   }
   if (queueEmptyConfirmedFlag == false || queueComplete == false) return false;
   if (!hasDraftsArray) return false;
   if (queueCount != null && queueCount > 0) return false;
-  return true;
+  return queueEmptyConfirmedFlag == true || queueComplete == true;
 }
 
 QueueState resolveQueueState({

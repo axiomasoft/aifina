@@ -393,6 +393,7 @@ void main() {
           'drafts': <PersonaJson>[],
           'queueCount': 0,
           'queueEmptyConfirmed': true,
+          'canCreateDraft': true,
         },
         _ => {'orgId': _orgA, 'items': <PersonaJson>[]},
       },

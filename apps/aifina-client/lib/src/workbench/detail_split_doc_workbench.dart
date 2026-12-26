@@ -49,6 +49,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.initialFilter = '',
     this.preferredDocId,
     this.expectExactDocOnRestore = false,
+    this.restoreBaseReloaded = false,
     this.onFilterChange,
     this.knownSentIds = const <String>{},
     this.sessionState,
@@ -67,6 +68,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final String initialFilter;
   final String? preferredDocId;
   final bool expectExactDocOnRestore;
+  final bool restoreBaseReloaded;
   final ValueChanged<String>? onFilterChange;
   final Set<String> knownSentIds;
   final ChiefWorkbenchSessionState? sessionState;
@@ -119,7 +121,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   Map<String, Set<String>> get _retiredKeysByDoc => _session.retiredKeysByDoc;
   Set<String> get _needsFreshAttempt => _session.needsFreshAttempt;
   final _refreshingAttempt = <String>{};
-  bool loading = false, hasDraftsArray = false;
+  bool loading = false, hasDraftsArray = false, _queueNeedsBaseRefresh = false;
   bool get unsavedOpen => _session.unsavedOpen;
   set unsavedOpen(bool value) => _session.unsavedOpen = value;
   bool supplierPickerOpen = false;
@@ -505,6 +507,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     turnoverZero = rawZero is bool ? rawZero : null;
     final rawCreate = payload['canCreateDraft'];
     canCreateDraft = rawCreate is bool ? rawCreate : null;
+    queueAsOf = '';
     for (final k in const ['asOf', 'updatedAt', 'freshness']) {
       final v = payload[k];
       if (v is String && v.trim().isNotEmpty) {
@@ -577,6 +580,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     lookup = false;
     chord = false;
     hasDraftsArray = false;
+    _queueNeedsBaseRefresh = false;
     queueCount = null;
     attentionCount = null;
     queueEmptyConfirmedFlag = null;
@@ -601,9 +605,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   void _hydrateFromPage(PersonaJson page, {required List<PersonaJson> previous}) {
     if (!matchesExpectedOrg(page, widget.orgId)) {
-      _clearScopedData(clearUnsaved: true, clearNavigation: true);
-      error = 'Контекст компании не совпадает с выбранной областью. Документы не открыты.';
-      errorKind = QueueErrorKind.auth;
+      _revokeAdmission(
+        'Контекст компании не совпадает с выбранной областью. Документы не открыты.',
+      );
       return;
     }
     _syncMeta(page);
@@ -648,7 +652,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               'Документ $preferred больше не найден в очереди. '
               'Показаны оставшиеся задачи${activeFilter.isNotEmpty ? ' по текущему фильтру' : ''}.';
           _pendingRestoreMissingDocId = preferred;
-          _pendingRestoreReloadBase = queue.isEmpty;
+          _pendingRestoreReloadBase = queue.isEmpty && !widget.restoreBaseReloaded;
+          if (_pendingRestoreReloadBase) {
+            _queueNeedsBaseRefresh = true;
+          }
         }
       }
     } else if (queue.isNotEmpty) {
@@ -708,6 +715,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         setState(() {
           _syncMeta(reloaded);
           queue = baseIncoming;
+          _queueNeedsBaseRefresh = false;
         });
       }
       final activeFilter = filter.trim();
@@ -1382,6 +1390,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       setState(() {
         _syncMeta(data);
         queue = nextQueue;
+        _queueNeedsBaseRefresh = false;
         accessRequestNotice = '';
         if (missing) {
           inDetailView = false;
@@ -1601,6 +1610,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     );
     setState(() {
       queue.removeWhere((item) => item['id'] == id);
+      _queueNeedsBaseRefresh = true;
       statuses[id] = 'PENDING_SERVER_ACK';
       attempts[id] = _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey);
       lookup = false;
@@ -2776,6 +2786,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       queueCount: queueCount,
       queueEmptyConfirmedFlag: queueEmptyConfirmedFlag,
       queueComplete: queueComplete,
+      queueNeedsRefresh: _queueNeedsBaseRefresh,
       visibleQueueCount: queue.length,
       attemptsCount: blockingAttempts,
       hasError: error.isNotEmpty,
