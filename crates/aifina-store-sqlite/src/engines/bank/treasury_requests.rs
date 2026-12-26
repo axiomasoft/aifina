@@ -6,7 +6,8 @@ use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 pub use aifina_treasury::adapters::sql::treasury_requests::{
     APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE, HISTORY,
-    LIMITS, MANAGE, PREFLIGHT_DIR, PUBLISH, READ, SETTLE, TreasurySqlHost, command_ability, query,
+    LIMITS, MANAGE, PLAN_FACT, PREFLIGHT_DIR, PUBLISH, READ, SETTLE, TreasurySqlHost,
+    command_ability, query,
 };
 use aifina_treasury::dedup::StatementRow;
 use serde_json::Value;
