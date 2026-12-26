@@ -5,7 +5,7 @@
 //! `i128` minor-unit differences (e.g. `125001` vs `125000` -> `1 minor`) and side-by-side
 //! comparison links before any choice is made, and keeps competing or stale choices blocking.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::{CurrencyCode, ProblemDetails};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,29 @@ pub enum OriginalTransition {
     ReverifyResolution,
     /// Pair has a current confirmed resolution.
     None,
+}
+
+impl OriginalTransition {
+    /// Canonical wire label for this original pair transition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CompareBothVersions => "COMPARE_BOTH_VERSIONS",
+            Self::InspectCompetingDecision => "INSPECT_COMPETING_DECISION",
+            Self::ReverifyResolution => "REVERIFY_RESOLUTION",
+            Self::None => "NONE",
+        }
+    }
+}
+
+fn resolve_transition(
+    explicit: OriginalTransition,
+    fallback: OriginalTransition,
+) -> OriginalTransition {
+    match explicit {
+        OriginalTransition::None => fallback,
+        other => other,
+    }
 }
 
 /// Immutable snapshot of one side of a near-match or duplicate original pair.
@@ -175,6 +198,8 @@ pub struct OriginalReadinessResult {
     pub snapshot: ProviderReadinessSnapshot,
     /// Blocking exceptions for unresolved conflicts, competing choices, stale decisions, or gaps.
     pub exceptions: Vec<ReadinessException>,
+    /// Available operator transition keyed by `exception_id`.
+    pub transitions: BTreeMap<String, OriginalTransition>,
 }
 
 fn unavailable_result(
@@ -188,6 +213,15 @@ fn unavailable_result(
         .default_assignee_role()
         .to_owned();
     let details_redacted = matches!(state, ProviderState::Forbidden { .. });
+    let exception_id = format!("original-{code}");
+    let mut transitions = BTreeMap::new();
+    let resolution_note = if details_redacted {
+        None
+    } else {
+        let transition = OriginalTransition::ReverifyResolution;
+        transitions.insert(exception_id.clone(), transition);
+        Some(format!("{note} [transition={}]", transition.as_str()))
+    };
     OriginalReadinessResult {
         snapshot: ProviderReadinessSnapshot {
             provider: ReadinessProviderKind::OriginalMatching,
@@ -208,7 +242,7 @@ fn unavailable_result(
             details_redacted,
         },
         exceptions: vec![ReadinessException {
-            exception_id: format!("original-{code}"),
+            exception_id,
             provider: ReadinessProviderKind::OriginalMatching,
             severity: PrecheckSeverity::Blocking,
             code: code.to_owned(),
@@ -217,19 +251,27 @@ fn unavailable_result(
             case_ref: (!details_redacted).then(|| ORIGINAL_MATCH_ROUTE.to_owned()),
             finding_ref: None,
             status: ExceptionStatus::Open,
-            resolution_note: if details_redacted { None } else { Some(note) },
+            resolution_note,
         }],
+        transitions,
     }
 }
 
 fn check_pair(
     rec: &OriginalPairRecord,
     out: &mut Vec<ReadinessException>,
+    transitions: &mut BTreeMap<String, OriginalTransition>,
 ) -> Option<(String, String)> {
     match &rec.state {
         PairResolutionState::UnresolvedConflict => {
+            let transition = resolve_transition(
+                rec.available_transition,
+                OriginalTransition::CompareBothVersions,
+            );
+            let exception_id = format!("original-conflict-{}", rec.pair_key);
+            transitions.insert(exception_id.clone(), transition);
             out.push(ReadinessException {
-                exception_id: format!("original-conflict-{}", rec.pair_key),
+                exception_id,
                 provider: ReadinessProviderKind::OriginalMatching,
                 severity: PrecheckSeverity::Blocking,
                 code: "ORIGINAL_PAIR_CONFLICT".to_owned(),
@@ -238,7 +280,11 @@ fn check_pair(
                 case_ref: Some(rec.compare_ref.clone()),
                 finding_ref: None,
                 status: ExceptionStatus::Open,
-                resolution_note: Some(rec.format_version_diff()),
+                resolution_note: Some(format!(
+                    "{} [transition={}]",
+                    rec.format_version_diff(),
+                    transition.as_str()
+                )),
             });
             Some((
                 format!(
@@ -256,8 +302,14 @@ fn check_pair(
             winning_revision,
             competing_doc_id,
         } => {
+            let transition = resolve_transition(
+                rec.available_transition,
+                OriginalTransition::InspectCompetingDecision,
+            );
+            let exception_id = format!("original-competing-{}", rec.pair_key);
+            transitions.insert(exception_id.clone(), transition);
             out.push(ReadinessException {
-                exception_id: format!("original-competing-{}", rec.pair_key),
+                exception_id,
                 provider: ReadinessProviderKind::OriginalMatching,
                 severity: PrecheckSeverity::Blocking,
                 code: "ORIGINAL_COMPETING_CHOICE".to_owned(),
@@ -267,8 +319,9 @@ fn check_pair(
                 finding_ref: None,
                 status: ExceptionStatus::Open,
                 resolution_note: Some(format!(
-                    "competing choice won by {winning_doc_id}@r{winning_revision} over {competing_doc_id}; {}",
-                    rec.format_version_diff()
+                    "competing choice won by {winning_doc_id}@r{winning_revision} over {competing_doc_id}; {} [transition={}]",
+                    rec.format_version_diff(),
+                    transition.as_str()
                 )),
             });
             Some((
@@ -294,8 +347,14 @@ fn check_pair(
                 && !actor_id.trim().is_empty()
                 && !audit_id.trim().is_empty();
             if !valid {
+                let transition = resolve_transition(
+                    rec.available_transition,
+                    OriginalTransition::ReverifyResolution,
+                );
+                let exception_id = format!("original-stale-{}", rec.pair_key);
+                transitions.insert(exception_id.clone(), transition);
                 out.push(ReadinessException {
-                    exception_id: format!("original-stale-{}", rec.pair_key),
+                    exception_id,
                     provider: ReadinessProviderKind::OriginalMatching,
                     severity: PrecheckSeverity::Blocking,
                     code: "ORIGINAL_RESOLUTION_STALE".to_owned(),
@@ -305,8 +364,9 @@ fn check_pair(
                     finding_ref: None,
                     status: ExceptionStatus::Open,
                     resolution_note: Some(format!(
-                        "resolution for {chosen_doc_id}@r{chosen_revision} no longer matches active pair; {}",
-                        rec.format_version_diff()
+                        "resolution for {chosen_doc_id}@r{chosen_revision} no longer matches active pair; {} [transition={}]",
+                        rec.format_version_diff(),
+                        transition.as_str()
                     )),
                 });
             }
@@ -365,20 +425,24 @@ pub fn evaluate_original_readiness(
         ) {
             Ok(p) => p,
             Err(err) => {
-                if items.is_empty() && cursor.is_none() {
-                    let state = if err.status == 403 {
-                        ProviderState::Forbidden {
-                            reason_code: err.code.clone(),
-                        }
-                    } else {
-                        ProviderState::Unavailable {
-                            reason_code: err.code.clone(),
-                        }
-                    };
+                if err.status == 403 {
                     return unavailable_result(
                         policy_version,
                         as_of_date,
-                        state,
+                        ProviderState::Forbidden {
+                            reason_code: err.code.clone(),
+                        },
+                        "ORIGINAL_MATCH_ERROR",
+                        err.detail,
+                    );
+                }
+                if items.is_empty() && cursor.is_none() {
+                    return unavailable_result(
+                        policy_version,
+                        as_of_date,
+                        ProviderState::Unavailable {
+                            reason_code: err.code.clone(),
+                        },
                         "ORIGINAL_MATCH_ERROR",
                         err.detail,
                     );
@@ -430,10 +494,11 @@ pub fn evaluate_original_readiness(
     }
 
     let mut exceptions = Vec::new();
+    let mut transitions = BTreeMap::new();
     let mut single_conflict = None;
     let mut conflict_count = 0_usize;
     for rec in &items {
-        if let Some(pair) = check_pair(rec, &mut exceptions) {
+        if let Some(pair) = check_pair(rec, &mut exceptions, &mut transitions) {
             conflict_count += 1;
             if conflict_count == 1 {
                 single_conflict = Some(pair);
@@ -443,8 +508,14 @@ pub fn evaluate_original_readiness(
 
     let open_count = u32::try_from(exceptions.len()).unwrap_or(u32::MAX);
     let state = if !page_complete {
+        let transition = OriginalTransition::ReverifyResolution;
+        let exception_id = "original-incomplete-page".to_owned();
+        transitions.insert(exception_id.clone(), transition);
+        let note = gap_note
+            .map(|g| format!("{g} [transition={}]", transition.as_str()))
+            .or_else(|| Some(format!("[transition={}]", transition.as_str())));
         exceptions.push(ReadinessException {
-            exception_id: "original-incomplete-page".to_owned(),
+            exception_id,
             provider: ReadinessProviderKind::OriginalMatching,
             severity: PrecheckSeverity::Blocking,
             code: "ORIGINAL_PAGE_INCOMPLETE".to_owned(),
@@ -453,7 +524,7 @@ pub fn evaluate_original_readiness(
             case_ref: Some(ORIGINAL_MATCH_ROUTE.to_owned()),
             finding_ref: None,
             status: ExceptionStatus::Open,
-            resolution_note: gap_note,
+            resolution_note: note,
         });
         ProviderState::IncompletePage {
             observed_count: observed,
@@ -497,5 +568,6 @@ pub fn evaluate_original_readiness(
             details_redacted: false,
         },
         exceptions,
+        transitions,
     }
 }

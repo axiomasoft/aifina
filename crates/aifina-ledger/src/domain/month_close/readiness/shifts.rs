@@ -57,6 +57,26 @@ pub enum ShiftTransition {
     None,
 }
 
+impl ShiftTransition {
+    /// Canonical wire label for this shift transition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DeliverMissingPart => "DELIVER_MISSING_PART",
+            Self::OpenShiftCase => "OPEN_SHIFT_CASE",
+            Self::ReconcileDuplicate => "RECONCILE_DUPLICATE",
+            Self::None => "NONE",
+        }
+    }
+}
+
+fn resolve_transition(explicit: ShiftTransition, fallback: ShiftTransition) -> ShiftTransition {
+    match explicit {
+        ShiftTransition::None => fallback,
+        other => other,
+    }
+}
+
 /// Expected shift point definition included in the slice manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -72,6 +92,9 @@ pub struct ExpectedShiftPoint {
     pub case_ref: String,
     /// Role responsible for delivering this point.
     pub assignee_role: String,
+    /// Optional explicit transition when this expected point is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_transition: Option<ShiftTransition>,
 }
 
 /// Delivered shift point record observed within a page.
@@ -136,6 +159,8 @@ pub struct ShiftReadinessResult {
     pub snapshot: ProviderReadinessSnapshot,
     /// Blocking exceptions for missing points, missing parts, gaps, or source unavailability.
     pub exceptions: Vec<ReadinessException>,
+    /// Available operator transition keyed by `exception_id`.
+    pub transitions: BTreeMap<String, ShiftTransition>,
     /// Object references for which duplicate delivery records were observed (deduplicated).
     pub duplicate_deliveries: Vec<String>,
 }
@@ -151,6 +176,15 @@ fn unavailable_result(
         .default_assignee_role()
         .to_owned();
     let details_redacted = matches!(state, ProviderState::Forbidden { .. });
+    let exception_id = format!("shift-{code}");
+    let mut transitions = BTreeMap::new();
+    let resolution_note = if details_redacted {
+        None
+    } else {
+        let transition = ShiftTransition::OpenShiftCase;
+        transitions.insert(exception_id.clone(), transition);
+        Some(format!("{note} [transition={}]", transition.as_str()))
+    };
     ShiftReadinessResult {
         snapshot: ProviderReadinessSnapshot {
             provider: ReadinessProviderKind::ShiftHandover,
@@ -171,7 +205,7 @@ fn unavailable_result(
             details_redacted,
         },
         exceptions: vec![ReadinessException {
-            exception_id: format!("shift-{code}"),
+            exception_id,
             provider: ReadinessProviderKind::ShiftHandover,
             severity: PrecheckSeverity::Blocking,
             code: code.to_owned(),
@@ -180,8 +214,9 @@ fn unavailable_result(
             case_ref: (!details_redacted).then(|| SHIFT_HANDOVER_ROUTE.to_owned()),
             finding_ref: None,
             status: ExceptionStatus::Open,
-            resolution_note: if details_redacted { None } else { Some(note) },
+            resolution_note,
         }],
+        transitions,
         duplicate_deliveries: Vec::new(),
     }
 }
@@ -193,33 +228,43 @@ struct ObservedShiftState {
     source_key: String,
     case_ref: String,
     assignee_role: String,
+    available_transition: ShiftTransition,
 }
 
 fn check_expected_points(
     expected: &BTreeMap<ShiftPointKey, ExpectedShiftPoint>,
     observed: &BTreeMap<ShiftPointKey, ObservedShiftState>,
     out: &mut Vec<ReadinessException>,
+    transitions: &mut BTreeMap<String, ShiftTransition>,
 ) {
     for (key, exp) in expected {
         let obj_ref = key.object_ref();
         match observed.get(key) {
             None => {
+                let transition = resolve_transition(
+                    exp.available_transition.unwrap_or(ShiftTransition::None),
+                    ShiftTransition::OpenShiftCase,
+                );
+                let exception_id = format!("shift-missing-{obj_ref}");
+                transitions.insert(exception_id.clone(), transition);
                 let missing_parts: Vec<&str> =
                     exp.expected_part_keys.iter().map(String::as_str).collect();
                 let note = if missing_parts.is_empty() {
                     format!(
-                        "expected shift point missing (sourceKey={})",
-                        exp.source_key
+                        "expected shift point missing (sourceKey={}) [transition={}]",
+                        exp.source_key,
+                        transition.as_str()
                     )
                 } else {
                     format!(
-                        "expected shift point missing; undelivered parts [{}] (sourceKey={})",
+                        "expected shift point missing; undelivered parts [{}] (sourceKey={}) [transition={}]",
                         missing_parts.join(","),
-                        exp.source_key
+                        exp.source_key,
+                        transition.as_str()
                     )
                 };
                 out.push(ReadinessException {
-                    exception_id: format!("shift-missing-{obj_ref}"),
+                    exception_id,
                     provider: ReadinessProviderKind::ShiftHandover,
                     severity: PrecheckSeverity::Blocking,
                     code: "SHIFT_POINT_MISSING".to_owned(),
@@ -239,13 +284,20 @@ fn check_expected_points(
                     .map(String::as_str)
                     .collect();
                 if !missing_parts.is_empty() {
+                    let exp_fallback = resolve_transition(
+                        exp.available_transition.unwrap_or(ShiftTransition::None),
+                        ShiftTransition::DeliverMissingPart,
+                    );
+                    let transition = resolve_transition(obs.available_transition, exp_fallback);
+                    let exception_id = format!("shift-part-missing-{obj_ref}");
+                    transitions.insert(exception_id.clone(), transition);
                     let dup_suffix = if obs.delivery_count > 1 {
                         format!("; {} duplicate deliveries ignored", obs.delivery_count - 1)
                     } else {
                         String::new()
                     };
                     out.push(ReadinessException {
-                        exception_id: format!("shift-part-missing-{obj_ref}"),
+                        exception_id,
                         provider: ReadinessProviderKind::ShiftHandover,
                         severity: PrecheckSeverity::Blocking,
                         code: "SHIFT_PART_MISSING".to_owned(),
@@ -255,9 +307,10 @@ fn check_expected_points(
                         finding_ref: None,
                         status: ExceptionStatus::Open,
                         resolution_note: Some(format!(
-                            "missing part keys [{}] (sourceKey={}){dup_suffix}",
+                            "missing part keys [{}] (sourceKey={}){dup_suffix} [transition={}]",
                             missing_parts.join(","),
-                            obs.source_key
+                            obs.source_key,
+                            transition.as_str()
                         )),
                     });
                 }
@@ -315,20 +368,24 @@ pub fn evaluate_shift_readiness(
         ) {
             Ok(p) => p,
             Err(err) => {
-                if expected_map.is_empty() && observed_map.is_empty() && cursor.is_none() {
-                    let state = if err.status == 403 {
-                        ProviderState::Forbidden {
-                            reason_code: err.code.clone(),
-                        }
-                    } else {
-                        ProviderState::Unavailable {
-                            reason_code: err.code.clone(),
-                        }
-                    };
+                if err.status == 403 {
                     return unavailable_result(
                         policy_version,
                         as_of_date,
-                        state,
+                        ProviderState::Forbidden {
+                            reason_code: err.code.clone(),
+                        },
+                        "SHIFT_HANDOVER_ERROR",
+                        err.detail,
+                    );
+                }
+                if expected_map.is_empty() && observed_map.is_empty() && cursor.is_none() {
+                    return unavailable_result(
+                        policy_version,
+                        as_of_date,
+                        ProviderState::Unavailable {
+                            reason_code: err.code.clone(),
+                        },
                         "SHIFT_HANDOVER_ERROR",
                         err.detail,
                     );
@@ -354,6 +411,9 @@ pub fn evaluate_shift_readiness(
                             existing.expected_part_keys.push(part.clone());
                         }
                     }
+                    if existing.available_transition.is_none() {
+                        existing.available_transition = exp.available_transition;
+                    }
                 })
                 .or_insert(exp);
         }
@@ -366,7 +426,13 @@ pub fn evaluate_shift_readiness(
                     source_key: rec.source_key,
                     case_ref: rec.case_ref,
                     assignee_role: rec.assignee_role,
+                    available_transition: rec.available_transition,
                 });
+            if entry.available_transition == ShiftTransition::None
+                && rec.available_transition != ShiftTransition::None
+            {
+                entry.available_transition = rec.available_transition;
+            }
             entry.delivery_count += 1;
             for part in rec.delivered_part_keys {
                 entry.parts.insert(part);
@@ -393,27 +459,33 @@ pub fn evaluate_shift_readiness(
         gap_note = Some("pagination exceeded max_pages safety limit".to_owned());
     }
 
-    let expected_count_effective = {
-        let manifest_len = u64::try_from(expected_map.len()).unwrap_or(u64::MAX);
-        match expected_total {
-            Some(exp) => Some(exp.max(manifest_len)),
-            None if manifest_len > 0 => Some(manifest_len),
-            None => None,
-        }
+    let manifest_len = u64::try_from(expected_map.len()).unwrap_or(u64::MAX);
+    let expected_count_effective = match expected_total {
+        Some(exp) => Some(exp.max(manifest_len)),
+        None if manifest_len > 0 => Some(manifest_len),
+        None => None,
     };
     let observed_unique = u64::try_from(observed_map.len()).unwrap_or(u64::MAX);
-    if expected_total.is_some_and(|exp| observed_unique < exp)
-        && expected_map.is_empty()
-        && page_complete
-    {
+    let covered_count = if expected_map.is_empty() {
+        observed_unique
+    } else {
+        manifest_len
+    };
+    if expected_total.is_some_and(|exp| covered_count < exp) && page_complete {
         page_complete = false;
         gap_note = Some(format!(
-            "observed {observed_unique} unique shift points below expected total"
+            "observed {covered_count} shift points below expected total"
         ));
     }
 
     let mut exceptions = Vec::new();
-    check_expected_points(&expected_map, &observed_map, &mut exceptions);
+    let mut transitions = BTreeMap::new();
+    check_expected_points(
+        &expected_map,
+        &observed_map,
+        &mut exceptions,
+        &mut transitions,
+    );
 
     let duplicate_deliveries: Vec<String> = observed_map
         .iter()
@@ -423,8 +495,14 @@ pub fn evaluate_shift_readiness(
 
     let open_count = u32::try_from(exceptions.len()).unwrap_or(u32::MAX);
     let state = if !page_complete {
+        let transition = ShiftTransition::OpenShiftCase;
+        let exception_id = "shift-incomplete-page".to_owned();
+        transitions.insert(exception_id.clone(), transition);
+        let note = gap_note
+            .map(|g| format!("{g} [transition={}]", transition.as_str()))
+            .or_else(|| Some(format!("[transition={}]", transition.as_str())));
         exceptions.push(ReadinessException {
-            exception_id: "shift-incomplete-page".to_owned(),
+            exception_id,
             provider: ReadinessProviderKind::ShiftHandover,
             severity: PrecheckSeverity::Blocking,
             code: "SHIFT_PAGE_INCOMPLETE".to_owned(),
@@ -433,7 +511,7 @@ pub fn evaluate_shift_readiness(
             case_ref: Some(SHIFT_HANDOVER_ROUTE.to_owned()),
             finding_ref: None,
             status: ExceptionStatus::Open,
-            resolution_note: gap_note,
+            resolution_note: note,
         });
         ProviderState::IncompletePage {
             observed_count: observed_unique,
@@ -470,6 +548,7 @@ pub fn evaluate_shift_readiness(
             details_redacted: false,
         },
         exceptions,
+        transitions,
         duplicate_deliveries,
     }
 }

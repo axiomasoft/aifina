@@ -5,7 +5,7 @@
 //! sealed posting group counts against the expected batch size (e.g. `46/47` -> `47/47`) and
 //! surfaces every refused/open row by name without mutating the source batch.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aifina_core::ProblemDetails;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,28 @@ pub enum BatchTransition {
     RetryAfterFix,
     /// Row is posted with a verified sealed journal group.
     None,
+}
+
+impl BatchTransition {
+    /// Canonical wire label for this posting batch transition.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenBatchRow => "OPEN_BATCH_ROW",
+            Self::ResolvePeriodLock => "RESOLVE_PERIOD_LOCK",
+            Self::ReconfirmVersion => "RECONFIRM_VERSION",
+            Self::RestorePermission => "RESTORE_PERMISSION",
+            Self::RetryAfterFix => "RETRY_AFTER_FIX",
+            Self::None => "NONE",
+        }
+    }
+}
+
+fn resolve_transition(explicit: BatchTransition, fallback: BatchTransition) -> BatchTransition {
+    match explicit {
+        BatchTransition::None => fallback,
+        other => other,
+    }
 }
 
 /// Neutral outcome for one document inside a confirmed posting batch.
@@ -163,6 +185,8 @@ pub struct BatchReadinessResult {
     pub snapshot: ProviderReadinessSnapshot,
     /// Blocking exceptions for named row refusals, counter mismatches, or page gaps.
     pub exceptions: Vec<ReadinessException>,
+    /// Available operator transition keyed by `exception_id`.
+    pub transitions: BTreeMap<String, BatchTransition>,
     /// Unique confirmed sealed posting group count observed across all pages.
     pub confirmed_group_count: u64,
     /// Expected confirmed sealed posting group count declared for the batch.
@@ -180,6 +204,15 @@ fn unavailable_result(
         .default_assignee_role()
         .to_owned();
     let details_redacted = matches!(state, ProviderState::Forbidden { .. });
+    let exception_id = format!("batch-{code}");
+    let mut transitions = BTreeMap::new();
+    let resolution_note = if details_redacted {
+        None
+    } else {
+        let transition = BatchTransition::RetryAfterFix;
+        transitions.insert(exception_id.clone(), transition);
+        Some(format!("{note} [transition={}]", transition.as_str()))
+    };
     BatchReadinessResult {
         snapshot: ProviderReadinessSnapshot {
             provider: ReadinessProviderKind::PostingBatch,
@@ -200,7 +233,7 @@ fn unavailable_result(
             details_redacted,
         },
         exceptions: vec![ReadinessException {
-            exception_id: format!("batch-{code}"),
+            exception_id,
             provider: ReadinessProviderKind::PostingBatch,
             severity: PrecheckSeverity::Blocking,
             code: code.to_owned(),
@@ -209,14 +242,15 @@ fn unavailable_result(
             case_ref: (!details_redacted).then(|| POSTING_BATCH_ROUTE.to_owned()),
             finding_ref: None,
             status: ExceptionStatus::Open,
-            resolution_note: if details_redacted { None } else { Some(note) },
+            resolution_note,
         }],
+        transitions,
         confirmed_group_count: 0,
         expected_group_count: 0,
     }
 }
 
-fn row_refusal(row: &PostingBatchRow) -> Option<(&'static str, String)> {
+fn row_refusal(row: &PostingBatchRow) -> Option<(&'static str, BatchTransition, String)> {
     let src = row
         .source_key
         .as_deref()
@@ -232,10 +266,12 @@ fn row_refusal(row: &PostingBatchRow) -> Option<(&'static str, String)> {
             sealed_entry_count,
         } => Some((
             "BATCH_UNCONFIRMED_GROUP",
+            BatchTransition::OpenBatchRow,
             format!("group `{posting_group_id}` has {sealed_entry_count} sealed entries{src}"),
         )),
         BatchItemOutcome::PeriodClosed { period, code } => Some((
             "BATCH_PERIOD_CLOSED",
+            BatchTransition::ResolvePeriodLock,
             format!("period `{period}` closed ({code}){src}"),
         )),
         BatchItemOutcome::VersionDrift {
@@ -243,22 +279,27 @@ fn row_refusal(row: &PostingBatchRow) -> Option<(&'static str, String)> {
             actual_revision,
         } => Some((
             "BATCH_VERSION_DRIFT",
+            BatchTransition::ReconfirmVersion,
             format!("expected rev {expected_revision}, actual {actual_revision:?}{src}"),
         )),
         BatchItemOutcome::StoppedRevoked { code } => Some((
             "BATCH_STOPPED_REVOKED",
+            BatchTransition::RestorePermission,
             format!("stopped due to revoked permission ({code}){src}"),
         )),
         BatchItemOutcome::Open { reason } => Some((
             "BATCH_ROW_OPEN",
+            BatchTransition::OpenBatchRow,
             format!(
                 "row remains open ({}){src}",
                 reason.as_deref().unwrap_or("unattempted")
             ),
         )),
-        BatchItemOutcome::Failed { code } => {
-            Some(("BATCH_ROW_FAILED", format!("posting failed ({code}){src}")))
-        }
+        BatchItemOutcome::Failed { code } => Some((
+            "BATCH_ROW_FAILED",
+            BatchTransition::RetryAfterFix,
+            format!("posting failed ({code}){src}"),
+        )),
     }
 }
 
@@ -313,20 +354,24 @@ pub fn evaluate_batch_readiness(
         ) {
             Ok(p) => p,
             Err(err) => {
-                if rows.is_empty() && cursor.is_none() {
-                    let state = if err.status == 403 {
-                        ProviderState::Forbidden {
-                            reason_code: err.code.clone(),
-                        }
-                    } else {
-                        ProviderState::Unavailable {
-                            reason_code: err.code.clone(),
-                        }
-                    };
+                if err.status == 403 {
                     return unavailable_result(
                         policy_version,
                         as_of_date,
-                        state,
+                        ProviderState::Forbidden {
+                            reason_code: err.code.clone(),
+                        },
+                        "BATCH_READ_ERROR",
+                        err.detail,
+                    );
+                }
+                if rows.is_empty() && cursor.is_none() {
+                    return unavailable_result(
+                        policy_version,
+                        as_of_date,
+                        ProviderState::Unavailable {
+                            reason_code: err.code.clone(),
+                        },
                         "BATCH_READ_ERROR",
                         err.detail,
                     );
@@ -385,10 +430,14 @@ pub fn evaluate_batch_readiness(
 
     let confirmed_count = u64::try_from(confirmed_groups.len()).unwrap_or(u64::MAX);
     let mut exceptions = Vec::new();
+    let mut transitions = BTreeMap::new();
     for row in &rows {
-        if let Some((code, note)) = row_refusal(row) {
+        if let Some((code, fallback, note)) = row_refusal(row) {
+            let transition = resolve_transition(row.available_transition, fallback);
+            let exception_id = format!("batch-{}-{}", row.batch_id, row.doc_id);
+            transitions.insert(exception_id.clone(), transition);
             exceptions.push(ReadinessException {
-                exception_id: format!("batch-{}-{}", row.batch_id, row.doc_id),
+                exception_id,
                 provider: ReadinessProviderKind::PostingBatch,
                 severity: PrecheckSeverity::Blocking,
                 code: code.to_owned(),
@@ -397,13 +446,16 @@ pub fn evaluate_batch_readiness(
                 case_ref: Some(row.case_ref.clone()),
                 finding_ref: None,
                 status: ExceptionStatus::Open,
-                resolution_note: Some(note),
+                resolution_note: Some(format!("{note} [transition={}]", transition.as_str())),
             });
         }
     }
     if confirmed_count < expected_group_count {
+        let transition = BatchTransition::OpenBatchRow;
+        let exception_id = "batch-group-count-mismatch".to_owned();
+        transitions.insert(exception_id.clone(), transition);
         exceptions.push(ReadinessException {
-            exception_id: "batch-group-count-mismatch".to_owned(),
+            exception_id,
             provider: ReadinessProviderKind::PostingBatch,
             severity: PrecheckSeverity::Blocking,
             code: "BATCH_GROUP_COUNT_MISMATCH".to_owned(),
@@ -413,7 +465,8 @@ pub fn evaluate_batch_readiness(
             finding_ref: None,
             status: ExceptionStatus::Open,
             resolution_note: Some(format!(
-                "confirmed {confirmed_count} of {expected_group_count} expected sealed posting groups"
+                "confirmed {confirmed_count} of {expected_group_count} expected sealed posting groups [transition={}]",
+                transition.as_str()
             )),
         });
     }
@@ -422,8 +475,14 @@ pub fn evaluate_batch_readiness(
     let boundary_expected =
         Some(expected_total.map_or(expected_group_count, |t| t.max(expected_group_count)));
     let state = if !page_complete {
+        let transition = BatchTransition::RetryAfterFix;
+        let exception_id = "batch-incomplete-page".to_owned();
+        transitions.insert(exception_id.clone(), transition);
+        let note = gap_note
+            .map(|g| format!("{g} [transition={}]", transition.as_str()))
+            .or_else(|| Some(format!("[transition={}]", transition.as_str())));
         exceptions.push(ReadinessException {
-            exception_id: "batch-incomplete-page".to_owned(),
+            exception_id,
             provider: ReadinessProviderKind::PostingBatch,
             severity: PrecheckSeverity::Blocking,
             code: "BATCH_PAGE_INCOMPLETE".to_owned(),
@@ -432,7 +491,7 @@ pub fn evaluate_batch_readiness(
             case_ref: Some(POSTING_BATCH_ROUTE.to_owned()),
             finding_ref: None,
             status: ExceptionStatus::Open,
-            resolution_note: gap_note,
+            resolution_note: note,
         });
         ProviderState::IncompletePage {
             observed_count: confirmed_count,
@@ -469,6 +528,7 @@ pub fn evaluate_batch_readiness(
             details_redacted: false,
         },
         exceptions,
+        transitions,
         confirmed_group_count: confirmed_count,
         expected_group_count,
     }

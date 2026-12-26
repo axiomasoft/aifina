@@ -115,6 +115,11 @@ fn z159_one_minor_unit_diff_visible_before_choice_then_competing_and_resolved() 
     assert!(note.contains("125001"));
     assert!(note.contains("125000"));
     assert!(note.contains("diff 1 minor RUB"));
+    assert!(note.contains("[transition=COMPARE_BOTH_VERSIONS]"));
+    assert_eq!(
+        r_conflict.transitions.get(&exc.exception_id),
+        Some(&OriginalTransition::CompareBothVersions)
+    );
     let readiness_conflict = evaluate_readiness(
         "org_01JA",
         "RSBU",
@@ -164,6 +169,16 @@ fn z159_one_minor_unit_diff_visible_before_choice_then_competing_and_resolved() 
         DEFAULT_MAX_ORIGINAL_PAGES,
     );
     assert_eq!(r_comp.exceptions[0].code, "ORIGINAL_COMPETING_CHOICE");
+    assert_eq!(
+        r_comp.transitions.get(&r_comp.exceptions[0].exception_id),
+        Some(&OriginalTransition::InspectCompetingDecision)
+    );
+    assert!(
+        r_comp.exceptions[0]
+            .resolution_note
+            .as_deref()
+            .is_some_and(|n| n.contains("[transition=INSPECT_COMPETING_DECISION]"))
+    );
     assert!(matches!(
         r_comp.snapshot.state,
         ProviderState::VersionConflict { .. }
@@ -206,6 +221,16 @@ fn z159_one_minor_unit_diff_visible_before_choice_then_competing_and_resolved() 
         DEFAULT_MAX_ORIGINAL_PAGES,
     );
     assert_eq!(r_stale.exceptions[0].code, "ORIGINAL_RESOLUTION_STALE");
+    assert_eq!(
+        r_stale.transitions.get(&r_stale.exceptions[0].exception_id),
+        Some(&OriginalTransition::ReverifyResolution)
+    );
+    assert!(
+        r_stale.exceptions[0]
+            .resolution_note
+            .as_deref()
+            .is_some_and(|n| n.contains("[transition=REVERIFY_RESOLUTION]"))
+    );
 
     // Current confirmed resolution clears cleanly.
     let mut resolved_pages = BTreeMap::new();
@@ -283,6 +308,10 @@ fn disconnected_forbidden_midstream_gap_and_genuine_empty_original_pages() {
         ProviderState::Unavailable { .. }
     ));
     assert_eq!(off.exceptions[0].code, "ORIGINAL_ADAPTER_DISCONNECTED");
+    assert_eq!(
+        off.transitions.get(&off.exceptions[0].exception_id),
+        Some(&OriginalTransition::ReverifyResolution)
+    );
 
     // 403 Forbidden hides details while keeping blocking obstacle.
     let mut forbid = BTreeMap::new();
@@ -373,4 +402,132 @@ fn disconnected_forbidden_midstream_gap_and_genuine_empty_original_pages() {
     );
     assert_eq!(z.snapshot.state, ProviderState::ConfirmedZero);
     assert!(z.exceptions.is_empty());
+}
+
+#[test]
+fn forbidden_on_page_two_redacts_page_one_and_z150_second_amount_pair() {
+    let mut page2_forbid = BTreeMap::new();
+    page2_forbid.insert(
+        None,
+        Ok(OriginalPairPage {
+            items: vec![pair_record(
+                "pair_SECRET",
+                125_001,
+                125_000,
+                PairResolutionState::UnresolvedConflict,
+                OriginalTransition::CompareBothVersions,
+            )],
+            next_cursor: Some("p2".to_owned()),
+            watermark: "op:1".to_owned(),
+            snapshot_version: "s1".to_owned(),
+            expected_total: Some(2),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    page2_forbid.insert(
+        Some("p2".to_owned()),
+        Err(ProblemDetails::from_code("aifina.auth.revoked", "page2-secret").with_status(403)),
+    );
+    let f2 = evaluate_original_readiness(
+        Some(&PagedOriginalSource {
+            pages: page2_forbid,
+        }),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p8",
+        "2026-12-31",
+        DEFAULT_MAX_ORIGINAL_PAGES,
+    );
+    assert!(matches!(f2.snapshot.state, ProviderState::Forbidden { .. }));
+    assert!(f2.snapshot.details_redacted);
+    assert!(f2.snapshot.case_ref.is_none());
+    assert!(f2.transitions.is_empty());
+    assert_eq!(f2.exceptions.len(), 1);
+    assert!(f2.exceptions[0].case_ref.is_none());
+    assert!(f2.exceptions[0].resolution_note.is_none());
+    assert!(!f2.exceptions[0].object_ref.contains("SECRET"));
+
+    // Repeat Z159/Z150 with a second amount pair (250002 vs 250001 -> diff 1 minor RUB).
+    let mut second_unresolved = BTreeMap::new();
+    second_unresolved.insert(
+        None,
+        Ok(OriginalPairPage {
+            items: vec![pair_record(
+                "pair_z150_alt",
+                250_002,
+                250_001,
+                PairResolutionState::UnresolvedConflict,
+                OriginalTransition::CompareBothVersions,
+            )],
+            next_cursor: None,
+            watermark: "op:10".to_owned(),
+            snapshot_version: "v10".to_owned(),
+            expected_total: Some(1),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    let r2_conflict = evaluate_original_readiness(
+        Some(&PagedOriginalSource {
+            pages: second_unresolved,
+        }),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        DEFAULT_MAX_ORIGINAL_PAGES,
+    );
+    assert!(matches!(
+        r2_conflict.snapshot.state,
+        ProviderState::VersionConflict { .. }
+    ));
+    let exc = &r2_conflict.exceptions[0];
+    let note = exc.resolution_note.as_deref().expect("diff note");
+    assert!(note.contains("250002"));
+    assert!(note.contains("250001"));
+    assert!(note.contains("diff 1 minor RUB"));
+    assert_eq!(
+        r2_conflict.transitions.get(&exc.exception_id),
+        Some(&OriginalTransition::CompareBothVersions)
+    );
+
+    let mut second_resolved = BTreeMap::new();
+    second_resolved.insert(
+        None,
+        Ok(OriginalPairPage {
+            items: vec![pair_record(
+                "pair_z150_alt",
+                250_002,
+                250_001,
+                PairResolutionState::Resolved {
+                    chosen_doc_id: "doc_edo".to_owned(),
+                    chosen_revision: 1,
+                    actor_id: "act_02".to_owned(),
+                    policy_epoch: 7,
+                    audit_id: "aud_02".to_owned(),
+                },
+                OriginalTransition::None,
+            )],
+            next_cursor: None,
+            watermark: "op:11".to_owned(),
+            snapshot_version: "v11".to_owned(),
+            expected_total: Some(1),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    let r2_ok = evaluate_original_readiness(
+        Some(&PagedOriginalSource {
+            pages: second_resolved,
+        }),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p7",
+        "2026-12-31",
+        DEFAULT_MAX_ORIGINAL_PAGES,
+    );
+    assert_eq!(r2_ok.snapshot.state, ProviderState::Clear);
+    assert!(r2_ok.exceptions.is_empty());
+    assert!(r2_ok.transitions.is_empty());
 }

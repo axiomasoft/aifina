@@ -442,6 +442,7 @@ fn z158_three_sources_partial_clear_slice_drift_and_unavailable_not_zero() {
                     source_key: "sk-1".to_owned(),
                     case_ref: format!("{SHIFT_HANDOVER_ROUTE}?pt=pt_1"),
                     assignee_role: "shift_owner".to_owned(),
+                    available_transition: None,
                 }],
                 items: vec![DeliveredShiftRecord {
                     key: shift_key,

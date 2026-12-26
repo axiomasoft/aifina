@@ -113,15 +113,29 @@ fn z159_batch_counter_verifies_46_of_47_then_47_of_47_after_last_row_fix() {
     );
     assert_eq!(r46.confirmed_group_count, 46);
     assert_eq!(r46.expected_group_count, 47);
+    let closed_exc = r46
+        .exceptions
+        .iter()
+        .find(|e| e.code == "BATCH_PERIOD_CLOSED" && e.object_ref == "doc_047")
+        .expect("closed row exception");
+    assert_eq!(
+        r46.transitions.get(&closed_exc.exception_id),
+        Some(&BatchTransition::ResolvePeriodLock)
+    );
     assert!(
-        r46.exceptions
-            .iter()
-            .any(|e| e.code == "BATCH_PERIOD_CLOSED" && e.object_ref == "doc_047")
+        closed_exc
+            .resolution_note
+            .as_deref()
+            .is_some_and(|n| n.contains("[transition=RESOLVE_PERIOD_LOCK]"))
     );
     assert!(
         r46.exceptions
             .iter()
             .any(|e| e.code == "BATCH_GROUP_COUNT_MISMATCH")
+    );
+    assert_eq!(
+        r46.transitions.get("batch-group-count-mismatch"),
+        Some(&BatchTransition::OpenBatchRow)
     );
     let readiness_46 = evaluate_readiness(
         "org_01JA",
@@ -269,6 +283,10 @@ fn disconnected_forbidden_midstream_gap_and_named_refusals() {
         ProviderState::Unavailable { .. }
     ));
     assert_eq!(off.exceptions[0].code, "BATCH_ADAPTER_DISCONNECTED");
+    assert_eq!(
+        off.transitions.get(&off.exceptions[0].exception_id),
+        Some(&BatchTransition::RetryAfterFix)
+    );
 
     // 403 Forbidden hides case_ref while preserving blocking obstacle.
     let mut forbid = BTreeMap::new();
@@ -328,15 +346,29 @@ fn disconnected_forbidden_midstream_gap_and_named_refusals() {
         g.snapshot.state,
         ProviderState::IncompletePage { .. }
     ));
+    let drift_exc = g
+        .exceptions
+        .iter()
+        .find(|e| e.code == "BATCH_VERSION_DRIFT" && e.object_ref == "doc_drift")
+        .expect("drift exception");
+    assert_eq!(
+        g.transitions.get(&drift_exc.exception_id),
+        Some(&BatchTransition::ReconfirmVersion)
+    );
     assert!(
-        g.exceptions
-            .iter()
-            .any(|e| e.code == "BATCH_VERSION_DRIFT" && e.object_ref == "doc_drift")
+        drift_exc
+            .resolution_note
+            .as_deref()
+            .is_some_and(|n| n.contains("[transition=RECONFIRM_VERSION]"))
     );
     assert!(
         g.exceptions
             .iter()
             .any(|e| e.code == "BATCH_PAGE_INCOMPLETE")
+    );
+    assert_eq!(
+        g.transitions.get("batch-incomplete-page"),
+        Some(&BatchTransition::RetryAfterFix)
     );
 
     // Genuine empty batch with expected_group_count == 0 -> ConfirmedZero.
@@ -365,4 +397,58 @@ fn disconnected_forbidden_midstream_gap_and_named_refusals() {
     );
     assert_eq!(z.snapshot.state, ProviderState::ConfirmedZero);
     assert!(z.exceptions.is_empty());
+}
+
+#[test]
+fn forbidden_on_page_two_redacts_page_one_batch_rows() {
+    let mut page2_forbid = BTreeMap::new();
+    page2_forbid.insert(
+        None,
+        Ok(PostingBatchPage {
+            batch_id: "b_secret".to_owned(),
+            expected_group_count: 2,
+            items: vec![PostingBatchRow {
+                batch_id: "b_secret".to_owned(),
+                doc_id: "doc_SECRET_1".to_owned(),
+                source_key: Some("stx_SECRET".to_owned()),
+                outcome: BatchItemOutcome::PeriodClosed {
+                    period: "2026-12".to_owned(),
+                    code: "ERR_PERIOD_CLOSED".to_owned(),
+                },
+                case_ref: format!("{POSTING_BATCH_ROUTE}?batch=b_secret&doc=doc_SECRET_1"),
+                assignee_role: "batch_operator".to_owned(),
+                available_transition: BatchTransition::ResolvePeriodLock,
+            }],
+            next_cursor: Some("p2".to_owned()),
+            watermark: "b:1".to_owned(),
+            snapshot_version: "s1".to_owned(),
+            expected_total: Some(2),
+            as_of_date: "2026-12-31".to_owned(),
+        }),
+    );
+    page2_forbid.insert(
+        Some("p2".to_owned()),
+        Err(ProblemDetails::from_code("aifina.auth.revoked", "page2-secret").with_status(403)),
+    );
+    let f2 = evaluate_batch_readiness(
+        Some(&PagedBatchSource {
+            pages: page2_forbid,
+        }),
+        "org_01JA",
+        "RSBU",
+        "2026-12",
+        "p8",
+        "2026-12-31",
+        DEFAULT_MAX_BATCH_PAGES,
+    );
+    assert!(matches!(f2.snapshot.state, ProviderState::Forbidden { .. }));
+    assert!(f2.snapshot.details_redacted);
+    assert!(f2.snapshot.case_ref.is_none());
+    assert_eq!(f2.confirmed_group_count, 0);
+    assert_eq!(f2.expected_group_count, 0);
+    assert!(f2.transitions.is_empty());
+    assert_eq!(f2.exceptions.len(), 1);
+    assert!(f2.exceptions[0].case_ref.is_none());
+    assert!(f2.exceptions[0].resolution_note.is_none());
+    assert!(!f2.exceptions[0].object_ref.contains("SECRET"));
 }
