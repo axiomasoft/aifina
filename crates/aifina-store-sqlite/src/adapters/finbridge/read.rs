@@ -22,9 +22,36 @@ struct Cutoff {
     cursor: Option<Cursor>,
     effect_version: Option<Cursor>,
     source_fact_ref: Option<String>,
+    quarantine_reason: Option<String>,
     currency: Option<aifina_core::CurrencyCode>,
     chart_on: Option<aifina_core::BusinessDate>,
     due_on: Option<aifina_core::BusinessDate>,
+}
+
+fn validate_reason_filter(reason: &str) -> Result<()> {
+    if matches!(
+        reason,
+        "UNKNOWN_SCHEMA_VERSION"
+            | "MISSING_ORIGINAL_FACT_REF"
+            | "PAYLOAD_CONFLICT_SAME_FACT_REF"
+            | "VAT_HINT_MISMATCH"
+            | "DIGEST_MISMATCH"
+            | "UNMAPPED_ORG"
+    ) {
+        Ok(())
+    } else {
+        Err(invalid("unknown quarantine reason filter"))
+    }
+}
+
+fn responsible_role(reason: &str) -> Option<&'static str> {
+    match reason {
+        "UNKNOWN_SCHEMA_VERSION" => Some("integrator"),
+        "MISSING_ORIGINAL_FACT_REF" => Some("accountant"),
+        "PAYLOAD_CONFLICT_SAME_FACT_REF" => Some("source_owner"),
+        "VAT_HINT_MISMATCH" => Some("methodologist"),
+        _ => None,
+    }
 }
 
 impl<D: TaxStorePort> FinBridgeStore<D> {
@@ -55,6 +82,9 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
         local: bool,
     ) -> Result<QueryPage> {
         let q: Cutoff = serde_json::from_value(filters).map_err(invalid)?;
+        if let Some(reason) = q.quarantine_reason.as_deref() {
+            validate_reason_filter(reason)?;
+        }
         if let Some(date) = q.chart_on {
             return Ok(QueryPage {
                 data: self.chart(date).await?,
@@ -129,9 +159,23 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
             } else {
                 Some("SUBLEDGER_SYNC_STALE")
             };
+            let mut openings = self.open_at(stream, cursor, version).await?;
+            if let Some(reason) = q.quarantine_reason.as_deref() {
+                openings.retain(|row| {
+                    row.get("quarantine_reason_code").map(String::as_str) == Some(reason)
+                });
+            }
+            for row in &mut openings {
+                if let Some(role) = row
+                    .get("quarantine_reason_code")
+                    .and_then(|code| responsible_role(code))
+                {
+                    row.insert("responsible_role".into(), role.into());
+                }
+            }
             json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
                    "confirmed":p.confirmed.to_string(),"effectVersion":p.version.to_string(),
-                   "openings":self.open_at(stream,cursor,version).await?,"lines":lines})
+                   "openings":openings,"lines":lines})
         } else {
             Value::Null
         };
