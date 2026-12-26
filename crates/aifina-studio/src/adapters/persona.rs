@@ -100,21 +100,21 @@ pub async fn resolve(
         }
         return section_page(&d);
     }
+    let read_page = async |view: &str, filters: Value| {
+        query
+            .execute(
+                ctx,
+                QueryRequest {
+                    view_key: view.into(),
+                    filters,
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .await
+    };
     let read = async |view: &str, filters: Value| {
-        Ok::<_, ProblemDetails>(
-            query
-                .execute(
-                    ctx,
-                    QueryRequest {
-                        view_key: view.into(),
-                        filters,
-                        cursor: None,
-                        limit: 3,
-                    },
-                )
-                .await?
-                .data,
-        )
+        Ok::<_, ProblemDetails>(read_page(view, filters).await?.data)
     };
     let payload = match key {
         "studio.owner_cockpit"
@@ -125,7 +125,21 @@ pub async fn resolve(
                 json!({"asOfDay":day,"confirmation":permits("bank.draft.push_signed")}),
             )
             .await?;
-            Ok(json!({"screen":screen}))
+            Ok(json!({
+                "screen": screen,
+                "orgId": ctx.org_id,
+                "permissionsVersion": format!("p{}", ctx.policy_epoch),
+                "navigation": {
+                    "screenId": "aifina.owner.cockpit",
+                    "routeKey": "cockpit",
+                    "primary": {
+                        "actionId": "open_risk",
+                        "label": "Показать причину",
+                        "scope": "view_or_prepare",
+                    },
+                    "whenEmpty": "Проверить источники данных",
+                },
+            }))
         }
         "studio.journal" if permits("ledger.entry.read") => {
             read("docs.workbench.journal", json!({"id":term})).await
@@ -135,9 +149,15 @@ pub async fn resolve(
         }
         "studio.chief_workbench" if permits("doc.primary.read") => {
             let post = permits("doc.primary.post");
+            let can_create_draft = permits("doc.primary.draft");
             let mgmt = permits("report.mgmt.read");
             let rsbu = permits("report.statutory.read");
-            let mut drafts = read("docs.workbench.drafts", json!({"id":term})).await?;
+            let drafts_page = read_page("docs.workbench.drafts", json!({"id":term})).await?;
+            let next_cursor = drafts_page.next_cursor;
+            let mut drafts = drafts_page.data;
+            let queue_count = drafts.get("queueCount").and_then(Value::as_u64);
+            let queue_complete = drafts.get("queueComplete").and_then(Value::as_bool);
+            let queue_empty_confirmed = drafts.get("queueEmptyConfirmed").and_then(Value::as_bool);
             if let Some(items) = drafts["items"].as_array_mut() {
                 for draft in items {
                     for (allowed, view, node) in [
@@ -167,9 +187,40 @@ pub async fn resolve(
                     _ => true,
                 },
             };
-            Ok(
-                json!({"screen":chief_workbench_schema(&compiler)?,"drafts":drafts["items"],"dimensions":choices}),
-            )
+            let mut page = json!({
+                "screen": chief_workbench_schema(&compiler)?,
+                "drafts": drafts["items"],
+                "dimensions": choices,
+                "orgId": ctx.org_id,
+                "permissionsVersion": format!("p{}", ctx.policy_epoch),
+                "canCreateDraft": can_create_draft,
+                "navigation": {
+                    "screenId": "aifina.chief_accountant.primary_docs",
+                    "routeKey": "primary_docs",
+                    "primary": {
+                        "actionId": "new_receipt",
+                        "label": "Создать поступление",
+                        "scope": "view_or_prepare",
+                    },
+                    "whenEmpty": "Создать первый документ",
+                },
+            });
+            // Forward queue completeness and continuation cursor strictly from the store query.
+            if let Some(obj) = page.as_object_mut() {
+                if let Some(cursor) = next_cursor {
+                    obj.insert("nextCursor".into(), json!(cursor));
+                }
+                if let Some(count) = queue_count {
+                    obj.insert("queueCount".into(), json!(count));
+                }
+                if let Some(complete) = queue_complete {
+                    obj.insert("queueComplete".into(), json!(complete));
+                }
+                if let Some(empty) = queue_empty_confirmed {
+                    obj.insert("queueEmptyConfirmed".into(), json!(empty));
+                }
+            }
+            Ok(page)
         }
         _ => Err(denied()),
     }?;

@@ -140,6 +140,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   List<QueueRouteState> get historyBack => _session.historyBack;
   List<QueueRouteState> get historyForward => _session.historyForward;
   int searchEpoch = 0, queueEpoch = 0, _orgEpoch = 0;
+  bool? _lastReportedCanBack;
 
   PersonaJson get screen => widget.page['screen'] as PersonaJson;
   PersonaJson get schema => (screen['document'] as PersonaJson)['schemaJson'] as PersonaJson;
@@ -776,6 +777,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
     _filterController.text = filter;
     _syncUnsavedControllersFromSession();
+    _session.handleSystemBack = _handleSystemBack;
     queue = <PersonaJson>[];
     _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
     _scheduleMissingRestoreReloadIfNeeded();
@@ -784,6 +786,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   @override
   void didUpdateWidget(DetailSplitDocWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionState != widget.sessionState) {
+      final prev = oldWidget.sessionState ?? _localSession;
+      if (identical(prev.handleSystemBack, _handleSystemBack)) {
+        prev.handleSystemBack = null;
+      }
+      _session.handleSystemBack = _handleSystemBack;
+    }
     if (widget.orgId != oldWidget.orgId) {
       ++_orgEpoch;
       ++queueEpoch;
@@ -831,6 +840,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
 
   @override
   void dispose() {
+    if (identical(_session.handleSystemBack, _handleSystemBack)) {
+      _session.handleSystemBack = null;
+    }
     ++_orgEpoch;
     ++queueEpoch;
     ++searchEpoch;
@@ -1539,6 +1551,19 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     } else {
       unawaited(openDraftById(target.docId, pushHistory: false));
     }
+  }
+
+  bool _handleSystemBack() {
+    if (!mounted || !widget.active) return false;
+    if (historyBack.isNotEmpty) {
+      goBackInHistory();
+      return true;
+    }
+    if (inDetailView) {
+      returnToQueue(pushHistory: false);
+      return true;
+    }
+    return false;
   }
 
   void goBackInHistory() {
@@ -2413,7 +2438,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               ),
             ),
           if (emptyConfirmed && createAllowed && !unsavedOpen && queueState != QueueState.zeroTurnover)
-            const Text('Очередь пуста. Можно создать локальный черновик поступления.', softWrap: true),
+            const Text(
+              'Очередь пуста. Создать первый документ — локальный черновик поступления.',
+              key: ValueKey('chief_empty_queue_hint'),
+              softWrap: true,
+            ),
           if (accessRequestNotice.isNotEmpty)
             AfCard(
               key: const ValueKey('chief_access_request_notice'),
@@ -2774,6 +2803,16 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     if (!widget.active) return const SizedBox();
     final activeDraft = _currentDraft;
     if (inDetailView && activeDraft != null) widget.bookmark(activeDraft['id'] as String);
+    final canBackNow = historyBack.isNotEmpty || inDetailView;
+    if (_lastReportedCanBack != canBackNow) {
+      _lastReportedCanBack = canBackNow;
+      final cb = _session.onBackAvailabilityChanged;
+      if (cb != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) cb(canBackNow);
+        });
+      }
+    }
     final blockingAttempts = _blockingAttemptsCount;
     final hasFilter = filter.trim().isNotEmpty || searchedFilter != null;
     final isAuthError = errorKind == QueueErrorKind.auth;

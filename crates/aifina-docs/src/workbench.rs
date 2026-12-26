@@ -47,20 +47,25 @@ pub(crate) async fn page(
     } else {
         term.trim_start_matches('=').to_owned()
     };
+    let fetch_limit = if search { 3 } else { 4 };
     let sql=format!("SELECT d.id,d.economic_date,CAST(d.draft_revision AS TEXT) AS revision,CAST(d.ext AS TEXT) AS ext
       FROM doc_header d JOIN doc_primary_header h ON h.org_id=d.org_id AND h.id=d.id
       WHERE d.org_id=$1 AND d.status='DRAFT' AND ($2='*' OR replace(',' || $2 || ',', ',' || d.direction_id || ',', '') <> ',' || $2 || ',')
-        AND {predicate} ORDER BY d.id LIMIT 3");
-    let rows = db
+        AND {predicate} ORDER BY d.id LIMIT {fetch_limit}");
+    let mut rows = db
         .rows(
             &sql,
             vec![
                 ctx.org_id.as_str().into(),
                 ctx.visible_direction_ids.clone().into(),
-                filter.into(),
+                filter.clone().into(),
             ],
         )
         .await?;
+    let has_more = !search && rows.len() > 3;
+    if has_more {
+        rows.truncate(3);
+    }
     let mut items = Vec::new();
     for row in rows {
         let get = |key: &str| row.get(key).ok_or_else(|| invalid(key));
@@ -91,10 +96,54 @@ pub(crate) async fn page(
           "revision":revision,"cmdId":cmd,"idempotencyKey":format!("post-{cmd}")}),
         );
     }
-    Ok(QueryPage {
-        data: json!({"items":items}),
-        next_cursor: None,
-    })
+    if search {
+        return Ok(QueryPage {
+            data: json!({"items":items}),
+            next_cursor: None,
+        });
+    }
+    let unfiltered = term.is_empty();
+    let mut data = json!({"items": items});
+    if unfiltered {
+        let count_rows = db
+            .rows(
+                "SELECT CAST(COUNT(*) AS TEXT) AS total
+                 FROM doc_header d JOIN doc_primary_header h ON h.org_id=d.org_id AND h.id=d.id
+                 WHERE d.org_id=$1 AND d.status='DRAFT'
+                   AND ($2='*' OR replace(',' || $2 || ',', ',' || d.direction_id || ',', '') <> ',' || $2 || ',')",
+                vec![
+                    ctx.org_id.as_str().into(),
+                    ctx.visible_direction_ids.clone().into(),
+                ],
+            )
+            .await?;
+        let total: i64 = count_rows
+            .first()
+            .and_then(|r| r.get("total"))
+            .ok_or_else(|| invalid("draft count missing"))?
+            .parse()
+            .map_err(invalid)?;
+        let total_u64 = u64::try_from(total).map_err(invalid)?;
+        let complete = !has_more && usize::try_from(total_u64).ok() == Some(items.len());
+        let empty_confirmed = complete && total_u64 == 0 && items.is_empty();
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("queueCount".into(), json!(total_u64));
+            obj.insert("queueComplete".into(), json!(complete));
+            obj.insert("queueEmptyConfirmed".into(), json!(empty_confirmed));
+        }
+    } else if let Some(obj) = data.as_object_mut() {
+        obj.insert("queueComplete".into(), json!(false));
+        obj.insert("queueEmptyConfirmed".into(), json!(false));
+    }
+    let next_cursor = if has_more {
+        items
+            .last()
+            .and_then(|item| item["id"].as_str())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    Ok(QueryPage { data, next_cursor })
 }
 
 /// Look up a committed ledger reference for the visible, posted aggregate.

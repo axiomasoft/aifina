@@ -604,13 +604,23 @@ impl LocalCoreEngine {
                 .date();
             let day = aifina_core::BusinessDate::parse(&today.to_string())
                 .map_err(crate::grid_session::invalid)?;
+            let persona_mask = match key {
+                "studio.owner_cockpit" | "analytics.cfo_whatif" => {
+                    aifina_authz::PersonaId::Owner.spec().ability_mask
+                }
+                _ => aifina_authz::PersonaId::ChiefAccountant.spec().ability_mask,
+            };
             let result = aifina_studio::adapters::persona::resolve(
                 &crate::adapters::NativeSemanticQuery(self.host.clone()),
                 &ctx,
                 key,
                 term,
                 day,
-                |_| ctx.active_role_id == "standalone_owner",
+                |ability| {
+                    ctx.active_role_id == "standalone_owner"
+                        && aifina_authz::lookup_ability(ability)
+                            .is_some_and(|spec| persona_mask.contains_bit(spec.bit_index))
+                },
             )
             .await
             .map_err(problem_from_core)?;
@@ -977,5 +987,21 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn standalone_owner_separates_owner_and_chief_masks() {
+        let owner_mask = PersonaId::Owner.spec().ability_mask;
+        let chief_mask = PersonaId::ChiefAccountant.spec().ability_mask;
+        let permits = |mask: aifina_authz::AbilityBitMask, key: &str| {
+            aifina_authz::lookup_ability(key).is_some_and(|spec| mask.contains_bit(spec.bit_index))
+        };
+        assert!(permits(owner_mask, "treasury.calendar.read"));
+        assert!(permits(owner_mask, "report.mgmt.read"));
+        assert!(!permits(owner_mask, "doc.primary.draft"));
+        assert!(!permits(owner_mask, "doc.primary.post"));
+        assert!(permits(chief_mask, "doc.primary.read"));
+        assert!(permits(chief_mask, "doc.primary.draft"));
+        assert!(!permits(chief_mask, "bank.draft.push_signed"));
     }
 }

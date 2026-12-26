@@ -631,6 +631,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, List<OwnerNavBackEntry>> _roleBackStacks = <String, List<OwnerNavBackEntry>>{};
   final Set<String> _chiefSentIds = <String>{};
   final ChiefWorkbenchSessionState _chiefSession = ChiefWorkbenchSessionState();
+  final ValueNotifier<bool> _chiefCanGoBack = ValueNotifier<bool>(false);
   PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
@@ -893,6 +894,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ownerSearchController.dispose();
     _paletteQueryController.dispose();
     _paletteQueryFocus.dispose();
+    _chiefCanGoBack.dispose();
     for (final node in _orgPluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -1974,6 +1976,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _chiefSession.onBackAvailabilityChanged = (value) {
+      if (mounted && _chiefCanGoBack.value != value) {
+        _chiefCanGoBack.value = value;
+      }
+    };
     WidgetsBinding.instance.addObserver(this);
     open();
   }
@@ -3049,6 +3056,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       fallbackPermissionsVersion: _permissionsVersion,
     )['forecast_minimum'];
     if (targets == null || targets.isEmpty) return null;
+    for (final target in targets) {
+      if (target.kind == 'first_gap') return target;
+    }
     for (final target in targets) {
       if (target.kind == 'minimum') return target;
     }
@@ -5907,56 +5917,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         if (mounted && _isAssignmentExpired()) _handleAssignmentExpiry();
       });
     }
-    final canHandleBack = menuOpen ||
-        panel.isNotEmpty ||
-        (active == 'warehouse_marketplace' &&
-            _warehouseStockController.hasMovesOpen &&
-            !_isProtectedViewClosed) ||
-        (active == 'hr_payroll' &&
-            section == 'hr_orders' &&
-            _hrOrdersController.hasDetailOpen &&
-            !_isProtectedViewClosed) ||
-        (active == 'hr_payroll' &&
-            _hrPiiController.hasCardOpen &&
-            !_isProtectedViewClosed) ||
-        (active == 'chief_accountant' &&
-            section == 'close' &&
-            _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
-            !_isProtectedViewClosed) ||
-        (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
-    return AfAppRoot(
-      home: AfPage(
-        body: PopScope(
-          canPop: !canHandleBack,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
-            if (menuOpen) {
-              _closeMenu();
-            } else if (panel.isNotEmpty) {
-              _closeTopPanel();
-            } else if (active == 'warehouse_marketplace' &&
-                _warehouseStockController.hasMovesOpen &&
-                !_isProtectedViewClosed) {
-              _closeWarehouseMoves();
-            } else if (active == 'hr_payroll' &&
-                section == 'hr_orders' &&
-                _hrOrdersController.hasDetailOpen &&
-                !_isProtectedViewClosed) {
-              _closeHrOrderPanel();
-            } else if (active == 'hr_payroll' &&
-                _hrPiiController.hasCardOpen &&
-                !_isProtectedViewClosed) {
-              _closeHrCard();
-            } else if (active == 'chief_accountant' &&
-                section == 'close' &&
-                _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
-                !_isProtectedViewClosed) {
-              _closeMonthCloseDrilldown();
-            } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
-              _returnToGlobalPalette();
-            }
-          },
-          child: SafeArea(
+    final canHandleOwnerBack = active == 'owner' &&
+        ownerBackStack.isNotEmpty &&
+        !_isProtectedViewClosed;
+    final shellBody = SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final width = constraints.maxWidth.isFinite ? constraints.maxWidth : MediaQuery.sizeOf(context).width;
@@ -6103,7 +6067,74 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               );
             },
           ),
-        ),
+    );
+    return AfAppRoot(
+      home: AfPage(
+        body: ValueListenableBuilder<bool>(
+          valueListenable: _chiefCanGoBack,
+          child: shellBody,
+          builder: (_, chiefCanBack, child) {
+            final canHandleChiefBack = active == 'chief_accountant' &&
+                section != 'close' &&
+                !_isProtectedViewClosed &&
+                (chiefCanBack || _chiefSession.historyBack.isNotEmpty || _chiefSession.inDetailView);
+            final canHandleBack = menuOpen ||
+                panel.isNotEmpty ||
+                (active == 'warehouse_marketplace' &&
+                    _warehouseStockController.hasMovesOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'hr_payroll' &&
+                    section == 'hr_orders' &&
+                    _hrOrdersController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'hr_payroll' &&
+                    _hrPiiController.hasCardOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'chief_accountant' &&
+                    section == 'close' &&
+                    _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
+                    !_isProtectedViewClosed) ||
+                canHandleChiefBack ||
+                canHandleOwnerBack ||
+                (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
+            return PopScope(
+              canPop: !canHandleBack,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (menuOpen) {
+                  _closeMenu();
+                } else if (panel.isNotEmpty) {
+                  _closeTopPanel();
+                } else if (active == 'warehouse_marketplace' &&
+                    _warehouseStockController.hasMovesOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeWarehouseMoves();
+                } else if (active == 'hr_payroll' &&
+                    section == 'hr_orders' &&
+                    _hrOrdersController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeHrOrderPanel();
+                } else if (active == 'hr_payroll' &&
+                    _hrPiiController.hasCardOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeHrCard();
+                } else if (active == 'chief_accountant' &&
+                    section == 'close' &&
+                    _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
+                    !_isProtectedViewClosed) {
+                  _closeMonthCloseDrilldown();
+                } else if (canHandleChiefBack &&
+                    (_chiefSession.handleSystemBack?.call() ?? false)) {
+                  return;
+                } else if (canHandleOwnerBack) {
+                  _ownerGoBack();
+                } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
+                  _returnToGlobalPalette();
+                }
+              },
+              child: child!,
+            );
+          },
         ),
       ),
     );

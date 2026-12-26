@@ -501,7 +501,15 @@ class AfOwnerSectionView extends StatelessWidget {
               signalFocusNodes: signalFocusNodes,
               highlightedSignalId: highlightedSignalId,
             ),
-            if (rawSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
+            if (rawSignals.isEmpty)
+              if (onRefreshAll != null)
+                AfButton(
+                  key: const ValueKey('owner_empty_check_sources'),
+                  onPressed: onRefreshAll,
+                  child: Text(item.whenEmpty, softWrap: true),
+                )
+              else
+                Text(item.whenEmpty, softWrap: true),
           ] else if (activeKey == OwnerRouteKey.cash) ...[
             if (filter == 'calendar')
               const Text(

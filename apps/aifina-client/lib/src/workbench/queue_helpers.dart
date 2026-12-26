@@ -826,6 +826,8 @@ final class ChiefWorkbenchSessionState {
   bool inDetailView = false;
   final List<QueueRouteState> historyBack = <QueueRouteState>[];
   final List<QueueRouteState> historyForward = <QueueRouteState>[];
+  bool Function()? handleSystemBack;
+  void Function(bool)? onBackAvailabilityChanged;
 
   bool get hasUnsavedDraft => unsavedDraft.hasContent;
 
