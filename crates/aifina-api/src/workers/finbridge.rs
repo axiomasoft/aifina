@@ -21,9 +21,15 @@ mod compare;
 pub use compare::{
     ComparisonError, ComparisonSnapshot, VerifiedComparisonPage, verify_sequence_parity,
 };
+#[path = "finbridge_config.rs"]
+mod config;
+pub use config::{ProducerContractSpec, SubscriptionSpec, build_subscription};
 #[path = "finbridge_schedule.rs"]
 mod schedule;
-pub use schedule::{FinBridgeAdmissionReport, start_finbridge, start_finbridge_with_report};
+pub use schedule::{
+    FinBridgeAdmissionReport, FinBridgePollOutcome, FinBridgePollStatus, start_finbridge,
+    start_finbridge_with_report,
+};
 
 pub(crate) const PATH: &str = "/api/v1/seams/finbridge/wakeup";
 const SIGNATURE: &str = "x-axioma-wire-signature";
@@ -90,6 +96,8 @@ pub struct Subscription {
     ctx: TenantCtx,
     transport: FinBridgeTransport,
     limit: u8,
+    route_profile: aifina_bridges::finbridge::billium::BilliumRouteProfile,
+    last_poll: std::sync::Mutex<Option<FinBridgePollStatus>>,
     pub(crate) wake: Notify,
     serial: Mutex<()>,
 }
@@ -119,9 +127,39 @@ impl Subscription {
             ctx,
             transport,
             limit,
+            route_profile: aifina_bridges::finbridge::billium::BilliumRouteProfile::LegacyAifinaV1,
+            last_poll: std::sync::Mutex::new(None),
             wake: Notify::new(),
             serial: Mutex::new(()),
         })
+    }
+
+    /// Stable identifier of the configured route profile for this subscription.
+    pub fn route_profile(&self) -> &'static str {
+        self.route_profile.as_str()
+    }
+
+    /// Stable identifier of the subscription scope (for duplicate detection and logs).
+    pub fn scope_fingerprint(&self) -> String {
+        let e = self.service.source.envelope("");
+        format!(
+            "{}:{}:{}:{}:{}",
+            e.get("tenantRef").copied().unwrap_or_default(),
+            e.get("subscriberRef").copied().unwrap_or_default(),
+            e.get("installationRef").copied().unwrap_or_default(),
+            e.get("environment").copied().unwrap_or_default(),
+            e.get("sellerRef").copied().unwrap_or_default(),
+        )
+    }
+
+    /// Subscriber Ed25519 verifying key bytes (used to detect duplicate credentials at boot).
+    pub fn subscriber_verifying_key(&self) -> ed25519_dalek::VerifyingKey {
+        self.transport.key.verifying_key()
+    }
+
+    /// Latest observable poll outcome (including last successful cursor across errors).
+    pub fn last_poll_status(&self) -> Option<FinBridgePollStatus> {
+        self.last_poll.lock().ok().and_then(|g| g.clone())
     }
 
     fn check_binding(&self, state: &ApiState) -> Result<(), ProblemDetails> {
@@ -199,7 +237,15 @@ impl Subscription {
             })
             .await?;
         if reply.status_code != 200 {
-            return Err(invalid("FinBridge producer rejected delivery request"));
+            return Err(match reply.status_code {
+                403 => denied(),
+                502..=504 => ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "FinBridge producer unavailable",
+                )
+                .with_status(503),
+                _ => invalid("FinBridge producer rejected delivery request"),
+            });
         }
         let mut signatures = reply
             .headers
@@ -249,8 +295,22 @@ impl Subscription {
             .await
     }
 
-    /// Retry the pending ACK before GET. Re-read committed progress even after partial failure.
-    pub async fn tick(&self, state: &ApiState) -> Result<(), ProblemDetails> {
+    /// Retry pending ACK before GET and return the observable poll outcome.
+    pub async fn tick_with_outcome(
+        &self,
+        state: &ApiState,
+    ) -> Result<FinBridgePollOutcome, ProblemDetails> {
+        let result = self.tick_inner(state).await;
+        match &result {
+            Ok(outcome) => self.record_poll_success(outcome),
+            Err(error) => {
+                self.record_poll_error(error);
+            }
+        }
+        result
+    }
+
+    async fn tick_inner(&self, state: &ApiState) -> Result<FinBridgePollOutcome, ProblemDetails> {
         let _guard = self.serial.lock().await;
         self.authorize(state)?;
         let query = state.semantic_query.as_ref();
@@ -264,7 +324,9 @@ impl Subscription {
         if !matches!(resume, Ok(None)) {
             let committed = self.service.prefix(query, &self.ctx).await?;
             self.acknowledge(state, &committed).await?;
-            return resume.map(|_| ());
+            return resume.map(|opt| FinBridgePollOutcome::Resumed {
+                through_cursor: opt.map_or(committed.processed, |(_, through)| through),
+            });
         }
         let target = format!(
             "/api/v1/aifina/facts?afterCursor={}&limit={}",
@@ -290,7 +352,26 @@ impl Subscription {
             .await;
         let committed = self.service.prefix(query, &self.ctx).await?;
         self.acknowledge(state, &committed).await?;
-        res.map(|_| ())
+        let through = res?;
+        let fact_count = serde_json::from_str::<Value>(&page.body)
+            .ok()
+            .and_then(|v| v["count"].as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_else(|| usize::from(through > prefix.processed));
+        if fact_count == 0 && through == prefix.processed {
+            Ok(FinBridgePollOutcome::NoNewData { cursor: through })
+        } else {
+            Ok(FinBridgePollOutcome::Polled {
+                after_cursor: prefix.processed,
+                through_cursor: through,
+                fact_count,
+            })
+        }
+    }
+
+    /// Retry the pending ACK before GET. Re-read committed progress even after partial failure.
+    pub async fn tick(&self, state: &ApiState) -> Result<(), ProblemDetails> {
+        self.tick_with_outcome(state).await.map(|_| ())
     }
 
     /// Run one subscription on wakeup or periodic poll until cancellation.

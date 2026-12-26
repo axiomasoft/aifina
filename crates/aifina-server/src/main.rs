@@ -4,7 +4,9 @@
 
 #![forbid(unsafe_code)]
 
+mod finbridge_config;
 mod lan_hub;
+use finbridge_config::{install_finbridge_from_config, parse_finbridge_enabled};
 use lan_hub::LocalLanAuthorityAdapter;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -159,6 +161,20 @@ async fn run_server() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(hub) = &hub {
         hub.configure(&mut state)?;
     }
+    let finbridge_enabled =
+        parse_finbridge_enabled(std::env::var("AIFINA_FINBRIDGE_ENABLED").ok().as_deref());
+    let finbridge_config_path = std::env::var_os("AIFINA_FINBRIDGE_CONFIG")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let (state, finbridge_loaded) =
+        install_finbridge_from_config(state, finbridge_enabled, finbridge_config_path.as_deref())
+            .map_err(|e| format!("FinBridge configuration failed: {e}"))?;
+    tracing::info!(
+        enabled = finbridge_enabled,
+        configured = finbridge_loaded.configured,
+        route_profiles = ?finbridge_loaded.route_profiles,
+        "loaded FinBridge process configuration"
+    );
     let state = Arc::new(state);
 
     // Blocker 5 root invariant: Unconditionally run external authority boot admission for ALL
@@ -333,13 +349,6 @@ impl FinBridgeBootStatus {
             }
         }
     }
-}
-
-fn parse_finbridge_enabled(value: Option<&str>) -> bool {
-    !matches!(
-        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
-        Some("0" | "false" | "off" | "no")
-    )
 }
 
 async fn boot_finbridge(
