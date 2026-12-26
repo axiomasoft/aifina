@@ -14,6 +14,7 @@ import 'dart:io';
 
 import 'src/bank/bank_file_picker.dart';
 import 'src/bank/bank_statement_import_controller.dart';
+import 'src/bank/payment_order_handoff_controller.dart';
 import 'src/shell/af_dual_persona_shell.dart';
 import 'src/shell/owner_navigation_registry.dart';
 import 'src/ui_schema/af_form_renderer.dart';
@@ -240,6 +241,9 @@ final class AifinaApp extends StatefulWidget {
     this.bankStatementsSource,
     this.bankFilePicker,
     this.onBankRequestAccess,
+    this.paymentOrderHandoffSource,
+    this.allowDraftHandoff = true,
+    this.isAssistantActor = false,
     this.onRetryBootstrap,
     super.key,
   });
@@ -256,6 +260,9 @@ final class AifinaApp extends StatefulWidget {
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
+  final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
+  final bool allowDraftHandoff;
+  final bool isAssistantActor;
   final Future<BootstrappedAifinaClient> Function()? onRetryBootstrap;
 
   @override
@@ -392,6 +399,9 @@ final class _AifinaAppState extends State<AifinaApp> {
                 bankStatementsSource: bankSource,
                 bankFilePicker: bankPicker,
                 onBankRequestAccess: widget.onBankRequestAccess,
+                paymentOrderHandoffSource: widget.paymentOrderHandoffSource,
+                allowDraftHandoff: widget.allowDraftHandoff,
+                isAssistantActor: widget.isAssistantActor,
                 initialSection: widget.initialSection,
                 initialOwnerRoute: widget.initialOwnerRoute,
               )),

@@ -69,6 +69,33 @@ pub(crate) struct DraftHandoffView {
     pub event_log: Vec<BankResponseEvent>,
 }
 
+/// Confirmed bank debit allocation attached to an order's budget balance snapshot.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MatchedDebitView {
+    pub statement_row_id: String,
+    pub amount: Money,
+    pub status: &'static str,
+    pub confirmed: bool,
+}
+
+/// Read-only budget and execution-limit balance snapshot attached to `GET /api/v1/bank/payment-orders/{orderId}`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrderBudgetBalancesView {
+    pub request_limit: Money,
+    pub request_reserved: Money,
+    pub execution_limit: Money,
+    pub execution_reserved: Money,
+    pub executed: Money,
+    pub execution_policy: aifina_treasury::bdds_guard::LimitPolicy,
+    pub order_amount: Money,
+    pub overrun: Money,
+    pub paid: Money,
+    pub open_amount: Money,
+    pub matched_debits: Vec<MatchedDebitView>,
+}
+
 /// Decision produced before enqueueing the unsigned draft job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreEnqueueDecision {
@@ -917,6 +944,78 @@ impl DraftHandoffCoordinator {
             .is_reserve_owner_notified(org_id, order_id);
         view.event_log = self.status_journal.events(org_id, order_id);
         Some(view)
+    }
+
+    /// Build a read-only budget & matched-debit snapshot for `(org_id, order_id)`
+    /// strictly from the registered [`ExecutionLimitGuard`].
+    pub(crate) fn budget_balances_for_order(
+        &self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+    ) -> Option<OrderBudgetBalancesView> {
+        let key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        let approval = self.approvals.get(&key)?;
+        let guard_key = self.order_to_guard.get(&key)?;
+        let guard = self.guards.get(guard_key)?;
+        let (req_res, req_lim, exec_res, executed, exec_lim) = guard.balances();
+        let currency = req_lim.currency;
+        let zero = Money::zero(currency);
+        let attempt_key = self.intents.get(&key).map(|v| v.attempt_key.as_str());
+        let paid = attempt_key
+            .and_then(|k| guard.settled_amount(k))
+            .unwrap_or(zero);
+        let open_amount = approval
+            .amount
+            .checked_sub(paid)
+            .ok()
+            .filter(|m| m.minor >= 0)
+            .unwrap_or(zero);
+        let matched_debits = attempt_key
+            .map(|k| {
+                guard
+                    .settled_debits(k)
+                    .into_iter()
+                    .map(|(statement_row_id, amount)| MatchedDebitView {
+                        statement_row_id,
+                        amount,
+                        status: "POSTED_SETTLED",
+                        confirmed: true,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let overrun = match self.intents.get(&key).map(|v| v.outcome) {
+            Some(
+                HandoffOutcome::ReservedForHandoff
+                | HandoffOutcome::Queued
+                | HandoffOutcome::UnknownOutcome
+                | HandoffOutcome::PartiallySettled
+                | HandoffOutcome::Settled,
+            ) => executed
+                .checked_add(exec_res)
+                .ok()
+                .and_then(|total| {
+                    Money::new(total.minor.saturating_sub(exec_lim.minor).max(0), currency).ok()
+                })
+                .unwrap_or(zero),
+            _ => guard
+                .pool()
+                .execution_overrun(approval.amount)
+                .unwrap_or(zero),
+        };
+        Some(OrderBudgetBalancesView {
+            request_limit: req_lim,
+            request_reserved: req_res,
+            execution_limit: exec_lim,
+            execution_reserved: exec_res,
+            executed,
+            execution_policy: guard.pool().execution_policy(),
+            order_amount: approval.amount,
+            overrun,
+            paid,
+            open_amount,
+            matched_debits,
+        })
     }
 }
 

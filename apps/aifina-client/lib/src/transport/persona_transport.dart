@@ -54,6 +54,23 @@ abstract interface class BankStatementsV2Api {
   });
 }
 
+/// Payment-order draft handoff and reconciliation transport port
+/// (`/api/v1/bank/payment-orders/{orderId}...` and `/api/v1/treasury/bdds-limits`).
+abstract interface class BankPaymentOrderHandoffApi {
+  Future<PersonaJson> getPaymentOrder(String orderId);
+  Future<PersonaJson> pushUnsignedPaymentDraft(
+    String orderId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+  });
+  Future<PersonaJson> reconcilePaymentOrderStatus(
+    String orderId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+  });
+  Future<PersonaJson> loadBddsLimits();
+}
+
 class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   NativePersonaTransport(this.host);
   final FrbNativeTransport host;
@@ -118,7 +135,8 @@ class HttpPersonaTransport
         ForecastSnapshotApi,
         OwnerApprovalsApi,
         ActionResultApi,
-        BankStatementsV2Api {
+        BankStatementsV2Api,
+        BankPaymentOrderHandoffApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
@@ -193,6 +211,35 @@ class HttpPersonaTransport
 
   @override
   Future<PersonaJson> listBankConnections() => request('bank/connections');
+
+  @override
+  Future<PersonaJson> getPaymentOrder(String orderId) =>
+      request('bank/payment-orders/${Uri.encodeComponent(orderId)}');
+
+  @override
+  Future<PersonaJson> pushUnsignedPaymentDraft(
+    String orderId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+  }) => request(
+    'bank/payment-orders/${Uri.encodeComponent(orderId)}/push-unsigned',
+    body: body,
+    key: idempotencyKey,
+  );
+
+  @override
+  Future<PersonaJson> reconcilePaymentOrderStatus(
+    String orderId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+  }) => request(
+    'bank/payment-orders/${Uri.encodeComponent(orderId)}/reconcile-status',
+    body: body,
+    key: idempotencyKey,
+  );
+
+  @override
+  Future<PersonaJson> loadBddsLimits() => request('treasury/bdds-limits');
 
   @override
   Future<PersonaJson> bankV2Request(

@@ -529,6 +529,31 @@ async fn payment_order_status_z138_confirmed_debit_and_unconfirmed_guard() -> Re
         json!({"minor": "500000", "currency": "RUB"})
     );
     assert_eq!(view["data"]["handoff"]["payment"], "partially_settled");
+    assert_eq!(
+        view["data"]["budgetBalances"]["requestReserved"],
+        json!({"minor": "10500000", "currency": "RUB"})
+    );
+    assert_eq!(
+        view["data"]["budgetBalances"]["executionReserved"],
+        json!({"minor": "2500000", "currency": "RUB"})
+    );
+    assert_eq!(
+        view["data"]["budgetBalances"]["executed"],
+        json!({"minor": "6500000", "currency": "RUB"})
+    );
+    assert_eq!(
+        view["data"]["budgetBalances"]["openAmount"],
+        json!({"minor": "1500000", "currency": "RUB"})
+    );
+    assert_eq!(
+        view["data"]["budgetBalances"]["matchedDebits"],
+        json!([{
+            "statementRowId": settled_tx.as_str(),
+            "amount": {"minor": "500000", "currency": "RUB"},
+            "status": "POSTED_SETTLED",
+            "confirmed": true
+        }])
+    );
     println!("Z138_RECOVERY_SECS={:.6}", t0.elapsed().as_secs_f64());
     Ok(())
 }

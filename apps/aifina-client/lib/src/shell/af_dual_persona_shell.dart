@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../ai_chat/chat_drawer.dart';
 import '../bank/bank_statement_import_controller.dart';
 import '../bank/bank_statement_import_view.dart';
+import '../bank/payment_order_handoff_controller.dart';
+import '../bank/payment_order_handoff_view.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../grid/grid_edit_session.dart';
@@ -39,6 +41,11 @@ const _kSectionLabels = <String, String>{
   'edo': 'Электронные документы',
   'statements': 'Выписки',
   'bank_statements': 'Выписки',
+  'treasury': 'Казначейство',
+  'payment_drafts': 'Передача поручений',
+  'requests': 'Заявки на платёж',
+  'calendar': 'Календарь',
+  'bdds': 'БДДС',
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
@@ -411,6 +418,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.bankFilePicker,
     this.onBankRequestAccess,
     this.bankAllowNewSubmission = true,
+    this.paymentOrderHandoffSource,
+    this.allowDraftHandoff = true,
+    this.isAssistantActor = false,
+    this.onPaymentReconcilePoll,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -435,6 +446,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
   final bool bankAllowNewSubmission;
+  final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
+  final bool allowDraftHandoff;
+  final bool isAssistantActor;
+  final PersonaJson Function(PaymentOrderDetail detail, String attemptKey)? onPaymentReconcilePoll;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -504,6 +519,32 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
   final FocusNode _bankFileBtnFocus = FocusNode(debugLabel: 'bank_import_file_btn');
   final FocusNode _bankSyncBtnFocus = FocusNode(debugLabel: 'bank_import_sync_btn');
+  final PaymentOrderHandoffController _paymentHandoffController =
+      PaymentOrderHandoffController();
+  final TextEditingController _paymentProofController = TextEditingController();
+  final Map<String, FocusNode> _paymentHandoffRowFocusNodes = <String, FocusNode>{};
+  PaymentOrderHandoffDataSource? _derivedPaymentHandoffSource;
+  PersonaTransport? _derivedPaymentHandoffApi;
+
+  PaymentOrderHandoffDataSource? get _effectivePaymentHandoffSource {
+    if (widget.paymentOrderHandoffSource != null) return widget.paymentOrderHandoffSource;
+    final api = widget.api;
+    if (api is BankPaymentOrderHandoffApi) {
+      if (!identical(_derivedPaymentHandoffApi, api)) {
+        _derivedPaymentHandoffApi = api;
+        _derivedPaymentHandoffSource = HttpPaymentOrderHandoffDataSource(
+          api as BankPaymentOrderHandoffApi,
+        );
+      }
+      return _derivedPaymentHandoffSource;
+    }
+    return null;
+  }
+
+  FocusNode _paymentRowFocus(String orderId) => _paymentHandoffRowFocusNodes.putIfAbsent(
+    orderId,
+    () => FocusNode(debugLabel: 'payment_handoff_row_$orderId'),
+  );
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
@@ -818,6 +859,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _monthCloseFilterController.dispose();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
+    _paymentProofController.dispose();
+    for (final node in _paymentHandoffRowFocusNodes.values) {
+      node.dispose();
+    }
+    _paymentHandoffRowFocusNodes.clear();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -3602,6 +3648,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         }
         if (_isBankStatementsSection(section) && _effectiveBankStatementsSource != null) {
           _bindAndLoadBankStatements();
+        } else if (_isPaymentHandoffSection(section) && _effectivePaymentHandoffSource != null) {
+          _bindAndLoadPaymentHandoff();
         } else if (active == 'hr_payroll' && section == 'hr_orders') {
           _loadHrOrders();
         } else if (active == 'chief_accountant' &&
@@ -3829,6 +3877,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadHrEmployees();
             } else if (_isBankStatementsSection(name)) {
               _bindAndLoadBankStatements();
+            } else if (_isPaymentHandoffSection(name)) {
+              _bindAndLoadPaymentHandoff();
             } else if (active == 'chief_accountant' && name == 'close') {
               if (_monthCloseController.status == McReadinessStatus.idle) {
                 _loadMonthCloseReadiness();
@@ -4728,6 +4778,146 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  bool _isPaymentHandoffSection(String name) =>
+      name == 'treasury' || name == 'payment_drafts' || name == 'requests';
+
+  int _parsePolicyEpoch() =>
+      int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  void _syncPaymentHandoffContext() {
+    final prevOrg = _paymentHandoffController.orgId;
+    final prevRole = _paymentHandoffController.activeRole;
+    final prevEpoch = _paymentHandoffController.policyEpoch;
+    final prevAssistant = _paymentHandoffController.isAssistantActor;
+    final nextEpoch = _parsePolicyEpoch();
+    _paymentHandoffController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      isAssistantActor: widget.isAssistantActor,
+      policyEpoch: nextEpoch,
+      allowDraftHandoff: widget.allowDraftHandoff,
+    );
+    final contextReset = (prevOrg.isNotEmpty && prevOrg != (widget.orgId ?? '')) ||
+        (prevRole.isNotEmpty && prevRole != active) ||
+        (prevEpoch > 0 && nextEpoch > 0 && prevEpoch != nextEpoch) ||
+        (!prevAssistant && _paymentHandoffController.isAssistantActor);
+    if (contextReset && _paymentProofController.text.isNotEmpty) {
+      _paymentProofController.clear();
+    }
+  }
+
+  void _bindAndLoadPaymentHandoff() {
+    _syncPaymentHandoffContext();
+    final source = _effectivePaymentHandoffSource;
+    if (_paymentHandoffController.orders.isEmpty &&
+        !_paymentHandoffController.hasUnknownOutcome &&
+        source != null) {
+      unawaited(
+        _paymentHandoffController.loadOrders(
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
+  }
+
+  Widget _paymentOrderHandoffView({required bool isWide}) {
+    _syncPaymentHandoffContext();
+    final source = _effectivePaymentHandoffSource;
+    for (final item in _paymentHandoffController.orders) {
+      _paymentRowFocus(item.orderId);
+    }
+    return PaymentOrderHandoffView(
+      controller: _paymentHandoffController,
+      isWide: isWide,
+      rowFocusNodes: _paymentHandoffRowFocusNodes,
+      proofController: _paymentProofController,
+      onReloadOrders: () => unawaited(
+        _paymentHandoffController.loadOrders(
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onSelectOrder: (orderId) => unawaited(
+        _paymentHandoffController.openOrder(
+          source,
+          orderId,
+          openDetailPane: true,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onBackToList: () {
+        final returnId = _paymentHandoffController.selectedOrderId;
+        _paymentHandoffController.backToList(
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        );
+        if (returnId.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _restoreFocusNode(_paymentRowFocus(returnId));
+          });
+        }
+      },
+      onPushDraft: () => unawaited(
+        _paymentHandoffController
+            .submitUnsignedDraft(
+              source,
+              humanProofToken: _paymentProofController.text,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            )
+            .then((ok) {
+              if ((ok || _paymentHandoffController.accessDenied) && mounted) {
+                _paymentProofController.clear();
+              }
+            }),
+      ),
+      onAttemptCancel: () => _paymentHandoffController.attemptCancel(
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onReconcile: () {
+        final detail = _paymentHandoffController.detail;
+        if (detail == null) return;
+        final attemptKey = _paymentHandoffController.activeAttemptKey.isNotEmpty
+            ? _paymentHandoffController.activeAttemptKey
+            : (detail.handoff?.attemptKey ?? '');
+        final nowMs = (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+        final poll = widget.onPaymentReconcilePoll?.call(detail, attemptKey) ??
+            <String, Object?>{
+              'status': 'NO_RESULT',
+              'eventId': 'poll-$attemptKey-$nowMs',
+              'observedAtMs': nowMs,
+            };
+        unawaited(
+          _paymentHandoffController.reconcileStatus(
+            source,
+            poll: poll,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          ),
+        );
+      },
+      onSelectTab: (tab) => _paymentHandoffController.setTab(
+        tab,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onProofChanged: (v) => _paymentHandoffController.setProofDraft(v),
+    );
+  }
+
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
     section: section.isEmpty ? 'stock' : section,
@@ -5063,6 +5253,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _bankStatementsView())
             : _bankStatementsView()
+      else if (_isPaymentHandoffSection(section) &&
+          (active == 'cfo' || active == 'bank_treasury_operator'))
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _paymentOrderHandoffView(isWide: true))
+            : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
