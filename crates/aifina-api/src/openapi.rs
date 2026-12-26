@@ -281,6 +281,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::analytics::form_preview,
         crate::routes::analytics::grid_window,
         crate::routes::analytics::query,
+        crate::routes::analytics::logistics_variance,
         crate::routes::licensing_seats::active,
         crate::routes::licensing_seats::acquire,
         crate::routes::licensing_seats::heartbeat,

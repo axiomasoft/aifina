@@ -1,10 +1,19 @@
-import { defineComponent, ref, watch, type PropType } from 'vue';
+import {
+  defineComponent,
+  getCurrentInstance,
+  h,
+  ref,
+  watch,
+  type ConcreteComponent,
+  type PropType,
+} from 'vue';
 import { formatMoneyDto } from '../transport/apiClient';
 import {
   formatVarianceMoney,
   type LogisticsComparisonResult,
   type LogisticsPeriodSnapshot,
   type LogisticsVarianceAlert,
+  type PeriodReconciliation,
 } from './logisticsVariance';
 
 export type LogisticsPanelState =
@@ -72,6 +81,45 @@ export const AfLogisticsVariancePanel = defineComponent({
       { immediate: true },
     );
 
+    const instance = getCurrentInstance();
+    const lookupComponent = (name: string): ConcreteComponent | undefined => {
+      const registered = instance?.appContext.components[name];
+      return registered && typeof registered === 'object'
+        ? (registered as ConcreteComponent)
+        : undefined;
+    };
+    const renderButton = (
+      attrs: Record<string, unknown>,
+      label: string,
+    ) => {
+      const uiButton = lookupComponent('UButton');
+      if (uiButton) {
+        return h(uiButton, attrs, { default: () => label });
+      }
+      return h('button', attrs, label);
+    };
+    const renderDateInput = (
+      attrs: Record<string, unknown>,
+      value: string,
+      onUpdate: (next: string) => void,
+    ) => {
+      const uiInput = lookupComponent('UInput');
+      if (uiInput) {
+        return h(uiInput, {
+          ...attrs,
+          type: 'date',
+          modelValue: value,
+          'onUpdate:modelValue': onUpdate,
+        });
+      }
+      return h('input', {
+        ...attrs,
+        type: 'date',
+        value,
+        onInput: (e: Event) => onUpdate((e.target as HTMLInputElement).value),
+      });
+    };
+
     const submitPeriods = (e: Event) => {
       e.preventDefault();
       props.onApplyPeriods?.({
@@ -85,7 +133,7 @@ export const AfLogisticsVariancePanel = defineComponent({
     const renderRows = (
       kind: 'base' | 'current',
       period: LogisticsPeriodSnapshot,
-      reconciled: boolean,
+      reconciliation: PeriodReconciliation,
       diffText: string,
     ) => (
       <section class="af-logistics-period" data-af-logistics-period={kind}>
@@ -101,9 +149,19 @@ export const AfLogisticsVariancePanel = defineComponent({
             {period.revenue ? formatMoneyDto(period.revenue) : 'не передана (знаменатель отсутствует)'}
           </strong>
         </p>
-        {!reconciled && (
+        {!reconciliation.matches && (
           <p role="alert" data-af-logistics-reconcile-mismatch={kind}>
-            Сумма исходных строк не совпадает с итогом периода (расхождение {diffText}).
+            Сумма или состав исходных строк не подтверждён (расхождение {diffText}).
+          </p>
+        )}
+        {reconciliation.outOfPeriodRowIds.length > 0 && (
+          <p role="alert" data-af-logistics-out-of-period={kind}>
+            Строки вне периода: {reconciliation.outOfPeriodRowIds.join(', ')}.
+          </p>
+        )}
+        {reconciliation.duplicateRowIds.length > 0 && (
+          <p role="alert" data-af-logistics-duplicate-rows={kind}>
+            Дублирующиеся строки: {reconciliation.duplicateRowIds.join(', ')}.
           </p>
         )}
         {period.rows.length > 0 ? (
@@ -123,15 +181,46 @@ export const AfLogisticsVariancePanel = defineComponent({
       </section>
     );
 
+    const renderShareStatus = (comparison: Extract<LogisticsComparisonResult, { comparable: true }>) => {
+      if (comparison.shareChanged === false && comparison.exactShareEqual === true) {
+        return (
+          <p role="status" data-af-logistics-share-unchanged>
+            Доля в выручке не изменилась.
+          </p>
+        );
+      }
+      if (comparison.shareChanged === true && comparison.roundedDisplayEqual === true) {
+        return (
+          <p role="status" data-af-logistics-share-rounded-only>
+            Округлённая доля совпадает, но точная доля изменилась — проверьте исходные строки.
+          </p>
+        );
+      }
+      if (comparison.shareChanged === true) {
+        return (
+          <p role="status" data-af-logistics-share-changed>
+            Доля в выручке изменилась.
+          </p>
+        );
+      }
+      return null;
+    };
+
     return () => {
       const s = props.state;
       if (s.kind === 'idle') return null;
 
-      const backBtn = props.onBack ? (
-        <button type="button" data-af-logistics-back onClick={() => props.onBack?.()}>
-          Назад к сообщению
-        </button>
-      ) : null;
+      const backBtn = props.onBack
+        ? renderButton(
+            {
+              type: 'button',
+              variant: 'outline',
+              'data-af-logistics-back': '',
+              onClick: () => props.onBack?.(),
+            },
+            'Назад к сообщению',
+          )
+        : null;
 
       if (s.kind === 'loading') {
         return (
@@ -149,11 +238,16 @@ export const AfLogisticsVariancePanel = defineComponent({
             {s.supportRef && <p data-af-logistics-support-ref>Код обращения: {s.supportRef}</p>}
             {props.period && <p data-af-logistics-period-preserved>Период сохранён: {props.period}</p>}
             <div class="af-logistics-actions">
-              {s.retryable && props.onRetry && (
-                <button type="button" data-af-logistics-retry onClick={() => props.onRetry?.()}>
-                  Повторить
-                </button>
-              )}
+              {s.retryable &&
+                props.onRetry &&
+                renderButton(
+                  {
+                    type: 'button',
+                    'data-af-logistics-retry': '',
+                    onClick: () => props.onRetry?.(),
+                  },
+                  'Повторить',
+                )}
               {backBtn}
             </div>
           </section>
@@ -165,51 +259,48 @@ export const AfLogisticsVariancePanel = defineComponent({
         <form class="af-logistics-period-picker" data-af-logistics-period-picker onSubmit={submitPeriods}>
           <label>
             База с
-            <input
-              type="date"
-              data-af-logistics-base-start
-              value={baseStart.value}
-              onInput={e => {
-                baseStart.value = (e.target as HTMLInputElement).value;
-              }}
-            />
+            {renderDateInput(
+              { 'data-af-logistics-base-start': '' },
+              baseStart.value,
+              v => {
+                baseStart.value = v;
+              },
+            )}
           </label>
           <label>
             по
-            <input
-              type="date"
-              data-af-logistics-base-end
-              value={baseEnd.value}
-              onInput={e => {
-                baseEnd.value = (e.target as HTMLInputElement).value;
-              }}
-            />
+            {renderDateInput(
+              { 'data-af-logistics-base-end': '' },
+              baseEnd.value,
+              v => {
+                baseEnd.value = v;
+              },
+            )}
           </label>
           <label>
             Текущий с
-            <input
-              type="date"
-              data-af-logistics-curr-start
-              value={currentStart.value}
-              onInput={e => {
-                currentStart.value = (e.target as HTMLInputElement).value;
-              }}
-            />
+            {renderDateInput(
+              { 'data-af-logistics-curr-start': '' },
+              currentStart.value,
+              v => {
+                currentStart.value = v;
+              },
+            )}
           </label>
           <label>
             по
-            <input
-              type="date"
-              data-af-logistics-curr-end
-              value={currentEnd.value}
-              onInput={e => {
-                currentEnd.value = (e.target as HTMLInputElement).value;
-              }}
-            />
+            {renderDateInput(
+              { 'data-af-logistics-curr-end': '' },
+              currentEnd.value,
+              v => {
+                currentEnd.value = v;
+              },
+            )}
           </label>
-          <button type="submit" data-af-logistics-apply-periods>
-            Сравнить периоды
-          </button>
+          {renderButton(
+            { type: 'submit', 'data-af-logistics-apply-periods': '' },
+            'Сравнить периоды',
+          )}
         </form>
       );
 
@@ -263,11 +354,7 @@ export const AfLogisticsVariancePanel = defineComponent({
                 Текущий: <strong>{comparison.currentShare.display}</strong>
                 {comparison.currentShare.reason ? ` (${comparison.currentShare.reason})` : ''}
               </p>
-              {comparison.shareChanged === false && (
-                <p role="status" data-af-logistics-share-unchanged>
-                  Доля в выручке не изменилась.
-                </p>
-              )}
+              {renderShareStatus(comparison)}
             </article>
           </div>
 
@@ -281,23 +368,28 @@ export const AfLogisticsVariancePanel = defineComponent({
             {renderRows(
               'base',
               comparison.basePeriod,
-              comparison.baseReconciliation.matches,
+              comparison.baseReconciliation,
               formatVarianceMoney(comparison.baseReconciliation.difference),
             )}
             {renderRows(
               'current',
               comparison.currentPeriod,
-              comparison.currentReconciliation.matches,
+              comparison.currentReconciliation,
               formatVarianceMoney(comparison.currentReconciliation.difference),
             )}
           </div>
 
           <div class="af-logistics-actions">
-            {props.onRetry && (
-              <button type="button" data-af-logistics-retry onClick={() => props.onRetry?.()}>
-                Обновить данные
-              </button>
-            )}
+            {props.onRetry &&
+              renderButton(
+                {
+                  type: 'button',
+                  variant: 'outline',
+                  'data-af-logistics-retry': '',
+                  onClick: () => props.onRetry?.(),
+                },
+                'Обновить данные',
+              )}
             {backBtn}
           </div>
         </section>

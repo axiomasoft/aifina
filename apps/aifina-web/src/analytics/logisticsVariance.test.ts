@@ -105,6 +105,16 @@ function mountShell(api: PersonaTransport, orgId = ORG_A) {
   const host = document.createElement('div');
   document.body.append(host);
   const app = createApp(AfPersonaShell, { api, orgId });
+  app.component('UButton', {
+    props: { variant: String, type: { type: String, default: 'button' } },
+    template: '<button :type="type" data-af-ui-component="UButton"><slot/></button>',
+  });
+  app.component('UInput', {
+    props: { modelValue: { type: String, default: '' }, type: { type: String, default: 'text' } },
+    emits: ['update:modelValue'],
+    template:
+      '<input :type="type" data-af-ui-component="UInput" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
+  });
   app.mount(host);
   return { host, app };
 }
@@ -185,7 +195,7 @@ describe('L13 logistics expense variance without AI (E14 & negative transitions)
     }
   });
 
-  it('handles missing/zero/negative denominators, BigInt precision, fractional share, and row mismatch', () => {
+  it('handles missing/zero/negative denominators, BigInt precision, exact-vs-rounded share, org/basis/row guards', () => {
     const noRev = evaluateLogisticsComparison(
       makeE14Alert({ baseRevenue: null, currentRevenue: { minor: '0', currency: 'RUB' } }),
       ORG_A,
@@ -196,8 +206,85 @@ describe('L13 logistics expense variance without AI (E14 & negative transitions)
       expect(noRev.baseShare.display).toBe('неизвестна');
       expect(noRev.currentShare.known).toBe(false);
       expect(noRev.currentShare.display).toBe('неизвестна');
+      expect(noRev.exactShareEqual).toBeNull();
       expect(noRev.shareChanged).toBeNull();
       expect(noRev.expenseDelta.minor).toBe('1000000');
+    }
+
+    // L13-04 reviewer counterexample: 10000/100000 (10%) vs 10004/100000 (10.004%, rounded 10%).
+    const subtle = evaluateLogisticsComparison(
+      parseLogisticsAlert({
+        id: 'subtle_share',
+        orgId: ORG_A,
+        basisRef: 'ledger.pnl.logistics.subtle',
+        currency: 'RUB',
+        basePeriod: {
+          id: 'b',
+          startDay: '2026-12-07',
+          endDay: '2026-12-13',
+          expense: { minor: '10000', currency: 'RUB' },
+          revenue: { minor: '100000', currency: 'RUB' },
+          rows: [],
+        },
+        currentPeriod: {
+          id: 'c',
+          startDay: '2026-12-14',
+          endDay: '2026-12-20',
+          expense: { minor: '10004', currency: 'RUB' },
+          revenue: { minor: '100000', currency: 'RUB' },
+          rows: [],
+        },
+      }),
+      ORG_A,
+    );
+    expect(subtle.comparable).toBe(true);
+    if (subtle.comparable) {
+      expect(subtle.baseShare.display).toBe('10%');
+      expect(subtle.currentShare.display).toBe('10%');
+      expect(subtle.roundedDisplayEqual).toBe(true);
+      expect(subtle.exactShareEqual).toBe(false);
+      expect(subtle.shareChanged).toBe(true);
+    }
+
+    // L13-03: missing orgId fails closed when expectedOrgId is provided.
+    const missingOrg = evaluateLogisticsComparison(makeE14Alert({ orgId: null }), ORG_A);
+    expect(missingOrg.comparable).toBe(false);
+    if (!missingOrg.comparable) expect(missingOrg.reasonCode).toBe('org_mismatch');
+
+    // L13-03: empty basisRef fails closed.
+    const noBasis = evaluateLogisticsComparison(
+      { ...makeE14Alert(), basisRef: '   ' },
+      ORG_A,
+    );
+    expect(noBasis.comparable).toBe(false);
+    if (!noBasis.comparable) expect(noBasis.reasonCode).toBe('invalid_basis');
+
+    // L13-03: mismatched requested period fails closed.
+    const periodMismatch = evaluateLogisticsComparison(makeE14Alert(), ORG_A, {
+      baseStart: '2026-12-01',
+      baseEnd: '2026-12-07',
+      currentStart: '2026-12-14',
+      currentEnd: '2026-12-20',
+    });
+    expect(periodMismatch.comparable).toBe(false);
+    if (!periodMismatch.comparable) expect(periodMismatch.reasonCode).toBe('period_mismatch');
+
+    // L13-03: row outside period and duplicate row id fail reconciliation even when sum matches.
+    const badRows = evaluateLogisticsComparison(
+      makeE14Alert({
+        baseRows: [
+          { id: 'doc_dup', counterparty: 'ООО «Один»', day: '2026-12-15', amount: { minor: '1000000', currency: 'RUB' } },
+          { id: 'doc_dup', counterparty: 'ООО «Один»', day: '2026-12-09', amount: { minor: '1000000', currency: 'RUB' } },
+        ],
+      }),
+      ORG_A,
+    );
+    expect(badRows.comparable).toBe(true);
+    if (badRows.comparable) {
+      expect(badRows.baseReconciliation.difference.minor).toBe('0');
+      expect(badRows.baseReconciliation.matches).toBe(false);
+      expect(badRows.baseReconciliation.outOfPeriodRowIds).toEqual(['doc_dup']);
+      expect(badRows.baseReconciliation.duplicateRowIds).toEqual(['doc_dup']);
     }
 
     const negRev = computeShareOfRevenue(
@@ -251,6 +338,63 @@ describe('L13 logistics expense variance without AI (E14 & negative transitions)
         },
       }),
     ).toThrow(/currency_mismatch/);
+  });
+
+  it('L13-02 & L13-04 DOM: refuses silent date swap without loader, warns on rounded-only share equality, hides panel on sales/balance', async () => {
+    const subtleAlert = parseLogisticsAlert({
+      id: 'subtle_dom',
+      orgId: ORG_A,
+      basisRef: 'ledger.pnl.logistics.subtle',
+      currency: 'RUB',
+      basePeriod: {
+        id: 'b',
+        startDay: '2026-12-07',
+        endDay: '2026-12-13',
+        expense: { minor: '10000', currency: 'RUB' },
+        revenue: { minor: '100000', currency: 'RUB' },
+        rows: [],
+      },
+      currentPeriod: {
+        id: 'c',
+        startDay: '2026-12-14',
+        endDay: '2026-12-20',
+        expense: { minor: '10004', currency: 'RUB' },
+        revenue: { minor: '100000', currency: 'RUB' },
+        rows: [],
+      },
+    });
+    const { host, app } = mountShell({
+      shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, period: '2026-12-01 — 2026-12-31' }),
+      activate: async () => {},
+      screen: async () => makeOwnerPage(subtleAlert),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected write'); },
+    });
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-logistics-alert-trigger]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-logistics-alert-trigger]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-logistics-state="ready"]')).toBeTruthy());
+
+      // Exact share differs even though rounded display matches 10% -> must NOT claim unchanged.
+      expect(host.querySelector('[data-af-logistics-share-unchanged]')).toBeNull();
+      expect(host.querySelector('[data-af-logistics-share-rounded-only]')).toBeTruthy();
+
+      // Switching pnl filter away from logistics hides the panel cleanly.
+      window.history.replaceState(null, '', '/?section=pnl&navFilter=sales');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      expect(host.querySelector('[data-af-logistics-state="ready"]')).toBeNull();
+
+      // Return to logistics and submit changed dates without loader -> must fail explicitly, never reuse old amounts.
+      window.history.replaceState(null, '', '/?section=pnl&navFilter=logistics');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-logistics-period-picker]')).toBeTruthy());
+      host.querySelector<HTMLFormElement>('[data-af-logistics-period-picker]')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-logistics-state="error"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-logistics-delta]')).toBeNull();
+    } finally {
+      app.unmount();
+    }
   });
 
   it('rejects incomparable periods without causal claim and recovers via period picker', async () => {
@@ -381,6 +525,16 @@ describe('L13 logistics expense variance without AI (E14 & negative transitions)
     document.body.append(hostOrg);
     const orgApp = createApp({
       render: () => h(AfPersonaShell, { api: activeApi.value, orgId: activeOrgId.value }),
+    });
+    orgApp.component('UButton', {
+      props: { variant: String, type: { type: String, default: 'button' } },
+      template: '<button :type="type" data-af-ui-component="UButton"><slot/></button>',
+    });
+    orgApp.component('UInput', {
+      props: { modelValue: { type: String, default: '' }, type: { type: String, default: 'text' } },
+      emits: ['update:modelValue'],
+      template:
+        '<input :type="type" data-af-ui-component="UInput" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
     });
     orgApp.mount(hostOrg);
     try {

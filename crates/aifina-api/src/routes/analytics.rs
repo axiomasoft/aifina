@@ -56,6 +56,67 @@ pub(crate) async fn query(
     }
 }
 
+/// Evaluate AI-free logistics expense variance with exact rational share comparison.
+#[utoipa::path(
+    post,
+    path = "/api/v1/analytics/logistics-variance",
+    operation_id = "analytics_logistics_variance",
+    tag = "analytics",
+    request_body(content = Object, description = "LogisticsVarianceRequest with basePeriod, currentPeriod, basisRef and orgId"),
+    responses(
+        (status = 200, description = "Authoritative exact rational logistics variance response"),
+        (status = 403, description = "Missing report.mgmt.read or organization mismatch"),
+        (status = 422, description = "Invalid payload or currency mismatch")
+    )
+)]
+pub(crate) async fn logistics_variance(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    let now = crate::middleware::current_epoch_secs(&s);
+    let allowed = s
+        .authz
+        .evaluate_and_record_trace(&c.tenant_ctx, "report.mgmt.read", &Default::default(), now)
+        .is_ok_and(|(_, denied)| denied.is_none());
+    if !allowed {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "Missing report.mgmt.read permission",
+            )
+            .with_status(403),
+        );
+    }
+    let has_periods =
+        c.parsed_body.get("basePeriod").is_some() && c.parsed_body.get("currentPeriod").is_some();
+    if !has_periods {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.analytics.logistics_source_unavailable",
+                "Logistics source breakdown for the requested period is not connected yet",
+            )
+            .with_status(404),
+        );
+    }
+    let req: aifina_analytics::reports::logistics_variance::LogisticsVarianceRequest =
+        match serde_json::from_value(c.parsed_body.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code("aifina.validation.invalid_payload", e.to_string())
+                        .with_status(422),
+                );
+            }
+        };
+    match aifina_analytics::reports::logistics_variance::evaluate_logistics_variance(
+        &c.tenant_ctx.org_id,
+        req,
+    ) {
+        Ok(resp) => crate::wire::jcs_json_response(axum::http::StatusCode::OK, &resp, &[]),
+        Err(e) => jcs_problem_response(&e),
+    }
+}
+
 type SessionOwner = (
     aifina_core::TenantId,
     aifina_core::OrgId,

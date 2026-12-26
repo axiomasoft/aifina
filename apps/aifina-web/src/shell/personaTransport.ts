@@ -13,9 +13,10 @@ import {
   type ForecastSnapshot,
   type ForecastSnapshotQuery,
 } from '../cockpit/cashDaySnapshot';
-import type {
-  LogisticsVarianceAlert,
-  LogisticsVarianceQuery,
+import {
+  parseLogisticsAlert,
+  type LogisticsVarianceAlert,
+  type LogisticsVarianceQuery,
 } from '../analytics/logisticsVariance';
 import type {AssignmentMeta} from './accessGuard';
 import {
@@ -860,6 +861,28 @@ export const personaTransport:PersonaTransport={
     const qs=buildForecastQueryString(query);
     const raw=await request<unknown>('treasury/forecast?'+qs,undefined,undefined,signal);
     return parseForecastSnapshot(raw);
+  },
+  loadLogisticsBreakdown:async (query,signal)=>{
+    const raw=await request<unknown>(
+      'analytics/logistics-variance',
+      {
+        ...(query.alertId?{id:query.alertId}:{}),
+        ...(query.orgId?{orgId:query.orgId}:{}),
+        ...(query.basisRef?{basisRef:query.basisRef}:{}),
+        currency:query.currency,
+        ...(query.basePeriod?{basePeriod:query.basePeriod}:{}),
+        ...(query.currentPeriod?{currentPeriod:query.currentPeriod}:{}),
+        expectedPeriod:{
+          baseStart:query.baseStart,
+          baseEnd:query.baseEnd,
+          currentStart:query.currentStart,
+          currentEnd:query.currentEnd,
+        },
+      },
+      undefined,
+      signal,
+    );
+    return parseLogisticsAlert(raw);
   },
   loadMonthCloseReadiness:async (req,signal)=>{
     const qs=new URLSearchParams({bookCode:req.bookCode}).toString();

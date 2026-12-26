@@ -5,6 +5,7 @@
 pub mod account_analysis_and_chess;
 pub mod account_osv_and_card;
 pub mod general_ledger_official;
+pub mod logistics_variance;
 pub mod mgmt_balance_and_cashflow;
 pub mod mgmt_cascade_pnl_and_bridge;
 pub mod plan_fact_and_unit_economics;

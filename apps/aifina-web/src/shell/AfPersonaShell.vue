@@ -4724,8 +4724,11 @@ function clearLogisticsState(clearUrl=false){
     writeLogisticsRoute({alertId:'',baseStart:'',baseEnd:'',currentStart:'',currentEnd:'',currency:''},'replace');
   }
 }
-function presentLogisticsAlert(alert:LogisticsVarianceAlert){
-  const comparison=evaluateLogisticsComparison(alert,activeOrg.value||undefined);
+function presentLogisticsAlert(
+  alert:LogisticsVarianceAlert,
+  expectedPeriod?:Pick<LogisticsVarianceQuery,'baseStart'|'baseEnd'|'currentStart'|'currentEnd'>,
+){
+  const comparison=evaluateLogisticsComparison(alert,activeOrg.value||undefined,expectedPeriod);
   logisticsAlert.value=alert;
   logisticsPanelState.value={kind:'ready',alert,comparison};
 }
@@ -4738,19 +4741,23 @@ function syncEmbeddedLogistics(result:Workspace|undefined){
   }
   try{
     const parsed=parseLogisticsAlert(raw);
-    if(activeOrg.value && parsed.orgId && parsed.orgId!==activeOrg.value){
+    if(activeOrg.value && (!parsed.orgId || parsed.orgId!==activeOrg.value)){
       logisticsAlert.value=null;
-      logisticsPanelState.value={kind:'error',message:'Сведения о логистике относятся к другой организации. Сравнение остановлено.',retryable:false};
+      logisticsPanelState.value={kind:'error',message:'Сведения о логистике не подтверждены для текущей организации. Сравнение остановлено.',retryable:false};
       return;
     }
     presentLogisticsAlert(parsed);
     logisticsQuery.value={
       alertId:parsed.id,
+      ...(parsed.orgId?{orgId:parsed.orgId}:{}),
+      ...(parsed.basisRef?{basisRef:parsed.basisRef}:{}),
       baseStart:parsed.basePeriod.startDay,
       baseEnd:parsed.basePeriod.endDay,
       currentStart:parsed.currentPeriod.startDay,
       currentEnd:parsed.currentPeriod.endDay,
       currency:parsed.currency,
+      basePeriod:parsed.basePeriod,
+      currentPeriod:parsed.currentPeriod,
     };
   }catch(e){
     logisticsAlert.value=null;
@@ -4785,27 +4792,29 @@ async function loadOwnerLogistics(opts:{
     },opts.urlMode??'replace');
   }
   if(!props.api.loadLogisticsBreakdown){
-    if(logisticsAlert.value){
-      const base=logisticsAlert.value;
-      const next:LogisticsVarianceAlert={
-        ...base,
-        basePeriod:{...base.basePeriod,startDay:opts.query.baseStart,endDay:opts.query.baseEnd},
-        currentPeriod:{...base.currentPeriod,startDay:opts.query.currentStart,endDay:opts.query.currentEnd},
-      };
-      presentLogisticsAlert(next);
-    }
+    // Never copy old amounts onto changed dates without reading the source.
+    logisticsPanelState.value={
+      kind:'error',
+      message:'Пересчёт выбранного периода недоступен: источник логистики не подключён.',
+      retryable:false,
+    };
     return;
   }
   logisticsPanelState.value={kind:'loading'};
   try{
     const loaded=await props.api.loadLogisticsBreakdown(opts.query,session.value?.signal);
     if(seq!==logisticsRequestSeq || scope!==scopeSeq.value || org!==activeOrg.value)return;
-    if(org && loaded.orgId && loaded.orgId!==org){
+    if(org && (!loaded.orgId || loaded.orgId!==org)){
       logisticsAlert.value=null;
-      logisticsPanelState.value={kind:'error',message:'Сведения о логистике относятся к другой организации. Сравнение остановлено.',retryable:false};
+      logisticsPanelState.value={kind:'error',message:'Сведения о логистике не подтверждены для текущей организации. Сравнение остановлено.',retryable:false};
       return;
     }
-    presentLogisticsAlert(loaded);
+    presentLogisticsAlert(loaded,{
+      baseStart:opts.query.baseStart,
+      baseEnd:opts.query.baseEnd,
+      currentStart:opts.query.currentStart,
+      currentEnd:opts.query.currentEnd,
+    });
   }catch(e){
     if(seq!==logisticsRequestSeq || scope!==scopeSeq.value || org!==activeOrg.value)return;
     if(isAbort(e))return;
@@ -7715,7 +7724,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               Открыт срез «{{ownerFilterLabel}}». Детализация по статьям и балансу появится после подключения источника.
             </p>
             <AfLogisticsVariancePanel
-              v-if="ownerFilter==='logistics' || logisticsPanelState.kind!=='idle'"
+              v-if="ownerFilter==='logistics'"
               :state="logisticsPanelState"
               :period="activePeriod"
               :on-retry="retryLogistics"

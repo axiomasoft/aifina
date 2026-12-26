@@ -106,6 +106,10 @@ pub(super) fn ledger_and_docs_router() -> OpenApiRouter<Arc<ApiState>> {
                 "/api/v1/analytics/query",
                 post(crate::routes::analytics::query),
             )
+            .route(
+                "/api/v1/analytics/logistics-variance",
+                post(crate::routes::analytics::logistics_variance),
+            )
             .merge(crate::adapters::fx::router())
             .merge(crate::adapters::month_close::router())
             .merge(crate::routes::assets::router())

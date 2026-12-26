@@ -26,15 +26,21 @@ export interface LogisticsVarianceAlert {
   readonly title: string;
   readonly basePeriod: LogisticsPeriodSnapshot;
   readonly currentPeriod: LogisticsPeriodSnapshot;
+  /** Optional authoritative comparison computed by `POST /api/v1/analytics/logistics-variance`. */
+  readonly serverComparison?: LogisticsComparisonResult;
 }
 
 export interface LogisticsVarianceQuery {
   readonly alertId?: string;
+  readonly orgId?: string;
+  readonly basisRef?: string;
   readonly baseStart: string;
   readonly baseEnd: string;
   readonly currentStart: string;
   readonly currentEnd: string;
   readonly currency: CurrencyCode;
+  readonly basePeriod?: LogisticsPeriodSnapshot;
+  readonly currentPeriod?: LogisticsPeriodSnapshot;
 }
 
 export interface LogisticsRouteState {
@@ -48,7 +54,10 @@ export interface LogisticsRouteState {
 
 export interface ShareEvaluation {
   readonly known: boolean;
+  readonly exactNum: string | null;
+  readonly exactDen: string | null;
   readonly basisPoints: bigint | null;
+  readonly roundingMode: 'HALF_UP';
   readonly display: string;
   readonly reason: string | null;
 }
@@ -57,6 +66,8 @@ export interface PeriodReconciliation {
   readonly matches: boolean;
   readonly rowsSum: MoneyDto;
   readonly difference: MoneyDto;
+  readonly outOfPeriodRowIds: readonly string[];
+  readonly duplicateRowIds: readonly string[];
 }
 
 export type LogisticsComparisonResult =
@@ -67,7 +78,9 @@ export type LogisticsComparisonResult =
         | 'inverted_period'
         | 'unequal_duration'
         | 'currency_mismatch'
-        | 'org_mismatch';
+        | 'org_mismatch'
+        | 'invalid_basis'
+        | 'period_mismatch';
       readonly message: string;
       readonly baseDays: number | null;
       readonly currentDays: number | null;
@@ -81,6 +94,11 @@ export type LogisticsComparisonResult =
       readonly expenseDelta: MoneyDto;
       readonly baseShare: ShareEvaluation;
       readonly currentShare: ShareEvaluation;
+      /** Exact rational equality (`baseExp * currRev === currExp * baseRev`). */
+      readonly exactShareEqual: boolean | null;
+      /** Whether rounded display basis points coincide (distinct from exact equality). */
+      readonly roundedDisplayEqual: boolean | null;
+      /** True iff exact rational share changed (`!exactShareEqual`). */
       readonly shareChanged: boolean | null;
       readonly baseReconciliation: PeriodReconciliation;
       readonly currentReconciliation: PeriodReconciliation;
@@ -196,6 +214,114 @@ function parsePeriod(
   return { id, label: periodLabel, startDay, endDay, expense, revenue, rows };
 }
 
+function parseShareDto(raw: unknown): ShareEvaluation {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new TypeError('aifina.analytics.invalid_share');
+  }
+  const rec = raw as Record<string, unknown>;
+  const bpsRaw = rec['basisPoints'];
+  const basisPoints =
+    typeof bpsRaw === 'string' && /^-?\d+$/.test(bpsRaw) ? BigInt(bpsRaw) : null;
+  return {
+    known: rec['known'] === true,
+    exactNum: optionalString(rec['exactNum']),
+    exactDen: optionalString(rec['exactDen']),
+    basisPoints,
+    roundingMode: 'HALF_UP',
+    display: optionalString(rec['display']) ?? 'неизвестна',
+    reason: optionalString(rec['reason']),
+  };
+}
+
+function parseStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
+
+function parseReconciliationDto(raw: unknown, currency: CurrencyCode): PeriodReconciliation {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new TypeError('aifina.analytics.invalid_reconciliation');
+  }
+  const rec = raw as Record<string, unknown>;
+  const rowsSum = assertCurrency(parseMoneyDto(rec['rowsSum']), currency, 'reconcile.rowsSum');
+  const difference = assertCurrency(parseMoneyDto(rec['difference']), currency, 'reconcile.difference');
+  const outOfPeriodRowIds = parseStringArray(rec['outOfPeriodRowIds']);
+  const duplicateRowIds = parseStringArray(rec['duplicateRowIds']);
+  return {
+    matches:
+      rec['matches'] === true &&
+      BigInt(difference.minor) === 0n &&
+      outOfPeriodRowIds.length === 0 &&
+      duplicateRowIds.length === 0,
+    rowsSum,
+    difference,
+    outOfPeriodRowIds,
+    duplicateRowIds,
+  };
+}
+
+function parseServerComparison(
+  raw: unknown,
+  basePeriod: LogisticsPeriodSnapshot,
+  currentPeriod: LogisticsPeriodSnapshot,
+  currency: CurrencyCode,
+): LogisticsComparisonResult | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const flag = rec['comparable'];
+  if (flag === false || flag === 'false') {
+    const code = optionalString(rec['reasonCode']) ?? 'invalid_period';
+    const validCodes = new Set([
+      'invalid_period',
+      'inverted_period',
+      'unequal_duration',
+      'currency_mismatch',
+      'org_mismatch',
+      'invalid_basis',
+      'period_mismatch',
+    ]);
+    return {
+      comparable: false,
+      reasonCode: (validCodes.has(code) ? code : 'invalid_period') as Exclude<
+        LogisticsComparisonResult,
+        { comparable: true }
+      >['reasonCode'],
+      message: optionalString(rec['message']) ?? 'Периоды несопоставимы.',
+      baseDays: typeof rec['baseDays'] === 'number' ? rec['baseDays'] : null,
+      currentDays: typeof rec['currentDays'] === 'number' ? rec['currentDays'] : null,
+    };
+  }
+  if (flag === true || flag === 'true') {
+    const expenseDelta = assertCurrency(
+      parseMoneyDto(rec['expenseDelta']),
+      currency,
+      'comparison.expenseDelta',
+    );
+    return {
+      comparable: true,
+      currency,
+      durationDays: typeof rec['durationDays'] === 'number' ? rec['durationDays'] : 0,
+      basePeriod,
+      currentPeriod,
+      expenseDelta,
+      baseShare: parseShareDto(rec['baseShare']),
+      currentShare: parseShareDto(rec['currentShare']),
+      exactShareEqual:
+        typeof rec['exactShareEqual'] === 'boolean' ? rec['exactShareEqual'] : null,
+      roundedDisplayEqual:
+        typeof rec['roundedDisplayEqual'] === 'boolean' ? rec['roundedDisplayEqual'] : null,
+      shareChanged: typeof rec['shareChanged'] === 'boolean' ? rec['shareChanged'] : null,
+      baseReconciliation: parseReconciliationDto(rec['baseReconciliation'], currency),
+      currentReconciliation: parseReconciliationDto(rec['currentReconciliation'], currency),
+      causalClaimAllowed: false,
+      disclaimer:
+        optionalString(rec['disclaimer']) ??
+        'Совпадение трендов не доказывает причину. Сумма и доля в выручке рассчитаны отдельно без ИИ — сверьте исходные строки.',
+    };
+  }
+  return undefined;
+}
+
 export function parseLogisticsAlert(raw: unknown): LogisticsVarianceAlert {
   if (typeof raw !== 'object' || raw === null) {
     throw new TypeError('aifina.analytics.invalid_logistics_alert');
@@ -214,6 +340,7 @@ export function parseLogisticsAlert(raw: unknown): LogisticsVarianceAlert {
   const title = optionalString(rec['title']) ?? 'Изменение расходов на логистику';
   const basePeriod = parsePeriod(rec['basePeriod'], currency, 'basePeriod');
   const currentPeriod = parsePeriod(rec['currentPeriod'], currency, 'currentPeriod');
+  const serverComparison = parseServerComparison(rec['comparison'], basePeriod, currentPeriod, currency);
   return {
     id,
     orgId: optionalString(rec['orgId']),
@@ -223,12 +350,13 @@ export function parseLogisticsAlert(raw: unknown): LogisticsVarianceAlert {
     title,
     basePeriod,
     currentPeriod,
+    ...(serverComparison ? { serverComparison } : {}),
   };
 }
 
 /**
- * Exact BigInt share calculation in basis points (1% = 100 bps) using integer half-away-from-zero
- * rounding. Never divides by zero or missing/non-positive revenue.
+ * Exact BigInt share calculation in basis points (1% = 100 bps, `HALF_UP`) for display only.
+ * Exact equality checks MUST compare rational cross-products (`exactNum`/`exactDen`), never bps.
  */
 export function computeShareOfRevenue(
   expense: MoneyDto,
@@ -237,7 +365,10 @@ export function computeShareOfRevenue(
   if (revenue === null) {
     return {
       known: false,
+      exactNum: null,
+      exactDen: null,
       basisPoints: null,
+      roundingMode: 'HALF_UP',
       display: 'неизвестна',
       reason: 'Нет данных о выручке — доля не вычисляется.',
     };
@@ -245,16 +376,23 @@ export function computeShareOfRevenue(
   if (expense.currency !== revenue.currency) {
     return {
       known: false,
+      exactNum: null,
+      exactDen: null,
       basisPoints: null,
+      roundingMode: 'HALF_UP',
       display: 'неизвестна',
       reason: 'Валюта расходов и выручки не совпадает — доля не вычисляется.',
     };
   }
+  const exp = BigInt(expense.minor);
   const denom = BigInt(revenue.minor);
   if (denom <= 0n) {
     return {
       known: false,
+      exactNum: null,
+      exactDen: null,
       basisPoints: null,
+      roundingMode: 'HALF_UP',
       display: 'неизвестна',
       reason:
         denom === 0n
@@ -262,12 +400,12 @@ export function computeShareOfRevenue(
           : 'Отрицательная выручка — доля не вычисляется.',
     };
   }
-  const numer = BigInt(expense.minor) * 10_000n;
+  const numer = exp * 10_000n;
   const negative = numer < 0n;
   const absNumer = negative ? -numer : numer;
   const half = denom / 2n;
   const absBps = (absNumer + half) / denom;
-  const signedBps = negative ? -absBps : absBps;
+  const signedBps = negative && absBps > 0n ? -absBps : absBps;
   const whole = absBps / 100n;
   const frac = absBps % 100n;
   const sign = negative && absBps > 0n ? '−' : '';
@@ -277,7 +415,10 @@ export function computeShareOfRevenue(
       : `${sign}${whole.toString()},${frac.toString().padStart(2, '0')}%`;
   return {
     known: true,
+    exactNum: exp.toString(),
+    exactDen: denom.toString(),
     basisPoints: signedBps,
+    roundingMode: 'HALF_UP',
     display,
     reason: null,
   };
@@ -285,31 +426,71 @@ export function computeShareOfRevenue(
 
 export function reconcilePeriodRows(period: LogisticsPeriodSnapshot): PeriodReconciliation {
   let sum = 0n;
+  const seen = new Set<string>();
+  const duplicateRowIds: string[] = [];
+  const outOfPeriodRowIds: string[] = [];
   for (const row of period.rows) {
     assertCurrency(row.amount, period.expense.currency, `reconcile:${period.id}:${row.id}`);
+    if (seen.has(row.id)) duplicateRowIds.push(row.id);
+    seen.add(row.id);
+    if (row.day < period.startDay || row.day > period.endDay) {
+      outOfPeriodRowIds.push(row.id);
+    }
     sum += BigInt(row.amount.minor);
   }
   const target = BigInt(period.expense.minor);
   const diff = target - sum;
   return {
-    matches: diff === 0n,
+    matches: diff === 0n && outOfPeriodRowIds.length === 0 && duplicateRowIds.length === 0,
     rowsSum: { minor: sum.toString() as MoneyDto['minor'], currency: period.expense.currency },
     difference: { minor: diff.toString() as MoneyDto['minor'], currency: period.expense.currency },
+    outOfPeriodRowIds,
+    duplicateRowIds,
   };
 }
 
 export function evaluateLogisticsComparison(
   alert: LogisticsVarianceAlert,
   expectedOrgId?: string,
+  expectedPeriod?: Pick<LogisticsVarianceQuery, 'baseStart' | 'baseEnd' | 'currentStart' | 'currentEnd'>,
 ): LogisticsComparisonResult {
-  if (expectedOrgId && alert.orgId && alert.orgId !== expectedOrgId) {
+  // Fail closed when expectedOrgId is set and alert lacks orgId or mismatches it.
+  if (expectedOrgId && (!alert.orgId || alert.orgId !== expectedOrgId)) {
     return {
       comparable: false,
       reasonCode: 'org_mismatch',
-      message: 'Сведения относятся к другой организации. Сравнение остановлено.',
+      message: 'Сведения не подтверждены для текущей организации. Сравнение остановлено.',
       baseDays: null,
       currentDays: null,
     };
+  }
+  if (!alert.basisRef.trim()) {
+    return {
+      comparable: false,
+      reasonCode: 'invalid_basis',
+      message: 'Не указано основание расчёта. Сравнение остановлено.',
+      baseDays: null,
+      currentDays: null,
+    };
+  }
+  if (
+    expectedPeriod &&
+    (alert.basePeriod.startDay !== expectedPeriod.baseStart ||
+      alert.basePeriod.endDay !== expectedPeriod.baseEnd ||
+      alert.currentPeriod.startDay !== expectedPeriod.currentStart ||
+      alert.currentPeriod.endDay !== expectedPeriod.currentEnd)
+  ) {
+    return {
+      comparable: false,
+      reasonCode: 'period_mismatch',
+      message: 'Полученные периоды не совпадают с запрошенными. Пересчёт остановлен.',
+      baseDays: null,
+      currentDays: null,
+    };
+  }
+  // Prefer authoritative Rust-computed comparison when supplied by the backend endpoint.
+  if (alert.serverComparison) {
+    return alert.serverComparison;
   }
   const { basePeriod, currentPeriod } = alert;
   const baseDays = inclusivePeriodDays(basePeriod.startDay, basePeriod.endDay);
@@ -359,10 +540,23 @@ export function evaluateLogisticsComparison(
   };
   const baseShare = computeShareOfRevenue(basePeriod.expense, basePeriod.revenue);
   const currentShare = computeShareOfRevenue(currentPeriod.expense, currentPeriod.revenue);
-  const shareChanged =
-    baseShare.known && currentShare.known && baseShare.basisPoints !== null && currentShare.basisPoints !== null
-      ? baseShare.basisPoints !== currentShare.basisPoints
-      : null;
+  let exactShareEqual: boolean | null = null;
+  let roundedDisplayEqual: boolean | null = null;
+  let shareChanged: boolean | null = null;
+  if (
+    baseShare.known &&
+    currentShare.known &&
+    baseShare.exactNum !== null &&
+    baseShare.exactDen !== null &&
+    currentShare.exactNum !== null &&
+    currentShare.exactDen !== null
+  ) {
+    const lhs = BigInt(baseShare.exactNum) * BigInt(currentShare.exactDen);
+    const rhs = BigInt(currentShare.exactNum) * BigInt(baseShare.exactDen);
+    exactShareEqual = lhs === rhs;
+    roundedDisplayEqual = baseShare.basisPoints === currentShare.basisPoints;
+    shareChanged = !exactShareEqual;
+  }
 
   return {
     comparable: true,
@@ -373,6 +567,8 @@ export function evaluateLogisticsComparison(
     expenseDelta,
     baseShare,
     currentShare,
+    exactShareEqual,
+    roundedDisplayEqual,
     shareChanged,
     baseReconciliation: reconcilePeriodRows(basePeriod),
     currentReconciliation: reconcilePeriodRows(currentPeriod),
