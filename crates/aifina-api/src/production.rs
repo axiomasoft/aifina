@@ -26,10 +26,15 @@ use crate::router::{ApiConfig, ApiState};
 pub(crate) mod catering;
 mod config;
 pub(crate) mod sibling;
+pub mod sibling_write_guard;
 pub use aifina_store_sqlite::engines::edo_sync_worker::AttachmentUpload;
 use config::load_verifying_key_ring;
 pub use config::{OidcServerConfig, PgServerConfig};
 pub use sibling::{DelegatedReadGrant, GrantVersionMeta};
+pub use sibling_write_guard::{
+    BackgroundAuthorProfile, LeaderMode, LiveSeatLease, SiblingWriteGuardState,
+    WriteAdmissionRequest,
+};
 
 impl ApiState {
     /// Production fail-closed server constructor wiring PostgreSQL Control Plane,

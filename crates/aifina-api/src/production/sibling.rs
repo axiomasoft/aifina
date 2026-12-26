@@ -99,6 +99,7 @@ pub(crate) struct SiblingHost {
     grant_metas: Mutex<HashMap<GrantKey, GrantVersionMeta>>,
     active_sessions: Mutex<HashMap<String, ActiveSiblingSession>>,
     pub(crate) revocation_state: Arc<SharedRevocationState>,
+    pub(crate) write_guard: Arc<super::sibling_write_guard::SiblingWriteGuardState>,
     dynamic_verifying_keys: Mutex<HashMap<String, VerifyingKey>>,
     revoked_key_ids: Mutex<HashSet<String>>,
 }
@@ -120,6 +121,7 @@ impl Default for SiblingHost {
             grant_metas: Mutex::new(HashMap::new()),
             active_sessions: Mutex::new(HashMap::new()),
             revocation_state: Arc::new(SharedRevocationState::default()),
+            write_guard: Arc::new(super::sibling_write_guard::SiblingWriteGuardState::default()),
             dynamic_verifying_keys: Mutex::new(HashMap::new()),
             revoked_key_ids: Mutex::new(HashSet::new()),
         }
@@ -200,6 +202,11 @@ impl ApiState {
         self.sibling.policy.allowed_issuers = config.allowed_issuers;
         self.sibling.placements = config.placements;
         Ok(())
+    }
+
+    /// Access the sibling write-admission guard (`C47b`) backing entry and pre-commit checks.
+    pub fn sibling_write_guard(&self) -> &Arc<super::sibling_write_guard::SiblingWriteGuardState> {
+        &self.sibling.write_guard
     }
 
     /// Enables or disables the F1 delegated-read profile (`false` by default for safe rollback).

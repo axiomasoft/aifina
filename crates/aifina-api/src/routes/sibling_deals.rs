@@ -585,11 +585,38 @@ pub(crate) async fn create(
     Extension(c): Extension<PipelineRequestContext>,
     f1: Option<Extension<VerifiedF1Read>>,
     local: Option<Extension<LocalReceipt>>,
+    write_admission: Option<Extension<crate::production::WriteAdmissionRequest>>,
+    seat_grant: Option<Extension<aifina_ports::licensing::seat_lease::SeatLeaseGrant>>,
 ) -> Response {
     if f1.is_some() {
         return jcs_problem_response(
             &denied().with_hint("F1 delegated read profile forbids accounting commands."),
         );
+    }
+    if let Some(Extension(ref admission)) = write_admission {
+        let now_secs = current_epoch_secs(&s);
+        let grant_ref = seat_grant.as_ref().map(|Extension(g)| g);
+        if let Err(prob) = s.sibling.write_guard.verify_write_admission(
+            &s,
+            &c.tenant_ctx,
+            admission,
+            grant_ref,
+            now_secs,
+            "entry",
+        ) {
+            return jcs_problem_response(&prob);
+        }
+        // Re-verify immediately before dispatch/commit so mid-flight revocation prevents d & q4.
+        if let Err(prob) = s.sibling.write_guard.verify_write_admission(
+            &s,
+            &c.tenant_ctx,
+            admission,
+            grant_ref,
+            now_secs,
+            "pre_commit",
+        ) {
+            return jcs_problem_response(&prob);
+        }
     }
     let Some(host) = s.sibling.sqlite.as_deref() else {
         return dispatch_idempotent_command(s, c, deal::CREATE, StatusCode::CREATED, |_| json!({}))
