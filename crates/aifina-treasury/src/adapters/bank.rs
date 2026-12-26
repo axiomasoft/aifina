@@ -41,6 +41,11 @@ pub mod statement {
     pub const SELECTION_REVIEW_CREATE: &str = "bank.statements.selection_review.create";
     /// Compare a saved selection review snapshot against current proposals.
     pub const SELECTION_REVIEW_COMPARE: &str = "bank.statements.selection_review.compare";
+    /// Accept only unchanged candidate rows from a saved selection review snapshot.
+    pub const SELECTION_REVIEW_ACCEPT: &str = "bank.statements.selection_review.accept";
+    /// Read durable accepted/stale/not-started status of a selection acceptance intent.
+    pub const SELECTION_REVIEW_ACCEPT_STATUS: &str =
+        "bank.statements.selection_review.accept.status";
 }
 
 /// Human resolution of a statement incident.
@@ -69,6 +74,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | statement::SYNC
         | statement::DISPUTE_OPEN
         | statement::SELECTION_REVIEW_CREATE
+        | statement::SELECTION_REVIEW_ACCEPT
         | NOTICE
         | crate::statement_import::STAGE_FILE_COMMAND
         | crate::statement_import::REQUEST_SYNC_COMMAND
@@ -103,6 +109,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | statement::TRANSACTIONS
             | statement::DISPUTE_READ
             | statement::SELECTION_REVIEW_COMPARE
+            | statement::SELECTION_REVIEW_ACCEPT_STATUS
             | acquiring::VIEW
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY
