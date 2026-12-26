@@ -1085,7 +1085,7 @@ async fn z166_revoked_access_stale_epoch_and_intake_gate_rollback() -> Res {
     }
 
     // 2. Record valid D1 decision, then test revoked read access (403) and restoration.
-    {
+    let d1_ok = {
         let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
         let out = execute_record_late_date_decision_pg(
             tx.conn(),
@@ -1111,7 +1111,8 @@ async fn z166_revoked_access_stale_epoch_and_intake_gate_rollback() -> Res {
         .map_err(|e| format!("record valid D1: {e:?}"))?;
         tx.commit().await?;
         assert!(!out.receipt().group_confirmed);
-    }
+        out.receipt().clone()
+    };
     {
         let mut tx = begin_read_tx(&runtime, &prologue(&chief)).await?;
         assert_eq!(
@@ -1155,10 +1156,215 @@ async fn z166_revoked_access_stale_epoch_and_intake_gate_rollback() -> Res {
         tx.commit().await?;
     }
 
-    // 3. Rollback gate Closed disables new D1 writes (503) while reads remain available.
+    // 2b. J11A-01 / J10B-02: book_code check uses target book period state (not hardcoded RSBU).
+    // With RSBU=SOFT_CLOSED and MGMT=HARD_CLOSED:
+    //   - posting with book_code=MGMT is rejected (422) with 0 effects;
+    //   - posting with book_code=RSBU is rejected (409 period_closed) without silent date shift.
+    {
+        let mut atx = admin.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *atx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO public.fin_period_lock \
+             (org_id, book_code, period_id, lock_status, lock_epoch, updated_by, updated_at) \
+             VALUES ($1, 'MGMT', $2, 'HARD_CLOSED', 3, $3, 1000) \
+             ON CONFLICT (org_id, book_code, period_id) \
+             DO UPDATE SET lock_status = 'HARD_CLOSED', lock_epoch = 3",
+        )
+        .bind(org.as_str())
+        .bind(PERIOD_DEC)
+        .bind(chief.actor_id.as_str())
+        .execute(&mut *atx)
+        .await?;
+        atx.commit().await?;
+    }
+
+    let post_ok_cmd = PostLateDocumentByDecisionCommand {
+        decision_cmd: LateDocumentPostByDecisionCommand {
+            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+            posting_intent_key: "post-ok".to_owned(),
+            org_id: chief.org_id.to_string(),
+            actor_id: chief.actor_id.to_string(),
+            book_code: BookScope::Rsbu,
+            document_id: doc_id.clone(),
+            external_part_key: "shift-ok".to_owned(),
+            decision_id: d1_ok.decision_id.clone(),
+            expected_decision_digest: d1_ok.decision_digest.clone(),
+            expected_policy_version: "p7".to_owned(),
+            expected_period_epoch: 2,
+            expected_document_version: "shift-v1".to_owned(),
+            amount: rub_wire(-124_000),
+            reason: "post late shift ok".to_owned(),
+            recheck_token: "recheck-ok".to_owned(),
+        },
+        economic_date: BusinessDate::parse("2026-12-30")?,
+        doc_signed_on: BusinessDate::parse("2026-12-30")?,
+        accepted_on: BusinessDate::parse("2026-12-30")?,
+        edo_received_on: None,
+        first_open_date: BusinessDate::parse("2027-01-03")?,
+        vat_amount: None,
+        is_buyer: false,
+        hot_slots: HotDimensionSlots {
+            direction_id: Some(dir.clone()),
+            article_id: Some(art.clone()),
+            party_id: Some(PartyId::parse(party.as_str())?),
+            contract_id: Some(ulid("ctr", 1114)?),
+            ..Default::default()
+        },
+    };
+    {
+        let mut mgmt_cmd = post_ok_cmd.clone();
+        mgmt_cmd.decision_cmd.book_code = BookScope::Mgmt;
+        mgmt_cmd.decision_cmd.posting_intent_key = "post-mgmt-blocked".to_owned();
+        let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
+        let err = execute_post_late_document_with_decision_pg(
+            tx.conn(),
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            mgmt_cmd,
+            NOW_MS + 2,
+        )
+        .await
+        .expect_err("non-RSBU book_code must be rejected without RSBU soft override");
+        assert_eq!(err.problem.status, 422);
+        assert_eq!(err.problem.code, "aifina.validation.invalid_payload");
+        tx.rollback().await?;
+    }
     {
         let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
-        let err = execute_record_late_date_decision_pg(
+        let err = execute_post_late_document_with_decision_pg(
+            tx.conn(),
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            post_ok_cmd.clone(),
+            NOW_MS + 3,
+        )
+        .await
+        .expect_err("HARD_CLOSED MGMT must refuse RSBU AdmitOriginalPeriod without silent shift");
+        assert_eq!(err.problem.status, 409);
+        assert_eq!(err.problem.code, "aifina.ledger.period_closed");
+        tx.rollback().await?;
+    }
+    assert_eq!(
+        count_org_rows(&admin, "fin_journal_entry", &org, "").await?,
+        0
+    );
+    assert_eq!(
+        count_org_rows(&admin, "fin_late_doc_posting_link", &org, "").await?,
+        0
+    );
+
+    // Reopen MGMT lock to OPEN (epoch 4) so the posting group can be committed before rollback gate.
+    {
+        let mut atx = admin.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *atx)
+            .await?;
+        sqlx::query(
+            "UPDATE public.fin_period_lock \
+             SET lock_status = 'OPEN', lock_epoch = 4 \
+             WHERE org_id = $1 AND book_code = 'MGMT' AND period_id = $2",
+        )
+        .bind(org.as_str())
+        .bind(PERIOD_DEC)
+        .execute(&mut *atx)
+        .await?;
+        atx.commit().await?;
+    }
+
+    let posted_ok = {
+        let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
+        let out = execute_post_late_document_with_decision_pg(
+            tx.conn(),
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            post_ok_cmd.clone(),
+            NOW_MS + 4,
+        )
+        .await
+        .map_err(|e| format!("post valid shift-ok: {e:?}"))?;
+        tx.commit().await?;
+        match out {
+            LateDocumentPostingOutcome::Posted { receipt } => *receipt,
+            other => return Err(format!("expected Posted, got {other:?}").into()),
+        }
+    };
+    assert_eq!(posted_ok.net_amount, rub_wire(-124_000));
+
+    // Second amount in Z166 (-215_000) to confirm non-hardcoded totals alongside -124_000.
+    let d1_second = {
+        let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
+        let out = execute_record_late_date_decision_pg(
+            tx.conn(),
+            &chief,
+            LateDecisionIntakeGate::Open,
+            all_perms(),
+            "p7",
+            BusinessDate::parse("2027-01-03")?,
+            d1_cmd(
+                &chief,
+                &doc_id,
+                "shift-ok-2",
+                "d1-ok-2",
+                "p7",
+                2,
+                -215_000,
+                "2026-12-30",
+                LateDateResolution::AdmitOriginalPeriod,
+            )?,
+            NOW_MS + 5,
+        )
+        .await
+        .map_err(|e| format!("record second D1: {e:?}"))?;
+        tx.commit().await?;
+        out.receipt().clone()
+    };
+    assert_eq!(d1_second.amount, rub_wire(-215_000));
+
+    // Revoked source access must also block reading the persisted posting (403).
+    {
+        let mut tx = begin_read_tx(&runtime, &prologue(&chief)).await?;
+        assert_eq!(
+            read_late_posting_by_intent_key(tx.conn(), &chief, revoked_source_perms(), "post-ok")
+                .await
+                .expect_err("revoked existing posting read")
+                .status,
+            403
+        );
+        assert_eq!(
+            read_late_posting_link_by_external_part(
+                tx.conn(),
+                &chief,
+                revoked_source_perms(),
+                BookScope::Rsbu,
+                "shift-ok",
+            )
+            .await
+            .expect_err("revoked existing part read")
+            .status,
+            403
+        );
+        tx.commit().await?;
+    }
+
+    let entries_before_rollback = count_org_rows(&admin, "fin_journal_entry", &org, "").await?;
+    let links_before_rollback =
+        count_org_rows(&admin, "fin_late_doc_posting_link", &org, "").await?;
+    assert!(entries_before_rollback > 0);
+    assert_eq!(links_before_rollback, 1);
+
+    // 3. J11A-02 rollback: gate Closed disables BOTH write entry points (503) while compatible
+    // readers still read existing D1 decisions, posting links, and journal entries without loss.
+    {
+        let mut tx = begin_write_tx(&runtime, &prologue(&chief)).await?;
+        let d1_err = execute_record_late_date_decision_pg(
             tx.conn(),
             &chief,
             LateDecisionIntakeGate::Closed,
@@ -1179,24 +1385,86 @@ async fn z166_revoked_access_stale_epoch_and_intake_gate_rollback() -> Res {
             NOW_MS + 10,
         )
         .await
-        .expect_err("intake gate closed");
-        assert_eq!(err.problem.status, 503);
-        assert_eq!(err.problem.code, "aifina.ledger.late_decisions_disabled");
+        .expect_err("intake gate closed for D1");
+        assert_eq!(d1_err.problem.status, 503);
+        assert_eq!(d1_err.problem.code, "aifina.ledger.late_decisions_disabled");
+
+        let mut post_second = post_ok_cmd.clone();
+        post_second.decision_cmd.posting_intent_key = "post-ok-2-while-closed".to_owned();
+        post_second.decision_cmd.external_part_key = "shift-ok-2".to_owned();
+        post_second.decision_cmd.decision_id = d1_second.decision_id.clone();
+        post_second.decision_cmd.expected_decision_digest = d1_second.decision_digest.clone();
+        post_second.decision_cmd.amount = rub_wire(-215_000);
+        let post_err = execute_post_late_document_with_decision_pg(
+            tx.conn(),
+            &chief,
+            LateDecisionIntakeGate::Closed,
+            all_perms(),
+            "p7",
+            post_second,
+            NOW_MS + 11,
+        )
+        .await
+        .expect_err("intake gate closed for posting");
+        assert_eq!(post_err.problem.status, 503);
+        assert_eq!(
+            post_err.problem.code,
+            "aifina.ledger.late_decisions_disabled"
+        );
+
         let existing =
             load_late_date_decision_by_intent_key(tx.conn(), &chief, all_perms(), "d1-ok")
                 .await?
                 .ok_or("existing D1 readable during rollback")?;
         assert_eq!(existing.intent_key, "d1-ok");
+        assert_eq!(existing.amount, rub_wire(-124_000));
+
+        let by_intent = read_late_posting_by_intent_key(tx.conn(), &chief, all_perms(), "post-ok")
+            .await?
+            .ok_or("existing posting readable by intent key during rollback")?;
+        assert_eq!(by_intent.posting_group_id, posted_ok.posting_group_id);
+        assert_eq!(by_intent.entry_id, posted_ok.entry_id);
+
+        let by_part = read_late_posting_link_by_external_part(
+            tx.conn(),
+            &chief,
+            all_perms(),
+            BookScope::Rsbu,
+            "shift-ok",
+        )
+        .await?
+        .ok_or("existing posting link readable by external part during rollback")?;
+        assert_eq!(by_part.posting_group_id, posted_ok.posting_group_id);
+        assert_eq!(by_part.entry_id, posted_ok.entry_id);
+
+        let journal_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, posting_group_id FROM public.fin_journal_entry \
+             WHERE org_id = $1 AND posting_group_id = $2 ORDER BY id",
+        )
+        .bind(org.as_str())
+        .bind(posted_ok.posting_group_id.as_str())
+        .fetch_all(tx.conn())
+        .await?;
+        assert!(
+            journal_rows
+                .iter()
+                .any(|(id, grp)| id == posted_ok.entry_id.as_str()
+                    && grp == posted_ok.posting_group_id.as_str())
+        );
         tx.rollback().await?;
     }
 
     assert_eq!(
         count_org_rows(&admin, "fin_late_doc_date_decision", &org, "").await?,
-        1
+        2
+    );
+    assert_eq!(
+        count_org_rows(&admin, "fin_late_doc_posting_link", &org, "").await?,
+        links_before_rollback
     );
     assert_eq!(
         count_org_rows(&admin, "fin_journal_entry", &org, "").await?,
-        0
+        entries_before_rollback
     );
     // Keep unused import check happy.
     let _ = (rub_money(1)?, json!({}), jcs_sha256_hex(&"ok")?);

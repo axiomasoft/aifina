@@ -572,10 +572,11 @@ pub async fn execute_post_late_document_with_decision_pg(
     let key = cmd.decision_cmd.posting_intent_key.clone();
 
     // Grant soft-period override ONLY when the stored D1 decision explicitly authorizes
-    // AdmitOriginalPeriod into a currently SOFT_CLOSED period (never HardClosed/BfoApprovedSealed).
-    let (rsbu_state, _) = {
+    // AdmitOriginalPeriod into a currently SOFT_CLOSED target book period
+    // (never HardClosed/BfoApprovedSealed).
+    let (book_state, _) = {
         let mut r = PgPeriodRoutingRepo::new(conn, ctx, now_ms, body_hash.clone(), &key);
-        r.read_book_period_state(BookScope::Rsbu, &econ_month)
+        r.read_book_period_state(book, &econ_month)
             .await
             .map_err(refuse_problem)?
     };
@@ -589,10 +590,10 @@ pub async fn execute_post_late_document_with_decision_pg(
     )
     .await
     .map_err(refuse_problem)?;
-    let soft_override_reason = (rsbu_state == PeriodLockState::SoftClosed)
+    let soft_override_reason = (book_state == PeriodLockState::SoftClosed)
         .then_some(stored_dec.as_ref())
         .flatten()
-        .filter(|d| d.resolution == LateDateResolution::AdmitOriginalPeriod)
+        .filter(|d| d.book_code == book && d.resolution == LateDateResolution::AdmitOriginalPeriod)
         .map(|d| format!("D1 {}: {}", d.decision_id, d.reason));
 
     let mut repo = PgPeriodRoutingRepo::new(conn, ctx, now_ms, body_hash, &key)
