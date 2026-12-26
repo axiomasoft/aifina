@@ -97,6 +97,7 @@ pub fn authorize_late_posting(
 ) -> Result<(), ProblemDetails> {
     if ctx.actor_kind == ActorKind::Human
         && has_post_ability
+        && ctx.visible_direction_ids == "*"
         && matches!(
             ctx.active_role_id
                 .strip_prefix("builtin.")
@@ -108,7 +109,7 @@ pub fn authorize_late_posting(
     } else {
         Err(ProblemDetails::from_code(
             "aifina.auth.permission_denied",
-            "authorized human with ledger.entry.post ability required for decision-bound posting",
+            "authorized human with full direction scope and ledger.entry.post ability required for decision-bound posting",
         )
         .with_status(403))
     }

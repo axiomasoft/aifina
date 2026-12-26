@@ -191,6 +191,16 @@ pub async fn post_late_document_with_decision<R: LateDocumentDecisionRepository>
         ));
     }
 
+    if cmd.decision_cmd.book_code != BookScope::Rsbu {
+        return Err(refuse_problem(
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "decision-bound statutory posting only supports BookScope::Rsbu",
+            )
+            .with_status(422),
+        ));
+    }
+
     let net_money = Money::new(
         cmd.decision_cmd.amount.minor,
         cmd.decision_cmd.amount.currency,
@@ -239,6 +249,15 @@ pub async fn post_late_document_with_decision<R: LateDocumentDecisionRepository>
                 ProblemDetails::from_code(
                     "aifina.auth.permission_denied",
                     "stored posting receipt belongs to a different organization",
+                )
+                .with_status(403),
+            ));
+        }
+        if !permissions.can_read_source {
+            return Err(refuse_problem(
+                ProblemDetails::from_code(
+                    "aifina.ledger.source_access_revoked",
+                    "source access revoked; stored posting receipt details are closed",
                 )
                 .with_status(403),
             ));
@@ -370,18 +389,48 @@ pub async fn post_late_document_with_decision<R: LateDocumentDecisionRepository>
         .await
         .map_err(refuse_problem)?;
 
+    let mgmt_date = match decision.resolution {
+        LateDateResolution::AdmitOriginalPeriod => match mgmt_state {
+            PeriodLockState::Open | PeriodLockState::SoftClosed => route.occurred_on,
+            PeriodLockState::HardClosed | PeriodLockState::BfoApprovedSealed => {
+                return Err(refuse_handoff(
+                    &cmd,
+                    "aifina.ledger.period_closed",
+                    "MGMT period is hard-closed or sealed; cannot admit original period without silent date shift",
+                    409,
+                    rsbu_state,
+                ));
+            }
+        },
+        LateDateResolution::RedirectOpenPeriod => {
+            if mgmt_state == PeriodLockState::Open {
+                cmd.economic_date
+            } else {
+                route.occurred_on
+            }
+        }
+        LateDateResolution::RequireReopen | LateDateResolution::RejectToMethodologist => {
+            return Err(refuse_handoff(
+                &cmd,
+                "aifina.ledger.invalid_date_decision",
+                "non-posting decision resolution cannot be posted",
+                409,
+                rsbu_state,
+            ));
+        }
+    };
+
     let sealed = commit_routed_late_document(
         repo,
         &policy,
         route,
-        mgmt_state,
+        mgmt_date,
         RoutedLateDocInput {
             document_id: cmd.decision_cmd.document_id.clone(),
             economic_date: cmd.economic_date,
             doc_signed_on: cmd.doc_signed_on,
             accepted_on: cmd.accepted_on,
             edo_received_on: cmd.edo_received_on,
-            first_open_date: cmd.first_open_date,
             net_amount: net_money,
             vat_amount: vat,
             is_buyer: cmd.is_buyer,

@@ -110,6 +110,14 @@ pub fn date_decision_ability(key: &str) -> Option<&'static str> {
     }
 }
 
+/// Separate authorization capability lookup for `v2` decision-bound late-document posting.
+pub fn late_posting_by_decision_ability(key: &str) -> Option<&'static str> {
+    match key {
+        LATE_DOC_POST_BY_DECISION_CMD => Some("ledger.entry.post"),
+        _ => None,
+    }
+}
+
 /// Lock-transition commands handled directly by the period lock adapter.
 pub fn lock_ability(key: &str) -> Option<&'static str> {
     match key {
@@ -129,7 +137,6 @@ pub fn routing_ability(key: &str) -> Option<&'static str> {
         "ledger.period.pin_policy"
         | "ledger.period.record_fiscal_tax_state"
         | "ledger.period.post_late_document"
-        | LATE_DOC_POST_BY_DECISION_CMD
         | "ledger.period.link_amended_snapshot"
         | "ledger.vat.record_buyer_consent"
         | "ledger.vat.post_ukd_adjustment"
@@ -145,6 +152,7 @@ pub fn ability(key: &str) -> Option<&'static str> {
     lock_ability(key)
         .or_else(|| routing_ability(key))
         .or_else(|| date_decision_ability(key))
+        .or_else(|| late_posting_by_decision_ability(key))
 }
 
 /// Dispatch a statutory routing, VAT adjustment, or cost-adjustment command in the active TX.
@@ -193,6 +201,11 @@ pub async fn dispatch_routing<R: PeriodRoutingRepository>(
             let r = post_cost_adjustment(repo, parse(payload)?, now_ms).await?;
             Ok(Some(jcs(&r)?))
         }
+        LATE_DOC_POST_BY_DECISION_CMD => Err(ProblemDetails::from_code(
+            "aifina.ledger.decision_dispatch_required",
+            "decision-bound late posting requires dispatch_late_posting_by_decision",
+        )
+        .with_status(400)),
         _ => Ok(None),
     }
 }

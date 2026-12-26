@@ -19,7 +19,8 @@ use aifina_core::{
     SessionId, TenantCtx, TenantId, WireMoney,
 };
 use aifina_ledger::adapters::periods::{
-    ability, authorize_late_posting, dispatch_late_posting_by_decision,
+    ability, authorize_late_posting, dispatch_late_posting_by_decision, dispatch_routing,
+    late_posting_by_decision_ability, routing_ability,
 };
 use aifina_ledger::application::periods::late_posting_by_decision::{
     LateDocumentPostingOutcome, PostLateDocumentByDecisionCommand,
@@ -675,6 +676,20 @@ fn z162_authorized_december_posting_replay_duplicate_refusal_and_period_change()
         ))
         .expect_err("cross-org caller must be refused");
         assert_eq!(cross_org_err.problem.status, 403);
+
+        let mut scoped_dir_ctx = ctx.clone();
+        scoped_dir_ctx.visible_direction_ids = "dir_01".to_owned();
+        assert!(authorize_late_posting(&scoped_dir_ctx, true).is_err());
+        let scoped_dir_err = block_on(post_late_document_with_decision(
+            &mut repo,
+            &scoped_dir_ctx,
+            full_perms(),
+            "p7",
+            post_cmd.clone(),
+            NOW_MS + 100,
+        ))
+        .expect_err("truncated visible_direction_ids must be refused");
+        assert_eq!(scoped_dir_err.problem.status, 403);
         assert_eq!(repo.committed_groups.len(), 0);
 
         // 3. Authorized human posts via adapter dispatch (JCS wire boundary).
@@ -705,6 +720,22 @@ fn z162_authorized_december_posting_replay_duplicate_refusal_and_period_change()
         assert!(!r1.replayed_without_new_posting);
         assert_eq!(repo.committed_groups.len(), 1);
         assert_eq!(repo.rsbu_revenue_for_month("2026-12"), shift_revenue);
+        // Verify ZERO silent date shift on AdmitOriginalPeriod: both RSBU and MGMT stay on 2026-12-30.
+        let committed_group = &repo.committed_groups[0];
+        assert_eq!(committed_group.posting.occurred_on, d("2026-12-30"));
+        assert_eq!(committed_group.posting.entries.len(), 2);
+        for entry in &committed_group.posting.entries {
+            let eff_date = entry
+                .occurred_on
+                .unwrap_or(committed_group.posting.occurred_on);
+            assert_eq!(
+                eff_date,
+                d("2026-12-30"),
+                "book {:?} must not silently shift out of 2026-12-30 on AdmitOriginalPeriod",
+                entry.book_code
+            );
+        }
+        assert_eq!(repo.rsbu_entries_in_month("2027-01"), 0);
 
         // Recalculation C2 -> M2 = M1 + shift_revenue, delta = shift_revenue linked to S.
         let m2_revenue = base_m1_revenue + repo.rsbu_revenue_for_month("2026-12");
@@ -769,6 +800,73 @@ fn z162_authorized_december_posting_replay_duplicate_refusal_and_period_change()
         assert!(dup_err.handoff.is_some());
         assert_eq!(repo.committed_groups.len(), 1);
         assert_eq!(repo.rsbu_revenue_for_month("2026-12"), shift_revenue);
+
+        // 6b. Attempting to bypass RSBU dedup via book_code = Mgmt or Shared is refused (422), 0 new groups.
+        for non_rsbu_book in [BookScope::Mgmt, BookScope::Shared] {
+            let mut wrong_book_cmd = build_post_cmd(
+                &format!("POST-S-{shift_revenue}-book-{non_rsbu_book:?}"),
+                &d1,
+                "recheck-book",
+            );
+            wrong_book_cmd.decision_cmd.book_code = non_rsbu_book;
+            let book_err = block_on(post_late_document_with_decision(
+                &mut repo,
+                &ctx,
+                full_perms(),
+                "p7",
+                wrong_book_cmd,
+                NOW_MS + 410,
+            ))
+            .expect_err("non-RSBU book_code must be rejected with 422");
+            assert_eq!(book_err.problem.status, 422);
+            assert_eq!(book_err.problem.code, "aifina.validation.invalid_payload");
+        }
+        assert_eq!(repo.committed_groups.len(), 1);
+        assert_eq!(repo.rsbu_revenue_for_month("2026-12"), shift_revenue);
+
+        // 6c. If MGMT 2026-12 is HardClosed while RSBU is SoftClosed, AdmitOriginalPeriod refuses (409)
+        //     instead of silently shifting MGMT into January.
+        let doc_mgmt_hard = DocumentId::generate();
+        let d1_mgmt_hard = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                intent_key: format!("D1-MGMT-HARD-{shift_revenue}"),
+                document_id: doc_mgmt_hard,
+                external_part_key: format!("shift-S-mgmt-hard-{shift_revenue}"),
+                ..d1_cmd.clone()
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::SoftClosed,
+            2,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS + 420,
+        )
+        .expect("D1 for mgmt-hard recorded")
+        .receipt()
+        .clone();
+        repo.store_decision(d1_mgmt_hard.clone());
+        repo.set_book_state(BookScope::Mgmt, "2026-12", PeriodLockState::HardClosed, 3);
+        let mgmt_hard_err = block_on(post_late_document_with_decision(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            "p7",
+            build_post_cmd(
+                &format!("POST-MGMT-HARD-{shift_revenue}"),
+                &d1_mgmt_hard,
+                "recheck-mh",
+            ),
+            NOW_MS + 430,
+        ))
+        .expect_err("HardClosed MGMT must refuse AdmitOriginalPeriod without silent shift");
+        assert_eq!(mgmt_hard_err.problem.status, 409);
+        assert_eq!(mgmt_hard_err.problem.code, "aifina.ledger.period_closed");
+        assert_eq!(repo.committed_groups.len(), 1);
+        repo.set_book_state(BookScope::Mgmt, "2026-12", PeriodLockState::SoftClosed, 2);
 
         // 7. Read group by external_part_key returns the exact original posting group.
         let read_back = block_on(read_late_posting_by_external_part(
@@ -837,488 +935,716 @@ fn z162_authorized_december_posting_replay_duplicate_refusal_and_period_change()
 
 #[test]
 fn z163_hard_close_bfo_seal_two_actor_reopen_and_january_redirect_posting() {
-    let org = OrgId::generate();
-    let chief = ActorId::generate();
-    let owner = ActorId::generate();
-    let chief_ctx = ctx_for(
-        org.clone(),
-        chief.clone(),
-        "chief_accountant",
-        ActorKind::Human,
-    );
-    let owner_ctx = ctx_for(org.clone(), owner.clone(), "owner", ActorKind::Human);
-    let doc_id = DocumentId::generate();
+    for shift_revenue in [124_000_i64, 215_000_i64] {
+        let org = OrgId::generate();
+        let chief = ActorId::generate();
+        let owner = ActorId::generate();
+        let chief_ctx = ctx_for(
+            org.clone(),
+            chief.clone(),
+            "chief_accountant",
+            ActorKind::Human,
+        );
+        let owner_ctx = ctx_for(org.clone(), owner.clone(), "owner", ActorKind::Human);
+        let doc_id = DocumentId::generate();
 
-    // 1. HardClosed on year boundary (Dec 2026 -> Jan 2027): unreopened RedirectOpenPeriod
-    //    fails closed with 0 entries written.
-    let mut hard_repo = InMemoryLateDecisionRepo::with_states(&[
-        (
-            (BookScope::Rsbu, "2026-12"),
-            (PeriodLockState::HardClosed, 3),
-        ),
-        (
-            (BookScope::Mgmt, "2026-12"),
-            (PeriodLockState::HardClosed, 3),
-        ),
-        ((BookScope::Rsbu, "2027-01"), (PeriodLockState::Open, 1)),
-        ((BookScope::Mgmt, "2027-01"), (PeriodLockState::Open, 1)),
-    ]);
+        // 1. HardClosed on year boundary (Dec 2026 -> Jan 2027): unreopened RedirectOpenPeriod
+        //    fails closed with 0 entries written.
+        let mut hard_repo = InMemoryLateDecisionRepo::with_states(&[
+            (
+                (BookScope::Rsbu, "2026-12"),
+                (PeriodLockState::HardClosed, 3),
+            ),
+            (
+                (BookScope::Mgmt, "2026-12"),
+                (PeriodLockState::HardClosed, 3),
+            ),
+            ((BookScope::Rsbu, "2027-01"), (PeriodLockState::Open, 1)),
+            ((BookScope::Mgmt, "2027-01"), (PeriodLockState::Open, 1)),
+        ]);
 
-    let hard_d1_err = evaluate_date_decision(
-        &LateDocumentDateDecisionCommand {
-            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
-            intent_key: "D1-hard-jan".to_owned(),
-            org_id: org.as_str().to_owned(),
-            actor_id: chief.as_str().to_owned(),
-            book_code: BookScope::Rsbu,
-            document_id: doc_id.clone(),
-            external_part_key: "shift-S-hard".to_owned(),
-            economic_date: d("2026-12-30"),
-            received_on: d("2027-01-03"),
-            selected_date: d("2027-01-03"),
-            policy_version: "p7".to_owned(),
-            reason: "Attempt year-boundary redirect on HardClosed".to_owned(),
-            expected_period_epoch: 3,
-            expected_document_version: "v1".to_owned(),
-            amount: wire_rub(-124_000),
-            resolution: LateDateResolution::RedirectOpenPeriod,
-            reopen_approval_id: None,
-        },
-        org.as_str(),
-        chief.as_str(),
-        full_perms(),
-        "p7",
-        PeriodLockState::HardClosed,
-        3,
-        d("2027-01-03"),
-        None,
-        None,
-        NOW_MS,
-    )
-    .expect_err("HardClosed year-boundary redirect must be refused at D1");
-    assert_eq!(hard_d1_err.problem.status, 409);
-    assert_eq!(
-        hard_d1_err.problem.code,
-        "aifina.ledger.invalid_date_decision"
-    );
-    assert_eq!(
-        hard_d1_err.handoff.expect("handoff").period_state_unchanged,
-        PeriodLockState::HardClosed
-    );
-
-    // Defense-in-depth: even if a D1 RedirectOpenPeriod receipt was recorded while SoftClosed,
-    // posting it after period transitions to HardClosed epoch 3 is refused with 0 entries written.
-    let mut d1_redirect_hard = evaluate_date_decision(
-        &LateDocumentDateDecisionCommand {
-            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
-            intent_key: "D1-hard-jan-pre".to_owned(),
-            org_id: org.as_str().to_owned(),
-            actor_id: chief.as_str().to_owned(),
-            book_code: BookScope::Rsbu,
-            document_id: doc_id.clone(),
-            external_part_key: "shift-S-hard".to_owned(),
-            economic_date: d("2026-12-30"),
-            received_on: d("2027-01-03"),
-            selected_date: d("2027-01-03"),
-            policy_version: "p7".to_owned(),
-            reason: "Recorded while SoftClosed before HardClosed".to_owned(),
-            expected_period_epoch: 2,
-            expected_document_version: "v1".to_owned(),
-            amount: wire_rub(-124_000),
-            resolution: LateDateResolution::RedirectOpenPeriod,
-            reopen_approval_id: None,
-        },
-        org.as_str(),
-        chief.as_str(),
-        full_perms(),
-        "p7",
-        PeriodLockState::SoftClosed,
-        2,
-        d("2027-01-03"),
-        None,
-        None,
-        NOW_MS,
-    )
-    .expect("SoftClosed D1 recorded")
-    .receipt()
-    .clone();
-    d1_redirect_hard.bound_period_epoch = 3;
-    d1_redirect_hard.period_state_at_decision = PeriodLockState::HardClosed;
-    hard_repo.store_decision(d1_redirect_hard.clone());
-
-    let hard_year_boundary_err = block_on(post_late_document_with_decision(
-        &mut hard_repo,
-        &chief_ctx,
-        full_perms(),
-        "p7",
-        build_post_cmd("POST-hard-jan", &d1_redirect_hard, "recheck-hard"),
-        NOW_MS + 100,
-    ))
-    .expect_err("HardClosed year-boundary redirect without reopen must be refused");
-    assert_eq!(hard_year_boundary_err.problem.status, 409);
-    assert_eq!(
-        hard_year_boundary_err.problem.code,
-        "aifina.ledger.invalid_date_decision"
-    );
-    assert_eq!(hard_repo.committed_groups.len(), 0);
-    assert_eq!(hard_repo.rsbu_entries_in_month("2026-12"), 0);
-
-    // 2. BfoApprovedSealed excludes reopening and original-period admission.
-    let bfo_err = PeriodLockStateMachine::transition(
-        PeriodLockState::BfoApprovedSealed,
-        4,
-        4,
-        PeriodTransition::Reopen {
-            approved: true,
-            year_sealed: true,
-        },
-    )
-    .expect_err("BfoApprovedSealed must exclude reopen");
-    assert_eq!(bfo_err.status, 409);
-
-    // 3. Two-actor reopen: same actor refused, stale epoch refused, valid second actor -> SoftClosed epoch 4.
-    let same_actor = LockCommand {
-        book_code: BookScope::Rsbu,
-        period_date: d("2026-12-30"),
-        expected_epoch: 3,
-        reason: "Self reopen attempt".to_owned(),
-        requester_id: Some(chief.clone()),
-        approval_id: None,
-    };
-    assert!(
-        same_actor
-            .validate("ledger.period.approve_reopen", &chief_ctx)
-            .is_err()
-    );
-
-    let second_actor = LockCommand {
-        requester_id: Some(chief.clone()),
-        ..same_actor
-    };
-    second_actor
-        .validate("ledger.period.approve_reopen", &owner_ctx)
-        .expect("second actor approved");
-    assert!(
-        PeriodLockStateMachine::transition(
+        let hard_d1_err = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-hard-jan-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_id.clone(),
+                external_part_key: format!("shift-S-hard-{shift_revenue}"),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2027-01-03"),
+                policy_version: "p7".to_owned(),
+                reason: "Attempt year-boundary redirect on HardClosed".to_owned(),
+                expected_period_epoch: 3,
+                expected_document_version: "v1".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::RedirectOpenPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
             PeriodLockState::HardClosed,
             3,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS,
+        )
+        .expect_err("HardClosed year-boundary redirect must be refused at D1");
+        assert_eq!(hard_d1_err.problem.status, 409);
+        assert_eq!(
+            hard_d1_err.problem.code,
+            "aifina.ledger.invalid_date_decision"
+        );
+        assert_eq!(
+            hard_d1_err.handoff.expect("handoff").period_state_unchanged,
+            PeriodLockState::HardClosed
+        );
+
+        // Defense-in-depth: even if a D1 RedirectOpenPeriod receipt was recorded while SoftClosed,
+        // posting it after period transitions to HardClosed epoch 3 is refused with 0 entries written.
+        let mut d1_redirect_hard = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-hard-jan-pre-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_id.clone(),
+                external_part_key: format!("shift-S-hard-{shift_revenue}"),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2027-01-03"),
+                policy_version: "p7".to_owned(),
+                reason: "Recorded while SoftClosed before HardClosed".to_owned(),
+                expected_period_epoch: 2,
+                expected_document_version: "v1".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::RedirectOpenPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::SoftClosed,
             2,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS,
+        )
+        .expect("SoftClosed D1 recorded")
+        .receipt()
+        .clone();
+        d1_redirect_hard.bound_period_epoch = 3;
+        d1_redirect_hard.period_state_at_decision = PeriodLockState::HardClosed;
+        hard_repo.store_decision(d1_redirect_hard.clone());
+
+        let hard_year_boundary_err = block_on(post_late_document_with_decision(
+            &mut hard_repo,
+            &chief_ctx,
+            full_perms(),
+            "p7",
+            build_post_cmd(
+                &format!("POST-hard-jan-{shift_revenue}"),
+                &d1_redirect_hard,
+                "recheck-hard",
+            ),
+            NOW_MS + 100,
+        ))
+        .expect_err("HardClosed year-boundary redirect without reopen must be refused");
+        assert_eq!(hard_year_boundary_err.problem.status, 409);
+        assert_eq!(
+            hard_year_boundary_err.problem.code,
+            "aifina.ledger.invalid_date_decision"
+        );
+        assert_eq!(hard_repo.committed_groups.len(), 0);
+        assert_eq!(hard_repo.rsbu_entries_in_month("2026-12"), 0);
+
+        // 2. BfoApprovedSealed excludes reopening and original-period / same-year posting,
+        //    while allowing explicit next-year RedirectOpenPeriod through post_late_document_with_decision.
+        let bfo_err = PeriodLockStateMachine::transition(
+            PeriodLockState::BfoApprovedSealed,
+            4,
+            4,
             PeriodTransition::Reopen {
                 approved: true,
-                year_sealed: false
-            }
+                year_sealed: true,
+            },
         )
-        .is_err()
-    );
-    let (reopened_state, reopened_epoch) = PeriodLockStateMachine::transition(
-        PeriodLockState::HardClosed,
-        3,
-        3,
-        PeriodTransition::Reopen {
-            approved: true,
-            year_sealed: false,
-        },
-    )
-    .expect("valid reopen");
-    assert_eq!(
-        (reopened_state, reopened_epoch),
-        (PeriodLockState::SoftClosed, 4)
-    );
-    hard_repo.set_book_state(BookScope::Rsbu, "2026-12", reopened_state, reopened_epoch);
+        .expect_err("BfoApprovedSealed must exclude reopen");
+        assert_eq!(bfo_err.status, 409);
 
-    // 4. On reopened SoftClosed copy (epoch 4), explicit RedirectOpenPeriod to 2027-01-03 posts
-    //    strictly in January and leaves December completely untouched (0 entries in 2026-12).
-    let d1_jan_soft = evaluate_date_decision(
-        &LateDocumentDateDecisionCommand {
-            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
-            intent_key: "D1-soft-jan".to_owned(),
-            org_id: org.as_str().to_owned(),
-            actor_id: chief.as_str().to_owned(),
+        let mut bfo_repo = InMemoryLateDecisionRepo::with_states(&[
+            (
+                (BookScope::Rsbu, "2026-12"),
+                (PeriodLockState::BfoApprovedSealed, 4),
+            ),
+            (
+                (BookScope::Mgmt, "2026-12"),
+                (PeriodLockState::BfoApprovedSealed, 4),
+            ),
+            ((BookScope::Rsbu, "2027-01"), (PeriodLockState::Open, 1)),
+            ((BookScope::Mgmt, "2027-01"), (PeriodLockState::Open, 1)),
+        ]);
+
+        // 2a. Attempt AdmitOriginalPeriod into BfoApprovedSealed via post_late_document_with_decision -> 409.
+        let mut d1_bfo_orig = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-bfo-orig-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_id.clone(),
+                external_part_key: format!("shift-S-bfo-orig-{shift_revenue}"),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2026-12-30"),
+                policy_version: "p7".to_owned(),
+                reason: "Pre-seal admit attempt".to_owned(),
+                expected_period_epoch: 2,
+                expected_document_version: "v1".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::AdmitOriginalPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::SoftClosed,
+            2,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS + 110,
+        )
+        .expect("pre-seal D1 recorded")
+        .receipt()
+        .clone();
+        d1_bfo_orig.bound_period_epoch = 4;
+        d1_bfo_orig.period_state_at_decision = PeriodLockState::BfoApprovedSealed;
+        bfo_repo.store_decision(d1_bfo_orig.clone());
+
+        let bfo_orig_err = block_on(post_late_document_with_decision(
+            &mut bfo_repo,
+            &chief_ctx,
+            full_perms(),
+            "p7",
+            build_post_cmd(
+                &format!("POST-bfo-orig-{shift_revenue}"),
+                &d1_bfo_orig,
+                "recheck-bfo-orig",
+            ),
+            NOW_MS + 120,
+        ))
+        .expect_err("AdmitOriginalPeriod on BfoApprovedSealed must be refused");
+        assert_eq!(bfo_orig_err.problem.status, 409);
+        assert_eq!(
+            bfo_orig_err.problem.code,
+            "aifina.ledger.sealed_bfo_immutable"
+        );
+        assert_eq!(bfo_repo.committed_groups.len(), 0);
+        assert_eq!(bfo_repo.rsbu_entries_in_month("2026-12"), 0);
+
+        // 2b. Explicit next-year RedirectOpenPeriod on BfoApprovedSealed posts in 2027-01, leaving 2026-12 untouched.
+        let d1_bfo_next_year = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-bfo-next-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_id.clone(),
+                external_part_key: format!("shift-S-bfo-next-{shift_revenue}"),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2027-01-03"),
+                policy_version: "p7".to_owned(),
+                reason: "Explicit next-year PBU 22 route after BFO seal".to_owned(),
+                expected_period_epoch: 4,
+                expected_document_version: "v1".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::RedirectOpenPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::BfoApprovedSealed,
+            4,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS + 130,
+        )
+        .expect("next-year redirect on BfoApprovedSealed recorded")
+        .receipt()
+        .clone();
+        bfo_repo.store_decision(d1_bfo_next_year.clone());
+
+        let bfo_next_posted = block_on(post_late_document_with_decision(
+            &mut bfo_repo,
+            &chief_ctx,
+            full_perms(),
+            "p7",
+            build_post_cmd(
+                &format!("POST-bfo-next-{shift_revenue}"),
+                &d1_bfo_next_year,
+                "recheck-bfo-next",
+            ),
+            NOW_MS + 140,
+        ))
+        .expect("explicit next-year redirect after BfoApprovedSealed posts");
+        assert_eq!(bfo_next_posted.receipt().occurred_on, d("2027-01-03"));
+        assert_eq!(bfo_next_posted.receipt().target_period, "2027-01");
+        assert_eq!(
+            bfo_next_posted.receipt().origin,
+            CorrectionOrigin::ProfitAndLoss
+        );
+        assert_eq!(
+            bfo_next_posted.receipt().recon_bridge_code,
+            ReconBridgeCode::TimingAccrualDiff
+        );
+        assert_eq!(
+            bfo_next_posted.receipt().net_amount,
+            wire_rub(-shift_revenue)
+        );
+        assert_eq!(bfo_repo.rsbu_entries_in_month("2026-12"), 0);
+        assert_eq!(bfo_repo.rsbu_entries_in_month("2027-01"), 1);
+
+        // 3. Two-actor reopen: same actor refused, stale epoch refused, valid second actor -> SoftClosed epoch 4.
+        let same_actor = LockCommand {
             book_code: BookScope::Rsbu,
-            document_id: doc_id,
-            external_part_key: "shift-S-jan-copy".to_owned(),
-            economic_date: d("2026-12-30"),
-            received_on: d("2027-01-03"),
-            selected_date: d("2027-01-03"),
-            policy_version: "p7".to_owned(),
-            reason: "Explicit methodologist route to open January period".to_owned(),
-            expected_period_epoch: 4,
-            expected_document_version: "v1".to_owned(),
-            amount: wire_rub(-124_000),
-            resolution: LateDateResolution::RedirectOpenPeriod,
-            reopen_approval_id: None,
-        },
-        org.as_str(),
-        chief.as_str(),
-        full_perms(),
-        "p7",
-        PeriodLockState::SoftClosed,
-        4,
-        d("2027-01-03"),
-        None,
-        None,
-        NOW_MS + 200,
-    )
-    .expect("D1 redirect in SoftClosed recorded")
-    .receipt()
-    .clone();
-    hard_repo.store_decision(d1_jan_soft.clone());
+            period_date: d("2026-12-30"),
+            expected_epoch: 3,
+            reason: "Self reopen attempt".to_owned(),
+            requester_id: Some(chief.clone()),
+            approval_id: None,
+        };
+        assert!(
+            same_actor
+                .validate("ledger.period.approve_reopen", &chief_ctx)
+                .is_err()
+        );
 
-    let jan_posted = block_on(post_late_document_with_decision(
-        &mut hard_repo,
-        &chief_ctx,
-        full_perms(),
-        "p7",
-        build_post_cmd("POST-soft-jan", &d1_jan_soft, "recheck-jan"),
-        NOW_MS + 300,
-    ))
-    .expect("explicit January redirect posts");
-    assert_eq!(jan_posted.receipt().occurred_on, d("2027-01-03"));
-    assert_eq!(jan_posted.receipt().target_period, "2027-01");
-    assert_eq!(
-        jan_posted.receipt().recon_bridge_code,
-        ReconBridgeCode::TimingAccrualDiff
-    );
-    assert_eq!(hard_repo.rsbu_entries_in_month("2026-12"), 0);
-    assert_eq!(hard_repo.rsbu_entries_in_month("2027-01"), 1);
-    assert_eq!(hard_repo.rsbu_revenue_for_month("2027-01"), 124_000);
+        let second_actor = LockCommand {
+            requester_id: Some(chief.clone()),
+            ..same_actor
+        };
+        second_actor
+            .validate("ledger.period.approve_reopen", &owner_ctx)
+            .expect("second actor approved");
+        assert!(
+            PeriodLockStateMachine::transition(
+                PeriodLockState::HardClosed,
+                3,
+                2,
+                PeriodTransition::Reopen {
+                    approved: true,
+                    year_sealed: false
+                }
+            )
+            .is_err()
+        );
+        let (reopened_state, reopened_epoch) = PeriodLockStateMachine::transition(
+            PeriodLockState::HardClosed,
+            3,
+            3,
+            PeriodTransition::Reopen {
+                approved: true,
+                year_sealed: false,
+            },
+        )
+        .expect("valid reopen");
+        assert_eq!(
+            (reopened_state, reopened_epoch),
+            (PeriodLockState::SoftClosed, 4)
+        );
+        hard_repo.set_book_state(BookScope::Rsbu, "2026-12", reopened_state, reopened_epoch);
+
+        // 4. On reopened SoftClosed copy (epoch 4), explicit RedirectOpenPeriod to 2027-01-03 posts
+        //    strictly in January and leaves December completely untouched (0 entries in 2026-12).
+        let d1_jan_soft = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-soft-jan-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_id,
+                external_part_key: format!("shift-S-jan-copy-{shift_revenue}"),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2027-01-03"),
+                policy_version: "p7".to_owned(),
+                reason: "Explicit methodologist route to open January period".to_owned(),
+                expected_period_epoch: 4,
+                expected_document_version: "v1".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::RedirectOpenPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::SoftClosed,
+            4,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS + 200,
+        )
+        .expect("D1 redirect in SoftClosed recorded")
+        .receipt()
+        .clone();
+        hard_repo.store_decision(d1_jan_soft.clone());
+
+        let jan_posted = block_on(post_late_document_with_decision(
+            &mut hard_repo,
+            &chief_ctx,
+            full_perms(),
+            "p7",
+            build_post_cmd(
+                &format!("POST-soft-jan-{shift_revenue}"),
+                &d1_jan_soft,
+                "recheck-jan",
+            ),
+            NOW_MS + 300,
+        ))
+        .expect("explicit January redirect posts");
+        assert_eq!(jan_posted.receipt().occurred_on, d("2027-01-03"));
+        assert_eq!(jan_posted.receipt().target_period, "2027-01");
+        assert_eq!(
+            jan_posted.receipt().recon_bridge_code,
+            ReconBridgeCode::TimingAccrualDiff
+        );
+        assert_eq!(hard_repo.rsbu_entries_in_month("2026-12"), 0);
+        assert_eq!(hard_repo.rsbu_entries_in_month("2027-01"), 1);
+        assert_eq!(hard_repo.rsbu_revenue_for_month("2027-01"), shift_revenue);
+    }
 }
 
 #[test]
 fn z166_deferred_edit_revocation_reread_and_rollback_without_storno() {
-    let org = OrgId::generate();
-    let chief = ActorId::generate();
-    let ctx = ctx_for(
-        org.clone(),
-        chief.clone(),
-        "chief_accountant",
-        ActorKind::Human,
+    for shift_revenue in [124_000_i64, 215_000_i64] {
+        let org = OrgId::generate();
+        let chief = ActorId::generate();
+        let ctx = ctx_for(
+            org.clone(),
+            chief.clone(),
+            "chief_accountant",
+            ActorKind::Human,
+        );
+        let doc_id = DocumentId::generate();
+        let part_key = format!("device2-shift-S-{shift_revenue}");
+
+        let mut repo = InMemoryLateDecisionRepo::with_states(&[
+            (
+                (BookScope::Rsbu, "2026-12"),
+                (PeriodLockState::SoftClosed, 2),
+            ),
+            (
+                (BookScope::Mgmt, "2026-12"),
+                (PeriodLockState::SoftClosed, 2),
+            ),
+            ((BookScope::Rsbu, "2027-01"), (PeriodLockState::Open, 1)),
+            ((BookScope::Mgmt, "2027-01"), (PeriodLockState::Open, 1)),
+        ]);
+
+        // Before D1/posting: comparison shows local-v2 vs confirmed-v1, 0 storno.
+        let cmp_before = lookup_decision_for_comparison(
+            org.as_str(),
+            full_perms(),
+            org.as_str(),
+            &doc_id,
+            &part_key,
+            "local-v2",
+            "confirmed-v1",
+            None,
+            PeriodLockState::SoftClosed,
+        )
+        .expect("comparison available");
+        assert_eq!(cmp_before.local_version, "local-v2");
+        assert_eq!(cmp_before.confirmed_version, "confirmed-v1");
+        assert_eq!(cmp_before.allowed_next_action, "submit_date_decision");
+        assert_eq!(repo.reversal_count(), 0);
+
+        // Record D1 and post once.
+        let d1 = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-device2-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_id.clone(),
+                external_part_key: part_key.clone(),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2026-12-30"),
+                policy_version: "p7".to_owned(),
+                reason: "Deferred edit reconciled after restart".to_owned(),
+                expected_period_epoch: 2,
+                expected_document_version: "local-v2".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::AdmitOriginalPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::SoftClosed,
+            2,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS,
+        )
+        .expect("D1 recorded")
+        .receipt()
+        .clone();
+        repo.store_decision(d1.clone());
+
+        let post_cmd = build_post_cmd(
+            &format!("POST-device2-{shift_revenue}-1"),
+            &d1,
+            "recheck-device2",
+        );
+        let first_post = block_on(post_late_document_with_decision(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            "p7",
+            post_cmd.clone(),
+            NOW_MS + 100,
+        ))
+        .expect("initial posting succeeds");
+        assert_eq!(repo.committed_groups.len(), 1);
+        assert_eq!(repo.reversal_count(), 0);
+
+        // Revoke source access -> comparison, external-part reread, AND intent-key replay all close with 403.
+        let revoked_read = LateDateDecisionPermissions::from_abilities(&[
+            "ledger.period.decide_date",
+            "ledger.entry.post",
+        ]);
+        let cmp_err = lookup_decision_for_comparison(
+            org.as_str(),
+            revoked_read,
+            org.as_str(),
+            &doc_id,
+            &part_key,
+            "local-v2",
+            "confirmed-v1",
+            Some(&d1),
+            PeriodLockState::SoftClosed,
+        )
+        .expect_err("revoked source access must close comparison");
+        assert_eq!(cmp_err.status, 403);
+
+        let read_err = block_on(read_late_posting_by_external_part(
+            &mut repo,
+            &ctx,
+            revoked_read,
+            org.as_str(),
+            BookScope::Rsbu,
+            &part_key,
+        ))
+        .expect_err("revoked source access must close posting group details");
+        assert_eq!(read_err.status, 403);
+        assert_eq!(read_err.code, "aifina.ledger.source_access_revoked");
+
+        let replay_revoked_err = block_on(post_late_document_with_decision(
+            &mut repo,
+            &ctx,
+            revoked_read,
+            "p7",
+            post_cmd.clone(),
+            NOW_MS + 150,
+        ))
+        .expect_err("revoked source access must block receipt replay leak");
+        assert_eq!(replay_revoked_err.problem.status, 403);
+        assert_eq!(
+            replay_revoked_err.problem.code,
+            "aifina.ledger.source_access_revoked"
+        );
+        assert_eq!(repo.committed_groups.len(), 1);
+
+        // Restore source access -> reread and replay verify receipt without re-executing posting.
+        let reread = block_on(read_late_posting_by_external_part(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            org.as_str(),
+            BookScope::Rsbu,
+            &part_key,
+        ))
+        .expect("restored access can reread")
+        .expect("receipt present");
+        assert_eq!(
+            reread.posting_group_id,
+            first_post.receipt().posting_group_id
+        );
+
+        let replayed = block_on(post_late_document_with_decision(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            "p7",
+            post_cmd,
+            NOW_MS + 200,
+        ))
+        .expect("replay after restore returns stored receipt");
+        assert!(replayed.receipt().replayed_without_new_posting);
+        assert_eq!(repo.committed_groups.len(), 1);
+        assert_eq!(repo.reversal_count(), 0);
+
+        // Rollback check: stop a subsequent posting when policy changes (p7 -> p8), verify original
+        // document remains intact and ZERO automatic storno entries are added.
+        let doc_rollback = DocumentId::generate();
+        let d1_rb = evaluate_date_decision(
+            &LateDocumentDateDecisionCommand {
+                schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
+                intent_key: format!("D1-rollback-{shift_revenue}"),
+                org_id: org.as_str().to_owned(),
+                actor_id: chief.as_str().to_owned(),
+                book_code: BookScope::Rsbu,
+                document_id: doc_rollback,
+                external_part_key: format!("device2-shift-rollback-{shift_revenue}"),
+                economic_date: d("2026-12-30"),
+                received_on: d("2027-01-03"),
+                selected_date: d("2026-12-30"),
+                policy_version: "p7".to_owned(),
+                reason: "Will be halted by policy p8".to_owned(),
+                expected_period_epoch: 2,
+                expected_document_version: "local-v3".to_owned(),
+                amount: wire_rub(-shift_revenue),
+                resolution: LateDateResolution::AdmitOriginalPeriod,
+                reopen_approval_id: None,
+            },
+            org.as_str(),
+            chief.as_str(),
+            full_perms(),
+            "p7",
+            PeriodLockState::SoftClosed,
+            2,
+            d("2027-01-03"),
+            None,
+            None,
+            NOW_MS + 250,
+        )
+        .expect("D1 recorded")
+        .receipt()
+        .clone();
+        repo.store_decision(d1_rb.clone());
+
+        let halted = block_on(post_late_document_with_decision(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            "p8",
+            build_post_cmd(
+                &format!("POST-rollback-{shift_revenue}"),
+                &d1_rb,
+                "recheck-rb",
+            ),
+            NOW_MS + 300,
+        ))
+        .expect_err("policy drift p7->p8 must halt posting");
+        assert_eq!(halted.problem.status, 409);
+        assert_eq!(halted.problem.code, "aifina.ledger.policy_version_drift");
+        assert_eq!(
+            halted.handoff.expect("handoff").period_state_unchanged,
+            PeriodLockState::SoftClosed
+        );
+        assert_eq!(repo.committed_groups.len(), 1);
+        assert_eq!(repo.reversal_count(), 0);
+
+        // Original document S is still intact on reread.
+        let still_intact = block_on(read_late_posting_by_external_part(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            org.as_str(),
+            BookScope::Rsbu,
+            &part_key,
+        ))
+        .expect("original reread")
+        .expect("original still present");
+        assert_eq!(
+            still_intact.posting_group_id,
+            first_post.receipt().posting_group_id
+        );
+        // Halted shift was never persisted.
+        let halted_absent = block_on(read_late_posting_by_external_part(
+            &mut repo,
+            &ctx,
+            full_perms(),
+            org.as_str(),
+            BookScope::Rsbu,
+            &format!("device2-shift-rollback-{shift_revenue}"),
+        ))
+        .expect("absent reread");
+        assert!(halted_absent.is_none());
+    }
+}
+
+#[test]
+fn routing_ability_dispatch_contract_has_no_silent_fallthrough() {
+    let mut repo = InMemoryLateDecisionRepo::default();
+
+    // LATE_DOC_POST_BY_DECISION_CMD is exposed via dedicated helper & combined ability(),
+    // NOT via routing_ability(), and dispatch_routing fails closed if invoked directly.
+    assert!(routing_ability(LATE_DOC_POST_BY_DECISION_CMD).is_none());
+    assert_eq!(
+        late_posting_by_decision_ability(LATE_DOC_POST_BY_DECISION_CMD),
+        Some("ledger.entry.post")
     );
-    let doc_id = DocumentId::generate();
-    let part_key = "device2-shift-S";
-
-    let mut repo = InMemoryLateDecisionRepo::with_states(&[
-        (
-            (BookScope::Rsbu, "2026-12"),
-            (PeriodLockState::SoftClosed, 2),
-        ),
-        (
-            (BookScope::Mgmt, "2026-12"),
-            (PeriodLockState::SoftClosed, 2),
-        ),
-        ((BookScope::Rsbu, "2027-01"), (PeriodLockState::Open, 1)),
-        ((BookScope::Mgmt, "2027-01"), (PeriodLockState::Open, 1)),
-    ]);
-
-    // Before D1/posting: comparison shows local-v2 vs confirmed-v1, 0 storno.
-    let cmp_before = lookup_decision_for_comparison(
-        org.as_str(),
-        full_perms(),
-        org.as_str(),
-        &doc_id,
-        part_key,
-        "local-v2",
-        "confirmed-v1",
-        None,
-        PeriodLockState::SoftClosed,
-    )
-    .expect("comparison available");
-    assert_eq!(cmp_before.local_version, "local-v2");
-    assert_eq!(cmp_before.confirmed_version, "confirmed-v1");
-    assert_eq!(cmp_before.allowed_next_action, "submit_date_decision");
-    assert_eq!(repo.reversal_count(), 0);
-
-    // Record D1 and post once.
-    let d1 = evaluate_date_decision(
-        &LateDocumentDateDecisionCommand {
-            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
-            intent_key: "D1-device2".to_owned(),
-            org_id: org.as_str().to_owned(),
-            actor_id: chief.as_str().to_owned(),
-            book_code: BookScope::Rsbu,
-            document_id: doc_id.clone(),
-            external_part_key: part_key.to_owned(),
-            economic_date: d("2026-12-30"),
-            received_on: d("2027-01-03"),
-            selected_date: d("2026-12-30"),
-            policy_version: "p7".to_owned(),
-            reason: "Deferred edit reconciled after restart".to_owned(),
-            expected_period_epoch: 2,
-            expected_document_version: "local-v2".to_owned(),
-            amount: wire_rub(-124_000),
-            resolution: LateDateResolution::AdmitOriginalPeriod,
-            reopen_approval_id: None,
-        },
-        org.as_str(),
-        chief.as_str(),
-        full_perms(),
-        "p7",
-        PeriodLockState::SoftClosed,
-        2,
-        d("2027-01-03"),
-        None,
-        None,
+    assert_eq!(
+        ability(LATE_DOC_POST_BY_DECISION_CMD),
+        Some("ledger.entry.post")
+    );
+    let direct_err = block_on(dispatch_routing(
+        &mut repo,
+        LATE_DOC_POST_BY_DECISION_CMD,
+        "{}",
         NOW_MS,
-    )
-    .expect("D1 recorded")
-    .receipt()
-    .clone();
-    repo.store_decision(d1.clone());
-
-    let post_cmd = build_post_cmd("POST-device2-1", &d1, "recheck-device2");
-    let first_post = block_on(post_late_document_with_decision(
-        &mut repo,
-        &ctx,
-        full_perms(),
-        "p7",
-        post_cmd.clone(),
-        NOW_MS + 100,
     ))
-    .expect("initial posting succeeds");
-    assert_eq!(repo.committed_groups.len(), 1);
-    assert_eq!(repo.reversal_count(), 0);
+    .expect_err("dispatch_routing must fail closed for LATE_DOC_POST_BY_DECISION_CMD");
+    assert_eq!(direct_err.status, 400);
+    assert_eq!(direct_err.code, "aifina.ledger.decision_dispatch_required");
 
-    // Revoke source access -> both comparison and external-part reread close details with 403.
-    let revoked_read = LateDateDecisionPermissions::from_abilities(&[
-        "ledger.period.decide_date",
-        "ledger.entry.post",
-    ]);
-    let cmp_err = lookup_decision_for_comparison(
-        org.as_str(),
-        revoked_read,
-        org.as_str(),
-        &doc_id,
-        part_key,
-        "local-v2",
-        "confirmed-v1",
-        Some(&d1),
-        PeriodLockState::SoftClosed,
-    )
-    .expect_err("revoked source access must close comparison");
-    assert_eq!(cmp_err.status, 403);
-
-    let read_err = block_on(read_late_posting_by_external_part(
-        &mut repo,
-        &ctx,
-        revoked_read,
-        org.as_str(),
-        BookScope::Rsbu,
-        part_key,
-    ))
-    .expect_err("revoked source access must close posting group details");
-    assert_eq!(read_err.status, 403);
-    assert_eq!(read_err.code, "aifina.ledger.source_access_revoked");
-
-    // Restore source access -> reread and replay verify receipt without re-executing posting.
-    let reread = block_on(read_late_posting_by_external_part(
-        &mut repo,
-        &ctx,
-        full_perms(),
-        org.as_str(),
-        BookScope::Rsbu,
-        part_key,
-    ))
-    .expect("restored access can reread")
-    .expect("receipt present");
-    assert_eq!(
-        reread.posting_group_id,
-        first_post.receipt().posting_group_id
-    );
-
-    let replayed = block_on(post_late_document_with_decision(
-        &mut repo,
-        &ctx,
-        full_perms(),
-        "p7",
-        post_cmd,
-        NOW_MS + 200,
-    ))
-    .expect("replay after restore returns stored receipt");
-    assert!(replayed.receipt().replayed_without_new_posting);
-    assert_eq!(repo.committed_groups.len(), 1);
-    assert_eq!(repo.reversal_count(), 0);
-
-    // Rollback check: stop a subsequent posting when policy changes (p7 -> p8), verify original
-    // document remains intact and ZERO automatic storno entries are added.
-    let doc_rollback = DocumentId::generate();
-    let d1_rb = evaluate_date_decision(
-        &LateDocumentDateDecisionCommand {
-            schema_version: LATE_DATE_DECISION_SCHEMA_V2.to_owned(),
-            intent_key: "D1-rollback".to_owned(),
-            org_id: org.as_str().to_owned(),
-            actor_id: chief.as_str().to_owned(),
-            book_code: BookScope::Rsbu,
-            document_id: doc_rollback,
-            external_part_key: "device2-shift-rollback".to_owned(),
-            economic_date: d("2026-12-30"),
-            received_on: d("2027-01-03"),
-            selected_date: d("2026-12-30"),
-            policy_version: "p7".to_owned(),
-            reason: "Will be halted by policy p8".to_owned(),
-            expected_period_epoch: 2,
-            expected_document_version: "local-v3".to_owned(),
-            amount: wire_rub(-124_000),
-            resolution: LateDateResolution::AdmitOriginalPeriod,
-            reopen_approval_id: None,
-        },
-        org.as_str(),
-        chief.as_str(),
-        full_perms(),
-        "p7",
-        PeriodLockState::SoftClosed,
-        2,
-        d("2027-01-03"),
-        None,
-        None,
-        NOW_MS + 250,
-    )
-    .expect("D1 recorded")
-    .receipt()
-    .clone();
-    repo.store_decision(d1_rb.clone());
-
-    let halted = block_on(post_late_document_with_decision(
-        &mut repo,
-        &ctx,
-        full_perms(),
-        "p8",
-        build_post_cmd("POST-rollback", &d1_rb, "recheck-rb"),
-        NOW_MS + 300,
-    ))
-    .expect_err("policy drift p7->p8 must halt posting");
-    assert_eq!(halted.problem.status, 409);
-    assert_eq!(halted.problem.code, "aifina.ledger.policy_version_drift");
-    assert_eq!(
-        halted.handoff.expect("handoff").period_state_unchanged,
-        PeriodLockState::SoftClosed
-    );
-    assert_eq!(repo.committed_groups.len(), 1);
-    assert_eq!(repo.reversal_count(), 0);
-
-    // Original document S is still intact on reread.
-    let still_intact = block_on(read_late_posting_by_external_part(
-        &mut repo,
-        &ctx,
-        full_perms(),
-        org.as_str(),
-        BookScope::Rsbu,
-        part_key,
-    ))
-    .expect("original reread")
-    .expect("original still present");
-    assert_eq!(
-        still_intact.posting_group_id,
-        first_post.receipt().posting_group_id
-    );
-    // Halted shift was never persisted.
-    let halted_absent = block_on(read_late_posting_by_external_part(
-        &mut repo,
-        &ctx,
-        full_perms(),
-        org.as_str(),
-        BookScope::Rsbu,
-        "device2-shift-rollback",
-    ))
-    .expect("absent reread");
-    assert!(halted_absent.is_none());
+    // Every command recognized by routing_ability() MUST be handled in dispatch_routing() (never Ok(None)).
+    let routing_keys = [
+        "ledger.period.pin_policy",
+        "ledger.period.record_fiscal_tax_state",
+        "ledger.period.post_late_document",
+        "ledger.period.link_amended_snapshot",
+        "ledger.vat.record_buyer_consent",
+        "ledger.vat.post_ukd_adjustment",
+        "ledger.vat.post_isf_correction",
+        "ledger.stock.record_lot_lineage",
+        "ledger.period.post_cost_adjustment",
+    ];
+    for key in routing_keys {
+        assert_eq!(
+            routing_ability(key),
+            Some("ledger.entry.post"),
+            "expected routing_ability for {key}"
+        );
+        let outcome = block_on(dispatch_routing(&mut repo, key, "{}", NOW_MS));
+        assert!(
+            !matches!(outcome, Ok(None)),
+            "dispatch_routing returned silent Ok(None) for routing_ability key {key}"
+        );
+    }
 }

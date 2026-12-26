@@ -115,18 +115,23 @@ pub async fn post_late_document<R: PeriodRoutingRepository>(
         rsbu_state,
     )?;
 
+    let mgmt_date = if mgmt_state == PeriodLockState::Open {
+        cmd.economic_date
+    } else {
+        cmd.first_open_date
+    };
+
     commit_routed_late_document(
         repo,
         &policy,
         route,
-        mgmt_state,
+        mgmt_date,
         RoutedLateDocInput {
             document_id: cmd.document_id,
             economic_date: cmd.economic_date,
             doc_signed_on: cmd.doc_signed_on,
             accepted_on: cmd.accepted_on,
             edo_received_on: cmd.edo_received_on,
-            first_open_date: cmd.first_open_date,
             net_amount: cmd.net_amount,
             vat_amount: vat,
             is_buyer: cmd.is_buyer,
@@ -143,7 +148,6 @@ pub(super) struct RoutedLateDocInput {
     pub doc_signed_on: BusinessDate,
     pub accepted_on: BusinessDate,
     pub edo_received_on: Option<BusinessDate>,
-    pub first_open_date: BusinessDate,
     pub net_amount: Money,
     pub vat_amount: Option<Money>,
     pub is_buyer: bool,
@@ -154,7 +158,7 @@ pub(super) async fn commit_routed_late_document<R: PeriodRoutingRepository>(
     repo: &mut R,
     policy: &PinnedStatutoryPolicy,
     route: BookRoute,
-    mgmt_state: PeriodLockState,
+    mgmt_date: BusinessDate,
     cmd: RoutedLateDocInput,
     now_ms: i64,
 ) -> Result<LateDocumentReceipt, ProblemDetails> {
@@ -241,11 +245,6 @@ pub(super) async fn commit_routed_late_document<R: PeriodRoutingRepository>(
         (CorrectionOrigin::Equity, false) => &policy.roles.equity_income_code,
     };
     let rsbu_date = route.occurred_on;
-    let mgmt_date = if mgmt_state == PeriodLockState::Open {
-        cmd.economic_date
-    } else {
-        cmd.first_open_date
-    };
     let rsbu_main_av = repo
         .resolve_account_version(BookScope::Rsbu, main_code, rsbu_date, now_ms)
         .await?;
