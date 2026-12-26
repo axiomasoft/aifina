@@ -6,18 +6,162 @@ use aifina_authz::{
     UserRoleAssignment, evaluate_basis_access,
 };
 use aifina_core::{
-    CommandReceiptId, DocumentId, OrgId, ProblemDetails, TenantCtx, canonicalize_jcs_string,
+    ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, PrefixedUlid, ProblemDetails,
+    TenantCtx, canonicalize_jcs_string,
 };
 use aifina_ports::{QueryRequest, SemanticQuery};
 use aifina_store_sqlite::standalone_db_opener::SqliteLifecycleHost;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::{Arc, RwLock};
 
 const BASIS_SCREEN_KEY: &str = "studio.basis_document";
+const SUMMARY_READ_ABILITIES: &[&str] = &[
+    "report.mgmt.read",
+    "report.statutory.read",
+    "treasury.calendar.read",
+];
+
+type LiveBasisState = (u64, OrgId, String, Vec<String>);
+
+/// Authoritative local runtime authorization state for primary basis document transitions.
+///
+/// Replaces per-call throwaway registries and hardcoded epochs so role switches, scope changes,
+/// and `0 TTL` revocations are observed both before and after DB reads through `fetch_ui_schema_v2`.
+pub(super) struct LocalBasisAuthority {
+    registry: PersonaRoleRegistry,
+    org_id: OrgId,
+    actor_id: ActorId,
+    actor_kind: ActorKind,
+    active_role_id: String,
+    direction_scope: Vec<String>,
+}
+
+impl LocalBasisAuthority {
+    pub(super) fn standalone(org_id: &OrgId, now_secs: i64) -> Result<Self, ProblemDetailsDto> {
+        let org_suffix = &org_id.as_str()[4..];
+        let actor_id =
+            ActorId::parse(&format!("{}_{org_suffix}", ActorId::PREFIX)).map_err(|e| {
+                ProblemDetailsDto::from_parts(
+                    500,
+                    "urn:aifina:problem:core:invalid_actor_id",
+                    "aifina.core.invalid_actor_id",
+                    "Actor Context Error",
+                    e.to_string(),
+                    None,
+                )
+            })?;
+        let mut registry = PersonaRoleRegistry::with_seeded_builtins();
+        registry
+            .grant_role_to_user(
+                UserRoleAssignment {
+                    id: format!("asn_local_{}", actor_id.as_str()),
+                    org_id: org_id.clone(),
+                    user_id: actor_id.as_str().to_owned(),
+                    role_id: PersonaId::ChiefAccountant.builtin_role_key().to_owned(),
+                    valid_from_secs: now_secs.saturating_sub(1),
+                    valid_to_secs: None,
+                    granted_by: actor_id.as_str().to_owned(),
+                    grant_reason: "standalone_local_profile".to_owned(),
+                },
+                |_| Ok(()),
+            )
+            .map_err(problem_from_core)?;
+        Ok(Self {
+            registry,
+            org_id: org_id.clone(),
+            actor_id,
+            actor_kind: ActorKind::Human,
+            active_role_id: "standalone_owner".to_owned(),
+            direction_scope: vec!["*".to_owned()],
+        })
+    }
+
+    fn live_state(&self) -> LiveBasisState {
+        (
+            self.registry.rules_version(&self.org_id),
+            self.org_id.clone(),
+            self.active_role_id.clone(),
+            self.direction_scope.clone(),
+        )
+    }
+
+    fn compile_snapshot_and_state(
+        &self,
+        now_secs: i64,
+    ) -> Result<(Option<SubjectSnapshot>, LiveBasisState), ProblemDetailsDto> {
+        let persona = if self.active_role_id == "standalone_owner" {
+            PersonaId::ChiefAccountant
+        } else {
+            PersonaId::parse(&self.active_role_id).ok_or_else(|| {
+                problem_from_core(
+                    ProblemDetails::from_code(
+                        "aifina.auth.permission_denied",
+                        "role is not permitted to evaluate basis document access",
+                    )
+                    .with_status(403),
+                )
+            })?
+        };
+        let state = self.live_state();
+        match SubjectSnapshot::compile(
+            &self.registry,
+            &self.org_id,
+            self.actor_id.as_str(),
+            self.actor_kind,
+            false,
+            persona,
+            self.direction_scope.clone(),
+            BTreeSet::new(),
+            now_secs,
+        ) {
+            Ok(snapshot) => Ok((Some(snapshot), state)),
+            // Active persona lost its role grant (revoked): clear panel & reevaluate role.
+            Err(p) if p.code == "aifina.auth.permission_denied" => Ok((None, state)),
+            Err(p) => Err(problem_from_core(p)),
+        }
+    }
+
+    #[cfg(test)]
+    fn switch_role(
+        &mut self,
+        role_id: &str,
+        direction_scope: Vec<String>,
+        ensure_grant: Option<(&str, Option<i64>)>,
+        now_secs: i64,
+    ) -> Result<u64, String> {
+        if let Some((builtin_role, valid_to_secs)) = ensure_grant {
+            self.registry
+                .grant_role_to_user(
+                    UserRoleAssignment {
+                        id: format!("asn_test_{builtin_role}_{now_secs}"),
+                        org_id: self.org_id.clone(),
+                        user_id: self.actor_id.as_str().to_owned(),
+                        role_id: builtin_role.to_owned(),
+                        valid_from_secs: now_secs.saturating_sub(1),
+                        valid_to_secs,
+                        granted_by: "usr_admin".to_owned(),
+                        grant_reason: "basis_test_switch".to_owned(),
+                    },
+                    |_| Ok(()),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        self.active_role_id = role_id.to_owned();
+        self.direction_scope = direction_scope;
+        Ok(self.registry.bump_rules_version(&self.org_id))
+    }
+
+    #[cfg(test)]
+    fn revoke_role(&mut self, builtin_role: &str) -> u64 {
+        self.registry
+            .revoke_user_role(&self.org_id, self.actor_id.as_str(), builtin_role)
+    }
+}
 
 struct BasisQuery {
     doc_id: DocumentId,
-    summary_available: bool,
+    summary_opt_in: Option<bool>,
     expected_policy_epoch: Option<u64>,
 }
 
@@ -31,7 +175,7 @@ fn invalid_basis(message: impl Into<String>) -> ProblemDetailsDto {
 fn parse_basis_query(raw: &str) -> Result<BasisQuery, ProblemDetailsDto> {
     BoundaryFreePayloadValidator::validate_query(Some(raw)).map_err(problem_from_core)?;
     let mut doc_id: Option<DocumentId> = None;
-    let mut summary_available = true;
+    let mut summary_opt_in: Option<bool> = None;
     let mut expected_policy_epoch: Option<u64> = None;
     for pair in raw.split('&').filter(|p| !p.is_empty()) {
         let (key, value) = pair
@@ -47,12 +191,12 @@ fn parse_basis_query(raw: &str) -> Result<BasisQuery, ProblemDetailsDto> {
                         .map_err(|e| invalid_basis(format!("invalid docId: {e}")))?,
                 );
             }
-            "summaryAvailable" => {
-                summary_available = match value {
+            "summaryAvailable" if summary_opt_in.is_none() => {
+                summary_opt_in = Some(match value {
                     "true" => true,
                     "false" => false,
                     _ => return Err(invalid_basis("summaryAvailable must be true or false")),
-                };
+                });
             }
             "expectedPolicyEpoch" if expected_policy_epoch.is_none() => {
                 expected_policy_epoch = Some(
@@ -70,18 +214,16 @@ fn parse_basis_query(raw: &str) -> Result<BasisQuery, ProblemDetailsDto> {
     }
     Ok(BasisQuery {
         doc_id: doc_id.ok_or_else(|| invalid_basis("missing required docId parameter"))?,
-        summary_available,
+        summary_opt_in,
         expected_policy_epoch,
     })
 }
 
-fn scope_from_ctx(ctx: &TenantCtx) -> Vec<String> {
-    ctx.visible_direction_ids
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .collect()
+fn snapshot_can_read_summary(snapshot: &SubjectSnapshot) -> bool {
+    !snapshot.direction_scope.is_empty()
+        && SUMMARY_READ_ABILITIES
+            .iter()
+            .any(|ability| snapshot.has_effective_ability(ability))
 }
 
 fn cleared_basis_value(decision: &BasisAccessDecision) -> Value {
@@ -113,85 +255,133 @@ fn stale_epoch_decision(verified_rules_version: u64) -> BasisAccessDecision {
     }
 }
 
-fn missing_doc_decision(verified_rules_version: u64) -> BasisAccessDecision {
+fn audit_failed_decision(verified_rules_version: u64) -> BasisAccessDecision {
     BasisAccessDecision {
         allowed: false,
         document_id: None,
-        reason: Some(BasisDenialReason::OrganizationMismatch),
+        reason: Some(BasisDenialReason::AccessDenied),
         explanation: Some(
-            "Документ недоступен в текущей организации. Проверьте выбранную компанию или роль."
-                .to_owned(),
+            "Не удалось зафиксировать обязательный аудит чтения. Панель очищена.".to_owned(),
         ),
         retain_summary: false,
         clear_panel_and_hints: true,
         summary_is_restricted: false,
-        audit_read_required: false,
+        audit_read_required: true,
         verified_rules_version,
         next_step: BasisAccessStep::ClearAndReevaluateRole,
     }
 }
 
-fn compile_local_basis_snapshot(
-    ctx: &TenantCtx,
-    now_secs: i64,
-) -> Result<(SubjectSnapshot, u64), ProblemDetailsDto> {
-    // Only the separate standalone local desktop profile receives primary-document read rights;
-    // every other role is compiled strictly from its own persona without automatic elevation.
-    let persona = if ctx.active_role_id == "standalone_owner" {
-        PersonaId::ChiefAccountant
-    } else {
-        PersonaId::parse(&ctx.active_role_id).ok_or_else(|| {
-            problem_from_core(
-                ProblemDetails::from_code(
-                    "aifina.auth.permission_denied",
-                    "role is not permitted to evaluate basis document access",
-                )
-                .with_status(403),
-            )
-        })?
-    };
-    let mut registry = PersonaRoleRegistry::with_seeded_builtins();
-    registry
-        .grant_role_to_user(
-            UserRoleAssignment {
-                id: format!("asn_local_{}", ctx.actor_id.as_str()),
-                org_id: ctx.org_id.clone(),
-                user_id: ctx.actor_id.as_str().to_owned(),
-                role_id: persona.builtin_role_key().to_owned(),
-                valid_from_secs: now_secs.saturating_sub(1),
-                valid_to_secs: None,
-                granted_by: ctx.actor_id.as_str().to_owned(),
-                grant_reason: "local_basis_evaluation".to_owned(),
-            },
-            |_| Ok(()),
+/// Indistinguishable denial for missing, hidden-direction, and foreign-org documents.
+/// Depends strictly on the caller's own rights and scope — never on whether the row exists.
+fn uniform_unavailable_decision(
+    snapshot: &SubjectSnapshot,
+    verified_rules_version: u64,
+    summary_available: bool,
+) -> BasisAccessDecision {
+    let wildcard_scope = snapshot.direction_scope.iter().any(|d| d == "*");
+    let retain_summary = summary_available && !snapshot.direction_scope.is_empty();
+    let summary_is_restricted = retain_summary && !wildcard_scope;
+    let (explanation, next_step) = if retain_summary {
+        (
+            "Документ недоступен в текущей области доступа. Вернитесь к доступному итогу или обратитесь к ответственному.",
+            BasisAccessStep::ReturnToSummaryWithContact,
         )
-        .map_err(problem_from_core)?;
-    let rules_version = ctx.policy_epoch;
-    let mut snapshot = SubjectSnapshot::compile(
-        &registry,
-        &ctx.org_id,
-        ctx.actor_id.as_str(),
-        ctx.actor_kind,
-        false,
-        persona,
-        scope_from_ctx(ctx),
-        BTreeSet::new(),
-        now_secs,
-    )
-    .map_err(problem_from_core)?;
-    snapshot.rules_version = rules_version;
-    Ok((snapshot, rules_version))
+    } else {
+        (
+            "Документ недоступен в текущей организации или области доступа. Панель очищена — проверьте компанию или роль.",
+            BasisAccessStep::ClearAndReevaluateRole,
+        )
+    };
+    BasisAccessDecision {
+        allowed: false,
+        document_id: None,
+        reason: Some(BasisDenialReason::AccessDenied),
+        explanation: Some(explanation.to_owned()),
+        retain_summary,
+        clear_panel_and_hints: true,
+        summary_is_restricted,
+        audit_read_required: false,
+        verified_rules_version,
+        next_step,
+    }
+}
+
+fn read_authority_state(
+    authority: &Arc<RwLock<LocalBasisAuthority>>,
+) -> Result<LiveBasisState, ProblemDetailsDto> {
+    authority.read().map(|g| g.live_state()).map_err(|_| {
+        problem_from_core(
+            ProblemDetails::from_code(
+                "aifina.auth.authority_unavailable",
+                "local basis authority lock poisoned",
+            )
+            .with_status(500),
+        )
+    })
+}
+
+async fn record_basis_read_audit(
+    host: &SqliteLifecycleHost,
+    ctx: &TenantCtx,
+    snapshot: &SubjectSnapshot,
+    doc_id: &DocumentId,
+) -> Result<(), ProblemDetails> {
+    let audit_id = PrefixedUlid::generate("aud")
+        .map_err(|e| ProblemDetails::from_code("aifina.auth.audit_failed", e.to_string()))?;
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let actor_kind = format!("{:?}", snapshot.actor_kind).to_ascii_lowercase();
+    let tx = host
+        .begin_immediate_write()
+        .await
+        .map_err(|e| ProblemDetails::from_code("aifina.auth.audit_failed", e.to_string()))?;
+    {
+        let conn = tx
+            .conn()
+            .map_err(|e| ProblemDetails::from_code("aifina.auth.audit_failed", e.to_string()))?;
+        conn.execute(
+            "INSERT INTO authz_read_audit(id,org_id,created_at,version,user_id,actor_kind,resource_type,resource_id,sensitivity,occurred_at,channel,row_count)
+             VALUES(?1,?2,?3,1,?4,?5,'primary_document',?6,'basis_document',?3,'local_bridge',1)",
+            aifina_store_sqlite::rusqlite::params![
+                audit_id.as_str(),
+                ctx.org_id.as_str(),
+                now_ms,
+                snapshot.user_id,
+                actor_kind,
+                doc_id.as_str(),
+            ],
+        )
+        .map_err(|e| ProblemDetails::from_code("aifina.auth.audit_failed", e.to_string()))?;
+    }
+    tx.commit()
+        .map_err(|e| ProblemDetails::from_code("aifina.auth.audit_failed", e.to_string()))
 }
 
 async fn resolve_basis_transition(
-    host: &std::sync::Arc<SqliteLifecycleHost>,
+    host: &Arc<SqliteLifecycleHost>,
     ctx: &TenantCtx,
-    snapshot: &SubjectSnapshot,
-    rules_version: impl Fn() -> u64,
+    authority: &Arc<RwLock<LocalBasisAuthority>>,
     raw_query: &str,
+    now_secs: i64,
+    before_finalize: impl FnOnce(),
 ) -> Result<Value, ProblemDetailsDto> {
     let parsed = parse_basis_query(raw_query)?;
-    let epoch_before = rules_version();
+    let (snapshot_opt, state_before) = authority
+        .read()
+        .map_err(|_| {
+            problem_from_core(
+                ProblemDetails::from_code(
+                    "aifina.auth.authority_unavailable",
+                    "local basis authority lock poisoned",
+                )
+                .with_status(500),
+            )
+        })?
+        .compile_snapshot_and_state(now_secs)?;
+    let epoch_before = state_before.0;
+    let Some(snapshot) = snapshot_opt else {
+        return Ok(cleared_basis_value(&stale_epoch_decision(epoch_before)));
+    };
     if parsed
         .expected_policy_epoch
         .is_some_and(|expected| expected != epoch_before)
@@ -200,18 +390,26 @@ async fn resolve_basis_transition(
         return Ok(cleared_basis_value(&stale_epoch_decision(epoch_before)));
     }
     if snapshot.org_id != ctx.org_id {
-        return Ok(cleared_basis_value(&missing_doc_decision(epoch_before)));
+        return Ok(cleared_basis_value(&uniform_unavailable_decision(
+            &snapshot,
+            epoch_before,
+            false,
+        )));
     }
+    // Never trust client `summaryAvailable=true`: callers may only opt out with `false`.
+    let summary_available =
+        snapshot_can_read_summary(&snapshot) && parsed.summary_opt_in.unwrap_or(true);
+
     // Fail closed before touching primary document rows when the active persona lacks read rights.
     if !snapshot.has_effective_ability("doc.primary.read") {
         let decision = evaluate_basis_access(
-            snapshot,
+            &snapshot,
             epoch_before,
             &BasisAccessRequest {
                 target_org_id: ctx.org_id.clone(),
                 target_direction_id: None,
                 document_id: parsed.doc_id.as_str().to_owned(),
-                summary_amount_available: parsed.summary_available,
+                summary_amount_available: summary_available,
             },
         );
         return Ok(cleared_basis_value(&decision));
@@ -250,7 +448,11 @@ async fn resolve_basis_transition(
         .map_err(problem_from_core)?;
 
     let Some((row_org, row_dir)) = header else {
-        return Ok(cleared_basis_value(&missing_doc_decision(epoch_before)));
+        return Ok(cleared_basis_value(&uniform_unavailable_decision(
+            &snapshot,
+            epoch_before,
+            summary_available,
+        )));
     };
     let target_org_id = OrgId::parse(&row_org).map_err(|e| {
         problem_from_core(ProblemDetails::from_code(
@@ -259,22 +461,34 @@ async fn resolve_basis_transition(
         ))
     })?;
     let decision = evaluate_basis_access(
-        snapshot,
+        &snapshot,
         epoch_before,
         &BasisAccessRequest {
             target_org_id,
             target_direction_id: row_dir,
             document_id: parsed.doc_id.as_str().to_owned(),
-            summary_amount_available: parsed.summary_available,
+            summary_amount_available: summary_available,
         },
     );
     if !decision.allowed {
-        return Ok(cleared_basis_value(&decision));
+        let safe_decision = if matches!(
+            decision.reason,
+            Some(BasisDenialReason::DirectionHidden | BasisDenialReason::OrganizationMismatch)
+        ) {
+            uniform_unavailable_decision(&snapshot, epoch_before, summary_available)
+        } else {
+            decision
+        };
+        return Ok(cleared_basis_value(&safe_decision));
     }
 
+    let mut effective_ctx = ctx.clone();
+    effective_ctx.active_role_id = snapshot.active_persona.as_str().to_owned();
+    effective_ctx.visible_direction_ids = snapshot.direction_scope.join(",");
+    effective_ctx.policy_epoch = epoch_before;
     let loaded = crate::adapters::NativeSemanticQuery(host.clone())
         .execute(
-            ctx,
+            &effective_ctx,
             QueryRequest {
                 view_key: aifina_docs::commands::GET.into(),
                 filters: json!({ "id": parsed.doc_id.as_str() }),
@@ -284,13 +498,35 @@ async fn resolve_basis_transition(
         )
         .await;
     let Ok(page) = loaded else {
-        return Ok(cleared_basis_value(&missing_doc_decision(epoch_before)));
+        return Ok(cleared_basis_value(&uniform_unavailable_decision(
+            &snapshot,
+            epoch_before,
+            summary_available,
+        )));
     };
-    // Post-read 0-TTL check: drop the loaded document if access was revoked mid-flight.
-    let epoch_after = rules_version();
-    if epoch_after != epoch_before || snapshot.rules_version != epoch_after {
-        return Ok(cleared_basis_value(&stale_epoch_decision(epoch_after)));
+
+    before_finalize();
+
+    // Post-read 0-TTL check: drop the loaded document if role, scope, org, or epoch changed.
+    let state_after = read_authority_state(authority)?;
+    if state_after != state_before {
+        return Ok(cleared_basis_value(&stale_epoch_decision(state_after.0)));
     }
+
+    // Enforce mandatory read audit before releasing document contents (fail closed on failure).
+    if decision.audit_read_required
+        && record_basis_read_audit(host, &effective_ctx, &snapshot, &parsed.doc_id)
+            .await
+            .is_err()
+    {
+        return Ok(cleared_basis_value(&audit_failed_decision(state_after.0)));
+    }
+
+    let state_final = read_authority_state(authority)?;
+    if state_final != state_before {
+        return Ok(cleared_basis_value(&stale_epoch_decision(state_final.0)));
+    }
+
     Ok(json!({
         "decision": decision,
         "document": page.data,
@@ -340,10 +576,15 @@ impl LocalCoreEngine {
         if key == BASIS_SCREEN_KEY {
             let ctx = self.local_tenant_context(CommandReceiptId::generate())?;
             let now_secs = jiff::Timestamp::now().as_second();
-            let (snapshot, rules_version) = compile_local_basis_snapshot(&ctx, now_secs)?;
-            let value =
-                resolve_basis_transition(&self.host, &ctx, &snapshot, || rules_version, term)
-                    .await?;
+            let value = resolve_basis_transition(
+                &self.host,
+                &ctx,
+                &self.basis_authority,
+                term,
+                now_secs,
+                || {},
+            )
+            .await?;
             return canonicalize_jcs_string(&value)
                 .map(Some)
                 .map_err(crate::grid_session::invalid);
@@ -398,11 +639,8 @@ impl LocalCoreEngine {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
     use crate::core::journal_host::initialize;
-    use aifina_core::ActorKind;
 
     type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -447,30 +685,35 @@ mod tests {
         Ok(())
     }
 
-    fn snapshot_for(
-        reg: &PersonaRoleRegistry,
-        ctx: &TenantCtx,
-        persona: PersonaId,
-        now: i64,
-    ) -> Check<SubjectSnapshot> {
-        Ok(SubjectSnapshot::compile(
-            reg,
-            &ctx.org_id,
-            ctx.actor_id.as_str(),
-            ActorKind::Human,
-            false,
-            persona,
-            scope_from_ctx(ctx),
-            BTreeSet::new(),
-            now,
-        )?)
+    async fn fetch_basis(
+        core: &crate::frb_generated::RustOpaque<crate::api::AifinaLocalCore>,
+        query: &str,
+    ) -> Check<Value> {
+        let wire = crate::api::fetch_ui_schema_v2(core, format!("{BASIS_SCREEN_KEY}?{query}"))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(serde_json::from_str(&wire)?)
+    }
+
+    async fn audit_row_count(host: &SqliteLifecycleHost, org: &OrgId, doc_id: &str) -> Check<i64> {
+        let org_s = org.as_str().to_owned();
+        let doc_s = doc_id.to_owned();
+        let tx = host.begin_immediate_write().await?;
+        let count: i64 = tx.conn()?.query_row(
+            "SELECT COUNT(*) FROM authz_read_audit WHERE org_id = ?1 AND resource_id = ?2 AND channel = 'local_bridge'",
+            aifina_store_sqlite::rusqlite::params![org_s, doc_s],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(count)
     }
 
     #[tokio::test]
-    async fn basis_transition_blocks_owner_hidden_dir_foreign_org_and_revocation() -> Check {
+    async fn basis_transition_enforces_live_authority_uniform_denial_and_audit() -> Check {
         let (_root, _db, _seal, org, init) = initialize().await?;
         let doc_open = "doc_01J00000000000000000000011";
         let doc_hidden = "doc_01J00000000000000000000012";
+        let doc_missing = "doc_01J00000000000000000000088";
         let doc_other_org = "doc_01J00000000000000000000099";
         let dir_open = "dir_01J00000000000000000000001";
         let dir_closed = "dir_01J00000000000000000000002";
@@ -505,176 +748,215 @@ mod tests {
         .await?;
 
         let now = jiff::Timestamp::now().as_second();
-        let mut ctx = init
+        let authority = &init.core.engine.basis_authority;
+        let ctx = init
             .core
             .engine
             .local_tenant_context(CommandReceiptId::generate())
             .map_err(|e| format!("{e:?}"))?;
-        let mut reg = PersonaRoleRegistry::with_seeded_builtins();
-        for (id, role) in [
-            ("g_owner", "builtin.owner"),
-            ("g_chief", "builtin.chief_accountant"),
-        ] {
-            reg.grant_role_to_user(
-                UserRoleAssignment {
-                    id: id.to_owned(),
-                    org_id: org.clone(),
-                    user_id: ctx.actor_id.as_str().to_owned(),
-                    role_id: role.to_owned(),
-                    valid_from_secs: now - 10,
-                    valid_to_secs: None,
-                    granted_by: "usr_admin".to_owned(),
-                    grant_reason: "basis_test".to_owned(),
-                },
-                |_| Ok(()),
-            )?;
-        }
 
-        // 1. Base owner denied without leaking document fields or direction IDs.
-        let owner_snap = snapshot_for(&reg, &ctx, PersonaId::Owner, now)?;
-        let owner_res = resolve_basis_transition(
-            &init.core.engine.host,
-            &ctx,
-            &owner_snap,
-            || reg.rules_version(&org),
-            &format!("docId={doc_hidden}&summaryAvailable=true"),
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(owner_res["cleared"], json!(true));
-        assert_eq!(owner_res["document"], Value::Null);
+        // 1. Separate standalone local desktop profile opens doc_open via fetch_ui_schema_v2
+        //    and matches the legacy NativeSemanticQuery read on the same input (rollback parity).
+        let local_val = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
+        let legacy_page = crate::adapters::NativeSemanticQuery(init.core.engine.host.clone())
+            .execute(
+                &ctx,
+                QueryRequest {
+                    view_key: aifina_docs::commands::GET.into(),
+                    filters: json!({ "id": doc_open }),
+                    cursor: None,
+                    limit: 1,
+                },
+            )
+            .await?;
+        assert_eq!(local_val["cleared"], json!(false));
+        assert_eq!(local_val["decision"]["allowed"], json!(true));
+        assert_eq!(local_val["decision"]["nextStep"], json!("open_document"));
         assert_eq!(
-            owner_res["decision"]["reason"],
+            canonicalize_jcs_string(&local_val["document"])?,
+            canonicalize_jcs_string(&legacy_page.data)?
+        );
+
+        // 2. Switch authoritative role to base Owner via fetch_ui_schema_v2 (L12B-01 + L12B-02).
+        authority.write().map_err(|_| "poison")?.switch_role(
+            "owner",
+            vec!["*".to_owned()],
+            Some(("builtin.owner", None)),
+            now,
+        )?;
+        // Missing summaryAvailable uses server-side summary ability (Owner has report.mgmt.read).
+        let owner_val = fetch_basis(&init.core, &format!("docId={doc_hidden}")).await?;
+        assert_eq!(owner_val["cleared"], json!(true));
+        assert_eq!(owner_val["document"], Value::Null);
+        assert_eq!(
+            owner_val["decision"]["reason"],
             json!("missing_primary_read")
         );
+        assert_eq!(owner_val["decision"]["retainSummary"], json!(true));
         assert_eq!(
-            owner_res["decision"]["nextStep"],
+            owner_val["decision"]["nextStep"],
             json!("return_to_summary_with_contact")
         );
-        assert_eq!(owner_res["decision"]["retainSummary"], json!(true));
-        let owner_wire = canonicalize_jcs_string(&owner_res)?;
+        let owner_wire = canonicalize_jcs_string(&owner_val)?;
         assert!(!owner_wire.contains("SUP-SECRET-360"));
         assert!(!owner_wire.contains("36000000"));
         assert!(!owner_wire.contains(dir_closed));
 
-        // 2. Separate local desktop profile opens the document through fetch_ui_schema_v2.
-        let local_wire = crate::api::fetch_ui_schema_v2(
+        // Explicit summaryAvailable=false lets caller opt out without offering summary return.
+        let owner_no_sum = fetch_basis(
             &init.core,
-            format!("{BASIS_SCREEN_KEY}?docId={doc_open}"),
+            &format!("docId={doc_hidden}&summaryAvailable=false"),
         )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        let local_val: Value = serde_json::from_str(&local_wire)?;
-        assert_eq!(local_val["cleared"], json!(false));
-        assert_eq!(local_val["decision"]["allowed"], json!(true));
-        assert_eq!(local_val["decision"]["nextStep"], json!("open_document"));
-        assert_eq!(local_val["document"]["header"]["id"], json!(doc_open));
+        .await?;
+        assert_eq!(owner_no_sum["decision"]["retainSummary"], json!(false));
         assert_eq!(
-            local_val["document"]["header"]["totals"]["gross"]["minor"],
-            json!("18000000")
-        );
-
-        // 3. Partial direction scope allows dir_open (marked restricted) and blocks dir_closed.
-        ctx.visible_direction_ids = dir_open.to_owned();
-        let scoped_chief = snapshot_for(&reg, &ctx, PersonaId::ChiefAccountant, now)?;
-        let open_res = resolve_basis_transition(
-            &init.core.engine.host,
-            &ctx,
-            &scoped_chief,
-            || reg.rules_version(&org),
-            &format!("docId={doc_open}"),
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(open_res["cleared"], json!(false));
-        assert_eq!(open_res["decision"]["allowed"], json!(true));
-        assert_eq!(open_res["decision"]["summaryIsRestricted"], json!(true));
-        assert_eq!(open_res["document"]["header"]["id"], json!(doc_open));
-
-        let closed_res = resolve_basis_transition(
-            &init.core.engine.host,
-            &ctx,
-            &scoped_chief,
-            || reg.rules_version(&org),
-            &format!("docId={doc_hidden}&summaryAvailable=true"),
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(closed_res["cleared"], json!(true));
-        assert_eq!(closed_res["document"], Value::Null);
-        assert_eq!(closed_res["decision"]["reason"], json!("direction_hidden"));
-        assert_eq!(closed_res["decision"]["summaryIsRestricted"], json!(true));
-        let closed_wire = canonicalize_jcs_string(&closed_res)?;
-        assert!(!closed_wire.contains("SUP-SECRET-360"));
-        assert!(!closed_wire.contains("36000000"));
-        assert!(!closed_wire.contains(dir_closed));
-
-        // 4. Foreign-org document is hidden without revealing existence.
-        let foreign_res = resolve_basis_transition(
-            &init.core.engine.host,
-            &ctx,
-            &scoped_chief,
-            || reg.rules_version(&org),
-            &format!("docId={doc_other_org}"),
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(foreign_res["cleared"], json!(true));
-        assert_eq!(foreign_res["document"], Value::Null);
-        assert_eq!(
-            foreign_res["decision"]["reason"],
-            json!("organization_mismatch")
-        );
-        assert_eq!(foreign_res["decision"]["retainSummary"], json!(false));
-
-        // 5. Mid-flight revocation (post-read epoch bump) drops the loaded document completely.
-        let calls = Cell::new(0u64);
-        let base_rv = reg.rules_version(&org);
-        let race_res = resolve_basis_transition(
-            &init.core.engine.host,
-            &ctx,
-            &scoped_chief,
-            || {
-                let n = calls.get();
-                calls.set(n + 1);
-                if n == 0 { base_rv } else { base_rv + 1 }
-            },
-            &format!("docId={doc_open}"),
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(race_res["cleared"], json!(true));
-        assert_eq!(race_res["document"], Value::Null);
-        assert_eq!(race_res["hints"], json!([]));
-        assert_eq!(race_res["searchData"], json!([]));
-        assert_eq!(race_res["signatures"], json!([]));
-        assert_eq!(race_res["decision"]["reason"], json!("policy_epoch_stale"));
-        assert_eq!(
-            race_res["decision"]["nextStep"],
+            owner_no_sum["decision"]["nextStep"],
             json!("clear_and_reevaluate_role")
         );
-        assert!(!canonicalize_jcs_string(&race_res)?.contains("18000000"));
 
-        // 6. Revocation before read and stale expectedPolicyEpoch also clear immediately.
-        let revoked_rv =
-            reg.revoke_user_role(&org, ctx.actor_id.as_str(), "builtin.chief_accountant");
-        let revoked_res = resolve_basis_transition(
+        // 3. Role without summary rights (org_admin) cannot spoof summaryAvailable=true (L12B-02).
+        authority.write().map_err(|_| "poison")?.switch_role(
+            "org_admin",
+            vec!["*".to_owned()],
+            Some(("builtin.org_admin", None)),
+            now,
+        )?;
+        for q in [
+            format!("docId={doc_open}"),
+            format!("docId={doc_open}&summaryAvailable=true"),
+        ] {
+            let admin_val = fetch_basis(&init.core, &q).await?;
+            assert_eq!(admin_val["cleared"], json!(true));
+            assert_eq!(admin_val["decision"]["retainSummary"], json!(false));
+            assert_eq!(
+                admin_val["decision"]["nextStep"],
+                json!("clear_and_reevaluate_role")
+            );
+        }
+
+        // Revoking summary role clears panel even when caller passes summaryAvailable=true.
+        authority.write().map_err(|_| "poison")?.switch_role(
+            "owner",
+            vec!["*".to_owned()],
+            None,
+            now,
+        )?;
+        authority
+            .write()
+            .map_err(|_| "poison")?
+            .revoke_role("builtin.owner");
+        let revoked_sum = fetch_basis(
+            &init.core,
+            &format!("docId={doc_open}&summaryAvailable=true"),
+        )
+        .await?;
+        assert_eq!(revoked_sum["cleared"], json!(true));
+        assert_eq!(revoked_sum["decision"]["retainSummary"], json!(false));
+        assert_eq!(
+            revoked_sum["decision"]["nextStep"],
+            json!("clear_and_reevaluate_role")
+        );
+
+        // 4. Scoped ChiefAccountant: dir_open allowed (restricted), while hidden, missing, and
+        //    foreign-org documents produce BYTE-FOR-BYTE IDENTICAL denials (L12B-03).
+        authority.write().map_err(|_| "poison")?.switch_role(
+            "chief_accountant",
+            vec![dir_open.to_owned()],
+            Some(("builtin.chief_accountant", None)),
+            now,
+        )?;
+        let open_val = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
+        assert_eq!(open_val["cleared"], json!(false));
+        assert_eq!(open_val["decision"]["allowed"], json!(true));
+        assert_eq!(open_val["decision"]["summaryIsRestricted"], json!(true));
+        assert_eq!(open_val["document"]["header"]["id"], json!(doc_open));
+
+        let hidden_wire = canonicalize_jcs_string(
+            &fetch_basis(&init.core, &format!("docId={doc_hidden}")).await?,
+        )?;
+        let missing_wire = canonicalize_jcs_string(
+            &fetch_basis(&init.core, &format!("docId={doc_missing}")).await?,
+        )?;
+        let foreign_wire = canonicalize_jcs_string(
+            &fetch_basis(&init.core, &format!("docId={doc_other_org}")).await?,
+        )?;
+        assert_eq!(hidden_wire, missing_wire);
+        assert_eq!(hidden_wire, foreign_wire);
+        assert!(!hidden_wire.contains("SUP-SECRET-360"));
+        assert!(!hidden_wire.contains("36000000"));
+        assert!(!hidden_wire.contains(dir_closed));
+        assert!(!hidden_wire.contains("direction_hidden"));
+        assert!(!hidden_wire.contains("organization_mismatch"));
+
+        // 5. Mid-flight revocation mutating the REAL LocalBasisAuthority drops loaded document (L12B-01).
+        let race_val = resolve_basis_transition(
             &init.core.engine.host,
             &ctx,
-            &scoped_chief,
-            || revoked_rv,
+            authority,
             &format!("docId={doc_open}"),
+            now,
+            || {
+                if let Ok(mut g) = authority.write() {
+                    g.revoke_role("builtin.chief_accountant");
+                }
+            },
         )
         .await
         .map_err(|e| format!("{e:?}"))?;
-        assert_eq!(revoked_res["cleared"], json!(true));
-        assert_eq!(revoked_res["document"], Value::Null);
+        assert_eq!(race_val["cleared"], json!(true));
+        assert_eq!(race_val["document"], Value::Null);
+        assert_eq!(race_val["hints"], json!([]));
+        assert_eq!(race_val["searchData"], json!([]));
+        assert_eq!(race_val["signatures"], json!([]));
+        assert_eq!(race_val["decision"]["reason"], json!("policy_epoch_stale"));
         assert_eq!(
-            revoked_res["decision"]["reason"],
-            json!("policy_epoch_stale")
+            race_val["decision"]["nextStep"],
+            json!("clear_and_reevaluate_role")
+        );
+        assert!(!canonicalize_jcs_string(&race_val)?.contains("18000000"));
+
+        // 6. Revocation before read via fetch_ui_schema_v2 keeps document cleared (L12B-01).
+        let after_revoke = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
+        assert_eq!(after_revoke["cleared"], json!(true));
+        assert_eq!(after_revoke["document"], Value::Null);
+
+        // 7. ExternalAuditor requires durable authz_read_audit before disclosure (L12B-04).
+        authority.write().map_err(|_| "poison")?.switch_role(
+            "external_auditor",
+            vec!["*".to_owned()],
+            Some(("builtin.auditor", Some(now + 86_400))),
+            now,
+        )?;
+        let aud_ok = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
+        assert_eq!(aud_ok["cleared"], json!(false));
+        assert_eq!(aud_ok["decision"]["allowed"], json!(true));
+        assert_eq!(aud_ok["decision"]["auditReadRequired"], json!(true));
+        assert_eq!(aud_ok["document"]["header"]["id"], json!(doc_open));
+        assert_eq!(
+            audit_row_count(&init.core.engine.host, &org, doc_open).await?,
+            1
         );
 
-        // 7. Privilege-escalation query params are rejected before any read.
+        // Fail closed when mandatory audit write cannot complete.
+        let tx = init.core.engine.host.begin_immediate_write().await?;
+        tx.conn()?.execute_batch(
+            "CREATE TRIGGER trg_fail_basis_audit BEFORE INSERT ON authz_read_audit \
+             BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+        )?;
+        tx.commit()?;
+        let aud_fail = fetch_basis(&init.core, &format!("docId={doc_open}")).await?;
+        assert_eq!(aud_fail["cleared"], json!(true));
+        assert_eq!(aud_fail["document"], Value::Null);
+        assert_eq!(aud_fail["decision"]["allowed"], json!(false));
+        assert_eq!(aud_fail["decision"]["auditReadRequired"], json!(true));
+        assert_eq!(aud_fail["decision"]["retainSummary"], json!(false));
+        assert!(!canonicalize_jcs_string(&aud_fail)?.contains("18000000"));
+        assert_eq!(
+            audit_row_count(&init.core.engine.host, &org, doc_open).await?,
+            1
+        );
+
+        // 8. Privilege-escalation query params are rejected before any read.
         for bad_query in [
             format!("docId={doc_open}&role=chief_accountant"),
             format!("docId={doc_open}&org_id={}", other_org.as_str()),
@@ -682,12 +964,9 @@ mod tests {
             "docId=not-a-ulid".to_owned(),
             "summaryAvailable=maybe".to_owned(),
         ] {
-            let err = resolve_basis_transition(
-                &init.core.engine.host,
-                &ctx,
-                &owner_snap,
-                || revoked_rv,
-                &bad_query,
+            let err = crate::api::fetch_ui_schema_v2(
+                &init.core,
+                format!("{BASIS_SCREEN_KEY}?{bad_query}"),
             )
             .await
             .err()

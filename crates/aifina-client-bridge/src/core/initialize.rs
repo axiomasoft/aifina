@@ -367,6 +367,12 @@ impl LocalCoreEngine {
             entitlement_store,
         ));
 
+        let basis_authority = Arc::new(RwLock::new(
+            super::persona::LocalBasisAuthority::standalone(
+                &org_id,
+                jiff::Timestamp::now().as_second(),
+            )?,
+        ));
         rollback.disarm();
         Ok(InitializedLocalEngine {
             engine: Self {
@@ -380,6 +386,7 @@ impl LocalCoreEngine {
                 command_bus,
                 cas,
                 palette_db_guard: Default::default(),
+                basis_authority,
             },
             recovery_mnemonic_24_words: mnemonic,
             canonical_db_id,

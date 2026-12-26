@@ -358,6 +358,12 @@ impl LocalCoreEngine {
             entitlement_store,
         ));
 
+        let basis_authority = Arc::new(RwLock::new(
+            super::persona::LocalBasisAuthority::standalone(
+                &org_id,
+                jiff::Timestamp::now().as_second(),
+            )?,
+        ));
         let engine = Self {
             bank_worker: Default::default(),
             mcp_host: Default::default(),
@@ -369,6 +375,7 @@ impl LocalCoreEngine {
             command_bus,
             cas,
             palette_db_guard: Default::default(),
+            basis_authority,
         };
         if !engine.host.is_read_only()
             && let Ok(proxy) = crate::BANK_CONNECTOR.try_with(Arc::clone)

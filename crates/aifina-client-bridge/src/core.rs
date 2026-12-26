@@ -222,6 +222,7 @@ pub(crate) struct LocalCoreEngine {
     session_keys: Arc<dyn aifina_ports::ExternalRetentionKeyringPort>,
     cas: Arc<LocalVaultCasAdapter>,
     palette_db_guard: palette_search::LocalDbSearchGuard,
+    basis_authority: Arc<RwLock<persona::LocalBasisAuthority>>,
 }
 
 impl LocalCoreEngine {
@@ -311,6 +312,8 @@ fn apply_local_schema(
     use aifina_store_sqlite::{adapters, licensing, standalone_db_opener::SqliteOpenError};
     adapters::apply_data_plane_migrations(conn)?;
     conn.execute_batch(&aifina_schema_gen::onboarding_tables::ddl(false))
+        .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
+    conn.execute_batch(aifina_store_sqlite::pii_vault_sqlite::SQLITE_PII_AUDIT_DDL)
         .map_err(|e| SqliteOpenError::Backend(e.to_string()))?;
     licensing::apply_sqlite_licensing_migrations(conn)
         .map_err(|p| SqliteOpenError::Backend(p.detail))
