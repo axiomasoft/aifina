@@ -25,6 +25,9 @@ class AfFormRenderer extends StatefulWidget {
     this.onFormAction,
     this.actionController,
     this.orgId = '',
+    this.gridSession,
+    this.maxPasteRows = 80,
+    this.resolvePasteRowKeys,
   });
   final void Function(Json,Json)? action;
   final FormActionHandler? onFormAction;
@@ -35,6 +38,9 @@ class AfFormRenderer extends StatefulWidget {
   final MoneyDto? preview;
   final ConfirmationTransport? confirmation;
   final Json? initialFilters;
+  final GridEditSession? gridSession;
+  final int maxPasteRows;
+  final PasteRowKeysResolver? resolvePasteRowKeys;
   @override
   State<AfFormRenderer> createState() => _FormState();
 }
@@ -184,10 +190,15 @@ class _FormState extends State<AfFormRenderer> {
     }
     if (n['component'] == 'AfDataGrid' && widget.window != null) {
       return AxDataGrid(
-        key:ValueKey(n['id']),fetch: widget.window!,edit:widget.edit,
-        compact:n['compact']==true||MediaQuery.sizeOf(context).height<=768,
+        key: ValueKey(n['id']),
+        fetch: widget.window!,
+        edit: widget.edit,
+        compact: n['compact'] == true || MediaQuery.sizeOf(context).height <= 768,
         columns: (n['columns'] as List<Object?>).cast<Json>(),
         initialFilters: widget.initialFilters,
+        session: widget.gridSession,
+        maxPasteRows: widget.maxPasteRows,
+        resolvePasteRowKeys: widget.resolvePasteRowKeys,
       );
     }
     if (n['component'] == 'AfField' && n['readOnly'] == true) {
@@ -352,9 +363,14 @@ class _MoneyField extends StatefulWidget {
 class _MoneyState extends State<_MoneyField> {
   final controller = TextEditingController();
   final focus = FocusNode();
-  int revision = 0;
+  int _editRevision = 0;
   int _lastSubmittedRevision = -1;
+  int _nextOpSeq = 0;
+  int? _inFlightOpSeq;
+  int? _inFlightDraftRevision;
   bool _inFlight = false;
+  bool _cancelledWhileInFlight = false;
+  bool _userEdited = false;
   String? _inFlightText;
   String confirmed = '';
   String? error;
@@ -368,17 +384,25 @@ class _MoneyState extends State<_MoneyField> {
   bool get isComposing => !controller.value.composing.isCollapsed;
 
   void guardComposition() {
-    if (isComposing) revision++;
+    if (isComposing) _editRevision++;
+  }
+
+  void _restoreFocusAfterReject() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !focus.canRequestFocus) return;
+      if (!focus.hasFocus) focus.requestFocus();
+    });
   }
 
   void blur() {
     if (focus.hasFocus) return;
     final text = controller.text;
-    if (text == confirmed) return;
+    final requiredEmpty = widget.requiredField && text.trim().isEmpty && _userEdited;
+    if (text == confirmed && !requiredEmpty) return;
     if (_inFlight && _inFlightText == text) return;
-    if (_lastSubmittedRevision == revision) return;
+    if (_lastSubmittedRevision == _editRevision && !requiredEmpty) return;
     if (text.trim().isEmpty && !widget.requiredField) return;
-    submit();
+    submit(fromBlur: true);
   }
 
   String _formatFieldError(Object err) {
@@ -389,42 +413,68 @@ class _MoneyState extends State<_MoneyField> {
     return '$prefix: $detail';
   }
 
-  Future<void> submit() async {
+  Future<void> submit({bool fromBlur = false}) async {
     if (isComposing) return;
     final text = controller.text;
-    if (_inFlight && _inFlightText == text) return;
-    if (text == confirmed && error == null) return;
     if (text.trim().isEmpty && widget.requiredField) {
       if (mounted) {
-        setState(() => error = _formatFieldError(const FormatException('обязательное значение')));
+        setState(
+          () => error = _formatFieldError(
+            const FormatException('обязательное значение'),
+          ),
+        );
+        if (!fromBlur || _userEdited) _restoreFocusAfterReject();
       }
       return;
     }
-    final issued = ++revision;
-    _lastSubmittedRevision = issued;
+    if (_inFlight && _inFlightText == text) return;
+    if (text == confirmed && error == null) return;
+    final issuedDraftRevision = _editRevision;
+    final opSeq = ++_nextOpSeq;
+    _lastSubmittedRevision = issuedDraftRevision;
     _inFlight = true;
+    _inFlightOpSeq = opSeq;
+    _inFlightDraftRevision = issuedDraftRevision;
     _inFlightText = text;
+    _cancelledWhileInFlight = false;
     try {
       final minor = await widget.submit(text);
-      if (!mounted || revision != issued) return;
+      if (!mounted) return;
+      // Always record the accepted server value so Esc never drops an already-sent receipt.
+      final isLatestOp = _inFlightOpSeq == opSeq;
       confirmed = minor;
-      final sel = controller.selection;
-      controller.value = TextEditingValue(
-        text: minor,
-        selection: TextSelection(
-          baseOffset: sel.baseOffset.clamp(0, minor.length),
-          extentOffset: sel.extentOffset.clamp(0, minor.length),
-        ),
-      );
-      setState(() => error = null);
+      final shouldSyncDisplay =
+          _editRevision == issuedDraftRevision || _cancelledWhileInFlight;
+      if (shouldSyncDisplay) {
+        final sel = controller.selection;
+        controller.value = TextEditingValue(
+          text: minor,
+          selection: TextSelection(
+            baseOffset: sel.baseOffset.clamp(0, minor.length),
+            extentOffset: sel.extentOffset.clamp(0, minor.length),
+          ),
+        );
+        _userEdited = false;
+        setState(() => error = null);
+      } else if (isLatestOp) {
+        setState(
+          () => error = _formatFieldError(
+            FormatException('принято сервером: $minor; проверьте новый ввод'),
+          ),
+        );
+      }
     } catch (e) {
-      if (mounted && revision == issued) {
+      if (!mounted) return;
+      if (_editRevision == issuedDraftRevision || _cancelledWhileInFlight) {
         setState(() => error = _formatFieldError(e));
       }
     } finally {
-      if (_inFlightText == text) {
+      if (_inFlightOpSeq == opSeq) {
         _inFlight = false;
+        _inFlightOpSeq = null;
+        _inFlightDraftRevision = null;
         _inFlightText = null;
+        _cancelledWhileInFlight = false;
       }
     }
   }
@@ -443,10 +493,13 @@ class _MoneyState extends State<_MoneyField> {
     onKeyEvent: (_, event) {
       if (isComposing || event is! KeyDownEvent) return KeyEventResult.ignored;
       if (event.physicalKey == PhysicalKeyboardKey.escape) {
-        revision++;
+        // Cancel only the local draft; keep tracking any already-sent in-flight receipt.
+        _editRevision++;
         _lastSubmittedRevision = -1;
-        _inFlight = false;
-        _inFlightText = null;
+        _userEdited = false;
+        if (_inFlight && _inFlightDraftRevision != null) {
+          _cancelledWhileInFlight = true;
+        }
         controller.value = TextEditingValue(
           text: confirmed,
           selection: TextSelection.collapsed(offset: confirmed.length),
@@ -467,7 +520,11 @@ class _MoneyState extends State<_MoneyField> {
         focusNode: focus,
         label: widget.label,
         error: error,
-        onChanged: (_) => revision++,
+        onChanged: (_) {
+          _editRevision++;
+          _userEdited = true;
+          if (_cancelledWhileInFlight) _cancelledWhileInFlight = false;
+        },
         onEditingComplete: submit,
       ),
     ),

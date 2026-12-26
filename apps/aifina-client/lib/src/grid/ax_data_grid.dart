@@ -9,6 +9,12 @@ import 'grid_conflict_panel.dart';
 import 'grid_edit_session.dart';
 import 'ax_windowed_grid_source.dart';
 
+typedef PasteRowKeysResolver = Future<List<String>> Function(
+  String? startRowId,
+  int rowCount,
+  String? pinnedWatermark,
+);
+
 class AxDataGrid extends StatefulWidget {
   const AxDataGrid({
     super.key,
@@ -32,8 +38,7 @@ class AxDataGrid extends StatefulWidget {
   /// Maximum atomic paste rows supported by the attached backend (`80` matches legacy `spreadsheet.rs`).
   final int maxPasteRows;
   /// Optional core resolver returning ordered row keys for pastes extending past the visible window.
-  final Future<List<String>> Function(String? startRowId, int rowCount, String? pinnedWatermark)?
-      resolvePasteRowKeys;
+  final PasteRowKeysResolver? resolvePasteRowKeys;
   @override
   State<AxDataGrid> createState() => _GridState();
 }
@@ -99,13 +104,18 @@ class _GridState extends State<AxDataGrid> {
     () => FocusNode(debugLabel: 'GridConflict($path)'),
   );
 
-  void _focusPendingRecovery(List<Object>? visibleRows) {
+  void _focusPendingRecovery(
+    List<Object>? visibleRows, {
+    GridPasteCellError? targetError,
+  }) {
     final batch = edits.pendingPaste;
     if (batch == null) {
       focus.requestFocus();
       return;
     }
-    final targetPath = batch.focusPath;
+    final activeError = targetError ??
+        (batch.errors.isNotEmpty ? batch.errors.first : null);
+    final targetPath = activeError?.path ?? batch.focusPath;
     var foundVisible = false;
     if (visibleRows != null && targetPath != null) {
       for (final (r, entry) in visibleRows.indexed) {
@@ -121,10 +131,9 @@ class _GridState extends State<AxDataGrid> {
         if (foundVisible) break;
       }
     }
-    if (!foundVisible && batch.errors.isNotEmpty) {
-      final first = batch.errors.first;
+    if (!foundVisible && activeError != null) {
       setState(() {
-        warning = 'Ошибка вне видимого окна: строка ${first.rowIndex + 1}, колонка ${first.column} («${first.rawValue}»). Буфер сохранён для исправления.';
+        warning = 'Ошибка вне видимого окна: строка ${activeError.rowIndex + 1}, колонка ${activeError.column} («${activeError.rawValue}»). Буфер сохранён для исправления.';
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -236,6 +245,68 @@ class _GridState extends State<AxDataGrid> {
     });
   }
 
+  Future<void> _submitRefChoice(
+    List<Object> rows,
+    int targetRow,
+    int targetCol,
+    String targetRowId,
+    String refId,
+    String refLabel, {
+    bool closeEditorOnSuccess = false,
+  }) async {
+    final ack = widget.edit;
+    final colKey = widget.columns[targetCol]['key'] as String?;
+    final entry = rows[targetRow];
+    if (ack == null || colKey == null) return;
+    final session = edits;
+    final expectedRev = AxWindowedGridSource.rowRevisionOf(entry, _latestWatermark);
+    final savedAnchor = session.focusAnchor;
+    if (savedAnchor == '/rows/$targetRowId/$colKey') {
+      session.focusAnchor = null;
+    }
+    final res = await session.commitRefSelection(
+      ack,
+      rowId: targetRowId,
+      field: colKey,
+      refId: refId,
+      refLabel: refLabel,
+      expectedRevision: expectedRev,
+    );
+    if (!mounted || session != edits) return;
+    if (res.status == GridPasteOutcomeStatus.applied) {
+      source.clearEditor();
+      setState(() {
+        if (closeEditorOnSuccess) {
+          editor = null;
+          _editorRowId = null;
+          _editorColKey = null;
+          _editorBaseValue = null;
+          _editorBaseRevision = null;
+          _editorDirty = false;
+          draft = '';
+        }
+        warning = '';
+        _forbidden = false;
+      });
+      focus.requestFocus();
+    } else {
+      final label = _columnLabel(targetCol);
+      setState(() {
+        _forbidden = res.status == GridPasteOutcomeStatus.forbidden;
+        warning =
+            'Строка ${targetRow + 1} ($targetRowId), поле «$label»: ${res.message}';
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (editor != null && _editorFocus.canRequestFocus) {
+          _editorFocus.requestFocus();
+        } else {
+          focus.requestFocus();
+        }
+      });
+    }
+  }
+
   void _selectPickerOption(List<Object> rows, String optionValue) {
     final located = _findCellByKey(rows, _pickerRowId, _pickerColKey);
     final targetCol = located?.col ?? _pickerCol;
@@ -246,7 +317,7 @@ class _GridState extends State<AxDataGrid> {
       _pickerRowId = null;
       _pickerColKey = null;
     });
-    if (located == null) {
+    if (located == null || targetRowId == null) {
       setState(() => warning = 'Строка ${targetRowId ?? '—'} не найдена. Перечитайте таблицу.');
       focus.requestFocus();
       return;
@@ -255,16 +326,28 @@ class _GridState extends State<AxDataGrid> {
       focus.requestFocus();
       return;
     }
+    final opt = _columnOptions(targetCol).where((o) => o.value == optionValue).firstOrNull;
+    final refId = opt?.value ?? optionValue;
+    final refLabel = opt?.label ?? optionValue;
+    row = targetRow;
+    col = targetCol;
+    _syncSelection(rows);
     if (editor != null) {
-      draft = optionValue;
+      draft = refLabel;
       _editorDirty = true;
-      _commitActiveEditor(rows);
-    } else {
-      row = targetRow;
-      col = targetCol;
-      unawaited(paste(rows, targetRow, targetCol, optionValue));
-      focus.requestFocus();
+      _snapshotActiveEditor();
     }
+    unawaited(
+      _submitRefChoice(
+        rows,
+        targetRow,
+        targetCol,
+        targetRowId,
+        refId,
+        refLabel,
+        closeEditorOnSuccess: editor != null,
+      ),
+    );
   }
 
   void _syncSelection(List<Object> rows) {
@@ -306,12 +389,14 @@ class _GridState extends State<AxDataGrid> {
     for (final k in allKeys) {
       final a = current[k];
       final b = baseline[k];
-      if (a is Map && b is Map) {
-        final subKeys = <Object?>{...a.keys, ...b.keys};
+      if (a is Map || b is Map) {
+        final am = a is Map ? a : const <Object?, Object?>{};
+        final bm = b is Map ? b : const <Object?, Object?>{};
+        final subKeys = <Object?>{...am.keys, ...bm.keys};
         for (final sk in subKeys) {
-          if (a[sk] != b[sk]) return true;
+          if ((am[sk] ?? '') != (bm[sk] ?? '')) return true;
         }
-      } else if (a != b) {
+      } else if ((a ?? '') != (b ?? '')) {
         return true;
       }
     }
@@ -335,14 +420,43 @@ class _GridState extends State<AxDataGrid> {
     if (moveFocus) focus.requestFocus();
   }
 
-  void _commitActiveEditor(List<Object> rows, {bool advanceCol = false, bool shift = false}) {
-    if (editor == null || _editorCommittedToken == _editorToken) return;
-    _editorCommittedToken = _editorToken;
+  bool _commitActiveEditor(
+    List<Object> rows, {
+    bool advanceCol = false,
+    bool shift = false,
+    bool fromBlur = false,
+  }) {
+    if (editor == null || _editorCommittedToken == _editorToken) return true;
     final targetRowId = _editorRowId;
     final targetColKey = _editorColKey;
     final wasDirty = _editorDirty;
     final rawDraft = draft.replaceAll('\u2212', '-');
     final located = _findCellByKey(rows, targetRowId, targetColKey);
+    if (located != null &&
+        _columnRequired(located.col) &&
+        rawDraft.trim().isEmpty &&
+        (wasDirty || !fromBlur)) {
+      // Keep the active editor open, focused, and anchored when required input is empty.
+      setState(() {
+        warning =
+            'Строка ${located.row + 1} (${targetRowId ?? '—'}), поле «${_columnLabel(located.col)}»: обязательное значение';
+      });
+      _snapshotActiveEditor();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || editor == null || _pickerPath != null) return;
+        if (_filterBarFocus.hasFocus ||
+            (FocusManager.instance.primaryFocus?.ancestors
+                    .contains(_filterBarFocus) ??
+                false)) {
+          return;
+        }
+        if (_editorFocus.canRequestFocus && !_editorFocus.hasFocus) {
+          _editorFocus.requestFocus();
+        }
+      });
+      return false;
+    }
+    _editorCommittedToken = _editorToken;
     if (located == null && targetRowId != null && targetColKey != null && wasDirty) {
       // Keep the draft anchored to its row id & version instead of dropping it or binding to a neighbor.
       _snapshotActiveEditor();
@@ -354,7 +468,50 @@ class _GridState extends State<AxDataGrid> {
       warning = 'Строка $targetRowId отсутствует в текущем окне. Ввод сохранён.';
       focus.requestFocus();
       setState(() {});
-      return;
+      return true;
+    }
+    if (located != null && wasDirty && _columnIsLookupOrText(located.col)) {
+      final trimmed = rawDraft.trim();
+      final matched = _columnOptions(located.col)
+          .where((o) => o.value == trimmed || o.label == trimmed)
+          .firstOrNull;
+      if (matched != null && targetRowId != null) {
+        source.clearEditor();
+        editor = null;
+        _editorRowId = null;
+        _editorColKey = null;
+        _editorBaseValue = null;
+        _editorBaseRevision = null;
+        _editorDirty = false;
+        edits.focusAnchor = null;
+        unawaited(
+          _submitRefChoice(
+            rows,
+            located.row,
+            located.col,
+            targetRowId,
+            matched.value,
+            matched.label,
+          ),
+        );
+        setState(() {});
+        return true;
+      }
+      if (trimmed.isNotEmpty) {
+        // Free-form text cannot be sent as numeric PasteTsvRange against the live backend.
+        _editorCommittedToken = -1;
+        setState(() {
+          warning =
+              'Строка ${located.row + 1} (${targetRowId ?? '—'}), поле «${_columnLabel(located.col)}»: выберите значение через F4 — текстовая вставка не поддерживается.';
+        });
+        _snapshotActiveEditor();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && editor != null && _editorFocus.canRequestFocus) {
+            _editorFocus.requestFocus();
+          }
+        });
+        return false;
+      }
     }
     editor = null;
     _editorRowId = null;
@@ -368,16 +525,12 @@ class _GridState extends State<AxDataGrid> {
     if (located == null) {
       warning = 'Строка ${targetRowId ?? '—'} не найдена. Перечитайте ячейку по ключу.';
       setState(() {});
-      return;
+      return true;
     }
     final tr = located.row;
     final tc = located.col;
-    if (wasDirty) {
-      if (rawDraft.trim().isEmpty && _columnRequired(tc)) {
-        warning = 'Строка ${tr + 1} (${targetRowId ?? '—'}), поле «${_columnLabel(tc)}»: обязательное значение';
-      } else if (rawDraft.trim().isNotEmpty) {
-        unawaited(paste(rows, tr, tc, rawDraft));
-      }
+    if (wasDirty && rawDraft.trim().isNotEmpty) {
+      unawaited(paste(rows, tr, tc, rawDraft));
     }
     if (advanceCol) {
       final last = widget.columns.length - 1;
@@ -402,6 +555,7 @@ class _GridState extends State<AxDataGrid> {
       reveal();
     }
     setState(() {});
+    return true;
   }
 
   void _onEditorFocusChange() {
@@ -423,7 +577,7 @@ class _GridState extends State<AxDataGrid> {
       return;
     }
     if (_editorDirty) {
-      _commitActiveEditor(_latestRows);
+      _commitActiveEditor(_latestRows, fromBlur: true);
     } else {
       _cancelActiveEditor(moveFocus: false);
     }
@@ -443,24 +597,41 @@ class _GridState extends State<AxDataGrid> {
           .replaceFirst(RegExp(r'\n$'), '');
       final lines = text.split('\n'), width = lines.first.split('\t').length;
       final rawCurrency = source.filters['currency'];
-      if (rawCurrency is! String || !RegExp(r'^[A-Z]{3}$').hasMatch(rawCurrency)) {
-        if (mounted && edits == session) {
-          setState(() => warning = '$contextLabel: не указана корректная валюта документа. Выберите валюту.');
-          focus.requestFocus();
-        }
-        return;
-      }
+      final currencyStr = rawCurrency is String ? rawCurrency : '';
       final maxRows = _effectiveMaxPasteRows;
       final availableCols = [
         for (var i = c; i < c + width && i < widget.columns.length; i++)
           if (writable(i)) widget.columns[i]['key'] as String,
       ];
+      final initialRowIds = [
+        for (final entry in rows.sublist(r))
+          if (rowId(entry) != null) rowId(entry)!,
+      ];
+      if (!RegExp(r'^[A-Z]{3}$').hasMatch(currencyStr)) {
+        session.captureLocalPasteRejection(
+          rawTsv: text,
+          rows: initialRowIds,
+          columns: availableCols,
+          currency: currencyStr,
+          summary:
+              '$contextLabel: не указана корректная валюта документа. Выберите валюту. Применено 0, буфер сохранён.',
+          startRow: r,
+          startCol: c,
+          maxPasteRows: maxRows,
+          pinnedWatermark: _latestWatermark,
+        );
+        if (mounted && edits == session) {
+          setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+          _focusPendingRecovery(rows);
+        }
+        return;
+      }
       if (c + width > widget.columns.length || availableCols.length != width) {
         session.captureLocalPasteRejection(
           rawTsv: text,
           rows: [if (activeRowId != null) activeRowId],
           columns: availableCols,
-          currency: rawCurrency,
+          currency: currencyStr,
           summary: '$contextLabel: диапазон выходит за редактируемые колонки. Применено 0, буфер сохранён.',
           startRow: r,
           startCol: c,
@@ -476,9 +647,9 @@ class _GridState extends State<AxDataGrid> {
       if (lines.length > maxRows) {
         session.captureLocalPasteRejection(
           rawTsv: text,
-          rows: [for (final entry in rows.sublist(r)) if (rowId(entry) != null) rowId(entry)!],
+          rows: initialRowIds,
           columns: availableCols,
-          currency: rawCurrency,
+          currency: currencyStr,
           summary:
               'Вставка остановлена: размер диапазона ${lines.length} строк превышает лимит текущей версии ($maxRows строк). Применено 0, буфер сохранён для правки.',
           startRow: r,
@@ -492,30 +663,85 @@ class _GridState extends State<AxDataGrid> {
         }
         return;
       }
+      // Preserve the raw clipboard buffer BEFORE awaiting any external row-key resolver.
+      session.captureLocalPasteRejection(
+        rawTsv: text,
+        rows: initialRowIds,
+        columns: availableCols,
+        currency: currencyStr,
+        summary: 'Подготовка диапазона вставки. Применено 0, буфер сохранён.',
+        startRow: r,
+        startCol: c,
+        maxPasteRows: maxRows,
+        pinnedWatermark: _latestWatermark,
+      );
       List<String> ids;
       if (r + lines.length <= rows.length) {
         ids = [
           for (final entry in rows.sublist(r, r + lines.length)) rowId(entry)!,
         ];
       } else if (widget.resolvePasteRowKeys != null) {
-        final resolved = await widget.resolvePasteRowKeys!(
-          activeRowId,
-          lines.length,
-          _latestWatermark,
-        );
+        final rangeEpoch = source.epoch;
+        final rangeWatermark = _latestWatermark;
+        final List<String> resolved;
+        try {
+          resolved = await widget.resolvePasteRowKeys!(
+            activeRowId,
+            lines.length,
+            rangeWatermark,
+          );
+        } catch (resolverError) {
+          final ex = GridEditException.fromObject(resolverError);
+          if (session == edits) {
+            session.captureLocalPasteRejection(
+              rawTsv: text,
+              rows: initialRowIds,
+              columns: availableCols,
+              currency: currencyStr,
+              summary:
+                  'Не удалось получить ключи диапазона: ${ex.message}. Применено 0, буфер сохранён.',
+              startRow: r,
+              startCol: c,
+              maxPasteRows: maxRows,
+              pinnedWatermark: rangeWatermark,
+            );
+            if (mounted) {
+              setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+              _focusPendingRecovery(rows);
+            }
+          }
+          return;
+        }
         if (!mounted || session != edits) return;
+        if (source.epoch != rangeEpoch || _latestWatermark != rangeWatermark) {
+          session.captureLocalPasteRejection(
+            rawTsv: text,
+            rows: resolved,
+            columns: availableCols,
+            currency: currencyStr,
+            summary:
+                'Контекст или снимок таблицы изменился при запросе ключей диапазона. Применено 0, буфер сохранён.',
+            startRow: r,
+            startCol: c,
+            maxPasteRows: _effectiveMaxPasteRows,
+            pinnedWatermark: _latestWatermark,
+          );
+          setState(() => warning = session.pendingPaste?.errorSummary ?? '');
+          _focusPendingRecovery(rows);
+          return;
+        }
         if (resolved.length < lines.length) {
           session.captureLocalPasteRejection(
             rawTsv: text,
             rows: resolved,
             columns: availableCols,
-            currency: rawCurrency,
+            currency: currencyStr,
             summary:
                 'Диапазон выходит за пределы таблицы (${lines.length} строк, доступно ${resolved.length}). Применено 0, буфер сохранён.',
             startRow: r,
             startCol: c,
             maxPasteRows: maxRows,
-            pinnedWatermark: _latestWatermark,
+            pinnedWatermark: rangeWatermark,
           );
           setState(() => warning = session.pendingPaste?.errorSummary ?? '');
           _focusPendingRecovery(rows);
@@ -525,9 +751,9 @@ class _GridState extends State<AxDataGrid> {
       } else {
         session.captureLocalPasteRejection(
           rawTsv: text,
-          rows: [for (final entry in rows.sublist(r)) if (rowId(entry) != null) rowId(entry)!],
+          rows: initialRowIds,
           columns: availableCols,
-          currency: rawCurrency,
+          currency: currencyStr,
           summary:
               'Диапазон (${lines.length} строк) выходит за видимое окно без списка ключей диапазона. Применено 0, буфер сохранён.',
           startRow: r,
@@ -546,7 +772,7 @@ class _GridState extends State<AxDataGrid> {
         widget.edit!,
         ids,
         availableCols,
-        rawCurrency,
+        currencyStr,
         text,
         validate: validateNumeric,
         startRow: r,
@@ -889,7 +1115,8 @@ class _GridState extends State<AxDataGrid> {
       final cap = result['maxPasteRows'] ??
           (result['capabilities'] as Json?)?['maxPasteRows'];
       _latestWatermark = watermark;
-      if (cap is int && cap > 0) _serverMaxPasteRows = cap;
+      // Always reset server capability when a window response omits `maxPasteRows`.
+      _serverMaxPasteRows = (cap is int && cap > 0) ? cap : null;
       edits.recordRows(
         rawRows,
         windowRevision: watermark,
@@ -947,10 +1174,10 @@ class _GridState extends State<AxDataGrid> {
   void reset(Json filter, {bool preserveEditor = false, bool clearFilterFlag = false}) {
     final prev = source.filters;
     final scopeChanged = prev.isNotEmpty &&
-        (prev['orgId'] != filter['orgId'] ||
-            prev['accountId'] != filter['accountId'] ||
-            prev['bookCode'] != filter['bookCode'] ||
-            prev['currency'] != filter['currency']);
+        ((prev['orgId'] ?? '') != (filter['orgId'] ?? '') ||
+            (prev['accountId'] ?? '') != (filter['accountId'] ?? '') ||
+            (prev['bookCode'] ?? '') != (filter['bookCode'] ?? '') ||
+            (prev['currency'] ?? '') != (filter['currency'] ?? ''));
     final keepDraft =
         !scopeChanged &&
         (preserveEditor ||
@@ -969,6 +1196,8 @@ class _GridState extends State<AxDataGrid> {
         _filterActive = false;
         _selectedRowId = null;
         _selectedColKey = null;
+        _serverMaxPasteRows = null;
+        _latestWatermark = null;
       } else if (keepDraft) {
         if (editor != null) _snapshotActiveEditor();
         _filterActive =
@@ -1020,6 +1249,7 @@ class _GridState extends State<AxDataGrid> {
   String cell(Object? value) {
     if (value is! Json) return '';
     if (value['text'] case final String text) return text;
+    if (value['label'] case final String label) return label;
     final money = MoneyDto.fromJson(value);
     return formatMoneyMinor(money.minorString,money.currency);
   }
@@ -1105,12 +1335,14 @@ class _GridState extends State<AxDataGrid> {
           return KeyEventResult.handled;
         case PhysicalKeyboardKey.tab:
           if (shift && c == 0 && r == 0) {
-            _commitActiveEditor(rows);
-            return KeyEventResult.ignored;
+            return _commitActiveEditor(rows)
+                ? KeyEventResult.ignored
+                : KeyEventResult.handled;
           }
           if (!shift && c == last && r == rows.length - 1) {
-            _commitActiveEditor(rows);
-            return KeyEventResult.ignored;
+            return _commitActiveEditor(rows)
+                ? KeyEventResult.ignored
+                : KeyEventResult.handled;
           }
           _commitActiveEditor(rows, advanceCol: true, shift: shift);
           return KeyEventResult.handled;
@@ -1512,7 +1744,8 @@ class _GridState extends State<AxDataGrid> {
                       });
                       focus.requestFocus();
                     },
-                    onFocusError: () => _focusPendingRecovery(rows),
+                    onFocusError: (err) =>
+                        _focusPendingRecovery(rows, targetError: err),
                   )
                 else if (warning.isNotEmpty)
                   Semantics(

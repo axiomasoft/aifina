@@ -264,10 +264,45 @@ final class GridEditException implements Exception {
         code: 'aifina.studio.unknown_outcome',
       );
     }
+    if (error is ProblemDetails) {
+      final raw = error.rawBody;
+      final parsedErrors = _parsePasteErrors(
+        raw,
+        fallbackDetail: error.detail,
+      );
+      final currentRevision = _stringOrNull(
+        raw['currentRevision'] ?? raw['revision'],
+      );
+      final rawValues = raw['currentValues'];
+      final currentValues = rawValues is Json ? rawValues : null;
+      final applied = _intOrNull(raw['appliedRows'] ?? raw['applied']);
+      return GridEditException(
+        error.detail.isNotEmpty
+            ? error.detail
+            : _defaultMessageForStatus(error.status),
+        status: error.status,
+        code: error.code,
+        currentRevision: currentRevision,
+        currentValues: currentValues,
+        errors: parsedErrors,
+        appliedCount: applied,
+      );
+    }
     if (error is Json) {
-      final status = error['status'] is int ? error['status'] as int : 0;
-      final code = error['code'] is String ? error['code'] as String : '';
-      final detail = error['detail'] is String
+      final nested = error['problem'] is Json ? error['problem'] as Json : error;
+      final status = error['status'] is int
+          ? error['status'] as int
+          : nested['status'] is int
+          ? nested['status'] as int
+          : 0;
+      final code = error['code'] is String
+          ? error['code'] as String
+          : nested['code'] is String
+          ? nested['code'] as String
+          : '';
+      final detail = nested['detail'] is String
+          ? nested['detail'] as String
+          : error['detail'] is String
           ? error['detail'] as String
           : error['message'] is String
           ? error['message'] as String
@@ -277,31 +312,11 @@ final class GridEditException implements Exception {
       );
       final rawValues = error['currentValues'];
       final currentValues = rawValues is Json ? rawValues : null;
-      final applied = error['applied'] is int ? error['applied'] as int : null;
-      final parsedErrors = <GridPasteCellError>[];
-      final rawErrors = error['errors'];
-      if (rawErrors is List<Object?>) {
-        for (final entry in rawErrors) {
-          if (entry is Json) {
-            final rowIndex = entry['rowIndex'] is int ? entry['rowIndex'] as int : 0;
-            final colIndex = entry['colIndex'] is int ? entry['colIndex'] as int : 0;
-            final rowId = entry['rowId'] is String ? entry['rowId'] as String : '';
-            final column = entry['column'] is String ? entry['column'] as String : '';
-            final rawValue = entry['rawValue'] is String ? entry['rawValue'] as String : '';
-            final reason = entry['reason'] is String ? entry['reason'] as String : detail;
-            parsedErrors.add(
-              GridPasteCellError(
-                rowIndex: rowIndex,
-                colIndex: colIndex,
-                rowId: rowId,
-                column: column,
-                rawValue: rawValue,
-                reason: reason,
-              ),
-            );
-          }
-        }
-      }
+      final applied = _intOrNull(error['appliedRows'] ?? error['applied']);
+      final parsedErrors = _parsePasteErrors(
+        error,
+        fallbackDetail: detail,
+      );
       return GridEditException(
         detail.isNotEmpty ? detail : _defaultMessageForStatus(status),
         status: status,
@@ -322,6 +337,65 @@ final class GridEditException implements Exception {
     }
     return GridEditException(text);
   }
+
+  static List<GridPasteCellError> _parsePasteErrors(
+    Json raw, {
+    required String fallbackDetail,
+  }) {
+    final parsedErrors = <GridPasteCellError>[];
+    final rawErrors = raw['errors'];
+    if (rawErrors is List<Object?>) {
+      for (final entry in rawErrors) {
+        if (entry is Json) {
+          final rowIndex = entry['rowIndex'] is int ? entry['rowIndex'] as int : 0;
+          final colIndex = entry['colIndex'] is int ? entry['colIndex'] as int : 0;
+          final rowId = entry['rowId'] is String ? entry['rowId'] as String : '';
+          final column = entry['column'] is String ? entry['column'] as String : '';
+          final rawValue =
+              entry['rawValue'] is String ? entry['rawValue'] as String : '';
+          final reason = entry['reason'] is String
+              ? entry['reason'] as String
+              : fallbackDetail;
+          parsedErrors.add(
+            GridPasteCellError(
+              rowIndex: rowIndex,
+              colIndex: colIndex,
+              rowId: rowId,
+              column: column,
+              rawValue: rawValue,
+              reason: reason,
+            ),
+          );
+        }
+      }
+      return parsedErrors;
+    }
+    // Live T07 `PasteRejection` reports 1-based rowIndex/columnIndex and rawCell.
+    final oneBasedRow = _intOrNull(raw['rowIndex']);
+    final column = raw['column'] is String ? raw['column'] as String : '';
+    if (oneBasedRow != null && oneBasedRow >= 1 && column.isNotEmpty) {
+      final oneBasedCol = _intOrNull(raw['columnIndex']) ?? 1;
+      final rowId = raw['rowId'] is String ? raw['rowId'] as String : '';
+      final rawCell = raw['rawCell'] is String ? raw['rawCell'] as String : '';
+      parsedErrors.add(
+        GridPasteCellError(
+          rowIndex: oneBasedRow - 1,
+          colIndex: oneBasedCol >= 1 ? oneBasedCol - 1 : 0,
+          rowId: rowId,
+          column: column,
+          rawValue: rawCell,
+          reason: fallbackDetail,
+        ),
+      );
+    }
+    return parsedErrors;
+  }
+
+  static int? _intOrNull(Object? value) => switch (value) {
+    int i => i,
+    num n when n == n.toInt() => n.toInt(),
+    _ => null,
+  };
 
   static String _defaultMessageForStatus(int status) => switch (status) {
     409 => 'Версия строки изменилась. Выберите значение.',
@@ -403,6 +477,53 @@ String formatGridServerValue(String value, String currency) {
     // Keep raw text when not a strict decimal.
   }
   return value;
+}
+
+/// Returns exact UTF-16 `[start, end)` offsets for cell `(rowIndex, colIndex)` in a raw TSV string.
+({int start, int end})? locatePasteCellSpan(
+  String rawTsv,
+  int rowIndex,
+  int colIndex,
+) {
+  if (rowIndex < 0 || colIndex < 0) return null;
+  var rowStart = 0;
+  var curRow = 0;
+  final len = rawTsv.length;
+  while (curRow < rowIndex) {
+    final nl = rawTsv.indexOf('\n', rowStart);
+    if (nl < 0) return null;
+    rowStart = nl + 1;
+    curRow++;
+  }
+  var rowEnd = rawTsv.indexOf('\n', rowStart);
+  if (rowEnd < 0) rowEnd = len;
+  final contentEnd =
+      (rowEnd > rowStart && rawTsv.codeUnitAt(rowEnd - 1) == 0x0D)
+          ? rowEnd - 1
+          : rowEnd;
+  var cellStart = rowStart;
+  var curCol = 0;
+  while (curCol < colIndex) {
+    final tab = rawTsv.indexOf('\t', cellStart);
+    if (tab < 0 || tab >= contentEnd) return null;
+    cellStart = tab + 1;
+    curCol++;
+  }
+  var cellEnd = rawTsv.indexOf('\t', cellStart);
+  if (cellEnd < 0 || cellEnd > contentEnd) cellEnd = contentEnd;
+  return (start: cellStart, end: cellEnd);
+}
+
+/// Replaces exactly one TSV cell while leaving every other cell and line ending untouched.
+String replacePasteCell(
+  String rawTsv,
+  int rowIndex,
+  int colIndex,
+  String newValue,
+) {
+  final span = locatePasteCellSpan(rawTsv, rowIndex, colIndex);
+  if (span == null) return rawTsv;
+  return rawTsv.replaceRange(span.start, span.end, newValue);
 }
 
 /// Validates every cell in a pasted TSV rectangle using Rust `paste_spreadsheet` rules (0 `double`).
@@ -654,6 +775,103 @@ class GridEditSession {
       pinnedWatermark: pinnedWatermark,
     );
     lastErrorFocusPath = focusPath;
+  }
+
+  /// Dispatch a typed reference selection (`{ rowId, field, value: { ref, label } }`)
+  /// matching the live backend contract (`analytics.rs` `field_kind == "ref"`).
+  Future<({GridPasteOutcomeStatus status, String message})> commitRefSelection(
+    GridCall send, {
+    required String rowId,
+    required String field,
+    required String refId,
+    required String refLabel,
+    String? expectedRevision,
+  }) async {
+    final id = operationId();
+    final targetPath = '/rows/$rowId/$field';
+    final issued = ++_seq;
+    pendingFieldSeq[targetPath] = issued;
+    isSubmitting = true;
+    try {
+      final rev = expectedRevision ?? rowRevisions[rowId];
+      final request = <String, Object?>{
+        'clientOpId': id,
+        'rowId': rowId,
+        'field': field,
+        'value': <String, Object?>{'ref': refId, 'label': refLabel},
+        if (rev != null && rev.isNotEmpty) 'expectedRevision': rev,
+      };
+      final reply = await send(request);
+      final replyStatus = reply['status'] is int ? reply['status'] as int : 0;
+      if (replyStatus >= 400 && reply['ackClientOpId'] == null) {
+        throw GridEditException.fromObject(reply);
+      }
+      if (reply['ackClientOpId'] != id) {
+        throw const FormatException('Unexpected acknowledgement');
+      }
+      final patches =
+          (reply['patch'] as List<Object?>? ?? const []).cast<Json>();
+      for (final patch in patches) {
+        final patchPath = patch['path'] as String?;
+        final patchVal = patch['value'];
+        if (patchPath == null || patchVal is! Json) continue;
+        if ((pendingFieldSeq[patchPath] ?? 0) > issued ||
+            (applied[patchPath] ?? 0) > issued) {
+          continue;
+        }
+        if (pendingFieldSeq[patchPath] == issued) {
+          pendingFieldSeq.remove(patchPath);
+        }
+        if (focusAnchor != patchPath) {
+          values[patchPath] = patchVal;
+          applied[patchPath] = issued;
+          pendingDrafts.remove(patchPath);
+        }
+      }
+      _recordReplyRevisions([rowId], reply);
+      _rememberAppliedOp(id);
+      return (status: GridPasteOutcomeStatus.applied, message: '');
+    } on FormatException catch (e) {
+      if (pendingFieldSeq[targetPath] == issued) {
+        pendingFieldSeq.remove(targetPath);
+      }
+      return (status: GridPasteOutcomeStatus.failed, message: e.message);
+    } catch (error) {
+      if (pendingFieldSeq[targetPath] == issued) {
+        pendingFieldSeq.remove(targetPath);
+      }
+      final ex = GridEditException.fromObject(error);
+      if (ex.status == 403 || ex.status == 401) {
+        clearServerValuesForForbidden();
+        return (status: GridPasteOutcomeStatus.forbidden, message: ex.message);
+      }
+      if (ex.status == 409) {
+        return (
+          status: GridPasteOutcomeStatus.revisionConflict,
+          message: ex.message,
+        );
+      }
+      if (ex.status == 503) {
+        return (
+          status: GridPasteOutcomeStatus.unavailable,
+          message: ex.message,
+        );
+      }
+      if (ex.code == 'aifina.studio.unknown_outcome') {
+        return (
+          status: GridPasteOutcomeStatus.unknownOutcome,
+          message: ex.message,
+        );
+      }
+      return (
+        status: ex.status == 422
+            ? GridPasteOutcomeStatus.validationRejected
+            : GridPasteOutcomeStatus.failed,
+        message: ex.message,
+      );
+    } finally {
+      isSubmitting = false;
+    }
   }
 
   /// Clear server snapshots and draft scope on role/org/filter change.
@@ -937,6 +1155,9 @@ class GridEditSession {
         serverRevision: currentRev.isEmpty ? null : currentRev,
         startRow: startRow,
         startCol: startCol,
+        maxPasteRows: maxPasteRows,
+        appliedCount: ex.appliedCount ?? 0,
+        pinnedWatermark: pinnedWatermark,
       );
       lastErrorFocusPath = firstFocus;
       return GridPasteOutcomeStatus.revisionConflict;
@@ -957,6 +1178,9 @@ class GridEditSession {
         focusPath: enteredCells.isEmpty ? null : enteredCells.keys.first,
         startRow: startRow,
         startCol: startCol,
+        maxPasteRows: maxPasteRows,
+        appliedCount: ex.appliedCount ?? 0,
+        pinnedWatermark: pinnedWatermark,
       );
       lastErrorFocusPath = pendingPaste?.focusPath;
       return GridPasteOutcomeStatus.forbidden;
@@ -976,6 +1200,9 @@ class GridEditSession {
         focusPath: enteredCells.isEmpty ? null : enteredCells.keys.first,
         startRow: startRow,
         startCol: startCol,
+        maxPasteRows: maxPasteRows,
+        appliedCount: ex.appliedCount ?? 0,
+        pinnedWatermark: pinnedWatermark,
       );
       lastErrorFocusPath = pendingPaste?.focusPath;
       return GridPasteOutcomeStatus.unavailable;
@@ -995,6 +1222,9 @@ class GridEditSession {
         focusPath: enteredCells.isEmpty ? null : enteredCells.keys.first,
         startRow: startRow,
         startCol: startCol,
+        maxPasteRows: maxPasteRows,
+        appliedCount: ex.appliedCount ?? 0,
+        pinnedWatermark: pinnedWatermark,
       );
       lastErrorFocusPath = pendingPaste?.focusPath;
       return GridPasteOutcomeStatus.unknownOutcome;

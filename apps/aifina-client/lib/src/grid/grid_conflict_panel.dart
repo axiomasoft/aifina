@@ -2,9 +2,9 @@ import 'package:aifina_ui/aifina_ui.dart';
 
 import 'grid_edit_session.dart';
 
-/// Stateless recovery panel displaying preserved paste drafts, validation errors,
+/// Recovery panel displaying preserved paste drafts, targeted single-cell error correction,
 /// and per-cell revision conflicts outside the scrolled `TableView`.
-class GridConflictPanel extends StatelessWidget {
+class GridConflictPanel extends StatefulWidget {
   const GridConflictPanel({
     super.key,
     required this.batch,
@@ -27,14 +27,147 @@ class GridConflictPanel extends StatelessWidget {
   final void Function(String path, GridConflictChoice choice) onChoice;
   final VoidCallback onRetry;
   final VoidCallback onDiscard;
-  final VoidCallback onFocusError;
+  final ValueChanged<GridPasteCellError?> onFocusError;
   final bool busy;
 
   @override
+  State<GridConflictPanel> createState() => _GridConflictPanelState();
+}
+
+class _GridConflictPanelState extends State<GridConflictPanel> {
+  int _selectedErrorIndex = 0;
+  late TextEditingController _cellController;
+  late TextEditingController _tsvController;
+
+  GridPasteCellError? get _activeError {
+    final errors = widget.batch.errors;
+    if (errors.isEmpty) return null;
+    final idx = _selectedErrorIndex.clamp(0, errors.length - 1);
+    return errors[idx];
+  }
+
+  TextSelection _selectionForActiveError(String tsv) {
+    final err = _activeError;
+    if (err == null) {
+      return TextSelection.collapsed(offset: tsv.length);
+    }
+    final span = locatePasteCellSpan(tsv, err.rowIndex, err.colIndex);
+    if (span == null) {
+      return TextSelection.collapsed(offset: tsv.length);
+    }
+    return TextSelection(baseOffset: span.start, extentOffset: span.end);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _cellController = TextEditingController(text: _activeError?.rawValue ?? '');
+    _tsvController = TextEditingController.fromValue(
+      TextEditingValue(
+        text: widget.batch.rawTsv,
+        selection: _selectionForActiveError(widget.batch.rawTsv),
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant GridConflictPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final batchChanged = oldWidget.batch.clientOpId != widget.batch.clientOpId;
+    final errorsChanged = oldWidget.batch.errors != widget.batch.errors;
+    if (batchChanged || errorsChanged) {
+      _selectedErrorIndex = 0;
+      final active = _activeError;
+      _cellController.text = active?.rawValue ?? '';
+    }
+    if (batchChanged || _tsvController.text != widget.batch.rawTsv) {
+      _tsvController.value = TextEditingValue(
+        text: widget.batch.rawTsv,
+        selection: _selectionForActiveError(widget.batch.rawTsv),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _cellController.dispose();
+    _tsvController.dispose();
+    super.dispose();
+  }
+
+  void _selectError(int index, GridPasteCellError err) {
+    setState(() {
+      _selectedErrorIndex = index;
+      final span = locatePasteCellSpan(
+        _tsvController.text,
+        err.rowIndex,
+        err.colIndex,
+      );
+      final currentCell = span != null
+          ? _tsvController.text.substring(span.start, span.end)
+          : err.rawValue;
+      _cellController.value = TextEditingValue(
+        text: currentCell,
+        selection: TextSelection(baseOffset: 0, extentOffset: currentCell.length),
+      );
+      if (span != null) {
+        _tsvController.selection = TextSelection(
+          baseOffset: span.start,
+          extentOffset: span.end,
+        );
+      }
+    });
+    widget.onFocusError(err);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.correctionFocus.canRequestFocus) {
+        widget.correctionFocus.requestFocus();
+      }
+    });
+  }
+
+  void _onCellEdited(String value) {
+    final err = _activeError;
+    if (err == null) return;
+    final updated = replacePasteCell(
+      _tsvController.text,
+      err.rowIndex,
+      err.colIndex,
+      value,
+    );
+    if (updated != _tsvController.text) {
+      final span = locatePasteCellSpan(updated, err.rowIndex, err.colIndex);
+      _tsvController.value = TextEditingValue(
+        text: updated,
+        selection: span != null
+            ? TextSelection(baseOffset: span.start, extentOffset: span.end)
+            : TextSelection.collapsed(offset: updated.length),
+      );
+      widget.onTsvChanged(updated);
+    }
+  }
+
+  void _onFullTsvEdited(String value) {
+    widget.onTsvChanged(value);
+    final err = _activeError;
+    if (err != null) {
+      final span = locatePasteCellSpan(value, err.rowIndex, err.colIndex);
+      if (span != null) {
+        final nextCell = value.substring(span.start, span.end);
+        if (_cellController.text != nextCell) {
+          _cellController.text = nextCell;
+        }
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final batch = widget.batch;
+    final busy = widget.busy;
     final isConflict = batch.status == GridPasteOutcomeStatus.revisionConflict;
     final isUnknown = batch.status == GridPasteOutcomeStatus.unknownOutcome;
     final isForbidden = batch.status == GridPasteOutcomeStatus.forbidden;
+    final activeErr = _activeError;
     final canRetry = !busy &&
         !isForbidden &&
         (!isConflict || batch.allConflictsResolved);
@@ -64,10 +197,11 @@ class GridConflictPanel extends StatelessWidget {
               key: const ValueKey('grid-recovery-summary'),
             ),
             if (batch.errors.isNotEmpty)
-              for (final err in batch.errors)
+              for (final (i, err) in batch.errors.indexed)
                 AfButton(
                   key: ValueKey('grid-error-${err.path}'),
-                  onPressed: onFocusError,
+                  selected: activeErr?.path == err.path,
+                  onPressed: () => _selectError(i, err),
                   child: Text(
                     'Строка ${err.rowIndex + 1}, ${err.column}: «${err.rawValue}» — ${err.reason}',
                   ),
@@ -96,12 +230,12 @@ class GridConflictPanel extends StatelessWidget {
                       ),
                       AfButton(
                         key: ValueKey('grid-keep-${conflict.path}'),
-                        focusNode: choiceFocusNode(conflict.path),
+                        focusNode: widget.choiceFocusNode(conflict.path),
                         selected:
                             conflict.choice == GridConflictChoice.keepEntered,
                         onPressed: busy
                             ? null
-                            : () => onChoice(
+                            : () => widget.onChoice(
                                 conflict.path,
                                 GridConflictChoice.keepEntered,
                               ),
@@ -113,7 +247,7 @@ class GridConflictPanel extends StatelessWidget {
                             conflict.choice == GridConflictChoice.acceptCurrent,
                         onPressed: busy
                             ? null
-                            : () => onChoice(
+                            : () => widget.onChoice(
                                 conflict.path,
                                 GridConflictChoice.acceptCurrent,
                               ),
@@ -122,6 +256,22 @@ class GridConflictPanel extends StatelessWidget {
                     ],
                   ),
                 ),
+            if (!isConflict && !isUnknown && activeErr != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: SizedBox(
+                  width: 360,
+                  child: AfTextField(
+                    key: ValueKey('grid-cell-fix-${activeErr.path}'),
+                    label:
+                        'Строка ${activeErr.rowIndex + 1}, колонка ${activeErr.column}',
+                    controller: _cellController,
+                    focusNode: widget.correctionFocus,
+                    onChanged: _onCellEdited,
+                    onEditingComplete: canRetry ? widget.onRetry : null,
+                  ),
+                ),
+              ),
             if (!isConflict && !isUnknown)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -130,10 +280,10 @@ class GridConflictPanel extends StatelessWidget {
                   child: AfTextField(
                     key: ValueKey('grid-correction-${batch.clientOpId}'),
                     label: 'Исходный диапазон для исправления',
-                    initialValue: batch.rawTsv,
-                    focusNode: correctionFocus,
+                    controller: _tsvController,
+                    focusNode: activeErr == null ? widget.correctionFocus : null,
                     maxLines: 3,
-                    onChanged: onTsvChanged,
+                    onChanged: _onFullTsvEdited,
                   ),
                 ),
               ),
@@ -144,7 +294,7 @@ class GridConflictPanel extends StatelessWidget {
                 children: [
                   AfButton(
                     key: const ValueKey('grid-retry-paste'),
-                    focusNode: retryFocus,
+                    focusNode: widget.retryFocus,
                     primary: canRetry,
                     busy: busy,
                     showReasonInline: true,
@@ -153,12 +303,12 @@ class GridConflictPanel extends StatelessWidget {
                         : isForbidden
                         ? 'Недостаточно прав'
                         : null,
-                    onPressed: canRetry ? onRetry : null,
+                    onPressed: canRetry ? widget.onRetry : null,
                     child: Text(retryLabel),
                   ),
                   AfButton(
                     key: const ValueKey('grid-discard-paste'),
-                    onPressed: busy ? null : onDiscard,
+                    onPressed: busy ? null : widget.onDiscard,
                     child: const Text('Отменить пакет'),
                   ),
                 ],
