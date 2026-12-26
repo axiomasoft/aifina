@@ -629,9 +629,10 @@ pub async fn load_verified(
                 ));
             }
         };
-        let keys = match CashGapForecastEngine::verify_series_header(
+        let keys = match CashGapForecastEngine::verify_series_header_for_horizon(
             &series,
             day,
+            horizon_days,
             currency,
             WireMoney::new(opening_minor, currency),
             header_min,
@@ -1164,13 +1165,38 @@ mod tests {
         json!({"currency": "RUB", "minor": minor.to_string()})
     }
 
+    fn contiguous_series(
+        as_of: &str,
+        horizon: i32,
+        changes: &[(i32, i64)],
+    ) -> Result<Value, ProblemDetails> {
+        let base = BusinessDate::parse(as_of).map_err(invalid)?;
+        let mut points = Vec::with_capacity(horizon as usize);
+        let mut current = changes.first().map_or(0, |c| c.1);
+        for offset in 1..=horizon {
+            for &(day_offset, balance) in changes {
+                if offset == day_offset {
+                    current = balance;
+                }
+            }
+            let d = base.checked_add_days(offset).map_err(invalid)?.to_string();
+            let m = money_json(current);
+            points.push(json!({"day": d, "p10": m, "p50": m, "p90": m}));
+        }
+        Ok(Value::Array(points))
+    }
+
     fn e7_snapshot_row() -> Result<SqlRow, ProblemDetails> {
-        let series = json!([
-            {"day": "2026-12-22", "p10": money_json(42_000_000), "p50": money_json(42_000_000), "p90": money_json(42_000_000)},
-            {"day": "2026-12-26", "p10": money_json(-2_000_000), "p50": money_json(-2_000_000), "p90": money_json(-2_000_000)},
-            {"day": "2026-12-28", "p10": money_json(-12_000_000), "p50": money_json(-12_000_000), "p90": money_json(-12_000_000)},
-            {"day": "2026-12-29", "p10": money_json(11_000_000), "p50": money_json(11_000_000), "p90": money_json(11_000_000)},
-        ]);
+        let series = contiguous_series(
+            "2026-12-21",
+            30,
+            &[
+                (1, 42_000_000),
+                (5, -2_000_000),
+                (7, -12_000_000),
+                (8, 11_000_000),
+            ],
+        )?;
         let trace = json!([
             {"day": "2026-12-26", "sourceId": "pay_01", "reason": "payment_request", "contribution": {"p10": money_json(-44_000_000), "p50": money_json(-44_000_000), "p90": money_json(-44_000_000)}},
             {"day": "2026-12-28", "sourceId": "pay_02", "reason": "payment_request", "contribution": {"p10": money_json(-10_000_000), "p50": money_json(-10_000_000), "p90": money_json(-10_000_000)}},
@@ -1180,10 +1206,7 @@ mod tests {
     }
 
     fn e6_snapshot_row() -> Result<SqlRow, ProblemDetails> {
-        let series = json!([
-            {"day": "2026-12-22", "p10": money_json(42_000_000), "p50": money_json(42_000_000), "p90": money_json(42_000_000)},
-            {"day": "2026-12-28", "p10": money_json(-12_000_000), "p50": money_json(-12_000_000), "p90": money_json(-12_000_000)},
-        ]);
+        let series = contiguous_series("2026-12-21", 30, &[(1, 42_000_000), (7, -12_000_000)])?;
         let trace = json!([
             {"day": "2026-12-28", "sourceId": "pay_99", "reason": "payment_request", "contribution": {"p10": money_json(-54_000_000), "p50": money_json(-54_000_000), "p90": money_json(-54_000_000)}},
         ]);

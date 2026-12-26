@@ -4,6 +4,8 @@
 mod commitments;
 #[path = "forecast_sources/completeness_and_lineage.rs"]
 mod completeness_and_lineage;
+#[path = "forecast_sources/key_dates.rs"]
+mod key_dates;
 use aifina_core::*;
 use aifina_store_sqlite::{
     adapters::{journal, tax},
