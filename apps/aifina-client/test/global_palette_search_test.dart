@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
+import 'package:aifina_client/src/shell/global_palette_search.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
@@ -97,6 +98,7 @@ PersonaJson _searchRespV1({
   required String role,
   required List<PersonaJson> items,
   String permissionsVersion = 'p7',
+  String directionScope = '*',
   String status = 'ok',
   String? nextCursor,
   int snapshotEpoch = 1,
@@ -110,7 +112,7 @@ PersonaJson _searchRespV1({
     'orgId': orgId,
     'role': role,
     'permissionsVersion': permissionsVersion,
-    'directionScope': '*',
+    'directionScope': directionScope,
     'snapshotEpoch': snapshotEpoch,
   },
 };
@@ -436,10 +438,17 @@ void main() {
 
     final delayedKedr = Completer<({int statusCode, Map<String, Object?> body})>();
     final delayedOrgA1 = Completer<({int statusCode, Map<String, Object?> body})>();
+    final delayedBeforeRole = Completer<({int statusCode, Map<String, Object?> body})>();
+    final delayedOwnerLoad = Completer<({int statusCode, Map<String, Object?> body})>();
+    final delayedDirMain = Completer<({int statusCode, Map<String, Object?> body})>();
+    final activateTargets = <String>[];
     var orgASearchCount = 0;
     var activeOrg = _orgA;
+    var activeRole = 'chief_accountant';
+    var activeDir = 'dir_main';
     var return409OnCursor = false;
     var revokeP8 = false;
+    var holdOwnerLoad = false;
     final chiefPage = _chiefScreen();
     final ownerPage = _ownerScreen();
 
@@ -471,9 +480,15 @@ void main() {
             orgId: activeOrg,
             orgTitle: activeOrg == _orgA ? 'Фирма А' : 'Фирма Б',
             roles: const <String>['chief_accountant', 'owner'],
-            activeRole: 'chief_accountant',
+            activeRole: activeRole,
           ),
         );
+      }
+      if (path == '/api/v1/personas/activate') {
+        final target = (jsonDecode(bodyJson ?? '{}') as PersonaJson)['targetPersona'] as String;
+        activateTargets.add(target);
+        activeRole = target;
+        return (statusCode: 200, body: <String, Object?>{'activeRole': target});
       }
       if (path == '/api/v1/ui/screens/studio.chief_workbench') {
         return (
@@ -494,6 +509,9 @@ void main() {
         );
       }
       if (path == '/api/v1/ui/screens/studio.owner_cockpit') {
+        if (holdOwnerLoad) {
+          return delayedOwnerLoad.future;
+        }
         return (
           statusCode: 200,
           body: <String, Object?>{
@@ -538,12 +556,41 @@ void main() {
         if (q == 'кедр') {
           return delayedKedr.future;
         }
+        if (q == 'чужой_орг') {
+          return (
+            statusCode: 200,
+            body: _searchRespV1(
+              orgId: _orgB,
+              role: activeRole,
+              directionScope: activeDir,
+              items: <PersonaJson>[_docItem(_docB184, 'ЧУЖОЙ_ОРГ_Б_НЕЛЬЗЯ')],
+            ),
+          );
+        }
+        if (q == 'скрытое_напр') {
+          return (
+            statusCode: 200,
+            body: _searchRespV1(
+              orgId: activeOrg,
+              role: activeRole,
+              directionScope: 'dir_hidden',
+              items: <PersonaJson>[_docItem(_doc183, 'СКРЫТОЕ_НАПРАВЛЕНИЕ_НЕЛЬЗЯ')],
+            ),
+          );
+        }
+        if (q == 'поздн_напр') {
+          return delayedDirMain.future;
+        }
+        if (q == 'поздн_роль') {
+          return delayedBeforeRole.future;
+        }
         if (q == 'порт') {
           return (
             statusCode: 200,
             body: _searchRespV1(
               orgId: activeOrg,
-              role: 'chief_accountant',
+              role: activeRole,
+              directionScope: activeDir,
               nextCursor: 'cur_port_1',
               items: <PersonaJson>[_docItem(_doc182, 'Порт · Документ')],
             ),
@@ -558,7 +605,8 @@ void main() {
             statusCode: 200,
             body: _searchRespV1(
               orgId: _orgA,
-              role: 'chief_accountant',
+              role: activeRole,
+              directionScope: activeDir,
               items: <PersonaJson>[_docItem(_doc184, 'Альфа · Свежий')],
             ),
           );
@@ -567,7 +615,8 @@ void main() {
           statusCode: 200,
           body: _searchRespV1(
             orgId: activeOrg,
-            role: 'chief_accountant',
+            role: activeRole,
+            directionScope: activeDir,
             status: 'empty',
             items: const <PersonaJson>[],
           ),
@@ -577,7 +626,13 @@ void main() {
     });
 
     await t.pumpWidget(
-      AfDualPersonaShell(api: api, orgId: _orgA, moduleEpoch: 'm_v3', account: const Text('account')),
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgA,
+        directionId: activeDir,
+        moduleEpoch: 'm_v3',
+        account: const Text('account'),
+      ),
     );
     await t.pumpAndSettle();
 
@@ -595,6 +650,7 @@ void main() {
       body: _searchRespV1(
         orgId: _orgA,
         role: 'chief_accountant',
+        directionScope: activeDir,
         items: <PersonaJson>[_docItem(_doc181, 'СТАРЫЙ_КЕДР_НЕЛЬЗЯ')],
       ),
     ));
@@ -602,7 +658,15 @@ void main() {
     expect(find.textContaining('СТАРЫЙ_КЕДР_НЕЛЬЗЯ'), findsNothing);
     expect(find.textContaining('Порт · Документ'), findsOneWidget);
 
-    // 2. Stale cursor 409 drops cursor and shows restart CTA.
+    // 2. Foreign orgId (_orgB) and hidden directionScope responses are dropped immediately.
+    await _submitGlobalSearch(t, 'чужой_орг');
+    expect(find.textContaining('ЧУЖОЙ_ОРГ_Б_НЕЛЬЗЯ'), findsNothing);
+    await _submitGlobalSearch(t, 'скрытое_напр');
+    expect(find.textContaining('СКРЫТОЕ_НАПРАВЛЕНИЕ_НЕЛЬЗЯ'), findsNothing);
+
+    // 3. Re-submit "Порт", then verify stale cursor 409 drops cursor and shows restart CTA.
+    await _submitGlobalSearch(t, 'Порт');
+    expect(find.textContaining('Порт · Документ'), findsOneWidget);
     return409OnCursor = true;
     await t.tap(find.byKey(const ValueKey('global_palette_load_more_btn')));
     await t.pumpAndSettle();
@@ -611,30 +675,80 @@ void main() {
     expect(find.textContaining('Порт · Документ'), findsNothing);
     return409OnCursor = false;
 
-    // 3. Switch moduleEpoch m_v3 -> m_v4 invalidates prior results.
+    // 4. Switch directionId (dir_main -> dir_other) wipes query/results and fences delayed dir_main reply.
+    await t.enterText(find.byKey(const ValueKey('global_palette_query_field')), 'поздн_напр');
+    await t.tap(find.byKey(const ValueKey('global_palette_submit_btn')));
+    await t.pump();
+    activeDir = 'dir_other';
+    await t.pumpWidget(
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgA,
+        directionId: activeDir,
+        moduleEpoch: 'm_v3',
+        account: const Text('account'),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(
+      t.widget<AfTextField>(find.byKey(const ValueKey('global_palette_query_field'))).controller?.text,
+      isEmpty,
+    );
+    expect(find.byKey(const ValueKey('global_palette_notice')), findsOneWidget);
+    delayedDirMain.complete((
+      statusCode: 200,
+      body: _searchRespV1(
+        orgId: _orgA,
+        role: 'chief_accountant',
+        directionScope: 'dir_main',
+        items: <PersonaJson>[_docItem(_doc183, 'ПОЗДНЕЕ_НАПРАВЛЕНИЕ_НЕЛЬЗЯ')],
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.textContaining('ПОЗДНЕЕ_НАПРАВЛЕНИЕ_НЕЛЬЗЯ'), findsNothing);
+
+    // 5. Switch moduleEpoch m_v3 -> m_v4 invalidates prior results.
     await _submitGlobalSearch(t, 'Порт');
     expect(find.textContaining('Порт · Документ'), findsOneWidget);
     await t.pumpWidget(
-      AfDualPersonaShell(api: api, orgId: _orgA, moduleEpoch: 'm_v4', account: const Text('account')),
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgA,
+        directionId: activeDir,
+        moduleEpoch: 'm_v4',
+        account: const Text('account'),
+      ),
     );
     await t.pumpAndSettle();
     expect(find.textContaining('Порт · Документ'), findsNothing);
     expect(find.byKey(const ValueKey('global_palette_notice')), findsOneWidget);
 
-    // 4. Org switch A -> B -> A with delayed response from first A.
+    // 6. Org switch A -> B -> A with delayed response from first A.
     await t.enterText(find.byKey(const ValueKey('global_palette_query_field')), 'Альфа');
     await t.tap(find.byKey(const ValueKey('global_palette_submit_btn')));
     await t.pump();
 
     activeOrg = _orgB;
     await t.pumpWidget(
-      AfDualPersonaShell(api: api, orgId: _orgB, moduleEpoch: 'm_v4', account: const Text('account')),
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgB,
+        directionId: activeDir,
+        moduleEpoch: 'm_v4',
+        account: const Text('account'),
+      ),
     );
     await t.pumpAndSettle();
 
     activeOrg = _orgA;
     await t.pumpWidget(
-      AfDualPersonaShell(api: api, orgId: _orgA, moduleEpoch: 'm_v4', account: const Text('account')),
+      AfDualPersonaShell(
+        api: api,
+        orgId: _orgA,
+        directionId: activeDir,
+        moduleEpoch: 'm_v4',
+        account: const Text('account'),
+      ),
     );
     await t.pumpAndSettle();
 
@@ -648,6 +762,7 @@ void main() {
       body: _searchRespV1(
         orgId: _orgA,
         role: 'chief_accountant',
+        directionScope: activeDir,
         items: <PersonaJson>[_docItem(_doc181, 'УСТАРЕВШАЯ_АЛЬФА_A1')],
       ),
     ));
@@ -655,7 +770,53 @@ void main() {
     expect(find.textContaining('УСТАРЕВШАЯ_АЛЬФА_A1'), findsNothing);
     expect(find.textContaining('Альфа · Свежий'), findsOneWidget);
 
-    // 5. Revocation p8 wipes previous query text and results; help remains accessible.
+    // 7. Role switch chief_accountant -> owner with delayed search reply AND held owner load:
+    // palette query/results must clear immediately in resetSelection() before owner load finishes.
+    await t.enterText(find.byKey(const ValueKey('global_palette_query_field')), 'поздн_роль');
+    await t.tap(find.byKey(const ValueKey('global_palette_submit_btn')));
+    await t.pump();
+    holdOwnerLoad = true;
+    await t.tap(find.text('Руководитель'));
+    await t.pump();
+    await t.pump();
+    expect(activateTargets, <String>['owner']);
+    expect(find.byKey(const ValueKey('global_palette_panel')), findsNothing);
+    expect(find.textContaining('Альфа · Свежий'), findsNothing);
+    expect(find.textContaining('поздн_роль'), findsNothing);
+
+    delayedBeforeRole.complete((
+      statusCode: 200,
+      body: _searchRespV1(
+        orgId: _orgA,
+        role: 'chief_accountant',
+        directionScope: activeDir,
+        items: <PersonaJson>[_docItem(_doc181, 'ПОЗДНИЙ_ОТВЕТ_ПРЕЖНЕЙ_РОЛИ')],
+      ),
+    ));
+    await t.pump();
+    expect(find.textContaining('ПОЗДНИЙ_ОТВЕТ_ПРЕЖНЕЙ_РОЛИ'), findsNothing);
+
+    delayedOwnerLoad.complete((
+      statusCode: 200,
+      body: <String, Object?>{
+        'orgId': _orgA,
+        'permissionsVersion': 'p7',
+        'screen': ownerPage,
+      },
+    ));
+    holdOwnerLoad = false;
+    await t.pumpAndSettle();
+    expect(find.textContaining('ПОЗДНИЙ_ОТВЕТ_ПРЕЖНЕЙ_РОЛИ'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('shell_global_search_toggle')));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<AfTextField>(find.byKey(const ValueKey('global_palette_query_field'))).controller?.text,
+      isEmpty,
+    );
+
+    // 8. Revocation p8 wipes previous query text and results; help remains accessible.
+    await _submitGlobalSearch(t, 'Альфа');
+    expect(find.textContaining('Альфа · Свежий'), findsOneWidget);
     revokeP8 = true;
     await _submitGlobalSearch(t, 'Альфа');
     expect(find.textContaining('Альфа · Свежий'), findsNothing);
@@ -905,5 +1066,104 @@ void main() {
     expect(called, contains('query=%D0%9A%D0%B5%D0%B4%D1%80%20%3F'));
     expect(called, isNot(contains('+')));
     expect(called, contains('limit=3'));
+  });
+
+  test('GlobalPaletteSession validates canonical directionScope and foreign org/role fencing', () {
+    expect(canonicalDirectionScope(' dir_b , dir_a , dir_b '), 'dir_a,dir_b');
+    expect(canonicalDirectionScope(' * '), '*');
+    expect(canonicalDirectionScope('   '), '');
+
+    final session = GlobalPaletteSession()
+      ..switchContext(
+        orgId: _orgA,
+        role: 'chief_accountant',
+        permissionsVersion: 'p7',
+        moduleEpoch: 'm_v3',
+        directionScope: 'dir_b, dir_a',
+      );
+
+    // Matching canonical direction scope (reordered) is accepted.
+    final t1 = session.beginSearch('Кедр');
+    final okPage = GlobalPalettePage.parse(
+      _searchRespV1(
+        orgId: _orgA,
+        role: 'chief_accountant',
+        directionScope: 'dir_a,dir_b',
+        items: <PersonaJson>[_docItem(_doc184, '184 · Поставка · Кедр')],
+      ),
+      activeRole: 'chief_accountant',
+    );
+    expect(
+      session.acceptResponse(
+        t1,
+        okPage,
+        expectedOrgId: _orgA,
+        expectedRole: 'chief_accountant',
+        expectedPermissionsVersion: 'p7',
+        expectedDirectionScope: 'dir_b, dir_a',
+      ),
+      isTrue,
+    );
+    expect(session.items.map((e) => e.key), <String>[_doc184]);
+
+    // Mismatched directionScope (dir_hidden, *, empty) and foreign orgId/role are dropped.
+    for (final badDir in <String>['dir_hidden', '*', '']) {
+      final ticket = session.beginSearch('Кедр');
+      final badPage = GlobalPalettePage.parse(
+        _searchRespV1(
+          orgId: _orgA,
+          role: 'chief_accountant',
+          directionScope: badDir,
+          items: <PersonaJson>[_docItem(_doc181, 'BAD_DIR')],
+        ),
+        activeRole: 'chief_accountant',
+      );
+      expect(
+        session.acceptResponse(
+          ticket,
+          badPage,
+          expectedOrgId: _orgA,
+          expectedRole: 'chief_accountant',
+          expectedPermissionsVersion: 'p7',
+          expectedDirectionScope: 'dir_a,dir_b',
+        ),
+        isFalse,
+      );
+      expect(session.items.where((e) => e.label == 'BAD_DIR'), isEmpty);
+    }
+
+    final tOrg = session.beginSearch('Кедр');
+    final foreignOrgPage = GlobalPalettePage.parse(
+      _searchRespV1(
+        orgId: _orgB,
+        role: 'chief_accountant',
+        directionScope: 'dir_a,dir_b',
+        items: <PersonaJson>[_docItem(_docB184, 'FOREIGN_ORG')],
+      ),
+      activeRole: 'chief_accountant',
+    );
+    expect(
+      session.acceptResponse(
+        tOrg,
+        foreignOrgPage,
+        expectedOrgId: _orgA,
+        expectedRole: 'chief_accountant',
+        expectedPermissionsVersion: 'p7',
+        expectedDirectionScope: 'dir_a,dir_b',
+      ),
+      isFalse,
+    );
+    expect(session.items, isEmpty);
+
+    // Direction switch bumps epoch and wipes query/results/cursor/selection.
+    session.setQueryDraft('Кедр');
+    final epochBefore = session.contextEpoch;
+    session.updateDirectionScope('dir_c');
+    expect(session.contextEpoch, greaterThan(epochBefore));
+    expect(session.activeDirectionScope, 'dir_c');
+    expect(session.query, isEmpty);
+    expect(session.items, isEmpty);
+    expect(session.nextCursor, isNull);
+    expect(session.selectedKey, isEmpty);
   });
 }
