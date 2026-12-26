@@ -24,6 +24,8 @@ pub mod pagination;
 pub(crate) mod services;
 pub(crate) mod stateless_handler;
 mod tool_execution;
+#[cfg(test)]
+mod tool_execution_tests;
 pub use services::McpServices;
 pub(crate) use services::dispatch_versioned;
 

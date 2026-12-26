@@ -94,6 +94,17 @@ pub(super) async fn report(
     now: i64,
 ) -> Result<Value, ProblemDetails> {
     let ctx = crate::authz_queries::report_context(host.authz, ctx, now)?;
+    let initial_rules_version = if tool == CHECKS {
+        if ctx.visible_direction_ids != "*" || !ctx.read_sensitive {
+            return Err(forbidden());
+        }
+        Some(
+            host.authz
+                .with_lock(|st| Ok(st.registry.rules_version(&ctx.org_id)))?,
+        )
+    } else {
+        None
+    };
     let scope = scope(&ctx)?;
     let request = match key {
         Some(k) => jcs_sha256_hex(&(&scope, "key", k)),
@@ -214,10 +225,14 @@ pub(super) async fn report(
     vault.mask(&mut scrubbed);
     if tool == CHECKS {
         let fresh = crate::authz_queries::report_context(host.authz, &ctx, now)?;
-        if fresh.policy_epoch != ctx.policy_epoch
-            || fresh.staff_epoch != ctx.staff_epoch
-            || fresh.org_id != ctx.org_id
-            || fresh.active_role_id != ctx.active_role_id
+        let fresh_rules_version = host
+            .authz
+            .with_lock(|st| Ok(st.registry.rules_version(&ctx.org_id)))?;
+        if fresh.visible_direction_ids != ctx.visible_direction_ids
+            || fresh.read_sensitive != ctx.read_sensitive
+            || fresh.visible_direction_ids != "*"
+            || !fresh.read_sensitive
+            || Some(fresh_rules_version) != initial_rules_version
         {
             return Err(forbidden());
         }
