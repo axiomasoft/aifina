@@ -6,6 +6,7 @@ import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {
   PersonaProblem,
   personaTransport,
+  resetSupplierMatchCapability,
   type Destination,
   type Draft,
   type Page,
@@ -17,9 +18,11 @@ import {
   type SupplierMatchResult,
 } from './personaTransport';
 import {bff} from '../transport/bffClient';
+import {clearAllDraftSnapshots} from '../transport/sessionDraftRecovery';
 import {clearAllStoredAttempts} from '../workbench/postAttempts';
 import {
   clearAllStoredSupplierAttempts,
+  clearSupplierPayloadMemoryForTests,
   loadStoredSupplierAttempt,
 } from '../workbench/supplierPicker';
 import fixture from '../generated/schemas/dual_persona.json';
@@ -119,25 +122,139 @@ async function flush(times = 4): Promise<void> {
 }
 
 beforeEach(() => {
+  clearAllDraftSnapshots();
   clearAllStoredAttempts();
   clearAllStoredSupplierAttempts();
+  resetSupplierMatchCapability();
   sessionStorage.clear();
   window.history.replaceState(null, '', '/');
 });
 
 afterEach(() => {
   document.body.innerHTML = '';
+  clearAllDraftSnapshots();
   clearAllStoredAttempts();
   clearAllStoredSupplierAttempts();
+  resetSupplierMatchCapability();
   sessionStorage.clear();
   window.history.replaceState(null, '', '/');
   vi.restoreAllMocks();
 });
 
 describe('F02b: supplier selection, duplicate warnings, recovery, and negative DOM transitions', () => {
+  it('F02B-03: blocks matchOnly POST without confirmed capability and handles unexpected 201 write response', async () => {
+    const spy = vi.spyOn(bff, 'request').mockImplementation(async (path, init) => {
+      if (path === '/api/v1/ui/shell') {
+        return new Response(
+          JSON.stringify({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+          {status: 200, headers: {'content-type': 'application/json; charset=utf-8'}},
+        );
+      }
+      throw new Error(`Unexpected call to ${path} (${init?.method ?? 'GET'})`);
+    });
+
+    // Legacy backend (no `capabilities.supplierMatch` in ui/shell): ZERO POSTs sent!
+    await personaTransport.shell();
+    const blocked = await personaTransport.matchSuppliers!({
+      name: 'ООО «Север»',
+      dedupFingerprint: 'ru.inn:7707083893',
+    });
+    expect(blocked.legacyResponse).toBe(true);
+    expect(blocked.searchBlocked).toBe(true);
+    expect(blocked.matches).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(1); // only /api/v1/ui/shell
+
+    // Backend advertises capability, then unexpectedly replies with 201 write payload on matchOnly!
+    spy.mockImplementation(async path => {
+      if (path === '/api/v1/ui/shell') {
+        return new Response(
+          JSON.stringify({
+            active: CHIEF,
+            destinations: [CHIEF],
+            orgId: ORG_A,
+            capabilities: {supplierMatch: true},
+          }),
+          {status: 200, headers: {'content-type': 'application/json; charset=utf-8'}},
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {partyId: PTY_WINNER, kind: 'org', name: 'ООО «Старый»'},
+          meta: {requestId: 'cmd_legacy_write', cmdReceiptId: CMD_1},
+        }),
+        {status: 201, headers: {'content-type': 'application/json; charset=utf-8'}},
+      );
+    });
+
+    await personaTransport.shell();
+    const unexpected = await personaTransport.matchSuppliers!({name: 'ООО «Старый»'});
+    expect(unexpected.legacyResponse).toBe(true);
+    expect(unexpected.unexpectedWrite).toMatchObject({
+      partyId: PTY_WINNER,
+      name: 'ООО «Старый»',
+      kind: 'org',
+    });
+    expect(unexpected.cmdReceiptId).toBe(CMD_1);
+    expect(unexpected.attemptKey).toMatch(/^idem_pm_/);
+
+    // Mount DOM with unexpected write result -> stays uncertain, create/confirmCreate hidden, 0 second POST!
+    const createSpy = vi.fn<NonNullable<PersonaTransport['createSupplier']>>();
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A, capabilities: {supplierMatch: true}}),
+      activate: async () => {},
+      screen: async () => makeChiefPage({capabilities: {supplierMatch: true}}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      matchSuppliers: async () => unexpected,
+      createSupplier: createSpy,
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({capabilities: {supplierMatch: true}}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    await flush();
+
+    host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Старый»');
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
+    await flush();
+
+    expect(host.querySelector('[data-af-supplier-uncertain="1"]')).toBeTruthy();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-confirm-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-retry-same-key]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>(`[data-af-supplier-candidate="${PTY_WINNER}"]`)).toBeTruthy();
+    host.querySelector<HTMLButtonElement>(`[data-af-supplier-candidate="${PTY_WINNER}"]`)!.click();
+    await flush();
+    expect(host.querySelector('[data-af-unsaved-counterparty-id]')?.getAttribute('data-af-unsaved-counterparty-id')).toBe(PTY_WINNER);
+    expect(createSpy).not.toHaveBeenCalled();
+    app.unmount();
+  });
+
   it('verifies real personaTransport wire contract against POST /api/v1/org/parties', async () => {
     const captured: Array<{url: string; method: string; headers: Headers; body: Record<string, unknown>}> = [];
     const spy = vi.spyOn(bff, 'request').mockImplementation(async (path, init) => {
+      if (path === '/api/v1/ui/shell') {
+        return new Response(
+          JSON.stringify({
+            active: CHIEF,
+            destinations: [CHIEF],
+            orgId: ORG_A,
+            capabilities: {supplierMatch: true},
+          }),
+          {status: 200, headers: {'content-type': 'application/json; charset=utf-8'}},
+        );
+      }
       const headers = new Headers(init?.headers);
       const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
       captured.push({url: path, method: init?.method ?? 'GET', headers, body});
@@ -181,6 +298,7 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
       );
     });
 
+    await personaTransport.shell();
     const matchRes = await personaTransport.matchSuppliers!({
       name: 'ООО «Север»',
       dedupFingerprint: 'ru.inn:7707083893',
@@ -221,7 +339,8 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
       cmdReceiptId: CMD_1,
     });
 
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(4);
+    expect(captured).toHaveLength(3);
     for (const req of captured) {
       expect(req.url).toBe('/api/v1/org/parties');
       expect(req.method).toBe('POST');
@@ -471,9 +590,245 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
     app.unmount();
   });
 
-  it('restores uncertain attempt after reload, blocks retry on reconcile 503, then replays EXACT same Idempotency-Key', async () => {
+  it('F02B-01: name-only match during reconcile keeps attempt uncertain, forbids confirmCreate, and replays original key to single card', async () => {
+    const serverParties: SupplierMatchCandidate[] = [];
+    const committedByKey = new Map<string, SupplierCreateResult>();
     const createCalls: SupplierCreateInput[] = [];
-    let matchMode: 'unavailable' | 'empty' = 'unavailable';
+
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A, capabilities: {supplierMatch: true}}),
+      activate: async () => {},
+      screen: async () => makeChiefPage({capabilities: {supplierMatch: true}}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      matchSuppliers: async () => ({matches: [...serverParties], duplicateFound: serverParties.length > 0}),
+      createSupplier: async input => {
+        createCalls.push(input);
+        const existing = committedByKey.get(input.idempotencyKey);
+        if (existing) {
+          return {...existing, idempotencyReplayed: true};
+        }
+        // Commit succeeds server-side WITHOUT fingerprint, then response is dropped!
+        const created: SupplierCreateResult = {
+          partyId: PTY_NEW,
+          name: input.name,
+          kind: 'org',
+          cmdReceiptId: CMD_1,
+        };
+        committedByKey.set(input.idempotencyKey, created);
+        serverParties.push({
+          partyId: PTY_NEW,
+          name: input.name,
+          kind: 'org',
+          matchReason: 'normalized_name',
+        });
+        throw new TypeError('Failed to fetch');
+      },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({capabilities: {supplierMatch: true}}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    await flush();
+
+    host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!, 'БЗФ-1');
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Без ИНН»');
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+
+    const initialKey = createCalls[0]!.idempotencyKey;
+    expect(host.querySelector('[data-af-supplier-uncertain="1"]')).toBeTruthy();
+
+    // Reconcile returns ONLY a normalized_name match.
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-reconcile]')!.click();
+    await flush();
+    // MUST stay uncertain, MUST preserve initialKey, MUST forbid create/confirmCreate!
+    expect(host.querySelector('[data-af-supplier-uncertain="1"]')).toBeTruthy();
+    expect(host.querySelector('[data-af-supplier-attempt-key]')?.getAttribute('data-af-supplier-attempt-key')).toBe(initialKey);
+    expect(host.querySelector('[data-af-supplier-confirm-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    expect(loadStoredSupplierAttempt(ORG_A)?.attemptKey).toBe(initialKey);
+
+    // Replay with original key returns 201 replayed + receipt, independent read confirms 1 card!
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-retry-same-key]')!.click();
+    await flush();
+    expect(createCalls).toHaveLength(2);
+    expect(createCalls[1]!.idempotencyKey).toBe(initialKey);
+    expect(host.querySelector('[data-af-unsaved-counterparty-id]')?.getAttribute('data-af-unsaved-counterparty-id')).toBe(PTY_NEW);
+    expect(host.querySelector('[data-af-unsaved-counterparty-receipt]')?.getAttribute('data-af-unsaved-counterparty-receipt')).toBe(CMD_1);
+    expect(host.querySelector('[data-af-unsaved-counterparty-replayed="true"]')).toBeTruthy();
+    expect(serverParties).toHaveLength(1);
+    expect(loadStoredSupplierAttempt(ORG_A)).toBeNull();
+    app.unmount();
+  });
+
+  it('F02B-02: cancel protects previous selection from late create response, and typing protects input from delayed match', async () => {
+    let resolveCreate: ((v: SupplierCreateResult) => void) | null = null;
+    let resolveFirstMatch: ((v: SupplierMatchResult) => void) | null = null;
+    let matchCount = 0;
+
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makeChiefPage(),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      matchSuppliers: async input => {
+        matchCount++;
+        if (matchCount === 1) {
+          return new Promise<SupplierMatchResult>(resolve => { resolveFirstMatch = resolve; });
+        }
+        return {matches: [], duplicateFound: false, reason: input.name};
+      },
+      createSupplier: async () => new Promise<SupplierCreateResult>(resolve => { resolveCreate = resolve; }),
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    await flush();
+
+    // Seed initial confirmed supplier PTY_WINNER in the receipt form.
+    host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="counterparty"]')!, 'ООО «Прежний»');
+    await flush();
+
+    // Start delayed match for "Первый", then change input to "Второй" before it resolves!
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'Первый');
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'Второй');
+    await flush();
+    resolveFirstMatch!({
+      matches: [{partyId: PTY_WINNER, name: 'ООО «Устаревший»', matchReason: 'normalized_name'}],
+      duplicateFound: true,
+    });
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')?.value).toBe('Второй');
+    expect(host.querySelector('[data-af-supplier-candidates]')).toBeNull();
+
+    // Start createSupplier for "Второй", immediately click "Отмена", then resolve late 201!
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-cancel]')!.click();
+    await flush();
+    expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="counterparty"]')?.value).toBe('ООО «Прежний»');
+
+    resolveCreate!({partyId: PTY_NEW, name: 'Второй', kind: 'org', cmdReceiptId: CMD_1});
+    await flush();
+    // Form value MUST remain untouched; late created card is recorded as unapplied outcome!
+    expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="counterparty"]')?.value).toBe('ООО «Прежний»');
+    expect(host.querySelector('[data-af-unsaved-counterparty-id]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-unapplied-hint="1"]')).toBeTruthy();
+
+    // Reopen picker -> shows unapplied result and receipt so user can explicitly apply it!
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    expect(host.querySelector('[data-af-supplier-unapplied="1"]')).toBeTruthy();
+    expect(host.querySelector('[data-af-supplier-receipt]')?.getAttribute('data-af-supplier-receipt')).toBe(CMD_1);
+    expect(host.querySelector<HTMLButtonElement>(`[data-af-supplier-candidate="${PTY_NEW}"]`)).toBeTruthy();
+    app.unmount();
+  });
+
+  it('F02B-04: 403 on reconcile preserves uncertain attempt key, masks details, and reconciles after access restored', async () => {
+    const createCalls: SupplierCreateInput[] = [];
+    let matchMode: 'forbidden' | 'empty' = 'forbidden';
+
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makeChiefPage(),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      matchSuppliers: async () => {
+        if (matchMode === 'forbidden') throw await problem(403, 'aifina.auth.forbidden', {requestId: 'req-403-rec'});
+        return {matches: [], duplicateFound: false};
+      },
+      createSupplier: async input => {
+        createCalls.push(input);
+        if (createCalls.length === 1) throw new TypeError('Failed to fetch');
+        return {partyId: PTY_NEW, name: input.name, kind: 'org', idempotencyReplayed: true, cmdReceiptId: CMD_1};
+      },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    await flush();
+
+    host.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Секрет»');
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+    const initialKey = createCalls[0]!.idempotencyKey;
+
+    // 403 on reconcile MUST preserve attemptKey & storage while hiding sensitive inputs/candidates!
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-reconcile]')!.click();
+    await flush();
+    expect(host.querySelector('[data-af-supplier-error="auth"]')).toBeTruthy();
+    expect(host.querySelector('[data-af-supplier-field="name"]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-candidates]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-retry-same-key]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-attempt-key]')?.getAttribute('data-af-supplier-attempt-key')).toBe(initialKey);
+    expect(loadStoredSupplierAttempt(ORG_A)?.attemptKey).toBe(initialKey);
+
+    // Close and reopen picker -> attemptKey stays preserved!
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-cancel]')!.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    expect(host.querySelector('[data-af-supplier-attempt-key]')?.getAttribute('data-af-supplier-attempt-key')).toBe(initialKey);
+
+    // Restore access for same role -> reconcile and replay EXACT same key with 0 duplicate effects!
+    matchMode = 'empty';
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-reconcile]')!.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-supplier-retry-same-key]')!.click();
+    await flush();
+    expect(createCalls).toHaveLength(2);
+    expect(createCalls[1]!.idempotencyKey).toBe(initialKey);
+    expect(host.querySelector('[data-af-unsaved-counterparty-id]')?.getAttribute('data-af-unsaved-counterparty-id')).toBe(PTY_NEW);
+    app.unmount();
+  });
+
+  it('F02B-05: restores full receipt draft together with uncertain attempt, keeps PII out of sessionStorage, and handles heap wipe', async () => {
+    const createCalls: SupplierCreateInput[] = [];
+    let matchMode: 'prev' | 'unavailable' | 'empty' = 'prev';
 
     const api1: PersonaTransport = {
       shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
@@ -482,6 +837,12 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
       search: async () => [],
       post: async () => { throw new Error('unexpected post'); },
       matchSuppliers: async () => {
+        if (matchMode === 'prev') {
+          return {
+            matches: [{partyId: PTY_WINNER, name: 'ООО «Прежний»', kind: 'org', matchReason: 'normalized_name'}],
+            duplicateFound: true,
+          };
+        }
         if (matchMode === 'unavailable') throw await problem(503, 'aifina.infra.upstream_unavailable', {retryable: true});
         return {matches: [], duplicateFound: false};
       },
@@ -490,7 +851,7 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
         if (createCalls.length === 1) {
           throw await problem(503, 'aifina.infra.upstream_unavailable', {retryable: true, requestId: 'req-drop-503'});
         }
-        return {partyId: PTY_NEW, name: input.name, kind: 'org', idempotencyReplayed: true};
+        return {partyId: PTY_NEW, name: input.name, kind: 'org', idempotencyReplayed: true, cmdReceiptId: CMD_1};
       },
     };
 
@@ -506,19 +867,48 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
     app1.mount(host1);
     await flush();
 
+    // Fill ALL receipt fields + select a previous confirmed supplier first.
     host1.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
     await flush();
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!, 'ПСТ-505');
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-unsaved-field="date"]')!, '2026-12-25');
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-unsaved-field="sumText"]')!, '1250.75');
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-unsaved-field="note"]')!, 'Важное примечание');
+    host1.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Прежний»');
+    await flush();
+    host1.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
+    await flush();
+    host1.querySelector<HTMLButtonElement>(`[data-af-supplier-candidate="${PTY_WINNER}"]`)!.click();
+    await flush();
+    expect(host1.querySelector('[data-af-unsaved-counterparty-id]')?.getAttribute('data-af-unsaved-counterparty-id')).toBe(PTY_WINNER);
+
+    // Reopen picker and start creating another supplier -> 503 uncertain!
+    matchMode = 'unavailable';
     host1.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
     await flush();
     setInput(host1.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Восток»');
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-supplier-field="fingerprint"]')!, 'ru.inn:7707000001');
     await flush();
     host1.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
     await flush();
     const initialKey = createCalls[0]!.idempotencyKey;
     expect(host1.querySelector('[data-af-supplier-uncertain="1"]')).toBeTruthy();
+
+    // Verify ZERO PII / amounts / draft bodies / tokens in sessionStorage!
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const val = sessionStorage.getItem(sessionStorage.key(i)!) ?? '';
+      expect(val).not.toContain('Восток');
+      expect(val).not.toContain('7707000001');
+      expect(val).not.toContain('ПСТ-505');
+      expect(val).not.toContain('1250.75');
+      expect(val).not.toContain('Важное примечание');
+      expect(val).not.toContain('Прежний');
+    }
     app1.unmount();
 
-    // Simulate reload: remount fresh instance against same sessionStorage.
+    // Simulate client remount: ALL receipt fields, previous supplier AND uncertain attempt restore together!
     const host2 = document.createElement('div');
     document.body.append(host2);
     const app2 = createApp(DetailSplitDocWorkbench, {
@@ -531,8 +921,12 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
     app2.mount(host2);
     await flush();
 
-    host2.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
-    await flush();
+    expect(host2.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('ПСТ-505');
+    expect(host2.querySelector<HTMLInputElement>('[data-af-unsaved-field="date"]')?.value).toBe('2026-12-25');
+    expect(host2.querySelector<HTMLInputElement>('[data-af-unsaved-field="sumText"]')?.value).toBe('1250.75');
+    expect(host2.querySelector<HTMLInputElement>('[data-af-unsaved-field="note"]')?.value).toBe('Важное примечание');
+    expect(host2.querySelector<HTMLInputElement>('[data-af-unsaved-field="counterparty"]')?.value).toBe('ООО «Прежний»');
+    expect(host2.querySelector('[data-af-unsaved-counterparty-id]')?.getAttribute('data-af-unsaved-counterparty-id')).toBe(PTY_WINNER);
     expect(host2.querySelector('[data-af-supplier-pending-hint="1"]')).toBeTruthy();
     host2.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
     await flush();
@@ -557,6 +951,147 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
     expect(host2.querySelector('[data-af-unsaved-counterparty-id]')?.getAttribute('data-af-unsaved-counterparty-id')).toBe(PTY_NEW);
     expect(loadStoredSupplierAttempt(ORG_A)).toBeNull();
     app2.unmount();
+
+    // Also simulate true full reload (heap wiped, only non-PII attemptKey remains in sessionStorage).
+    const host3 = document.createElement('div');
+    document.body.append(host3);
+    const app3 = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api: api1,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app3.mount(host3);
+    await flush();
+    host3.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    host3.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host3.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «После F5»');
+    await flush();
+    createCalls.length = 0;
+    host3.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+    const f5Key = createCalls[0]!.idempotencyKey;
+    app3.unmount();
+
+    clearSupplierPayloadMemoryForTests();
+    const restoredAfterHeapWipe = loadStoredSupplierAttempt(ORG_A);
+    expect(restoredAfterHeapWipe?.attemptKey).toBe(f5Key);
+    expect(restoredAfterHeapWipe?.searchName).toBe('');
+    expect(restoredAfterHeapWipe?.dedupFingerprint).toBe('');
+    expect(restoredAfterHeapWipe?.attemptPayloadKnown).toBe(false);
+  });
+
+  it('F02B-06: clears supplier attempt globally while unmounted and isolates two employees in the same org', async () => {
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makeChiefPage(),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+      createSupplier: async () => { throw new TypeError('Failed to fetch'); },
+    };
+
+    // Part A: unmount -> session-expired while NO component is mounted -> remount SAME org!
+    const host1 = document.createElement('div');
+    document.body.append(host1);
+    const app1 = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app1.mount(host1);
+    await flush();
+    host1.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!, 'СЕС-1');
+    host1.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(host1.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Сотрудник 1»');
+    await flush();
+    host1.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+    expect(loadStoredSupplierAttempt(ORG_A)).not.toBeNull();
+    app1.unmount();
+
+    // Fire session-expired while component is UNMOUNTED!
+    window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'expired'}}));
+    expect(loadStoredSupplierAttempt(ORG_A)).toBeNull();
+
+    // Also test logout event while unmounted.
+    window.dispatchEvent(new Event('aifina:logout'));
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api,
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    app2.mount(host2);
+    await flush();
+    expect(host2.querySelector('[data-af-supplier-pending-hint="1"]')).toBeNull();
+    host2.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    host2.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    expect(host2.querySelector('[data-af-supplier-attempt-key]')).toBeNull();
+    expect(host2.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')?.value).toBe('');
+    app2.unmount();
+
+    // Part B: two different employees (`actorScope`) in the SAME org without logout event!
+    const hostA = document.createElement('div');
+    document.body.append(hostA);
+    const appA = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({actorId: 'usr_emp_a'}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      actorScope: 'usr_emp_a',
+      bookmark: () => {},
+    });
+    appA.mount(hostA);
+    await flush();
+    hostA.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    setInput(hostA.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!, 'ЕМП-А');
+    hostA.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(hostA.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Только А»');
+    await flush();
+    hostA.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+    expect(loadStoredSupplierAttempt(ORG_A, undefined, 'usr_emp_a')).not.toBeNull();
+    expect(loadStoredSupplierAttempt(ORG_A, undefined, 'usr_emp_b')).toBeNull();
+    appA.unmount();
+
+    const hostB = document.createElement('div');
+    document.body.append(hostB);
+    const appB = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({actorId: 'usr_emp_b'}),
+      api,
+      active: true,
+      orgId: ORG_A,
+      actorScope: 'usr_emp_b',
+      bookmark: () => {},
+    });
+    appB.mount(hostB);
+    await flush();
+    expect(hostB.querySelector('[data-af-unsaved-draft]')).toBeNull();
+    expect(hostB.querySelector('[data-af-supplier-pending-hint="1"]')).toBeNull();
+    hostB.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    expect(hostB.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('');
+    hostB.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    expect(hostB.querySelector('[data-af-supplier-attempt-key]')).toBeNull();
+    expect(hostB.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')?.value).toBe('');
+    appB.unmount();
   });
 
   it('supports legacy pre-F02a responses and rejects malformed empty partyId safely', async () => {
@@ -592,12 +1127,64 @@ describe('F02b: supplier selection, duplicate warnings, recovery, and negative D
     host.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
     await flush();
     expect(host.querySelector('[data-af-supplier-legacy-warning="1"]')).toBeTruthy();
+    expect(host.querySelector('[data-af-supplier-create]')).toBeNull();
+    expect(host.querySelector('[data-af-supplier-confirm-create]')).toBeNull();
 
-    host.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    // Also verify page.capabilities.supplierMatch === false blocks matchSuppliers completely (0 calls).
+    const blockedMatch = vi.fn<NonNullable<PersonaTransport['matchSuppliers']>>();
+    const hostBlocked = document.createElement('div');
+    document.body.append(hostBlocked);
+    const appBlocked = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage({capabilities: {supplierMatch: false}}),
+      api: {...api, matchSuppliers: blockedMatch},
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    appBlocked.mount(hostBlocked);
     await flush();
-    expect(host.querySelector('[data-af-supplier-uncertain="1"]')).toBeTruthy();
-    expect(host.querySelector('[data-af-unsaved-counterparty-id]')).toBeNull();
-    expect(host.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('ЛЕГ-1');
+    hostBlocked.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    hostBlocked.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(hostBlocked.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Без поиска»');
+    await flush();
+    hostBlocked.querySelector<HTMLButtonElement>('[data-af-supplier-match]')!.click();
+    await flush();
+    expect(blockedMatch).not.toHaveBeenCalled();
+    expect(hostBlocked.querySelector('[data-af-supplier-legacy-warning="1"]')).toBeTruthy();
+    expect(hostBlocked.querySelector('[data-af-supplier-create]')).toBeNull();
+    appBlocked.unmount();
+
+    // Also verify malformed empty partyId from createSupplier stays uncertain without setting counterpartyId.
+    const hostMalformed = document.createElement('div');
+    document.body.append(hostMalformed);
+    const appMalformed = createApp(DetailSplitDocWorkbench, {
+      page: makeChiefPage(),
+      api: {
+        ...api,
+        matchSuppliers: async () => ({matches: [], duplicateFound: false}),
+        createSupplier: async () => ({partyId: '', name: 'Broken', kind: 'org'}),
+      },
+      active: true,
+      orgId: ORG_A,
+      bookmark: () => {},
+    });
+    appMalformed.mount(hostMalformed);
+    await flush();
+    hostMalformed.querySelector<HTMLButtonElement>('[data-af-create-receipt]')!.click();
+    await flush();
+    setInput(hostMalformed.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')!, 'БРК-1');
+    hostMalformed.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')!.click();
+    await flush();
+    setInput(hostMalformed.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')!, 'ООО «Битый ответ»');
+    await flush();
+    hostMalformed.querySelector<HTMLButtonElement>('[data-af-supplier-create]')!.click();
+    await flush();
+    expect(hostMalformed.querySelector('[data-af-supplier-uncertain="1"]')).toBeTruthy();
+    expect(hostMalformed.querySelector('[data-af-unsaved-counterparty-id]')).toBeNull();
+    expect(hostMalformed.querySelector<HTMLInputElement>('[data-af-unsaved-field="number"]')?.value).toBe('БРК-1');
+    appMalformed.unmount();
     app.unmount();
   });
 

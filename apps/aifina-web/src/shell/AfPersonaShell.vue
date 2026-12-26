@@ -7756,7 +7756,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="handleFormAction" @change="(field,v)=>emit('change',field,v)"/>
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
-          :org-title="activeOrgTitle" :period="activePeriod"
+          :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :suppress-auto-open="missingRequestedDoc"
           :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !extension"

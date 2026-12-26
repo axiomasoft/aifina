@@ -1,5 +1,8 @@
 // Supplier matching, duplicate-conflict parsing, and resumable registration
 // state for F02b, aligned with F02a (`POST /api/v1/org/parties`).
+// Web Storage (`sessionStorage`) stores ONLY non-PII attempt metadata:
+// `{ orgId, ownerKey, attemptKey, confirmCreate, state }` — NEVER `searchName`,
+// `dedupFingerprint`, amounts, document bodies, or tokens.
 import {
   type SupplierMatchCandidate,
   type SupplierMatchResult,
@@ -26,8 +29,14 @@ export interface SupplierPickerState {
   readonly searchName: string;
   readonly dedupFingerprint: string;
   readonly confirmCreate: boolean;
+  readonly hasUnresolvedWrite: boolean;
+  readonly attemptPayloadKnown: boolean;
+  readonly legacyBlocked: boolean;
   readonly reconcileCheckedMissing: boolean;
   readonly candidates: readonly SupplierMatchCandidate[];
+  readonly unappliedCreated: SupplierMatchCandidate | null;
+  readonly lastReceiptId: string;
+  readonly lastIdempotencyReplayed: boolean;
   readonly supportRef: string;
   readonly errorMessage: string;
   readonly note: string;
@@ -36,16 +45,84 @@ export interface SupplierPickerState {
 
 interface StoredSupplierAttempt {
   readonly orgId: string;
+  readonly ownerKey: string;
   readonly attemptKey: string;
-  readonly searchName: string;
-  readonly dedupFingerprint: string;
   readonly confirmCreate: boolean;
   readonly state: 'pending' | 'uncertain';
 }
 
-function storageKey(orgId: string): string {
-  return `${STORAGE_PREFIX}${orgId || 'default'}`;
+interface InMemorySupplierPayload {
+  readonly orgId: string;
+  readonly ownerKey: string;
+  readonly attemptKey: string;
+  readonly searchName: string;
+  readonly dedupFingerprint: string;
+  readonly confirmCreate: boolean;
 }
+
+const inMemoryPayloads = new Map<string, InMemorySupplierPayload>();
+let ephemeralSessionScope = makeEphemeralScope();
+let globalListenersInstalled = false;
+
+function makeEphemeralScope(): string {
+  const raw = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replaceAll('-', '').slice(0, 16)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  return `ses_${raw}`;
+}
+
+function resolveOwnerKey(ownerKey?: string): string {
+  const trimmed = (ownerKey ?? '').trim();
+  return trimmed || ephemeralSessionScope;
+}
+
+function storageKey(orgId: string, ownerKey?: string): string {
+  const safeOrg = orgId || 'default';
+  const safeOwner = resolveOwnerKey(ownerKey);
+  return `${STORAGE_PREFIX}${safeOrg}:${safeOwner}`;
+}
+
+function handleGlobalSessionClose(): void {
+  clearAllStoredSupplierAttempts();
+}
+
+function handleGlobalScopeChanged(event: Event): void {
+  const nextOrg = (event as CustomEvent<{orgId?: string}> | undefined)?.detail?.orgId?.trim() ?? '';
+  if (!nextOrg) {
+    clearAllStoredSupplierAttempts();
+    return;
+  }
+  const keepPrefix = `${STORAGE_PREFIX}${nextOrg}:`;
+  for (const key of [...inMemoryPayloads.keys()]) {
+    if (!key.startsWith(keepPrefix)) {
+      inMemoryPayloads.delete(key);
+    }
+  }
+  try {
+    const storage = globalThis.sessionStorage;
+    if (!storage) return;
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && k.startsWith(STORAGE_PREFIX) && !k.startsWith(keepPrefix)) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) storage.removeItem(k);
+  } catch {
+    // Ignore privacy-mode storage errors.
+  }
+}
+
+function ensureGlobalSessionListeners(): void {
+  if (globalListenersInstalled || typeof window === 'undefined') return;
+  globalListenersInstalled = true;
+  window.addEventListener('aifina:session-expired', handleGlobalSessionClose);
+  window.addEventListener('aifina:logout', handleGlobalSessionClose);
+  window.addEventListener('aifina:scope-changed', handleGlobalScopeChanged);
+}
+
+ensureGlobalSessionListeners();
 
 export function createEmptySupplierPickerState(searchName = ''): SupplierPickerState {
   return {
@@ -54,8 +131,14 @@ export function createEmptySupplierPickerState(searchName = ''): SupplierPickerS
     searchName,
     dedupFingerprint: '',
     confirmCreate: false,
+    hasUnresolvedWrite: false,
+    attemptPayloadKnown: true,
+    legacyBlocked: false,
     reconcileCheckedMissing: false,
     candidates: [],
+    unappliedCreated: null,
+    lastReceiptId: '',
+    lastIdempotencyReplayed: false,
     supportRef: '',
     errorMessage: '',
     note: '',
@@ -68,7 +151,9 @@ export function isSupplierBusy(state: SupplierPickerState): boolean {
 }
 
 export function hasPendingOrUncertainSupplier(state: SupplierPickerState): boolean {
-  return state.status === 'registering' || state.status === 'uncertain';
+  return state.status === 'registering'
+    || state.status === 'uncertain'
+    || Boolean(state.attemptKey && state.hasUnresolvedWrite);
 }
 
 export function makeSupplierAttemptKey(): string {
@@ -142,32 +227,52 @@ export function normalizeMatchCandidates(result: SupplierMatchResult): SupplierM
 export function loadStoredSupplierAttempt(
   orgId: string,
   storage: Storage | undefined = globalThis.sessionStorage,
+  ownerKey?: string,
 ): SupplierPickerState | null {
   try {
-    const raw = storage?.getItem(storageKey(orgId));
+    const effectiveOwner = resolveOwnerKey(ownerKey);
+    const key = storageKey(orgId, effectiveOwner);
+    const raw = storage?.getItem(key);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
     const r = parsed as Record<string, unknown>;
     if (
       typeof r['orgId'] !== 'string' || (orgId && r['orgId'] !== orgId)
+      || typeof r['ownerKey'] !== 'string' || r['ownerKey'] !== effectiveOwner
       || typeof r['attemptKey'] !== 'string' || r['attemptKey'].length < 16
-      || typeof r['searchName'] !== 'string' || !r['searchName'].trim()
-      || typeof r['dedupFingerprint'] !== 'string'
     ) {
       return null;
     }
+    const attemptKey = r['attemptKey'];
+    const mem = inMemoryPayloads.get(key);
+    const payloadMatches = Boolean(
+      mem
+      && mem.orgId === orgId
+      && mem.ownerKey === effectiveOwner
+      && mem.attemptKey === attemptKey,
+    );
+    const searchName = payloadMatches ? mem!.searchName : '';
+    const dedupFingerprint = payloadMatches ? mem!.dedupFingerprint : '';
     return {
       status: 'uncertain',
-      attemptKey: r['attemptKey'],
-      searchName: r['searchName'],
-      dedupFingerprint: r['dedupFingerprint'],
+      attemptKey,
+      searchName,
+      dedupFingerprint,
       confirmCreate: r['confirmCreate'] === true,
+      hasUnresolvedWrite: true,
+      attemptPayloadKnown: payloadMatches && Boolean(searchName.trim() || dedupFingerprint.trim()),
+      legacyBlocked: false,
       reconcileCheckedMissing: false,
       candidates: [],
+      unappliedCreated: null,
+      lastReceiptId: '',
+      lastIdempotencyReplayed: false,
       supportRef: '',
       errorMessage: '',
-      note: 'Вкладка была восстановлена. Сверьте попытку регистрации поставщика перед повтором.',
+      note: payloadMatches
+        ? 'Вкладка была восстановлена. Сверьте попытку регистрации поставщика перед повтором.'
+        : 'Обнаружена незавершённая попытка регистрации. Введите название или ИНН для сверки перед новым действием.',
       reconciling: false,
     };
   } catch {
@@ -179,21 +284,36 @@ export function saveStoredSupplierAttempt(
   orgId: string,
   state: SupplierPickerState,
   storage: Storage | undefined = globalThis.sessionStorage,
+  ownerKey?: string,
 ): void {
   try {
+    const effectiveOwner = resolveOwnerKey(ownerKey);
+    const key = storageKey(orgId, effectiveOwner);
     if (!hasPendingOrUncertainSupplier(state) || !state.attemptKey) {
-      storage?.removeItem(storageKey(orgId));
+      storage?.removeItem(key);
+      inMemoryPayloads.delete(key);
       return;
     }
     const row: StoredSupplierAttempt = {
       orgId,
+      ownerKey: effectiveOwner,
       attemptKey: state.attemptKey,
-      searchName: state.searchName,
-      dedupFingerprint: state.dedupFingerprint,
       confirmCreate: state.confirmCreate,
       state: state.status === 'registering' ? 'pending' : 'uncertain',
     };
-    storage?.setItem(storageKey(orgId), JSON.stringify(row));
+    storage?.setItem(key, JSON.stringify(row));
+    if (state.attemptPayloadKnown && (state.searchName.trim() || state.dedupFingerprint.trim())) {
+      inMemoryPayloads.set(key, {
+        orgId,
+        ownerKey: effectiveOwner,
+        attemptKey: state.attemptKey,
+        searchName: state.searchName,
+        dedupFingerprint: state.dedupFingerprint,
+        confirmCreate: state.confirmCreate,
+      });
+    } else if (!inMemoryPayloads.has(key)) {
+      inMemoryPayloads.delete(key);
+    }
   } catch {
     // Ignore privacy-mode storage errors.
   }
@@ -202,9 +322,12 @@ export function saveStoredSupplierAttempt(
 export function clearStoredSupplierAttempt(
   orgId: string,
   storage: Storage | undefined = globalThis.sessionStorage,
+  ownerKey?: string,
 ): void {
   try {
-    storage?.removeItem(storageKey(orgId));
+    const key = storageKey(orgId, ownerKey);
+    storage?.removeItem(key);
+    inMemoryPayloads.delete(key);
   } catch {
     // Ignore privacy-mode storage errors.
   }
@@ -213,6 +336,8 @@ export function clearStoredSupplierAttempt(
 export function clearAllStoredSupplierAttempts(
   storage: Storage | undefined = globalThis.sessionStorage,
 ): void {
+  inMemoryPayloads.clear();
+  ephemeralSessionScope = makeEphemeralScope();
   try {
     if (!storage) return;
     const keys: string[] = [];
@@ -224,4 +349,9 @@ export function clearAllStoredSupplierAttempts(
   } catch {
     // Ignore privacy-mode storage errors.
   }
+}
+
+/** Test-only helper simulating a full browser reload (heap wiped, sessionStorage kept). */
+export function clearSupplierPayloadMemoryForTests(): void {
+  inMemoryPayloads.clear();
 }

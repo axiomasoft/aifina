@@ -4,6 +4,7 @@ import type {UnsavedReceiptDraft} from '../workbench/queueHelpers';
 
 interface OrgDraftSlot {
   unsavedReceipt: UnsavedReceiptDraft | null;
+  unsavedReceiptOwnerKey: string;
   formValues: Map<string, Record<string, string>>;
   targetPath: string;
 }
@@ -11,16 +12,38 @@ interface OrgDraftSlot {
 const slots = new Map<string, OrgDraftSlot>();
 let lastExpiredOrg = '';
 let lastExpiredTarget = '';
+let globalDraftCleanupInstalled = false;
 
 function normalizeOrg(orgId: string | undefined): string {
   return (orgId ?? '').trim() || '__default__';
 }
 
+function normalizeOwner(ownerKey: string | undefined): string {
+  return (ownerKey ?? '').trim();
+}
+
+function handleGlobalDraftSessionClose(event: Event): void {
+  const reason = (event as CustomEvent<{reason?: string}> | undefined)?.detail?.reason;
+  if (event.type === 'aifina:session-expired' && reason === 'expired') {
+    return;
+  }
+  clearAllDraftSnapshots();
+}
+
+function ensureGlobalDraftCleanup(): void {
+  if (globalDraftCleanupInstalled || typeof window === 'undefined') return;
+  globalDraftCleanupInstalled = true;
+  window.addEventListener('aifina:logout', handleGlobalDraftSessionClose);
+  window.addEventListener('aifina:session-expired', handleGlobalDraftSessionClose);
+}
+
+ensureGlobalDraftCleanup();
+
 function ensureSlot(orgId: string | undefined): OrgDraftSlot {
   const key = normalizeOrg(orgId);
   let slot = slots.get(key);
   if (!slot) {
-    slot = {unsavedReceipt: null, formValues: new Map(), targetPath: ''};
+    slot = {unsavedReceipt: null, unsavedReceiptOwnerKey: '', formValues: new Map(), targetPath: ''};
     slots.set(key, slot);
   }
   return slot;
@@ -58,18 +81,34 @@ export function clearOtherOrgDrafts(activeOrgId: string | undefined): void {
   }
 }
 
-export function saveUnsavedReceiptSnapshot(orgId: string | undefined, draft: UnsavedReceiptDraft): void {
-  ensureSlot(orgId).unsavedReceipt = {
+export function saveUnsavedReceiptSnapshot(
+  orgId: string | undefined,
+  draft: UnsavedReceiptDraft,
+  ownerKey?: string,
+): void {
+  const slot = ensureSlot(orgId);
+  slot.unsavedReceipt = {
     ...draft,
     lines: draft.lines.map(l => ({...l})),
+    resources: {...draft.resources},
   };
+  slot.unsavedReceiptOwnerKey = normalizeOwner(ownerKey);
 }
 
-export function consumeUnsavedReceiptSnapshot(orgId: string | undefined): UnsavedReceiptDraft | null {
+export function consumeUnsavedReceiptSnapshot(
+  orgId: string | undefined,
+  ownerKey?: string,
+): UnsavedReceiptDraft | null {
   const slot = slots.get(normalizeOrg(orgId));
   if (!slot?.unsavedReceipt) return null;
+  const savedOwner = slot.unsavedReceiptOwnerKey;
+  const reqOwner = normalizeOwner(ownerKey);
   const saved = slot.unsavedReceipt;
   slot.unsavedReceipt = null;
+  slot.unsavedReceiptOwnerKey = '';
+  if ((savedOwner || reqOwner) && savedOwner !== reqOwner) {
+    return null;
+  }
   return saved;
 }
 

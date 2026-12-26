@@ -25,15 +25,19 @@ import {
   type GlobalPalettePage,
   type GlobalPaletteRequest,
 } from './globalPaletteSearch';
-import type {
-  OrgPluginListRequest,
-  OrgPluginListResponse,
-  OrgPluginReviewResult,
+import {
+  parseOrgPluginRecord,
+  type OrgPluginItem,
+  type OrgPluginListRequest,
+  type OrgPluginListResponse,
+  type OrgPluginReviewResult,
 } from './orgAdminPlugins';
-import type {
-  OrgStudioListRequest,
-  OrgStudioListResponse,
-  OrgStudioOpenResult,
+import {
+  parseOrgStudioSandbox,
+  type OrgStudioListRequest,
+  type OrgStudioListResponse,
+  type OrgStudioOpenResult,
+  type OrgStudioSandboxItem,
 } from './orgAdminStudio';
 import type {
   InstancePluginCompatibilityRequest,
@@ -81,8 +85,9 @@ import {
   type MonthCloseReadinessRequest,
 } from './monthCloseReadiness';
 
+export type ServerCapabilities = {readonly supplierMatch?:boolean};
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
-export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; installationId?:string; period?:string; freshness?:string; selectedDay?:string} & AssignmentMeta;
+export type Navigation = {active:Destination|null; destinations:Destination[]; orgId?:string; orgTitle?:string; actorId?:string; installationId?:string; period?:string; freshness?:string; selectedDay?:string; capabilities?:ServerCapabilities} & AssignmentMeta;
 export type Resource = {scopeKind:string; warehouseId:string; itemVariantId:string};
 export type DraftLine = {id:string; amount:unknown; description?:string; lineNo?:number; issueReason?:string};
 export type Draft = {id:string; orgId:string; cmdId:string; revision:number; idempotencyKey:string;
@@ -99,8 +104,9 @@ export type Screen = {document:{schemaJson:UiSchemaV2}; bindings:Record<string,{
   minimum?:{day:string; balance:unknown};
   actionTargets?:{firstGap?:Record<string,unknown>; minimum?:Record<string,unknown>};
 }>; forecast?:unknown; logisticsAlert?:unknown} & AssignmentMeta;
-export type Page = {screen:Screen; orgId?:string; orgTitle?:string; period?:string; freshness?:string; selectedDay?:string;
+export type Page = {screen:Screen; orgId?:string; orgTitle?:string; actorId?:string; period?:string; freshness?:string; selectedDay?:string;
   role?:string;
+  capabilities?:ServerCapabilities;
   logisticsAlert?:unknown;
   drafts?:Draft[]; queueCount?:number; attentionCount?:number; queueEmptyConfirmed?:boolean;
   queueComplete?:boolean; asOf?:string; turnoverZero?:boolean; canCreateDraft?:boolean;
@@ -170,6 +176,13 @@ export type SupplierMatchResult = {
   readonly matches:SupplierMatchCandidate[];
   readonly duplicateFound:boolean;
   readonly legacyResponse?:boolean;
+  readonly searchBlocked?:boolean;
+  readonly unexpectedWrite?:SupplierMatchCandidate;
+  readonly unexpectedWriteOutcome?:'unknown';
+  readonly attemptKey?:string;
+  readonly cmdReceiptId?:string|null;
+  readonly idempotencyReplayed?:boolean;
+  readonly reason?:string;
 };
 export type SupplierCreateInput = {
   readonly name:string;
@@ -277,15 +290,96 @@ function makePartyRequestKey(prefix:string):string {
   return `${prefix}${raw}`.slice(0, 128);
 }
 
-function parsePartyMatchEnvelope(raw:unknown):SupplierMatchResult {
-  if(!raw || typeof raw !== 'object') return {matches:[], duplicateFound:false, legacyResponse:true};
-  const env = raw as Record<string,unknown>;
-  const data = env['data'] && typeof env['data'] === 'object' ? env['data'] as Record<string,unknown> : env;
-  if(!Array.isArray(data['matches'])){
-    return {matches:[], duplicateFound:false, legacyResponse:true};
+// Fail-closed capability tracking for safe POST /api/v1/org/parties (`matchOnly: true`).
+// Legacy backends ignore `matchOnly` and execute `org.party.upsert`.
+let supplierMatchCapabilityConfirmed = false;
+let supplierMatchCapabilityOrg = '';
+let supplierCapabilityListenersInstalled = false;
+
+function clearSupplierMatchCapability(): void {
+  supplierMatchCapabilityConfirmed = false;
+  supplierMatchCapabilityOrg = '';
+}
+
+function updateSupplierMatchCapability(payload: {orgId?:string; capabilities?:ServerCapabilities}): void {
+  const org = (payload.orgId ?? '').trim();
+  if (payload.capabilities?.supplierMatch === true) {
+    supplierMatchCapabilityConfirmed = true;
+    supplierMatchCapabilityOrg = org;
+  } else if (!org || org === supplierMatchCapabilityOrg || !supplierMatchCapabilityConfirmed) {
+    clearSupplierMatchCapability();
+  }
+}
+
+function ensureSupplierCapabilityListeners(): void {
+  if (supplierCapabilityListenersInstalled || typeof window === 'undefined') return;
+  supplierCapabilityListenersInstalled = true;
+  window.addEventListener('aifina:session-expired', clearSupplierMatchCapability);
+  window.addEventListener('aifina:logout', clearSupplierMatchCapability);
+  window.addEventListener('aifina:scope-changed', clearSupplierMatchCapability);
+}
+
+ensureSupplierCapabilityListeners();
+
+export function resetSupplierMatchCapability(): void {
+  clearSupplierMatchCapability();
+}
+
+function parsePartyMatchEnvelope(
+  raw:unknown,
+  status:number,
+  response?:Response,
+  attemptKey?:string,
+):SupplierMatchResult {
+  const env = raw && typeof raw === 'object' ? raw as Record<string,unknown> : null;
+  const data = env && env['data'] && typeof env['data'] === 'object' ? env['data'] as Record<string,unknown> : env;
+  const meta = env && env['meta'] && typeof env['meta'] === 'object' ? env['meta'] as Record<string,unknown> : {};
+  const cmdReceiptId = typeof meta['cmdReceiptId'] === 'string' && meta['cmdReceiptId'] ? meta['cmdReceiptId'] : null;
+  const replayed = response?.headers.get('x-idempotency-replayed') === 'true' || meta['idempotencyReplayed'] === true;
+
+  // Unexpected write response (e.g. legacy backend ignoring `matchOnly` and returning 201 or partyId).
+  const hasMatchesArray = Boolean(data && Array.isArray(data['matches']));
+  const rawPartyId = data && typeof data['partyId'] === 'string' ? data['partyId'].trim() : '';
+  const isUnexpectedWrite = status === 201 || data?.['created'] === true || (!hasMatchesArray && Boolean(rawPartyId));
+  if (isUnexpectedWrite) {
+    const base:SupplierMatchResult = {
+      matches:[],
+      duplicateFound:false,
+      legacyResponse:true,
+      ...(attemptKey ? {attemptKey} : {}),
+      ...(cmdReceiptId ? {cmdReceiptId} : {}),
+      ...(replayed ? {idempotencyReplayed:true} : {}),
+      reason:'Поиск вернул неожиданный ответ записи. Повторное создание заблокировано до сверки.',
+    };
+    if (rawPartyId) {
+      const name = data && typeof data['name'] === 'string' && data['name'].trim() ? data['name'].trim() : rawPartyId;
+      const kind = data && typeof data['kind'] === 'string' && data['kind'].trim() ? data['kind'].trim() : undefined;
+      return {
+        ...base,
+        unexpectedWrite:{
+          partyId:rawPartyId,
+          name,
+          ...(kind ? {kind} : {}),
+          matchReason:'unexpected_write',
+        },
+      };
+    }
+    return {
+      ...base,
+      unexpectedWriteOutcome:'unknown',
+    };
+  }
+
+  if(!data || !hasMatchesArray){
+    return {
+      matches:[],
+      duplicateFound:false,
+      legacyResponse:true,
+      reason:'Сервер вернул прежний формат ответа без списка совпадений.',
+    };
   }
   const matches:SupplierMatchCandidate[]=[];
-  for(const item of data['matches']){
+  for(const item of data['matches'] as unknown[]){
     if(!item || typeof item !== 'object') continue;
     const row = item as Record<string,unknown>;
     const partyId = typeof row['partyId'] === 'string' ? row['partyId'] : '';
@@ -769,13 +863,17 @@ export const personaTransport:PersonaTransport={
   shell:async signal=>{
     const {data,response}=await requestWithResponse<Navigation>('ui/shell',undefined,undefined,signal);
     const headerOrgId=(response.headers.get('x-aifina-org-id')??'').trim();
-    if(!data.orgId && headerOrgId)return {...data,orgId:headerOrgId};
-    return data;
+    const resolved=!data.orgId && headerOrgId ? {...data,orgId:headerOrgId} : data;
+    updateSupplierMatchCapability(resolved);
+    return resolved;
   },
   activate:async(role,signal)=>{await request('personas/activate',{targetPersona:role},crypto.randomUUID(),signal);},
   screen:async(key,after='',signal)=>{
     const page=await request<Page>('ui/screens/'+encodeURIComponent(key)+'?after='+encodeURIComponent(after),undefined,undefined,signal);
     validateUiSchemaCatalog(page.screen.document.schemaJson);
+    if(page.capabilities!==undefined){
+      updateSupplierMatchCapability(page);
+    }
     return page;
   },
   search:async query=>(await request<{items:Item[]}>('ui/command-palette/search',{query})).items,
@@ -793,6 +891,141 @@ export const personaTransport:PersonaTransport={
       signal,
     );
     return parseSearchV1Response(raw);
+  },
+  listOrgPlugins:async (req,signal)=>{
+    const params=new URLSearchParams({scope:'org'});
+    if(req.cursor)params.set('cursor',req.cursor);
+    if(req.limit!==undefined)params.set('limit',String(req.limit));
+    const {data,response}=await requestWithResponse<unknown>('plugins?'+params.toString(),undefined,undefined,signal);
+    if(!isRecord(data)){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const orgId=typeof data['orgId']==='string'?data['orgId'].trim():'';
+    if(!orgId || (req.orgId && orgId!==req.orgId)){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Каталог модулей относится к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    const rawItems=Array.isArray(data['items'])?data['items']:[];
+    const items:OrgPluginItem[]=[];
+    for(const row of rawItems){
+      const parsed=parseOrgPluginRecord(row,orgId);
+      if(parsed)items.push(parsed);
+    }
+    const permissionsVersion=typeof data['permissionsVersion']==='string'?data['permissionsVersion']:undefined;
+    return {
+      orgId,
+      ...(permissionsVersion?{permissionsVersion}:{}),
+      canReadCatalog:data['canReadCatalog']===true,
+      canEnableOrg:data['canEnableOrg']===true,
+      complete:data['complete']!==false,
+      nextCursor:typeof data['nextCursor']==='string'?data['nextCursor']:null,
+      items,
+    };
+  },
+  reviewOrgPlugin:async (req,signal)=>{
+    const params=new URLSearchParams();
+    if(req.version)params.set('version',req.version);
+    const qs=params.toString();
+    const {data,response}=await requestWithResponse<unknown>(
+      'plugins/'+encodeURIComponent(req.moduleId)+(qs?'?'+qs:''),
+      undefined,
+      undefined,
+      signal,
+    );
+    if(!isRecord(data)){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const orgId=typeof data['orgId']==='string'?data['orgId'].trim():'';
+    if(!orgId || (req.orgId && orgId!==req.orgId)){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Модуль относится к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    const module=parseOrgPluginRecord(data['module'],orgId);
+    if(!module){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const permissionsVersion=typeof data['permissionsVersion']==='string'?data['permissionsVersion']:undefined;
+    return {
+      orgId,
+      ...(permissionsVersion?{permissionsVersion}:{}),
+      module,
+    };
+  },
+  listOrgSandboxes:async (req,signal)=>{
+    const params=new URLSearchParams();
+    if(req.cursor)params.set('cursor',req.cursor);
+    if(req.limit!==undefined)params.set('limit',String(req.limit));
+    const qs=params.toString();
+    const {data,response}=await requestWithResponse<unknown>(
+      'studio/sandboxes'+(qs?'?'+qs:''),
+      undefined,
+      undefined,
+      signal,
+    );
+    if(!isRecord(data)){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const orgId=typeof data['orgId']==='string'?data['orgId'].trim():'';
+    if(!orgId || (req.orgId && orgId!==req.orgId)){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Список песочниц относится к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    const rawItems=Array.isArray(data['items'])?data['items']:[];
+    const items:OrgStudioSandboxItem[]=[];
+    for(const row of rawItems){
+      const parsed=parseOrgStudioSandbox(row,orgId);
+      if(parsed)items.push(parsed);
+    }
+    const permissionsVersion=typeof data['permissionsVersion']==='string'?data['permissionsVersion']:undefined;
+    return {
+      orgId,
+      ...(permissionsVersion?{permissionsVersion}:{}),
+      canReadStudio:data['canReadStudio']===true,
+      canEditSandbox:data['canEditSandbox']===true,
+      canPublishProd:data['canPublishProd']===true,
+      canChooseSample:data['canChooseSample']===true,
+      complete:data['complete']!==false,
+      nextCursor:typeof data['nextCursor']==='string'?data['nextCursor']:null,
+      items,
+    };
+  },
+  openOrgSandbox:async (req,signal)=>{
+    const params=new URLSearchParams();
+    if(req.version)params.set('version',req.version);
+    const qs=params.toString();
+    const {data,response}=await requestWithResponse<unknown>(
+      'studio/sandboxes/'+encodeURIComponent(req.projectId)+(qs?'?'+qs:''),
+      undefined,
+      undefined,
+      signal,
+    );
+    if(!isRecord(data)){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const orgId=typeof data['orgId']==='string'?data['orgId'].trim():'';
+    if(!orgId || (req.orgId && orgId!==req.orgId)){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Песочница относится к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    const sandbox=parseOrgStudioSandbox(data['sandbox'],orgId);
+    if(!sandbox){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const permissionsVersion=typeof data['permissionsVersion']==='string'?data['permissionsVersion']:undefined;
+    return {
+      orgId,
+      ...(permissionsVersion?{permissionsVersion}:{}),
+      sandbox,
+      ...(typeof data['sampleFallbackAllowed']==='boolean'?{sampleFallbackAllowed:data['sampleFallbackAllowed']}:{}),
+    };
   },
   post:async (d,seatGrant)=>{
     const receipt=await request<{data:{aggregateId:string;orgId?:string;revision?:number};meta:{cmdReceiptId:string}}>(
@@ -959,6 +1192,15 @@ export const personaTransport:PersonaTransport={
     return parsed.runs;
   },
   matchSuppliers:async (input,signal)=>{
+    if (!supplierMatchCapabilityConfirmed) {
+      return {
+        matches:[],
+        duplicateFound:false,
+        legacyResponse:true,
+        searchBlocked:true,
+        reason:'Сервер не подтвердил поддержку безопасного поиска поставщиков (matchOnly). Поисковый POST не отправлялся.',
+      };
+    }
     const body:Record<string,unknown>={
       kind:input.kind??'org',
       name:input.name.trim(),
@@ -968,8 +1210,9 @@ export const personaTransport:PersonaTransport={
     if(fp)body['dedupFingerprint']=fp;
     const sq=input.searchQuery?.trim();
     if(sq)body['searchQuery']=sq;
-    const raw=await request<unknown>('org/parties',body,makePartyRequestKey('idem_pm_'),signal);
-    return parsePartyMatchEnvelope(raw);
+    const attemptKey=makePartyRequestKey('idem_pm_');
+    const {data,response}=await requestWithResponse<unknown>('org/parties',body,attemptKey,signal);
+    return parsePartyMatchEnvelope(data,response.status,response,attemptKey);
   },
   createSupplier:async (input,signal)=>{
     const body:Record<string,unknown>={

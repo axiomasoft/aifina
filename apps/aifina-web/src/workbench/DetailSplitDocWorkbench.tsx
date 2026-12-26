@@ -133,12 +133,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   bookmark:(id:string)=>void;
   orgId?:string|undefined;
   orgTitle?:string|undefined;
+  actorScope?:string|undefined;
   period?:string|undefined;
   initialFilter?:string|undefined;
   onFilterChange?:((filter:string)=>void)|undefined;
   suppressAutoOpen?:boolean|undefined;
 }, {expose}) => {
   const registry=inject(registryKey,null);
+  const ownerKey = () => (props.actorScope ?? props.page.actorId ?? '').trim();
   const initialAttempts = loadStoredAttempts(props.orgId??'');
   const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
   const initialRouteDoc = readQueueRoute().docId;
@@ -173,7 +175,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [canCreateFlagRef,setCanCreateFlag]=state<boolean|undefined>(props.page.canCreateDraft);
   const [asOfRef,setAsOf]=state<string>(props.page.asOf ?? props.page.freshness ?? (Array.isArray(props.page.drafts) ? new Date().toISOString() : ''));
   const [hasDraftsArrayRef,setHasDraftsArray]=state<boolean>(Array.isArray(props.page.drafts));
-  const restoredUnsaved = consumeUnsavedReceiptSnapshot(props.orgId??'');
+  const restoredUnsaved = consumeUnsavedReceiptSnapshot(props.orgId??'', ownerKey());
   const [unsavedOpenRef,setUnsavedOpen]=state(Boolean(restoredUnsaved));
   const [unsavedDraftRef,setUnsavedDraft]=state<UnsavedReceiptDraft>(restoredUnsaved ?? createEmptyReceiptDraft());
   const [unsavedLookupRef,setUnsavedLookup]=state(false);
@@ -182,10 +184,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [unsavedTsvOpenRef,setUnsavedTsvOpen]=state(false);
   const [unsavedTsvTextRef,setUnsavedTsvText]=state('');
   const [unsavedTsvErrorRef,setUnsavedTsvError]=state('');
-  const initialSupplierAttempt = loadStoredSupplierAttempt(props.orgId??'');
+  const initialSupplierAttempt = loadStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
   const [supplierPickerOpenRef,setSupplierPickerOpen]=state(false);
   const [supplierStateRef,setSupplierState]=state<SupplierPickerState>(initialSupplierAttempt ?? createEmptySupplierPickerState());
+  const [supplierReceiptRef,setSupplierReceipt]=state<{receiptId:string;replayed:boolean}|null>(null);
   const supplierEpoch=shallowRef(0);
+  const supplierApplyEpoch=shallowRef(0);
+  let sessionCleared=false;
+  let supplierSavedUnsavedSnapshot=false;
   const [sectionRef,setSection]=state('');
   const [focusedLineIdRef,setFocusedLineId]=state('');
   const [highlightedOcrKeyRef,setHighlightedOcrKey]=state('');
@@ -282,6 +288,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         suspendedUnsaved = null;
       }
       ++supplierEpoch.value;
+      ++supplierApplyEpoch.value;
       setLineErrors({});
       setDirtyDraftIds({});
       if(!preserveUnsavedForSameOrg){
@@ -298,6 +305,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setUnsavedTsvText('');
       setUnsavedTsvError('');
       setSupplierPickerOpen(false);
+      setSupplierReceipt(null);
       setSupplierState(createEmptySupplierPickerState());
     }
   }
@@ -338,17 +346,20 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const onReleaseEvent = () => releaseSeat();
   const onSessionExpired = (event:Event) => {
     const reason = (event as CustomEvent<{reason?:string}>).detail?.reason;
+    clearAllStoredSupplierAttempts();
+    supplierSavedUnsavedSnapshot = false;
     if(reason==='expired'){
       const draftToSave = hasUnsavedContent(unsavedDraftRef.value)
         ? unsavedDraftRef.value
         : (suspendedUnsaved && suspendedUnsaved.orgId === (props.orgId ?? '') ? suspendedUnsaved.draft : null);
       if(draftToSave){
-        saveUnsavedReceiptSnapshot(props.orgId??'', draftToSave);
+        saveUnsavedReceiptSnapshot(props.orgId??'', draftToSave, ownerKey());
       }
       releaseSeat();
       if(!disposed){
         ++accessEpoch;
         ++supplierEpoch.value;
+        ++supplierApplyEpoch.value;
         attemptDrafts.clear();
         rejectedPostKeys.clear();
         sent.value = new Set();
@@ -365,13 +376,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       }
       return;
     }
+    sessionCleared = true;
     clearAllDraftSnapshots();
     clearAllStoredAttempts();
-    clearAllStoredSupplierAttempts();
     releaseSeat();
     if(!disposed){
       ++accessEpoch;
       ++supplierEpoch.value;
+      ++supplierApplyEpoch.value;
       attemptDrafts.clear();
       rejectedPostKeys.clear();
       sent.value = new Set();
@@ -712,6 +724,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     void openDraftById(initialRouteDoc, initialRouteDoc, false);
   }
   onBeforeUnmount(() => {
+    if(
+      !sessionCleared
+      && hasPendingOrUncertainSupplier(supplierStateRef.value)
+      && hasUnsavedContent(unsavedDraftRef.value)
+    ){
+      saveUnsavedReceiptSnapshot(props.orgId??'', unsavedDraftRef.value, ownerKey());
+    }
     disposed=true;
     suspendedUnsaved=null;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
@@ -751,11 +770,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   });
   watch(() => props.orgId, nextOrg => {
     ++supplierEpoch.value;
+    ++supplierApplyEpoch.value;
     suspendedUnsaved = null;
     clearOtherOrgDrafts(nextOrg);
     attemptDrafts.clear();
     const restored = loadStoredAttempts(nextOrg??'');
-    const restoredSupplier = loadStoredSupplierAttempt(nextOrg??'');
+    const restoredSupplier = loadStoredSupplierAttempt(nextOrg??'', undefined, ownerKey());
     sent.value = new Set(Object.keys(restored));
     releaseSeat();
     setAttempts(restored);
@@ -975,6 +995,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   function discardUnsavedReceipt(){
     suspendedUnsaved = null;
     setSupplierPickerOpen(false);
+    setSupplierReceipt(null);
     setUnsavedDraft(createEmptyReceiptDraft());
     setUnsavedLookup(false);
     setUnsavedFocusedLineId('');
@@ -983,6 +1004,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setUnsavedTsvText('');
     setUnsavedTsvError('');
     if(!hasPendingOrUncertainSupplier(supplierStateRef.value)){
+      clearStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
       setSupplierState(createEmptySupplierPickerState());
     }
     setUnsavedOpen(false);
@@ -1042,14 +1064,29 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const targetId = parsed.updatedLineIds.at(-1) ?? '';
     if(targetId)focusUnsavedLineById(targetId);
   }
+  function clearSupplierSavedUnsavedSnapshot(){
+    if(supplierSavedUnsavedSnapshot){
+      consumeUnsavedReceiptSnapshot(props.orgId??'', ownerKey());
+      supplierSavedUnsavedSnapshot = false;
+    }
+  }
   function updateSupplierState(next:SupplierPickerState){
     setSupplierState(next);
-    saveStoredSupplierAttempt(props.orgId??'', next);
+    const owner = ownerKey();
+    saveStoredSupplierAttempt(props.orgId??'', next, undefined, owner);
+    if(!sessionCleared && hasPendingOrUncertainSupplier(next) && hasUnsavedContent(unsavedDraftRef.value)){
+      saveUnsavedReceiptSnapshot(props.orgId??'', unsavedDraftRef.value, owner);
+      supplierSavedUnsavedSnapshot = true;
+    } else if(!hasPendingOrUncertainSupplier(next)){
+      clearSupplierSavedUnsavedSnapshot();
+    }
   }
   function openSupplierPicker(){
     if(isAccessBlocked)return;
     const prev = supplierStateRef.value;
-    if(!hasPendingOrUncertainSupplier(prev) && !prev.searchName.trim() && unsavedDraftRef.value.counterparty.trim()){
+    if(prev.status==='auth_denied' && prev.hasUnresolvedWrite && prev.attemptKey){
+      // Keep the unresolved attempt intact so reconciliation can run once access is restored.
+    } else if(!hasPendingOrUncertainSupplier(prev) && !prev.unappliedCreated && !prev.searchName.trim() && unsavedDraftRef.value.counterparty.trim()){
       updateSupplierState({...createEmptySupplierPickerState(unsavedDraftRef.value.counterparty.trim())});
     } else if(prev.status==='auth_denied' || prev.status==='failed'){
       updateSupplierState({
@@ -1061,29 +1098,60 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     void nextTick(()=>host.value?.querySelector<HTMLInputElement>('[data-af-supplier-field="name"]')?.focus());
   }
   function closeSupplierPicker(){
+    // Prevent any in-flight createSupplier from auto-applying to the form after cancel,
+    // while keeping its command outcome tracked under `supplierEpoch`.
+    ++supplierApplyEpoch.value;
+    if(supplierStateRef.value.status === 'matching'){
+      ++supplierEpoch.value;
+      updateSupplierState({
+        ...supplierStateRef.value,
+        status: 'idle',
+        note: '',
+      });
+    }
     setSupplierPickerOpen(false);
     void nextTick(()=>host.value?.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')?.focus());
   }
-  function selectSupplierCandidate(candidate:SupplierMatchCandidate){
+  function selectSupplierCandidate(
+    candidate:SupplierMatchCandidate,
+    receiptMeta?:{receiptId?:string; replayed?:boolean},
+  ){
     if(!isValidPartyId(candidate.partyId))return;
-    clearStoredSupplierAttempt(props.orgId??'');
+    clearStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
+    clearSupplierSavedUnsavedSnapshot();
     setUnsavedDraft(d=>({
       ...d,
       counterparty:candidate.name || candidate.partyId,
       counterpartyId:candidate.partyId,
     }));
-    setSupplierState(createEmptySupplierPickerState(candidate.name || candidate.partyId));
+    const receiptId = receiptMeta?.receiptId ?? supplierStateRef.value.lastReceiptId ?? '';
+    const replayed = receiptMeta?.replayed ?? supplierStateRef.value.lastIdempotencyReplayed ?? false;
+    setSupplierReceipt(receiptId ? {receiptId, replayed} : null);
+    setSupplierState({
+      ...createEmptySupplierPickerState(candidate.name || candidate.partyId),
+      lastReceiptId: receiptId,
+      lastIdempotencyReplayed: replayed,
+    });
     setSupplierPickerOpen(false);
     void nextTick(()=>host.value?.querySelector<HTMLButtonElement>('[data-af-open-supplier-picker]')?.focus());
   }
   function handleSupplierFailure(e:unknown, base:SupplierPickerState, isWrite:boolean){
     const reqId = e instanceof PersonaProblem ? e.requestId : '';
     if(isAuthProblem(e)){
-      clearStoredSupplierAttempt(props.orgId??'');
+      // A 403/401 on a read/reconcile NEVER proves an earlier write failed.
+      // Only a non-retryable 403 on the write itself is a definitive rejection.
+      const keepUnresolved = isWrite
+        ? !isDefinitiveSupplierRejection(e)
+        : (base.hasUnresolvedWrite || (Boolean(base.attemptKey) && (base.status === 'uncertain' || base.reconciling)));
+      if(!keepUnresolved){
+        clearStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
+      }
       const status = e instanceof PersonaProblem ? e.status : 403;
       updateSupplierState({
         ...base,
         status: 'auth_denied',
+        attemptKey: keepUnresolved ? base.attemptKey : '',
+        hasUnresolvedWrite: keepUnresolved,
         candidates: [],
         reconciling: false,
         reconcileCheckedMissing: false,
@@ -1091,16 +1159,19 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         errorMessage: status === 401
           ? 'Сессия не подтверждена. Выполните вход заново.'
           : 'Недостаточно прав для работы со справочником поставщиков. Черновик поступления сохранён.',
-        note: '',
+        note: keepUnresolved
+          ? 'Неопределённый ключ предыдущей попытки сохранён до восстановления доступа.'
+          : '',
       });
       return;
     }
     if(isWrite && isSupplierDuplicateDetected(e)){
-      clearStoredSupplierAttempt(props.orgId??'');
+      clearStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
       updateSupplierState({
         ...base,
         status: 'duplicate_detected',
         attemptKey: '',
+        hasUnresolvedWrite: false,
         confirmCreate: false,
         reconciling: false,
         reconcileCheckedMissing: false,
@@ -1112,11 +1183,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       return;
     }
     if(isWrite && isSupplierDuplicateCandidate(e)){
-      clearStoredSupplierAttempt(props.orgId??'');
+      clearStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
       updateSupplierState({
         ...base,
         status: 'duplicate_candidate',
         attemptKey: '',
+        hasUnresolvedWrite: false,
         reconciling: false,
         reconcileCheckedMissing: false,
         candidates: parseSupplierCandidatesFromProblem(e),
@@ -1130,6 +1202,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       updateSupplierState({
         ...base,
         status: 'uncertain',
+        hasUnresolvedWrite: true,
         reconciling: false,
         reconcileCheckedMissing: false,
         supportRef: reqId,
@@ -1138,11 +1211,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       });
       return;
     }
-    clearStoredSupplierAttempt(props.orgId??'');
+    clearStoredSupplierAttempt(props.orgId??'', undefined, ownerKey());
     updateSupplierState({
       ...base,
       status: 'failed',
       attemptKey: isWrite ? '' : base.attemptKey,
+      hasUnresolvedWrite: isWrite ? false : base.hasUnresolvedWrite,
       reconciling: false,
       reconcileCheckedMissing: false,
       supportRef: reqId,
@@ -1152,26 +1226,69 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       note: '',
     });
   }
+  function applyUnexpectedWriteResult(
+    base:SupplierPickerState,
+    result:import('../shell/personaTransport').SupplierMatchResult,
+  ){
+    const validCandidate = result.unexpectedWrite && isValidPartyId(result.unexpectedWrite.partyId)
+      ? result.unexpectedWrite
+      : null;
+    updateSupplierState({
+      ...base,
+      status: 'uncertain',
+      attemptKey: base.attemptKey || result.attemptKey || '',
+      hasUnresolvedWrite: true,
+      attemptPayloadKnown: base.hasUnresolvedWrite ? base.attemptPayloadKnown : false,
+      legacyBlocked: true,
+      reconciling: false,
+      reconcileCheckedMissing: false,
+      candidates: validCandidate ? [validCandidate] : [],
+      lastReceiptId: result.cmdReceiptId ?? base.lastReceiptId,
+      lastIdempotencyReplayed: result.idempotencyReplayed === true || base.lastIdempotencyReplayed,
+      errorMessage: '',
+      note: validCandidate
+        ? 'Поиск вернул неожиданный ответ записи (HTTP 201). Повторное создание заблокировано — выберите созданную карточку или сверьте исход.'
+        : 'Поиск вернул неожиданный ответ записи. Повторное создание заблокировано до сверки.',
+    });
+  }
   async function matchSuppliers(){
     const s = supplierStateRef.value;
-    if(isSupplierBusy(s) || hasPendingOrUncertainSupplier(s))return;
+    if(isSupplierBusy(s) || (hasPendingOrUncertainSupplier(s) && s.attemptPayloadKnown))return;
     const name = s.searchName.trim();
     const fp = s.dedupFingerprint.trim();
     if(!name && !fp)return;
+    if(props.page.capabilities?.supplierMatch === false){
+      updateSupplierState({
+        ...s,
+        status: 'legacy_fallback',
+        legacyBlocked: true,
+        candidates: [],
+        note: 'Сервер не подтвердил поддержку безопасного поиска поставщиков (matchOnly). Поисковый POST не отправлялся; создание отключено.',
+      });
+      return;
+    }
     if(!api.matchSuppliers){
       updateSupplierState({
         ...s,
         status: 'legacy_fallback',
-        note: 'Сервис проверки дублей недоступен в текущей конфигурации. Черновик сохранён.',
+        legacyBlocked: true,
+        candidates: [],
+        note: 'Сервис проверки дублей недоступен в текущей конфигурации. Создание отключено; черновик сохранён.',
       });
+      return;
+    }
+    if(hasPendingOrUncertainSupplier(s) && !s.attemptPayloadKnown){
+      await reconcileSupplierAttempt();
       return;
     }
     const epoch = ++supplierEpoch.value;
     const org = props.orgId;
+    const owner = ownerKey();
     const nextBase:SupplierPickerState = {
       ...s,
       status: 'matching',
       candidates: [],
+      unappliedCreated: null,
       errorMessage: '',
       supportRef: '',
       note: '',
@@ -1184,32 +1301,44 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         ...(fp ? {dedupFingerprint: fp} : {}),
         ...(name ? {searchQuery: name} : {}),
       });
-      if(disposed || epoch !== supplierEpoch.value || props.orgId !== org)return;
+      if(disposed || epoch !== supplierEpoch.value || props.orgId !== org || ownerKey() !== owner)return;
+      const latest = supplierStateRef.value;
+      if(latest.searchName.trim() !== name || latest.dedupFingerprint.trim() !== fp)return;
+      if(result.unexpectedWrite || result.unexpectedWriteOutcome === 'unknown'){
+        applyUnexpectedWriteResult(latest, result);
+        return;
+      }
       if(result.legacyResponse){
         updateSupplierState({
-          ...nextBase,
+          ...latest,
           status: 'legacy_fallback',
+          legacyBlocked: true,
           candidates: [],
-          note: 'Сервер вернул прежний формат ответа без проверки дублей. Можно повторить или вернуться в форму.',
+          note: result.reason || 'Сервер вернул прежний формат ответа без проверки дублей. Создание отключено; черновик сохранён.',
         });
         return;
       }
       const candidates = normalizeMatchCandidates(result);
       const hasExact = candidates.some(c => c.matchReason === 'dedup_fingerprint');
       updateSupplierState({
-        ...nextBase,
+        ...latest,
         status: hasExact ? 'duplicate_detected' : (candidates.length > 0 ? 'duplicate_candidate' : 'idle'),
+        legacyBlocked: false,
         candidates,
         note: candidates.length === 0 ? 'Совпадения не найдены. Можно создать нового поставщика.' : '',
       });
     }catch(e){
-      if(isAbortError(e) || disposed || epoch !== supplierEpoch.value || props.orgId !== org)return;
-      handleSupplierFailure(e, nextBase, false);
+      if(isAbortError(e) || disposed || epoch !== supplierEpoch.value || props.orgId !== org || ownerKey() !== owner)return;
+      const latest = supplierStateRef.value;
+      if(latest.searchName.trim() !== name || latest.dedupFingerprint.trim() !== fp)return;
+      handleSupplierFailure(e, latest, false);
     }
   }
   async function submitSupplierCreate(confirmCreate:boolean, reuseKey = ''){
     const s = supplierStateRef.value;
-    if(isSupplierBusy(s))return;
+    if(isSupplierBusy(s) || s.legacyBlocked || s.status === 'legacy_fallback')return;
+    if(props.page.capabilities?.supplierMatch === false)return;
+    if(hasPendingOrUncertainSupplier(s) && !reuseKey)return;
     const name = s.searchName.trim();
     const fp = s.dedupFingerprint.trim();
     if(!name)return;
@@ -1217,18 +1346,24 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       updateSupplierState({
         ...s,
         status: 'legacy_fallback',
+        legacyBlocked: true,
         note: 'Создание поставщика недоступно в текущей конфигурации. Черновик сохранён.',
       });
       return;
     }
     const attemptKey = reuseKey || makeSupplierAttemptKey();
     const epoch = ++supplierEpoch.value;
+    const applyEpoch = supplierApplyEpoch.value;
     const org = props.orgId;
+    const owner = ownerKey();
     const nextBase:SupplierPickerState = {
       ...s,
       status: 'registering',
       attemptKey,
       confirmCreate,
+      hasUnresolvedWrite: true,
+      attemptPayloadKnown: true,
+      unappliedCreated: null,
       reconciling: false,
       reconcileCheckedMissing: false,
       errorMessage: '',
@@ -1244,40 +1379,85 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         ...(confirmCreate ? {confirmCreate: true} : {}),
         idempotencyKey: attemptKey,
       });
-      if(disposed || epoch !== supplierEpoch.value || props.orgId !== org)return;
+      if(disposed || epoch !== supplierEpoch.value || props.orgId !== org || ownerKey() !== owner)return;
       if(!isValidPartyId(created.partyId)){
         updateSupplierState({
           ...nextBase,
           status: 'uncertain',
+          hasUnresolvedWrite: true,
           reconcileCheckedMissing: false,
           note: 'Получен неполный ответ создания. Сверьте попытку перед повтором.',
         });
         return;
       }
-      selectSupplierCandidate({
+      const createdCandidate:SupplierMatchCandidate = {
         partyId: created.partyId,
         name: created.name || name,
         kind: created.kind,
-      });
+      };
+      const receiptId = created.cmdReceiptId ?? '';
+      const replayed = created.idempotencyReplayed === true;
+      // Separate command outcome accounting from form application:
+      // if the user cancelled/closed the picker while in flight, DO NOT overwrite the form.
+      if(applyEpoch !== supplierApplyEpoch.value || !supplierPickerOpenRef.value){
+        clearStoredSupplierAttempt(props.orgId??'', undefined, owner);
+        updateSupplierState({
+          ...nextBase,
+          status: 'idle',
+          attemptKey: '',
+          hasUnresolvedWrite: false,
+          reconciling: false,
+          reconcileCheckedMissing: false,
+          candidates: [createdCandidate],
+          unappliedCreated: createdCandidate,
+          lastReceiptId: receiptId,
+          lastIdempotencyReplayed: replayed,
+          note: 'Регистрация завершилась после отмены подбора. Выберите поставщика, чтобы применить его к форме.',
+        });
+        return;
+      }
+      selectSupplierCandidate(createdCandidate, {receiptId, replayed});
     }catch(e){
-      if(isAbortError(e) || disposed || epoch !== supplierEpoch.value || props.orgId !== org)return;
+      if(isAbortError(e) || disposed || epoch !== supplierEpoch.value || props.orgId !== org || ownerKey() !== owner)return;
       handleSupplierFailure(e, nextBase, true);
     }
   }
   async function reconcileSupplierAttempt(){
     const s = supplierStateRef.value;
-    if(s.status !== 'uncertain' || s.reconciling)return;
+    const canReconcile = s.status === 'uncertain' || (s.status === 'auth_denied' && s.hasUnresolvedWrite);
+    if(!canReconcile || !s.attemptKey || s.reconciling)return;
+    if(props.page.capabilities?.supplierMatch === false){
+      updateSupplierState({
+        ...s,
+        status: 'uncertain',
+        hasUnresolvedWrite: true,
+        legacyBlocked: true,
+        reconcileCheckedMissing: false,
+        note: 'Сервер не подтвердил поддержку безопасного поиска (matchOnly). Повтор заблокирован до сверки.',
+      });
+      return;
+    }
     if(!api.matchSuppliers){
       updateSupplierState({
         ...s,
-        reconcileCheckedMissing: true,
-        note: 'Проверка списка недоступна. Можно безопасно повторить отправку с тем же ключом.',
+        status: 'uncertain',
+        hasUnresolvedWrite: true,
+        reconcileCheckedMissing: s.attemptPayloadKnown,
+        note: s.attemptPayloadKnown
+          ? 'Проверка списка недоступна. Можно повторить отправку с исходным ключом.'
+          : 'Проверка списка недоступна. Повтор невозможен без параметров попытки.',
       });
       return;
     }
     const epoch = ++supplierEpoch.value;
     const org = props.orgId;
-    const busyBase:SupplierPickerState = {...s, reconciling: true, errorMessage: ''};
+    const owner = ownerKey();
+    const busyBase:SupplierPickerState = {
+      ...s,
+      reconciling: true,
+      hasUnresolvedWrite: true,
+      errorMessage: '',
+    };
     updateSupplierState(busyBase);
     try{
       const result = await api.matchSuppliers({
@@ -1285,42 +1465,68 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         ...(s.dedupFingerprint.trim() ? {dedupFingerprint: s.dedupFingerprint.trim()} : {}),
         ...(s.searchName.trim() ? {searchQuery: s.searchName.trim()} : {}),
       });
-      if(disposed || epoch !== supplierEpoch.value || props.orgId !== org)return;
+      if(disposed || epoch !== supplierEpoch.value || props.orgId !== org || ownerKey() !== owner)return;
+      if(result.unexpectedWrite || result.unexpectedWriteOutcome === 'unknown'){
+        applyUnexpectedWriteResult(busyBase, result);
+        return;
+      }
       if(result.legacyResponse){
+        // Legacy response without match list does NOT prove the write is absent.
         updateSupplierState({
           ...busyBase,
           status: 'uncertain',
+          hasUnresolvedWrite: true,
+          legacyBlocked: true,
           reconciling: false,
-          reconcileCheckedMissing: true,
-          note: 'Сервер вернул упрощённый ответ без списка совпадений. Можно повторить с тем же ключом.',
+          reconcileCheckedMissing: false,
+          note: result.reason || 'Сервер вернул упрощённый ответ без списка совпадений. Повтор заблокирован до безопасной сверки.',
         });
         return;
       }
       const candidates = normalizeMatchCandidates(result);
       if(candidates.length > 0){
         const hasExact = candidates.some(c => c.matchReason === 'dedup_fingerprint');
-        clearStoredSupplierAttempt(props.orgId??'');
+        if(hasExact){
+          // Exact unique-key match forbids creating a second card; keep attemptKey
+          // stored until the user selects the confirmed winner card.
+          updateSupplierState({
+            ...busyBase,
+            status: 'duplicate_detected',
+            hasUnresolvedWrite: true,
+            reconciling: false,
+            reconcileCheckedMissing: false,
+            candidates,
+            note: 'Найдена подтверждённая карточка поставщика по уникальному ключу. Выберите её для возврата в форму.',
+          });
+          return;
+        }
+        // Fuzzy / normalized_name match NEVER proves our attempt failed to commit!
+        // Keep `status: 'uncertain'` and the original `attemptKey` so confirmCreate
+        // cannot trigger a second registration with a new key.
         updateSupplierState({
           ...busyBase,
-          status: hasExact ? 'duplicate_detected' : 'duplicate_candidate',
-          attemptKey: '',
+          status: 'uncertain',
+          hasUnresolvedWrite: true,
           reconciling: false,
-          reconcileCheckedMissing: false,
+          reconcileCheckedMissing: s.attemptPayloadKnown,
           candidates,
-          note: 'Найдена подтверждённая карточка поставщика. Выберите её для возврата в форму.',
+          note: 'Найдены похожие поставщики по имени. Повторите попытку с исходным ключом для проверки её исхода либо выберите подтверждённую карточку.',
         });
         return;
       }
       updateSupplierState({
         ...busyBase,
         status: 'uncertain',
+        hasUnresolvedWrite: true,
         reconciling: false,
-        reconcileCheckedMissing: true,
+        reconcileCheckedMissing: s.attemptPayloadKnown,
         candidates: [],
-        note: 'Поставщик ещё не найден в справочнике. Можно повторить с тем же ключом.',
+        note: s.attemptPayloadKnown
+          ? 'Поставщик ещё не найден в справочнике. Можно повторить с тем же ключом.'
+          : 'Поставщик не найден по введённым данным. Повтор со старым ключом недоступен без исходных параметров.',
       });
     }catch(e){
-      if(isAbortError(e) || disposed || epoch !== supplierEpoch.value || props.orgId !== org)return;
+      if(isAbortError(e) || disposed || epoch !== supplierEpoch.value || props.orgId !== org || ownerKey() !== owner)return;
       if(isAuthProblem(e)){
         handleSupplierFailure(e, busyBase, false);
         return;
@@ -1328,6 +1534,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       updateSupplierState({
         ...busyBase,
         status: 'uncertain',
+        hasUnresolvedWrite: true,
         reconciling: false,
         reconcileCheckedMissing: false,
         supportRef: e instanceof PersonaProblem ? e.requestId : '',
@@ -2080,24 +2287,38 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         <label>Дата документа <input type="date" data-af-unsaved-field="date" value={unsavedDraft.date} onInput={e=>setUnsavedDraft(d=>({...d,date:(e.target as HTMLInputElement).value}))}/></label>
         <label>Контрагент <input data-af-unsaved-field="counterparty" value={unsavedDraft.counterparty} onInput={e=>{
           const val=(e.target as HTMLInputElement).value;
+          if(val!==unsavedDraft.counterparty)setSupplierReceipt(null);
           setUnsavedDraft(d=>({...d,counterparty:val,counterpartyId:val===d.counterparty?(d.counterpartyId??''):''}));
         }}/></label>
         <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
           <button type="button" data-af-open-supplier-picker onClick={openSupplierPicker}>Выбрать поставщика</button>
           {unsavedDraft.counterpartyId&&<span data-af-unsaved-counterparty-id={unsavedDraft.counterpartyId}>Выбран: {unsavedDraft.counterpartyId}</span>}
+          {supplierReceiptRef.value&&unsavedDraft.counterpartyId&&<span data-af-unsaved-counterparty-receipt={supplierReceiptRef.value.receiptId} data-af-unsaved-counterparty-replayed={supplierReceiptRef.value.replayed?'true':undefined}>Квитанция: {supplierReceiptRef.value.receiptId}</span>}
           {!supplierPickerOpen&&hasPendingOrUncertainSupplier(supplierState)&&<span role="status" data-af-supplier-pending-hint="1">Есть незавершённая попытка регистрации поставщика — откройте подбор для сверки.</span>}
+          {!supplierPickerOpen&&!hasPendingOrUncertainSupplier(supplierState)&&supplierState.unappliedCreated&&<span role="status" data-af-supplier-unapplied-hint="1">Регистрация завершилась после отмены — откройте подбор, чтобы применить карточку.</span>}
         </div>
         {supplierPickerOpen&&<SupplierPickerPanel
           state={supplierState}
           onNameChange={val=>{
             const prev=supplierStateRef.value;
-            if(hasPendingOrUncertainSupplier(prev))return;
-            const resetConflict=prev.status==='duplicate_candidate'||prev.status==='duplicate_detected'||prev.status==='legacy_fallback'||prev.status==='failed';
+            if(hasPendingOrUncertainSupplier(prev) && prev.attemptPayloadKnown)return;
+            if(prev.status==='matching')++supplierEpoch.value;
+            if(prev.status==='uncertain' && !prev.attemptPayloadKnown){
+              updateSupplierState({
+                ...prev,
+                searchName:val,
+                errorMessage:'',
+              });
+              return;
+            }
+            const resetConflict=prev.status==='matching'||prev.status==='duplicate_candidate'||prev.status==='duplicate_detected'||prev.status==='legacy_fallback'||prev.status==='failed';
             updateSupplierState({
               ...prev,
               status:resetConflict?'idle':prev.status,
               candidates:resetConflict?[]:prev.candidates,
+              unappliedCreated:resetConflict?null:prev.unappliedCreated,
               confirmCreate:resetConflict?false:prev.confirmCreate,
+              legacyBlocked:prev.status==='legacy_fallback'?prev.legacyBlocked:false,
               searchName:val,
               errorMessage:resetConflict?'':prev.errorMessage,
               note:'',
@@ -2105,13 +2326,24 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           }}
           onFingerprintChange={val=>{
             const prev=supplierStateRef.value;
-            if(hasPendingOrUncertainSupplier(prev))return;
-            const resetConflict=prev.status==='duplicate_candidate'||prev.status==='duplicate_detected'||prev.status==='legacy_fallback'||prev.status==='failed';
+            if(hasPendingOrUncertainSupplier(prev) && prev.attemptPayloadKnown)return;
+            if(prev.status==='matching')++supplierEpoch.value;
+            if(prev.status==='uncertain' && !prev.attemptPayloadKnown){
+              updateSupplierState({
+                ...prev,
+                dedupFingerprint:val,
+                errorMessage:'',
+              });
+              return;
+            }
+            const resetConflict=prev.status==='matching'||prev.status==='duplicate_candidate'||prev.status==='duplicate_detected'||prev.status==='legacy_fallback'||prev.status==='failed';
             updateSupplierState({
               ...prev,
               status:resetConflict?'idle':prev.status,
               candidates:resetConflict?[]:prev.candidates,
+              unappliedCreated:resetConflict?null:prev.unappliedCreated,
               confirmCreate:resetConflict?false:prev.confirmCreate,
+              legacyBlocked:prev.status==='legacy_fallback'?prev.legacyBlocked:false,
               dedupFingerprint:val,
               errorMessage:resetConflict?'':prev.errorMessage,
               note:'',
@@ -2400,4 +2632,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!isAccessBlocked&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
   </section>;
   };
-}, {props:['page','api','active','bookmark','orgId','orgTitle','period','initialFilter','onFilterChange','suppressAutoOpen']});
+}, {props:['page','api','active','bookmark','orgId','orgTitle','actorScope','period','initialFilter','onFilterChange','suppressAutoOpen']});

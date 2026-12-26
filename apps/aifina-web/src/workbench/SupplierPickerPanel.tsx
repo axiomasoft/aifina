@@ -21,15 +21,28 @@ export const SupplierPickerPanel = defineComponent((props:{
   return () => {
     const s = props.state;
     const busy = isSupplierBusy(s);
-    const pendingOrUncertain = hasPendingOrUncertainSupplier(s);
+    const unresolved = hasPendingOrUncertainSupplier(s);
     const isAuth = s.status === 'auth_denied';
+    const isLegacy = s.status === 'legacy_fallback' || s.legacyBlocked;
     const hasConflict = s.status === 'duplicate_candidate' || s.status === 'duplicate_detected';
     const hasInput = Boolean(s.searchName.trim() || s.dedupFingerprint.trim());
+    const lockInputs = unresolved && s.attemptPayloadKnown;
+    const hideSensitiveInputs = isAuth && s.hasUnresolvedWrite;
+    const canShowReconcile = (s.status === 'uncertain' || (isAuth && s.hasUnresolvedWrite)) && Boolean(s.attemptKey);
+    const canShowRetrySameKey = s.status === 'uncertain'
+      && s.reconcileCheckedMissing
+      && s.attemptPayloadKnown
+      && Boolean(s.attemptKey)
+      && !isAuth
+      && !isLegacy;
+    const canShowCreate = !hasConflict && !unresolved && !isAuth && !isLegacy;
+    const canShowConfirmCreate = s.status === 'duplicate_candidate' && !unresolved && !isAuth && !isLegacy;
 
     return <section
       aria-label="Подбор поставщика"
       data-af-supplier-picker="1"
       data-af-supplier-status={s.status}
+      data-af-supplier-unresolved={unresolved ? '1' : undefined}
       style={{
         display:'grid',
         gap:'0.5rem',
@@ -40,16 +53,20 @@ export const SupplierPickerPanel = defineComponent((props:{
     >
       <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem',alignItems:'center'}}>
         <strong>Подбор поставщика</strong>
-        {s.status === 'uncertain' && <span role="status" data-af-supplier-uncertain-badge="1">Проверяем результат</span>}
-        {s.status === 'registering' && <span role="status" data-af-supplier-registering-badge="1">Регистрация…</span>}
+        {(s.status === 'uncertain' || (isAuth && s.hasUnresolvedWrite)) && (
+          <span role="status" data-af-supplier-uncertain-badge="1">Проверяем результат</span>
+        )}
+        {s.status === 'registering' && (
+          <span role="status" data-af-supplier-registering-badge="1">Регистрация…</span>
+        )}
       </div>
 
-      <div style={{display:'grid',gap:'0.5rem',maxWidth:'28rem'}}>
+      {!hideSensitiveInputs && <div style={{display:'grid',gap:'0.5rem',maxWidth:'28rem'}}>
         <label>
           Название поставщика{' '}
           <input
             data-af-supplier-field="name"
-            disabled={pendingOrUncertain}
+            disabled={lockInputs}
             value={s.searchName}
             onInput={e => props.onNameChange((e.target as HTMLInputElement).value)}
           />
@@ -58,23 +75,23 @@ export const SupplierPickerPanel = defineComponent((props:{
           Идентификатор (ИНН / ключ дубля){' '}
           <input
             data-af-supplier-field="fingerprint"
-            disabled={pendingOrUncertain}
+            disabled={lockInputs}
             value={s.dedupFingerprint}
             onInput={e => props.onFingerprintChange((e.target as HTMLInputElement).value)}
           />
         </label>
-      </div>
+      </div>}
 
       <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem'}}>
-        <button
+        {!hideSensitiveInputs && <button
           type="button"
           data-af-supplier-match
           disabled={busy || !hasInput}
           onClick={props.onMatch}
         >
           Найти поставщика
-        </button>
-        {!hasConflict && !pendingOrUncertain && !isAuth && <button
+        </button>}
+        {canShowCreate && <button
           type="button"
           data-af-supplier-create
           disabled={busy || !s.searchName.trim()}
@@ -82,7 +99,7 @@ export const SupplierPickerPanel = defineComponent((props:{
         >
           Создать поставщика
         </button>}
-        {s.status === 'duplicate_candidate' && !isAuth && <button
+        {canShowConfirmCreate && <button
           type="button"
           data-af-supplier-confirm-create
           disabled={busy}
@@ -99,8 +116,10 @@ export const SupplierPickerPanel = defineComponent((props:{
         </button>
       </div>
 
-      {s.status === 'uncertain' && <div role="alert" data-af-supplier-uncertain="1">
-        <p>Ответ регистрации оборван — повторная запись не выполнялась.</p>
+      {canShowReconcile && <div role="alert" data-af-supplier-uncertain="1">
+        <p>{isAuth
+          ? 'Доступ к сверке ограничен. Исход прежней попытки сохранён — повторите сверку после восстановления прав.'
+          : 'Ответ регистрации оборван — повторная запись не выполнялась.'}</p>
         <p data-af-supplier-attempt-key={s.attemptKey}>Ключ операции · {s.attemptKey}</p>
         {s.supportRef && <p>Код обращения · {s.supportRef}</p>}
         {s.note && <p>{s.note}</p>}
@@ -113,7 +132,7 @@ export const SupplierPickerPanel = defineComponent((props:{
           >
             Сверить попытку
           </button>
-          {s.reconcileCheckedMissing && <button
+          {canShowRetrySameKey && <button
             type="button"
             data-af-supplier-retry-same-key
             disabled={s.reconciling}
@@ -131,8 +150,16 @@ export const SupplierPickerPanel = defineComponent((props:{
       </p>}
 
       {s.status === 'legacy_fallback' && !isAuth && <p role="status" data-af-supplier-legacy-warning="1">
-        {s.note || 'Сервер вернул упрощённый ответ без проверки дублей. Повторите попытку или вернитесь в форму.'}
+        {s.note || 'Сервер вернул упрощённый ответ без проверки дублей. Создание отключено — вернитесь в форму.'}
       </p>}
+
+      {s.lastReceiptId && !isAuth && <p role="status" data-af-supplier-receipt={s.lastReceiptId}>
+        Квитанция · {s.lastReceiptId}{s.lastIdempotencyReplayed ? ' (повтор ключа)' : ''}
+      </p>}
+
+      {s.unappliedCreated && !isAuth && <div role="status" data-af-supplier-unapplied="1">
+        <p>Регистрация завершилась после закрытия подбора. Выберите карточку, чтобы применить её к форме.</p>
+      </div>}
 
       {s.errorMessage && <div role="alert" data-af-supplier-error={isAuth ? 'auth' : 'error'}>
         <p>{s.errorMessage}</p>
