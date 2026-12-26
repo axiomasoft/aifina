@@ -8,8 +8,10 @@ use crate::TenantTx;
 use aifina_bridges::finbridge::AccountingScope;
 use aifina_core::{ProblemDetails, TenantCtx};
 pub use aifina_store_sqlite::adapters::finbridge::{
-    BalanceKind, Delivery, FinBridgeStore, Quarantine, QuarantineIdentity, Schedule, StreamBinding,
-    StreamProgress,
+    BalanceKind, Delivery, FinBridgeStore, LEGACY_TWO_OF_THREE_LABEL, Quarantine,
+    QuarantineIdentity, Schedule, StoredAdjustment, StoredDonorExposure, StoredExposureBasis,
+    StoredExposureDiff, StoredReconciliationReceipt, StreamBinding, StreamProgress,
+    THREE_WAY_SCHEMA_VERSION, ThreeWayReceiptRecord,
 };
 use aifina_tax::ports::TaxStorePort;
 pub use migration::install as install_storage;
