@@ -3,6 +3,8 @@ mod budget;
 mod budget_plan_fact;
 mod budget_publish;
 mod deferral;
+mod deferral_decision;
+mod deferral_guards;
 mod lifecycle;
 mod projection;
 
@@ -127,7 +129,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         CANCEL => Some(APPROVE),
         SETTLE => Some("bank.statement.post"),
         BATCH => Some("bank.draft.create"),
-        DEFERRAL_REQUEST => Some(READ),
+        DEFERRAL_REQUEST | DEFERRAL_DECIDE => Some(READ),
         _ => None,
     }
 }
@@ -158,6 +160,7 @@ pub async fn command(
         MANAGE => budget::manage(db, ctx, raw).await,
         PUBLISH => budget_publish::publish(db, ctx, raw, now).await,
         DEFERRAL_REQUEST => deferral::request(db, ctx, raw, now).await,
+        DEFERRAL_DECIDE => deferral_decision::decide(db, ctx, raw, now).await,
         CREATE => create(db, ctx, raw, now).await,
         APPROVE => approve(db, ctx, raw, now).await,
         _ => Err(invalid("Unknown treasury operation")),
@@ -540,5 +543,8 @@ pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
 pub use deferral::{
     DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_GRANT_KEY_PREFIX,
     DEFERRAL_LOOKUP, DEFERRAL_REQUEST, DeferralAccessContext,
+};
+pub use deferral_decision::{
+    DEFERRAL_DECIDE, DEFERRAL_HISTORY_KEY_PREFIX, DEFERRAL_POLICY_KEY_PREFIX,
 };
 pub use projection::query;

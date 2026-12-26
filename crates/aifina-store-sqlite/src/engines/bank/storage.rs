@@ -165,7 +165,11 @@ pub async fn enqueue(
     idem: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    if key == crate::engines::bank::treasury_requests::DEFERRAL_REQUEST {
+    if matches!(
+        key,
+        crate::engines::bank::treasury_requests::DEFERRAL_REQUEST
+            | crate::engines::bank::treasury_requests::DEFERRAL_DECIDE
+    ) {
         verify_org(db, ctx).await?;
         return crate::engines::bank::treasury_requests::command(db, ctx, key, raw, now).await;
     }

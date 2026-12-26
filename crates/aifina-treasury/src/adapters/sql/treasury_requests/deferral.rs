@@ -72,7 +72,7 @@ struct LookupFilter {
     attempt_key: String,
 }
 
-fn basis_denied() -> ProblemDetails {
+pub(super) fn basis_denied() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.treasury.basis_access_denied",
         "Basis or day view access is denied",
@@ -88,7 +88,7 @@ fn request_forbidden() -> ProblemDetails {
     .with_status(403)
 }
 
-fn validate_attempt_key(raw: &str) -> Result<&str, ProblemDetails> {
+pub(super) fn validate_attempt_key(raw: &str) -> Result<&str, ProblemDetails> {
     let key = raw.trim();
     if key.is_empty()
         || key.len() > 128
@@ -103,7 +103,7 @@ fn validate_attempt_key(raw: &str) -> Result<&str, ProblemDetails> {
     Ok(key)
 }
 
-fn attempt_setting_key(attempt_key: &str) -> String {
+pub(super) fn attempt_setting_key(attempt_key: &str) -> String {
     format!("{DEFERRAL_ATTEMPT_KEY_PREFIX}{attempt_key}")
 }
 
@@ -111,7 +111,7 @@ fn grant_setting_key(actor_id: &str) -> String {
     format!("{DEFERRAL_GRANT_KEY_PREFIX}{actor_id}")
 }
 
-async fn resolve_permissions(
+pub(super) async fn resolve_permissions(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
 ) -> Result<Option<DeferralPermissions>, ProblemDetails> {
@@ -144,7 +144,7 @@ async fn resolve_permissions(
     }))
 }
 
-async fn load_record_by_attempt(
+pub(super) async fn load_record_by_attempt(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     attempt_key: &str,
@@ -166,15 +166,25 @@ async fn load_record_by_attempt(
     Ok(Some(rec))
 }
 
-struct ObligationSnapshot {
-    limit_id: String,
-    planned_day: BusinessDate,
-    currency: CurrencyCode,
-    actual_remainder: Money,
-    state: String,
+pub(super) struct ObligationSnapshot {
+    pub(super) limit_id: String,
+    pub(super) payer_account_id: String,
+    pub(super) initiator_principal_id: String,
+    pub(super) payee_id: String,
+    pub(super) payee_account: String,
+    pub(super) earmarked_contract: Option<PrefixedUlid>,
+    pub(super) planned_day: BusinessDate,
+    pub(super) statutory_priority_21: u8,
+    pub(super) priority_bucket: u8,
+    pub(super) currency: CurrencyCode,
+    pub(super) amount: Money,
+    pub(super) paid: Money,
+    pub(super) actual_remainder: Money,
+    pub(super) state: String,
+    pub(super) bec_quarantine_hold: bool,
 }
 
-async fn load_visible_obligation(
+pub(super) async fn load_visible_obligation(
     db: &mut impl DualDbSqlTx,
     ctx: &TenantCtx,
     obligation_id: &PaymentId,
@@ -182,7 +192,14 @@ async fn load_visible_obligation(
     let mut args = budget::scope_args(ctx);
     args.push(obligation_id.as_str().into());
     let sql = format!(
-        "{} SELECT p.limit_id, p.planned_day, p.currency_code, p.state, \
+        "{} SELECT p.limit_id, p.payer_account_id, p.initiator_principal_id, p.payee_id, \
+         p.payee_account, p.earmarked_contract, p.planned_day, \
+         CAST(p.statutory_priority_21 AS TEXT) AS statutory_priority_21, \
+         CAST(p.priority_bucket AS TEXT) AS priority_bucket, \
+         p.currency_code, p.state, \
+         CAST(p.bec_quarantine_hold AS TEXT) AS bec_quarantine_hold, \
+         CAST(p.amount_minor AS TEXT) AS amount_minor, \
+         CAST(p.paid_minor AS TEXT) AS paid_minor, \
          CAST(p.amount_minor - p.paid_minor AS TEXT) AS outstanding \
          FROM trs_payment_request p JOIN visible v ON v.org_id=p.org_id AND v.id=p.limit_id \
          WHERE p.org_id=$1 AND p.id=$4",
@@ -193,17 +210,38 @@ async fn load_visible_obligation(
         .map(|r| r.to_text_map())
         .ok_or_else(basis_denied)?;
     let currency: CurrencyCode = parsed(&row, "currency_code")?;
+    let amount_minor: i64 = parsed(&row, "amount_minor")?;
+    let paid_minor: i64 = parsed(&row, "paid_minor")?;
     let outstanding: i64 = parsed(&row, "outstanding")?;
+    let earmarked_contract = row
+        .get("earmarked_contract")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse())
+        .transpose()
+        .map_err(invalid)?;
     Ok(ObligationSnapshot {
         limit_id: field(&row, "limit_id")?.to_owned(),
+        payer_account_id: field(&row, "payer_account_id")?.to_owned(),
+        initiator_principal_id: field(&row, "initiator_principal_id")?.to_owned(),
+        payee_id: field(&row, "payee_id")?.to_owned(),
+        payee_account: field(&row, "payee_account")?.to_owned(),
+        earmarked_contract,
         planned_day: parsed(&row, "planned_day")?,
+        statutory_priority_21: parsed(&row, "statutory_priority_21")?,
+        priority_bucket: parsed(&row, "priority_bucket")?,
         currency,
+        amount: Money::new(amount_minor, currency).map_err(invalid)?,
+        paid: Money::new(paid_minor, currency).map_err(invalid)?,
         actual_remainder: Money::new(outstanding, currency).map_err(invalid)?,
         state: field(&row, "state")?.to_owned(),
+        bec_quarantine_hold: matches!(
+            row.get("bec_quarantine_hold").map(String::as_str),
+            Some("1" | "true" | "t")
+        ),
     })
 }
 
-async fn load_latest_forecast_snapshot(
+pub(super) async fn load_latest_forecast_snapshot(
     db: &mut impl DualDbSqlTx,
     org: &str,
     currency: CurrencyCode,
