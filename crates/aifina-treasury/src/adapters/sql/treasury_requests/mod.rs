@@ -4,6 +4,7 @@ mod budget_plan_fact;
 mod budget_publish;
 mod lifecycle;
 mod projection;
+mod replacement;
 
 use super::helpers::{encode, inaccessible, invalid, query_text_rows};
 use super::treasury_shield::mismatch;
@@ -123,7 +124,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         CREATE => Some(CREATE),
         APPROVE => Some(APPROVE),
         MANAGE | PUBLISH => Some(MANAGE),
-        CANCEL => Some(APPROVE),
+        CANCEL | REPLACE => Some(APPROVE),
         SETTLE => Some("bank.statement.post"),
         BATCH => Some("bank.draft.create"),
         _ => None,
@@ -152,6 +153,7 @@ pub async fn command(
 ) -> Result<String, ProblemDetails> {
     match key {
         CANCEL | SETTLE => lifecycle::apply(db, ctx, key, raw, now).await,
+        REPLACE => replacement::replace(db, ctx, raw, now).await,
         BATCH => lifecycle::batch(db, ctx, raw, now).await,
         MANAGE => budget::manage(db, ctx, raw).await,
         PUBLISH => budget_publish::publish(db, ctx, raw, now).await,
@@ -535,3 +537,4 @@ async fn approve(
 pub use budget_plan_fact::{FactBasis, VarianceSign, org_local_date_and_month};
 pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
 pub use projection::query;
+pub use replacement::{REPLACE, REPLACEMENT_ENABLED, lineage_for_source};

@@ -42,9 +42,8 @@ pub(crate) async fn prepare(
     Extension(c): Extension<PipelineRequestContext>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    if std::env::var("AIFINA_UKEP_PREPARE_DISABLED").as_deref() == Ok("1")
-        || s.ukep_prepare_disabled
-            .load(std::sync::atomic::Ordering::Acquire)
+    if s.ukep_prepare_disabled
+        .load(std::sync::atomic::Ordering::Acquire)
     {
         return jcs_problem_response(
             &ProblemDetails::from_code(
