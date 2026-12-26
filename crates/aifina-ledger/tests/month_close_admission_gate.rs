@@ -1093,8 +1093,8 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
         assert_eq!(repo2.dag_admit_count, 1);
         assert_eq!(repo2.total_sealed_entries(), entries_h);
 
-        // Even if caller refreshed readiness to H+1 (equal financial_fingerprint, changed reconciliation),
-        // composite drift stops fast-return with readiness_changed_since_run.
+        // Fresh confirmation refreshed to H+1 (equal financial_fingerprint, changed reconciliation)
+        // must NOT silently fast-return NoopCurrent or deadlock; it executes a superseding run M2.
         let ready_v2_h1 = block_ready(
             MonthCloseDagOrchestrator::new(&mut repo2).readiness_readonly(readiness_input(
                 "p7",
@@ -1109,7 +1109,7 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
         let mut cmd_refreshed_h1 = cmd_after_shift;
         cmd_refreshed_h1.intent_key = "C1-H1-EQUAL-FP".to_owned();
         cmd_refreshed_h1.readiness_snapshot_digest = ready_v2_h1.readiness.snapshot_digest;
-        let drift_err = run_tx(
+        let receipt_h1 = match run_tx(
             &mut repo2,
             ConfirmedMonthCloseInput {
                 intake_gate: CloseIntakeGate::Open,
@@ -1132,13 +1132,21 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
                 ),
             },
         )
-        .expect_err("changed reconciliation with equal fp stops fast-return");
-        assert_eq!(drift_err.problem.status, 409);
+        .expect("fresh confirmation with changed reconciliation H+1 executes superseding run")
+        {
+            CloseAdmissionOutcome::Executed { receipt, .. } => *receipt,
+            other => panic!("expected Executed superseding run, got {other:?}"),
+        };
         assert_eq!(
-            drift_err.problem.code,
-            "aifina.ledger.readiness_changed_since_run"
+            receipt_h1.superseded_run_id.as_ref(),
+            Some(&receipt_h.close_run_id)
         );
-        assert_eq!(repo2.dag_admit_count, 1);
+        assert_eq!(
+            receipt_h1.outcome,
+            CloseRunOutcomeKind::SupersededAndReexecuted
+        );
+        assert_eq!(repo2.dag_admit_count, 2);
+        let entries_h1 = repo2.total_sealed_entries();
 
         // 3. Incompatible write version rejected (422) while read-only lookup stays available.
         let mut v1_write = cmd_h.clone();
@@ -1154,11 +1162,11 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
                 permissions: full_operator_perms(),
                 expected_period_epoch: 2,
                 existing_by_key: None,
-                active_receipt: Some(&receipt_h),
+                active_receipt: Some(&receipt_h1),
                 confirmed_import_boundary: None,
                 readiness_input: readiness_input(
                     "p7",
-                    "H",
+                    "H+1",
                     full_operator_perms(),
                     None,
                     Vec::new(),
@@ -1188,11 +1196,11 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
                 permissions: full_operator_perms(),
                 expected_period_epoch: 2,
                 existing_by_key: None,
-                active_receipt: Some(&receipt_h),
+                active_receipt: Some(&receipt_h1),
                 confirmed_import_boundary: None,
                 readiness_input: readiness_input(
                     "p7",
-                    "H",
+                    "H+1",
                     full_operator_perms(),
                     None,
                     Vec::new(),
@@ -1211,9 +1219,9 @@ fn z167_legacy_v1_unknown_origin_import_boundary_shift_equal_fp_and_intake_rollb
         );
         assert_eq!(
             repo2.active_run(BookScope::Rsbu, PERIOD_DEC).map(|r| &r.id),
-            Some(&receipt_h.close_run_id)
+            Some(&receipt_h1.close_run_id)
         );
-        assert_eq!(repo2.total_sealed_entries(), entries_h);
+        assert_eq!(repo2.total_sealed_entries(), entries_h1);
         let ro = read_stored_receipt(&receipt_h, ORG_A, chief_perms()).expect("ro lookup");
         assert_eq!(ro.close_run_id, receipt_h.close_run_id);
 

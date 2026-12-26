@@ -405,7 +405,7 @@ pub(crate) async fn execute_confirmed_under_lock<R: MonthCloseRepository>(
                 audit_reason: cmd.audit_reason.clone(),
             };
             let dag_receipt = MonthCloseDagOrchestrator::new(repo)
-                .execute(run_cmd, now_ms)
+                .execute_superseding(run_cmd, now_ms)
                 .await?;
             let receipt_v2 = CloseReceiptV2 {
                 schema_version: CLOSE_CONSENT_SCHEMA_V2.to_owned(),

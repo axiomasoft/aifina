@@ -15,8 +15,10 @@ use aifina_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::precheck::PrecheckSeverity;
 use super::readiness::{
-    MonthCloseReadinessV2, ReadinessPermissions, WarningAcknowledgement, validate_readiness_v2,
+    ExceptionStatus, MonthCloseReadinessV2, ReadinessPermissions, WarningAcknowledgement,
+    validate_readiness_v2,
 };
 use super::{CloseRunStatus, month_close_err};
 use crate::domain::coa::BookScope;
@@ -399,11 +401,22 @@ pub fn validate_close_confirmation(
         ));
     }
 
+    let mut seen_ack_ids = BTreeSet::new();
     for ack in &cmd.warning_acknowledgements {
         if ack.author_id.trim().is_empty() || ack.reason.trim().is_empty() {
             return Err(month_close_err(
                 "aifina.validation.invalid_payload",
                 "warning acknowledgement requires non-empty authorId and reason",
+                422,
+            ));
+        }
+        if !seen_ack_ids.insert(ack.exception_id.as_str()) {
+            return Err(month_close_err(
+                "aifina.validation.invalid_payload",
+                format!(
+                    "duplicate warning acknowledgement for `{}`",
+                    ack.exception_id
+                ),
                 422,
             ));
         }
@@ -419,12 +432,67 @@ pub fn validate_close_confirmation(
                 409,
             ));
         }
+        let exc = readiness
+            .exceptions
+            .iter()
+            .find(|e| e.exception_id == ack.exception_id)
+            .ok_or_else(|| {
+                month_close_err(
+                    "aifina.ledger.exception_not_found",
+                    format!("unknown exception `{}`", ack.exception_id),
+                    404,
+                )
+            })?;
+        if exc.severity == PrecheckSeverity::Blocking {
+            return Err(month_close_err(
+                "aifina.ledger.cannot_waive_blocking",
+                format!(
+                    "blocking exception `{}` cannot be waived by warning acknowledgement",
+                    exc.exception_id
+                ),
+                409,
+            ));
+        }
     }
 
     if !readiness.can_execute_close {
         return Err(month_close_err(
             "aifina.ledger.readiness_blocked",
             "readiness contains blocking obstacles or unacknowledged warnings",
+            409,
+        ));
+    }
+
+    for exc in &readiness.exceptions {
+        if exc.status == ExceptionStatus::AcknowledgedWarning
+            && !readiness
+                .acknowledgements
+                .iter()
+                .any(|a| a.exception_id == exc.exception_id)
+        {
+            return Err(month_close_err(
+                "aifina.ledger.acknowledgement_mismatch",
+                format!(
+                    "acknowledged warning `{}` lacks matching readiness acknowledgement",
+                    exc.exception_id
+                ),
+                409,
+            ));
+        }
+    }
+    if cmd.warning_acknowledgements.len() != readiness.acknowledgements.len()
+        || !readiness
+            .acknowledgements
+            .iter()
+            .all(|r_ack| cmd.warning_acknowledgements.contains(r_ack))
+        || !cmd
+            .warning_acknowledgements
+            .iter()
+            .all(|c_ack| readiness.acknowledgements.contains(c_ack))
+    {
+        return Err(month_close_err(
+            "aifina.ledger.acknowledgement_mismatch",
+            "confirmation warningAcknowledgements must match accepted readiness acknowledgements",
             409,
         ));
     }
@@ -439,23 +507,18 @@ pub fn validate_close_confirmation(
 
     let composite = cmd.composite_input_digest()?;
     if let Some(active) = active_receipt {
-        if !active.origin_confirmed {
+        if active.org_id != caller_org {
             return Err(month_close_err(
-                "aifina.ledger.legacy_origin_unknown",
-                "active run originates from legacy v1 without readiness/budget metadata; explicit re-verification required",
-                409,
+                "aifina.auth.permission_denied",
+                "ERR_CLOSE_RECEIPT_ORG_MISMATCH",
+                403,
             ));
         }
-        if active.financial_fingerprint == cmd.financial_fingerprint
-            && active.composite_input_digest != composite
-        {
-            return Err(month_close_err(
-                "aifina.ledger.readiness_changed_since_run",
-                "reconciliation, budget, or policy inputs changed despite equal financial fingerprint; fresh confirmation required",
-                409,
-            ));
-        }
-        if active.composite_input_digest == composite
+        // Only confirmed v2 runs whose composite inputs, policy version, and readiness digest
+        // match the fresh confirmation qualify for a no-op fast return. Legacy v1 runs or changed
+        // reconciliation/budget slices with equal financial fingerprint proceed to ExecuteNew.
+        if active.origin_confirmed
+            && active.composite_input_digest == composite
             && active.policy_version == current_policy_version
             && active.readiness_snapshot_digest.as_deref()
                 == Some(readiness.snapshot_digest.as_str())

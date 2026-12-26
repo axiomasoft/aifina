@@ -14,15 +14,16 @@ use aifina_ledger::domain::month_close::precheck::{
 };
 use aifina_ledger::domain::month_close::readiness::{
     ExceptionStatus, MonthCloseReadinessV2, ProviderReadinessSnapshot, ProviderState, ReadBoundary,
-    ReadinessException, ReadinessPermissions, ReadinessProviderKind, WarningAcknowledgement,
-    apply_warning_acknowledgement, evaluate_readiness,
+    ReadinessAction, ReadinessException, ReadinessPermissions, ReadinessProviderKind,
+    WarningAcknowledgement, apply_warning_acknowledgement, evaluate_readiness,
 };
 use aifina_ledger::domain::month_close::{CloseRunStatus, gen_close_id};
 use aifina_ledger::ports::month_close::{
     CloseRunOutcomeKind, MonthCloseReceipt, RunMonthCloseCommand,
 };
 
-fn chief_perms() -> ReadinessPermissions {
+/// Test helper granting all three separated rights solely for happy-path fixture setup.
+fn full_test_perms() -> ReadinessPermissions {
     ReadinessPermissions::from_abilities(&[
         "ledger.entry.read",
         "ledger.month_close.run",
@@ -30,10 +31,22 @@ fn chief_perms() -> ReadinessPermissions {
     ])
 }
 
+/// Canonical `chief_accountant` abilities from `aifina-authz::persona_masks`:
+/// has `run` and `hard_seal`, does NOT have `soft_close`.
+fn chief_accountant_perms() -> ReadinessPermissions {
+    ReadinessPermissions::from_abilities(&[
+        "ledger.entry.read",
+        "ledger.month_close.run",
+        "ledger.period.hard_seal",
+    ])
+}
+
 fn viewer_perms() -> ReadinessPermissions {
     ReadinessPermissions::from_abilities(&["ledger.entry.read"])
 }
 
+/// Canonical `cfo` abilities from `aifina-authz::persona_masks`:
+/// has `soft_close`, does NOT have `month_close.run`.
 fn cfo_perms() -> ReadinessPermissions {
     ReadinessPermissions::from_abilities(&["ledger.entry.read", "ledger.period.soft_close"])
 }
@@ -45,20 +58,20 @@ fn money_rub(minor: i64) -> WireMoney {
     }
 }
 
-fn dec_budget() -> BudgetSliceRef {
+fn budget_slice(version: &str, plan_minor: i64, actual_minor: i64) -> BudgetSliceRef {
     BudgetSliceRef {
-        budget_version: "v1".to_owned(),
-        plan_amount: money_rub(10_000_000),
-        actual_amount: money_rub(6_000_000),
+        budget_version: version.to_owned(),
+        plan_amount: money_rub(plan_minor),
+        actual_amount: money_rub(actual_minor),
     }
 }
 
+fn dec_budget() -> BudgetSliceRef {
+    budget_slice("v1", 10_000_000, 6_000_000)
+}
+
 fn jan_budget() -> BudgetSliceRef {
-    BudgetSliceRef {
-        budget_version: "v2".to_owned(),
-        plan_amount: money_rub(12_000_000),
-        actual_amount: money_rub(0),
-    }
+    budget_slice("v2", 12_000_000, 0)
 }
 
 #[expect(clippy::expect_used, reason = "test fixture builder")]
@@ -67,6 +80,7 @@ fn readiness_slice(
     snapshot_version: &str,
     exceptions: Vec<ReadinessException>,
     acks: Vec<WarningAcknowledgement>,
+    perms: ReadinessPermissions,
 ) -> MonthCloseReadinessV2 {
     let provider = ProviderReadinessSnapshot {
         provider: ReadinessProviderKind::LedgerPrecheck,
@@ -114,7 +128,7 @@ fn readiness_slice(
         vec![provider],
         exceptions,
         acks,
-        chief_perms(),
+        perms,
     )
     .expect("readiness fixture")
 }
@@ -193,8 +207,7 @@ fn receipt_from_cmd(
     }
 }
 
-#[test]
-fn z160_policy_drift_warning_ack_and_blocking_refusal() {
+fn run_z160_case(tag: &str, budget: BudgetSliceRef) {
     let warn_exc = ReadinessException {
         exception_id: "ex-mc36".to_owned(),
         provider: ReadinessProviderKind::LedgerPrecheck,
@@ -207,31 +220,256 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
         status: ExceptionStatus::Open,
         resolution_note: Some("advisory".to_owned()),
     };
-    let mut r_p7 = readiness_slice("p7", "s1", vec![warn_exc.clone()], vec![]);
+
+    // Separate chief_accountant (`run`, `hard_seal`, NO `soft_close`) vs cfo (`soft_close`, NO `run`).
+    let mut r_chief = readiness_slice(
+        "p7",
+        &format!("s1-{tag}"),
+        vec![warn_exc.clone()],
+        vec![],
+        chief_accountant_perms(),
+    );
+    assert!(
+        r_chief
+            .allowed_actions
+            .contains(&ReadinessAction::RefreshReadiness)
+    );
+    assert!(
+        r_chief
+            .allowed_actions
+            .contains(&ReadinessAction::AcknowledgeWarning)
+    );
+    assert!(
+        !r_chief
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose),
+        "chief_accountant must not see RunMonthClose without soft_close"
+    );
+
+    let mut r_cfo_before = readiness_slice(
+        "p7",
+        &format!("s1-{tag}"),
+        vec![warn_exc.clone()],
+        vec![],
+        cfo_perms(),
+    );
+    assert!(
+        r_cfo_before
+            .allowed_actions
+            .contains(&ReadinessAction::RefreshReadiness)
+    );
+    assert!(
+        !r_cfo_before
+            .allowed_actions
+            .contains(&ReadinessAction::AcknowledgeWarning),
+        "cfo must not acknowledge warnings without ledger.month_close.run"
+    );
+    assert!(
+        !r_cfo_before
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose)
+    );
+
     let ack_p7 = WarningAcknowledgement {
         exception_id: "ex-mc36".to_owned(),
         author_id: "act_chief".to_owned(),
         policy_version: "p7".to_owned(),
-        snapshot_digest: r_p7.snapshot_digest.clone(),
+        snapshot_digest: r_chief.snapshot_digest.clone(),
         reason: "reviewed advisory".to_owned(),
         recorded_at_ms: 1_798_700_000_000,
     };
-    apply_warning_acknowledgement(&mut r_p7, ack_p7.clone(), chief_perms()).expect("ack ok");
-    assert!(r_p7.can_execute_close);
 
-    // Policy drift p7 -> p8 rejects old confirmation before write.
+    // CFO cannot acknowledge MC-36 (403, no mutation).
+    let err_cfo_ack = apply_warning_acknowledgement(&mut r_cfo_before, ack_p7.clone(), cfo_perms())
+        .expect_err("cfo cannot ack warning");
+    assert_eq!(err_cfo_ack.status, 403);
+    assert!(r_cfo_before.acknowledgements.is_empty());
+
+    // Chief accountant records ack with author, policy version, and reason; still cannot soft-close.
+    apply_warning_acknowledgement(&mut r_chief, ack_p7.clone(), chief_accountant_perms())
+        .expect("chief ack ok");
+    assert!(r_chief.can_execute_close);
+    assert!(
+        !r_chief
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose)
+    );
+
+    // CFO view after chief ack sees RunMonthClose only (no AcknowledgeWarning).
+    let r_cfo_after = readiness_slice(
+        "p7",
+        &format!("s1-{tag}"),
+        vec![warn_exc.clone()],
+        vec![ack_p7.clone()],
+        cfo_perms(),
+    );
+    assert!(r_cfo_after.can_execute_close);
+    assert!(
+        r_cfo_after
+            .allowed_actions
+            .contains(&ReadinessAction::RunMonthClose)
+    );
+    assert!(
+        !r_cfo_after
+            .allowed_actions
+            .contains(&ReadinessAction::AcknowledgeWarning)
+    );
+
+    // Confirmation with valid ack succeeds for cfo, rejected (403) for chief and viewer.
     let cmd_p7 = confirmation(
-        "k-z160",
+        &format!("k-z160-{tag}"),
         "p7",
         None,
-        &r_p7,
-        dec_budget(),
+        &r_cfo_after,
+        budget.clone(),
         "fp-1",
         vec![ack_p7.clone()],
     );
+    assert!(matches!(
+        validate_close_confirmation(
+            &cmd_p7,
+            &r_cfo_after,
+            "org_01JA",
+            "act_cfo",
+            "p7",
+            cfo_perms(),
+            None,
+            None,
+            None,
+        )
+        .expect("cfo executes after chief ack"),
+        CloseAdmissionDecision::ExecuteNew { .. }
+    ));
+    let err_chief_run = validate_close_confirmation(
+        &cmd_p7,
+        &r_chief,
+        "org_01JA",
+        "act_cfo",
+        "p7",
+        chief_accountant_perms(),
+        None,
+        None,
+        None,
+    )
+    .expect_err("chief without soft_close cannot run close");
+    assert_eq!(err_chief_run.status, 403);
+
+    // Missing or tampered warning ack against readiness.acknowledgements is rejected.
+    let cmd_missing_ack = confirmation(
+        &format!("k-z160-miss-{tag}"),
+        "p7",
+        None,
+        &r_cfo_after,
+        budget.clone(),
+        "fp-1",
+        vec![],
+    );
+    assert_eq!(
+        validate_close_confirmation(
+            &cmd_missing_ack,
+            &r_cfo_after,
+            "org_01JA",
+            "act_cfo",
+            "p7",
+            cfo_perms(),
+            None,
+            None,
+            None,
+        )
+        .expect_err("missing accepted warning ack must fail")
+        .code,
+        "aifina.ledger.acknowledgement_mismatch"
+    );
+
+    let mut tampered_ack = ack_p7.clone();
+    tampered_ack.reason = "altered reason".to_owned();
+    let cmd_tampered_ack = confirmation(
+        &format!("k-z160-tamp-{tag}"),
+        "p7",
+        None,
+        &r_cfo_after,
+        budget.clone(),
+        "fp-1",
+        vec![tampered_ack],
+    );
+    assert_eq!(
+        validate_close_confirmation(
+            &cmd_tampered_ack,
+            &r_cfo_after,
+            "org_01JA",
+            "act_cfo",
+            "p7",
+            cfo_perms(),
+            None,
+            None,
+            None,
+        )
+        .expect_err("tampered warning ack must fail")
+        .code,
+        "aifina.ledger.acknowledgement_mismatch"
+    );
+
+    // Unknown exception ack -> 404.
+    let unknown_ack = WarningAcknowledgement {
+        exception_id: "ex-unknown".to_owned(),
+        author_id: "act_chief".to_owned(),
+        policy_version: "p7".to_owned(),
+        snapshot_digest: r_cfo_after.snapshot_digest.clone(),
+        reason: "bogus".to_owned(),
+        recorded_at_ms: 1_798_700_000_000,
+    };
+    let cmd_unknown_ack = confirmation(
+        &format!("k-z160-unk-{tag}"),
+        "p7",
+        None,
+        &r_cfo_after,
+        budget.clone(),
+        "fp-1",
+        vec![ack_p7.clone(), unknown_ack],
+    );
+    let err_unk = validate_close_confirmation(
+        &cmd_unknown_ack,
+        &r_cfo_after,
+        "org_01JA",
+        "act_cfo",
+        "p7",
+        cfo_perms(),
+        None,
+        None,
+        None,
+    )
+    .expect_err("unknown exception ack must fail");
+    assert_eq!(err_unk.status, 404);
+    assert_eq!(err_unk.code, "aifina.ledger.exception_not_found");
+
+    // Duplicate exception_id in warningAcknowledgements -> 422.
+    let cmd_dup_ack = confirmation(
+        &format!("k-z160-dup-{tag}"),
+        "p7",
+        None,
+        &r_cfo_after,
+        budget.clone(),
+        "fp-1",
+        vec![ack_p7.clone(), ack_p7.clone()],
+    );
+    let err_dup = validate_close_confirmation(
+        &cmd_dup_ack,
+        &r_cfo_after,
+        "org_01JA",
+        "act_cfo",
+        "p7",
+        cfo_perms(),
+        None,
+        None,
+        None,
+    )
+    .expect_err("duplicate ack must fail");
+    assert_eq!(err_dup.status, 422);
+
+    // Policy drift p7 -> p8 rejects old confirmation before write.
     let err_drift = validate_close_confirmation(
         &cmd_p7,
-        &r_p7,
+        &r_cfo_after,
         "org_01JA",
         "act_cfo",
         "p8",
@@ -246,7 +484,7 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
     // Viewer cannot execute close, only read stored receipts.
     let err_perm = validate_close_confirmation(
         &cmd_p7,
-        &r_p7,
+        &r_cfo_after,
         "org_01JA",
         "act_cfo",
         "p7",
@@ -258,7 +496,8 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
     .expect_err("viewer cannot run close");
     assert_eq!(err_perm.status, 403);
 
-    // Adding a blocking finding prevents launch even with valid MC-36 warning ack.
+    // Adding a blocking finding prevents launch even with valid MC-36 warning ack;
+    // acknowledging the blocking finding itself is rejected with cannot_waive_blocking.
     let block_exc = ReadinessException {
         exception_id: "ex-mc12".to_owned(),
         provider: ReadinessProviderKind::LedgerPrecheck,
@@ -271,7 +510,13 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
         status: ExceptionStatus::Open,
         resolution_note: Some("imbalance 100".to_owned()),
     };
-    let r_blocked = readiness_slice("p7", "s2", vec![warn_exc, block_exc], vec![]);
+    let r_blocked = readiness_slice(
+        "p7",
+        &format!("s2-{tag}"),
+        vec![warn_exc, block_exc],
+        vec![],
+        full_test_perms(),
+    );
     let fresh_ack = WarningAcknowledgement {
         exception_id: "ex-mc36".to_owned(),
         author_id: "act_chief".to_owned(),
@@ -281,13 +526,13 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
         recorded_at_ms: 1_798_700_000_000,
     };
     let cmd_blocked = confirmation(
-        "k-z160-b",
+        &format!("k-z160-b-{tag}"),
         "p7",
         None,
         &r_blocked,
-        dec_budget(),
+        budget.clone(),
         "fp-1",
-        vec![fresh_ack],
+        vec![fresh_ack.clone()],
     );
     let err_block = validate_close_confirmation(
         &cmd_blocked,
@@ -302,20 +547,80 @@ fn z160_policy_drift_warning_ack_and_blocking_refusal() {
     )
     .expect_err("blocking finding forbids run");
     assert_eq!(err_block.code, "aifina.ledger.readiness_blocked");
+
+    let blocking_ack = WarningAcknowledgement {
+        exception_id: "ex-mc12".to_owned(),
+        author_id: "act_chief".to_owned(),
+        policy_version: "p7".to_owned(),
+        snapshot_digest: r_blocked.snapshot_digest.clone(),
+        reason: "attempt waive blocker".to_owned(),
+        recorded_at_ms: 1_798_700_000_000,
+    };
+    let cmd_waive_block = confirmation(
+        &format!("k-z160-wb-{tag}"),
+        "p7",
+        None,
+        &r_blocked,
+        budget,
+        "fp-1",
+        vec![fresh_ack, blocking_ack],
+    );
+    assert_eq!(
+        validate_close_confirmation(
+            &cmd_waive_block,
+            &r_blocked,
+            "org_01JA",
+            "act_cfo",
+            "p7",
+            cfo_perms(),
+            None,
+            None,
+            None,
+        )
+        .expect_err("cannot waive blocking finding via confirmation ack")
+        .code,
+        "aifina.ledger.cannot_waive_blocking"
+    );
 }
 
 #[test]
-fn z161_budget_variance_replay_and_different_key_noop() {
-    let dec = dec_budget();
-    let jan = jan_budget();
+fn z160_policy_drift_warning_ack_and_blocking_refusal() {
+    run_z160_case("a", dec_budget());
+    // Second run with another amount per examples/month.md.
+    run_z160_case("b", budget_slice("v1", 15_000_000, 9_250_000));
+}
+
+fn run_z161_case(
+    tag: &str,
+    dec: BudgetSliceRef,
+    expected_var: i64,
+    jan: BudgetSliceRef,
+    jan_plan: i64,
+) {
+    let expected_plan_json = format!(
+        r#""planAmount":{{"currency":"RUB","minor":"{}"}}"#,
+        dec.plan_amount.minor
+    );
+    let expected_actual_json = format!(
+        r#""actualAmount":{{"currency":"RUB","minor":"{}"}}"#,
+        dec.actual_amount.minor
+    );
     assert_eq!(
         dec.variance_amount(CurrencyCode::RUB).expect("dec").minor,
-        -4_000_000
+        expected_var
     );
-    assert_eq!(jan.plan_amount.minor, 12_000_000);
+    assert_eq!(jan.plan_amount.minor, jan_plan);
 
-    let r1 = readiness_slice("p7", "m1", vec![], vec![]);
-    let c1 = confirmation("C1", "p7", None, &r1, dec, "fp-m1", vec![]);
+    let r1 = readiness_slice("p7", &format!("m1-{tag}"), vec![], vec![], cfo_perms());
+    let c1 = confirmation(
+        &format!("C1-{tag}"),
+        "p7",
+        None,
+        &r1,
+        dec.clone(),
+        "fp-m1",
+        vec![],
+    );
     assert!(matches!(
         validate_close_confirmation(
             &c1,
@@ -347,7 +652,7 @@ fn z161_budget_variance_replay_and_different_key_noop() {
     );
     assert_eq!(
         stored.budget_variance.as_ref().expect("var").minor,
-        -4_000_000
+        expected_var
     );
 
     // Lost response -> retry C1 returns stored receipt with 0 new runs.
@@ -378,11 +683,11 @@ fn z161_budget_variance_replay_and_different_key_noop() {
 
     // Different key with identical inputs -> NoopExistingCurrent (0 extra entries).
     let c1_other = confirmation(
-        "C1-ALT",
+        &format!("C1-ALT-{tag}"),
         "p7",
         Some(m1_id.clone()),
         &r1,
-        dec_budget(),
+        dec,
         "fp-m1",
         vec![],
     );
@@ -404,13 +709,25 @@ fn z161_budget_variance_replay_and_different_key_noop() {
 
     // Canonical wire format preserves L0 string Money (no floats/numbers).
     let jcs = c1.to_jcs().expect("jcs");
-    assert!(jcs.contains(r#""planAmount":{"currency":"RUB","minor":"10000000"}"#));
-    assert!(jcs.contains(r#""actualAmount":{"currency":"RUB","minor":"6000000"}"#));
+    assert!(jcs.contains(&expected_plan_json));
+    assert!(jcs.contains(&expected_actual_json));
 }
 
 #[test]
-fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
-    let r1 = readiness_slice("p7", "m1", vec![], vec![]);
+fn z161_budget_variance_replay_and_different_key_noop() {
+    run_z161_case("a", dec_budget(), -4_000_000, jan_budget(), 12_000_000);
+    // Second run with another amount per examples/month.md.
+    run_z161_case(
+        "b",
+        budget_slice("v1", 15_000_000, 9_250_000),
+        -5_750_000,
+        budget_slice("v2", 18_000_000, 0),
+        18_000_000,
+    );
+}
+
+fn run_z164_case(tag: &str, budget: BudgetSliceRef, mutated_actual: i64) {
+    let r1 = readiness_slice("p7", &format!("m1-{tag}"), vec![], vec![], cfo_perms());
     let m1_id = gen_close_id("mcr").expect("m1");
     let m2_id = gen_close_id("mcr").expect("m2");
     let prior_e = JournalEntryId::generate();
@@ -419,11 +736,11 @@ fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
 
     // C2 replaces M1 -> M2.
     let c2 = confirmation(
-        "C2",
+        &format!("C2-{tag}"),
         "p7",
         Some(m1_id.clone()),
         &r1,
-        dec_budget(),
+        budget.clone(),
         "fp-m2",
         vec![],
     );
@@ -438,7 +755,7 @@ fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
 
     // Mutated body under same key C2 is rejected (409 payload mismatch).
     let mut c2_mutated = c2.clone();
-    c2_mutated.budget.actual_amount = money_rub(6_124_000);
+    c2_mutated.budget.actual_amount = money_rub(mutated_actual);
     let err_mut = validate_close_confirmation(
         &c2_mutated,
         &r1,
@@ -455,11 +772,11 @@ fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
 
     // Concurrent stale attempt expecting M1 while active is M2 is rejected.
     let c_stale = confirmation(
-        "C3",
+        &format!("C3-{tag}"),
         "p7",
         Some(m1_id.clone()),
         &r1,
-        dec_budget(),
+        budget.clone(),
         "fp-m3",
         vec![],
     );
@@ -478,7 +795,15 @@ fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
     assert_eq!(err_pred.code, "aifina.ledger.predecessor_mismatch");
 
     // Superseded M1 receipt remains readable.
-    let c1 = confirmation("C1", "p7", None, &r1, dec_budget(), "fp-m1", vec![]);
+    let c1 = confirmation(
+        &format!("C1-{tag}"),
+        "p7",
+        None,
+        &r1,
+        budget,
+        "fp-m1",
+        vec![],
+    );
     let r_m1_sup = receipt_from_cmd(
         &c1,
         m1_id,
@@ -524,7 +849,13 @@ fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
 }
 
 #[test]
-fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
+fn z164_predecessor_guard_mutated_body_and_supersede_entry_sets() {
+    run_z164_case("a", dec_budget(), 6_124_000);
+    // Second run with another amount per examples/month.md.
+    run_z164_case("b", budget_slice("v1", 15_000_000, 9_250_000), 9_410_000);
+}
+
+fn run_z167_case(tag: &str, budget: BudgetSliceRef) {
     // Incompatible write version rejected before write (Проверка возврата).
     let err_ver =
         reject_incompatible_write_version(LEGACY_CLOSE_SCHEMA_V1).expect_err("v1 write denied");
@@ -563,7 +894,7 @@ fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
         &legacy_receipt,
         "org_01JA",
         CloseRunStatus::Succeeded,
-        "C-LEG",
+        &format!("C-LEG-{tag}"),
         "p7",
     );
     assert!(!downgraded.origin_confirmed);
@@ -576,11 +907,19 @@ fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
     let hist = read_stored_receipt(&downgraded, "org_01JA", viewer_perms()).expect("read legacy");
     assert_eq!(hist.close_run_id, legacy_id);
 
-    // Replay write against legacy v1 origin fails closed.
-    let r1 = readiness_slice("p7", "s1", vec![], vec![]);
-    let c_leg = confirmation("C-LEG", "p7", None, &r1, dec_budget(), "fp-same", vec![]);
+    // Replay write against legacy v1 origin (same intent_key) fails closed.
+    let r1 = readiness_slice("p7", &format!("s1-{tag}"), vec![], vec![], cfo_perms());
+    let c_leg_replay = confirmation(
+        &format!("C-LEG-{tag}"),
+        "p7",
+        None,
+        &r1,
+        budget.clone(),
+        "fp-same",
+        vec![],
+    );
     let err_leg = validate_close_confirmation(
-        &c_leg,
+        &c_leg_replay,
         &r1,
         "org_01JA",
         "act_cfo",
@@ -593,8 +932,46 @@ fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
     .expect_err("legacy replay denied");
     assert_eq!(err_leg.code, "aifina.ledger.legacy_origin_unknown");
 
-    // Equal financial fingerprint BUT changed reconciliation snapshot stops noop fast-path!
-    let c1 = confirmation("C1", "p7", None, &r1, dec_budget(), "fp-same", vec![]);
+    // Fresh v2 confirmation with current readiness supersedes legacy v1 (never NoopExistingCurrent).
+    let c_leg_replace = confirmation(
+        &format!("C-LEG-V2-{tag}"),
+        "p7",
+        Some(legacy_id.clone()),
+        &r1,
+        budget.clone(),
+        "fp-same",
+        vec![],
+    );
+    assert!(matches!(
+        validate_close_confirmation(
+            &c_leg_replace,
+            &r1,
+            "org_01JA",
+            "act_cfo",
+            "p7",
+            cfo_perms(),
+            Some(&legacy_id),
+            None,
+            Some(&downgraded),
+        )
+        .expect("fresh v2 replaces legacy v1"),
+        CloseAdmissionDecision::ExecuteNew {
+            predecessor_run_id: Some(ref pred),
+            ..
+        } if pred == &legacy_id
+    ));
+
+    // Equal financial fingerprint BUT changed reconciliation snapshot:
+    // (a) stale confirmation carrying r1 against live r2 is stopped before fast-return (409).
+    let c1 = confirmation(
+        &format!("C1-{tag}"),
+        "p7",
+        None,
+        &r1,
+        budget.clone(),
+        "fp-same",
+        vec![],
+    );
     let m1_id = gen_close_id("mcr").expect("m1");
     let stored_m1 = receipt_from_cmd(
         &c1,
@@ -604,18 +981,24 @@ fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
         vec![],
         0,
     );
-    let r2 = readiness_slice("p7", "s2-new-reconciliation", vec![], vec![]);
-    let c2 = confirmation(
-        "C2",
+    let r2 = readiness_slice(
+        "p7",
+        &format!("s2-new-reconciliation-{tag}"),
+        vec![],
+        vec![],
+        cfo_perms(),
+    );
+    let c_stale_r1 = confirmation(
+        &format!("C2-STALE-{tag}"),
         "p7",
         Some(m1_id.clone()),
-        &r2,
-        dec_budget(),
+        &r1,
+        budget.clone(),
         "fp-same",
         vec![],
     );
-    let err_drift = validate_close_confirmation(
-        &c2,
+    let err_stale = validate_close_confirmation(
+        &c_stale_r1,
         &r2,
         "org_01JA",
         "act_cfo",
@@ -625,6 +1008,43 @@ fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
         None,
         Some(&stored_m1),
     )
-    .expect_err("equal fp with changed readiness must stop noop");
-    assert_eq!(err_drift.code, "aifina.ledger.readiness_changed_since_run");
+    .expect_err("stale confirmation with r1 against r2 must fail before fast-return");
+    assert_eq!(err_stale.status, 409);
+    assert_eq!(err_stale.code, "aifina.ledger.readiness_stale");
+
+    // (b) fresh confirmation C2 bound to r2 proceeds to ExecuteNew (no false noop, no deadlock).
+    let c2 = confirmation(
+        &format!("C2-{tag}"),
+        "p7",
+        Some(m1_id.clone()),
+        &r2,
+        budget,
+        "fp-same",
+        vec![],
+    );
+    assert!(matches!(
+        validate_close_confirmation(
+            &c2,
+            &r2,
+            "org_01JA",
+            "act_cfo",
+            "p7",
+            cfo_perms(),
+            Some(&m1_id),
+            None,
+            Some(&stored_m1),
+        )
+        .expect("fresh v2 confirmation with r2 executes new run"),
+        CloseAdmissionDecision::ExecuteNew {
+            predecessor_run_id: Some(ref pred),
+            ..
+        } if pred == &m1_id
+    ));
+}
+
+#[test]
+fn z167_legacy_v1_unknown_origin_readiness_drift_with_equal_fp_and_rollback() {
+    run_z167_case("a", dec_budget());
+    // Second run with another amount per examples/month.md.
+    run_z167_case("b", budget_slice("v1", 15_000_000, 9_250_000));
 }

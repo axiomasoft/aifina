@@ -159,6 +159,25 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         cmd: RunMonthCloseCommand,
         now: i64,
     ) -> Result<MonthCloseReceipt, ProblemDetails> {
+        self.execute_inner(cmd, now, true).await
+    }
+
+    /// Executes a freshly confirmed `MonthCloseDAG` run, bypassing the legacy fingerprint-only
+    /// fast return so changed reconciliation/budget slices or legacy v1 runs are superseded cleanly.
+    pub(crate) async fn execute_superseding(
+        &mut self,
+        cmd: RunMonthCloseCommand,
+        now: i64,
+    ) -> Result<MonthCloseReceipt, ProblemDetails> {
+        self.execute_inner(cmd, now, false).await
+    }
+
+    async fn execute_inner(
+        &mut self,
+        cmd: RunMonthCloseCommand,
+        now: i64,
+        allow_fp_noop: bool,
+    ) -> Result<MonthCloseReceipt, ProblemDetails> {
         let (bk, pp) = (cmd.book_code, cmd.posting_period.as_str());
         if !matches!(bk, BookScope::Rsbu | BookScope::Mgmt) {
             return Err(month_close_err(
@@ -237,7 +256,8 @@ impl<'a, R: MonthCloseRepository> MonthCloseDagOrchestrator<'a, R> {
         // Never hide a new blocking precheck obstacle behind a matching financial fingerprint.
         pre.require_passed()?;
 
-        if let Some(ref prev) = prior
+        if allow_fp_noop
+            && let Some(ref prev) = prior
             && prev.input_fingerprint == fp
         {
             return noop_receipt(prev, fp, cur);
