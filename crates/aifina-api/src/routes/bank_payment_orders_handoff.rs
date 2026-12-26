@@ -665,6 +665,27 @@ impl DraftHandoffCoordinator {
         }
     }
 
+    /// Return the active `(job_id, attempt_key, order_version)` binding for server-side polling.
+    pub(crate) fn active_binding(
+        &self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+    ) -> Result<(String, String, i64), ProblemDetails> {
+        let order_key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        let current = self.intents.get(&order_key).ok_or_else(|| {
+            ProblemDetails::from_code("aifina.treasury.handoff_not_found", "Unknown order handoff")
+                .with_status(404)
+        })?;
+        let job_id = current.job_id.clone().ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.treasury.handoff_state_conflict",
+                "Handoff has no linked queue job ID",
+            )
+            .with_status(409)
+        })?;
+        Ok((job_id, current.attempt_key.clone(), current.order_version))
+    }
+
     /// Reconcile a bank status poll result against the active handoff binding.
     ///
     /// - Never re-submits the draft.
@@ -692,7 +713,6 @@ impl DraftHandoffCoordinator {
             )
             .with_status(409)
         })?;
-        let zero = Money::zero(current.paid.currency);
         let binding = ExpectedHandoffBinding {
             org_id,
             order_id,
@@ -845,11 +865,81 @@ impl DraftHandoffCoordinator {
             ignored_stale_event,
             reserve_released_once,
             reserve_owner_notified,
-            payment: "unconfirmed",
-            paid: zero,
+            payment: view.payment.clone(),
+            paid: view.paid,
             reason: view.reason.clone(),
             event_log,
         })
+    }
+
+    /// Synchronize a confirmed B31 settlement (`trs_payment_request.paid`) into the order's
+    /// execution-limit handoff guard. Returns `Ok(None)` when the order has no tracked handoff
+    /// or no additional settled amount to apply.
+    pub(crate) fn settle_b31_cumulative(
+        &mut self,
+        org_id: &OrgId,
+        order_id: &PaymentId,
+        statement_row_id: &PrefixedUlid,
+        cumulative_paid: Money,
+    ) -> Result<Option<SettlementReceipt>, ProblemDetails> {
+        let order_key = (org_id.as_str().to_owned(), order_id.as_str().to_owned());
+        let Some(attempt_key) = self.intents.get(&order_key).map(|v| v.attempt_key.clone()) else {
+            return Ok(None);
+        };
+        let Some(guard_key) = self.order_to_guard.get(&order_key).cloned() else {
+            return Ok(None);
+        };
+        let Some(guard) = self.guards.get(&guard_key) else {
+            return Ok(None);
+        };
+        if let Some((owner_attempt, prior_amount)) = guard.debit_allocation(statement_row_id) {
+            if owner_attempt != attempt_key {
+                return Err(ProblemDetails::from_code(
+                    "aifina.treasury.debit_already_allocated",
+                    "Statement debit is already allocated to another attempt",
+                )
+                .with_status(409));
+            }
+            return self
+                .settle_confirmed_debit(
+                    org_id,
+                    order_id,
+                    &attempt_key,
+                    statement_row_id,
+                    BankStatementEntryStatus::PostedSettled,
+                    prior_amount,
+                )
+                .map(Some);
+        }
+        let already = guard
+            .settled_amount(&attempt_key)
+            .unwrap_or_else(|| Money::zero(cumulative_paid.currency));
+        let delta = cumulative_paid.checked_sub(already).map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.treasury.handoff_state_conflict",
+                "B31 cumulative paid amount conflicts with handoff settlement state",
+            )
+            .with_status(409)
+        })?;
+        if delta.minor == 0 {
+            return Ok(None);
+        }
+        if delta.minor < 0 {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.handoff_state_conflict",
+                "B31 cumulative paid amount regressed below handoff settled amount",
+            )
+            .with_status(409));
+        }
+        self.settle_confirmed_debit(
+            org_id,
+            order_id,
+            &attempt_key,
+            statement_row_id,
+            BankStatementEntryStatus::PostedSettled,
+            delta,
+        )
+        .map(Some)
     }
 
     /// Settle a confirmed B31 bank debit against both reserves; rejects unconfirmed movements.

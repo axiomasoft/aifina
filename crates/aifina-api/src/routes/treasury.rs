@@ -92,13 +92,61 @@ pub(crate) async fn command(
     key: &str,
     status: StatusCode,
 ) -> Response {
+    let settle_target = if key == treasury::SETTLE {
+        let oid = c
+            .parsed_body
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|v| PaymentId::parse(v).ok());
+        let stmt = c
+            .parsed_body
+            .get("statementId")
+            .and_then(Value::as_str)
+            .and_then(|v| aifina_core::PrefixedUlid::parse(v).ok());
+        oid.zip(stmt)
+    } else {
+        None
+    };
+    let tenant_ctx = c.tenant_ctx.clone();
     let dir = s.bank.as_ref().map(|b| b.preflight_dir.clone());
-    let dispatch = dispatch_idempotent_command(s, c, key, status, |_| json!({}));
-    if let Some(dir) = dir {
+    let dispatch = dispatch_idempotent_command(Arc::clone(&s), c, key, status, |_| json!({}));
+    let resp = if let Some(dir) = dir {
         treasury::PREFLIGHT_DIR.scope(dir, dispatch).await
     } else {
         dispatch.await
+    };
+    if let Some((order_id, statement_id)) = settle_target
+        && resp.status().is_success()
+    {
+        let (parts, body) = resp.into_parts();
+        let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+            return crate::wire::jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "failed to read settlement receipt body",
+                )
+                .with_status(503),
+            );
+        };
+        if let Ok(env) = serde_json::from_slice::<Value>(&bytes)
+            && let Some(paid_val) = env.get("data").and_then(|d| d.get("paid")).cloned()
+            && let Ok(paid) = serde_json::from_value::<aifina_core::Money>(paid_val)
+            && let Err(prob) = super::bank_payment_orders::sync_b31_settlement(
+                &s,
+                &tenant_ctx,
+                &order_id,
+                &statement_id,
+                paid,
+            )
+            .await
+        {
+            return crate::wire::jcs_problem_response(
+                &prob.with_correlation_id(tenant_ctx.correlation_id.to_string()),
+            );
+        }
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
     }
+    resp
 }
 #[utoipa::path(post,path="/api/v1/treasury/requests", operation_id="treasury_request_create",tag="treasury",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="id, limitId, payerAccountId, payeeId, payeeAccount, plannedDay, statutoryPriority21, priorityBucket, amount and optional unsigned payment form"),responses((status=201,description="Payment request saved")))]
 pub(crate) async fn create(
@@ -157,7 +205,10 @@ pub(crate) async fn admit(
         ("GET", super::bank_payment_orders::ORDER | "/api/v1/bank/connections") => {
             Some("bank.statement.read")
         }
-        ("POST", super::bank_connections::WEBHOOK) => Some("bank.statement.import_match"),
+        (
+            "POST",
+            super::bank_connections::WEBHOOK | super::bank_payment_orders::RECONCILE_STATUS,
+        ) => Some("bank.statement.import_match"),
         (m, p) => super::bank_statements::ability(m, p).or_else(|| ability(m, p)),
     };
     if let Some(ability) = ability {

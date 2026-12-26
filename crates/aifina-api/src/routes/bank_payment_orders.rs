@@ -268,16 +268,106 @@ pub(crate) async fn get_order(
     query_response(&c, result)
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReconcileStatusRequest {
-    job_id: String,
-    attempt_key: String,
-    order_version: i64,
-    poll: status::BankStatusPollResult,
+struct ReconcileStatusRequest {}
+
+/// Query the connected bank source for `draft.status` without ever re-uploading the draft.
+async fn poll_bank_draft_status(
+    s: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+    order_id: &PaymentId,
+    active_job_id: &str,
+    active_attempt_key: &str,
+    active_order_version: i64,
+) -> status::SourceDraftStatusEnvelope {
+    let Some(runtime) = &s.bank else {
+        return status::SourceDraftStatusEnvelope {
+            job_id: active_job_id.to_owned(),
+            attempt_key: active_attempt_key.to_owned(),
+            order_version: active_order_version,
+            poll: status::BankStatusPollResult::Unavailable {
+                reason: "bank_source_unavailable".to_owned(),
+            },
+        };
+    };
+    let payload = json!({
+        "operation": "draft.status",
+        "data": {
+            "orgId": ctx.org_id,
+            "orderId": order_id,
+            "jobId": active_job_id,
+            "attemptKey": active_attempt_key,
+            "orderVersion": active_order_version,
+        }
+    });
+    let Ok(body_bytes) = aifina_core::canonicalize_jcs_bytes(&payload) else {
+        return status::SourceDraftStatusEnvelope {
+            job_id: active_job_id.to_owned(),
+            attempt_key: active_attempt_key.to_owned(),
+            order_version: active_order_version,
+            poll: status::BankStatusPollResult::Unavailable {
+                reason: "bank_status_request_encode_failed".to_owned(),
+            },
+        };
+    };
+    let req = aifina_ports::EgressRequest {
+        org_id: ctx.org_id.clone(),
+        connector_key: "bank-status".to_owned(),
+        method: aifina_ports::EgressHttpMethod::Post,
+        target_uri: runtime.transport.endpoint.clone(),
+        headers: [("Idempotency-Key".into(), format!("{active_job_id}-status"))].into(),
+        body_bytes: Some(body_bytes),
+        enforce_draft_only_payload_guard: false,
+        tls_pin_sha256: Some(runtime.transport.pin.clone()),
+    };
+    let egress = runtime
+        .transport
+        .egress
+        .send_signed_or_pinned_request(&req)
+        .await;
+    status::decode_source_draft_status(
+        &ctx.org_id,
+        active_job_id,
+        active_attempt_key,
+        active_order_version,
+        egress,
+    )
 }
 
-/// Reconcile bank draft status by saved order, ignoring stale/foreign events and never re-uploading.
+/// Propagate a confirmed B31 settlement (`treasury.payment_request.settle`) into the persisted
+/// draft-handoff coordinator state so balances and paid status survive restarts.
+pub(crate) async fn sync_b31_settlement(
+    s: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+    order_id: &PaymentId,
+    statement_id: &aifina_core::PrefixedUlid,
+    cumulative_paid: aifina_core::Money,
+) -> Result<
+    Option<aifina_treasury::execution_limit_guard::SettlementReceipt>,
+    aifina_core::ProblemDetails,
+> {
+    hydrate_handoff_state(s, ctx).await?;
+    let receipt = match s.draft_handoffs.lock() {
+        Ok(mut guard) => {
+            guard.settle_b31_cumulative(&ctx.org_id, order_id, statement_id, cumulative_paid)?
+        }
+        Err(_) => {
+            return Err(aifina_core::ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "draft handoff coordinator lock poisoned",
+            )
+            .with_status(503));
+        }
+    };
+    if receipt.is_some() {
+        persist_handoff_state(s, ctx).await?;
+    }
+    Ok(receipt)
+}
+
+/// Reconcile bank draft status by polling the connected bank source for the saved order,
+/// ignoring stale/foreign events and never re-uploading.
 pub(crate) async fn reconcile_status(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
@@ -305,32 +395,63 @@ pub(crate) async fn reconcile_status(
             &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
         );
     }
-    let req: ReconcileStatusRequest = match serde_json::from_value(c.parsed_body.clone()) {
-        Ok(v) => v,
-        Err(e) => {
-            return jcs_problem_response(
-                &aifina_core::ProblemDetails::from_code(
-                    "aifina.validation.invalid_payload",
-                    format!("invalid reconcile-status payload: {e}"),
-                )
-                .with_status(422)
-                .with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
-            );
-        }
-    };
+    if !c.parsed_body.is_null() {
+        let _: ReconcileStatusRequest = match serde_json::from_value(c.parsed_body.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                return jcs_problem_response(
+                    &aifina_core::ProblemDetails::from_code(
+                        "aifina.validation.invalid_payload",
+                        format!("invalid reconcile-status payload: {e}"),
+                    )
+                    .with_status(422)
+                    .with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+                );
+            }
+        };
+    }
     if let Err(prob) = hydrate_handoff_state(&s, &c.tenant_ctx).await {
         return jcs_problem_response(
             &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
         );
     }
+    let (active_job_id, active_attempt_key, active_order_version) = match s.draft_handoffs.lock() {
+        Ok(guard) => match guard.active_binding(&c.tenant_ctx.org_id, &id) {
+            Ok(b) => b,
+            Err(prob) => {
+                return jcs_problem_response(
+                    &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+                );
+            }
+        },
+        Err(_) => {
+            return jcs_problem_response(
+                &aifina_core::ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "draft handoff coordinator lock poisoned",
+                )
+                .with_status(503)
+                .with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let source = poll_bank_draft_status(
+        &s,
+        &c.tenant_ctx,
+        &id,
+        &active_job_id,
+        &active_attempt_key,
+        active_order_version,
+    )
+    .await;
     let outcome = match s.draft_handoffs.lock() {
         Ok(mut guard) => guard.apply_bank_status_poll(
             &c.tenant_ctx.org_id,
             &id,
-            &req.attempt_key,
-            &req.job_id,
-            req.order_version,
-            req.poll,
+            &source.attempt_key,
+            &source.job_id,
+            source.order_version,
+            source.poll,
         ),
         Err(_) => Err(aifina_core::ProblemDetails::from_code(
             "aifina.infra.upstream_unavailable",

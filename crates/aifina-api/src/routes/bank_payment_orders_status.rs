@@ -81,10 +81,109 @@ pub(crate) struct BankStatusReconcileResult {
     pub ignored_stale_event: bool,
     pub reserve_released_once: bool,
     pub reserve_owner_notified: bool,
-    pub payment: &'static str,
+    pub payment: String,
     pub paid: Money,
     pub reason: Option<String>,
     pub event_log: Vec<BankResponseEvent>,
+}
+
+/// Verified status response decoded from the connected bank source (`operation: "draft.status"`).
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SourceDraftStatusEnvelope {
+    pub job_id: String,
+    pub attempt_key: String,
+    pub order_version: i64,
+    pub poll: BankStatusPollResult,
+}
+
+/// Decode a bank source `draft.status` egress response into a bound poll envelope.
+///
+/// Transport errors, non-2xx responses, and unparseable/non-strict payloads fall back to
+/// [`BankStatusPollResult::Unavailable`] without ever triggering draft re-upload.
+pub(crate) fn decode_source_draft_status(
+    org_id: &OrgId,
+    active_job_id: &str,
+    active_attempt_key: &str,
+    active_order_version: i64,
+    egress: Result<aifina_ports::EgressResponse, aifina_core::ProblemDetails>,
+) -> SourceDraftStatusEnvelope {
+    let unavailable = |reason: String| SourceDraftStatusEnvelope {
+        job_id: active_job_id.to_owned(),
+        attempt_key: active_attempt_key.to_owned(),
+        order_version: active_order_version,
+        poll: BankStatusPollResult::Unavailable { reason },
+    };
+    let resp = match egress {
+        Ok(r) => r,
+        Err(e) => return unavailable(format!("bank_status_poll_failed: {}", e.code)),
+    };
+    if !(200..300).contains(&resp.status_code) {
+        return unavailable(format!("bank_status_http_{}", resp.status_code));
+    }
+    if aifina_core::scan_json_strict(&resp.body_bytes).is_err() {
+        return unavailable("bank_status_invalid_json".to_owned());
+    }
+    let val: serde_json::Value = match serde_json::from_slice(&resp.body_bytes) {
+        Ok(v) => v,
+        Err(_) => return unavailable("bank_status_invalid_json".to_owned()),
+    };
+    if val.get("outcome").is_some() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Evidence {
+            org_id: OrgId,
+            #[expect(dead_code, reason = "validated by Proxyma journal contract")]
+            provider: String,
+            #[expect(dead_code, reason = "validated by Proxyma journal contract")]
+            connection_id: PaymentId,
+            job_id: PaymentId,
+            #[expect(dead_code, reason = "validated by Proxyma journal contract")]
+            fence: i64,
+            outcome: EvidenceOutcome,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+        enum EvidenceOutcome {
+            Draft {
+                receipt: aifina_ports::BankDraftUploadReceipt,
+            },
+            Unknown,
+            Unused {
+                #[serde(rename = "fencedThrough")]
+                #[expect(dead_code, reason = "present in Proxyma journal schema")]
+                fenced_through: i64,
+            },
+        }
+        let Ok(ev) = serde_json::from_value::<Evidence>(val) else {
+            return unavailable("bank_status_invalid_evidence".to_owned());
+        };
+        if ev.org_id != *org_id {
+            return unavailable("bank_status_org_mismatch".to_owned());
+        }
+        let poll = match ev.outcome {
+            EvidenceOutcome::Draft { receipt } => BankStatusPollResult::DraftAccepted {
+                event_id: format!("proxyma-draft-{}", ev.job_id),
+                external_ref: receipt.bank_draft_id,
+                observed_at_ms: receipt.uploaded_at_epoch_seconds.saturating_mul(1000),
+            },
+            EvidenceOutcome::Unknown => BankStatusPollResult::NoResult {
+                event_id: format!("proxyma-unknown-{}", ev.job_id),
+                observed_at_ms: 0,
+            },
+            EvidenceOutcome::Unused { .. } => BankStatusPollResult::Unavailable {
+                reason: "fenced_unused_draft".to_owned(),
+            },
+        };
+        return SourceDraftStatusEnvelope {
+            job_id: ev.job_id.to_string(),
+            attempt_key: active_attempt_key.to_owned(),
+            order_version: active_order_version,
+            poll,
+        };
+    }
+    serde_json::from_value::<SourceDraftStatusEnvelope>(val)
+        .unwrap_or_else(|_| unavailable("bank_status_invalid_envelope".to_owned()))
 }
 
 /// Context of the currently active handoff used to reject stale or foreign bank responses.
