@@ -199,6 +199,7 @@ final class AifinaApp extends StatefulWidget {
     this.actionHandler,
     this.extensionActionHandler,
     this.initialSection,
+    this.onRetryBootstrap,
     super.key,
   });
 
@@ -210,6 +211,7 @@ final class AifinaApp extends StatefulWidget {
   final FormActionHandler? actionHandler;
   final FormActionHandler? extensionActionHandler;
   final String? initialSection;
+  final Future<BootstrappedAifinaClient> Function()? onRetryBootstrap;
 
   @override
   State<AifinaApp> createState() => _AifinaAppState();
@@ -217,12 +219,63 @@ final class AifinaApp extends StatefulWidget {
 
 final class _AifinaAppState extends State<AifinaApp> {
   final FormActionSessionController _actionController = FormActionSessionController();
+  BootstrappedAifinaClient? _retriedSession;
+  bool _showPreMenuHelp = false;
+  bool _retryingBootstrap = false;
+
+  BootstrappedAifinaClient get _activeSession => _retriedSession ?? widget.session;
+
+  @override
+  void didUpdateWidget(AifinaApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.session != oldWidget.session) {
+      _retriedSession?.lifecycle?.dispose();
+      _retriedSession = null;
+      _showPreMenuHelp = false;
+    }
+  }
 
   @override
   void dispose() {
     _actionController.dispose();
+    _retriedSession?.lifecycle?.dispose();
     widget.session.lifecycle?.dispose();
     super.dispose();
+  }
+
+  Future<void> _retryBootstrap() async {
+    final retry = widget.onRetryBootstrap;
+    if (retry == null || _retryingBootstrap) return;
+    setState(() => _retryingBootstrap = true);
+    try {
+      final next = await retry();
+      if (!mounted) {
+        next.lifecycle?.dispose();
+        return;
+      }
+      final prev = _retriedSession;
+      setState(() {
+        _retriedSession = next;
+        if (next.initialSchema != null) {
+          _showPreMenuHelp = false;
+        }
+      });
+      prev?.lifecycle?.dispose();
+    } on ProblemDetails catch (p) {
+      if (!mounted) return;
+      setState(() {
+        _retriedSession = BootstrappedAifinaClient(
+          orgId: _activeSession.orgId,
+          writeMode: _activeSession.writeMode,
+          personaTransport: _activeSession.personaTransport,
+          unlockProblem: p,
+        );
+      });
+    } catch (_) {
+      // Keep current error screen and local help available without leaking internals.
+    } finally {
+      if (mounted) setState(() => _retryingBootstrap = false);
+    }
   }
 
   @override
@@ -237,11 +290,12 @@ final class _AifinaAppState extends State<AifinaApp> {
             brightness: brightness,
           )
         : AfWhitelabelThemeConsumer.reset(brightness: brightness);
-    final UiSchemaV2? schema = widget.session.initialSchema;
+    final BootstrappedAifinaClient activeSession = _activeSession;
+    final UiSchemaV2? schema = activeSession.initialSchema;
     if (schema != null) {
-      final forms = widget.session.formTransport;
-      final transport = widget.session.transport;
-      final rawOrgId = widget.session.orgId;
+      final forms = activeSession.formTransport;
+      final transport = activeSession.transport;
+      final rawOrgId = activeSession.orgId;
       final orgId = rawOrgId ?? '';
       _actionController.bindScope('$orgId|${schema.schemaId}');
       final FormActionHandler? hostFormHandler = widget.actionHandler ??
@@ -250,8 +304,8 @@ final class _AifinaAppState extends State<AifinaApp> {
             schemaId: schema.schemaId,
             transport: transport,
             formTransport: forms,
-            personaTransport: widget.session.personaTransport,
-            initialFilters: widget.session.initialFilters,
+            personaTransport: activeSession.personaTransport,
+            initialFilters: activeSession.initialFilters,
           );
       final FormActionHandler? composedActionHandler =
           (hostFormHandler == null && widget.extensionActionHandler == null)
@@ -265,13 +319,13 @@ final class _AifinaAppState extends State<AifinaApp> {
           schema: schema,
           orgId: orgId,
           confirmation: forms is ConfirmationTransport ? forms as ConfirmationTransport : null,
-          preview: widget.previewAmount, initialFilters:widget.session.initialFilters,
+          preview: widget.previewAmount, initialFilters:activeSession.initialFilters,
           window: forms==null?null:(q)=>forms.formRequest(false,q),
           edit: forms==null?null:(q)=>forms.formRequest(true,q),
           onFormAction: composedActionHandler,
           actionController: _actionController,
         );
-      final api=widget.session.personaTransport;
+      final api=activeSession.personaTransport;
       return AfWhitelabelThemeScope(
         theme: brandTheme,
         child: AfBrand(brandTheme.partnerFirmId == null ? null : brandTheme.colors, child: api == null
@@ -285,16 +339,83 @@ final class _AifinaAppState extends State<AifinaApp> {
               )),
       );
     }
-    final ProblemDetails? err = widget.session.unlockProblem;
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Text('AiFina 2.0 Standalone Shell'),
-          Text(err?.title ?? 'Unlock Required'),
-          if (err?.hint != null) Text(err!.hint!),
-        ],
+    final ProblemDetails? err = activeSession.unlockProblem;
+    final bool isLocalMode = activeSession.personaTransport is NativePersonaTransport ||
+        activeSession.writeMode != 'CLOUD';
+    final String safeCode = err != null ? safeProblemCode(err) : '';
+    final String supportRef = err != null ? safeSupportRef(err) : '';
+    final String statusText = safeCode.isNotEmpty
+        ? safeCode
+        : (err == null ? 'Unlock Required' : 'Не удалось загрузить рабочее место');
+    return AfWhitelabelThemeScope(
+      theme: brandTheme,
+      child: AfBrand(
+        brandTheme.partnerFirmId == null ? null : brandTheme.colors,
+        child: AfAppRoot(
+          home: AfPage(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text('AiFina 2.0 Standalone Shell'),
+                  AfCard(
+                    key: const ValueKey('app_pre_menu_error'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(statusText, softWrap: true),
+                        if (supportRef.isNotEmpty)
+                          Text(
+                            'Код обращения · $supportRef',
+                            key: const ValueKey('app_pre_menu_support_ref'),
+                            softWrap: true,
+                          ),
+                        Text(
+                          isLocalMode
+                              ? 'Режим · Локальная база. Своя база доступна без сети.'
+                              : 'Режим · Сеть. Разрешённый снимок отсутствует — повторите после восстановления связи.',
+                          key: const ValueKey('app_pre_menu_mode'),
+                          softWrap: true,
+                        ),
+                        const Text(
+                          'Не передавайте в обращение содержимое документов, текст переписки и реквизиты.',
+                          softWrap: true,
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            if (widget.onRetryBootstrap != null)
+                              AfButton(
+                                key: const ValueKey('app_pre_menu_retry_btn'),
+                                onPressed: _retryingBootstrap ? null : _retryBootstrap,
+                                child: const Text('Повторить'),
+                              ),
+                            AfButton(
+                              key: const ValueKey('app_pre_menu_help_btn'),
+                              onPressed: () => setState(() => _showPreMenuHelp = !_showPreMenuHelp),
+                              child: const Text('Локальная помощь'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_showPreMenuHelp)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: ContextualHelpCard(
+                        const <String>[],
+                        isLocalMode: isLocalMode,
+                        supportRef: supportRef,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -307,5 +428,8 @@ Future<void> main(List<String> args) async {
 
   if (args.contains('--aifina-effect-tier=flat')) AfAppRoot.effects = AfEffectTier.flat;
   runApp(AfAppRoot(home: config.orgId.isEmpty ? AppLaunchGate(config: config)
-      : AifinaApp(session: await bootstrapAifinaClient(config))));
+      : AifinaApp(
+          session: await bootstrapAifinaClient(config),
+          onRetryBootstrap: () => bootstrapAifinaClient(config),
+        )));
 }

@@ -9,8 +9,8 @@ class AppLaunchGate extends StatefulWidget {
 }
 
 class _Launch extends State<AppLaunchGate> {
-  String branch = '', message = '', role = 'owner', regime = '', taxId = '', name = '', server = '', recovery = '';
-  bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false;
+  String branch = '', message = '', supportRef = '', role = 'owner', regime = '', taxId = '', name = '', server = '', recovery = '';
+  bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false, showHelp = false, errorIsLocal = false;
   final password = TextEditingController();
   BootstrappedAifinaClient? session;
   Json? profile;
@@ -36,12 +36,20 @@ class _Launch extends State<AppLaunchGate> {
     setState(() {
       busy = true;
       message = '';
+      supportRef = '';
     });
     try {
       await action();
     } catch (e) {
       const retry = 'Проверьте данные и повторите.';
-      message = e is ProblemDetails ? 'Ошибка ${e.code}. ${e.hint ?? retry}' : retry;
+      errorIsLocal = branch != 'team';
+      if (e is ProblemDetails) {
+        final code = safeProblemCode(e);
+        supportRef = safeSupportRef(e);
+        message = code.isNotEmpty ? 'Ошибка $code. $retry' : retry;
+      } else {
+        message = retry;
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -254,7 +262,22 @@ class _Launch extends State<AppLaunchGate> {
                 if (confirmed && regime.isNotEmpty) action('Создать компанию', finish),
               ] else
                 action('Повторить', finish),
-              if (message.isNotEmpty) Text(message),
+              if (message.isNotEmpty) ...[
+                Text(message, key: const ValueKey('launch_error_message')),
+                if (supportRef.isNotEmpty)
+                  Text('Код обращения · $supportRef', key: const ValueKey('launch_support_ref')),
+                AfButton(
+                  key: const ValueKey('launch_error_help_btn'),
+                  onPressed: () => setState(() => showHelp = !showHelp),
+                  child: const Text('Локальная помощь'),
+                ),
+                if (showHelp)
+                  ContextualHelpCard(
+                    const <String>[],
+                    isLocalMode: errorIsLocal,
+                    supportRef: supportRef,
+                  ),
+              ],
             ],
           ),
         ),

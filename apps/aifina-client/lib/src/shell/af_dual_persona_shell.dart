@@ -106,6 +106,12 @@ String _safeSupportRef(Object failure) {
   return '';
 }
 
+/// Public sanitized problem code helper reused by pre-menu launch views.
+String safeProblemCode(Object failure) => _safeCode(failure);
+
+/// Public sanitized support reference (`traceId`) helper reused by pre-menu launch views.
+String safeSupportRef(Object failure) => _safeSupportRef(failure);
+
 bool _isAuthFailure(Object failure) {
   if (failure is! ProblemDetails) return false;
   return failure.status == 401 ||
@@ -126,6 +132,23 @@ bool _isNetworkFailure(Object failure) {
         failure.code.contains('network') ||
         failure.code.contains('timeout') ||
         failure.code.contains('unavailable');
+  }
+  return false;
+}
+
+/// Treats network drops, timeouts, and malformed 2xx/0/408/429/5xx write responses
+/// (such as HTTP 200 invalid JSON) as unknown outcomes that must keep the attempt key.
+bool _isUnknownOutcomeFailure(Object failure) {
+  if (_isNetworkFailure(failure)) return true;
+  if (failure is FormatException) return true;
+  if (failure is ProblemDetails &&
+      !_isAuthFailure(failure) &&
+      failure.code == 'aifina.client.invalid_response') {
+    return (failure.status >= 200 && failure.status < 300) ||
+        failure.status == 0 ||
+        failure.status == 408 ||
+        failure.status == 429 ||
+        failure.status >= 500;
   }
   return false;
 }
@@ -493,6 +516,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _lastDraftOrgId = '';
   String _lastDraftRole = '';
   String _correctionAttemptKey = '';
+  String _correctionResult = '';
+  bool _correctionBusy = false;
+  bool _correctionReconciling = false;
 
   int _nowUtcMs() => (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
 
@@ -1430,7 +1456,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _correctionReason = '';
     if (!preserveReceipt) {
       _correctionAttemptKey = '';
+      _correctionResult = '';
     }
+    _correctionBusy = false;
+    _correctionReconciling = false;
     _correctionDraftState = const CorrectionDraftState();
     _transientNotice = '';
     section = '';
@@ -1884,7 +1913,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       final code = _safeCode(e);
       final ref = _safeSupportRef(e);
-      if (_isNetworkFailure(e)) {
+      if (_isUnknownOutcomeFailure(e)) {
         setState(() {
           _lastAction = _LastActionState(
             goal: 'Исправление записи (сторно)',
@@ -1953,6 +1982,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _correctionDate = '';
           _correctionReason = '';
           _correctionAttemptKey = '';
+          _correctionResult = '';
           _correctionDraftState = const CorrectionDraftState();
           _pendingRoleSwitch = null;
           panel = '';
@@ -1973,12 +2003,311 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         await _handleRevocation(epoch, e);
         return;
       }
+      final incompatible = e is ProblemDetails && e.status == 422;
       setState(() {
-        _transientNotice =
-            'Проверяем результат · ${current.attemptKey}. Нет связи — повтор не выполнялся.';
+        _transientNotice = incompatible
+            ? 'Проверяем результат · ${current.attemptKey}. Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : 'Проверяем результат · ${current.attemptKey}. Нет связи — повтор не выполнялся.';
       });
     } finally {
       if (mounted && epoch == _contextEpoch) setState(() => _switchReconciling = false);
+    }
+  }
+
+  /// Shell-owned submission of `ledger.red_storno` so unmounting `CorrectionPanel`
+  /// while a write is in flight never drops the response or permits a duplicate POST.
+  Future<void> _submitCorrectionFromPanel({
+    required String entry,
+    required String date,
+    required String reason,
+    required String attemptKey,
+  }) async {
+    final activeStatus = _lastAction?.status;
+    if (_correctionBusy ||
+        _correctionReconciling ||
+        activeStatus == _ActionStatus.pending ||
+        activeStatus == _ActionStatus.uncertain) {
+      return;
+    }
+    final org = widget.orgId;
+    if (org == null || org.isEmpty) {
+      setState(() => _correctionResult = 'Компания не выбрана — исправление недоступно.');
+      return;
+    }
+    final epoch = _contextEpoch;
+    final reqRole = active;
+    final reqOrg = org;
+    _correctionEntry = entry;
+    _correctionDate = date;
+    _correctionReason = reason;
+    _correctionAttemptKey = attemptKey;
+    setState(() {
+      _correctionBusy = true;
+      _correctionResult = 'Проверяем результат · $attemptKey';
+      _correctionDraftState = CorrectionDraftState(
+        entry: entry,
+        date: date,
+        reason: reason,
+        mode: _correctionDraftState.mode,
+        proposedAmountText: _correctionDraftState.proposedAmountText,
+        review: _correctionDraftState.review,
+        restriction: CorrectionRestrictionKind.none,
+        errorMessage: '',
+        supportRef: '',
+        fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+        staleVersion: null,
+      );
+      _lastAction = _LastActionState(
+        goal: 'Исправление записи (сторно)',
+        status: _ActionStatus.pending,
+        attemptKey: attemptKey,
+      );
+    });
+    try {
+      // Strictly match ReverseCommand (deny_unknown_fields on backend).
+      final response = await widget.api.migrationOperation(
+        {'write': true, 'key': 'ledger.red_storno'},
+        {'entryId': entry, 'occurredOn': date, 'reason': reason},
+        org,
+        attemptKey,
+      );
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final data = response['data'];
+      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
+      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      if (aggId.isEmpty && receiptId.isEmpty) {
+        setState(() {
+          _correctionAttemptKey = attemptKey;
+          _correctionResult = 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.';
+          _correctionDraftState = CorrectionDraftState(
+            entry: _correctionEntry,
+            date: _correctionDate,
+            reason: _correctionReason,
+            mode: _correctionDraftState.mode,
+            proposedAmountText: _correctionDraftState.proposedAmountText,
+            review: _correctionDraftState.review,
+            restriction: CorrectionRestrictionKind.uncertain,
+            errorMessage: 'Неполная квитанция. Сверьте результат без повтора.',
+            fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+          );
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            note: 'Неполная квитанция. Сверьте результат без повтора.',
+          );
+          _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+        });
+        return;
+      }
+      final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
+      setState(() {
+        _correctionEntry = '';
+        _correctionDate = '';
+        _correctionReason = '';
+        _correctionAttemptKey = '';
+        _correctionDraftState = const CorrectionDraftState();
+        _correctionResult = aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef';
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.committed,
+          attemptKey: attemptKey,
+          receiptRef: receiptRef,
+        );
+        _transientNotice = 'Исправление подтверждено ($receiptRef).';
+      });
+    } catch (e) {
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      if (_isUnknownOutcomeFailure(e)) {
+        final malformed = e is FormatException || (e is ProblemDetails && e.code == 'aifina.client.invalid_response');
+        final note = malformed
+            ? 'Ответ повреждён — операция могла сохраниться. Сверьте квитанцию без повтора.'
+            : 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.';
+        setState(() {
+          _correctionAttemptKey = attemptKey;
+          _correctionResult =
+              'Проверяем результат · $attemptKey${code.isNotEmpty ? ' · $code' : ''}$refSuffix. '
+              'Повторная отправка не выполнялась.';
+          _correctionDraftState = CorrectionDraftState(
+            entry: _correctionEntry,
+            date: _correctionDate,
+            reason: _correctionReason,
+            mode: _correctionDraftState.mode,
+            proposedAmountText: _correctionDraftState.proposedAmountText,
+            review: _correctionDraftState.review,
+            restriction: CorrectionRestrictionKind.uncertain,
+            errorMessage: note,
+            supportRef: ref,
+            fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+          );
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            errorCode: code,
+            supportRef: ref,
+            note: note,
+          );
+          _transientNotice = malformed
+              ? 'Повреждённый ответ сервера. Статус операции проверяется.'
+              : 'Связь оборвана при отправке. Статус операции проверяется.';
+        });
+        return;
+      }
+      final status = e is ProblemDetails ? e.status : 0;
+      final lowerCode = code.toLowerCase();
+      CorrectionRestrictionKind nextKind = CorrectionRestrictionKind.validation;
+      String nextMsg = '';
+      String? fallback;
+      if (_isAuthFailure(e)) {
+        nextKind = CorrectionRestrictionKind.forbidden;
+        nextMsg = 'Полномочия на исправление отозваны. Передайте решение руководителю.';
+      } else if (lowerCode.contains('period')) {
+        nextKind = CorrectionRestrictionKind.periodClosed;
+        fallback = widget.correctionSource?.allowedFallbackPeriod ?? '';
+        final label = widget.correctionSource?.periodLabel ?? '';
+        nextMsg = label.isNotEmpty
+            ? 'Период $label закрыт для исправления.'
+            : 'Период закрыт для исправления.';
+      } else if (status == 409 ||
+          lowerCode.contains('stale') ||
+          lowerCode.contains('version') ||
+          lowerCode.contains('conflict')) {
+        nextKind = CorrectionRestrictionKind.staleVersion;
+        nextMsg = 'Обнаружена более новая версия или конкурирующее сторно. Сравните заново.';
+      }
+      setState(() {
+        _correctionAttemptKey = '';
+        _correctionResult = code.isNotEmpty
+            ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
+            : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix';
+        _correctionDraftState = CorrectionDraftState(
+          entry: _correctionEntry,
+          date: _correctionDate,
+          reason: _correctionReason,
+          mode: _correctionDraftState.mode,
+          proposedAmountText: _correctionDraftState.proposedAmountText,
+          review: false,
+          restriction: nextKind,
+          errorMessage: nextMsg,
+          supportRef: ref,
+          fallbackPeriodHint: fallback ?? _correctionDraftState.fallbackPeriodHint,
+        );
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.rejected,
+          attemptKey: attemptKey,
+          errorCode: code,
+          supportRef: ref,
+        );
+        _transientNotice = code.isNotEmpty
+            ? 'Исправление отклонено · $code.'
+            : 'Исправление отклонено.';
+      });
+    } finally {
+      if (mounted && epoch == _contextEpoch) {
+        setState(() => _correctionBusy = false);
+      }
+    }
+  }
+
+  /// Shell-owned read-only reconciliation for an uncertain `ledger.red_storno` attempt.
+  Future<void> _reconcileCorrectionFromPanel() async {
+    final current = _lastAction;
+    if (_correctionReconciling ||
+        _correctionBusy ||
+        current == null ||
+        current.status != _ActionStatus.uncertain) {
+      return;
+    }
+    final epoch = _contextEpoch;
+    final reqRole = active;
+    final reqOrg = widget.orgId ?? '';
+    final lookupTerm = _correctionEntry.trim().isNotEmpty ? _correctionEntry.trim() : current.attemptKey;
+    setState(() => _correctionReconciling = true);
+    try {
+      final response = await widget.api.load('studio.journal', lookupTerm);
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
+          response['idempotencyKey'] == current.attemptKey;
+      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
+      final rawReceipt = response['cmdReceiptId'];
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
+          ? _safeRef(rawReceipt)
+          : aggId;
+      if (matchedKey && receiptRef.isNotEmpty) {
+        setState(() {
+          _correctionEntry = '';
+          _correctionDate = '';
+          _correctionReason = '';
+          _correctionAttemptKey = '';
+          _correctionDraftState = const CorrectionDraftState();
+          _correctionResult = 'Квитанция подтверждена · $receiptRef';
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.committed,
+            attemptKey: current.attemptKey,
+            receiptRef: receiptRef,
+          );
+          _transientNotice = 'Исправление подтверждено ($receiptRef).';
+        });
+      } else {
+        setState(() {
+          _correctionResult =
+              'Проверяем результат · ${current.attemptKey}. '
+              'Связь восстановлена, но сверка квитанции по ключу недоступна — повтор не выполнялся.';
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.uncertain,
+            attemptKey: current.attemptKey,
+            errorCode: current.errorCode,
+            supportRef: current.supportRef,
+            note: 'Связь восстановлена, автоматическая сверка квитанции по ключу недоступна (studio.journal возвращает только journalEntryId); повтор не выполнялся.',
+          );
+        });
+      }
+    } catch (e) {
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      final incompatible = e is ProblemDetails && e.status == 422;
+      setState(() {
+        _correctionResult = incompatible
+            ? 'Проверяем результат · ${current.attemptKey}${code.isNotEmpty ? ' · $code' : ''}$refSuffix. '
+                'Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : code.isNotEmpty
+            ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
+            : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.';
+        _lastAction = _LastActionState(
+          goal: current.goal,
+          status: _ActionStatus.uncertain,
+          attemptKey: current.attemptKey,
+          errorCode: code.isNotEmpty ? code : current.errorCode,
+          supportRef: ref.isNotEmpty ? ref : current.supportRef,
+          note: incompatible
+              ? 'Контракт чтения studio.journal не поддерживает сверку по ключу команды (ожидается API квитанций поставщика); повтор не выполнялся.'
+              : 'Сверка не завершена; повтор не выполнялся.',
+        );
+      });
+    } finally {
+      if (mounted && epoch == _contextEpoch) {
+        setState(() => _correctionReconciling = false);
+      }
     }
   }
 
@@ -3268,6 +3597,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       widget.api,
       widget.orgId,
       lastAction: _lastAction,
+      externalBusy: _correctionBusy,
+      externalReconciling: _correctionReconciling,
+      externalResult: _correctionResult,
+      onSubmitCorrection: _submitCorrectionFromPanel,
+      onReconcileCorrection: _reconcileCorrectionFromPanel,
       initialEntry: _correctionEntry.isNotEmpty
           ? _correctionEntry
           : (widget.correctionSource?.entryId ?? ''),
@@ -3311,9 +3645,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         if (!mounted) return;
         setState(() {
           _lastAction = next;
-          if (next?.status == _ActionStatus.uncertain) {
+          if (next?.status == _ActionStatus.pending ||
+              next?.status == _ActionStatus.uncertain) {
             _correctionAttemptKey = next!.attemptKey;
-            _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+            if (next.status == _ActionStatus.uncertain) {
+              _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+            }
           } else if (next?.status == _ActionStatus.committed) {
             _correctionEntry = '';
             _correctionDate = '';
@@ -4402,6 +4739,14 @@ class OnboardingChecklist extends StatelessWidget{
     Text('Роль · $role'),Text('${account?"✓":"○"} Открыть карточку'),Text('${reviewed?"✓":"○"} Проверить документ')]);
 }
 
+typedef CorrectionSubmitCallback =
+    Future<void> Function({
+      required String entry,
+      required String date,
+      required String reason,
+      required String attemptKey,
+    });
+
 class CorrectionPanel extends StatefulWidget {
   const CorrectionPanel(
     this.api,
@@ -4435,6 +4780,11 @@ class CorrectionPanel extends StatefulWidget {
     this.onAttemptKeyChanged,
     this.onDraftChanged,
     this.onCancel,
+    this.externalBusy = false,
+    this.externalReconciling = false,
+    this.externalResult,
+    this.onSubmitCorrection,
+    this.onReconcileCorrection,
     _LastActionState? lastAction,
     ValueChanged<_LastActionState?>? onActionChanged,
   }) : _lastAction = lastAction,
@@ -4469,6 +4819,11 @@ class CorrectionPanel extends StatefulWidget {
   final ValueChanged<String>? onAttemptKeyChanged;
   final void Function(String entry, String date, String reason)? onDraftChanged;
   final VoidCallback? onCancel;
+  final bool externalBusy;
+  final bool externalReconciling;
+  final String? externalResult;
+  final CorrectionSubmitCallback? onSubmitCorrection;
+  final Future<void> Function()? onReconcileCorrection;
   final _LastActionState? _lastAction;
   final ValueChanged<_LastActionState?>? _onActionChanged;
   @override
@@ -4496,7 +4851,10 @@ class _Correction extends State<CorrectionPanel> {
 
   _LastActionState? get _currentAction => widget._lastAction ?? _localAction;
 
-  bool get _hasUncertainAttempt => _currentAction?.status == _ActionStatus.uncertain;
+  bool get _hasUnresolvedAttempt {
+    final st = _currentAction?.status;
+    return st == _ActionStatus.pending || st == _ActionStatus.uncertain;
+  }
 
   String get _currency =>
       _kIsoCurrencyRe.hasMatch(widget.sourceCurrency) ? widget.sourceCurrency : 'RUB';
@@ -4584,7 +4942,8 @@ class _Correction extends State<CorrectionPanel> {
     _reasonCtrl = TextEditingController(text: reason);
     _amountCtrl = TextEditingController(text: _proposedAmountText);
     final prior = widget._lastAction;
-    if (prior != null && prior.status == _ActionStatus.uncertain) {
+    if (prior != null &&
+        (prior.status == _ActionStatus.pending || prior.status == _ActionStatus.uncertain)) {
       key = prior.attemptKey;
     } else if (widget.initialAttemptKey.isNotEmpty) {
       key = widget.initialAttemptKey;
@@ -4601,11 +4960,34 @@ class _Correction extends State<CorrectionPanel> {
     } else if (widget.initialAttemptKey != oldWidget.initialAttemptKey) {
       key = widget.initialAttemptKey;
     }
+    if (widget.onSubmitCorrection != null) {
+      if (oldWidget._lastAction?.status != _ActionStatus.committed &&
+          prior?.status == _ActionStatus.committed) {
+        _review = false;
+        key = '';
+        _restriction = CorrectionRestrictionKind.none;
+        _errorMessage = '';
+        _supportRef = '';
+        _staleVersion = null;
+      } else if (oldWidget.initialRestriction != widget.initialRestriction ||
+          oldWidget.initialErrorMessage != widget.initialErrorMessage ||
+          oldWidget.initialSupportRef != widget.initialSupportRef ||
+          oldWidget.initialReview != widget.initialReview ||
+          oldWidget.initialFallbackPeriodHint != widget.initialFallbackPeriodHint ||
+          oldWidget.initialStaleVersion != widget.initialStaleVersion) {
+        _restriction = widget.initialRestriction;
+        _errorMessage = widget.initialErrorMessage;
+        _supportRef = widget.initialSupportRef;
+        _review = widget.initialReview;
+        _fallbackPeriodHint = widget.initialFallbackPeriodHint;
+        _staleVersion = widget.initialStaleVersion;
+      }
+    }
     if ((widget.proposedLineMinor != oldWidget.proposedLineMinor ||
             widget.originalLineMinor != oldWidget.originalLineMinor ||
             widget.sourceCurrency != oldWidget.sourceCurrency) &&
         !_review &&
-        !_hasUncertainAttempt) {
+        !_hasUnresolvedAttempt) {
       final seedMinor = _parseCanonicalMinor(widget.proposedLineMinor) ??
           _parseCanonicalMinor(widget.originalLineMinor);
       if (seedMinor != null) {
@@ -4678,7 +5060,7 @@ class _Correction extends State<CorrectionPanel> {
   }
 
   void _clearRestriction({bool allowFromHardProp = false}) {
-    if (_hasUncertainAttempt) return;
+    if (_hasUnresolvedAttempt) return;
     if (!allowFromHardProp &&
         (_restriction == CorrectionRestrictionKind.staleVersion ||
             (_restriction == CorrectionRestrictionKind.forbidden && !widget.canReverse) ||
@@ -4693,7 +5075,7 @@ class _Correction extends State<CorrectionPanel> {
   }
 
   void _selectMode(CorrectionReversalMode next) {
-    if (_review || busy || reconciling || _hasUncertainAttempt) return;
+    if (_review || busy || widget.externalBusy || reconciling || widget.externalReconciling || _hasUnresolvedAttempt) return;
     setState(() {
       _mode = next;
       _clearRestriction();
@@ -4796,8 +5178,10 @@ class _Correction extends State<CorrectionPanel> {
 
   Future<void> correct() async {
     if (busy ||
+        widget.externalBusy ||
         reconciling ||
-        _hasUncertainAttempt ||
+        widget.externalReconciling ||
+        _hasUnresolvedAttempt ||
         _effectiveForbidden ||
         _effectivePeriodClosed ||
         _effectiveStale) {
@@ -4861,6 +5245,16 @@ class _Correction extends State<CorrectionPanel> {
     }
     if (key.isEmpty) _setKey(operationId());
     final attemptKey = key;
+    if (widget.onSubmitCorrection != null) {
+      busy = false;
+      await widget.onSubmitCorrection!(
+        entry: entry,
+        date: date,
+        reason: reason,
+        attemptKey: attemptKey,
+      );
+      return;
+    }
     setState(() {
       busy = true;
       result = 'Проверяем результат · $attemptKey';
@@ -4929,14 +5323,18 @@ class _Correction extends State<CorrectionPanel> {
     final code = _safeCode(e);
     final ref = _safeSupportRef(e);
     final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-    if (!isPreCheck && _isNetworkFailure(e)) {
+    if (!isPreCheck && _isUnknownOutcomeFailure(e)) {
+      final malformed = e is FormatException || (e is ProblemDetails && e.code == 'aifina.client.invalid_response');
+      final note = malformed
+          ? 'Ответ повреждён — операция могла сохраниться. Сверьте квитанцию без повтора.'
+          : 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.';
       setState(() {
         result =
             'Проверяем результат · $attemptKey$refSuffix. '
-            'Ответ оборван — повторная отправка не выполнялась.';
+            'Повторная отправка не выполнялась.';
         _setRestriction(
           CorrectionRestrictionKind.uncertain,
-          'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+          note,
           supportRef: ref,
         );
         _setAction(
@@ -4946,7 +5344,7 @@ class _Correction extends State<CorrectionPanel> {
             attemptKey: attemptKey,
             errorCode: code,
             supportRef: ref,
-            note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+            note: note,
           ),
         );
       });
@@ -5002,6 +5400,10 @@ class _Correction extends State<CorrectionPanel> {
   }
 
   Future<void> reconcile() async {
+    if (widget.onReconcileCorrection != null) {
+      await widget.onReconcileCorrection!();
+      return;
+    }
     final current = _currentAction;
     if (reconciling || busy || current == null || current.status != _ActionStatus.uncertain) return;
     setState(() => reconciling = true);
@@ -5055,8 +5457,12 @@ class _Correction extends State<CorrectionPanel> {
       final code = _safeCode(e);
       final ref = _safeSupportRef(e);
       final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      final incompatible = e is ProblemDetails && e.status == 422;
       setState(() {
-        result = code.isNotEmpty
+        result = incompatible
+            ? 'Проверяем результат · ${current.attemptKey}${code.isNotEmpty ? ' · $code' : ''}$refSuffix. '
+                'Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : code.isNotEmpty
             ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
             : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.';
         _setAction(
@@ -5066,7 +5472,9 @@ class _Correction extends State<CorrectionPanel> {
             attemptKey: current.attemptKey,
             errorCode: code.isNotEmpty ? code : current.errorCode,
             supportRef: ref.isNotEmpty ? ref : current.supportRef,
-            note: 'Сверка не завершена; повтор не выполнялся.',
+            note: incompatible
+                ? 'Контракт чтения studio.journal не поддерживает сверку по ключу команды (ожидается API квитанций поставщика); повтор не выполнялся.'
+                : 'Сверка не завершена; повтор не выполнялся.',
           ),
         );
       });
@@ -5078,7 +5486,9 @@ class _Correction extends State<CorrectionPanel> {
   @override
   Widget build(BuildContext context) {
     final current = _currentAction;
-    final locked = busy || reconciling || _hasUncertainAttempt;
+    final isReconciling = reconciling || widget.externalReconciling;
+    final locked = busy || widget.externalBusy || isReconciling || _hasUnresolvedAttempt;
+    final displayResult = widget.externalResult ?? result;
     final fieldsLocked = locked || _review;
     final lineBefore = _lineBefore;
     final lineAfter = _parsedLineAfter;
@@ -5126,7 +5536,7 @@ class _Correction extends State<CorrectionPanel> {
           label: 'Было · номер записи',
           onChanged: (v) => setState(() {
             entry = v;
-            if (!_hasUncertainAttempt) _setKey('');
+            if (!_hasUnresolvedAttempt) _setKey('');
             _notifyDraft();
           }),
         ),
@@ -5136,7 +5546,7 @@ class _Correction extends State<CorrectionPanel> {
           label: 'Дата исправления',
           onChanged: (v) => setState(() {
             date = v;
-            if (!_hasUncertainAttempt) _setKey('');
+            if (!_hasUnresolvedAttempt) _setKey('');
             if (_restriction == CorrectionRestrictionKind.periodClosed && !widget.periodClosed) {
               _clearRestriction(allowFromHardProp: true);
             }
@@ -5149,7 +5559,7 @@ class _Correction extends State<CorrectionPanel> {
           label: 'Причина',
           onChanged: (v) => setState(() {
             reason = v;
-            if (!_hasUncertainAttempt) _setKey('');
+            if (!_hasUnresolvedAttempt) _setKey('');
             if (_restriction == CorrectionRestrictionKind.validation) {
               _clearRestriction(allowFromHardProp: true);
             }
@@ -5164,7 +5574,7 @@ class _Correction extends State<CorrectionPanel> {
             label: 'Новая сумма позиции ($_currency)',
             onChanged: (v) => setState(() {
               _proposedAmountText = v;
-              if (!_hasUncertainAttempt) _setKey('');
+              if (!_hasUnresolvedAttempt) _setKey('');
               if (_restriction == CorrectionRestrictionKind.validation) {
                 _clearRestriction(allowFromHardProp: true);
               }
@@ -5273,7 +5683,7 @@ class _Correction extends State<CorrectionPanel> {
         if (current != null && current.status == _ActionStatus.uncertain)
           AfButton(
             key: const ValueKey('correction_reconcile_btn'),
-            onPressed: reconciling ? null : reconcile,
+            onPressed: isReconciling ? null : reconcile,
             child: const Text('Сверить результат'),
           ),
         if (current != null)
@@ -5293,7 +5703,7 @@ class _Correction extends State<CorrectionPanel> {
               ],
             ),
           ),
-        if (result.isNotEmpty) Text(result, softWrap: true),
+        if (displayResult.isNotEmpty) Text(displayResult, softWrap: true),
       ],
     );
   }
