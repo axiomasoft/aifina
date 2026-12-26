@@ -224,4 +224,122 @@ describe('personaTransport live admin endpoints (L66b / L67b)', () => {
       personaTransport.openOrgSandbox!({orgId: ORG_A, projectId: 'foreign'}),
     ).rejects.toMatchObject({status: 403});
   });
+
+  it('calls GET /api/v1/plugins?scope=instance and /compatibility, recomputes incompatibleCount, and rejects foreign installationId', async () => {
+    const INST_U1 = 'inst_01J00000000000000000000001';
+    const INST_U2 = 'inst_01J00000000000000000000002';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/plugins?')) {
+        expect(url).toContain('scope=instance');
+        expect(url).toContain(`installationId=${INST_U1}`);
+        return jsonResponse({
+          installationId: INST_U1,
+          orgId: ORG_A,
+          scopeKind: 'instance',
+          permissionsVersion: 'p7',
+          canReadCatalog: true,
+          canReadVersions: true,
+          canEnableOrg: false,
+          complete: true,
+          nextCursor: null,
+          financialData: false,
+          items: [
+            {
+              moduleId: 'mod_m',
+              version: 'v3',
+              generation: 3,
+              title: 'Пакет М',
+              installationId: INST_U1,
+              sourceConfirmed: true,
+              unavailableReason: '',
+              dependencies: [{dependencyId: 'dep_d', title: 'Д', requiredVersion: 'v2'}],
+              affectedCompanies: [
+                {orgId: ORG_A, orgTitle: 'Компания А', availableVersion: 'v2', compatible: true},
+                {orgId: ORG_B, orgTitle: 'Компания Б', availableVersion: 'v1', compatible: false, reason: 'доступна только Д v1 вместо v2'},
+              ],
+              // Intentionally forged incompatibleCount=0; parser must recompute to 1.
+              compatible: true,
+              incompatibleCount: 0,
+            },
+          ],
+        });
+      }
+      if (url === `/api/v1/plugins/mod_m/compatibility?installationId=${INST_U1}&version=v2`) {
+        return jsonResponse({
+          installationId: INST_U1,
+          orgId: ORG_A,
+          permissionsVersion: 'p7',
+          financialData: false,
+          plugin: {
+            moduleId: 'mod_m',
+            version: 'v2',
+            generation: 3,
+            title: 'Пакет М',
+            installationId: INST_U1,
+            sourceConfirmed: true,
+            unavailableReason: '',
+            dependencies: [{dependencyId: 'dep_d', title: 'Д', requiredVersion: 'v1'}],
+            affectedCompanies: [
+              {orgId: ORG_A, orgTitle: 'Компания А', availableVersion: 'v2', compatible: true},
+              {orgId: ORG_B, orgTitle: 'Компания Б', availableVersion: 'v1', compatible: true},
+            ],
+            compatible: true,
+            incompatibleCount: 0,
+          },
+        });
+      }
+      if (url.startsWith('/api/v1/plugins/mod_foreign/compatibility')) {
+        return jsonResponse({
+          installationId: INST_U2,
+          orgId: ORG_A,
+          plugin: {
+            moduleId: 'mod_foreign',
+            version: 'v1',
+            generation: 1,
+            title: 'Foreign',
+            installationId: INST_U2,
+            sourceConfirmed: true,
+            unavailableReason: '',
+            dependencies: [],
+            affectedCompanies: [],
+            compatible: true,
+            incompatibleCount: 0,
+          },
+        });
+      }
+      return jsonResponse({code: 'aifina.auth.permission_denied', detail: 'denied'}, 403, 'application/problem+json');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const list = await personaTransport.listInstancePlugins!({installationId: INST_U1, limit: 20});
+    expect(list.installationId).toBe(INST_U1);
+    expect(list.canReadCatalog).toBe(true);
+    expect(list.canReadVersions).toBe(true);
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]?.compatible).toBe(false);
+    expect(list.items[0]?.incompatibleCount).toBe(1);
+
+    const rollback = await personaTransport.checkInstancePluginCompatibility!({
+      installationId: INST_U1,
+      moduleId: 'mod_m',
+      version: 'v2',
+    });
+    expect(rollback.plugin.compatible).toBe(true);
+    expect(rollback.plugin.incompatibleCount).toBe(0);
+
+    await expect(
+      personaTransport.checkInstancePluginCompatibility!({
+        installationId: INST_U1,
+        moduleId: 'mod_foreign',
+      }),
+    ).rejects.toMatchObject({status: 403});
+
+    await expect(
+      personaTransport.checkInstancePluginCompatibility!({
+        installationId: INST_U1,
+        moduleId: 'mod_denied',
+      }),
+    ).rejects.toMatchObject({status: 403});
+  });
 });

@@ -28,4 +28,5 @@ pub use axioma_marketplace::{
 pub const CRATE_NAME: &str = "aifina-reghub";
 
 pub mod delivery;
+pub(crate) mod instance_compat;
 pub mod persistence;

@@ -427,6 +427,10 @@ pub async fn read(
             )
             .with_status(404))
         }
+        "instance_plugins" => crate::instance_compat::list_instance_plugins(db, c, p).await,
+        "instance_plugin_compat" => {
+            crate::instance_compat::check_instance_plugin_compat(db, c, p).await
+        }
         _ => Err(denied()),
     }
 }

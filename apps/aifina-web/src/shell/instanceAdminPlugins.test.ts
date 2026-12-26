@@ -553,4 +553,102 @@ describe('L71b instance_admin plugins compatibility (Z237)', () => {
     expect(summary.compatible).toBe(false);
     expect(summary.incompatibleCount).toBe(1);
   });
+
+  it('disables header show_compatibility when target sourceConfirmed=false, shows supportRef on 503 check error, and verifies compatible rollback version', async () => {
+    const unconfirmed: InstancePluginItem = {
+      ...makePluginM(INST_U1),
+      sourceConfirmed: false,
+      unavailableReason: 'Пакет отключён или отозван',
+    };
+    const checkUnconfirmed = vi.fn();
+    const {host: uHost} = mountShell({
+      api: makeTransport({
+        listInstancePlugins: async req => ({
+          installationId: req.installationId,
+          permissionsVersion: 'p7',
+          canReadCatalog: true,
+          canReadVersions: true,
+          complete: true,
+          nextCursor: null,
+          items: [unconfirmed],
+        }),
+        checkInstancePluginCompatibility: checkUnconfirmed,
+      }),
+      installationId: INST_U1,
+    });
+    await flush();
+    uHost.querySelector<HTMLButtonElement>('[data-af-section="plugins"]')!.click();
+    await flush();
+    const headerBtn = uHost.querySelector<HTMLButtonElement>('[data-af-instance-plugin-compat="show_compatibility"]');
+    expect(headerBtn?.disabled).toBe(true);
+    expect(checkUnconfirmed).not.toHaveBeenCalled();
+
+    // Non-auth 503 during compatibility check keeps list and surfaces safe supportRef in notice
+    const post = vi.fn(async () => {
+      throw new Error('Unexpected write');
+    });
+    let failCheck = true;
+    const api503 = makeTransport({
+      post,
+      listInstancePlugins: async req => ({
+        installationId: req.installationId,
+        permissionsVersion: 'p7',
+        canReadCatalog: true,
+        canReadVersions: true,
+        complete: true,
+        nextCursor: null,
+        items: [makePluginM(INST_U1)],
+      }),
+      checkInstancePluginCompatibility: async req => {
+        if (failCheck) {
+          throw await PersonaProblem.from(new Response(
+            JSON.stringify({
+              code: 'aifina.service.unavailable',
+              detail: 'Сервис проверки временно недоступен',
+              retryable: true,
+              correlationId: 'req_compat_503',
+            }),
+            {
+              status: 503,
+              headers: {'content-type': 'application/problem+json', 'x-request-id': 'req_compat_503'},
+            },
+          ));
+        }
+        // Rollback check on compatible previous version M v2 (0 incompatibilities across A and B)
+        return {
+          installationId: req.installationId,
+          permissionsVersion: 'p7',
+          plugin: {
+            ...makePluginM(INST_U1),
+            version: 'v2',
+            dependencies: [{dependencyId: 'dep_d', title: 'Д', requiredVersion: 'v1'}],
+            affectedCompanies: [
+              {orgId: ORG_A, orgTitle: 'Компания А', availableVersion: 'v2', compatible: true},
+              {orgId: ORG_B, orgTitle: 'Компания Б', availableVersion: 'v1', compatible: true},
+            ],
+            compatible: true,
+            incompatibleCount: 0,
+          },
+        };
+      },
+    });
+    const {host: rHost} = mountShell({api: api503, installationId: INST_U1});
+    await flush();
+    rHost.querySelector<HTMLButtonElement>('[data-af-section="plugins"]')!.click();
+    await flush();
+
+    rHost.querySelector<HTMLButtonElement>('[data-af-instance-plugin-check-btn="mod_m"]')!.click();
+    await flush();
+    expect(rHost.querySelector('[data-af-instance-plugins-notice]')?.textContent).toContain('req_compat_503');
+    expect(rHost.querySelector('[data-af-instance-plugins-support-ref]')?.textContent).toContain('req_compat_503');
+
+    // Re-read on compatible previous version -> 0 incompatibilities, 0 writes
+    failCheck = false;
+    rHost.querySelector<HTMLButtonElement>('[data-af-instance-plugin-check-btn="mod_m"]')!.click();
+    await flush();
+    const detail = rHost.querySelector<HTMLElement>('[data-af-instance-plugin-detail="mod_m"]');
+    expect(detail?.getAttribute('data-af-instance-plugin-detail-incompat-count')).toBe('0');
+    expect(detail?.textContent).toContain('Доступный периметр: 2. Несовместимостей: 0.');
+    expect(post).not.toHaveBeenCalled();
+  });
 });

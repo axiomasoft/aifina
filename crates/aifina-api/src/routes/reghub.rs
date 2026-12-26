@@ -276,6 +276,17 @@ struct PluginCatalogQuery {
     limit: Option<i64>,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    installation_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginCompatQuery {
+    #[serde(default)]
+    installation_id: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
 }
 
 fn plugin_denied(detail: &str) -> ProblemDetails {
@@ -314,17 +325,25 @@ async fn handle_list_plugins(
     let Some(store) = &state.reghub_capabilities else {
         return jcs_problem_response(&store::unavailable());
     };
-    match store
-        .read(
-            ctx,
+    let (view_key, filters) = if instance_scope {
+        (
+            "instance_plugins",
+            json!({
+                "cursor": q.cursor.unwrap_or_default(),
+                "limit": q.limit.unwrap_or(50).clamp(1, 100),
+                "installationId": q.installation_id.unwrap_or_default(),
+            }),
+        )
+    } else {
+        (
             "catalog",
             json!({
                 "cursor": q.cursor.unwrap_or_default(),
                 "limit": q.limit.unwrap_or(50).clamp(1, 100),
             }),
         )
-        .await
-    {
+    };
+    match store.read(ctx, view_key, filters).await {
         Ok(mut data) => {
             if let Some(obj) = data.as_object_mut() {
                 obj.insert("scopeKind".to_owned(), json!(expected_scope));
@@ -333,7 +352,67 @@ async fn handle_list_plugins(
                     json!(format!("p{}", snap.rules_version)),
                 );
                 obj.insert("canReadCatalog".to_owned(), json!(true));
+                if instance_scope {
+                    obj.insert("canReadVersions".to_owned(), json!(true));
+                }
                 obj.insert("canEnableOrg".to_owned(), json!(can_enable_org));
+                obj.insert("financialData".to_owned(), json!(false));
+            }
+            jcs_json_response(
+                StatusCode::OK,
+                &data,
+                &[("cache-control", "private, no-store".to_owned())],
+            )
+        }
+        Err(p) => jcs_problem_response(&p),
+    }
+}
+
+async fn handle_plugin_compatibility(
+    State(state): State<Arc<ApiState>>,
+    Path(module_id): Path<String>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+    Query(q): Query<PluginCompatQuery>,
+) -> Response<Body> {
+    let ctx = &pctx.tenant_ctx;
+    let now = current_epoch_secs(&state);
+    let persona = match aifina_authz::PersonaId::for_navigation(&ctx.active_role_id) {
+        Some(p) => p,
+        None => return jcs_problem_response(&plugin_denied("Unsupported persona")),
+    };
+    if persona != aifina_authz::PersonaId::InstanceAdmin {
+        return jcs_problem_response(&plugin_denied(
+            "Instance admin persona required for compatibility check",
+        ));
+    }
+    let snap = match state.authz.compile_snapshot_for_ctx(ctx, now) {
+        Ok(s) => s,
+        Err(_) => return jcs_problem_response(&plugin_denied("Assignment expired or revoked")),
+    };
+    if !super::admin_access::permits_live(&state, ctx, "plugin.catalog.read", now) {
+        return jcs_problem_response(&plugin_denied("Missing plugin.catalog.read ability"));
+    }
+    let Some(store) = &state.reghub_capabilities else {
+        return jcs_problem_response(&store::unavailable());
+    };
+    match store
+        .read(
+            ctx,
+            "instance_plugin_compat",
+            json!({
+                "module": module_id,
+                "installationId": q.installation_id.unwrap_or_default(),
+                "version": q.version.unwrap_or_default(),
+            }),
+        )
+        .await
+    {
+        Ok(mut data) => {
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert(
+                    "permissionsVersion".to_owned(),
+                    json!(format!("p{}", snap.rules_version)),
+                );
                 obj.insert("financialData".to_owned(), json!(false));
             }
             jcs_json_response(
@@ -396,6 +475,10 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route("/api/v1/plugins", get(handle_list_plugins))
         .route("/api/v1/plugins/{moduleId}", get(handle_review_plugin))
+        .route(
+            "/api/v1/plugins/{moduleId}/compatibility",
+            get(handle_plugin_compatibility),
+        )
         .route("/api/v1/reghub/installed/{module}", get(module_details))
         .route(CAPABILITY_MINT_PATH, post(handle_capability_mint))
         .route(CAPABILITY_VERIFY_PATH, post(handle_capability_verify))

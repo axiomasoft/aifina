@@ -39,11 +39,13 @@ import {
   type OrgStudioOpenResult,
   type OrgStudioSandboxItem,
 } from './orgAdminStudio';
-import type {
-  InstancePluginCompatibilityRequest,
-  InstancePluginCompatibilityResult,
-  InstancePluginListRequest,
-  InstancePluginListResponse,
+import {
+  parseInstancePluginRecord,
+  type InstancePluginCompatibilityRequest,
+  type InstancePluginCompatibilityResult,
+  type InstancePluginItem,
+  type InstancePluginListRequest,
+  type InstancePluginListResponse,
 } from './instanceAdminPlugins';
 import type {
   StockLotMovesRequest,
@@ -1025,6 +1027,75 @@ export const personaTransport:PersonaTransport={
       ...(permissionsVersion?{permissionsVersion}:{}),
       sandbox,
       ...(typeof data['sampleFallbackAllowed']==='boolean'?{sampleFallbackAllowed:data['sampleFallbackAllowed']}:{}),
+    };
+  },
+  listInstancePlugins:async (req,signal)=>{
+    const params=new URLSearchParams({scope:'instance'});
+    if(req.installationId)params.set('installationId',req.installationId);
+    if(req.cursor)params.set('cursor',req.cursor);
+    if(req.limit!==undefined)params.set('limit',String(req.limit));
+    const {data,response}=await requestWithResponse<unknown>('plugins?'+params.toString(),undefined,undefined,signal);
+    if(!isRecord(data)){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const installationId=typeof data['installationId']==='string'?data['installationId'].trim():'';
+    if(!installationId || (req.installationId && installationId!==req.installationId)){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Список пакетов относится к другой установке'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    const rawItems=Array.isArray(data['items'])?data['items']:[];
+    const items:InstancePluginItem[]=[];
+    for(const row of rawItems){
+      const parsed=parseInstancePluginRecord(row,installationId);
+      if(parsed)items.push(parsed);
+    }
+    const orgId=typeof data['orgId']==='string'&&data['orgId'].trim()?data['orgId'].trim():undefined;
+    const permissionsVersion=typeof data['permissionsVersion']==='string'?data['permissionsVersion']:undefined;
+    return {
+      installationId,
+      ...(orgId?{orgId}:{}),
+      ...(permissionsVersion?{permissionsVersion}:{}),
+      canReadCatalog:data['canReadCatalog']===true,
+      canReadVersions:data['canReadVersions']===true,
+      complete:data['complete']!==false,
+      nextCursor:typeof data['nextCursor']==='string'?data['nextCursor']:null,
+      items,
+    };
+  },
+  checkInstancePluginCompatibility:async (req,signal)=>{
+    const params=new URLSearchParams();
+    if(req.installationId)params.set('installationId',req.installationId);
+    if(req.version)params.set('version',req.version);
+    const qs=params.toString();
+    const {data,response}=await requestWithResponse<unknown>(
+      'plugins/'+encodeURIComponent(req.moduleId)+'/compatibility'+(qs?'?'+qs:''),
+      undefined,
+      undefined,
+      signal,
+    );
+    if(!isRecord(data)){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const installationId=typeof data['installationId']==='string'?data['installationId'].trim():'';
+    if(!installationId || (req.installationId && installationId!==req.installationId)){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Результат проверки относится к другой установке'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    const plugin=parseInstancePluginRecord(data['plugin'],installationId);
+    if(!plugin){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const orgId=typeof data['orgId']==='string'&&data['orgId'].trim()?data['orgId'].trim():undefined;
+    const permissionsVersion=typeof data['permissionsVersion']==='string'?data['permissionsVersion']:undefined;
+    return {
+      installationId,
+      ...(orgId?{orgId}:{}),
+      ...(permissionsVersion?{permissionsVersion}:{}),
+      plugin,
     };
   },
   post:async (d,seatGrant)=>{

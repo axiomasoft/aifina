@@ -117,6 +117,7 @@ import {
   INSTANCE_PLUGINS_FORBIDDEN_MESSAGE,
   INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE,
   INSTANCE_PLUGINS_MISSING_LINK_MESSAGE,
+  INSTANCE_PLUGINS_SOURCE_UNCONFIGURED_MESSAGE,
   InstanceAdminPluginsPanel,
   mergeInstancePlugins,
   readInstallationId,
@@ -860,7 +861,7 @@ async function loadInstancePlugins(opts:{cursor?:string;resetSelected?:boolean;r
     if(instancePluginsAbort===controller)instancePluginsAbort=null;
   }
 }
-async function checkInstancePluginCompatibility(moduleId:string){
+async function checkInstancePluginCompatibility(moduleId:string, version?:string){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
   if(!instancePluginsCanReadCatalog.value || !instancePluginsCanReadVersions.value){
     instancePluginsItems.value=[];
@@ -871,7 +872,13 @@ async function checkInstancePluginCompatibility(moduleId:string){
     return;
   }
   const existing=instancePluginsItems.value.find(i=>i.moduleId===moduleId);
+  if(existing && !existing.sourceConfirmed){
+    instancePluginsNotice.value=existing.unavailableReason||INSTANCE_PLUGINS_SOURCE_UNCONFIGURED_MESSAGE;
+    instancePluginsSupportRef.value='';
+    return;
+  }
   const reqInst=existing?.installationId||activeInstallationId.value;
+  const reqVersion=version??existing?.version;
   if(!props.api.checkInstancePluginCompatibility){
     if(existing){
       instancePluginSelected.value=existing;
@@ -891,7 +898,7 @@ async function checkInstancePluginCompatibility(moduleId:string){
       {
         installationId:reqInst,
         moduleId,
-        ...(existing?{version:existing.version}:{}),
+        ...(reqVersion?{version:reqVersion}:{}),
         ...(org?{orgId:org}:{}),
       },
       signal,
