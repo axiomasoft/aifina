@@ -134,8 +134,25 @@ export type Ack = {
   foreignReceipt?:boolean;
 };
 export type ReconcileResult =
-  | { readonly outcome:'posted'; readonly journalEntryId?:string|null; readonly cmdReceiptId?:string|null; readonly draft?:Draft }
-  | { readonly outcome:'draft'; readonly revision?:number; readonly draft?:Draft }
+  | {
+    readonly outcome:'posted';
+    readonly journalEntryId?:string|null;
+    readonly cmdReceiptId?:string|null;
+    readonly draft?:Draft;
+    readonly orgId?:string;
+    readonly subjectId?:string;
+    readonly docId?:string;
+    readonly idempotencyKey?:string;
+  }
+  | {
+    readonly outcome:'draft';
+    readonly revision?:number;
+    readonly draft?:Draft;
+    readonly orgId?:string;
+    readonly subjectId?:string;
+    readonly docId?:string;
+    readonly idempotencyKey?:string;
+  }
   | { readonly outcome:'unknown'; readonly reason:string };
 export type Item = {id:string; label:string};
 export type SupplierMatchCandidate = {
@@ -595,6 +612,7 @@ interface ParsedActionResult {
   readonly receiptId?: string | undefined;
   readonly objectId?: string | undefined;
   readonly orgId?: string | undefined;
+  readonly subjectId?: string | undefined;
   readonly attemptKey?: string | undefined;
   readonly effects?: number | undefined;
   readonly revision?: number | undefined;
@@ -614,6 +632,9 @@ function parseActionResultEnvelope(raw: unknown): ParsedActionResult | null {
   const orgId = typeof payload['orgId'] === 'string' && payload['orgId']
     ? payload['orgId']
     : undefined;
+  const subjectId = typeof payload['subjectId'] === 'string' && payload['subjectId']
+    ? payload['subjectId']
+    : undefined;
   const attemptKey = typeof payload['attemptKey'] === 'string' && payload['attemptKey']
     ? payload['attemptKey']
     : undefined;
@@ -629,6 +650,7 @@ function parseActionResultEnvelope(raw: unknown): ParsedActionResult | null {
     ...(receiptId !== undefined ? {receiptId} : {}),
     ...(objectId !== undefined ? {objectId} : {}),
     ...(orgId !== undefined ? {orgId} : {}),
+    ...(subjectId !== undefined ? {subjectId} : {}),
     ...(attemptKey !== undefined ? {attemptKey} : {}),
     ...(effects !== undefined ? {effects} : {}),
     ...(revision !== undefined ? {revision} : {}),
@@ -964,6 +986,8 @@ export const personaTransport:PersonaTransport={
             journalEntryId,
             cmdReceiptId:action.receiptId,
             ...(finalDraft?{draft:finalDraft}:{}),
+            ...(action.orgId?{orgId:action.orgId}:{}),
+            ...(action.subjectId?{subjectId:action.subjectId}:{}),
           };
         }
 
@@ -978,7 +1002,13 @@ export const personaTransport:PersonaTransport={
                 reason:`Редакция черновика изменилась (ожидалась r${expectedRevision}, получена r${draft.revision}). Проверьте документ перед повтором.`,
               };
             }
-            return {outcome:'draft',revision:draft.revision,draft};
+            return {
+              outcome:'draft',
+              revision:draft.revision,
+              draft,
+              ...(action.orgId?{orgId:action.orgId}:{}),
+              ...(action.subjectId?{subjectId:action.subjectId}:{}),
+            };
           }
           return {
             outcome:'unknown',

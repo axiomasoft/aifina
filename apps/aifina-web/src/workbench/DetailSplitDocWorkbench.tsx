@@ -1450,16 +1450,44 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(!attempt || reconcilingRef.value[docId])return;
     const sentAccessEpoch = accessEpoch;
     const org = props.orgId;
+    const currentActor = props.actorId?.trim() ?? '';
+    if((org && attempt.orgId && attempt.orgId!==org) || (currentActor && attempt.actorId && attempt.actorId!==currentActor)){
+      attemptDrafts.clear();
+      clearScopedData(true);
+      setStatuses({});
+      setErrorKind('auth');
+      setError('Контекст компании или получателя не совпадает с исходной попыткой. Повтор заблокирован.');
+      return;
+    }
     setReconciling(prev=>({...prev,[docId]:true}));
     setError('');
     try{
       const result = await defaultReconcile(attempt);
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       if(result.outcome==='posted'){
-        if(org && result.draft?.orgId && result.draft.orgId!==org){
+        if(
+          (org && ((result.orgId && result.orgId!==org) || (result.draft?.orgId && result.draft.orgId!==org)))
+          || (currentActor && result.subjectId && result.subjectId!==currentActor)
+        ){
+          attemptDrafts.clear();
           clearScopedData(true);
+          setStatuses({});
           setErrorKind('auth');
-          setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
+          setError('Получатель или компания квитанции не совпадают с текущей областью. Содержание документа скрыто.');
+          return;
+        }
+        if(result.docId && result.docId!==attempt.docId){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Квитанция относится к другому документу. Повтор заблокирован.'},
+          }));
+          return;
+        }
+        if(result.idempotencyKey && result.idempotencyKey!==attempt.idempotencyKey){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Ключ квитанции не совпадает с исходной попыткой. Повтор заблокирован.'},
+          }));
           return;
         }
         const incomingReceipt = result.cmdReceiptId ?? '';
@@ -1491,12 +1519,37 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
             state:'posted',
             cmdReceiptId,
             journalEntryId,
-            reason:'',
+            reason:result.draft ? '' : 'Квитанция восстановлена; требуется перечитывание документа',
           },
         }));
         setStatuses(s=>({...s,[docId]:['POSTED', journalEntryId].filter(Boolean).join(' ')}));
       } else if(result.outcome==='draft'){
         const serverDraft = result.draft;
+        if(
+          (org && ((result.orgId && result.orgId!==org) || (serverDraft?.orgId && serverDraft.orgId!==org)))
+          || (currentActor && result.subjectId && result.subjectId!==currentActor)
+        ){
+          attemptDrafts.clear();
+          clearScopedData(true);
+          setStatuses({});
+          setErrorKind('auth');
+          setError('Получатель или компания квитанции не совпадают с текущей областью. Содержание документа скрыто.');
+          return;
+        }
+        if(result.docId && result.docId!==attempt.docId){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Квитанция относится к другому документу. Повтор заблокирован.'},
+          }));
+          return;
+        }
+        if(result.idempotencyKey && result.idempotencyKey!==attempt.idempotencyKey){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{...attempt, state:'uncertain', reason:'Ключ квитанции не совпадает с исходной попыткой. Повтор заблокирован.'},
+          }));
+          return;
+        }
         if(serverDraft && serverDraft.revision !== attempt.revision){
           updateAttempts(prev=>({
             ...prev,
@@ -1508,29 +1561,23 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           }));
           return;
         }
-        const local = attemptDrafts.get(docId);
-        if(serverDraft){
-          if(org && serverDraft.orgId && serverDraft.orgId!==org){
-            clearScopedData(true);
-            setErrorKind('auth');
-            setError('Контекст компании не совпадает с выбранной областью. Документ не открыт.');
-            return;
-          }
-          clearAttempt(docId);
-          const restored:Draft = {...mergeDraftResources(serverDraft, local), idempotencyKey: attempt.idempotencyKey, cmdId: attempt.cmdId};
-          restoreDraftToQueue(restored);
-          setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
-        } else if(local){
-          clearAttempt(docId);
-          restoreDraftToQueue(local);
-          setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
-        } else {
+        if(!serverDraft){
+          // Never unlock editing/retry until the server document snapshot has actually been re-read.
           updateAttempts(prev=>({
             ...prev,
-            [docId]:{...attempt, state:'uncertain', reason:'Отказ подтверждён, но черновик не найден. Повтор заблокирован.'},
+            [docId]:{
+              ...attempt,
+              state:'uncertain',
+              reason:'Отказ подтверждён, но документ ещё не прочитан с сервера. Ввод и повтор заблокированы до чтения документа.',
+            },
           }));
           return;
         }
+        const local = attemptDrafts.get(docId);
+        clearAttempt(docId);
+        const restored:Draft = {...mergeDraftResources(serverDraft, local), idempotencyKey: attempt.idempotencyKey, cmdId: attempt.cmdId};
+        restoreDraftToQueue(restored);
+        setSeatNotice('Подтверждено: документ не проведён. Черновик перечитан и восстановлен с прежним ключом попытки.');
         setStatuses(s=>{const copy={...s};delete copy[docId];return copy;});
       } else {
         updateAttempts(prev=>({
@@ -1541,8 +1588,18 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }catch(e){
       if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isAccessOrSchemaError(e)){
+        attemptDrafts.clear();
         clearScopedData(true);
-        setErrorKind(isAuthProblem(e)?'auth':'other');
+        setStatuses({});
+        if(isAuthProblem(e)){
+          const reqId = e instanceof PersonaProblem ? e.requestId : '';
+          const code = e instanceof PersonaProblem && e.code ? e.code : `HTTP ${e instanceof PersonaProblem ? e.status : 403}`;
+          const ref = reqId ? ` · Код обращения: ${reqId}` : '';
+          setErrorKind('auth');
+          setError(`Доступ к компании или документу отозван (${code})${ref}. Содержание документа скрыто.`);
+          return;
+        }
+        setErrorKind('schema');
       }
       setError(String(e));
       updateAttempts(prev=>({
