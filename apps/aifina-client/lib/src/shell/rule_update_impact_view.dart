@@ -19,6 +19,7 @@ class RuleUpdateImpactView extends StatelessWidget {
     required this.onOpenJournal,
     required this.onBackToCalculation,
     this.isWideOverride,
+    this.wrapInScrollView = true,
   });
 
   final RuleUpdateImpactController controller;
@@ -27,6 +28,7 @@ class RuleUpdateImpactView extends StatelessWidget {
   final VoidCallback onOpenJournal;
   final VoidCallback onBackToCalculation;
   final bool? isWideOverride;
+  final bool wrapInScrollView;
 
   @override
   Widget build(BuildContext context) {
@@ -43,8 +45,8 @@ class RuleUpdateImpactView extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: SingleChildScrollView(
-        child: Column(
+      child: () {
+        final body = Column(
           key: const ValueKey('rule_update_impact_view'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,
@@ -71,8 +73,9 @@ class RuleUpdateImpactView extends StatelessWidget {
             else
               _previewCard(),
           ],
-        ),
-      ),
+        );
+        return wrapInScrollView ? SingleChildScrollView(child: body) : body;
+      }(),
     );
   }
 

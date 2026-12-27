@@ -81,6 +81,9 @@ import 'month_close_decision_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
 import 'primary_parties_view.dart';
+import 'rule_update_impact_controller.dart';
+import 'rule_update_impact_http_source.dart';
+import 'rule_update_impact_view.dart';
 import 'tax_return_export_controller.dart';
 import 'tax_return_export_http_source.dart';
 import 'tax_return_export_view.dart';
@@ -580,6 +583,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.monthCloseCanRunOverride,
     this.taxReturnExportSource,
     this.taxArchiveDocumentId,
+    this.ruleUpdateImpactSource,
+    this.ruleUpdatePackCode = '',
+    this.ruleUpdatePreviewFilters,
+    this.ruleUpdateSignedBundle,
     this.bankStatementsSource,
     this.bankFilePicker,
     this.onBankRequestAccess,
@@ -689,6 +696,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool? monthCloseCanRunOverride;
   final TaxReturnExportDataSource? taxReturnExportSource;
   final String? taxArchiveDocumentId;
+  final RuleUpdateImpactDataSource? ruleUpdateImpactSource;
+  final String ruleUpdatePackCode;
+  final PersonaJson? ruleUpdatePreviewFilters;
+  final PersonaJson? ruleUpdateSignedBundle;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
@@ -825,6 +836,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       MonthCloseDecisionController();
   final TaxReturnExportController _taxReturnExportController =
       TaxReturnExportController();
+  final RuleUpdateImpactController _ruleUpdateController =
+      RuleUpdateImpactController();
+  RuleUpdateImpactDataSource? _derivedRuleUpdateSource;
+  PersonaTransport? _derivedRuleUpdateApi;
+  bool _ruleUpdatesOpen = false;
+  int _ruleUpdateSeq = 0;
+  FocusNode? _ruleUpdateOriginFocus;
   final PrimaryPartiesController _partiesController =
       PrimaryPartiesController();
   final TextEditingController _partiesNameController = TextEditingController();
@@ -1662,6 +1680,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _orgSettingsActionFocus.dispose();
     _orgSettingsLoadMoreFocus.dispose();
     _orgSettingsController.dispose();
+    _ruleUpdateController.dispose();
     for (final node in _instancePluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -2761,6 +2780,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _taxReturnFilterController.clear();
+    _clearRuleUpdateAttempts();
+    _ruleUpdatesOpen = false;
+    _ruleUpdateOriginFocus = null;
+    _ruleUpdateController.setScope(
+      orgId: widget.orgId ?? '',
+      role: '',
+      canManageRegcontent: false,
+    );
+    _ruleUpdateController.clearOnRevocation();
     _holdingConsolidationController.clearOnRevocation();
     _ocrReviewController.resetForScope(
       orgId: widget.orgId ?? '',
@@ -2911,6 +2939,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _edoHistoryController.clearOnRevocation();
     _clearTaxReturnAttempts();
     _taxReturnExportController.clearOnRevocation();
+    _clearRuleUpdateAttempts();
+    _ruleUpdatesOpen = false;
+    _ruleUpdateController.clearOnRevocation(
+      message: 'Контекст компании не совпадает с выбранной областью',
+    );
     _clearContext(preserveReceipt: false);
     _protectedViewLocked = true;
     contextMismatch = true;
@@ -2941,6 +2974,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           section == 'close' &&
           _monthCloseController.drilldownStatus != McDrilldownStatus.none) {
         _closeMonthCloseDrilldown();
+      } else if (_ruleUpdatesOpen && !_isProtectedViewClosed) {
+        final isWide =
+            (MediaQuery.maybeSizeOf(context)?.width ?? _kWideBreakpointPx) >= _kWideBreakpointPx;
+        if (!isWide && _ruleUpdateController.showJournal) {
+          _ruleUpdateController.closeJournalView();
+        } else {
+          _closeRuleUpdates();
+        }
       } else if (_isTaxReturnVisibleSection &&
           _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none) {
         _backFromTaxReturnDetail();
@@ -2999,6 +3040,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     if (panel.isNotEmpty && FocusManager.instance.primaryFocus?.debugLabel == 'SelectableRegion') {
       _closeTopPanel();
+      return true;
+    }
+    if (!menuOpen && panel.isEmpty && _ruleUpdatesOpen && !_isProtectedViewClosed) {
+      final isWide =
+          (MediaQuery.maybeSizeOf(context)?.width ?? _kWideBreakpointPx) >= _kWideBreakpointPx;
+      if (!isWide && _ruleUpdateController.showJournal) {
+        _ruleUpdateController.closeJournalView();
+      } else {
+        _closeRuleUpdates();
+      }
       return true;
     }
     return false;
@@ -4750,6 +4801,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
         supportRef: ref,
       );
+      _clearRuleUpdateAttempts();
+      _ruleUpdatesOpen = false;
+      _ruleUpdateController.clearOnRevocation(
+        code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
+        message: msg,
+      );
       _savedTargetController.clearOnRevocation();
       _supportCodeController.clearOnCollapseOrRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
@@ -5033,6 +5090,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       _showAllowedWorkspaces = false;
       active = targetRole;
+      _syncRuleUpdateScope();
       _deferralController.syncScope(
         nextOrgId: widget.orgId ?? '',
         nextRole: active,
@@ -5481,6 +5539,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           key: const ValueKey('shell_back_to_search_btn'),
           onPressed: _returnToGlobalPalette,
           child: const Text('Назад к поиску', softWrap: true),
+        ),
+      if (active.isNotEmpty && !account && !_isProtectedViewClosed && _canSeeRuleUpdatesAction)
+        AfButton(
+          key: const ValueKey('shell_rule_updates_toggle'),
+          primary: _ruleUpdatesOpen,
+          onPressed: _toggleRuleUpdates,
+          child: const Text('Обновления правил → Влияние', softWrap: true),
         ),
       if (active.isNotEmpty && !account && !_isProtectedViewClosed)
         AfButton(
@@ -9168,6 +9233,122 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
+  bool get _canSeeRuleUpdatesAction =>
+      widget.ruleUpdateImpactSource != null ||
+      active == 'chief_accountant' ||
+      active == 'org_admin' ||
+      active == 'owner' ||
+      active == 'instance_admin';
+
+  RuleUpdateImpactDataSource get _effectiveRuleUpdateSource {
+    if (widget.ruleUpdateImpactSource != null) return widget.ruleUpdateImpactSource!;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedRuleUpdateApi, api)) {
+        _derivedRuleUpdateApi = api;
+        _derivedRuleUpdateSource = HttpRuleUpdateImpactDataSource(
+          api,
+          previewFilters: widget.ruleUpdatePreviewFilters,
+          signedBundlePayload: widget.ruleUpdateSignedBundle,
+        );
+      }
+      return _derivedRuleUpdateSource!;
+    }
+    return const LocalUnsupportedRuleUpdateImpactDataSource();
+  }
+
+  void _clearRuleUpdateAttempts() {
+    final derived = _derivedRuleUpdateSource;
+    if (derived is HttpRuleUpdateImpactDataSource) {
+      derived.clearAttempts();
+    }
+    final injected = widget.ruleUpdateImpactSource;
+    if (injected is HttpRuleUpdateImpactDataSource) {
+      injected.clearAttempts();
+    }
+  }
+
+  String get _effectiveRuleUpdatePackCode {
+    if (widget.ruleUpdatePackCode.trim().isNotEmpty) return widget.ruleUpdatePackCode.trim();
+    final filterCode = widget.ruleUpdatePreviewFilters?['packCode'];
+    return filterCode is String ? filterCode.trim() : '';
+  }
+
+  void _syncRuleUpdateScope() {
+    _ruleUpdateController.setScope(
+      orgId: widget.orgId ?? '',
+      role: active,
+      // Only `org_admin` holds `tax.regcontent.manage` (crates/aifina-authz/src/persona_masks.rs).
+      canManageRegcontent: active == 'org_admin',
+      originReturnId: _taxReturnExportController.selectedReturnId,
+    );
+  }
+
+  void _toggleRuleUpdates() {
+    if (_ruleUpdatesOpen) {
+      _closeRuleUpdates();
+      return;
+    }
+    _ruleUpdateOriginFocus = FocusManager.instance.primaryFocus;
+    _syncRuleUpdateScope();
+    setState(() => _ruleUpdatesOpen = true);
+    if (_ruleUpdateController.preview == null && _effectiveRuleUpdatePackCode.isNotEmpty) {
+      unawaited(
+        _ruleUpdateController.loadPreview(
+          _effectiveRuleUpdateSource,
+          _effectiveRuleUpdatePackCode,
+        ),
+      );
+    } else if (_effectiveRuleUpdateSource is LocalUnsupportedRuleUpdateImpactDataSource) {
+      unawaited(
+        _ruleUpdateController.loadPreview(
+          _effectiveRuleUpdateSource,
+          _effectiveRuleUpdatePackCode,
+        ),
+      );
+    }
+  }
+
+  void _closeRuleUpdates() {
+    final origin = _ruleUpdateOriginFocus;
+    _ruleUpdateOriginFocus = null;
+    setState(() => _ruleUpdatesOpen = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _restoreFocusNode(origin, fallback: contentFocus);
+    });
+  }
+
+  Widget _ruleUpdateImpactView({required bool isWide}) {
+    final source = _effectiveRuleUpdateSource;
+    return ListenableBuilder(
+      listenable: _ruleUpdateController,
+      builder: (_, _) => RuleUpdateImpactView(
+        controller: _ruleUpdateController,
+        isWideOverride: isWide,
+        wrapInScrollView: isWide,
+        onRefreshPreview: () {
+          _syncRuleUpdateScope();
+          unawaited(
+            _ruleUpdateController.loadPreview(source, _effectiveRuleUpdatePackCode),
+          );
+        },
+        onInstall: () {
+          _syncRuleUpdateScope();
+          final attemptKey =
+              'ru-${_ruleUpdateController.preview?.packCode ?? 'pack'}-${++_ruleUpdateSeq}';
+          unawaited(_ruleUpdateController.applySelected(source, attemptKey: attemptKey));
+        },
+        onOpenJournal: () {
+          _syncRuleUpdateScope();
+          _ruleUpdateController.openJournalView();
+          unawaited(_ruleUpdateController.loadJournal(source));
+        },
+        onBackToCalculation: _closeRuleUpdates,
+      ),
+    );
+  }
+
   bool _isTaxReturnSection(String name) => name == 'taxes' || name == 'reports';
 
   bool get _isTaxReturnVisibleSection =>
@@ -9350,6 +9531,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     return IndexedStack(
     index: account
         ? 0
+        : (_ruleUpdatesOpen && !_isProtectedViewClosed)
+        ? 4
         : active == 'owner'
         ? 1
         : active == 'chief_accountant' &&
@@ -9605,6 +9788,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         )
       else
         const SizedBox(),
+      if (_ruleUpdatesOpen && !account && !_isProtectedViewClosed)
+        _ruleUpdateImpactView(isWide: wrapOwnerScroll)
+      else
+        const SizedBox.shrink(),
     ],
   );
   }
@@ -10089,6 +10276,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     (_monthCloseTab != McSectionTab.readiness ||
                         _monthCloseController.drilldownStatus != McDrilldownStatus.none) &&
                     !_isProtectedViewClosed) ||
+                (_ruleUpdatesOpen && !_isProtectedViewClosed) ||
                 (_isTaxReturnVisibleSection &&
                     _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none &&
                     !_isProtectedViewClosed) ||
@@ -10185,6 +10373,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
                     !_isProtectedViewClosed) {
                   _closeMonthCloseDrilldown();
+                } else if (_ruleUpdatesOpen && !_isProtectedViewClosed) {
+                  final isWide =
+                      (MediaQuery.maybeSizeOf(context)?.width ?? _kWideBreakpointPx) >=
+                      _kWideBreakpointPx;
+                  if (!isWide && _ruleUpdateController.showJournal) {
+                    _ruleUpdateController.closeJournalView();
+                  } else {
+                    _closeRuleUpdates();
+                  }
                 } else if (_isTaxReturnVisibleSection &&
                     _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none &&
                     !_isProtectedViewClosed) {
