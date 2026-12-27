@@ -53,12 +53,16 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_partner_handover (
     direct_axlic_id         TEXT COLLATE "C",
     direct_axlic_jcs        TEXT COLLATE "C",
     idempotency_key         TEXT COLLATE "C" NOT NULL,
+    intent                  TEXT COLLATE "C" NOT NULL DEFAULT 'TERMINATE_PARTNER_HANDOVER',
     status                  TEXT COLLATE "C" NOT NULL DEFAULT 'INITIATED'
         CHECK (status IN ('INITIATED', 'COMPLETED')),
     created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
     completed_at            TIMESTAMPTZ,
     UNIQUE (org_id, idempotency_key)
 );
+
+ALTER TABLE aifina_cp.cp_partner_handover
+    ADD COLUMN IF NOT EXISTS intent TEXT COLLATE "C" NOT NULL DEFAULT 'TERMINATE_PARTNER_HANDOVER';
 
 CREATE INDEX IF NOT EXISTS cp_partner_handover_org_idx
     ON aifina_cp.cp_partner_handover (org_id, created_at DESC);
@@ -261,16 +265,27 @@ REVOKE ALL ON FUNCTION aifina_cp.cp_revoke_partner_staff_instant(TEXT, TEXT, TEX
 GRANT EXECUTE ON FUNCTION aifina_cp.cp_revoke_partner_staff_instant(TEXT, TEXT, TEXT, TEXT, TEXT) TO aifina_cp_runtime;
 
 -- Atomically initiates 1-click Client Handover in CP (Owner/CEO non-blocking disconnect):
--- verifies cp_tenant_account.owner_identity_id = p_actor_id AND server-side EGRUL EIO record,
--- serializes on cp_partner_client_grant, revokes ACTIVE grant, increments engagement_epoch,
--- deactivates pool assignments, records durable cp_partner_handover + MCHD_REVOKE_PENDING +
--- cp_partner_handover_outbox, and emits post-commit pg_notify across all replicas.
+-- serializes on cp_tenant_placement(org_id) FOR UPDATE, verifies owner_identity_id = p_actor_id
+-- AND server-side EGRUL EIO record, matches idempotent replay strictly by (org_id, idempotency_key)
+-- with owner/firm/grant/epoch/intent verification, rejects fresh keys without an ACTIVE grant
+-- (never returning historical handovers for another key), locks ACTIVE cp_partner_client_grant
+-- FOR UPDATE, checks expected firm/grant/epoch under lock, revokes ACTIVE grant, increments
+-- engagement_epoch, deactivates pool assignments for that org+firm, records durable
+-- cp_partner_handover + MCHD_REVOKE_PENDING + 3 cp_partner_handover_outbox tasks, and emits
+-- post-commit pg_notify across all replicas.
+DROP FUNCTION IF EXISTS aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT);
+
 CREATE OR REPLACE FUNCTION aifina_cp.cp_initiate_client_handover(
-    p_handover_id     TEXT,
-    p_org_id          TEXT,
-    p_actor_id        TEXT,
-    p_mchd_task_id    TEXT,
-    p_idempotency_key TEXT
+    p_handover_id               TEXT,
+    p_org_id                    TEXT,
+    p_actor_id                  TEXT,
+    p_mchd_task_id              TEXT,
+    p_idempotency_key           TEXT,
+    p_expected_partner_firm_id  TEXT DEFAULT NULL,
+    p_expected_grant_id         TEXT DEFAULT NULL,
+    p_expected_engagement_epoch BIGINT DEFAULT NULL,
+    p_intent                    TEXT DEFAULT NULL
 )
 RETURNS TABLE (
     out_handover_id          TEXT,
@@ -285,7 +300,8 @@ RETURNS TABLE (
     out_pod_revoked          BOOLEAN,
     out_kek_rewrapped        BOOLEAN,
     out_direct_axlic_id      TEXT,
-    out_status               TEXT
+    out_status               TEXT,
+    out_is_replay            BOOLEAN
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -296,12 +312,21 @@ DECLARE
     v_existing   aifina_cp.cp_partner_handover%ROWTYPE;
     v_grant      aifina_cp.cp_partner_client_grant%ROWTYPE;
     v_new_ep     BIGINT;
+    v_intent     TEXT;
 BEGIN
+    IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
+        RAISE EXCEPTION 'ERR_CP_HANDOVER_INVALID_KEY: idempotency_key must be non-empty'
+            USING ERRCODE = '22023';
+    END IF;
+
+    v_intent := COALESCE(NULLIF(btrim(p_intent), ''), 'TERMINATE_PARTNER_HANDOVER');
+
     SELECT a.owner_identity_id
     INTO v_owner_id
     FROM aifina_cp.cp_tenant_placement p
     JOIN aifina_cp.cp_tenant_account a ON a.id = p.tenant_account_id
-    WHERE p.org_id = p_org_id;
+    WHERE p.org_id = p_org_id
+    FOR UPDATE OF p;
 
     IF NOT FOUND OR v_owner_id <> p_actor_id THEN
         RAISE EXCEPTION 'ERR_CP_HANDOVER_FORBIDDEN: actor % is not owner of org %',
@@ -325,14 +350,48 @@ BEGIN
     FOR UPDATE;
 
     IF FOUND THEN
+        IF v_existing.initiated_by_actor_id <> p_actor_id THEN
+            RAISE EXCEPTION 'ERR_CP_HANDOVER_IDEMPOTENCY_CONFLICT: key % for org % belongs to another actor',
+                p_idempotency_key, p_org_id USING ERRCODE = '23505';
+        END IF;
+        IF p_expected_partner_firm_id IS NOT NULL
+           AND v_existing.partner_firm_id <> p_expected_partner_firm_id THEN
+            RAISE EXCEPTION 'ERR_CP_HANDOVER_IDEMPOTENCY_CONFLICT: key % bound to partner %, not %',
+                p_idempotency_key, v_existing.partner_firm_id, p_expected_partner_firm_id
+                USING ERRCODE = '23505';
+        END IF;
+        IF p_expected_grant_id IS NOT NULL
+           AND v_existing.revoked_grant_id <> p_expected_grant_id THEN
+            RAISE EXCEPTION 'ERR_CP_HANDOVER_IDEMPOTENCY_CONFLICT: key % bound to grant %, not %',
+                p_idempotency_key, v_existing.revoked_grant_id, p_expected_grant_id
+                USING ERRCODE = '23505';
+        END IF;
+        IF p_expected_engagement_epoch IS NOT NULL
+           AND v_existing.old_engagement_epoch <> p_expected_engagement_epoch THEN
+            RAISE EXCEPTION 'ERR_CP_HANDOVER_IDEMPOTENCY_CONFLICT: key % bound to epoch %, not %',
+                p_idempotency_key, v_existing.old_engagement_epoch, p_expected_engagement_epoch
+                USING ERRCODE = '23505';
+        END IF;
+        IF p_intent IS NOT NULL AND v_existing.intent <> v_intent THEN
+            RAISE EXCEPTION 'ERR_CP_HANDOVER_IDEMPOTENCY_CONFLICT: key % bound to intent %, not %',
+                p_idempotency_key, v_existing.intent, v_intent
+                USING ERRCODE = '23505';
+        END IF;
+
         RETURN QUERY SELECT
             v_existing.handover_id, v_existing.org_id, v_existing.tenant_account_id,
             v_existing.partner_firm_id, v_existing.revoked_grant_id,
             v_existing.old_engagement_epoch, v_existing.new_engagement_epoch,
             v_existing.mchd_revoke_task_id, v_existing.mchd_task_status,
             v_existing.pod_revoked, v_existing.kek_rewrapped,
-            v_existing.direct_axlic_id, v_existing.status;
+            v_existing.direct_axlic_id, v_existing.status,
+            TRUE;
         RETURN;
+    END IF;
+
+    IF v_intent <> 'TERMINATE_PARTNER_HANDOVER' THEN
+        RAISE EXCEPTION 'ERR_CP_HANDOVER_INVALID_INTENT: unsupported handover intent %',
+            v_intent USING ERRCODE = '22023';
     END IF;
 
     SELECT * INTO v_grant
@@ -341,23 +400,24 @@ BEGIN
     FOR UPDATE;
 
     IF NOT FOUND THEN
-        SELECT * INTO v_existing
-        FROM aifina_cp.cp_partner_handover
-        WHERE org_id = p_org_id
-        ORDER BY created_at DESC
-        LIMIT 1;
-        IF FOUND THEN
-            RETURN QUERY SELECT
-                v_existing.handover_id, v_existing.org_id, v_existing.tenant_account_id,
-                v_existing.partner_firm_id, v_existing.revoked_grant_id,
-                v_existing.old_engagement_epoch, v_existing.new_engagement_epoch,
-                v_existing.mchd_revoke_task_id, v_existing.mchd_task_status,
-                v_existing.pod_revoked, v_existing.kek_rewrapped,
-                v_existing.direct_axlic_id, v_existing.status;
-            RETURN;
-        END IF;
-        RAISE EXCEPTION 'ERR_CP_NO_ACTIVE_PARTNER_GRANT: org % has no ACTIVE partner grant',
-            p_org_id USING ERRCODE = 'P0002';
+        RAISE EXCEPTION 'ERR_CP_NO_ACTIVE_PARTNER_GRANT: org % has no ACTIVE partner grant for key %',
+            p_org_id, p_idempotency_key USING ERRCODE = 'P0002';
+    END IF;
+
+    IF p_expected_partner_firm_id IS NOT NULL
+       AND v_grant.partner_firm_id <> p_expected_partner_firm_id THEN
+        RAISE EXCEPTION 'ERR_CP_HANDOVER_STALE_BINDING: active partner is %, expected %',
+            v_grant.partner_firm_id, p_expected_partner_firm_id USING ERRCODE = '40001';
+    END IF;
+    IF p_expected_grant_id IS NOT NULL
+       AND v_grant.id <> p_expected_grant_id THEN
+        RAISE EXCEPTION 'ERR_CP_HANDOVER_STALE_BINDING: active grant is %, expected %',
+            v_grant.id, p_expected_grant_id USING ERRCODE = '40001';
+    END IF;
+    IF p_expected_engagement_epoch IS NOT NULL
+       AND v_grant.engagement_epoch <> p_expected_engagement_epoch THEN
+        RAISE EXCEPTION 'ERR_CP_HANDOVER_STALE_BINDING: active engagement_epoch is %, expected %',
+            v_grant.engagement_epoch, p_expected_engagement_epoch USING ERRCODE = '40001';
     END IF;
 
     v_new_ep := v_grant.engagement_epoch + 1;
@@ -379,11 +439,11 @@ BEGIN
     INSERT INTO aifina_cp.cp_partner_handover (
         handover_id, org_id, tenant_account_id, partner_firm_id, revoked_grant_id,
         old_engagement_epoch, new_engagement_epoch, initiated_by_actor_id,
-        mchd_revoke_task_id, mchd_task_status, idempotency_key, status
+        mchd_revoke_task_id, mchd_task_status, idempotency_key, intent, status
     ) VALUES (
         p_handover_id, p_org_id, v_grant.tenant_account_id, v_grant.partner_firm_id, v_grant.id,
         v_grant.engagement_epoch, v_new_ep, p_actor_id,
-        p_mchd_task_id, 'MCHD_REVOKE_PENDING', p_idempotency_key, 'INITIATED'
+        p_mchd_task_id, 'MCHD_REVOKE_PENDING', p_idempotency_key, v_intent, 'INITIATED'
     );
 
     INSERT INTO aifina_cp.cp_partner_handover_outbox (
@@ -407,10 +467,11 @@ BEGIN
     RETURN QUERY SELECT
         p_handover_id, p_org_id, v_grant.tenant_account_id, v_grant.partner_firm_id, v_grant.id,
         v_grant.engagement_epoch, v_new_ep, p_mchd_task_id, 'MCHD_REVOKE_PENDING'::TEXT,
-        FALSE, FALSE, NULL::TEXT, 'INITIATED'::TEXT;
+        FALSE, FALSE, NULL::TEXT, 'INITIATED'::TEXT,
+        FALSE;
 END;
 $$;
 
-ALTER FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT) OWNER TO aifina_cp_owner;
-REVOKE ALL ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT) TO aifina_cp_runtime;
+ALTER FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) OWNER TO aifina_cp_owner;
+REVOKE ALL ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) TO aifina_cp_runtime;

@@ -15,6 +15,69 @@ use sqlx::{PgPool, Row};
 use crate::placement_router::PlacementRouter;
 use crate::tenant_tx::{TenantPrologueCtx, begin_write_tx};
 
+#[cfg(test)]
+#[path = "handover_tests.rs"]
+mod tests;
+
+/// Expected engagement binding and intent verified atomically under CP row lock.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandoverIntentBinding {
+    /// Expected active partner firm identifier (`cp_partner_client_grant.partner_firm_id`).
+    pub expected_partner_firm_id: Option<String>,
+    /// Expected active partner grant identifier (`cp_partner_client_grant.id`).
+    pub expected_grant_id: Option<String>,
+    /// Expected active engagement epoch (`cp_partner_client_grant.engagement_epoch`).
+    pub expected_engagement_epoch: Option<i64>,
+    /// Explicit handover intent (`"TERMINATE_PARTNER_HANDOVER"`).
+    pub intent: Option<String>,
+}
+
+/// Outcome of an atomic Control Plane handover initiation, distinguishing a fresh
+/// transition from an idempotent replay of an already-committed handover record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoverInitiationOutcome {
+    /// Durable Control Plane handover record.
+    pub record: DurableHandoverRecord,
+    /// `true` when CP returned the existing record for `(org_id, idempotency_key)`.
+    pub is_idempotent_replay: bool,
+}
+
+/// Persisted Control Plane handover outbox step for recovery inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoverOutboxStep {
+    /// Step name (`POD_REVOKE`, `KEK_REWRAP`, `DIRECT_AXLIC_ISSUE`).
+    pub step_name: String,
+    /// Step status (`PENDING` or `COMPLETED`).
+    pub status: String,
+    /// New engagement epoch bound to this outbox task.
+    pub new_engagement_epoch: i64,
+}
+
+tokio::task_local! {
+    static HANDOVER_INTENT_BINDING: HandoverIntentBinding;
+}
+
+/// Scopes a [`HandoverIntentBinding`] for the duration of `fut` so `PartnerHandoverRepository::initiate_cp_handover`
+/// enforces expected firm/grant/epoch/intent atomically inside `cp_initiate_client_handover`.
+pub async fn with_handover_binding<F, T>(binding: HandoverIntentBinding, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    HANDOVER_INTENT_BINDING.scope(binding, fut).await
+}
+
+/// Maps PostgreSQL SQLSTATE errors from `cp_initiate_client_handover` to domain [`PartnerError`].
+#[must_use]
+pub(crate) fn map_cp_handover_sqlstate(code: Option<&str>, message: &str) -> PartnerError {
+    match code {
+        Some("42501" | "22023") => PartnerError::HandoverRejected(message.to_owned()),
+        Some("23505" | "40001" | "P0002") => {
+            PartnerError::StaleEngagementConflict(message.to_owned())
+        }
+        _ => PartnerError::Backend(format!("cp_initiate_client_handover failed: {message}")),
+    }
+}
+
 /// Server-observed active partner engagement row from `aifina_cp.cp_partner_client_grant`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivePartnerEngagement {
@@ -93,49 +156,53 @@ impl PgPartnerHandoverRepository {
         .map_err(|e| PartnerError::Backend(format!("verify_owner_and_eio failed: {e}")))?;
         Ok(verified)
     }
-}
 
-impl PartnerHandoverRepository for PgPartnerHandoverRepository {
-    fn initiate_cp_handover<'a>(
-        &'a self,
-        req: &'a HandoverRequest,
-    ) -> BoxFuture<'a, Result<DurableHandoverRecord, PartnerError>> {
-        Box::pin(async move {
-            let handover_id = aifina_core::PrefixedUlid::generate("hnd")
-                .map_err(|e| PartnerError::Backend(format!("ULID failed: {e}")))?
-                .as_str()
-                .to_owned();
-            let mchd_task_id = aifina_core::PrefixedUlid::generate("tsk")
-                .map_err(|e| PartnerError::Backend(format!("ULID failed: {e}")))?
-                .as_str()
-                .to_owned();
+    /// Atomically initiates or replays a Control Plane client handover with explicit
+    /// expected engagement binding (`partner_firm_id`, `grant_id`, `engagement_epoch`, `intent`)
+    /// verified under the org's `cp_tenant_placement` row lock.
+    pub async fn initiate_cp_handover_bound(
+        &self,
+        req: &HandoverRequest,
+        binding: &HandoverIntentBinding,
+    ) -> Result<HandoverInitiationOutcome, PartnerError> {
+        let handover_id = aifina_core::PrefixedUlid::generate("hnd")
+            .map_err(|e| PartnerError::Backend(format!("ULID failed: {e}")))?
+            .as_str()
+            .to_owned();
+        let mchd_task_id = aifina_core::PrefixedUlid::generate("tsk")
+            .map_err(|e| PartnerError::Backend(format!("ULID failed: {e}")))?
+            .as_str()
+            .to_owned();
 
-            let row = sqlx::query(
-                "SELECT out_handover_id, out_org_id, out_tenant_account_id,
-                        out_partner_firm_id, out_revoked_grant_id,
-                        out_old_engagement_epoch, out_new_engagement_epoch,
-                        out_mchd_revoke_task_id, out_mchd_task_status,
-                        out_pod_revoked, out_kek_rewrapped,
-                        out_direct_axlic_id, out_status
-                 FROM aifina_cp.cp_initiate_client_handover($1, $2, $3, $4, $5)",
-            )
-            .bind(&handover_id)
-            .bind(&req.org_id)
-            .bind(&req.actor_id)
-            .bind(&mchd_task_id)
-            .bind(&req.idempotency_key)
-            .fetch_one(&self.cp_pool)
-            .await
-            .map_err(|e| {
-                if let sqlx::Error::Database(ref db_err) = e
-                    && db_err.code().as_deref() == Some("42501")
-                {
-                    return PartnerError::HandoverRejected(db_err.message().to_owned());
-                }
-                PartnerError::Backend(format!("cp_initiate_client_handover failed: {e}"))
-            })?;
+        let row = sqlx::query(
+            "SELECT out_handover_id, out_org_id, out_tenant_account_id,
+                    out_partner_firm_id, out_revoked_grant_id,
+                    out_old_engagement_epoch, out_new_engagement_epoch,
+                    out_mchd_revoke_task_id, out_mchd_task_status,
+                    out_pod_revoked, out_kek_rewrapped,
+                    out_direct_axlic_id, out_status, out_is_replay
+             FROM aifina_cp.cp_initiate_client_handover($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(&handover_id)
+        .bind(&req.org_id)
+        .bind(&req.actor_id)
+        .bind(&mchd_task_id)
+        .bind(&req.idempotency_key)
+        .bind(&binding.expected_partner_firm_id)
+        .bind(&binding.expected_grant_id)
+        .bind(binding.expected_engagement_epoch)
+        .bind(&binding.intent)
+        .fetch_one(&self.cp_pool)
+        .await
+        .map_err(|e| {
+            if let sqlx::Error::Database(ref db_err) = e {
+                return map_cp_handover_sqlstate(db_err.code().as_deref(), db_err.message());
+            }
+            PartnerError::Backend(format!("cp_initiate_client_handover failed: {e}"))
+        })?;
 
-            Ok(DurableHandoverRecord {
+        Ok(HandoverInitiationOutcome {
+            record: DurableHandoverRecord {
                 handover_id: row.get("out_handover_id"),
                 org_id: row.get("out_org_id"),
                 tenant_account_id: row.get("out_tenant_account_id"),
@@ -149,7 +216,87 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
                 kek_rewrapped: row.get("out_kek_rewrapped"),
                 direct_axlic_id: row.get("out_direct_axlic_id"),
                 status: row.get("out_status"),
+            },
+            is_idempotent_replay: row.get("out_is_replay"),
+        })
+    }
+
+    /// Reads an already-committed Control Plane handover record by exact `(org_id, idempotency_key)`
+    /// for failure recovery without mutating state.
+    pub async fn read_handover_by_key(
+        &self,
+        org_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<DurableHandoverRecord>, PartnerError> {
+        let row = sqlx::query(
+            "SELECT handover_id, org_id, tenant_account_id, partner_firm_id, revoked_grant_id,
+                    old_engagement_epoch, new_engagement_epoch, mchd_revoke_task_id,
+                    mchd_task_status, pod_revoked, kek_rewrapped, direct_axlic_id, status
+             FROM aifina_cp.cp_partner_handover
+             WHERE org_id = $1 AND idempotency_key = $2",
+        )
+        .bind(org_id)
+        .bind(idempotency_key)
+        .fetch_optional(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("read_handover_by_key failed: {e}")))?;
+
+        Ok(row.map(|r| DurableHandoverRecord {
+            handover_id: r.get("handover_id"),
+            org_id: r.get("org_id"),
+            tenant_account_id: r.get("tenant_account_id"),
+            partner_firm_id: r.get("partner_firm_id"),
+            revoked_grant_id: r.get("revoked_grant_id"),
+            old_engagement_epoch: r.get("old_engagement_epoch"),
+            new_engagement_epoch: r.get("new_engagement_epoch"),
+            mchd_revoke_task_id: r.get("mchd_revoke_task_id"),
+            mchd_task_status: r.get("mchd_task_status"),
+            pod_revoked: r.get("pod_revoked"),
+            kek_rewrapped: r.get("kek_rewrapped"),
+            direct_axlic_id: r.get("direct_axlic_id"),
+            status: r.get("status"),
+        }))
+    }
+
+    /// Lists persisted outbox tasks for a committed handover in deterministic step order.
+    pub async fn read_handover_outbox_steps(
+        &self,
+        handover_id: &str,
+    ) -> Result<Vec<HandoverOutboxStep>, PartnerError> {
+        let rows = sqlx::query(
+            "SELECT step_name, status, new_engagement_epoch
+             FROM aifina_cp.cp_partner_handover_outbox
+             WHERE handover_id = $1
+             ORDER BY step_name ASC",
+        )
+        .bind(handover_id)
+        .fetch_all(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("read_handover_outbox_steps failed: {e}")))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| HandoverOutboxStep {
+                step_name: r.get("step_name"),
+                status: r.get("status"),
+                new_engagement_epoch: r.get("new_engagement_epoch"),
             })
+            .collect())
+    }
+}
+
+impl PartnerHandoverRepository for PgPartnerHandoverRepository {
+    fn initiate_cp_handover<'a>(
+        &'a self,
+        req: &'a HandoverRequest,
+    ) -> BoxFuture<'a, Result<DurableHandoverRecord, PartnerError>> {
+        let binding = HANDOVER_INTENT_BINDING
+            .try_with(Clone::clone)
+            .unwrap_or_default();
+        Box::pin(async move {
+            self.initiate_cp_handover_bound(req, &binding)
+                .await
+                .map(|outcome| outcome.record)
         })
     }
 

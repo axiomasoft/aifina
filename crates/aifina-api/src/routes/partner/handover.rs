@@ -370,7 +370,17 @@ async fn handle_client_handover(
         idempotency_key: idemp_key.clone(),
         now_secs,
     };
-    match saga.execute(&req).await {
+    let binding = aifina_store_pg::HandoverIntentBinding {
+        expected_partner_firm_id: confirmation.expected_partner_firm_id,
+        expected_grant_id: confirmation.expected_grant_id,
+        expected_engagement_epoch: confirmation.expected_engagement_epoch,
+        intent: Some(
+            confirmation
+                .intent
+                .unwrap_or_else(|| HANDOVER_INTENT.to_owned()),
+        ),
+    };
+    match aifina_store_pg::with_handover_binding(binding, saga.execute(&req)).await {
         Ok(res) => {
             let now_ms = jiff::Timestamp::now().as_millisecond();
             state.partner_epoch_cache.apply_handover(
