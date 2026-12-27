@@ -19,6 +19,7 @@ class MonthCloseDecisionView extends StatelessWidget {
     required this.onRecordD1,
     required this.onRetryD1,
     required this.onPostByD1,
+    required this.onRetryPost,
     required this.onRecalculateC2,
     required this.onRetryC2,
     required this.onReconcileStep,
@@ -32,6 +33,7 @@ class MonthCloseDecisionView extends StatelessWidget {
   final VoidCallback onRecordD1;
   final VoidCallback onRetryD1;
   final VoidCallback onPostByD1;
+  final VoidCallback onRetryPost;
   final VoidCallback onRecalculateC2;
   final VoidCallback onRetryC2;
   final ValueChanged<McStepKind> onReconcileStep;
@@ -215,6 +217,13 @@ class MonthCloseDecisionView extends StatelessWidget {
             key: const ValueKey('mc_retry_d1_btn'),
             onPressed: onRetryD1,
             child: const Text('Повторить D1'),
+          ),
+        if (attempt.status == McStepStatus.unknownOutcome &&
+            attempt.step == McStepKind.postPart)
+          AfButton(
+            key: const ValueKey('mc_retry_p1_btn'),
+            onPressed: onRetryPost,
+            child: const Text('Повторить P1'),
           ),
         if (attempt.status == McStepStatus.unknownOutcome &&
             attempt.step == McStepKind.recloseC2)

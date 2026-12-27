@@ -125,7 +125,12 @@ final class _FakeDecisionSource implements MonthCloseDecisionDataSource {
   final List<String> d1Keys = <String>[];
   final List<String> postKeys = <String>[];
   final List<String> c2Keys = <String>[];
+  final List<Map<String, Object?>> d1Bodies = <Map<String, Object?>>[];
+  final Set<String> _committedD1Keys = <String>{};
+  final Set<String> _committedPostKeys = <String>{};
+  final Set<String> _committedC2Keys = <String>{};
   Object? nextD1Error;
+  Object? nextPostError;
   Object? nextC2Error;
   Object? nextLoadError;
 
@@ -153,12 +158,19 @@ final class _FakeDecisionSource implements MonthCloseDecisionDataSource {
     required Map<String, Object?> body,
   }) async {
     d1Keys.add(intentKey);
+    d1Bodies.add(Map<String, Object?>.from(body));
     if (nextD1Error != null) {
       final e = nextD1Error!;
       nextD1Error = null;
       throw e;
     }
-    final isReplay = d1Keys.length > 1 && d1Keys.last == d1Keys.first;
+    final rawRes = body['resolution'];
+    if (rawRes is! String) {
+      throw const FormatException('Missing resolution string in D1 body');
+    }
+    // Strictly require Rust `#[serde(rename_all = "snake_case")]` wire values.
+    final parsedRes = McLateDateResolution.fromWireValue(rawRes);
+    final isReplay = !_committedD1Keys.add(intentKey);
     final selected = body['selectedDate'] as String;
     return McDateDecisionReceipt(
       decisionId: 'drf_01JTESTD1',
@@ -167,7 +179,7 @@ final class _FakeDecisionSource implements MonthCloseDecisionDataSource {
       targetPeriod: selected.substring(0, 7),
       policyVersion: body['policyVersion'] as String,
       reason: body['reason'] as String,
-      resolution: McLateDateResolution.values.firstWhere((v) => v.name == body['resolution']),
+      resolution: parsedRes,
       decisionDigest: 'sha256:d1digest',
       groupConfirmed: false,
       replayed: isReplay,
@@ -182,7 +194,12 @@ final class _FakeDecisionSource implements MonthCloseDecisionDataSource {
     required Map<String, Object?> body,
   }) async {
     postKeys.add(postingIntentKey);
-    final isReplay = postKeys.length > 1 && postKeys.last == postKeys.first;
+    if (nextPostError != null) {
+      final e = nextPostError!;
+      nextPostError = null;
+      throw e;
+    }
+    final isReplay = !_committedPostKeys.add(postingIntentKey);
     return McLatePostingReceipt(
       postingIntentKey: postingIntentKey,
       decisionId: body['decisionId'] as String,
@@ -209,6 +226,7 @@ final class _FakeDecisionSource implements MonthCloseDecisionDataSource {
       nextC2Error = null;
       throw e;
     }
+    final isReplay = !_committedC2Keys.add(intentKey);
     final m2Minor = (BigInt.parse(m1Minor) + BigInt.parse(deltaMinor)).toString();
     return McRunComparison(
       m1RunId: predecessorRunId,
@@ -222,6 +240,7 @@ final class _FakeDecisionSource implements MonthCloseDecisionDataSource {
       activeRunId: 'mcr_m2',
       m1ReversalCount: 1,
       sourceSaleReversed: false,
+      replayed: isReplay,
     );
   }
 
@@ -294,6 +313,22 @@ void main() {
         title: 'Timeout',
         detail: 'D1 response lost',
         retryable: true,
+      )
+      ..nextPostError = const ProblemDetails(
+        type: 'urn:aifina:problem:net',
+        code: 'aifina.network.timeout',
+        status: 503,
+        title: 'Timeout',
+        detail: 'P1 response lost',
+        retryable: true,
+      )
+      ..nextC2Error = const ProblemDetails(
+        type: 'urn:aifina:problem:net',
+        code: 'aifina.network.timeout',
+        status: 503,
+        title: 'Timeout',
+        detail: 'C2 response lost before commit',
+        retryable: true,
       );
 
     await tester.pumpWidget(
@@ -341,18 +376,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(src.d1Keys.length, 2);
     expect(src.d1Keys[1], d1Key);
+    expect(src.d1Bodies.last['resolution'], 'admit_original_period');
     expect(find.textContaining('groupConfirmed=false'), findsOneWidget);
 
-    // Separate posting P1 (key != D1), M1 remains active until C2.
+    // Separate posting P1 (key != D1): first attempt hits 503, retry reuses exact same key.
     await tester.tap(find.byKey(const ValueKey('mc_post_p1_btn')));
     await tester.pumpAndSettle();
     expect(src.postKeys.length, 1);
-    expect(src.postKeys.first, isNot(d1Key));
+    final p1Key = src.postKeys.first;
+    expect(p1Key, isNot(d1Key));
+    expect(find.byKey(const ValueKey('mc_retry_p1_btn')), findsOneWidget);
+    expect(find.textContaining('активна mcr_m1'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mc_retry_p1_btn')));
+    await tester.pumpAndSettle();
+    expect(src.postKeys.length, 2);
+    expect(src.postKeys[1], p1Key);
+    expect(find.textContaining('postPart · ключ $p1Key · статус committed · отправок 2 · эффектов 1'), findsOneWidget);
     expect(find.textContaining('активна mcr_m1'), findsOneWidget);
 
-    // Recalculate C2 -> M2=1024000 (+124000), single reversal, source sale NOT reversed.
+    // Pre-commit 503 on C2 -> primary button reuses the same key, first commit reports effects=1 (not replay).
     await tester.tap(find.byKey(const ValueKey('mc_reclose_c2_btn')));
     await tester.pumpAndSettle();
+    expect(src.c2Keys.length, 1);
+    final c2Key = src.c2Keys.first;
+    expect(find.byKey(const ValueKey('mc_retry_c2_btn')), findsOneWidget);
+    expect(find.textContaining('активна mcr_m1'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mc_reclose_c2_btn')));
+    await tester.pumpAndSettle();
+    expect(src.c2Keys.length, 2);
+    expect(src.c2Keys[1], c2Key);
+    expect(find.textContaining('recloseC2 · ключ $c2Key · статус committed · отправок 2 · эффектов 1'), findsOneWidget);
     expect(find.textContaining('900000 → 1024000 RUB'), findsOneWidget);
     expect(find.textContaining('разница 124000 RUB'), findsOneWidget);
     final deltaText = tester.widget<Text>(find.byKey(const ValueKey('mc_comparison_delta')));
@@ -362,6 +415,24 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('mc_readiness_view')), findsOneWidget);
+  });
+
+  test('J13A-WIRE-01: LateDateResolution serializes strictly to Rust snake_case', () {
+    expect(McLateDateResolution.admitOriginalPeriod.toWireValue(), 'admit_original_period');
+    expect(McLateDateResolution.redirectOpenPeriod.toWireValue(), 'redirect_open_period');
+    expect(McLateDateResolution.requireReopen.toWireValue(), 'require_reopen');
+    expect(McLateDateResolution.rejectToMethodologist.toWireValue(), 'reject_to_methodologist');
+    for (final v in McLateDateResolution.values) {
+      expect(McLateDateResolution.fromWireValue(v.toWireValue()), v);
+    }
+    expect(
+      () => McLateDateResolution.fromWireValue('admitOriginalPeriod'),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      () => McLateDateResolution.fromWireValue('redirectOpenPeriod'),
+      throwsA(isA<FormatException>()),
+    );
   });
 
   test('Z163, Z164, Z166 & second amount: HardClosed, BfoApprovedSealed, reopen, revoke', () async {
@@ -443,11 +514,37 @@ void main() {
     );
     await ctrl.loadLatePart(altSrc, sourceRunId: 'mcr_m1', externalPartKey: 'S');
     await ctrl.recordDecisionD1(altSrc, intentKey: 'd1-alt', reason: 'Вторая сумма');
+    expect(altSrc.d1Bodies.last['resolution'], 'admit_original_period');
     await ctrl.postLatePartByDecision(altSrc, postingIntentKey: 'd1-alt', reason: 'same key');
     expect(ctrl.errorCode, 'aifina.ledger.separate_posting_key_required');
     expect(altSrc.postKeys, isEmpty);
 
-    // Z164: pre-commit C2 drop keeps M1 active without reversals; replay activates M2 once.
+    // P1 pre-commit 503 -> retry reuses exact key (effects=1, replayed=false); post-commit replay -> effects=0, replayed=true.
+    altSrc.nextPostError = const ProblemDetails(
+      type: 'urn:aifina:problem:net',
+      code: 'aifina.network.timeout',
+      status: 503,
+      title: 'Drop',
+      detail: 'Lost P1 before commit',
+      retryable: true,
+    );
+    await ctrl.postLatePartByDecision(altSrc, postingIntentKey: 'p1-alt', reason: 'Вторая сумма');
+    expect(ctrl.attemptFor(McStepKind.postPart)?.status, McStepStatus.unknownOutcome);
+    expect(ctrl.posting, isNull);
+    await ctrl.retryPostLatePart(altSrc);
+    expect(altSrc.postKeys, <String>['p1-alt', 'p1-alt']);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.status, McStepStatus.committed);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.sendCount, 2);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.effects, 1);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.replayed, isFalse);
+    await ctrl.retryPostLatePart(altSrc);
+    expect(altSrc.postKeys, <String>['p1-alt', 'p1-alt', 'p1-alt']);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.sendCount, 3);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.effects, 0);
+    expect(ctrl.attemptFor(McStepKind.postPart)?.replayed, isTrue);
+
+    // Z164: pre-commit C2 drop keeps M1 active without reversals;
+    // first commit after drop reports effects=1, replayed=false; post-commit replay reports effects=0, replayed=true.
     altSrc.nextC2Error = const ProblemDetails(
       type: 'urn:aifina:problem:net',
       code: 'aifina.network.timeout',
@@ -464,9 +561,19 @@ void main() {
     );
     expect(ctrl.activeRunId, 'mcr_m1');
     expect(ctrl.comparison, isNull);
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.status, McStepStatus.unknownOutcome);
     await ctrl.retryRecloseC2(altSrc);
     expect(ctrl.activeRunId, 'mcr_m2');
     expect(ctrl.comparison?.deltaRevenue().minor, '250000');
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.sendCount, 2);
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.effects, 1);
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.replayed, isFalse);
+    // Post-commit replay of C2 with identical key -> effects=0, replayed=true.
+    await ctrl.retryRecloseC2(altSrc);
+    expect(altSrc.c2Keys, <String>['c2-alt', 'c2-alt', 'c2-alt']);
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.sendCount, 3);
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.effects, 0);
+    expect(ctrl.attemptFor(McStepKind.recloseC2)?.replayed, isTrue);
 
     // Z166: 403 revocation hides details; restore checks receipt without re-launching.
     ctrl.revokeSourceAccess();
@@ -480,7 +587,16 @@ void main() {
       commandKey: kMcRecloseCmd,
     );
     expect(ctrl.attemptFor(McStepKind.recloseC2)?.status, McStepStatus.committed);
-    expect(altSrc.c2Keys.length, 2); // No extra re-launch!
+    expect(altSrc.c2Keys.length, 3); // No extra re-launch!
+
+    // Also verify redirect_open_period serializes to snake_case.
+    final janOpt = altSrc.part.options.firstWhere(
+      (o) => o.resolution == McLateDateResolution.redirectOpenPeriod,
+    );
+    await ctrl.loadLatePart(altSrc, sourceRunId: 'mcr_m1', externalPartKey: 'S');
+    ctrl.selectOption(janOpt);
+    await ctrl.recordDecisionD1(altSrc, intentKey: 'd1-jan', reason: 'Перенос в январь');
+    expect(altSrc.d1Bodies.last['resolution'], 'redirect_open_period');
 
     // Cross-org context switch clears everything.
     ctrl.bindContext(

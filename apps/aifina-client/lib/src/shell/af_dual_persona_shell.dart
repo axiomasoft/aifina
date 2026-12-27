@@ -6363,6 +6363,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               onRecordD1: () {
                 _syncMonthCloseDecisionContext();
                 final prev = _monthCloseDecisionController.attemptFor(McStepKind.decisionD1);
+                if (prev != null &&
+                    prev.status == McStepStatus.unknownOutcome &&
+                    prev.frozenBody != null) {
+                  unawaited(
+                    _monthCloseDecisionController.retryDecisionD1(
+                      widget.monthCloseDecisionSource,
+                    ),
+                  );
+                  return;
+                }
                 final key = (prev?.status == McStepStatus.unknownOutcome)
                     ? prev!.intentKey
                     : 'd1-${++_monthCloseD1Seq}';
@@ -6379,7 +6389,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               ),
               onPostByD1: () {
                 _syncMonthCloseDecisionContext();
-                final key = 'p1-${++_monthClosePostSeq}';
+                final prev = _monthCloseDecisionController.attemptFor(McStepKind.postPart);
+                if (prev != null &&
+                    prev.status == McStepStatus.unknownOutcome &&
+                    prev.frozenBody != null) {
+                  unawaited(
+                    _monthCloseDecisionController.retryPostLatePart(
+                      widget.monthCloseDecisionSource,
+                    ),
+                  );
+                  return;
+                }
+                final key = (prev?.status == McStepStatus.unknownOutcome)
+                    ? prev!.intentKey
+                    : 'p1-${++_monthClosePostSeq}';
                 unawaited(
                   _monthCloseDecisionController.postLatePartByDecision(
                     widget.monthCloseDecisionSource,
@@ -6388,9 +6411,23 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   ),
                 );
               },
+              onRetryPost: () => unawaited(
+                _monthCloseDecisionController.retryPostLatePart(widget.monthCloseDecisionSource),
+              ),
               onRecalculateC2: () {
                 _syncMonthCloseDecisionContext();
-                final key = 'c2-${++_monthCloseIntentSeq}';
+                final prev = _monthCloseDecisionController.attemptFor(McStepKind.recloseC2);
+                if (prev != null &&
+                    prev.status == McStepStatus.unknownOutcome &&
+                    prev.frozenBody != null) {
+                  unawaited(
+                    _monthCloseDecisionController.retryRecloseC2(widget.monthCloseDecisionSource),
+                  );
+                  return;
+                }
+                final key = (prev?.status == McStepStatus.unknownOutcome)
+                    ? prev!.intentKey
+                    : 'c2-${++_monthCloseIntentSeq}';
                 unawaited(
                   _monthCloseDecisionController.recalculateC2(
                     widget.monthCloseDecisionSource,

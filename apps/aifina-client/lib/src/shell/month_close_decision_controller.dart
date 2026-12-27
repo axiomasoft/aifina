@@ -45,7 +45,24 @@ enum McLateDateResolution {
   admitOriginalPeriod,
   redirectOpenPeriod,
   requireReopen,
-  rejectToMethodologist,
+  rejectToMethodologist;
+
+  /// Canonical Rust `#[serde(rename_all = "snake_case")]` wire value for `LateDateResolution`.
+  String toWireValue() => switch (this) {
+    admitOriginalPeriod => 'admit_original_period',
+    redirectOpenPeriod => 'redirect_open_period',
+    requireReopen => 'require_reopen',
+    rejectToMethodologist => 'reject_to_methodologist',
+  };
+
+  /// Parses a canonical `snake_case` wire value emitted by Rust `LateDateResolution`.
+  static McLateDateResolution fromWireValue(String raw) => switch (raw) {
+    'admit_original_period' => admitOriginalPeriod,
+    'redirect_open_period' => redirectOpenPeriod,
+    'require_reopen' => requireReopen,
+    'reject_to_methodologist' => rejectToMethodologist,
+    _ => throw FormatException('Unknown LateDateResolution wire value: $raw'),
+  };
 }
 
 enum McStepKind { decisionD1, postPart, recloseC2, reopenPeriod }
@@ -233,6 +250,7 @@ final class McRunComparison {
     required this.sourceSaleReversed,
     this.m1Status = 'SUPERSEDED',
     this.m2Status = 'COMPLETED',
+    this.replayed = false,
   });
 
   final String m1RunId;
@@ -248,6 +266,7 @@ final class McRunComparison {
   final bool sourceSaleReversed;
   final String m1Status;
   final String m2Status;
+  final bool replayed;
 
   /// Exact `BigInt` difference `M2 - M1` (zero float).
   McMoneyMinor deltaRevenue() => McMoneyMinor(
@@ -596,7 +615,7 @@ final class MonthCloseDecisionController extends ChangeNotifier {
       'expectedPeriodEpoch': part.periodEpoch,
       'expectedDocumentVersion': part.documentVersion,
       'amount': part.amount.toWireJson(),
-      'resolution': option.resolution.name,
+      'resolution': option.resolution.toWireValue(),
     };
     await _runD1(source, intentKey: intentKey, body: body, priorSend: 0);
   }
@@ -695,7 +714,6 @@ final class MonthCloseDecisionController extends ChangeNotifier {
       return;
     }
     if (source == null) return;
-    final epoch = _epoch;
     final body = <String, Object?>{
       'schemaVersion': kMcLateDateSchemaV2,
       'postingIntentKey': postingIntentKey,
@@ -713,11 +731,58 @@ final class MonthCloseDecisionController extends ChangeNotifier {
       'reason': reason.trim(),
       'recheckToken': 'recheck-$postingIntentKey',
     };
+    await _runPostPart(
+      source,
+      postingIntentKey: postingIntentKey,
+      body: body,
+      priorSend: 0,
+    );
+  }
+
+  Future<void> retryPostLatePart(MonthCloseDecisionDataSource? source) async {
+    final prev = _attempts[McStepKind.postPart];
+    if (source == null || prev == null || prev.frozenBody == null) return;
+    if (permissions.readOnlyClient) {
+      _attempts[McStepKind.postPart] = McStepAttempt(
+        step: McStepKind.postPart,
+        intentKey: prev.intentKey,
+        status: McStepStatus.readOnlyClient,
+        sendCount: prev.sendCount,
+        note: kMcReadOnlyClientMsg,
+        frozenBody: prev.frozenBody,
+      );
+      notifyListeners();
+      return;
+    }
+    if (!permissions.canPostLateDoc) {
+      _errorCode = 'aifina.auth.permission_denied';
+      _errorMessage = kMcDecisionForbiddenMsg;
+      notifyListeners();
+      return;
+    }
+    await _runPostPart(
+      source,
+      postingIntentKey: prev.intentKey,
+      body: prev.frozenBody!,
+      priorSend: prev.sendCount,
+    );
+  }
+
+  Future<void> _runPostPart(
+    MonthCloseDecisionDataSource source, {
+    required String postingIntentKey,
+    required Map<String, Object?> body,
+    required int priorSend,
+  }) async {
+    final epoch = _epoch;
+    final sendCount = priorSend + 1;
+    _errorCode = '';
+    _errorMessage = '';
     _attempts[McStepKind.postPart] = McStepAttempt(
       step: McStepKind.postPart,
       intentKey: postingIntentKey,
       status: McStepStatus.submitting,
-      sendCount: 1,
+      sendCount: sendCount,
       frozenBody: body,
     );
     notifyListeners();
@@ -734,7 +799,7 @@ final class MonthCloseDecisionController extends ChangeNotifier {
         step: McStepKind.postPart,
         intentKey: postingIntentKey,
         status: McStepStatus.committed,
-        sendCount: 1,
+        sendCount: sendCount,
         receiptId: receipt.postingGroupId,
         effects: receipt.replayed ? 0 : 1,
         replayed: receipt.replayed,
@@ -744,7 +809,7 @@ final class MonthCloseDecisionController extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       if (epoch != _epoch) return;
-      _handleStepFailure(McStepKind.postPart, postingIntentKey, body, 1, e);
+      _handleStepFailure(McStepKind.postPart, postingIntentKey, body, sendCount, e);
     }
   }
 
@@ -801,6 +866,8 @@ final class MonthCloseDecisionController extends ChangeNotifier {
   }) async {
     final epoch = _epoch;
     final sendCount = priorSend + 1;
+    _errorCode = '';
+    _errorMessage = '';
     _attempts[McStepKind.recloseC2] = McStepAttempt(
       step: McStepKind.recloseC2,
       intentKey: intentKey,
@@ -826,8 +893,8 @@ final class MonthCloseDecisionController extends ChangeNotifier {
         status: McStepStatus.committed,
         sendCount: sendCount,
         receiptId: cmp.m2RunId,
-        effects: sendCount > 1 ? 0 : 1,
-        replayed: sendCount > 1,
+        effects: cmp.replayed ? 0 : 1,
+        replayed: cmp.replayed,
         note: 'M2 активна; заменённые записи M1 сторнированы 1-к-1.',
         frozenBody: body,
       );
