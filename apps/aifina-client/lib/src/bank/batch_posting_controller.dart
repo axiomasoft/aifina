@@ -16,11 +16,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import '../transport/client_version_compat.dart';
 import 'batch_posting_http_source.dart';
 import 'batch_posting_models.dart';
 import 'bulk_decision_http_source.dart' show BulkDecisionDataSource;
 import 'bulk_decision_models.dart' show PostingQueueRecord;
 
+export '../transport/client_version_compat.dart';
 export 'batch_posting_http_source.dart';
 export 'batch_posting_models.dart';
 
@@ -28,6 +30,10 @@ final class BatchPostingController {
   String orgId = '';
   String activeRole = '';
   int policyEpoch = 0;
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
   bool canPostForRole = false;
   bool postingEnabled = true;
   int _scopeEpoch = 0;
@@ -80,6 +86,17 @@ final class BatchPostingController {
     return 'batch_${_seq}_${DateTime.now().toUtc().millisecondsSinceEpoch}';
   }
 
+  bool _handleVersionIncompatible(ProblemDetails e) {
+    if (e.status != 426 && e.code != 'aifina.contract.incompatible_version') {
+      return false;
+    }
+    incompatibleReadOnly = true;
+    compatibilityPrompt = kIncompatibleClientVersionPrompt;
+    errorCode = e.code.isNotEmpty ? e.code : 'aifina.contract.incompatible_version';
+    errorMessage = kIncompatibleClientVersionPrompt;
+    return true;
+  }
+
   /// Bind organization, role, policy epoch, and rollback flag (`postingEnabled`).
   void bindContext({
     required String orgId,
@@ -87,14 +104,28 @@ final class BatchPostingController {
     required int policyEpoch,
     required bool canPostForRole,
     required bool postingEnabled,
+    String? clientVersion,
   }) {
     final orgChanged = this.orgId.isNotEmpty && this.orgId != orgId;
     final roleChanged = activeRole.isNotEmpty && activeRole != role;
     final epochRegressed = this.policyEpoch > 0 && policyEpoch < this.policyEpoch;
+    if (clientVersion != null && clientVersion.trim().isNotEmpty) {
+      final trimmed = clientVersion.trim();
+      final changed = this.clientVersion != trimmed;
+      this.clientVersion = trimmed;
+      compatibility = evaluateClientVersionCompatibility(trimmed);
+      if (changed) {
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+      } else if (compatibility.blocksWrite) {
+        incompatibleReadOnly = true;
+        compatibilityPrompt = compatibility.actionPrompt;
+      }
+    }
     this.orgId = orgId;
     activeRole = role;
     this.policyEpoch = policyEpoch;
-    this.canPostForRole = canPostForRole && role != 'readonly_auditor';
+    this.canPostForRole = canPostForRole && role != 'readonly_auditor' && !incompatibleReadOnly;
     this.postingEnabled = postingEnabled;
     if (orgChanged) {
       _scrubState(clearKeys: true);
@@ -167,7 +198,13 @@ final class BatchPostingController {
           (batchRecord!.openCount > 0 || batchRecord!.stoppedReason != null));
 
   bool get canExecuteBatchPost =>
-      !busy && !accessDenied && canPostForRole && postingEnabled && hasConfirmableList;
+      !busy &&
+      !accessDenied &&
+      !incompatibleReadOnly &&
+      !compatibility.blocksWrite &&
+      canPostForRole &&
+      postingEnabled &&
+      hasConfirmableList;
 
   /// Read-only load of a posting queue composition for initial confirmed posting
   /// or explicit corrective reconfirmation after a refusal (e.g. `period_closed` in Z146).
@@ -240,7 +277,7 @@ final class BatchPostingController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
-      } else {
+      } else if (!_handleVersionIncompatible(e)) {
         errorCode = e.code;
         errorMessage = e.detail;
       }
@@ -300,7 +337,7 @@ final class BatchPostingController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
-      } else {
+      } else if (!_handleVersionIncompatible(e)) {
         errorCode = e.code;
         errorMessage = e.detail;
       }
@@ -333,6 +370,12 @@ final class BatchPostingController {
       errorCode = 'aifina.bank.posting_batch_disabled';
       errorMessage =
           'Массовая команда проведения отключена (режим возврата). Ссылки на принятые группы сохранены.';
+      onChanged?.call();
+      return;
+    }
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
       onChanged?.call();
       return;
     }
@@ -400,6 +443,8 @@ final class BatchPostingController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
+      } else if (_handleVersionIncompatible(e)) {
+        // Keep journal/previously confirmed groups intact in read-only mode (Z155).
       } else if (_isUnknownOutcome(e)) {
         pendingUnknownOutcome = true;
         errorCode = e.code;

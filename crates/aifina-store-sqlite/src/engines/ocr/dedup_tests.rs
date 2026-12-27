@@ -677,6 +677,7 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
             entity_id: "ent-rev-2".into(),
             state: "IN_RECEIVED_RAW".into(),
             custody_refs: vec![blob_ref(b"edo-first-distinct")],
+            occurred_at: None,
         }],
     )
     .await?;
@@ -1090,6 +1091,7 @@ async fn z148_z149_z150_end_to_end_store_sqlite_trace() -> Res {
                     entity_id: ent_id.into(),
                     state: "IN_RECEIVED_RAW".into(),
                     custody_refs: vec![blob.clone()],
+                    occurred_at: None,
                 }],
                 more: false,
             },
@@ -1177,6 +1179,7 @@ async fn z148_z149_z150_end_to_end_store_sqlite_trace() -> Res {
                 entity_id: "ent-150-e".into(),
                 state: "IN_RECEIVED_RAW".into(),
                 custody_refs: vec![edo_orig_ref],
+                occurred_at: None,
             }],
             more: false,
         },

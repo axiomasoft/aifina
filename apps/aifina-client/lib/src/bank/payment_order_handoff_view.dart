@@ -81,6 +81,19 @@ class PaymentOrderHandoffView extends StatelessWidget {
                 ),
               ),
             ],
+            if (c.incompatibleReadOnly || c.compatibility.blocksWrite) ...[
+              const SizedBox(height: 8),
+              AfCard(
+                key: const ValueKey('payment_handoff_compat_banner'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AfBadge('Режим только чтения (несовместимая версия клиента)', role: 'tax.urgent'),
+                    Text(c.compatibilityPrompt ?? kIncompatibleClientVersionPrompt, softWrap: true),
+                  ],
+                ),
+              ),
+            ],
             if (c.errorMessage.isNotEmpty) ...[
               const SizedBox(height: 8),
               _errorCard(c),

@@ -122,7 +122,7 @@ void main() {
   test('HttpBatchPostingDataSource hits live posting-batches routes and parses snake_case outcomes', () async {
     final recorded = <Map<String, Object?>>[];
     final source = HttpBatchPostingDataSource(
-      send: (method, path, {body, idempotencyKey}) async {
+      send: (method, path, {body, idempotencyKey, clientVersion}) async {
         recorded.add({'method': method, 'path': path, 'idempotencyKey': idempotencyKey});
         return <String, Object?>{
           'data': <String, Object?>{

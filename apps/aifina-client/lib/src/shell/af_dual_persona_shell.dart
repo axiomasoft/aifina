@@ -568,6 +568,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.batchPostingSource,
     this.bankBatchPostingCanPost,
     this.bankBatchPostingEnabled = true,
+    this.bankClientVersion = '1.0',
     this.bankShowPostingInitially = false,
     this.onOpenPostingGroup,
     this.onOpenMoneyMovements,
@@ -655,6 +656,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final BatchPostingDataSource? batchPostingSource;
   final bool? bankBatchPostingCanPost;
   final bool bankBatchPostingEnabled;
+  final String bankClientVersion;
   final bool bankShowPostingInitially;
   final ValueChanged<String>? onOpenPostingGroup;
   final VoidCallback? onOpenMoneyMovements;
@@ -804,8 +806,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _derivedBankHistorySource = HttpBankHistoryDataSource.fromPersonaTransport(v2);
       _derivedBankDraftSource = HttpBankDraftActionDataSource.fromPersonaTransport(v2);
       _derivedBankSettlementSource = HttpBankSettlementDataSource.fromPersonaTransport(v2);
-      _derivedBulkDecisionSource = HttpBulkDecisionDataSource.fromPersonaTransport(v2);
-      _derivedBatchPostingSource = HttpBatchPostingDataSource.fromPersonaTransport(v2);
+      _derivedBulkDecisionSource = HttpBulkDecisionDataSource.fromPersonaTransport(
+        v2,
+        clientVersionProvider: () => widget.bankClientVersion,
+      );
+      _derivedBatchPostingSource = HttpBatchPostingDataSource.fromPersonaTransport(
+        v2,
+        clientVersionProvider: () => widget.bankClientVersion,
+      );
     }
   }
 
@@ -1125,15 +1133,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final FocusNode _switchStayBtnFocus = FocusNode(debugLabel: 'switch_confirm_stay_btn');
   final GlobalKey _chiefWorkbenchKey = GlobalKey(debugLabel: 'chief_doc_workbench');
   int _contextEpoch = 0;
-  int _orgContextEpoch = 0;
   int _dayRequestEpoch = 0;
   bool _showAllowedWorkspaces = false;
   bool _switchSaving = false;
   bool _switchReconciling = false;
   bool _correctionDirty = false;
   bool _correctionSubmitting = false;
-  bool _correctionReconciling = false;
-  String _correctionResult = '';
   bool _appPaused = false;
   bool _resumeVerificationPending = false;
   bool _protectedViewLocked = false;
@@ -1542,6 +1547,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _transientNotice = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
   String _snapshotId = '', _asOfDay = '', _currency = '', _permissionsVersion = '';
+  Set<String> _effectiveAbilities = <String>{};
   int _horizonDays = 30;
   String _originSignalId = '', _dayError = '', _dayErrorSupportRef = '';
   OwnerDayDrilldownTarget? _activeDayTarget;
@@ -2287,20 +2293,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _applyCorrectionSlot(slot);
   }
 
-  void _updateRoleCorrectionSlot(
-    String role,
-    _RoleCorrectionSlot Function(_RoleCorrectionSlot current) update,
-  ) {
-    if (active == role) {
-      final next = update(_snapshotCurrentCorrection());
-      _roleCorrections[role] = next;
-      _applyCorrectionSlot(next);
-    } else {
-      final current = _roleCorrections[role] ?? const _RoleCorrectionSlot();
-      _roleCorrections[role] = update(current);
-    }
-  }
-
   void _saveCurrentRoleState() {
     if (active.isEmpty) return;
     _saveCurrentRoleCorrection();
@@ -2358,7 +2350,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _correctionAcceptedReceiptId = '';
       _correctionAcceptedAggId = '';
       _correctionResult = '';
-      ++_orgContextEpoch;
     }
     _correctionBusy = false;
     _correctionReconciling = false;
@@ -2373,6 +2364,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _asOfDay = '';
     _currency = '';
     _permissionsVersion = '';
+    _effectiveAbilities = <String>{};
     _horizonDays = 30;
     _assignmentExpiresAtUtcMs = null;
     _serverClockOffsetMs = 0;
@@ -2547,6 +2539,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _readContextString(opCtx, const ['permissionsVersion']) case final String v) {
       _permissionsVersion = v;
     }
+    final rawAbilities = source['abilities'] ??
+        source['effectiveAbilities'] ??
+        source['abilityKeys'] ??
+        opCtx?['abilities'] ??
+        opCtx?['effectiveAbilities'] ??
+        opCtx?['abilityKeys'];
+    if (rawAbilities is List<Object?>) {
+      _effectiveAbilities = rawAbilities
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toSet();
+    }
     final rawHorizon = source['horizonDays'] ?? rawForecast?['horizonDays'];
     if (rawHorizon is int && (rawHorizon == 30 || rawHorizon == 90)) {
       _horizonDays = rawHorizon;
@@ -2720,11 +2724,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
     }
     if (widget.bankBulkDecisionCanDecide != oldWidget.bankBulkDecisionCanDecide ||
-        widget.bankBulkDecisionCanQueue != oldWidget.bankBulkDecisionCanQueue) {
+        widget.bankBulkDecisionCanQueue != oldWidget.bankBulkDecisionCanQueue ||
+        widget.bankClientVersion != oldWidget.bankClientVersion) {
       _syncBulkDecisionContext();
     }
     if (widget.bankBatchPostingCanPost != oldWidget.bankBatchPostingCanPost ||
-        widget.bankBatchPostingEnabled != oldWidget.bankBatchPostingEnabled) {
+        widget.bankBatchPostingEnabled != oldWidget.bankBatchPostingEnabled ||
+        widget.bankClientVersion != oldWidget.bankClientVersion) {
       _syncBatchPostingContext();
     }
     if (widget.api != oldWidget.api ||
@@ -3845,296 +3851,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     unawaited(select(target, true));
   }
 
-  Future<void> _submitCorrectionFromPanel({
-    required String entryId,
-    required String occurredOn,
-    required String reasonText,
-    required String attemptKey,
-    required String goal,
-    required String fallbackPeriod,
-    required String periodLabel,
-  }) async {
-    if (_isSwitchConfirmActive ||
-        _correctionSubmitting ||
-        _correctionReconciling ||
-        _lastAction?.status == _ActionStatus.pending ||
-        _lastAction?.status == _ActionStatus.uncertain) {
-      return;
-    }
-    final org = widget.orgId;
-    if (org == null || org.isEmpty) {
-      setState(() => _correctionResult = 'Компания не выбрана — исправление недоступно.');
-      return;
-    }
-    final originRole = active;
-    final orgEpoch = _orgContextEpoch;
-    setState(() {
-      _correctionEntry = entryId;
-      _correctionDate = occurredOn;
-      _correctionReason = reasonText;
-      _correctionAttemptKey = attemptKey;
-      _correctionDirty = false;
-      _correctionSubmitting = true;
-      _correctionResult = 'Проверяем результат · $attemptKey';
-      _lastAction = _LastActionState(
-        goal: goal,
-        status: _ActionStatus.pending,
-        attemptKey: attemptKey,
-      );
-      _roleCorrections[originRole] = _snapshotCurrentCorrection();
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || panel != 'correction') return;
-      final pf = FocusManager.instance.primaryFocus;
-      if (pf == null || pf == FocusManager.instance.rootScope) {
-        panelScopeFocus.requestFocus();
-      }
-    });
-    try {
-      // Strictly match ReverseCommand (deny_unknown_fields on backend).
-      final response = await widget.api.migrationOperation(
-        {'write': true, 'key': 'ledger.red_storno'},
-        {'entryId': entryId, 'occurredOn': occurredOn, 'reason': reasonText},
-        org,
-        attemptKey,
-      );
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final data = response['data'];
-      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
-      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
-      if (aggId.isEmpty && receiptId.isEmpty) {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              submitting: false,
-              attemptKey: attemptKey,
-              result: 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.',
-              transientNotice: 'Неполная квитанция при отправке. Статус операции проверяется.',
-              draftState: s.draftState.copyWith(
-                restriction: CorrectionRestrictionKind.uncertain,
-                errorMessage: 'Неполная квитанция. Сверьте результат без повтора.',
-              ),
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.uncertain,
-                attemptKey: attemptKey,
-                note: 'Неполная квитанция. Сверьте результат без повтора.',
-              ),
-            ),
-          );
-        });
-        return;
-      }
-      final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
-      setState(() {
-        _updateRoleCorrectionSlot(
-          originRole,
-          (s) => s.copyWith(
-            submitting: false,
-            entry: '',
-            date: '',
-            reason: '',
-            attemptKey: '',
-            dirty: false,
-            draftState: const CorrectionDraftState(),
-            result: aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef',
-            transientNotice: 'Исправление подтверждено ($receiptRef).',
-            lastAction: _LastActionState(
-              goal: goal,
-              status: _ActionStatus.committed,
-              attemptKey: attemptKey,
-              receiptRef: receiptRef,
-            ),
-          ),
-        );
-      });
-    } catch (e) {
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final code = _safeCode(e);
-      final ref = _safeSupportRef(e);
-      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-      if (_isNetworkFailure(e)) {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              submitting: false,
-              attemptKey: attemptKey,
-              result:
-                  'Проверяем результат · $attemptKey$refSuffix. '
-                  'Ответ оборван — повторная отправка не выполнялась.',
-              transientNotice: 'Связь оборвана при отправке. Статус операции проверяется.',
-              draftState: s.draftState.copyWith(
-                restriction: CorrectionRestrictionKind.uncertain,
-                errorMessage: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
-                supportRef: ref,
-              ),
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.uncertain,
-                attemptKey: attemptKey,
-                errorCode: code,
-                supportRef: ref,
-                note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
-              ),
-            ),
-          );
-        });
-        return;
-      }
-      final status = e is ProblemDetails ? e.status : 0;
-      final lowerCode = code.toLowerCase();
-      CorrectionRestrictionKind nextKind = CorrectionRestrictionKind.validation;
-      String nextMsg = '';
-      String? fallback;
-      if (_isAuthFailure(e)) {
-        nextKind = CorrectionRestrictionKind.forbidden;
-        nextMsg = 'Полномочия на исправление отозваны. Передайте решение руководителю.';
-      } else if (lowerCode.contains('period')) {
-        nextKind = CorrectionRestrictionKind.periodClosed;
-        fallback = fallbackPeriod;
-        nextMsg = periodLabel.isNotEmpty
-            ? 'Период $periodLabel закрыт для исправления.'
-            : 'Период закрыт для исправления.';
-      } else if (status == 409 ||
-          lowerCode.contains('stale') ||
-          lowerCode.contains('version') ||
-          lowerCode.contains('conflict')) {
-        nextKind = CorrectionRestrictionKind.staleVersion;
-        nextMsg = 'Обнаружена более новая версия или конкурирующее сторно. Сравните заново.';
-      }
-      setState(() {
-        _updateRoleCorrectionSlot(
-          originRole,
-          (s) => s.copyWith(
-            submitting: false,
-            attemptKey: '',
-            draftState: s.draftState.copyWith(
-              review: false,
-              restriction: nextMsg.isNotEmpty ? nextKind : s.draftState.restriction,
-              errorMessage: nextMsg.isNotEmpty ? nextMsg : s.draftState.errorMessage,
-              supportRef: ref,
-              fallbackPeriodHint: fallback ?? s.draftState.fallbackPeriodHint,
-            ),
-            result: code.isNotEmpty
-                ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
-                : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix',
-            transientNotice: code.isNotEmpty
-                ? 'Исправление отклонено · $code.'
-                : 'Исправление отклонено.',
-            lastAction: _LastActionState(
-              goal: goal,
-              status: _ActionStatus.rejected,
-              attemptKey: attemptKey,
-              errorCode: code,
-              supportRef: ref,
-            ),
-          ),
-        );
-      });
-    }
-  }
-
-  Future<void> _reconcileCorrectionFromPanel({
-    required String entryId,
-    required String goal,
-  }) async {
-    final current = _lastAction;
-    if (_correctionReconciling ||
-        _correctionSubmitting ||
-        current == null ||
-        (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
-      return;
-    }
-    final originRole = active;
-    final orgEpoch = _orgContextEpoch;
-    setState(() {
-      _correctionReconciling = true;
-      _roleCorrections[originRole] = _snapshotCurrentCorrection();
-    });
-    try {
-      final response = await widget.api.load(
-        'studio.journal',
-        entryId.isNotEmpty ? entryId : current.attemptKey,
-      );
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
-          response['idempotencyKey'] == current.attemptKey;
-      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
-      final rawReceipt = response['cmdReceiptId'];
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
-          ? _safeRef(rawReceipt)
-          : aggId;
-      if (matchedKey && receiptRef.isNotEmpty) {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              reconciling: false,
-              attemptKey: '',
-              dirty: false,
-              draftState: const CorrectionDraftState(),
-              result: 'Квитанция подтверждена · $receiptRef',
-              transientNotice: 'Исправление подтверждено ($receiptRef).',
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.committed,
-                attemptKey: current.attemptKey,
-                receiptRef: receiptRef,
-              ),
-            ),
-          );
-        });
-      } else {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              reconciling: false,
-              result:
-                  'Проверяем результат · ${current.attemptKey}. '
-                  'Связь восстановлена, но сверка квитанции по ключу недоступна — повтор не выполнялся.',
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.uncertain,
-                attemptKey: current.attemptKey,
-                supportRef: current.supportRef,
-                note: 'Связь восстановлена, автоматическая сверка квитанции недоступна; повтор не выполнялся.',
-              ),
-            ),
-          );
-        });
-      }
-    } catch (e) {
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final code = _safeCode(e);
-      final ref = _safeSupportRef(e);
-      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-      setState(() {
-        _updateRoleCorrectionSlot(
-          originRole,
-          (s) => s.copyWith(
-            reconciling: false,
-            result: code.isNotEmpty
-                ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
-                : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.',
-            lastAction: _LastActionState(
-              goal: goal,
-              status: _ActionStatus.uncertain,
-              attemptKey: current.attemptKey,
-              errorCode: code.isNotEmpty ? code : current.errorCode,
-              supportRef: ref.isNotEmpty ? ref : current.supportRef,
-              note: 'Сверка не завершена; повтор не выполнялся.',
-            ),
-          ),
-        );
-      });
-    }
-  }
 
   void _goToOwnerSection(
     OwnerRouteKey nextKey, {
@@ -4554,6 +4270,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _asOfDay = '';
       _currency = '';
       _permissionsVersion = '';
+    _effectiveAbilities = <String>{};
       _horizonDays = 30;
       if (active.isNotEmpty) {
         _roleSelectedDays.remove(active);
@@ -4664,7 +4381,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   Future<void> _handleRevocation(int epoch, Object failure) async {
     if (!mounted || epoch != _contextEpoch) return;
     final nextEpoch = ++_contextEpoch;
-    ++_orgContextEpoch;
     _clearSuspendedReconcile();
     final msg = _message(failure);
     final ref = _safeSupportRef(failure);
@@ -5831,11 +5547,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _correctionDirty =
             entry.trim().isNotEmpty || date.trim().isNotEmpty || reason.trim().isNotEmpty;
       },
-      externalSubmitting: _correctionSubmitting,
-      externalReconciling: _correctionReconciling,
-      externalResult: _correctionResult,
-      onSubmitCorrection: _submitCorrectionFromPanel,
-      onReconcileCorrection: _reconcileCorrectionFromPanel,
       onCancel: _closeTopPanel,
       onActionChanged: (next) {
         if (!mounted) return;
@@ -6454,6 +6165,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       policyEpoch: _parsePolicyEpoch(),
       canDecideForRole: widget.bankBulkDecisionCanDecide ?? _derivedCanDecideBank,
       canQueueForRole: widget.bankBulkDecisionCanQueue ?? _derivedCanQueueBank,
+      clientVersion: widget.bankClientVersion,
     );
     if (widget.bankBulkDecisionSnapshotStore != null) {
       _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
@@ -6468,6 +6180,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       policyEpoch: _parsePolicyEpoch(),
       canPostForRole: widget.bankBatchPostingCanPost ?? _derivedCanPostBatch,
       postingEnabled: widget.bankBatchPostingEnabled,
+      clientVersion: widget.bankClientVersion,
     );
   }
 
@@ -7695,6 +7408,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       policyEpoch: _parsePolicyEpoch(),
       canRead: active != 'external_auditor',
       allowEdoSend: widget.allowEdoSend,
+      clientVersion: widget.edoClientVersion,
     );
   }
 
@@ -9370,8 +9084,8 @@ class _Correction extends State<CorrectionPanel> {
     } else if (widget.initialAttemptKey.isNotEmpty) {
       key = widget.initialAttemptKey;
     }
-    if (widget.externalResult.isNotEmpty) {
-      result = widget.externalResult;
+    if ((widget.externalResult ?? '').isNotEmpty) {
+      result = widget.externalResult!;
     }
   }
 
@@ -9903,14 +9617,12 @@ class _Correction extends State<CorrectionPanel> {
       return;
     }
     final current = _currentAction;
-    if (_effectiveReconciling ||
-        _effectiveBusy ||
+    if (reconciling ||
+        widget.externalReconciling ||
+        busy ||
+        widget.externalBusy ||
         current == null ||
         (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
-      return;
-    }
-    if (widget.onReconcileCorrection != null) {
-      await widget.onReconcileCorrection!(entryId: entry, goal: _goal);
       return;
     }
     setState(() => reconciling = true);
@@ -10189,7 +9901,7 @@ class _Correction extends State<CorrectionPanel> {
         ),
         if (current != null &&
             (current.status == _ActionStatus.uncertain ||
-                (current.status == _ActionStatus.pending && !_effectiveBusy)))
+                (current.status == _ActionStatus.pending && !(busy || widget.externalBusy))))
           AfButton(
             key: const ValueKey('correction_reconcile_btn'),
             onPressed: isReconciling ? null : reconcile,

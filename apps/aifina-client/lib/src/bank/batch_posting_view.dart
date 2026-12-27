@@ -74,6 +74,19 @@ class BatchPostingView extends StatelessWidget {
             ),
           ),
         ],
+        if (c.incompatibleReadOnly || c.compatibility.blocksWrite) ...[
+          const SizedBox(height: 8),
+          AfCard(
+            key: const ValueKey('batch_posting_compat_banner'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const AfBadge('Режим только чтения (несовместимая версия клиента)', role: 'tax.urgent'),
+                Text(c.compatibilityPrompt ?? kIncompatibleClientVersionPrompt, softWrap: true),
+              ],
+            ),
+          ),
+        ],
         if (c.accessDenied) ...[
           const SizedBox(height: 8),
           _buildForbidden(c),

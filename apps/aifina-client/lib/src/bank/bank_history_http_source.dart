@@ -23,6 +23,7 @@ typedef BankJsonSender = Future<PersonaJson> Function(
   String path, {
   PersonaJson? body,
   String? idempotencyKey,
+  String? clientVersion,
 });
 
 PersonaJson? _unwrapMap(PersonaJson raw) {

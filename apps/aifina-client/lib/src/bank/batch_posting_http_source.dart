@@ -39,12 +39,27 @@ BatchJson _unwrapMap(PersonaJson raw) {
 
 /// Live HTTP implementation of [BatchPostingDataSource] matching `bank_statements.rs`.
 final class HttpBatchPostingDataSource implements BatchPostingDataSource {
-  HttpBatchPostingDataSource({required this.send});
+  HttpBatchPostingDataSource({
+    required this.send,
+    String Function()? clientVersionProvider,
+  }) : _clientVersionProvider = clientVersionProvider;
 
-  factory HttpBatchPostingDataSource.fromPersonaTransport(BankStatementsV2Api api) =>
-      HttpBatchPostingDataSource(send: api.bankV2Request);
+  factory HttpBatchPostingDataSource.fromPersonaTransport(
+    BankStatementsV2Api api, {
+    String Function()? clientVersionProvider,
+  }) =>
+      HttpBatchPostingDataSource(
+        send: api.bankV2Request,
+        clientVersionProvider: clientVersionProvider,
+      );
 
   final BankJsonSender send;
+  final String Function()? _clientVersionProvider;
+
+  String? get _clientVersion {
+    final v = _clientVersionProvider?.call().trim() ?? '';
+    return v.isEmpty ? null : v;
+  }
 
   @override
   Future<PostingBatchRecord> readBatchStatus({
@@ -55,6 +70,7 @@ final class HttpBatchPostingDataSource implements BatchPostingDataSource {
     final raw = await send(
       'GET',
       '/api/v1/bank/statements/posting-batches/$encoded',
+      clientVersion: _clientVersion,
     );
     return PostingBatchRecord.fromJson(_unwrapMap(raw));
   }
@@ -83,6 +99,7 @@ final class HttpBatchPostingDataSource implements BatchPostingDataSource {
         'postedAtMs': postedAtMs,
       },
       idempotencyKey: intentKey,
+      clientVersion: _clientVersion,
     );
     return PostingBatchRecord.fromJson(_unwrapMap(raw));
   }

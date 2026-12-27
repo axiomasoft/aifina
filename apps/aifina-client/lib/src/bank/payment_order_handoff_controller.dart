@@ -11,8 +11,10 @@ import 'dart:io' show IOException;
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import '../transport/client_version_compat.dart';
 import 'payment_order_handoff_models.dart';
 
+export '../transport/client_version_compat.dart';
 export 'payment_order_handoff_models.dart';
 
 const Set<String> _kAssistantRoles = <String>{
@@ -35,6 +37,10 @@ final class PaymentOrderHandoffController {
   bool isAssistantActor = false;
   int policyEpoch = 0;
   bool allowDraftHandoff = true;
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
 
   bool busy = false;
   bool accessDenied = false;
@@ -70,6 +76,8 @@ final class PaymentOrderHandoffController {
 
   bool get canShowPushAction =>
       allowDraftHandoff &&
+      !incompatibleReadOnly &&
+      !compatibility.blocksWrite &&
       isHumanCapable &&
       !accessDenied &&
       !objectMissing &&
@@ -108,11 +116,22 @@ final class PaymentOrderHandoffController {
     required bool isAssistantActor,
     required int policyEpoch,
     required bool allowDraftHandoff,
+    String? clientVersion,
   }) {
     final orgChanged = this.orgId.isNotEmpty && this.orgId != orgId;
     final roleChanged = activeRole.isNotEmpty && activeRole != role;
     final actorChanged = this.isAssistantActor != isAssistantActor;
     final epochChanged = this.policyEpoch > 0 && policyEpoch > 0 && this.policyEpoch != policyEpoch;
+    if (clientVersion != null && clientVersion.trim().isNotEmpty) {
+      final trimmed = clientVersion.trim();
+      final changed = this.clientVersion != trimmed;
+      this.clientVersion = trimmed;
+      compatibility = evaluateClientVersionCompatibility(trimmed);
+      if (changed || compatibility.blocksWrite) {
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+      }
+    }
 
     this.orgId = orgId;
     activeRole = role;
@@ -288,6 +307,14 @@ final class PaymentOrderHandoffController {
   }) async {
     final current = detail;
     if (source == null || current == null || busy) return false;
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      _setError(
+        code: 'aifina.contract.incompatible_version',
+        message: compatibilityPrompt ?? kIncompatibleClientVersionPrompt,
+      );
+      onChanged?.call();
+      return false;
+    }
     if (!allowDraftHandoff) {
       lastNotice = 'Передача черновиков приостановлена (режим возврата).';
       onChanged?.call();
@@ -347,6 +374,10 @@ final class PaymentOrderHandoffController {
       return true;
     } catch (failure) {
       if (myEpoch != _epoch) return false;
+      if (_isVersionIncompatible(failure)) {
+        _markVersionIncompatible(failure);
+        return false;
+      }
       if (_isUnknownOutcome(failure)) {
         pendingUnknownOutcome = true;
         narrowShowingDetail = true;
@@ -473,6 +504,10 @@ final class PaymentOrderHandoffController {
       return result;
     } catch (failure) {
       if (myEpoch != _epoch) return null;
+      if (_isVersionIncompatible(failure)) {
+        _markVersionIncompatible(failure);
+        return null;
+      }
       if (_isAuthFailure(failure)) {
         accessDenied = true;
       } else if (_isUnknownOutcome(failure)) {
@@ -498,6 +533,10 @@ final class PaymentOrderHandoffController {
   void _applyReadFailure(Object failure, {required bool clearingDetail}) {
     final code = _safeCode(failure);
     final ref = failure is ProblemDetails ? _safeRef(failure.traceId) : '';
+    if (_isVersionIncompatible(failure)) {
+      _markVersionIncompatible(failure);
+      return;
+    }
     if (_isAuthFailure(failure)) {
       accessDenied = true;
       if (clearingDetail) {
@@ -525,6 +564,20 @@ final class PaymentOrderHandoffController {
   String _nextAttemptKey(String orderId) {
     _seq++;
     return 'handoff-$orderId-$_seq-${DateTime.now().toUtc().millisecondsSinceEpoch}';
+  }
+
+  bool _isVersionIncompatible(Object failure) =>
+      failure is ProblemDetails &&
+      (failure.status == 426 || failure.code == 'aifina.contract.incompatible_version');
+
+  void _markVersionIncompatible(Object failure) {
+    incompatibleReadOnly = true;
+    compatibilityPrompt = kIncompatibleClientVersionPrompt;
+    _setError(
+      code: _safeCode(failure).isNotEmpty ? _safeCode(failure) : 'aifina.contract.incompatible_version',
+      message: kIncompatibleClientVersionPrompt,
+      ref: failure is ProblemDetails ? _safeRef(failure.traceId) : '',
+    );
   }
 
   bool _isAuthFailure(Object failure) =>

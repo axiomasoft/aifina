@@ -16,6 +16,9 @@ import 'dart:io' show IOException;
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import '../transport/client_version_compat.dart';
+
+export '../transport/client_version_compat.dart';
 
 /// Origin channel mirroring `aifina_docs::ocr::scan_edo_dedup::OriginalSource`.
 enum DocOriginalSource {
@@ -296,6 +299,10 @@ class OcrReviewController extends ChangeNotifier {
   String activeOrgId = '';
   String activeRole = '';
   String permissionsVersion = '';
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
   String attemptKey = '';
   String lastConfirmedRevision = '';
   String selectedLineId = '';
@@ -329,8 +336,27 @@ class OcrReviewController extends ChangeNotifier {
   }
 
   /// Switches organization or role, clearing all protected previews, drafts, and foreign links.
-  void resetForScope({required String orgId, required String role, String permissionsVersion = ''}) {
-    if (activeOrgId == orgId && activeRole == role && this.permissionsVersion == permissionsVersion) {
+  void resetForScope({
+    required String orgId,
+    required String role,
+    String permissionsVersion = '',
+    String? clientVersion,
+  }) {
+    var compatChanged = false;
+    if (clientVersion != null && clientVersion.trim().isNotEmpty) {
+      final trimmed = clientVersion.trim();
+      if (trimmed != this.clientVersion) {
+        this.clientVersion = trimmed;
+        compatibility = evaluateClientVersionCompatibility(trimmed);
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+        compatChanged = true;
+      }
+    }
+    if (activeOrgId == orgId &&
+        activeRole == role &&
+        this.permissionsVersion == permissionsVersion) {
+      if (compatChanged) notifyListeners();
       return;
     }
     _epoch++;
@@ -412,6 +438,17 @@ class OcrReviewController extends ChangeNotifier {
 
   void _applyFailure(Object failure, {required bool preserveAttempt}) {
     busy = false;
+    if (failure is ProblemDetails &&
+        (failure.status == 426 || failure.code == 'aifina.contract.incompatible_version')) {
+      incompatibleReadOnly = true;
+      compatibilityPrompt = kIncompatibleClientVersionPrompt;
+      errorCode = failure.code.isNotEmpty ? failure.code : 'aifina.contract.incompatible_version';
+      supportRef = failure.traceId;
+      errorMessage = kIncompatibleClientVersionPrompt;
+      stage = OcrPanelStage.error;
+      notifyListeners();
+      return;
+    }
     if (_isAuthProblem(failure)) {
       isForbidden = true;
       _clearProtectedData();
@@ -497,6 +534,13 @@ class OcrReviewController extends ChangeNotifier {
     required String newAttemptKey,
     String? replaceDocId,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      stage = OcrPanelStage.error;
+      notifyListeners();
+      return;
+    }
     if (!allowUpload) {
       notice = 'Режим возврата: загрузка новых файлов отключена. Доступен просмотр и ручной путь.';
       notifyListeners();
@@ -557,6 +601,13 @@ class OcrReviewController extends ChangeNotifier {
     required OcrReviewDataSource source,
     required String newAttemptKey,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      stage = OcrPanelStage.error;
+      notifyListeners();
+      return;
+    }
     final s = snapshot;
     final line = selectedLine;
     if (s == null || line == null) return;
@@ -674,6 +725,13 @@ class OcrReviewController extends ChangeNotifier {
     required OcrReviewDataSource source,
     required String newAttemptKey,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      stage = OcrPanelStage.error;
+      notifyListeners();
+      return;
+    }
     final s = snapshot;
     if (s == null || chosenBasisArtifactId.isEmpty) return;
     final epoch = ++_epoch;
@@ -707,6 +765,13 @@ class OcrReviewController extends ChangeNotifier {
     required OcrReviewDataSource source,
     required String newAttemptKey,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      stage = OcrPanelStage.error;
+      notifyListeners();
+      return;
+    }
     final s = snapshot;
     if (s == null) return;
     final epoch = ++_epoch;

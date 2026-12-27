@@ -93,8 +93,6 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         statement::IMPORT
         | statement::SYNC
         | statement::DISPUTE_OPEN
-        | statement::SELECTION_REVIEW_CREATE
-        | statement::SELECTION_REVIEW_ACCEPT
         | NOTICE
         | crate::statement_import::STAGE_FILE_COMMAND
         | crate::statement_import::REQUEST_SYNC_COMMAND

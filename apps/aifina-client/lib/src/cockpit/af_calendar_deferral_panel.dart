@@ -91,6 +91,17 @@ class _AfCalendarDeferralPanelState extends State<AfCalendarDeferralPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 8,
             children: [
+              if (c.incompatibleReadOnly || c.compatibility.blocksWrite)
+                AfCard(
+                  key: ValueKey('${p}_compat_banner'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const AfBadge('Режим только чтения (несовместимая версия клиента)', role: 'tax.urgent'),
+                      Text(c.compatibilityPrompt ?? kIncompatibleClientVersionPrompt, softWrap: true),
+                    ],
+                  ),
+                ),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,

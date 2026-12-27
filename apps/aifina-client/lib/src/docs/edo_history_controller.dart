@@ -10,8 +10,10 @@ import 'dart:io' show IOException;
 
 import 'package:flutter/foundation.dart';
 
+import '../transport/client_version_compat.dart';
 import 'edo_history_models.dart';
 
+export '../transport/client_version_compat.dart';
 export 'edo_history_models.dart';
 
 final class EdoHistoryController extends ChangeNotifier {
@@ -25,6 +27,10 @@ final class EdoHistoryController extends ChangeNotifier {
   int policyEpoch = 0;
   bool canRead = true;
   bool allowEdoSend = true;
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
 
   EdoViewStatus status = EdoViewStatus.idle;
   EdoHistoryTab activeTab = EdoHistoryTab.titlesAndEvents;
@@ -78,10 +84,21 @@ final class EdoHistoryController extends ChangeNotifier {
     required int policyEpoch,
     required bool canRead,
     required bool allowEdoSend,
+    String? clientVersion,
   }) {
     final orgChanged = this.orgId.isNotEmpty && this.orgId != orgId;
     final roleChanged = activeRole.isNotEmpty && activeRole != role;
     final epochChanged = this.policyEpoch > 0 && policyEpoch > 0 && this.policyEpoch != policyEpoch;
+    if (clientVersion != null && clientVersion.trim().isNotEmpty) {
+      final trimmed = clientVersion.trim();
+      final changed = this.clientVersion != trimmed;
+      this.clientVersion = trimmed;
+      compatibility = evaluateClientVersionCompatibility(trimmed);
+      if (changed || compatibility.blocksWrite) {
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+      }
+    }
 
     this.orgId = orgId;
     activeRole = role;
@@ -236,6 +253,13 @@ final class EdoHistoryController extends ChangeNotifier {
     required String attemptKey,
     required String reasonText,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      status = EdoViewStatus.error;
+      notifyListeners();
+      return false;
+    }
     if (!allowEdoSend) {
       errorMessage = 'Отправка отключена (режим возврата). Доступна проверка обмена по ящику.';
       notifyListeners();
@@ -421,7 +445,13 @@ final class EdoHistoryController extends ChangeNotifier {
     if (error is EdoHistoryProblem) {
       errorCode = error.code;
       if (error.lastExchangeAt.isNotEmpty) lastExchangeAt = error.lastExchangeAt;
-      if (error.status == 403 || error.status == 401) {
+      if (error.status == 426 || error.code == 'aifina.contract.incompatible_version') {
+        incompatibleReadOnly = true;
+        compatibilityPrompt = kIncompatibleClientVersionPrompt;
+        errorCode = error.code.isNotEmpty ? error.code : 'aifina.contract.incompatible_version';
+        errorMessage = kIncompatibleClientVersionPrompt;
+        status = EdoViewStatus.error;
+      } else if (error.status == 403 || error.status == 401) {
         _clearData();
         pendingDelivery = null;
         status = EdoViewStatus.forbidden;

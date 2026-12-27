@@ -76,12 +76,27 @@ BulkJson _unwrapMap(PersonaJson raw) {
 
 /// Live HTTP implementation of [BulkDecisionDataSource] matching `bank_statements.rs`.
 final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
-  HttpBulkDecisionDataSource({required this.send});
+  HttpBulkDecisionDataSource({
+    required this.send,
+    String Function()? clientVersionProvider,
+  }) : _clientVersionProvider = clientVersionProvider;
 
-  factory HttpBulkDecisionDataSource.fromPersonaTransport(BankStatementsV2Api api) =>
-      HttpBulkDecisionDataSource(send: api.bankV2Request);
+  factory HttpBulkDecisionDataSource.fromPersonaTransport(
+    BankStatementsV2Api api, {
+    String Function()? clientVersionProvider,
+  }) =>
+      HttpBulkDecisionDataSource(
+        send: api.bankV2Request,
+        clientVersionProvider: clientVersionProvider,
+      );
 
   final BankJsonSender send;
+  final String Function()? _clientVersionProvider;
+
+  String? get _clientVersion {
+    final v = _clientVersionProvider?.call().trim() ?? '';
+    return v.isEmpty ? null : v;
+  }
 
   @override
   Future<SelectionReviewSnapshot> createReview({
@@ -108,6 +123,7 @@ final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
         'createdAtMs': createdAtMs,
       },
       idempotencyKey: intentKey,
+      clientVersion: _clientVersion,
     );
     return SelectionReviewSnapshot.fromJson(_unwrapMap(raw));
   }
@@ -125,6 +141,7 @@ final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
       body: <String, Object?>{
         'currentProposals': currentProposals.map((p) => p.toJson()).toList(growable: false),
       },
+      clientVersion: _clientVersion,
     );
     return ReviewComparisonReport.fromJson(_unwrapMap(raw));
   }
@@ -153,6 +170,7 @@ final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
         'decidedAtMs': decidedAtMs,
       },
       idempotencyKey: intentKey,
+      clientVersion: _clientVersion,
     );
     return SelectionAcceptRecord.fromJson(_unwrapMap(raw));
   }
@@ -166,6 +184,7 @@ final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
     final raw = await send(
       'GET',
       '/api/v1/bank/statements/selection-accepts/$encoded',
+      clientVersion: _clientVersion,
     );
     return SelectionAcceptRecord.fromJson(_unwrapMap(raw));
   }
@@ -193,6 +212,7 @@ final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
         'queuedAtMs': queuedAtMs,
       },
       idempotencyKey: intentKey,
+      clientVersion: _clientVersion,
     );
     return PostingQueueRecord.fromJson(_unwrapMap(raw));
   }
@@ -206,6 +226,7 @@ final class HttpBulkDecisionDataSource implements BulkDecisionDataSource {
     final raw = await send(
       'GET',
       '/api/v1/bank/statements/posting-queues/$encoded',
+      clientVersion: _clientVersion,
     );
     return PostingQueueRecord.fromJson(_unwrapMap(raw));
   }

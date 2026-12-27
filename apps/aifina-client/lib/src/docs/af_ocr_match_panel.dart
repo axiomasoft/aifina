@@ -129,6 +129,17 @@ class _AfOcrMatchPanelState extends State<AfOcrMatchPanel> {
                     spacing: 8,
                     children: [
                       _buildHeader(c, p),
+                      if (c.incompatibleReadOnly || c.compatibility.blocksWrite)
+                        AfCard(
+                          key: ValueKey('${p}_compat_banner'),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const AfBadge('Режим только чтения (несовместимая версия клиента)', role: 'tax.urgent'),
+                              Text(c.compatibilityPrompt ?? kIncompatibleClientVersionPrompt, softWrap: true),
+                            ],
+                          ),
+                        ),
                       if (c.uploadError.isNotEmpty && !c.isForbidden)
                         _buildUploadErrorBanner(c, p),
                       if (c.notice.isNotEmpty && !c.isForbidden)

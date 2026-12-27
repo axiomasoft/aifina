@@ -195,7 +195,7 @@ void main() {
   test('HttpBulkDecisionDataSource sends live routes, Idempotency-Key, and parses backend contracts', () async {
     final recorded = <Map<String, Object?>>[];
     final source = HttpBulkDecisionDataSource(
-      send: (method, path, {body, idempotencyKey}) async {
+      send: (method, path, {body, idempotencyKey, clientVersion}) async {
         recorded.add({
           'method': method,
           'path': path,

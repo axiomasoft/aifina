@@ -502,23 +502,31 @@ final class HttpPaymentOrderHandoffDataSource implements PaymentOrderHandoffData
   HttpPaymentOrderHandoffDataSource(
     this._api, {
     Future<List<PaymentOrderHandoffSummary>> Function(String orgId)? ordersLoader,
-  }) : _ordersLoader = ordersLoader;
+    String Function()? clientVersionProvider,
+  })  : _ordersLoader = ordersLoader,
+        _clientVersionProvider = clientVersionProvider;
 
   final BankPaymentOrderHandoffApi _api;
   final Future<List<PaymentOrderHandoffSummary>> Function(String orgId)? _ordersLoader;
+  final String Function()? _clientVersionProvider;
+
+  String? get _clientVersion {
+    final v = _clientVersionProvider?.call().trim() ?? '';
+    return v.isEmpty ? null : v;
+  }
 
   @override
   Future<List<PaymentOrderHandoffSummary>> listOrders({required String orgId}) async {
     final loader = _ordersLoader;
     if (loader != null) return loader(orgId);
     // Probe treasury limits so 403/503 surface cleanly even when no order-list endpoint exists yet.
-    await _api.loadBddsLimits();
+    await _api.loadBddsLimits(clientVersion: _clientVersion);
     return const <PaymentOrderHandoffSummary>[];
   }
 
   @override
   Future<PaymentOrderDetail> getOrder({required String orgId, required String orderId}) async {
-    final raw = await _api.getPaymentOrder(orderId);
+    final raw = await _api.getPaymentOrder(orderId, clientVersion: _clientVersion);
     return PaymentOrderDetail.fromJson(raw);
   }
 
@@ -537,6 +545,7 @@ final class HttpPaymentOrderHandoffDataSource implements PaymentOrderHandoffData
         'orderVersion': orderVersion,
       },
       idempotencyKey: attemptKey,
+      clientVersion: _clientVersion,
     );
     return PaymentOrderPushAck.fromJson(raw);
   }
@@ -560,6 +569,7 @@ final class HttpPaymentOrderHandoffDataSource implements PaymentOrderHandoffData
         'poll': poll,
       },
       idempotencyKey: idempotencyKey,
+      clientVersion: _clientVersion,
     );
     return PaymentOrderReconcileOutcome.fromJson(raw);
   }

@@ -1271,7 +1271,7 @@ async fn v2_bank_attempts_live_z109_corrupt_and_flutter_e2e() -> Result<(), Erro
                 "corruptStatus": st,
                 "corruptCode": err["code"],
                 "txsInSqliteAfterFlutterAccept": count_txs(&f.host).await?,
-                "gatewayCalls": f.gateway.0.load(SeqCst),
+                "gatewayCalls": f.gateway.calls.load(SeqCst),
             })
         );
     }

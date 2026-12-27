@@ -71,24 +71,27 @@ abstract interface class BankStatementsV2Api {
     String path, {
     PersonaJson? body,
     String? idempotencyKey,
+    String? clientVersion,
   });
 }
 
 /// Payment-order draft handoff and reconciliation transport port
 /// (`/api/v1/bank/payment-orders/{orderId}...` and `/api/v1/treasury/bdds-limits`).
 abstract interface class BankPaymentOrderHandoffApi {
-  Future<PersonaJson> getPaymentOrder(String orderId);
+  Future<PersonaJson> getPaymentOrder(String orderId, {String? clientVersion});
   Future<PersonaJson> pushUnsignedPaymentDraft(
     String orderId, {
     required PersonaJson body,
     required String idempotencyKey,
+    String? clientVersion,
   });
   Future<PersonaJson> reconcilePaymentOrderStatus(
     String orderId, {
     required PersonaJson body,
     required String idempotencyKey,
+    String? clientVersion,
   });
-  Future<PersonaJson> loadBddsLimits();
+  Future<PersonaJson> loadBddsLimits({String? clientVersion});
 }
 
 class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
@@ -192,13 +195,15 @@ abstract interface class CalendarDeferralApi {
   Future<PersonaJson> requestCalendarDeferral(
     PersonaJson body, {
     required String idempotencyKey,
+    String? clientVersion,
   });
 
-  Future<PersonaJson> lookupCalendarDeferral(String attemptKey);
+  Future<PersonaJson> lookupCalendarDeferral(String attemptKey, {String? clientVersion});
 
   Future<PersonaJson> decideCalendarDeferral(
     PersonaJson body, {
     required String idempotencyKey,
+    String? clientVersion,
   });
 }
 
@@ -484,33 +489,54 @@ class HttpPersonaTransport
   Future<PersonaJson> listBankConnections() => request('bank/connections');
 
   @override
-  Future<PersonaJson> getPaymentOrder(String orderId) =>
-      request('bank/payment-orders/${Uri.encodeComponent(orderId)}');
+  Future<PersonaJson> getPaymentOrder(String orderId, {String? clientVersion}) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'bank/payment-orders/${Uri.encodeComponent(orderId)}',
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
   Future<PersonaJson> pushUnsignedPaymentDraft(
     String orderId, {
     required PersonaJson body,
     required String idempotencyKey,
-  }) => request(
-    'bank/payment-orders/${Uri.encodeComponent(orderId)}/push-unsigned',
-    body: body,
-    key: idempotencyKey,
-  );
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'bank/payment-orders/${Uri.encodeComponent(orderId)}/push-unsigned',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
   Future<PersonaJson> reconcilePaymentOrderStatus(
     String orderId, {
     required PersonaJson body,
     required String idempotencyKey,
-  }) => request(
-    'bank/payment-orders/${Uri.encodeComponent(orderId)}/reconcile-status',
-    body: body,
-    key: idempotencyKey,
-  );
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'bank/payment-orders/${Uri.encodeComponent(orderId)}/reconcile-status',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
-  Future<PersonaJson> loadBddsLimits() => request('treasury/bdds-limits');
+  Future<PersonaJson> loadBddsLimits({String? clientVersion}) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/bdds-limits',
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
   Future<PersonaJson> loadBudgetPlanFact(
@@ -767,17 +793,40 @@ class HttpPersonaTransport
   Future<PersonaJson> requestCalendarDeferral(
     PersonaJson body, {
     required String idempotencyKey,
-  }) => request('treasury/deferrals', body: body, key: idempotencyKey);
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/deferrals',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
-  Future<PersonaJson> lookupCalendarDeferral(String attemptKey) =>
-      request('treasury/deferrals/${Uri.encodeComponent(attemptKey)}');
+  Future<PersonaJson> lookupCalendarDeferral(String attemptKey, {String? clientVersion}) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/deferrals/${Uri.encodeComponent(attemptKey)}',
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
   Future<PersonaJson> decideCalendarDeferral(
     PersonaJson body, {
     required String idempotencyKey,
-  }) => request('treasury/deferrals/decide', body: body, key: idempotencyKey);
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/deferrals/decide',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
+  }
 
   @override
   Future<PersonaJson> readHoldingConsolidated(
@@ -802,7 +851,9 @@ class HttpPersonaTransport
     String path, {
     PersonaJson? body,
     String? idempotencyKey,
+    String? clientVersion,
   }) async {
+    final ver = clientVersion?.trim() ?? '';
     final reply = await host._sendJson(
       method: method,
       path: path,
@@ -810,6 +861,7 @@ class HttpPersonaTransport
       extraHeaders: {
         if (idempotencyKey != null && idempotencyKey.isNotEmpty)
           'Idempotency-Key': idempotencyKey,
+        if (ver.isNotEmpty) 'X-Aifina-Client-Version': ver,
       },
     );
     return reply.body;

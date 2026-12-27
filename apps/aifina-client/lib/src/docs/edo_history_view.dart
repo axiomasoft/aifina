@@ -82,6 +82,19 @@ class EdoHistoryView extends StatelessWidget {
                 ),
               ),
             ],
+            if (c.incompatibleReadOnly || c.compatibility.blocksWrite) ...[
+              const SizedBox(height: 8),
+              AfCard(
+                key: const ValueKey('edo_compat_banner'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const AfBadge('Режим только чтения (несовместимая версия клиента)', role: 'tax.urgent'),
+                    Text(c.compatibilityPrompt ?? kIncompatibleClientVersionPrompt, softWrap: true),
+                  ],
+                ),
+              ),
+            ],
             if (c.status == EdoViewStatus.gatewayUnavailable) ...[
               const SizedBox(height: 8),
               AfCard(

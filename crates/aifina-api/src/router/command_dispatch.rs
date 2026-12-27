@@ -432,10 +432,6 @@ where
                 | aifina_treasury::adapters::sql::treasury_requests::PUBLISH
                 | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_REQUEST
                 | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_DECIDE
-                | aifina_treasury::adapters::sql::treasury_requests::REPLACE
-                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REJECT
-                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_REREVIEW
-                | aifina_treasury::adapters::sql::treasury_requests::ESCALATION_CANCEL_REPLACE
                 | aifina_treasury::adapters::sql::forecast::GENERATE
                 | aifina_treasury::adapters::bank::acquiring::RECONCILE
                 | aifina_treasury::adapters::bank::statement::IMPORT

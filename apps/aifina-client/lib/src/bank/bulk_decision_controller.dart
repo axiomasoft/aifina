@@ -16,10 +16,12 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import '../transport/client_version_compat.dart';
 import 'bank_history_models.dart' show BankDisputeStatus, BankHistoryMovement;
 import 'bulk_decision_http_source.dart';
 import 'bulk_decision_models.dart';
 
+export '../transport/client_version_compat.dart';
 export 'bulk_decision_http_source.dart';
 export 'bulk_decision_models.dart';
 
@@ -84,6 +86,10 @@ final class BulkDecisionController {
   String orgId = '';
   String activeRole = '';
   int policyEpoch = 0;
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
   bool canDecideForRole = false;
   bool canQueueForRole = false;
   int _scopeEpoch = 0;
@@ -201,6 +207,17 @@ final class BulkDecisionController {
     return '${prefix}_${_seq}_${DateTime.now().toUtc().millisecondsSinceEpoch}';
   }
 
+  bool _handleVersionIncompatible(ProblemDetails e) {
+    if (e.status != 426 && e.code != 'aifina.contract.incompatible_version') {
+      return false;
+    }
+    incompatibleReadOnly = true;
+    compatibilityPrompt = kIncompatibleClientVersionPrompt;
+    errorCode = e.code.isNotEmpty ? e.code : 'aifina.contract.incompatible_version';
+    errorMessage = kIncompatibleClientVersionPrompt;
+    return true;
+  }
+
   /// Bind organization, active role, and separate permissions.
   /// Any change in org/role/epoch drop immediately scrubs foreign selection (Z147).
   void bindContext({
@@ -209,15 +226,29 @@ final class BulkDecisionController {
     required int policyEpoch,
     required bool canDecideForRole,
     required bool canQueueForRole,
+    String? clientVersion,
   }) {
     final orgChanged = this.orgId.isNotEmpty && this.orgId != orgId;
     final roleChanged = activeRole.isNotEmpty && activeRole != role;
     final epochRegressed = this.policyEpoch > 0 && policyEpoch < this.policyEpoch;
+    if (clientVersion != null && clientVersion.trim().isNotEmpty) {
+      final trimmed = clientVersion.trim();
+      final changed = this.clientVersion != trimmed;
+      this.clientVersion = trimmed;
+      compatibility = evaluateClientVersionCompatibility(trimmed);
+      if (changed) {
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+      } else if (compatibility.blocksWrite) {
+        incompatibleReadOnly = true;
+        compatibilityPrompt = compatibility.actionPrompt;
+      }
+    }
     this.orgId = orgId;
     activeRole = role;
     this.policyEpoch = policyEpoch;
-    this.canDecideForRole = canDecideForRole && role != 'readonly_auditor';
-    this.canQueueForRole = canQueueForRole && role != 'readonly_auditor';
+    this.canDecideForRole = canDecideForRole && role != 'readonly_auditor' && !incompatibleReadOnly;
+    this.canQueueForRole = canQueueForRole && role != 'readonly_auditor' && !incompatibleReadOnly;
     if (orgChanged) {
       _snapshotRestoredForOrg = false;
       _scrubForeignState(clearAttemptKeys: true);
@@ -454,6 +485,12 @@ final class BulkDecisionController {
     int? createdAtMs,
     VoidCallback? onChanged,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      onChanged?.call();
+      return;
+    }
     final epoch = _scopeEpoch;
     final key = intentKey ?? _nextKey('rev');
     busy = true;
@@ -490,7 +527,7 @@ final class BulkDecisionController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
-      } else {
+      } else if (!_handleVersionIncompatible(e)) {
         errorCode = e.code;
         errorMessage = e.detail;
       }
@@ -542,7 +579,7 @@ final class BulkDecisionController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
-      } else {
+      } else if (!_handleVersionIncompatible(e)) {
         errorCode = e.code;
         errorMessage = e.detail;
       }
@@ -571,6 +608,12 @@ final class BulkDecisionController {
       errorCode = 'aifina.bank.stale_confirmation_blocked';
       errorMessage =
           'Старое подтверждение запрещено после изменения строки. Явно выберите неизменные строки заново.';
+      onChanged?.call();
+      return;
+    }
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
       onChanged?.call();
       return;
     }
@@ -623,6 +666,8 @@ final class BulkDecisionController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
+      } else if (_handleVersionIncompatible(e)) {
+        // Keep journal/previously confirmed effects intact in read-only mode (Z155).
       } else if (_isUnknownOutcome(e)) {
         pendingAcceptUnknownOutcome = true;
         errorCode = e.code;
@@ -682,7 +727,7 @@ final class BulkDecisionController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
-      } else {
+      } else if (!_handleVersionIncompatible(e)) {
         errorCode = e.code;
         errorMessage = e.detail;
       }
@@ -709,6 +754,12 @@ final class BulkDecisionController {
     int? queuedAtMs,
     VoidCallback? onChanged,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      onChanged?.call();
+      return;
+    }
     if (!canQueueForRole) {
       errorCode = 'aifina.auth.forbidden';
       errorMessage = 'Нет отдельного права на передачу принятых строк в очередь проведения.';
@@ -758,6 +809,8 @@ final class BulkDecisionController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
+      } else if (_handleVersionIncompatible(e)) {
+        // Keep journal/previously confirmed effects intact in read-only mode (Z155).
       } else if (_isUnknownOutcome(e)) {
         pendingQueueUnknownOutcome = true;
         errorCode = e.code;
@@ -809,7 +862,7 @@ final class BulkDecisionController {
       if (epoch != _scopeEpoch) return;
       if (_isAuthFailure(e)) {
         _handleAuthRevoked(e);
-      } else {
+      } else if (!_handleVersionIncompatible(e)) {
         errorCode = e.code;
         errorMessage = e.detail;
       }

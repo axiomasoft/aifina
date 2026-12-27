@@ -334,11 +334,12 @@ pub(crate) fn build_persona_spec(id: PersonaId) -> PersonaSpec {
             id,
             title: "Chief Accountant",
             density: UiDensity::Compact,
-            nav_rail_limit: 7,
+            nav_rail_limit: 8,
             nav_sections: &[
                 "ledger",
                 "primary_docs",
                 "edo",
+                "bank_statements",
                 "taxes",
                 "assets_stock",
                 "close",

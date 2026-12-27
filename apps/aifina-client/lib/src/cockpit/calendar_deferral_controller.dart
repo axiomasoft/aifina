@@ -15,6 +15,9 @@ import 'dart:io' show IOException;
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import '../transport/client_version_compat.dart';
+
+export '../transport/client_version_compat.dart';
 
 final RegExp _kIsoDayRe = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 
@@ -233,9 +236,18 @@ abstract interface class CalendarDeferralTransport {
 /// Live HTTP transport adapter calling `aifina-api` routes in
 /// `crates/aifina-api/src/routes/treasury.rs` (`DEFERRAL_REQUEST`, `DEFERRAL_LOOKUP`, `DEFERRAL_DECIDE`).
 final class HttpCalendarDeferralTransport implements CalendarDeferralTransport {
-  const HttpCalendarDeferralTransport(this._api);
+  const HttpCalendarDeferralTransport(
+    this._api, {
+    String Function()? clientVersionProvider,
+  }) : _clientVersionProvider = clientVersionProvider;
 
   final CalendarDeferralApi _api;
+  final String Function()? _clientVersionProvider;
+
+  String? get _clientVersion {
+    final v = _clientVersionProvider?.call().trim() ?? '';
+    return v.isEmpty ? null : v;
+  }
 
   PersonaJson? _unwrapObject(PersonaJson envelope) {
     final raw = envelope['data'];
@@ -266,6 +278,7 @@ final class HttpCalendarDeferralTransport implements CalendarDeferralTransport {
         'requestedRemainder': requestedRemainder.toJson(),
       },
       idempotencyKey: attemptKey,
+      clientVersion: _clientVersion,
     );
     final data = _unwrapObject(reply);
     if (data == null) {
@@ -279,7 +292,7 @@ final class HttpCalendarDeferralTransport implements CalendarDeferralTransport {
     required String orgId,
     required String attemptKey,
   }) async {
-    final reply = await _api.lookupCalendarDeferral(attemptKey);
+    final reply = await _api.lookupCalendarDeferral(attemptKey, clientVersion: _clientVersion);
     final data = _unwrapObject(reply);
     if (data == null) return null;
     return DeferralRecordDto.fromJson(data);
@@ -303,6 +316,7 @@ final class HttpCalendarDeferralTransport implements CalendarDeferralTransport {
         'decisionReason': decisionReason,
       },
       idempotencyKey: 'decide_${effectiveKey}_${approve ? 'approve' : 'reject'}',
+      clientVersion: _clientVersion,
     );
     final data = _unwrapObject(reply);
     if (data == null) {
@@ -373,6 +387,10 @@ class CalendarDeferralController extends ChangeNotifier {
   String snapshotId = '';
   MoneyDto? requestedRemainder;
   String lastConfirmedVersion = '';
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
 
   String draftRequestedDay = '';
   String draftReason = '';
@@ -406,13 +424,25 @@ class CalendarDeferralController extends ChangeNotifier {
     required String nextRole,
     String nextPermissionsVersion = '',
     bool nextBasisLinkConfirmed = true,
+    String? nextClientVersion,
   }) {
     final orgChanged = nextOrgId != orgId;
     final roleChanged = nextRole != role;
     final permChanged = nextPermissionsVersion != permissionsVersion;
+    var compatChanged = false;
+    if (nextClientVersion != null && nextClientVersion.trim().isNotEmpty) {
+      final trimmed = nextClientVersion.trim();
+      if (trimmed != clientVersion) {
+        clientVersion = trimmed;
+        compatibility = evaluateClientVersionCompatibility(trimmed);
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+        compatChanged = true;
+      }
+    }
     basisLinkConfirmed = nextBasisLinkConfirmed;
 
-    if (!orgChanged && !roleChanged && !permChanged) return;
+    if (!orgChanged && !roleChanged && !permChanged && !compatChanged) return;
     _scopeGeneration++;
     orgId = nextOrgId;
     role = nextRole;
@@ -575,6 +605,13 @@ class CalendarDeferralController extends ChangeNotifier {
   /// Submits a read-only deferral request to the provider.
   /// Never shifts the due date before an explicit treasurer approval.
   Future<void> submitRequest(CalendarDeferralTransport transport) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      stage = DeferralPanelStage.error;
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      notifyListeners();
+      return;
+    }
     if (busy || pendingUnknownOutcome || !allowNewRequest || missingObligationBlocked) return;
     final targetDay = draftRequestedDay.trim();
     final reason = draftReason.trim();
@@ -698,6 +735,13 @@ class CalendarDeferralController extends ChangeNotifier {
     required MoneyDto currentRemainder,
     String? reasonOverride,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      stage = DeferralPanelStage.error;
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      notifyListeners();
+      return;
+    }
     final current = activeRequest;
     if (current == null || busy) return;
     final reason = (reasonOverride ?? draftDecisionReason).trim();
@@ -795,6 +839,15 @@ class CalendarDeferralController extends ChangeNotifier {
         updatedSeries = null;
         errorMessage = 'Нет права на действие или основание. Дата и сумма не изменены.';
         stage = DeferralPanelStage.forbidden;
+        notifyListeners();
+        return;
+      }
+      if (failure.status == 426 || failure.code == 'aifina.contract.incompatible_version') {
+        incompatibleReadOnly = true;
+        compatibilityPrompt = kIncompatibleClientVersionPrompt;
+        errorCode = failure.code.isNotEmpty ? failure.code : 'aifina.contract.incompatible_version';
+        errorMessage = kIncompatibleClientVersionPrompt;
+        stage = DeferralPanelStage.error;
         notifyListeners();
         return;
       }
