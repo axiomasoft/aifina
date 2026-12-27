@@ -2587,6 +2587,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _rejectOrgMismatch() {
+    _bankImportController.clearOnRevocation();
     _clearContext(preserveReceipt: false);
     _protectedViewLocked = true;
     contextMismatch = true;
@@ -4399,6 +4400,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final msg = _message(failure);
     final ref = _safeSupportRef(failure);
     setState(() {
+      _bankImportController.clearOnRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
       _protectedViewLocked = true;
       _resumeVerificationPending = false;
@@ -8760,8 +8762,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 section != 'assets_stock' &&
                 !_isProtectedViewClosed &&
                 (chiefCanBack || _chiefSession.historyBack.isNotEmpty || _chiefSession.inDetailView);
+            final canHandleBankBack = _isBankStatementsSection(section) &&
+                (active == 'bank_treasury_operator' ||
+                    active == 'primary_accountant' ||
+                    active == 'chief_accountant') &&
+                !_isProtectedViewClosed &&
+                (_bankHistoryController.focusedTxId.isNotEmpty ||
+                    _bankImportController.stage == BankImportStage.preview ||
+                    _bankImportController.stage == BankImportStage.accepted ||
+                    _bankImportController.stage == BankImportStage.unprocessed ||
+                    _bankImportController.stage == BankImportStage.queuedSync);
             final canHandleBack = menuOpen ||
                 panel.isNotEmpty ||
+                canHandleBankBack ||
                 (active == 'warehouse_marketplace' &&
                     _warehouseStockController.hasMovesOpen &&
                     !_isProtectedViewClosed) ||
@@ -8789,6 +8802,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   _closeMenu();
                 } else if (panel.isNotEmpty) {
                   _closeTopPanel();
+                } else if (canHandleBankBack) {
+                  if (_bankHistoryController.focusedTxId.isNotEmpty) {
+                    final prevId = _bankHistoryController.focusedTxId;
+                    _bankHistoryController.clearSelection(
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    );
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _restoreFocusNode(_bankHistoryRowFocus(prevId));
+                    });
+                  } else {
+                    _bankImportController.backToAccounts(
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    );
+                  }
                 } else if (active == 'warehouse_marketplace' &&
                     _warehouseStockController.hasMovesOpen &&
                     !_isProtectedViewClosed) {

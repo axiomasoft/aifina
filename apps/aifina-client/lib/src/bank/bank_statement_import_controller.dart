@@ -74,10 +74,34 @@ final class BankStatementImportController {
       stalePreviewRequired = false;
       accessRequestSubmitted = false;
       stage = BankImportStage.accounts;
+      if (orgChanged) lastConfirmedVersion = '';
       errorCode = '';
       errorMessage = '';
       contactHint = '';
     }
+  }
+
+  void clearOnRevocation() {
+    orgId = '';
+    activeRole = '';
+    busy = false;
+    accounts = const <BankAccountOption>[];
+    selectedAccount = null;
+    preview = null;
+    receipt = null;
+    unprocessedItems = const <BankUnprocessedItem>[];
+    selectedIndices.clear();
+    syncJob = null;
+    pendingUnknownOutcome = false;
+    activeIntentKey = '';
+    lastConfirmedVersion = '';
+    stalePreviewRequired = false;
+    fileCancelledNotice = false;
+    accessRequestSubmitted = false;
+    stage = BankImportStage.accounts;
+    errorCode = '';
+    errorMessage = '';
+    contactHint = '';
   }
 
   void onAppPaused() {
@@ -122,8 +146,10 @@ final class BankStatementImportController {
       if (orgId != expectedOrg || activeRole != expectedRole) return;
       _handleFailure(e);
     } finally {
-      busy = false;
-      onChanged();
+      if (orgId == expectedOrg && activeRole == expectedRole) {
+        busy = false;
+        onChanged();
+      }
     }
   }
 
@@ -240,8 +266,10 @@ final class BankStatementImportController {
       _handleFailure(e);
       return false;
     } finally {
-      busy = false;
-      onChanged();
+      if (orgId == expectedOrg && activeRole == expectedRole) {
+        busy = false;
+        onChanged();
+      }
     }
   }
 
@@ -299,8 +327,10 @@ final class BankStatementImportController {
       if (orgId != expectedOrg || activeRole != expectedRole) return;
       _handleFailure(e, markUnknownOnNetwork: true);
     } finally {
-      busy = false;
-      onChanged();
+      if (orgId == expectedOrg && activeRole == expectedRole) {
+        busy = false;
+        onChanged();
+      }
     }
   }
 
@@ -365,8 +395,10 @@ final class BankStatementImportController {
       if (orgId != expectedOrg || activeRole != expectedRole) return;
       _handleFailure(e, markUnknownOnNetwork: true);
     } finally {
-      busy = false;
-      onChanged();
+      if (orgId == expectedOrg && activeRole == expectedRole) {
+        busy = false;
+        onChanged();
+      }
     }
   }
 
@@ -416,8 +448,10 @@ final class BankStatementImportController {
       if (orgId != expectedOrg || activeRole != expectedRole) return;
       _handleFailure(e);
     } finally {
-      busy = false;
-      onChanged();
+      if (orgId == expectedOrg && activeRole == expectedRole) {
+        busy = false;
+        onChanged();
+      }
     }
   }
 
@@ -442,8 +476,10 @@ final class BankStatementImportController {
       if (orgId != expectedOrg || activeRole != expectedRole) return;
       _handleFailure(e);
     } finally {
-      busy = false;
-      onChanged();
+      if (orgId == expectedOrg && activeRole == expectedRole) {
+        busy = false;
+        onChanged();
+      }
     }
   }
 

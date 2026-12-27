@@ -162,6 +162,12 @@ class BankStatementImportView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text('Нет доступных счетов для импорта выписок.'),
+                const SizedBox(height: 4),
+                const Text(
+                  'Выбрать счёт и файл',
+                  key: ValueKey('bank_import_empty_cue'),
+                  softWrap: true,
+                ),
                 const SizedBox(height: 6),
                 AfButton(
                   key: const ValueKey('bank_import_reload_accounts_btn'),
@@ -214,7 +220,7 @@ class BankStatementImportView extends StatelessWidget {
                           key: const ValueKey('bank_import_upload_file_btn'),
                           primary: true,
                           onPressed: c.busy ? null : onUploadFile,
-                          child: const Text('Загрузить файл'),
+                          child: const Text('Загрузить выписку'),
                         ),
                       ),
                       Focus(
