@@ -10,6 +10,7 @@ mod migration;
 mod reads;
 mod repo_helpers;
 mod repository;
+pub mod subscription;
 
 pub use migration::apply_settlement_migration;
 pub(crate) use reads::query;

@@ -22,6 +22,12 @@ pub const SETTLEMENT_SNAPSHOT_V2_VIEW: &str = "sibling.deal.settlement_snapshot_
 pub const SETTLEMENT_HISTORY_V2_VIEW: &str = "sibling.deal.settlement_history_v2";
 /// SemanticQuery view key for bounded multi-deal settlement snapshot batch v2 (`C59a`).
 pub const SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW: &str = "sibling.deal.settlement_batch_snapshot_v2";
+/// SemanticQuery view key for subscription snapshot boundary `H` (`C61b`/`C61c`).
+pub const SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW: &str =
+    "sibling.deal.settlement_subscription_snapshot_v1";
+/// SemanticQuery view key for active subscription change tail (`C61b`/`C61c`).
+pub const SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW: &str =
+    "sibling.deal.settlement_subscription_changes_v1";
 
 /// Contract `kind` discriminant for snapshot responses.
 pub const KIND_SNAPSHOT_V2: &str = "settlement.snapshot.v2";
