@@ -450,6 +450,18 @@ pub async fn query(
         crate::engines::bank::forecast::VIEW => {
             crate::engines::bank::forecast::read(db, ctx, filters).await
         }
+        crate::engines::bank::treasury_requests::APPROVAL_QUEUE => {
+            let has_counter = db.has_table("trs_budget_counter").await?;
+            let has_audit = db.has_table("sys_audit_record").await?;
+            crate::engines::bank::treasury_requests::approval_queue(
+                db,
+                ctx,
+                filters,
+                has_counter,
+                has_audit,
+            )
+            .await
+        }
         crate::engines::bank::treasury_requests::BINDING
         | crate::engines::bank::treasury_requests::CALENDAR
         | crate::engines::bank::treasury_requests::LIMITS

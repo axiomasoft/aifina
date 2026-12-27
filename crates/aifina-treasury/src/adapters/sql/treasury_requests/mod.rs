@@ -40,6 +40,8 @@ pub const MANAGE: &str = "treasury.bdds_limit.manage";
 pub const PUBLISH: &str = "treasury.bdds_limit.publish";
 /// Calendar projection in day, organization and account order.
 pub const CALENDAR: &str = "treasury.calendar";
+/// Approval queue and decision history projection (includes DRAFT, BEC_HOLD, ESCALATED_CFO).
+pub const APPROVAL_QUEUE: &str = "treasury.approval_queue";
 /// Immutable facts for the approval authorization barrier.
 pub const BINDING: &str = "treasury.payment_request.binding";
 /// Budget commitments and expenditure.
@@ -574,5 +576,5 @@ async fn approve(
 pub use budget_plan_fact::{FactBasis, VarianceSign, org_local_date_and_month};
 pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
 pub use escalation::{ESCALATION_CANCEL_REPLACE, ESCALATION_REJECT, ESCALATION_REREVIEW};
-pub use projection::query;
+pub use projection::{approval_queue, query};
 pub use replacement::{REPLACE, REPLACEMENT_ENABLED, lineage_for_source};

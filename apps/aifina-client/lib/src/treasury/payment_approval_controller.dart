@@ -245,7 +245,8 @@ final class PaymentApprovalController extends ChangeNotifier {
     }
   }
 
-  String _nextAttemptKey(String action) => 'att_${action}_${_contextEpoch}_${++_attemptSeq}';
+  String _nextAttemptKey(String action) =>
+      'aifina_pay_${action}_${_contextEpoch}_${++_attemptSeq}';
 
   void _failLocal(String code, String message) {
     errorCode = code;

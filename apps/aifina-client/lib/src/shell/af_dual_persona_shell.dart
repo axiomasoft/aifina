@@ -3,6 +3,7 @@ import 'dart:io' show IOException;
 
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:ulid/ulid.dart';
 
 import '../ai_chat/chat_drawer.dart';
 import '../bank/bank_statement_import_controller.dart';
@@ -541,6 +542,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final BankStatementImportController _bankImportController = BankStatementImportController();
   late final PaymentApprovalController _paymentApprovalController =
       PaymentApprovalController(clock: widget.clock);
+  String? _paymentApprovalAutoLoadKey;
   final FocusNode _bankFileBtnFocus = FocusNode(debugLabel: 'bank_import_file_btn');
   final FocusNode _bankSyncBtnFocus = FocusNode(debugLabel: 'bank_import_sync_btn');
   String _openedFromPaletteKey = '';
@@ -1674,6 +1676,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
       expiresAtUtcMs: null,
     );
+    _paymentApprovalAutoLoadKey = null;
     _paymentApprovalController.clearOnRevocation(preserveAttemptKey: preserveReceipt);
     _warehouseStockController.clearOnContextChange(
       orgId: widget.orgId ?? '',
@@ -4230,6 +4233,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   PaymentApprovalTransport? _resolvePaymentApprovalSource() =>
       widget.paymentApprovalSource ?? tryCreateLivePaymentApprovalTransport(widget.api);
 
+  void _schedulePaymentApprovalAutoLoad(PaymentApprovalTransport src, int epoch) {
+    final org = widget.orgId ?? '';
+    final loadKey = '$org|$active|$epoch|$section';
+    if (_paymentApprovalAutoLoadKey == loadKey) return;
+    if (_paymentApprovalController.pendingUnknownOutcome) return;
+    if (_paymentApprovalController.busy) return;
+    _paymentApprovalAutoLoadKey = loadKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_paymentApprovalAutoLoadKey != loadKey) return;
+      if (_paymentApprovalController.pendingUnknownOutcome) return;
+      unawaited(_paymentApprovalController.loadQueue(src));
+    });
+  }
+
   Widget _paymentApprovalView(PaymentApprovalTransport src) {
     final epoch = int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     _paymentApprovalController.bindContext(
@@ -4239,6 +4257,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       allowConfirm: widget.paymentApprovalAllowConfirm,
       notify: false,
     );
+    _schedulePaymentApprovalAutoLoad(src, epoch);
     return AfPaymentApprovalPanel(
       controller: _paymentApprovalController,
       onRefresh: () => unawaited(_paymentApprovalController.loadQueue(src)),
@@ -4251,12 +4270,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ),
       ),
       onSubmitReplacement: () {
-        final req = _paymentApprovalController.selectedRequest;
-        if (req == null) return;
+        if (_paymentApprovalController.selectedRequest == null) return;
         unawaited(
           _paymentApprovalController.submitReplacement(
             src,
-            newRequestId: '${req.requestId}_r${req.requestRevisionNo + 1}',
+            newRequestId: 'pay_${Ulid().toString().toUpperCase()}',
           ),
         );
       },

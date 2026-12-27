@@ -19,11 +19,14 @@ use std::sync::Arc;
 const REQUESTS: &str = "/api/v1/treasury/requests";
 pub(crate) const APPROVAL: &str = "/api/v1/treasury/requests/{reqId}/approve";
 const CALENDAR: &str = "/api/v1/treasury/calendar";
+const APPROVAL_QUEUE: &str = "/api/v1/treasury/approval-queue";
 const LIMITS: &str = "/api/v1/treasury/bdds-limits";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     match (method, path) {
-        ("GET", CALENDAR | LIMITS | "/api/v1/treasury/forecast") => Some(treasury::READ),
+        ("GET", CALENDAR | APPROVAL_QUEUE | LIMITS | "/api/v1/treasury/forecast") => {
+            Some(treasury::READ)
+        }
         ("PUT", LIMITS) => Some(treasury::MANAGE),
         ("POST", REQUESTS | "/api/v1/treasury/forecast") => Some(treasury::CREATE),
         ("POST", APPROVAL) => Some(treasury::APPROVE),
@@ -35,6 +38,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(REQUESTS, post(create))
         .route(APPROVAL, post(approve))
         .route(CALENDAR, get(calendar))
+        .route(APPROVAL_QUEUE, get(approval_queue))
         .route(LIMITS, get(limits).put(manage))
 }
 /// Bind the path and trusted payment facts before the receipt fingerprint and MFA checks.
@@ -175,6 +179,13 @@ pub(crate) async fn calendar(
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
     execute_query_view(s, c, treasury::CALENDAR, json!({})).await
+}
+#[utoipa::path(get,path="/api/v1/treasury/approval-queue",tag="treasury",responses((status=200,description="Visible payment approval queue (DRAFT, BEC_HOLD, ESCALATED_CFO, approved, cancelled) and decision history")))]
+pub(crate) async fn approval_queue(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    execute_query_view(s, c, treasury::APPROVAL_QUEUE, json!({})).await
 }
 #[utoipa::path(get,path="/api/v1/treasury/bdds-limits",tag="treasury",responses((status=200,description="Visible ceilings, commitments and expenditure")))]
 pub(crate) async fn limits(

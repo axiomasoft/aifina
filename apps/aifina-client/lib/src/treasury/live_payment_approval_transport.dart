@@ -20,9 +20,7 @@ const String _kApproveCmd = 'treasury.payment_request.approve';
 const String _kRejectEscCmd = 'treasury.payment_request.reject_escalation';
 const String _kReReviewCmd = 'treasury.payment_request.re_review';
 const String _kCancelReplaceCmd = 'treasury.payment_request.cancel_and_replace';
-const String _kCalendarView = 'treasury.calendar';
-const String _kLimitsView = 'treasury.bdds_limits';
-const String _kBindingView = 'treasury.payment_request.binding';
+const String _kApprovalQueueView = 'treasury.approval_queue';
 const String _kActionResultView = 'core.action_result.read';
 
 /// Resolves a live [PaymentApprovalTransport] for the shell's active [PersonaTransport],
@@ -43,115 +41,92 @@ PaymentApprovalTransport? tryCreateLivePaymentApprovalTransport(PersonaTransport
   );
 }
 
-List<PersonaJson> _unwrapList(Object? raw) {
-  if (raw is List<Object?>) {
-    return raw.whereType<PersonaJson>().toList(growable: false);
-  }
-  if (raw is PersonaJson && raw['data'] is List<Object?>) {
-    return (raw['data']! as List<Object?>).whereType<PersonaJson>().toList(growable: false);
-  }
-  return const <PersonaJson>[];
-}
-
 MoneyDto _zeroMoney(String currency) =>
     MoneyDto.fromJson(<String, Object?>{'minor': '0', 'currency': currency});
 
-({MoneyDto available, MoneyDto overrun}) _computeAvailableAndOverrun({
-  required MoneyDto limit,
-  required MoneyDto reserved,
-  required MoneyDto amount,
+ApprovalHistoryEntryDto _parseHistoryEntry(PersonaJson json) => ApprovalHistoryEntryDto(
+  attemptKey: (json['attemptKey'] ?? '').toString(),
+  requestId: (json['requestId'] ?? '').toString(),
+  action: (json['action'] ?? '').toString(),
+  outcome: PaymentApprovalState.parse(json['outcome']),
+  budgetRevisionNo: (json['budgetRevisionNo'] as int?) ?? 0,
+  policyEpoch: (json['policyEpoch'] as int?) ?? 0,
+  actorRole: (json['actorRole'] ?? '').toString(),
+  overrun: json['overrun'] is PersonaJson
+      ? MoneyDto.fromJson(json['overrun']! as PersonaJson)
+      : _zeroMoney('RUB'),
+  reservedDelta: json['reservedDelta'] is PersonaJson
+      ? MoneyDto.fromJson(json['reservedDelta']! as PersonaJson)
+      : _zeroMoney('RUB'),
+  priorAttemptKey: (json['priorAttemptKey'] ?? '').toString(),
+  linkedPreviousRequestId: (json['linkedPreviousRequestId'] ?? '').toString(),
+  intentDigest: (json['intentDigest'] ?? '').toString(),
+  orderState: (json['orderState'] ?? 'none').toString(),
+  paymentState: (json['paymentState'] ?? 'unconfirmed').toString(),
+  reason: (json['reason'] ?? '').toString(),
+  warning: (json['warning'] ?? '').toString(),
+);
+
+ApprovalQueueSnapshotDto _parseApprovalQueueSnapshot({
+  required PersonaJson raw,
+  required String fallbackOrgId,
+  required String role,
+  required int fallbackPolicyEpoch,
 }) {
-  if (limit.currency != reserved.currency || limit.currency != amount.currency) {
-    return (available: _zeroMoney(limit.currency), overrun: _zeroMoney(amount.currency));
-  }
-  final availMinor = BigInt.parse(limit.minorString) - BigInt.parse(reserved.minorString);
-  final clampedAvail = availMinor > BigInt.zero ? availMinor : BigInt.zero;
-  final overrunMinor = BigInt.parse(amount.minorString) - availMinor;
-  final clampedOver = overrunMinor > BigInt.zero ? overrunMinor : BigInt.zero;
-  return (
-    available: MoneyDto.fromJson(<String, Object?>{
-      'minor': clampedAvail.toString(),
-      'currency': limit.currency,
-    }),
-    overrun: MoneyDto.fromJson(<String, Object?>{
-      'minor': clampedOver.toString(),
-      'currency': amount.currency,
-    }),
+  final env = _unwrapEnvelope(raw);
+  final data = env.data;
+  final rawRequests = (data['requests'] as List<Object?>?) ?? const <Object?>[];
+  final rawHistory = (data['history'] as List<Object?>?) ?? const <Object?>[];
+  final metaEpoch = env.meta['policyEpoch'] as int?;
+  return ApprovalQueueSnapshotDto(
+    orgId: (data['orgId'] ?? fallbackOrgId).toString(),
+    role: role,
+    policyEpoch: (data['policyEpoch'] as int?) ?? metaEpoch ?? fallbackPolicyEpoch,
+    activeBudgetRevisionNo: (data['activeBudgetRevisionNo'] as int?) ?? 0,
+    requests: List<PaymentRequestItemDto>.unmodifiable(
+      rawRequests.whereType<PersonaJson>().map(PaymentRequestItemDto.fromJson),
+    ),
+    history: List<ApprovalHistoryEntryDto>.unmodifiable(
+      rawHistory.whereType<PersonaJson>().map(_parseHistoryEntry),
+    ),
   );
 }
 
-ApprovalQueueSnapshotDto _buildQueueSnapshot({
-  required String orgId,
-  required String role,
-  required int policyEpoch,
-  required List<PersonaJson> limits,
-  required List<PersonaJson> calendarCells,
-  required Map<String, PersonaJson> bindingsById,
+PersonaJson _buildApproveBody({
+  required String requestId,
+  required MoneyDto amount,
+  required String payeeAccount,
+  required int expectedBudgetRevisionNo,
 }) {
-  final primaryLimit = limits.isNotEmpty ? limits.first : const <String, Object?>{};
-  final limitId = (primaryLimit['id'] ?? '').toString();
-  final limitMoney = primaryLimit['limit'] is PersonaJson
-      ? MoneyDto.fromJson(primaryLimit['limit']! as PersonaJson)
-      : _zeroMoney('RUB');
-  final reservedMoney = primaryLimit['reserved'] is PersonaJson
-      ? MoneyDto.fromJson(primaryLimit['reserved']! as PersonaJson)
-      : _zeroMoney(limitMoney.currency);
-  final policy = BudgetLimitPolicy.parse(primaryLimit['policy']);
-  final activeRev = (primaryLimit['activeRevisionNo'] as int?) ??
-      (primaryLimit['revisionNo'] as int?) ??
-      1;
+  final trimmedAccount = payeeAccount.trim();
+  return <String, Object?>{
+    'id': requestId,
+    'resourceId': requestId,
+    'amount': amount.toJson(),
+    if (trimmedAccount.isNotEmpty) 'bankAccount': trimmedAccount,
+    if (expectedBudgetRevisionNo > 0) 'budgetRevisionNo': expectedBudgetRevisionNo,
+  };
+}
 
-  final requests = <PaymentRequestItemDto>[];
-  for (final cell in calendarCells) {
-    final dayIso = (cell['day'] ?? '').toString();
-    final cellRequests = (cell['requests'] as List<Object?>?) ?? const <Object?>[];
-    for (final rawReq in cellRequests) {
-      if (rawReq is! PersonaJson) continue;
-      final reqId = (rawReq['id'] ?? '').toString();
-      if (reqId.isEmpty) continue;
-      final amount = rawReq['amount'] is PersonaJson
-          ? MoneyDto.fromJson(rawReq['amount']! as PersonaJson)
-          : _zeroMoney(limitMoney.currency);
-      final binding = bindingsById[reqId] ?? const <String, Object?>{};
-      final delta = _computeAvailableAndOverrun(
-        limit: limitMoney,
-        reserved: reservedMoney,
-        amount: amount,
-      );
-      requests.add(
-        PaymentRequestItemDto(
-          requestId: reqId,
-          orgId: (cell['orgId'] ?? orgId).toString(),
-          dayIso: dayIso,
-          limitId: limitId,
-          payeeId: (binding['payeeId'] ?? '').toString(),
-          payeeName: (binding['payeeName'] ?? reqId).toString(),
-          payeeAccount: (binding['bankAccount'] ?? '').toString(),
-          payeeVerified: binding['becQuarantineHold'] != true,
-          amount: amount,
-          limitAmount: limitMoney,
-          reservedBefore: reservedMoney,
-          availableBefore: delta.available,
-          overrunAmount: delta.overrun,
-          policy: policy,
-          budgetRevisionNo: activeRev,
-          requestRevisionNo: (binding['revisionNo'] as int?) ?? 1,
-          state: PaymentApprovalState.parse(binding['state'] ?? 'APPROVED_IN_CALENDAR'),
-          initiatorId: (binding['initiatorId'] ?? '').toString(),
-          orderState: (binding['orderState'] ?? 'none').toString(),
-          paymentState: (binding['paymentState'] ?? 'unconfirmed').toString(),
-        ),
-      );
-    }
-  }
-  return ApprovalQueueSnapshotDto(
-    orgId: orgId,
-    role: role,
-    policyEpoch: policyEpoch,
-    activeBudgetRevisionNo: activeRev,
-    requests: List<PaymentRequestItemDto>.unmodifiable(requests),
-    history: const <ApprovalHistoryEntryDto>[],
-  );
+PersonaJson _buildCancelReplaceBody({
+  required String sourceRequestId,
+  required String newRequestId,
+  required String attemptKey,
+  required MoneyDto newAmount,
+  required String newPayeeId,
+  required String newPayeeAccount,
+  required bool payeeVerified,
+}) {
+  final trimmedPayeeId = newPayeeId.trim();
+  return <String, Object?>{
+    'id': sourceRequestId,
+    'newRequestId': newRequestId,
+    'attemptKey': attemptKey,
+    'newAmount': newAmount.toJson(),
+    if (trimmedPayeeId.isNotEmpty) 'newPayeeId': trimmedPayeeId,
+    'newPayeeAccount': newPayeeAccount.trim(),
+    'becVerified': payeeVerified,
+  };
 }
 
 ApprovalHistoryEntryDto _parseRejectEntry({
@@ -224,15 +199,12 @@ final class HttpPaymentApprovalTransport implements PaymentApprovalTransport {
     required String role,
     required int expectedPolicyEpoch,
   }) async {
-    final limitsEnv = await _http.request('treasury/bdds-limits');
-    final calendarEnv = await _http.request('treasury/calendar');
-    return _buildQueueSnapshot(
-      orgId: orgId,
+    final raw = await _http.request('treasury/approval-queue');
+    return _parseApprovalQueueSnapshot(
+      raw: raw,
+      fallbackOrgId: orgId,
       role: role,
-      policyEpoch: expectedPolicyEpoch,
-      limits: _unwrapList(limitsEnv),
-      calendarCells: _unwrapList(calendarEnv),
-      bindingsById: const <String, PersonaJson>{},
+      fallbackPolicyEpoch: expectedPolicyEpoch,
     );
   }
 
@@ -249,13 +221,12 @@ final class HttpPaymentApprovalTransport implements PaymentApprovalTransport {
   }) async {
     final raw = await _http.request(
       'treasury/requests/${Uri.encodeComponent(requestId)}/approve',
-      body: <String, Object?>{
-        'id': requestId,
-        'resourceId': requestId,
-        'amount': amount.toJson(),
-        'bankAccount': payeeAccount,
-        'budgetRevisionNo': expectedBudgetRevisionNo,
-      },
+      body: _buildApproveBody(
+        requestId: requestId,
+        amount: amount,
+        payeeAccount: payeeAccount,
+        expectedBudgetRevisionNo: expectedBudgetRevisionNo,
+      ),
       key: attemptKey,
     );
     final env = _unwrapEnvelope(raw);
@@ -344,15 +315,15 @@ final class HttpPaymentApprovalTransport implements PaymentApprovalTransport {
   }) async {
     final raw = await _http.request(
       'metadata/commands/$_kCancelReplaceCmd',
-      body: <String, Object?>{
-        'id': sourceRequestId,
-        'newRequestId': newRequestId,
-        'attemptKey': attemptKey,
-        'newAmount': newAmount.toJson(),
-        'newPayeeId': newPayeeId,
-        'newPayeeAccount': newPayeeAccount,
-        'becVerified': payeeVerified,
-      },
+      body: _buildCancelReplaceBody(
+        sourceRequestId: sourceRequestId,
+        newRequestId: newRequestId,
+        attemptKey: attemptKey,
+        newAmount: newAmount,
+        newPayeeId: newPayeeId,
+        newPayeeAccount: newPayeeAccount,
+        payeeVerified: payeeVerified,
+      ),
       key: attemptKey,
     );
     return _parseReplacementResult(
@@ -408,24 +379,12 @@ final class NativePaymentApprovalTransport implements PaymentApprovalTransport {
     required String role,
     required int expectedPolicyEpoch,
   }) async {
-    final limits = _unwrapList(await _native.readMetadata(_kLimitsView, const <String, Object?>{}));
-    final cells = _unwrapList(await _native.readMetadata(_kCalendarView, const <String, Object?>{}));
-    final bindings = <String, PersonaJson>{};
-    for (final cell in cells) {
-      for (final rawReq in (cell['requests'] as List<Object?>?) ?? const <Object?>[]) {
-        if (rawReq is! PersonaJson) continue;
-        final id = (rawReq['id'] ?? '').toString();
-        if (id.isEmpty) continue;
-        bindings[id] = await _native.readMetadata(_kBindingView, <String, Object?>{'id': id});
-      }
-    }
-    return _buildQueueSnapshot(
-      orgId: orgId,
+    final raw = await _native.readMetadata(_kApprovalQueueView, const <String, Object?>{});
+    return _parseApprovalQueueSnapshot(
+      raw: raw,
+      fallbackOrgId: orgId,
       role: role,
-      policyEpoch: expectedPolicyEpoch,
-      limits: limits,
-      calendarCells: cells,
-      bindingsById: bindings,
+      fallbackPolicyEpoch: expectedPolicyEpoch,
     );
   }
 
@@ -444,13 +403,12 @@ final class NativePaymentApprovalTransport implements PaymentApprovalTransport {
       orgId: orgId,
       attemptKey: attemptKey,
       commandType: _kApproveCmd,
-      payload: <String, Object?>{
-        'id': requestId,
-        'resourceId': requestId,
-        'amount': amount.toJson(),
-        'bankAccount': payeeAccount,
-        'budgetRevisionNo': expectedBudgetRevisionNo,
-      },
+      payload: _buildApproveBody(
+        requestId: requestId,
+        amount: amount,
+        payeeAccount: payeeAccount,
+        expectedBudgetRevisionNo: expectedBudgetRevisionNo,
+      ),
     );
     final rec = await readActionResult(
       orgId: orgId,
@@ -595,15 +553,15 @@ final class NativePaymentApprovalTransport implements PaymentApprovalTransport {
       orgId: orgId,
       attemptKey: attemptKey,
       commandType: _kCancelReplaceCmd,
-      payload: <String, Object?>{
-        'id': sourceRequestId,
-        'newRequestId': newRequestId,
-        'attemptKey': attemptKey,
-        'newAmount': newAmount.toJson(),
-        'newPayeeId': newPayeeId,
-        'newPayeeAccount': newPayeeAccount,
-        'becVerified': payeeVerified,
-      },
+      payload: _buildCancelReplaceBody(
+        sourceRequestId: sourceRequestId,
+        newRequestId: newRequestId,
+        attemptKey: attemptKey,
+        newAmount: newAmount,
+        newPayeeId: newPayeeId,
+        newPayeeAccount: newPayeeAccount,
+        payeeVerified: payeeVerified,
+      ),
     );
     final raw = await _native.readMetadata(_kActionResultView, <String, Object?>{
       'attemptKey': attemptKey,

@@ -167,7 +167,7 @@ final class PaymentRequestItemDto {
         availableBefore: MoneyDto.fromJson(json['availableBefore'] as PersonaJson),
         overrunAmount: MoneyDto.fromJson(json['overrunAmount'] as PersonaJson),
         policy: BudgetLimitPolicy.parse(json['policy']),
-        budgetRevisionNo: (json['budgetRevisionNo'] as int?) ?? 1,
+        budgetRevisionNo: (json['budgetRevisionNo'] as int?) ?? 0,
         requestRevisionNo: (json['requestRevisionNo'] as int?) ?? 1,
         state: PaymentApprovalState.parse(json['state']),
         initiatorId: (json['initiatorId'] ?? '').toString(),
