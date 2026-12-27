@@ -6176,12 +6176,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _loadMonthCloseReadiness() {
     if (active != 'chief_accountant' || _isProtectedViewClosed) return;
-    final p = period.isNotEmpty ? period : '2026-12';
     unawaited(
       _monthCloseController.loadReadiness(
         widget.monthCloseSource,
         orgId: widget.orgId ?? '',
-        period: p,
+        period: period,
         permissionsVersion: _permissionsVersion,
         onChanged: () {
           if (mounted) setState(() {});
@@ -6194,10 +6193,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final key = _monthCloseController.selectedFindingKey;
     final rowNode = key.isNotEmpty ? _monthCloseRowFocusNodes[key] : null;
     setState(() => _monthCloseController.closeDrilldown());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _restoreFocusNode(rowNode, fallback: contentFocus);
-    });
+    _restoreFocusNode(rowNode, fallback: contentFocus);
   }
 
   Widget _monthCloseView({required bool isWide}) => MonthCloseReadinessView(

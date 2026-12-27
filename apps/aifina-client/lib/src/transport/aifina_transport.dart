@@ -2106,6 +2106,61 @@ final class HttpWsTransport
     return _checked(res.statusCode, map);
   }
 
+  /// Sends an authenticated HTTP request expecting raw binary bytes (e.g., PDF/XLSX export).
+  /// On non-2xx responses parses JSON `ProblemDetails` and throws without returning partial bytes.
+  Future<({int statusCode, String contentType, List<int> bytes})> _sendBinary({
+    required String method,
+    required String path,
+    Map<String, String> extraHeaders = const <String, String>{},
+    String? bodyJson,
+    String accept = 'application/octet-stream, application/pdf, application/zip, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }) async {
+    final Uri uri = _baseUri.resolve(path);
+    final Map<String, String> headers = <String, String>{
+      HttpHeaders.acceptHeader: accept,
+      'AiFina-Version': _apiVersion,
+      if (bodyJson != null) HttpHeaders.contentTypeHeader: 'application/json; charset=utf-8',
+      if (Platform.environment['AIFINA_BEARER_TOKEN'] case final String token)
+        HttpHeaders.authorizationHeader: 'Bearer $token',
+      ...extraHeaders,
+    };
+
+    final HttpClientRequest req = await _client.openUrl(method, uri);
+    headers.forEach(req.headers.set);
+    if (bodyJson != null) {
+      req.write(bodyJson);
+    }
+    final HttpClientResponse res;
+    final List<int> rawBytes;
+    try {
+      res = await req.close().timeout(const Duration(seconds: 60));
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in res.timeout(const Duration(seconds: 60))) {
+        builder.add(chunk);
+      }
+      rawBytes = builder.takeBytes();
+    } on TimeoutException {
+      req.abort();
+      rethrow;
+    }
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final ct = res.headers.contentType?.mimeType ?? '';
+      return (statusCode: res.statusCode, contentType: ct, bytes: rawBytes);
+    }
+    Map<String, Object?> errMap = <String, Object?>{};
+    try {
+      final text = utf8.decode(rawBytes);
+      final decoded = text.isEmpty ? <String, Object?>{} : jsonDecode(text);
+      if (decoded is Map<String, Object?>) errMap = decoded;
+    } on FormatException {
+      // Preserve HTTP status even if gateway/proxy returned a non-JSON error body.
+    }
+    throw ProblemDetails.fromJson(<String, Object?>{
+      ...errMap,
+      'status': res.statusCode,
+    });
+  }
+
   ({int statusCode, Map<String, Object?> body}) _checked(int statusCode, Map<String, Object?> body) {
     if (statusCode >= 200 && statusCode < 300) return (statusCode: statusCode, body: body);
     throw ProblemDetails.fromJson(<String, Object?>{

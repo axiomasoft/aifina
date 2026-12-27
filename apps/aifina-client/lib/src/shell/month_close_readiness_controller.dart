@@ -186,14 +186,21 @@ final class McFindingRefV2 {
   final McFindingSourceKind source;
   final String actionRoute;
 
-  bool get isValidV2 =>
-      schemaVersion == kMcSchemaVersionV2 &&
-      isKnownCatalogRevision(origin.catalog, origin.revision) &&
-      (translation == null ||
-          isKnownCatalogRevision(
-            translation!.targetCatalog,
-            translation!.targetRevision,
-          ));
+  bool get isValidV2 {
+    if (schemaVersion != kMcSchemaVersionV2 ||
+        !isKnownCatalogRevision(origin.catalog, origin.revision)) {
+      return false;
+    }
+    final tr = translation;
+    if (tr == null) return true;
+    if (origin.catalog != kMcLedgerCatalog ||
+        !isKnownCatalogRevision(tr.targetCatalog, tr.targetRevision) ||
+        tr.translationVersion != kMcTranslationVersion) {
+      return false;
+    }
+    final mapped = kMcLedgerToCopilotMap[origin.sourceCode];
+    return mapped != null && mapped.displayCode == tr.displayCode;
+  }
 
   bool get isUnscoped => origin.orgId.isEmpty && origin.bookCode.isEmpty;
 
@@ -788,6 +795,13 @@ final class MonthCloseReadinessController {
     if (source == null) {
       _status = McReadinessStatus.unconfigured;
       _errorMessage = kMcUnconfiguredMsg;
+      onChanged();
+      return;
+    }
+    if (period.trim().isEmpty) {
+      _status = McReadinessStatus.error;
+      _errorCode = 'aifina.validation.invalid_payload';
+      _errorMessage = 'Выберите период перед проверкой готовности.';
       onChanged();
       return;
     }

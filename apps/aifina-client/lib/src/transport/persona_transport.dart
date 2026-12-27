@@ -316,6 +316,19 @@ class HttpPersonaTransport
     return request('actions/$encodedKey/result$query');
   }
 
+  /// Calls `POST /api/v1/reports/export/{format}` (`pdf` or `xlsx`) returning full verified bytes.
+  Future<({int statusCode, String contentType, List<int> bytes})> exportReportBytes(
+    String format,
+    PersonaJson body,
+  ) {
+    final fmt = format == 'xlsx' ? 'xlsx' : 'pdf';
+    return host._sendBinary(
+      method: 'POST',
+      path: '/api/v1/reports/export/$fmt',
+      bodyJson: _formJson(body),
+    );
+  }
+
   @override
   Future<PersonaJson> listBankConnections() => request('bank/connections');
 

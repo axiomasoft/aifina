@@ -18,6 +18,8 @@ import 'src/bank/payment_order_handoff_controller.dart';
 import 'src/extensions/af_webview_sep1865_slot.dart';
 import 'src/shell/af_dual_persona_shell.dart';
 import 'src/shell/extension_command_registry.dart';
+import 'src/shell/month_close_http_source.dart';
+import 'src/shell/month_close_readiness_controller.dart';
 import 'src/shell/org_admin_http_sources.dart';
 import 'src/shell/org_admin_plugins_view.dart';
 import 'src/shell/org_admin_studio_view.dart';
@@ -151,6 +153,7 @@ final class BootstrappedAifinaClient {
     this.warehouseStockSource,
     this.hrPiiSource,
     this.assetsStockSource,
+    this.monthCloseSource,
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
     this.writeMode,
@@ -171,6 +174,7 @@ final class BootstrappedAifinaClient {
   final WarehouseStockDataSource? warehouseStockSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final AssetsStockExplainDataSource? assetsStockSource;
+  final MonthCloseReadinessDataSource? monthCloseSource;
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
   final String? writeMode;
@@ -201,6 +205,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         HttpHrPiiCardsDataSource(persona);
     final AssetsStockExplainDataSource assetsStockSource =
         HttpAssetsStockExplainDataSource(persona);
+    final MonthCloseReadinessDataSource monthCloseSource =
+        HttpMonthCloseReadinessDataSource(persona);
     final AfWebViewSlotController slotController =
         buildHttpExtensionSlotController(persona);
     try {
@@ -220,6 +226,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         warehouseStockSource: warehouseStockSource,
         hrPiiSource: hrPiiSource,
         assetsStockSource: assetsStockSource,
+        monthCloseSource: monthCloseSource,
         extensionSlotController: slotController,
       );
     } on ProblemDetails catch (problem) {
@@ -236,6 +243,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         warehouseStockSource: warehouseStockSource,
         hrPiiSource: hrPiiSource,
         assetsStockSource: assetsStockSource,
+        monthCloseSource: monthCloseSource,
         extensionSlotController: slotController,
         unlockProblem: problem,
       );
@@ -293,6 +301,7 @@ final class AifinaApp extends StatefulWidget {
     this.warehouseStockSource,
     this.hrPiiSource,
     this.assetsStockSource,
+    this.monthCloseSource,
     this.correctionSource,
     this.extensionCommands,
     this.extensionSlotController,
@@ -321,6 +330,7 @@ final class AifinaApp extends StatefulWidget {
   final WarehouseStockDataSource? warehouseStockSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final AssetsStockExplainDataSource? assetsStockSource;
+  final MonthCloseReadinessDataSource? monthCloseSource;
   final CorrectionSourceContext? correctionSource;
   final List<ExtensionCommandEntry>? extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
@@ -496,6 +506,10 @@ final class _AifinaAppState extends State<AifinaApp> {
           widget.assetsStockSource ??
               activeSession.assetsStockSource ??
               (api is HttpPersonaTransport ? HttpAssetsStockExplainDataSource(api) : null);
+      final MonthCloseReadinessDataSource? monthCloseSource =
+          widget.monthCloseSource ??
+              activeSession.monthCloseSource ??
+              (api is HttpPersonaTransport ? HttpMonthCloseReadinessDataSource(api) : null);
       final List<ExtensionCommandEntry> extensionCommands =
           widget.extensionCommands ?? activeSession.extensionCommands;
       final AfWebViewSlotController? extensionSlotController =
@@ -518,6 +532,7 @@ final class _AifinaAppState extends State<AifinaApp> {
                 warehouseStockSource: warehouseStockSource,
                 hrPiiSource: hrPiiSource,
                 assetsStockSource: assetsStockSource,
+                monthCloseSource: monthCloseSource,
                 correctionSource: widget.correctionSource,
                 extensionCommands: extensionCommands,
                 extensionSlotController: extensionSlotController,

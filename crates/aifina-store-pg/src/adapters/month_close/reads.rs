@@ -91,8 +91,10 @@ pub async fn query(
                     .fetch_optional(&mut *conn)
                     .await
                     .map_err(db_err)?;
-                let report = copilot::findings(
+                let report = copilot::findings_with_scope(
                     &posting_period,
+                    org,
+                    book_code.as_str(),
                     cur,
                     sd,
                     live,

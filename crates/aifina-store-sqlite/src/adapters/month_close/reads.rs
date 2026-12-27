@@ -89,7 +89,15 @@ pub fn query(
                     )
                     .optional()
                     .map_err(db_err)?;
-                return copilot::findings(&posting_period, cur, sd, live, bytes.as_deref());
+                return copilot::findings_with_scope(
+                    &posting_period,
+                    org,
+                    book_code.as_str(),
+                    cur,
+                    sd,
+                    live,
+                    bytes.as_deref(),
+                );
             };
             let rep = PrecheckAuditEngine::from_sources(
                 &posting_period,
