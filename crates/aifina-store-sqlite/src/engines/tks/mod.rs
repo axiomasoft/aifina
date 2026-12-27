@@ -7,6 +7,7 @@ pub mod demand_504_builder;
 mod demands;
 pub mod mchd_envelope;
 pub mod operator;
+pub mod receipt_events;
 pub mod submission_orchestrator;
 
 use aifina_core::ProblemDetails;
