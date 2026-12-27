@@ -208,7 +208,13 @@ impl CommandBus for SqliteLocalCommandBus {
             let dispatch_payload = prepared.payload.as_ref().unwrap_or(payload);
             let mut studio_head = None;
             let (aggregate_id, result_jcs) = if cmd.command_key == onboarding::START {
-                (onboarding::start(conn, ctx, payload, now_ms)?, None)
+                let (id, result) =
+                    onboarding::start(conn, ctx, payload, &cmd.idempotency_key, now_ms)?;
+                let result_jcs = match result {
+                    Some(value) => Some(canonicalize_jcs_string(&value).map_err(write_problem)?),
+                    None => None,
+                };
+                (id, result_jcs)
             } else if cmd.command_key == onboarding::INVOICE {
                 (
                     onboarding::invoice(conn, ctx, &cmd.idempotency_key, now_ms)?,
