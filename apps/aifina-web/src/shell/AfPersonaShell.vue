@@ -188,6 +188,26 @@ import {
   type McWarningAck,
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
+import {
+  FINBRIDGE_ASSIGN_FORBIDDEN_MESSAGE,
+  FINBRIDGE_FORBIDDEN_MESSAGE,
+  FINBRIDGE_FOREIGN_SCOPE_MESSAGE,
+  FINBRIDGE_MISSING_FACT_MESSAGE,
+  FINBRIDGE_UNKNOWN_OUTCOME_MESSAGE,
+  makeFinBridgeIdempotencyKey,
+  readFinBridgeRoute,
+  scopeKeyForFact,
+  writeFinBridgeRoute,
+  type FinBridgeDraftAssignment,
+  type FinBridgeEffectsSnapshot,
+  type FinBridgeExposureDiff,
+  type FinBridgeLoadStatus,
+  type FinBridgeOpeningItem,
+  type FinBridgePendingAttempt,
+  type FinBridgeTab,
+  type FinBridgeThreeWayReceipt,
+} from './finbridgeReconciliation';
+import {FinBridgeReconPanel,type FinBridgeSelectedFact} from './FinBridgeReconPanel';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -284,6 +304,7 @@ const SECTION_LABELS:Record<string,string>={
   sellers:'Площадки',
   statements:'Выписки',
   bank_statements:'Выписки',
+  finbridge_recon:'Сверка с Billium',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
 const navSectionLabel=(key:string):string=>
@@ -1985,6 +2006,7 @@ function lockProtectedView(
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
     resetMonthCloseState(true);
+    resetFinBridgeState(true);
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -2878,6 +2900,428 @@ function formatApprovalMoney(raw:unknown):string {
 }
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
 const monthCloseActive=computed(()=>section.value==='close' && Boolean(active.value?.navSections?.includes('close')));
+const fbViewOpen=ref(false);
+const finbridgeReconActive=computed(()=>{
+  if(active.value?.navSections?.includes('finbridge_recon') && section.value==='finbridge_recon')return true;
+  return active.value?.role==='chief_accountant' && section.value==='edo' && fbViewOpen.value;
+});
+const fbStatus=ref<FinBridgeLoadStatus>('idle');
+const fbStreamId=ref('sub_billium_default');
+const fbCurrency=ref('RUB');
+const fbCursor=ref('');
+const fbEffectVersion=ref('');
+const fbReasonFilter=ref('all');
+const fbSearchQuery=ref('');
+const fbActiveTab=ref<FinBridgeTab>('overview');
+const fbSnapshot=shallowRef<FinBridgeEffectsSnapshot|null>(null);
+const fbBaseSnapshot=shallowRef<FinBridgeEffectsSnapshot|null>(null);
+const fbError=ref('');
+const fbSupportRef=ref('');
+const fbNotice=ref('');
+const fbSelectedFact=shallowRef<FinBridgeSelectedFact|null>(null);
+const fbMissingFactRef=ref('');
+const fbFocusFactRef=ref('');
+const fbAssignBusy=ref(false);
+// Stored outside FinBridgeReconPanel so resize/close/reopen never lose drafts or unknown_outcome.
+const fbPendingAttemptsByScope=ref<Record<string,FinBridgePendingAttempt>>({});
+const fbDraftAssignmentsByScope=ref<Record<string,FinBridgeDraftAssignment>>({});
+let fbRequestSeq=0;
+let fbAbort:AbortController|null=null;
+const fbCurrentScopeKey=computed(()=>{
+  const fact=fbSelectedFact.value?.factRef??'';
+  if(!fact)return '';
+  return scopeKeyForFact(activeOrg.value,fbStreamId.value,fact);
+});
+const fbCurrentDraft=computed<FinBridgeDraftAssignment>(()=>{
+  const key=fbCurrentScopeKey.value;
+  if(!key)return {assignee:'',note:''};
+  return fbDraftAssignmentsByScope.value[key]??{assignee:'',note:''};
+});
+const fbCurrentPendingAttempt=computed<FinBridgePendingAttempt|null>(()=>{
+  const key=fbCurrentScopeKey.value;
+  if(!key)return null;
+  return fbPendingAttemptsByScope.value[key]??null;
+});
+function resetFinBridgeState(clearUrl=false,clearAttempts=true){
+  fbAbort?.abort();
+  fbAbort=null;
+  fbRequestSeq++;
+  fbViewOpen.value=false;
+  fbStatus.value='idle';
+  fbSnapshot.value=null;
+  fbBaseSnapshot.value=null;
+  fbError.value='';
+  fbSupportRef.value='';
+  fbNotice.value='';
+  fbSelectedFact.value=null;
+  fbMissingFactRef.value='';
+  fbFocusFactRef.value='';
+  fbAssignBusy.value=false;
+  if(clearAttempts){
+    fbPendingAttemptsByScope.value={};
+    fbDraftAssignmentsByScope.value={};
+  }
+  if(clearUrl){
+    fbCursor.value='';
+    fbEffectVersion.value='';
+    fbReasonFilter.value='all';
+    fbSearchQuery.value='';
+    fbActiveTab.value='overview';
+    writeFinBridgeRoute({fbView:'',streamId:'',currency:'',cursor:'',effectVersion:'',reason:'',factRef:'',tab:'',query:''},'replace');
+  }
+}
+function findFactInSnapshot(snap:FinBridgeEffectsSnapshot,factRef:string):FinBridgeSelectedFact|null{
+  const diff=snap.threeWay?.exposureDiffs.find(d=>d.sourceFactRef===factRef);
+  if(diff)return {kind:'diff',factRef,item:diff};
+  const opening=snap.openings.find(o=>o.sourceFactRef===factRef);
+  if(opening)return {kind:'opening',factRef,item:opening};
+  return null;
+}
+function openFinBridgeRecon(opts:{cursor?:string;factRef?:string;pushRoute?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  fbViewOpen.value=true;
+  if(opts.cursor!==undefined)fbCursor.value=opts.cursor;
+  writeFinBridgeRoute({
+    section:active.value?.navSections?.includes('finbridge_recon')?'finbridge_recon':'edo',
+    fbView:'billium_recon',
+    streamId:fbStreamId.value,
+    currency:fbCurrency.value,
+    cursor:fbCursor.value,
+    effectVersion:fbEffectVersion.value,
+    reason:fbReasonFilter.value==='all'?'':fbReasonFilter.value,
+    tab:fbActiveTab.value,
+    query:fbSearchQuery.value,
+    factRef:opts.factRef??'',
+  },opts.pushRoute===false?'replace':'push');
+  void loadFinBridgeRecon({requestedFactRef:opts.factRef});
+}
+async function loadFinBridgeRecon(opts:{requestedFactRef?:string|undefined}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  if(!props.api.loadFinBridgeEffects){
+    fbStatus.value='unconfigured';
+    fbSnapshot.value=null;
+    fbBaseSnapshot.value=null;
+    fbSelectedFact.value=null;
+    fbError.value='';
+    fbSupportRef.value='';
+    return;
+  }
+  fbAbort?.abort();
+  const controller=new AbortController();
+  fbAbort=controller;
+  const reqSeq=++fbRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const stream=fbStreamId.value;
+  const cur=fbCurrency.value;
+  const perms=activePermissionsVersion.value;
+  fbStatus.value='loading';
+  fbError.value='';
+  fbSupportRef.value='';
+  fbNotice.value='';
+  fbMissingFactRef.value='';
+  try{
+    const snap=await props.api.loadFinBridgeEffects({
+      orgId:org,
+      streamId:stream,
+      currency:cur,
+      ...(fbCursor.value?{cursor:fbCursor.value}:{}),
+      ...(fbEffectVersion.value?{effectVersion:fbEffectVersion.value}:{}),
+      ...(fbReasonFilter.value && fbReasonFilter.value!=='all'?{quarantineReason:fbReasonFilter.value}:{}),
+    },controller.signal);
+    if(controller.signal.aborted||reqSeq!==fbRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && snap.orgId && snap.orgId!==org) || (stream && snap.streamId && snap.streamId!==stream) || (cur && snap.currency && snap.currency.toUpperCase()!==cur.toUpperCase())){
+      fbSnapshot.value=null;
+      fbBaseSnapshot.value=null;
+      fbSelectedFact.value=null;
+      fbStatus.value='error';
+      fbError.value=FINBRIDGE_FOREIGN_SCOPE_MESSAGE;
+      return;
+    }
+    if(perms && snap.permissionsVersion && snap.permissionsVersion!==perms){
+      resetFinBridgeState(true,true);
+      fbStatus.value='forbidden';
+      fbError.value=FINBRIDGE_FORBIDDEN_MESSAGE;
+      return;
+    }
+    if(!snap.canRead){
+      fbSnapshot.value=null;
+      fbBaseSnapshot.value=null;
+      fbSelectedFact.value=null;
+      fbStatus.value='forbidden';
+      fbError.value=FINBRIDGE_FORBIDDEN_MESSAGE;
+      return;
+    }
+    fbBaseSnapshot.value=snap;
+    fbSnapshot.value=snap;
+    fbStatus.value=snap.threeWay||snap.checkpoint||snap.openings.length>0?'ready':'empty';
+    const wanted=opts.requestedFactRef||fbSelectedFact.value?.factRef||readFinBridgeRoute().factRef||'';
+    if(wanted){
+      const match=findFactInSnapshot(snap,wanted);
+      if(match){
+        fbSelectedFact.value=match;
+      } else {
+        // Never auto-substitute another fact when requested target is gone.
+        fbSelectedFact.value=null;
+        fbMissingFactRef.value=wanted;
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==fbRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      fbSnapshot.value=null;
+      fbBaseSnapshot.value=null;
+      fbSelectedFact.value=null;
+      fbNotice.value='';
+      fbStatus.value='forbidden';
+      fbError.value=FINBRIDGE_FORBIDDEN_MESSAGE;
+      fbSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      writeFinBridgeRoute({factRef:''},'replace');
+      return;
+    }
+    fbStatus.value='error';
+    fbError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить сверку с Billium.';
+    fbSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+  }finally{
+    if(fbAbort===controller)fbAbort=null;
+  }
+}
+function selectFinBridgeReceiptVersion(receipt:FinBridgeThreeWayReceipt){
+  const base=fbBaseSnapshot.value;
+  if(!base)return;
+  fbSnapshot.value={
+    ...base,
+    cutoffCursor:receipt.cutoffCursor,
+    effectVersion:receipt.effectVersion,
+    threeWay:receipt,
+  };
+  fbActiveTab.value='overview';
+  fbNotice.value=receipt.legacyTwoOfThree
+    ?'Открыта историческая квитанция (2 из 3). Переход по ней запрещён.'
+    :`Открыта версия расчёта v${receipt.effectVersion} (правило ${receipt.ruleVersion}).`;
+}
+function openFinBridgeDiffFact(diff:FinBridgeExposureDiff){
+  fbMissingFactRef.value='';
+  fbSelectedFact.value={kind:'diff',factRef:diff.sourceFactRef,item:diff};
+  writeFinBridgeRoute({
+    section:active.value?.navSections?.includes('finbridge_recon')?'finbridge_recon':'edo',
+    fbView:'billium_recon',
+    streamId:fbStreamId.value,
+    currency:fbCurrency.value,
+    cursor:fbCursor.value,
+    effectVersion:fbEffectVersion.value,
+    reason:fbReasonFilter.value==='all'?'':fbReasonFilter.value,
+    tab:fbActiveTab.value,
+    query:fbSearchQuery.value,
+    factRef:diff.sourceFactRef,
+  },'push');
+}
+function openFinBridgeOpeningFact(opening:FinBridgeOpeningItem){
+  fbMissingFactRef.value='';
+  fbSelectedFact.value={kind:'opening',factRef:opening.sourceFactRef,item:opening};
+  writeFinBridgeRoute({
+    section:active.value?.navSections?.includes('finbridge_recon')?'finbridge_recon':'edo',
+    fbView:'billium_recon',
+    streamId:fbStreamId.value,
+    currency:fbCurrency.value,
+    cursor:fbCursor.value,
+    effectVersion:fbEffectVersion.value,
+    reason:fbReasonFilter.value==='all'?'':fbReasonFilter.value,
+    tab:fbActiveTab.value,
+    query:fbSearchQuery.value,
+    factRef:opening.sourceFactRef,
+  },'push');
+}
+function closeFinBridgeFact(){
+  const prevRef=fbSelectedFact.value?.factRef??'';
+  fbSelectedFact.value=null;
+  fbMissingFactRef.value='';
+  writeFinBridgeRoute({factRef:''},'replace');
+  if(prevRef){
+    fbFocusFactRef.value='';
+    void nextTick(()=>{fbFocusFactRef.value=prevRef;});
+  }
+}
+function updateFinBridgeDraft(patch:{assignee?:string;note?:string}){
+  const key=fbCurrentScopeKey.value;
+  if(!key)return;
+  const prev=fbDraftAssignmentsByScope.value[key]??{assignee:'',note:''};
+  fbDraftAssignmentsByScope.value={
+    ...fbDraftAssignmentsByScope.value,
+    [key]:{
+      assignee:patch.assignee!==undefined?patch.assignee:prev.assignee,
+      note:patch.note!==undefined?patch.note:prev.note,
+    },
+  };
+}
+async function assignFinBridgeCase(){
+  const fact=fbSelectedFact.value;
+  const snap=fbSnapshot.value;
+  if(!fact||!snap||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  if(!snap.canManage){
+    fbNotice.value=FINBRIDGE_ASSIGN_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const key=scopeKeyForFact(activeOrg.value,fbStreamId.value,fact.factRef);
+  const existing=fbPendingAttemptsByScope.value[key];
+  if(existing && (existing.status==='submitting'||existing.status==='unknown_outcome'))return;
+  const draft=fbDraftAssignmentsByScope.value[key]??{assignee:'',note:''};
+  const assignee=draft.assignee.trim();
+  if(!assignee)return;
+  if(!props.api.assignFinBridgeCase){
+    fbNotice.value='HTTP-команда назначения дела пока не подключена в aifina-api.';
+    return;
+  }
+  const attemptKey=makeFinBridgeIdempotencyKey();
+  const org=activeOrg.value;
+  const stream=fbStreamId.value;
+  const seq=scopeSeq.value;
+  fbAssignBusy.value=true;
+  fbPendingAttemptsByScope.value={
+    ...fbPendingAttemptsByScope.value,
+    [key]:{
+      scopeKey:key,
+      orgId:org,
+      streamId:stream,
+      sourceFactRef:fact.factRef,
+      cutoffCursor:snap.cutoffCursor,
+      assignee,
+      note:draft.note.trim(),
+      idempotencyKey:attemptKey,
+      status:'submitting',
+      message:'Отправка назначения дела…',
+    },
+  };
+  try{
+    const res=await props.api.assignFinBridgeCase({
+      orgId:org,
+      streamId:stream,
+      sourceFactRef:fact.factRef,
+      cutoffCursor:snap.cutoffCursor,
+      assignee,
+      note:draft.note.trim(),
+      idempotencyKey:attemptKey,
+      ...(fact.kind==='diff'?{kind:fact.item.kind}:{}),
+    });
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    fbPendingAttemptsByScope.value={
+      ...fbPendingAttemptsByScope.value,
+      [key]:{
+        scopeKey:key,
+        orgId:org,
+        streamId:stream,
+        sourceFactRef:fact.factRef,
+        cutoffCursor:snap.cutoffCursor,
+        assignee:res.assignee,
+        note:draft.note.trim(),
+        idempotencyKey:res.attemptKey||attemptKey,
+        status:'accepted',
+        caseId:res.caseId,
+        cmdReceiptId:res.cmdReceiptId,
+        effects:res.effects,
+        message:res.idempotencyReplayed
+          ?'Дело подтверждено по прежней квитанции.'
+          :'Дело назначено на разбор.',
+      },
+    };
+  }catch(e){
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      fbSnapshot.value=null;
+      fbBaseSnapshot.value=null;
+      fbSelectedFact.value=null;
+      fbStatus.value='forbidden';
+      fbError.value=FINBRIDGE_FORBIDDEN_MESSAGE;
+      fbSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      return;
+    }
+    const uncertain=isNetworkFailure(e) || !(e instanceof PersonaProblem && e.status>=400 && e.status<500);
+    fbPendingAttemptsByScope.value={
+      ...fbPendingAttemptsByScope.value,
+      [key]:{
+        scopeKey:key,
+        orgId:org,
+        streamId:stream,
+        sourceFactRef:fact.factRef,
+        cutoffCursor:snap.cutoffCursor,
+        assignee,
+        note:draft.note.trim(),
+        idempotencyKey:attemptKey,
+        status:uncertain?'unknown_outcome':'rejected_no_effect',
+        message:uncertain?FINBRIDGE_UNKNOWN_OUTCOME_MESSAGE:(e instanceof PersonaProblem?e.message:'Назначение отклонено.'),
+        ...(e instanceof PersonaProblem && safeRef(e.requestId)?{supportRef:safeRef(e.requestId)}:{}),
+      },
+    };
+  }finally{
+    fbAssignBusy.value=false;
+  }
+}
+async function checkFinBridgeOutcome(){
+  const fact=fbSelectedFact.value;
+  if(!fact||!props.api.lookupFinBridgeActionResult||protectedViewLocked.value)return;
+  const key=scopeKeyForFact(activeOrg.value,fbStreamId.value,fact.factRef);
+  const attempt=fbPendingAttemptsByScope.value[key];
+  if(!attempt)return;
+  const org=activeOrg.value;
+  const seq=scopeSeq.value;
+  try{
+    const res=await props.api.lookupFinBridgeActionResult({
+      orgId:org,
+      attemptKey:attempt.idempotencyKey,
+      sourceFactRef:fact.factRef,
+    });
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(res.orgId && res.orgId!==org){
+      fbError.value=FINBRIDGE_FOREIGN_SCOPE_MESSAGE;
+      return;
+    }
+    if(res.status==='accepted' && res.found){
+      fbPendingAttemptsByScope.value={
+        ...fbPendingAttemptsByScope.value,
+        [key]:{
+          ...attempt,
+          status:'accepted',
+          ...(res.caseId?{caseId:res.caseId}:{}),
+          ...(res.cmdReceiptId?{cmdReceiptId:res.cmdReceiptId}:{}),
+          ...(res.effects?{effects:res.effects}:{}),
+          ...(res.assignee?{assignee:res.assignee}:{}),
+          message:res.message??'Исход подтверждён: найдено одно дело по исходной квитанции.',
+        },
+      };
+      return;
+    }
+    if(res.status==='rejected_no_effect'){
+      fbPendingAttemptsByScope.value={
+        ...fbPendingAttemptsByScope.value,
+        [key]:{
+          ...attempt,
+          status:'rejected_no_effect',
+          message:res.message??'Операция отклонена без эффекта.',
+        },
+      };
+      return;
+    }
+    fbPendingAttemptsByScope.value={
+      ...fbPendingAttemptsByScope.value,
+      [key]:{
+        ...attempt,
+        status:'unknown_outcome',
+        message:res.message??FINBRIDGE_UNKNOWN_OUTCOME_MESSAGE,
+      },
+    };
+  }catch(e){
+    if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      fbSnapshot.value=null;
+      fbBaseSnapshot.value=null;
+      fbSelectedFact.value=null;
+      fbStatus.value='forbidden';
+      fbError.value=FINBRIDGE_FORBIDDEN_MESSAGE;
+      fbSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    }
+  }
+}
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
   {code:'RSBU',title:'РСБУ (RSBU)'},
   {code:'MGMT',title:'Управленческая (MGMT)'},
@@ -3248,6 +3692,7 @@ async function loadMonthCloseReadiness(opts:{requestedFindingKey?:string;preserv
     if(!checked.ok){
       if(checked.status===403){
         resetMonthCloseState(true);
+    resetFinBridgeState(true);
         mcStatus.value='forbidden';
         mcError.value=checked.message||MONTH_CLOSE_FOREIGN_ORG_MESSAGE;
         return;
@@ -3259,12 +3704,14 @@ async function loadMonthCloseReadiness(opts:{requestedFindingKey?:string;preserv
     const snap=checked.snapshot;
     if(org && snap.orgId && snap.orgId!==org){
       resetMonthCloseState(true);
+    resetFinBridgeState(true);
       mcStatus.value='forbidden';
       mcError.value=MONTH_CLOSE_FOREIGN_ORG_MESSAGE;
       return;
     }
     if(perms && snap.permissionsVersion && snap.permissionsVersion!==perms){
       resetMonthCloseState(true);
+    resetFinBridgeState(true);
       lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
       return;
     }
@@ -4429,6 +4876,7 @@ function reset(clearOrgState=false) {
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
     resetMonthCloseState(true);
+    resetFinBridgeState(true);
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -4708,6 +5156,21 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
             preserveFilters:true,
           });
         }
+      }
+    }
+    if(d.role==='chief_accountant' || d.navSections?.includes('finbridge_recon')){
+      const fbRoute=readFinBridgeRoute();
+      if(fbRoute.fbView==='billium_recon' || (fbRoute.section==='finbridge_recon' && d.navSections?.includes('finbridge_recon'))){
+        section.value=fbRoute.section==='finbridge_recon'&&d.navSections?.includes('finbridge_recon')?'finbridge_recon':'edo';
+        if(fbRoute.streamId)fbStreamId.value=fbRoute.streamId;
+        if(fbRoute.currency)fbCurrency.value=fbRoute.currency;
+        fbCursor.value=fbRoute.cursor;
+        fbEffectVersion.value=fbRoute.effectVersion;
+        fbReasonFilter.value=fbRoute.reason||'all';
+        fbSearchQuery.value=fbRoute.query;
+        fbActiveTab.value=fbRoute.tab;
+        fbViewOpen.value=true;
+        void loadFinBridgeRecon({requestedFactRef:fbRoute.factRef||undefined});
       }
     }
     if(d.role==='owner'){
@@ -5526,6 +5989,39 @@ function onPopState(){
       resetMonthCloseState(false);
     }
   }
+  if(active.value?.role==='chief_accountant' || active.value?.navSections?.includes('finbridge_recon')){
+    const fbRoute=readFinBridgeRoute();
+    const wantFb=fbRoute.fbView==='billium_recon' || (fbRoute.section==='finbridge_recon' && Boolean(active.value?.navSections?.includes('finbridge_recon')));
+    if(wantFb){
+      section.value=fbRoute.section==='finbridge_recon'&&active.value?.navSections?.includes('finbridge_recon')?'finbridge_recon':'edo';
+      if(fbRoute.streamId)fbStreamId.value=fbRoute.streamId;
+      if(fbRoute.currency)fbCurrency.value=fbRoute.currency;
+      fbCursor.value=fbRoute.cursor;
+      fbEffectVersion.value=fbRoute.effectVersion;
+      fbReasonFilter.value=fbRoute.reason||'all';
+      fbSearchQuery.value=fbRoute.query;
+      fbActiveTab.value=fbRoute.tab;
+      fbViewOpen.value=true;
+      if(fbRoute.factRef && fbSnapshot.value){
+        const match=findFactInSnapshot(fbSnapshot.value,fbRoute.factRef);
+        if(match){
+          fbSelectedFact.value=match;
+          fbMissingFactRef.value='';
+        } else {
+          fbSelectedFact.value=null;
+          fbMissingFactRef.value=fbRoute.factRef;
+        }
+      } else if(!fbRoute.factRef){
+        fbSelectedFact.value=null;
+        fbMissingFactRef.value='';
+        if(!fbSnapshot.value)void loadFinBridgeRecon();
+      } else {
+        void loadFinBridgeRecon({requestedFactRef:fbRoute.factRef});
+      }
+    } else if(fbViewOpen.value){
+      resetFinBridgeState(false,false);
+    }
+  }
   if(active.value?.role==='owner'){
     const prev=readOwnerRoute();
     const resolved=prev.section?resolveOwnerRoute(prev.section):null;
@@ -5710,6 +6206,14 @@ function navigate(name:string) {
   if(name!=='close' && mcStatus.value!=='idle'){
     resetMonthCloseState(false);
     writeMonthCloseRoute({section:'',findingKey:'',pos:null},'replace');
+  }
+  if(name==='finbridge_recon' && active.value?.navSections?.includes('finbridge_recon')){
+    openFinBridgeRecon({pushRoute:true});
+    return;
+  }
+  if(name!=='edo' && name!=='finbridge_recon' && fbViewOpen.value){
+    resetFinBridgeState(false,false);
+    writeFinBridgeRoute({fbView:'',factRef:''},'replace');
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -6377,6 +6881,45 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-select-run="id=>void loadMonthCloseHistory(id)"
           :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'replace');}"
         />
+        <FinBridgeReconPanel
+          v-else-if="page && finbridgeReconActive"
+          :status="fbStatus"
+          :stream-id="fbStreamId"
+          :currency="fbCurrency"
+          :cursor="fbCursor"
+          :effect-version="fbEffectVersion"
+          :reason-filter="fbReasonFilter"
+          :search-query="fbSearchQuery"
+          :active-tab="fbActiveTab"
+          :snapshot="fbSnapshot"
+          :error="fbError"
+          :support-ref="fbSupportRef"
+          :notice="fbNotice"
+          :can-manage="Boolean(fbSnapshot?.canManage)"
+          :selected-fact="fbSelectedFact"
+          :missing-fact-ref="fbMissingFactRef"
+          :focus-fact-ref="fbFocusFactRef"
+          :draft-assignee="fbCurrentDraft.assignee"
+          :draft-note="fbCurrentDraft.note"
+          :pending-attempt="fbCurrentPendingAttempt"
+          :assign-busy="fbAssignBusy"
+          :on-change-stream="s=>{fbStreamId=s;writeFinBridgeRoute({streamId:s},'replace');}"
+          :on-change-currency="c=>{fbCurrency=c;writeFinBridgeRoute({currency:c},'replace');void loadFinBridgeRecon();}"
+          :on-change-cursor="h=>{fbCursor=h;fbEffectVersion='';writeFinBridgeRoute({cursor:h,effectVersion:''},'replace');}"
+          :on-change-tab="t=>{fbActiveTab=t;writeFinBridgeRoute({tab:t},'replace');}"
+          :on-change-reason="r=>{fbReasonFilter=r;writeFinBridgeRoute({reason:r==='all'?'':r},'replace');}"
+          :on-change-query="q=>{fbSearchQuery=q;writeFinBridgeRoute({query:q},'replace');}"
+          :on-reset-filters="()=>{fbReasonFilter='all';fbSearchQuery='';writeFinBridgeRoute({reason:'',query:''},'replace');}"
+          :on-reread-slice="()=>void loadFinBridgeRecon()"
+          :on-select-receipt-version="selectFinBridgeReceiptVersion"
+          :on-open-diff-fact="openFinBridgeDiffFact"
+          :on-open-opening-fact="openFinBridgeOpeningFact"
+          :on-close-fact="closeFinBridgeFact"
+          :on-draft-change="updateFinBridgeDraft"
+          :on-assign-case="()=>void assignFinBridgeCase()"
+          :on-check-attempt-outcome="()=>void checkFinBridgeOutcome()"
+          :on-back-to-exchange="()=>{resetFinBridgeState(false,false);writeFinBridgeRoute({fbView:'',factRef:''},'replace');}"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -6491,10 +7034,14 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :key="page.formSession??schema.schemaId" :schema="schema" :bindings="page.screen.bindings"
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="handleFormAction" @change="(field,v)=>emit('change',field,v)"/>
+        <div v-if="page && active?.role==='chief_accountant' && section==='edo' && !finbridgeReconActive" class="af-status-bar" data-af-exchange-entry>
+          <span>Обмен с внешними источниками</span>
+          <button type="button" data-af-open-finbridge-recon @click="openFinBridgeRecon()">Сверка с Billium</button>
+        </div>
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !finbridgeReconActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
