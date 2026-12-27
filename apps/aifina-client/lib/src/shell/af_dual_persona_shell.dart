@@ -59,6 +59,7 @@ import 'global_palette_search.dart';
 import 'instance_admin_licensing_view.dart';
 import 'instance_admin_plugins_view.dart';
 import 'instance_admin_roles_view.dart';
+import 'instance_admin_system_view.dart';
 import 'org_admin_plugins_view.dart';
 import 'org_admin_roles_view.dart';
 import 'org_admin_settings_view.dart';
@@ -570,6 +571,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.instancePluginsSource,
     this.instanceRolesSource,
     this.instanceLicensingSource,
+    this.instanceSystemSource,
     this.auditorOsvSource,
     this.warehouseStockSource,
     this.assetsStockSource,
@@ -685,6 +687,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final InstanceAdminRolesDataSource? instanceRolesSource;
   final InstanceAdminLicensingDataSource? instanceLicensingSource;
+  final InstanceAdminSystemDataSource? instanceSystemSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
   final AssetsStockExplainDataSource? assetsStockSource;
@@ -813,6 +816,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _instanceRoleRowFocusNodes = <String, FocusNode>{};
   final FocusNode _instanceLicensingActionFocus = FocusNode(debugLabel: 'instance_licensing_action');
+  final FocusNode _instanceSystemActionFocus = FocusNode(debugLabel: 'instance_system_action');
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
@@ -892,6 +896,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final InstanceAdminRolesController _instanceRolesController = InstanceAdminRolesController();
   final InstanceAdminLicensingController _instanceLicensingController =
       InstanceAdminLicensingController();
+  final InstanceAdminSystemController _instanceSystemController =
+      InstanceAdminSystemController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
@@ -1718,6 +1724,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     _instanceRoleRowFocusNodes.clear();
     _instanceLicensingActionFocus.dispose();
+    _instanceSystemActionFocus.dispose();
     for (final node in _auditorOsvRowFocusNodes.values) {
       node.dispose();
     }
@@ -2723,6 +2730,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _instanceLicensingController.clearOnContextChange(
+      instanceId: widget.instanceId ?? '',
+      permissionsVersion: '',
+    );
+    _instanceSystemController.clearOnContextChange(
       instanceId: widget.instanceId ?? '',
       permissionsVersion: '',
     );
@@ -4715,6 +4726,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _refreshAllOwner() {
+    final preserveSection = _isTreasuryCalendarSection(section) ? section : null;
     setState(() {
       _snapshotId = '';
       _asOfDay = '';
@@ -4730,7 +4742,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       _clearDayDrilldown(clearOrigin: false);
     });
-    unawaited(open(notifyStart: false));
+    unawaited(open(notifyStart: false, preferredSection: preserveSection));
   }
 
   void _submitOwnerSearch() {
@@ -4890,7 +4902,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> open({bool notifyStart = true}) async {
+  Future<void> open({bool notifyStart = true, String? preferredSection}) async {
     final epoch = ++_contextEpoch;
     final keepHelp = panel == 'help';
     final mustReverify = _resumeVerificationPending || _protectedViewLocked || _isAssignmentExpired();
@@ -4956,7 +4968,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _showAllowedWorkspaces = false;
         _resumeVerificationPending = false;
         _protectedViewLocked = false;
-        await _selectWithEpoch(activeDest, false, epoch, notifyStart: false);
+        await _selectWithEpoch(
+          activeDest,
+          false,
+          epoch,
+          notifyStart: false,
+          preferredSection: preferredSection,
+        );
       } else {
         _clearContext(preserveReceipt: _lastAction != null);
         _resumeVerificationPending = false;
@@ -4999,7 +5017,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     await _selectWithEpoch(d, switchRole, switchRole ? ++_contextEpoch : _contextEpoch);
   }
 
-  Future<void> _selectWithEpoch(PersonaJson d, bool switchRole, int epoch, {bool notifyStart = true}) async {
+  Future<void> _selectWithEpoch(
+    PersonaJson d,
+    bool switchRole,
+    int epoch, {
+    bool notifyStart = true,
+    String? preferredSection,
+  }) async {
     final prevActive = active;
     final prevPage = prevActive.isNotEmpty ? pages[prevActive] : null;
     final hadSnapshot = switchRole && prevPage != null && !contextMismatch;
@@ -5348,6 +5372,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           } else if (rail.contains('system')) {
             section = 'system';
           }
+          if (section == 'system' && widget.instanceSystemSource != null) {
+            _loadInstanceSystem();
+          }
+        } else if (preferredSection != null && rail.contains(preferredSection)) {
+          section = preferredSection;
         } else if (widget.initialSection != null && rail.contains(widget.initialSection)) {
           section = widget.initialSection!;
         }
@@ -5674,6 +5703,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadInstanceRoles();
             } else if (active == 'instance_admin' && name == 'licensing') {
               _loadInstanceLicensing();
+            } else if (active == 'instance_admin' && name == 'system') {
+              _loadInstanceSystem();
             } else if (active == 'external_auditor' && name == 'trial_balance') {
               _loadAuditorOsv();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
@@ -9227,10 +9258,65 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
   );
 
+  InstanceAdminSystemDataSource? _effectiveInstanceSystemSource() {
+    if (widget.instanceSystemSource != null) return widget.instanceSystemSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      return HttpInstanceAdminSystemDataSource(api, clock: widget.clock);
+    }
+    return null;
+  }
+
+  void _loadInstanceSystem({bool loadMore = false}) {
+    if (active != 'instance_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _instanceSystemController
+          .load(
+            _effectiveInstanceSystemSource(),
+            instanceId: widget.instanceId ?? '',
+            permissionsVersion: _permissionsVersion,
+            loadMore: loadMore,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          )
+          .then((_) {
+            if (mounted &&
+                (_instanceSystemController.status == InstanceSystemStatus.error ||
+                    _instanceSystemController.status == InstanceSystemStatus.forbidden ||
+                    _instanceSystemController.status == InstanceSystemStatus.unknownOutcome)) {
+              _restoreFocusNode(_instanceSystemActionFocus, fallback: contentFocus);
+            }
+          }),
+    );
+  }
+
+  Widget _instanceAdminSystemView() => InstanceAdminSystemView(
+    controller: _instanceSystemController,
+    instanceId: widget.instanceId ?? '',
+    actionFocusNode: _instanceSystemActionFocus,
+    onReload: () => _loadInstanceSystem(),
+    onLoadMore: () => _loadInstanceSystem(loadMore: true),
+    onShowStatus: () {
+      setState(() => _instanceSystemController.showStatus());
+      _restoreFocusNode(_instanceSystemActionFocus, fallback: contentFocus);
+    },
+    onCheckConnection: () => _loadInstanceSystem(),
+    onOpenPluginsSection: () {
+      setState(() {
+        section = 'plugins';
+        chat?.epoch++;
+      });
+      _loadInstancePlugins();
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _instanceAdminView() => InstanceAdminPluginsView(
     controller: _instancePluginsController,
     instanceId: widget.instanceId ?? '',
     section: section.isEmpty ? 'system' : section,
+    systemView: _instanceAdminSystemView(),
     rolesView: _instanceAdminRolesView(),
     licensingView: _instanceAdminLicensingView(),
     rowFocusFor: _instancePluginRowFocus,

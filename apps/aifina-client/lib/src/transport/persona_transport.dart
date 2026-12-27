@@ -360,6 +360,15 @@ class HttpPersonaTransport
     return reply.body;
   }
 
+  /// Queries root-level read-only node probes (`/healthz`, `/readyz`).
+  Future<PersonaJson> probeRoot(String path) async {
+    if (path != '/healthz' && path != '/readyz') {
+      throw ArgumentError.value(path, 'path', 'Only /healthz and /readyz probes are permitted.');
+    }
+    final reply = await host._sendJson(method: 'GET', path: path);
+    return reply.body;
+  }
+
   @override
   Future<PersonaJson> load(String screen, [String term = '']) => switch (screen) {
     'studio.shell' => request('ui/shell'),
