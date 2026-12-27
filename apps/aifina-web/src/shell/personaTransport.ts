@@ -105,6 +105,13 @@ import type {
   HrTimesheetsListRequest,
   HrTimesheetsListResponse,
 } from './hrTimesheets';
+import type {
+  HrPayrollPreviewRequest,
+  HrPayrollPreviewRereadRequest,
+  HrPayrollPreviewResult,
+  HrPayrollRunsListRequest,
+  HrPayrollRunsListResponse,
+} from './hrPayrollRuns';
 import {
   MONTH_CLOSE_CLIENT_VERSION,
   parseMonthCloseConsentDraft,
@@ -321,6 +328,9 @@ export interface PersonaTransport {
   listHrTimesheets?(req:HrTimesheetsListRequest,signal?:AbortSignal):Promise<HrTimesheetsListResponse>;
   requestTimesheetClarification?(req:HrTimesheetClarifyRequest,signal?:AbortSignal):Promise<HrTimesheetClarifyResult>;
   rereadTimesheetClarification?(req:HrTimesheetRereadRequest,signal?:AbortSignal):Promise<HrTimesheetClarifyResult|null>;
+  listHrPayrollRuns?(req:HrPayrollRunsListRequest,signal?:AbortSignal):Promise<HrPayrollRunsListResponse>;
+  previewHrPayrollRun?(req:HrPayrollPreviewRequest,signal?:AbortSignal):Promise<HrPayrollPreviewResult>;
+  rereadHrPayrollPreview?(req:HrPayrollPreviewRereadRequest,signal?:AbortSignal):Promise<HrPayrollPreviewResult|null>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 

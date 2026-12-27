@@ -207,7 +207,6 @@ import {
   HR_ORDERS_ROUTE_REVOKED_MESSAGE,
   HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
   HrOrdersPanel,
-  HrPayrollRunsEntryCard,
   createEmptyHrOrderDraft,
   isValidDurationDaysMilli,
   isValidEffectiveDate,
@@ -242,6 +241,24 @@ import {
   type HrTimesheetPanelMode,
   type HrTimesheetsStatus,
 } from './hrTimesheets';
+import {
+  HR_PAYROLL_RUNS_FORBIDDEN_MESSAGE,
+  HR_PAYROLL_RUNS_MISSING_TARGET_MESSAGE,
+  HR_PAYROLL_RUNS_REVOKED_MESSAGE,
+  HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE,
+  HR_PAYROLL_RUNS_UNKNOWN_OUTCOME_MESSAGE,
+  HrPayrollRunsPanel,
+  createEmptyPayrollPreviewState,
+  isValidPayrollPeriod,
+  makePayrollPreviewAttemptKey,
+  mergePayrollRunRows,
+  readHrPayrollRunsRoute,
+  writeHrPayrollRunsRoute,
+  type HrPayrollPanelMode,
+  type HrPayrollPreviewState,
+  type HrPayrollRunRow,
+  type HrPayrollRunsStatus,
+} from './hrPayrollRuns';
 import {
   MONTH_CLOSE_EXPORT_REVOKED_MESSAGE,
   MONTH_CLOSE_FORBIDDEN_MESSAGE,
@@ -2549,6 +2566,368 @@ async function rereadHrTsPending(){
 function openTimesheetsFromPayrollRuns(){
   navigate('timesheets');
 }
+const hrPrStatus=ref<HrPayrollRunsStatus>('idle');
+const hrPrPeriod=ref('2026-04');
+const hrPrItems=shallowRef<HrPayrollRunRow[]>([]);
+const hrPrSelectedRow=shallowRef<HrPayrollRunRow|null>(null);
+const hrPrPanelMode=ref<HrPayrollPanelMode>('none');
+const hrPrPreview=shallowRef<HrPayrollPreviewState>(createEmptyPayrollPreviewState());
+const hrPrCanReadSummary=ref(false);
+const hrPrCanReadSensitive=ref(false);
+const hrPrCanCalculate=ref(false);
+const hrPrResponsible=ref('');
+const hrPrComplete=ref(false);
+const hrPrNextCursor=ref<string|null>(null);
+const hrPrSnapshotLabel=ref('');
+const hrPrError=ref('');
+const hrPrSupportRef=ref('');
+const hrPrNotice=ref('');
+const hrPrFocusTarget=ref('');
+const hrPrLastOpenerRowId=ref('');
+let hrPrReqSeq=0;
+let hrPrPreviewSeq=0;
+let hrPrAbort:AbortController|null=null;
+let hrPrPreviewAbort:AbortController|null=null;
+function setHrPrFocusTarget(target:string){
+  hrPrFocusTarget.value='';
+  void nextTick(()=>{
+    hrPrFocusTarget.value=target;
+  });
+}
+function hasPendingHrPrPreview():boolean {
+  const s=hrPrPreview.value.status;
+  return s==='submitting'||s==='unknown_outcome'||s==='reconciling';
+}
+function resetHrPayrollRunsState(clearUrl=false){
+  hrPrAbort?.abort();
+  hrPrAbort=null;
+  hrPrPreviewAbort?.abort();
+  hrPrPreviewAbort=null;
+  hrPrReqSeq++;
+  hrPrPreviewSeq++;
+  hrPrStatus.value='idle';
+  hrPrItems.value=[];
+  hrPrSelectedRow.value=null;
+  hrPrPanelMode.value='none';
+  hrPrPreview.value=createEmptyPayrollPreviewState();
+  hrPrCanReadSummary.value=false;
+  hrPrCanReadSensitive.value=false;
+  hrPrCanCalculate.value=false;
+  hrPrResponsible.value='';
+  hrPrComplete.value=false;
+  hrPrNextCursor.value=null;
+  hrPrSnapshotLabel.value='';
+  hrPrError.value='';
+  hrPrSupportRef.value='';
+  hrPrNotice.value='';
+  hrPrFocusTarget.value='';
+  hrPrLastOpenerRowId.value='';
+  if(clearUrl)writeHrPayrollRunsRoute({section:'',period:'',rowId:''},'replace');
+}
+function clearHrPrViewDataOnly(){
+  hrPrAbort?.abort();
+  hrPrAbort=null;
+  hrPrReqSeq++;
+  hrPrItems.value=[];
+  hrPrSelectedRow.value=null;
+  if(hrPrPanelMode.value==='detail')hrPrPanelMode.value='none';
+  hrPrComplete.value=false;
+  hrPrNextCursor.value=null;
+}
+function normalizeHrPrPeriod():string {
+  const fromRoute=readHrPayrollRunsRoute().period;
+  if(fromRoute && isValidPayrollPeriod(fromRoute))return fromRoute;
+  if(hrPrPeriod.value && isValidPayrollPeriod(hrPrPeriod.value))return hrPrPeriod.value;
+  return '2026-04';
+}
+async function loadHrPayrollRuns(opts:{cursor?:string;requestedRowId?:string;preservePanel?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  if(!active.value.navSections?.includes('payroll_runs'))return;
+  if(!props.api.listHrPayrollRuns){
+    hrPrStatus.value='unconfigured';
+    hrPrItems.value=[];
+    hrPrSelectedRow.value=null;
+    hrPrPanelMode.value='none';
+    hrPrCanReadSummary.value=false;
+    hrPrCanReadSensitive.value=false;
+    hrPrCanCalculate.value=false;
+    hrPrResponsible.value='';
+    hrPrComplete.value=false;
+    hrPrNextCursor.value=null;
+    hrPrSnapshotLabel.value='';
+    hrPrError.value='';
+    hrPrSupportRef.value='';
+    hrPrNotice.value='';
+    return;
+  }
+  hrPrAbort?.abort();
+  const controller=new AbortController();
+  hrPrAbort=controller;
+  const reqSeq=++hrPrReqSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const period=normalizeHrPrPeriod();
+  hrPrPeriod.value=period;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  hrPrStatus.value=isAppend?'loading_more':'loading';
+  hrPrError.value='';
+  hrPrSupportRef.value='';
+  if(!isAppend){
+    hrPrNotice.value='';
+    if(!opts.preservePanel && !hasPendingHrPrPreview()){
+      hrPrSelectedRow.value=null;
+      if(hrPrPanelMode.value==='detail')hrPrPanelMode.value='none';
+    }
+  }
+  try{
+    const resp=await props.api.listHrPayrollRuns(
+      {
+        orgId:org,
+        period,
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:20,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetHrPayrollRunsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetHrPayrollRunsState(true);
+      lockProtectedView(HR_PAYROLL_RUNS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrPrCanReadSummary.value=resp.canReadSummary;
+    hrPrCanReadSensitive.value=resp.canReadSensitive;
+    hrPrCanCalculate.value=resp.canCalculate;
+    hrPrResponsible.value=resp.responsible??'';
+    hrPrSnapshotLabel.value=resp.snapshotLabel??'';
+    if(!resp.canReadSummary){
+      clearHrPrViewDataOnly();
+      hrPrStatus.value='forbidden';
+      hrPrError.value=HR_PAYROLL_RUNS_FORBIDDEN_MESSAGE;
+      return;
+    }
+    const sanitized=resp.items.map(r=>
+      resp.canReadSensitive && r.sensitiveAllowed!==false
+        ? r
+        : {...r,previousAmountMinor:'',newAmountMinor:'',deltaAmountMinor:'',sensitiveAllowed:false},
+    );
+    const merged=isAppend?mergePayrollRunRows(hrPrItems.value,sanitized):[...sanitized];
+    hrPrItems.value=merged;
+    hrPrComplete.value=resp.complete;
+    hrPrNextCursor.value=resp.nextCursor??null;
+    hrPrStatus.value=merged.length===0?'empty':'ok';
+    const wantRow=opts.requestedRowId??'';
+    if(wantRow){
+      const match=merged.find(i=>i.rowId===wantRow);
+      if(match){
+        hrPrSelectedRow.value=match;
+        hrPrLastOpenerRowId.value=match.rowId;
+        hrPrPanelMode.value='detail';
+        setHrPrFocusTarget('detail_close');
+      } else if(resp.complete){
+        hrPrSelectedRow.value=null;
+        if(hrPrPanelMode.value==='detail')hrPrPanelMode.value='none';
+        hrPrNotice.value=HR_PAYROLL_RUNS_MISSING_TARGET_MESSAGE;
+        writeHrPayrollRunsRoute({rowId:''},'replace');
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    clearHrPrViewDataOnly();
+    hrPrSupportRef.value=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      hrPrCanReadSummary.value=false;
+      hrPrCanReadSensitive.value=false;
+      hrPrCanCalculate.value=false;
+      hrPrStatus.value='forbidden';
+      hrPrError.value=HR_PAYROLL_RUNS_FORBIDDEN_MESSAGE;
+    } else {
+      hrPrStatus.value='error';
+      hrPrError.value='Не удалось загрузить расчёты зарплаты. Повторите чтение.';
+    }
+  }
+}
+function selectHrPrPeriod(period:string){
+  hrPrPeriod.value=period;
+  hrPrSelectedRow.value=null;
+  if(hrPrPanelMode.value==='detail')hrPrPanelMode.value='none';
+  writeHrPayrollRunsRoute({section:'payroll_runs',period,rowId:''},'push');
+  void loadHrPayrollRuns({preservePanel:hasPendingHrPrPreview()});
+}
+function openHrPrRow(rowId:string){
+  const row=hrPrItems.value.find(i=>i.rowId===rowId);
+  if(!row||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  hrPrSelectedRow.value=row;
+  hrPrLastOpenerRowId.value=row.rowId;
+  hrPrPanelMode.value='detail';
+  hrPrNotice.value='';
+  writeHrPayrollRunsRoute({section:'payroll_runs',period:hrPrPeriod.value,rowId:row.rowId},'push');
+  setHrPrFocusTarget('detail_close');
+}
+function closeHrPrDetail(){
+  const backId=hrPrLastOpenerRowId.value;
+  hrPrSelectedRow.value=null;
+  hrPrPanelMode.value='none';
+  writeHrPayrollRunsRoute({section:'payroll_runs',rowId:''},'replace');
+  setHrPrFocusTarget(backId?`row:${backId}`:'preview_payroll');
+}
+function applyHrPrPreviewResult(res:import('./hrPayrollRuns').HrPayrollPreviewResult,attemptKey:string){
+  const existing=hrPrItems.value.find(r=>r.rowId===res.rowId);
+  const allowSensitive=hrPrCanReadSensitive.value && res.sensitiveAllowed!==false;
+  const updated:HrPayrollRunRow|null=res.updatedRow
+    ? (allowSensitive
+        ? res.updatedRow
+        : {...res.updatedRow,previousAmountMinor:'',newAmountMinor:'',deltaAmountMinor:'',sensitiveAllowed:false})
+    : existing
+      ? {
+          ...existing,
+          runVersion:res.runVersion??existing.runVersion,
+          basisOrderId:res.basisOrderId,
+          ...(res.basisAllowed!==undefined?{basisAllowed:res.basisAllowed}:{}),
+          ...(res.sensitiveAllowed!==undefined?{sensitiveAllowed:res.sensitiveAllowed}:{}),
+          ...(allowSensitive && res.previousAmountMinor!==undefined?{previousAmountMinor:res.previousAmountMinor}:{}),
+          ...(allowSensitive && res.newAmountMinor!==undefined?{newAmountMinor:res.newAmountMinor}:{}),
+          ...(allowSensitive && res.deltaAmountMinor!==undefined?{deltaAmountMinor:res.deltaAmountMinor}:{}),
+          ...(res.previousDaysMilli!==undefined?{previousDaysMilli:res.previousDaysMilli}:{}),
+          ...(res.newDaysMilli!==undefined?{newDaysMilli:res.newDaysMilli}:{}),
+          ...(res.awaitingDecision!==undefined?{awaitingDecision:res.awaitingDecision}:{}),
+          autoWithholdCount:res.autoWithholdCount,
+          repeatAccrualCount:res.repeatAccrualCount,
+          signatureCount:res.signatureCount,
+          ...(res.responsible!==undefined?{responsible:res.responsible}:{}),
+        }
+      : null;
+  if(updated){
+    hrPrItems.value=mergePayrollRunRows(hrPrItems.value,[updated]);
+    if(hrPrSelectedRow.value?.rowId===updated.rowId)hrPrSelectedRow.value=updated;
+  }
+  hrPrPreview.value={
+    rowId:res.rowId,
+    runVersion:res.runVersion??existing?.runVersion??'',
+    attemptKey:res.attemptKey||attemptKey,
+    status:'ready',
+    receiptRef:res.receiptRef??'',
+    error:'',
+    supportRef:'',
+    responsible:res.responsible??'',
+    duplicateOfExisting:Boolean(res.duplicateOfExisting),
+    result:res,
+  };
+}
+async function runHrPrRowPreview(rowId:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  if(!props.api.previewHrPayrollRun||hasPendingHrPrPreview())return;
+  if(!hrPrCanReadSummary.value||!hrPrCanCalculate.value)return;
+  const row=hrPrItems.value.find(r=>r.rowId===rowId);
+  if(!row)return;
+  const attemptKey=hrPrPreview.value.rowId===rowId && hrPrPreview.value.attemptKey
+    ? hrPrPreview.value.attemptKey
+    : makePayrollPreviewAttemptKey();
+  hrPrPreviewAbort?.abort();
+  const controller=new AbortController();
+  hrPrPreviewAbort=controller;
+  const reqSeq=++hrPrPreviewSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  hrPrPreview.value={...createEmptyPayrollPreviewState(),rowId:row.rowId,runVersion:row.runVersion,attemptKey,status:'submitting'};
+  try{
+    const res=await props.api.previewHrPayrollRun(
+      {orgId:org,period:row.postingPeriod,rowId:row.rowId,runVersion:row.runVersion,attemptKey},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrPreviewSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(org && res.orgId && res.orgId!==org){
+      resetHrPayrollRunsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetHrPayrollRunsState(true);
+      lockProtectedView(HR_PAYROLL_RUNS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(res.basisAllowed===false){
+      hrPrPreview.value={...hrPrPreview.value,status:'basis_denied',error:HR_PAYROLL_RUNS_FORBIDDEN_MESSAGE,responsible:res.responsible??''};
+      return;
+    }
+    applyHrPrPreviewResult(res,attemptKey);
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrPreviewSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const supportRef=e instanceof PersonaProblem?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      hrPrPreview.value={...hrPrPreview.value,status:'forbidden',error:HR_PAYROLL_RUNS_FORBIDDEN_MESSAGE,supportRef};
+      return;
+    }
+    if(isNetworkFailure(e)){
+      hrPrPreview.value={...hrPrPreview.value,status:'unknown_outcome',error:HR_PAYROLL_RUNS_UNKNOWN_OUTCOME_MESSAGE,supportRef};
+      return;
+    }
+    hrPrPreview.value={...hrPrPreview.value,status:'error',error:'Не удалось выполнить предварительный расчёт.',supportRef};
+  }
+}
+async function rereadHrPrPending(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  const p=hrPrPreview.value;
+  if(!p.attemptKey||!props.api.rereadHrPayrollPreview)return;
+  hrPrPreviewAbort?.abort();
+  const controller=new AbortController();
+  hrPrPreviewAbort=controller;
+  const reqSeq=++hrPrPreviewSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  hrPrPreview.value={...p,status:'reconciling',error:'',supportRef:''};
+  try{
+    const res=await props.api.rereadHrPayrollPreview(
+      {orgId:org,attemptKey:p.attemptKey,...(p.rowId?{rowId:p.rowId}:{})},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrPreviewSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(!res){
+      hrPrPreview.value={...hrPrPreview.value,status:'unknown_outcome',error:'Результат расчёта пока не найден при повторном чтении. Повторная отправка заблокирована.'};
+      return;
+    }
+    if(org && res.orgId && res.orgId!==org){
+      resetHrPayrollRunsState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetHrPayrollRunsState(true);
+      lockProtectedView(HR_PAYROLL_RUNS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    applyHrPrPreviewResult(res,p.attemptKey);
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrPreviewSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const supportRef=e instanceof PersonaProblem?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      resetHrPayrollRunsState(true);
+      lockProtectedView(HR_PAYROLL_RUNS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrPrPreview.value={...hrPrPreview.value,status:'unknown_outcome',error:HR_PAYROLL_RUNS_UNKNOWN_OUTCOME_MESSAGE,supportRef};
+  }
+}
+function openHrOrderFromPayrollBasis(orderId:string,period:string){
+  if(!active.value?.navSections?.includes('hr_orders'))return;
+  hrOrdersPeriod.value=period;
+  writeHrOrdersRoute({section:'hr_orders',period,orderId},'push');
+  section.value='hr_orders';
+  setHrFocusTarget('detail_close');
+  void loadHrOrders({requestedOrderId:orderId,preservePanel:hasPendingHrDraft()});
+}
 const wmsSellerStatus=ref<SellerReportStatus>('idle');
 const wmsCabinetId=ref('');
 const wmsAllowedCabinets=shallowRef<{id:string;label:string}[]>([]);
@@ -3359,6 +3738,7 @@ function lockProtectedView(
     resetWarehouseSellersState(true);
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
+    resetHrPayrollRunsState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
     partiesSection.reset(true);
@@ -6937,6 +7317,7 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
   if(active.value?.role==='hr_payroll'){
     const hRoute=readHrOrdersRoute();
     const tsRoute=readHrTimesheetsRoute();
+    const prRoute=readHrPayrollRunsRoute();
     const allowed=active.value.navSections??[];
     if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
       resetHrOrdersState(false);
@@ -6950,6 +7331,12 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       section.value=fallback;
       routeNotice.value=HR_TIMESHEETS_ROUTE_REVOKED_MESSAGE;
       writeHrTimesheetsRoute({section:fallback,period:'',departmentId:'',rowId:''},'replace');
+    } else if(prRoute.section==='payroll_runs' && !allowed.includes('payroll_runs')){
+      resetHrPayrollRunsState(false);
+      const fallback=allowed.includes('hr_orders')?'hr_orders':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
+      writeHrPayrollRunsRoute({section:fallback,period:'',rowId:''},'replace');
     } else if(hRoute.section && allowed.includes(hRoute.section)){
       section.value=hRoute.section;
       if(hRoute.section==='hr_orders'){
@@ -6963,6 +7350,10 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
         hrTsSelectedDept.value=tsRoute.departmentId;
         setHrTsFocusTarget(tsRoute.rowId?'detail_close':'heading');
         void loadHrTimesheets({requestedRowId:tsRoute.rowId,preservePanel:hasPendingHrTsClarify()});
+      } else if(hRoute.section==='payroll_runs'){
+        if(prRoute.period)hrPrPeriod.value=prRoute.period;
+        setHrPrFocusTarget(prRoute.rowId?'detail_close':'heading');
+        void loadHrPayrollRuns({requestedRowId:prRoute.rowId,preservePanel:hasPendingHrPrPreview()});
       } else {
         if(!hasPendingHrDraft()){
           hrPanelMode.value='none';
@@ -6971,6 +7362,10 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
         if(!hasPendingHrTsClarify()){
           hrTsPanelMode.value='none';
           hrTsSelectedRow.value=null;
+        }
+        if(!hasPendingHrPrPreview()){
+          hrPrPanelMode.value='none';
+          hrPrSelectedRow.value=null;
         }
       }
     }
@@ -8231,6 +8626,7 @@ function reset(clearOrgState=false) {
     resetWarehouseSellersState(true);
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
+    resetHrPayrollRunsState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
     partiesSection.reset(true);
@@ -8585,6 +8981,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     if(d.role==='hr_payroll'){
       const hRoute=readHrOrdersRoute();
       const tsRoute=readHrTimesheetsRoute();
+      const prRoute=readHrPayrollRunsRoute();
       const allowed=d.navSections??[];
       if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
         resetHrOrdersState(false);
@@ -8598,6 +8995,12 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value=fallback;
         routeNotice.value=HR_TIMESHEETS_ROUTE_REVOKED_MESSAGE;
         writeHrTimesheetsRoute({section:fallback,period:'',departmentId:'',rowId:''},'replace');
+      } else if(prRoute.section==='payroll_runs' && !allowed.includes('payroll_runs')){
+        resetHrPayrollRunsState(false);
+        const fallback=allowed.includes('hr_orders')?'hr_orders':(allowed[0]??'');
+        section.value=fallback;
+        routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
+        writeHrPayrollRunsRoute({section:fallback,period:'',rowId:''},'replace');
       } else {
         const targetSection=hRoute.section && allowed.includes(hRoute.section)
           ? hRoute.section
@@ -8608,12 +9011,16 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         hrSelectedContractId.value=hRoute.contractId;
         if(tsRoute.period)hrTsPeriod.value=tsRoute.period;
         hrTsSelectedDept.value=tsRoute.departmentId;
+        if(prRoute.period)hrPrPeriod.value=prRoute.period;
         if(targetSection==='hr_orders'){
           setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
           void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
         } else if(targetSection==='timesheets'){
           setHrTsFocusTarget(tsRoute.rowId?'detail_close':'heading');
           void loadHrTimesheets({requestedRowId:tsRoute.rowId,preservePanel:hasPendingHrTsClarify()});
+        } else if(targetSection==='payroll_runs'){
+          setHrPrFocusTarget(prRoute.rowId?'detail_close':'heading');
+          void loadHrPayrollRuns({requestedRowId:prRoute.rowId,preservePanel:hasPendingHrPrPreview()});
         } else {
           if(!hasPendingHrDraft()){
             hrPanelMode.value='none';
@@ -9807,6 +10214,7 @@ function onPopState(event?:PopStateEvent){
   if(active.value?.role==='hr_payroll'){
     const hRoute=readHrOrdersRoute();
     const tsRoute=readHrTimesheetsRoute();
+    const prRoute=readHrPayrollRunsRoute();
     const allowed=active.value.navSections??[];
     if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
       resetHrOrdersState(false);
@@ -9820,6 +10228,12 @@ function onPopState(event?:PopStateEvent){
       section.value=fallback;
       routeNotice.value=HR_TIMESHEETS_ROUTE_REVOKED_MESSAGE;
       writeHrTimesheetsRoute({section:fallback,period:'',departmentId:'',rowId:''},'replace');
+    } else if(prRoute.section==='payroll_runs' && !allowed.includes('payroll_runs')){
+      resetHrPayrollRunsState(false);
+      const fallback=allowed.includes('hr_orders')?'hr_orders':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
+      writeHrPayrollRunsRoute({section:fallback,period:'',rowId:''},'replace');
     } else {
       const targetSection=hRoute.section && allowed.includes(hRoute.section)
         ? hRoute.section
@@ -9830,12 +10244,16 @@ function onPopState(event?:PopStateEvent){
       hrSelectedContractId.value=hRoute.contractId;
       if(tsRoute.period)hrTsPeriod.value=tsRoute.period;
       hrTsSelectedDept.value=tsRoute.departmentId;
+      if(prRoute.period)hrPrPeriod.value=prRoute.period;
       if(targetSection==='hr_orders'){
         setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
         void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
       } else if(targetSection==='timesheets'){
         setHrTsFocusTarget(tsRoute.rowId?'detail_close':'heading');
         void loadHrTimesheets({requestedRowId:tsRoute.rowId,preservePanel:hasPendingHrTsClarify()});
+      } else if(targetSection==='payroll_runs'){
+        setHrPrFocusTarget(prRoute.rowId?'detail_close':'heading');
+        void loadHrPayrollRuns({requestedRowId:prRoute.rowId,preservePanel:hasPendingHrPrPreview()});
       }
     }
   }
@@ -10255,8 +10673,23 @@ function navigate(name:string) {
       void loadHrTimesheets({preservePanel:hasPendingHrTsClarify()});
       return;
     }
+    if(name==='payroll_runs'){
+      if(!active.value.navSections?.includes('payroll_runs')){
+        routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
+        return;
+      }
+      writeHrPayrollRunsRoute({
+        section:'payroll_runs',
+        period:hrPrPeriod.value,
+        rowId:'',
+      },'push');
+      setHrPrFocusTarget('heading');
+      void loadHrPayrollRuns({preservePanel:hasPendingHrPrPreview()});
+      return;
+    }
     writeHrOrdersRoute({section:name,orderId:''},'push');
     writeHrTimesheetsRoute({section:name,rowId:''},'replace');
+    writeHrPayrollRunsRoute({section:name,rowId:''},'replace');
     if(!hasPendingHrDraft()){
       hrPanelMode.value='none';
       hrSelectedOrder.value=null;
@@ -10264,6 +10697,10 @@ function navigate(name:string) {
     if(!hasPendingHrTsClarify()){
       hrTsPanelMode.value='none';
       hrTsSelectedRow.value=null;
+    }
+    if(!hasPendingHrPrPreview()){
+      hrPrPanelMode.value='none';
+      hrPrSelectedRow.value=null;
     }
   }
   if(name==='close' && active.value?.navSections?.includes('close')){
@@ -11299,13 +11736,40 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-close-report="closeSellerReport"
           :on-open-help="()=>{helpOpen=true;}"
         />
-        <HrPayrollRunsEntryCard
+        <HrPayrollRunsPanel
           v-else-if="page && active?.role==='hr_payroll' && section==='payroll_runs'"
-          :period="hrOrdersPeriod"
+          :status="hrPrStatus"
+          :period="hrPrPeriod"
+          :items="hrPrItems"
+          :selected-row="hrPrSelectedRow"
+          :panel-mode="hrPrPanelMode"
+          :preview="hrPrPreview"
+          :can-read-summary="hrPrCanReadSummary"
+          :can-read-sensitive="hrPrCanReadSensitive"
+          :can-calculate="hrPrCanCalculate"
           :can-open-hr-orders="Boolean(active?.navSections?.includes('hr_orders'))"
-          :on-open-hr-orders="openHrOrdersFromPayrollRuns"
           :can-open-timesheets="Boolean(active?.navSections?.includes('timesheets'))"
+          :responsible="hrPrResponsible"
+          :complete="hrPrComplete"
+          :next-cursor="hrPrNextCursor"
+          :snapshot-label="hrPrSnapshotLabel"
+          :error="hrPrError"
+          :support-ref="hrPrSupportRef"
+          :notice="hrPrNotice"
+          :focus-target="hrPrFocusTarget"
+          :on-select-period="selectHrPrPeriod"
+          :on-preview-payroll="()=>void loadHrPayrollRuns({preservePanel:hasPendingHrPrPreview()})"
+          :on-open-row="openHrPrRow"
+          :on-close-detail="closeHrPrDetail"
+          :on-run-row-preview="(rowId:string)=>void runHrPrRowPreview(rowId)"
+          :on-reread-pending="()=>void rereadHrPrPending()"
+          :on-open-basis-order="openHrOrderFromPayrollBasis"
+          :on-select-empty-step="()=>setHrPrFocusTarget('period_picker')"
+          :on-load-more="()=>hrPrNextCursor && void loadHrPayrollRuns({cursor:hrPrNextCursor,preservePanel:true})"
+          :on-reload="()=>void loadHrPayrollRuns({preservePanel:hasPendingHrPrPreview()})"
+          :on-open-hr-orders="openHrOrdersFromPayrollRuns"
           :on-open-timesheets="openTimesheetsFromPayrollRuns"
+          :on-open-help="()=>{helpOpen=true;}"
         />
         <HrTimesheetsPanel
           v-else-if="page && active?.role==='hr_payroll' && section==='timesheets'"
