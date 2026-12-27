@@ -1,5 +1,6 @@
 //! Deterministic tax rules and exact monetary calculations.
 pub mod amendment;
+pub mod bitemporal_repro;
 pub mod calculator;
 pub mod calendar;
 pub mod cel;

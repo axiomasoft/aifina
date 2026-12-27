@@ -77,6 +77,20 @@ pub async fn compile_bound<R: CountryTaxPackRunner>(
             .flatten(),
     };
     if bundle.operation_kind == ReturnOperationKind::Replay {
+        if bundle.pack_ref.replay_policy
+            == crate::domain::pack_pinning::ReplayPolicy::ApplyRetroactivePatch
+            && bundle
+                .pack_ref
+                .retroactive_audit_ref
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.tax.retroactive_audit_required",
+                "replay with ApplyRetroactivePatch requires explicit retroactive_audit_ref",
+            )
+            .with_status(403));
+        }
         let (receipt, stored_meta) =
             compile_inner(db, ctx, &request, Some(bundle), now, runner, validate).await?;
         let meta = stored_meta.ok_or_else(|| {
