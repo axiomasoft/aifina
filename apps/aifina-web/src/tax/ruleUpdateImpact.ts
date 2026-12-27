@@ -34,6 +34,15 @@ export const RULE_IMPACT_MSG_MISSING_RATIONALE =
 export const RULE_IMPACT_MSG_TARGET_DISAPPEARED =
   'Выбранная редакция пакета больше недоступна. Автоподмена другой версией запрещена — обновите список.';
 
+export const RULE_IMPACT_MSG_GOLDEN_REFUSED =
+  'Контрольный расчёт (golden dry-run) пакета завершился отказом (422). Пакет не установлен.';
+export const RULE_IMPACT_MSG_BUNDLE_REFUSED =
+  'Пакет отклонён сервером (422). Проверьте подпись и состав пакета.';
+export const RULE_IMPACT_MSG_SIGNED_BUNDLE_REQUIRED =
+  'Для применения требуется подписанный пакет (InstallRequest или { bundle, evidence }).';
+export const RULE_IMPACT_MSG_IDEMPOTENCY_CONFLICT =
+  'Повторный запрос с тем же ключом содержит другие данные (422). Используйте исходный пакет или новый ключ.';
+
 export type RuleUpdateTab = 'impact' | 'journal';
 
 export type RuleRefusalKind =
@@ -49,6 +58,10 @@ export type RuleRefusalKind =
   | 'org_mismatch'
   | 'missing_rationale'
   | 'target_disappeared'
+  | 'golden_refused'
+  | 'bundle_refused'
+  | 'signed_bundle_required'
+  | 'idempotency_conflict'
   | 'unknown_outcome';
 
 export type RuleBoundaryRow = Readonly<{
@@ -166,11 +179,27 @@ export function describeRuleRefusal(kind: RuleRefusalKind, fallback = ''): strin
       return RULE_IMPACT_MSG_MISSING_RATIONALE;
     case 'target_disappeared':
       return RULE_IMPACT_MSG_TARGET_DISAPPEARED;
+    case 'golden_refused':
+      return RULE_IMPACT_MSG_GOLDEN_REFUSED;
+    case 'bundle_refused':
+      return fallback || RULE_IMPACT_MSG_BUNDLE_REFUSED;
+    case 'signed_bundle_required':
+      return RULE_IMPACT_MSG_SIGNED_BUNDLE_REQUIRED;
+    case 'idempotency_conflict':
+      return RULE_IMPACT_MSG_IDEMPOTENCY_CONFLICT;
     case 'unknown_outcome':
       return RULE_IMPACT_MSG_UNKNOWN_OUTCOME;
     default:
       return fallback;
   }
+}
+
+export function isRuleUpdateRoutePresent(
+  search = typeof window !== 'undefined' ? window.location.search : '',
+): boolean {
+  const params = new URLSearchParams(search);
+  const rawPack = (params.get('packId') ?? '').trim();
+  return params.get('ruleUpdates') === '1' || (rawPack.length > 0 && SAFE_ID_RE.test(rawPack));
 }
 
 export function readRuleUpdateRoute(
@@ -190,7 +219,7 @@ export function readRuleUpdateRoute(
 }
 
 export function writeRuleUpdateRoute(
-  next: Partial<RuleUpdateRouteState>,
+  next: Partial<RuleUpdateRouteState> & { ruleUpdates?: '1' | '' },
   mode: 'push' | 'replace' = 'replace',
 ): void {
   if (typeof window === 'undefined') return;
@@ -206,6 +235,7 @@ export function writeRuleUpdateRoute(
       changed = true;
     }
   };
+  if ('ruleUpdates' in next) applyParam('ruleUpdates', next.ruleUpdates, next.ruleUpdates === '1');
   if ('tab' in next) applyParam('tab', next.tab, next.tab === 'impact' || next.tab === 'journal');
   if ('packId' in next) applyParam('packId', next.packId, SAFE_ID_RE.test(next.packId ?? ''));
   if ('period' in next) applyParam('period', next.period, SAFE_PERIOD_RE.test(next.period ?? ''));
@@ -231,14 +261,45 @@ export function classifyRuleHttpError(err: unknown): RuleRefusalKind {
   const status = typeof rec.status === 'number' ? rec.status : 0;
   const code = typeof rec.code === 'string' ? rec.code : '';
   if (code === 'aifina.tax.regcontent_apply_disabled' || status === 503) return 'apply_disabled';
+  if (code === 'aifina.authz.tenant_mismatch' || code.includes('tenant_mismatch')) return 'org_mismatch';
   if (status === 403) return 'forbidden';
   if (status === 404) return 'target_disappeared';
-  if (code.includes('channel_expired')) return 'update_channel_expired';
+  if (code === 'aifina.tax.atcp_golden_dry_run_failed') return 'golden_refused';
+  if (code === 'aifina.tax.signed_bundle_required') return 'signed_bundle_required';
+  if (code === 'aifina.idempotency.fingerprint_mismatch') return 'idempotency_conflict';
+  if (
+    code === 'aifina.tax.subscription_expired' ||
+    code === 'aifina.tax.channel_not_entitled' ||
+    code === 'aifina.tax.subscription_missing' ||
+    code.includes('channel_expired')
+  ) {
+    return 'update_channel_expired';
+  }
   if (code.includes('expired_rule') || code.includes('inactive')) return 'expired_rule';
-  if (code.includes('wrong_scope') || code.includes('scope_mismatch')) return 'wrong_scope';
-  if (code.includes('wrong_parent') || code.includes('parent_mismatch')) return 'wrong_parent';
+  if (
+    code === 'aifina.tax.pack_scope_mismatch' ||
+    code === 'aifina.tax.min_core_abi_unsupported' ||
+    code === 'aifina.tax.invalid_pack_kind' ||
+    code === 'aifina.tax.overlay_component_forbidden' ||
+    code.includes('wrong_scope') ||
+    code.includes('scope_mismatch')
+  ) {
+    return 'wrong_scope';
+  }
+  if (
+    code === 'aifina.tax.overlay_parent_missing' ||
+    code === 'aifina.tax.overlay_parent_invalid' ||
+    code === 'aifina.tax.overlay_parent_incompatible' ||
+    code === 'aifina.tax.overlay_slot_unauthorized' ||
+    code === 'aifina.tax.tuf_rollback_detected' ||
+    code === 'aifina.tax.manifest_digest_conflict' ||
+    code.includes('wrong_parent') ||
+    code.includes('parent_mismatch')
+  ) {
+    return 'wrong_parent';
+  }
   if (code.includes('publish')) return 'installer_cannot_publish';
-  if (code.includes('tenant_mismatch')) return 'org_mismatch';
+  if (status === 422) return 'bundle_refused';
   return 'unknown_outcome';
 }
 
@@ -266,6 +327,7 @@ export class RuleUpdateImpactController {
   private actor: RuleUpdateActor;
   private readonly ports: RuleUpdatePorts;
   private readonly state: RuleUpdateControllerState;
+  private readonly listeners = new Set<() => void>();
 
   constructor(
     actor: RuleUpdateActor,
@@ -289,6 +351,19 @@ export class RuleUpdateImpactController {
       loading: false,
       lastErrorStatus: 0,
     };
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
   }
 
   getState(): Readonly<RuleUpdateControllerState> {
@@ -337,6 +412,7 @@ export class RuleUpdateImpactController {
       this.state.unknownOutcome = false;
       this.state.refusalKind = 'org_mismatch';
       this.state.refusalMessage = RULE_IMPACT_MSG_ORG_MISMATCH;
+      this.notify();
       return;
     }
     if (!this.canViewImpact()) {
@@ -347,15 +423,18 @@ export class RuleUpdateImpactController {
       this.state.refusalKind = '';
       this.state.refusalMessage = '';
     }
+    this.notify();
   }
 
   setRationale(value: string): void {
     this.state.rationale = value;
+    this.notify();
   }
 
   setTab(tab: RuleUpdateTab): void {
     this.state.tab = tab;
     writeRuleUpdateRoute({ tab }, 'push');
+    this.notify();
   }
 
   applyRoute(route: RuleUpdateRouteState): void {
@@ -365,6 +444,7 @@ export class RuleUpdateImpactController {
     }
     if (route.period) this.state.period = route.period;
     if (route.knowledgeAt) this.state.knowledgeAt = route.knowledgeAt;
+    this.notify();
   }
 
   async refreshImpact(params?: {
@@ -377,6 +457,7 @@ export class RuleUpdateImpactController {
       this.state.refusalKind = 'forbidden';
       this.state.refusalMessage = RULE_IMPACT_MSG_FORBIDDEN;
       this.state.lastErrorStatus = 403;
+      this.notify();
       return;
     }
     const packId = params?.packId ?? this.state.packId;
@@ -386,6 +467,7 @@ export class RuleUpdateImpactController {
     this.state.period = period;
     this.state.knowledgeAt = knowledgeAt;
     this.state.loading = true;
+    this.notify();
     try {
       const snap = await this.ports.loadImpact({
         orgId: this.actor.orgId,
@@ -409,10 +491,15 @@ export class RuleUpdateImpactController {
         return;
       }
       this.state.snapshot = snap;
-      this.state.refusalKind = snap.refusalKind;
-      this.state.refusalMessage = snap.refusalKind
-        ? describeRuleRefusal(snap.refusalKind, snap.refusalDetail)
-        : '';
+      if (this.state.unknownOutcome) {
+        this.state.refusalKind = 'unknown_outcome';
+        this.state.refusalMessage = RULE_IMPACT_MSG_UNKNOWN_OUTCOME;
+      } else {
+        this.state.refusalKind = snap.refusalKind;
+        this.state.refusalMessage = snap.refusalKind
+          ? describeRuleRefusal(snap.refusalKind, snap.refusalDetail)
+          : '';
+      }
       this.state.lastErrorStatus = 0;
       writeRuleUpdateRoute(
         {
@@ -425,15 +512,20 @@ export class RuleUpdateImpactController {
       );
     } catch (err) {
       const kind = classifyRuleHttpError(err);
+      const fallback =
+        err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : '';
       this.state.snapshot = null;
       this.state.refusalKind = kind;
-      this.state.refusalMessage = describeRuleRefusal(kind);
+      this.state.refusalMessage = describeRuleRefusal(kind, fallback);
       this.state.lastErrorStatus =
         err && typeof err === 'object' && typeof (err as { status?: unknown }).status === 'number'
           ? (err as { status: number }).status
           : 0;
     } finally {
       this.state.loading = false;
+      this.notify();
     }
   }
 
@@ -445,12 +537,14 @@ export class RuleUpdateImpactController {
       else if (this.state.snapshot?.channelExpired) this.state.refusalKind = 'update_channel_expired';
       else if (this.state.snapshot?.offline) this.state.refusalKind = 'offline';
       else if (!this.state.rationale.trim()) this.state.refusalKind = 'missing_rationale';
+      this.notify();
       return null;
     }
     const snap = this.state.snapshot;
     if (!snap) return null;
     this.state.pendingAttemptKey = attemptKey;
     this.state.loading = true;
+    this.notify();
     try {
       const entry = await this.ports.applyBundle({
         orgId: this.actor.orgId,
@@ -474,8 +568,12 @@ export class RuleUpdateImpactController {
       return entry;
     } catch (err) {
       const kind = classifyRuleHttpError(err);
+      const fallback =
+        err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : '';
       this.state.refusalKind = kind;
-      this.state.refusalMessage = describeRuleRefusal(kind);
+      this.state.refusalMessage = describeRuleRefusal(kind, fallback);
       if (kind === 'unknown_outcome') {
         this.state.unknownOutcome = true;
       }
@@ -486,6 +584,7 @@ export class RuleUpdateImpactController {
       return null;
     } finally {
       this.state.loading = false;
+      this.notify();
     }
   }
 
@@ -495,10 +594,12 @@ export class RuleUpdateImpactController {
       this.state.journal = [];
       this.state.refusalKind = 'forbidden';
       this.state.refusalMessage = RULE_IMPACT_MSG_FORBIDDEN;
+      this.notify();
       return;
     }
     const lookupKey = idempotencyKey ?? (this.state.pendingAttemptKey || undefined);
     this.state.loading = true;
+    this.notify();
     try {
       const rows = await this.ports.loadJournal({
         orgId: this.actor.orgId,
@@ -518,10 +619,15 @@ export class RuleUpdateImpactController {
       }
     } catch (err) {
       const kind = classifyRuleHttpError(err);
+      const fallback =
+        err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : '';
       this.state.refusalKind = kind;
-      this.state.refusalMessage = describeRuleRefusal(kind);
+      this.state.refusalMessage = describeRuleRefusal(kind, fallback);
     } finally {
       this.state.loading = false;
+      this.notify();
     }
   }
 }

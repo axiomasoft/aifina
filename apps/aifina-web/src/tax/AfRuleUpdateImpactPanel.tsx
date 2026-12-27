@@ -1,4 +1,4 @@
-import { computed, defineComponent, ref, type PropType } from 'vue';
+import { computed, defineComponent, onBeforeUnmount, ref, watch, type PropType } from 'vue';
 import {
   RuleUpdateImpactController,
   formatRuleMoney,
@@ -23,6 +23,20 @@ export const AfRuleUpdateImpactPanel = defineComponent({
     const bump = () => {
       version.value += 1;
     };
+    let unsubscribe: (() => void) | null = null;
+    watch(
+      () => props.controller,
+      (ctrl) => {
+        unsubscribe?.();
+        unsubscribe = ctrl.subscribe(bump);
+        bump();
+      },
+      { immediate: true },
+    );
+    onBeforeUnmount(() => {
+      unsubscribe?.();
+      unsubscribe = null;
+    });
     const state = computed<Readonly<RuleUpdateControllerState>>(() => {
       void version.value;
       return props.controller.getState();
@@ -56,7 +70,11 @@ export const AfRuleUpdateImpactPanel = defineComponent({
       const reason = disabledReason.value;
 
       return (
-        <section data-testid="rule-update-impact-panel" class="space-y-4">
+        <section
+          data-testid="rule-update-impact-panel"
+          data-af-rule-updates-panel
+          class="space-y-4"
+        >
           <header class="flex items-center justify-between">
             <div>
               <h2>Обновления правил → Влияние</h2>
@@ -96,6 +114,22 @@ export const AfRuleUpdateImpactPanel = defineComponent({
           {st.refusalMessage && (
             <div role="alert" data-testid="rule-impact-alert" data-refusal-kind={st.refusalKind}>
               {st.refusalMessage}
+            </div>
+          )}
+
+          {st.tab === 'impact' && !snap && (
+            <div data-testid="rule-impact-empty">
+              <p>Снимок влияния не загружен{st.packId ? ` (пакет: ${st.packId})` : ''}.</p>
+              <button
+                type="button"
+                data-testid="btn-refresh-rule-impact"
+                onClick={async () => {
+                  await props.controller.refreshImpact();
+                  bump();
+                }}
+              >
+                Загрузить влияние
+              </button>
             </div>
           )}
 

@@ -469,6 +469,17 @@ import {
   type TaxReturnScope,
   type TaxReturnSignerPort,
 } from '../tax/taxReturnTypes';
+import {AfRuleUpdateImpactPanel} from '../tax/AfRuleUpdateImpactPanel';
+import {createHttpRuleUpdatePorts} from '../tax/ruleUpdateImpactHttp';
+import {
+  RuleUpdateImpactController,
+  isRuleUpdateRoutePresent,
+  readRuleUpdateRoute,
+  writeRuleUpdateRoute,
+  type RuleUpdateActor,
+  type RuleUpdatePorts,
+  type RuleUpdateTab,
+} from '../tax/ruleUpdateImpact';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -490,7 +501,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,showBudgetReviewApprovalActions:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined;ruleUpdatePorts?:RuleUpdatePorts|undefined;ruleUpdateAttemptKey?:string|undefined;ruleUpdateSignedBundle?:Readonly<Record<string,unknown>>|undefined;ruleUpdatePreviewFilters?:Readonly<Record<string,unknown>>|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,showBudgetReviewApprovalActions:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -4010,6 +4021,7 @@ function lockProtectedView(
     ocrMatchCtrl.expireSession();
     ukepCtrl.expireSession();
     taxFilingCtrl.switchScope({...buildTaxFilingScope(),sessionExpired:true,canRead:false,canExport:false,canSign:false,canSubmit:false,canReadArchive:false},{preservePendingSameIdentity:true});
+    ruleUpdateCtrl.setActor(buildRuleUpdateActor());
     batchPostingCtrl.expireSession();
     batchPostingOpen.value=false;
     bulkDecisionCtrl.switchScope({...buildBulkDecisionScope(),sessionExpired:true,canRead:false,canAccept:false,canEnqueue:false});
@@ -5660,7 +5672,82 @@ function revokeChiefTaxesRoute(allowedOverride?:readonly string[]){
 }
 function closeTaxFilingSubView(){
   taxFilingOpen.value=false;
+  ruleUpdateOpen.value=false;
   writeTaxFilingRoute({clear:true},'replace');
+  writeRuleUpdateRoute({ruleUpdates:''},'replace');
+}
+const ruleUpdateOpen=ref(false);
+function buildRuleUpdateActor(overrideOrgId?:string):RuleUpdateActor {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const abilities:string[]=[];
+  if(!locked){
+    if(role==='owner'||role==='cfo'||role==='chief_accountant'||role==='hr_payroll'||role==='external_auditor'){
+      abilities.push('tax.register.read');
+    }
+    if(role==='org_admin'){
+      abilities.push('tax.regcontent.manage');
+    }
+  }
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    roleId:role,
+    abilities,
+  };
+}
+const ruleUpdateCtrl=new RuleUpdateImpactController(
+  buildRuleUpdateActor(),
+  props.ruleUpdatePorts ?? createHttpRuleUpdatePorts({
+    ...(props.taxClientVersion?{clientVersion:props.taxClientVersion}:{}),
+    ...(props.ruleUpdatePreviewFilters?{previewFilters:props.ruleUpdatePreviewFilters}:{}),
+    ...(props.ruleUpdateSignedBundle?{signedBundlePayload:props.ruleUpdateSignedBundle}:{}),
+  }),
+);
+function openRuleUpdateSubView(opts?:{tab?:RuleUpdateTab;packId?:string;period?:string;knowledgeAt?:string;push?:boolean;refresh?:boolean}){
+  ruleUpdateOpen.value=true;
+  taxFilingOpen.value=false;
+  ruleUpdateCtrl.setActor(buildRuleUpdateActor());
+  const route=readRuleUpdateRoute(typeof window==='undefined'?'':window.location.search);
+  const nextTab=opts?.tab ?? route.tab;
+  const nextPackId=opts?.packId ?? route.packId ?? ruleUpdateCtrl.getState().packId;
+  const nextPeriod=opts?.period ?? route.period ?? (ruleUpdateCtrl.getState().period || activePeriod.value);
+  const nextKnowledgeAt=opts?.knowledgeAt ?? route.knowledgeAt ?? ruleUpdateCtrl.getState().knowledgeAt;
+  ruleUpdateCtrl.applyRoute({tab:nextTab,packId:nextPackId,period:nextPeriod,knowledgeAt:nextKnowledgeAt});
+  writeRuleUpdateRoute({
+    ruleUpdates:'1',
+    tab:nextTab,
+    ...(nextPackId?{packId:nextPackId}:{}),
+    ...(nextPeriod?{period:nextPeriod}:{}),
+    ...(nextKnowledgeAt?{knowledgeAt:nextKnowledgeAt}:{}),
+  },opts?.push===false?'replace':'push');
+  if(nextTab==='journal'){
+    void ruleUpdateCtrl.openJournal();
+  } else if((opts?.refresh!==false && nextPackId) || opts?.refresh===true){
+    void ruleUpdateCtrl.refreshImpact({packId:nextPackId,period:nextPeriod,knowledgeAt:nextKnowledgeAt});
+  }
+}
+function closeRuleUpdateSubView(){
+  ruleUpdateOpen.value=false;
+  writeRuleUpdateRoute({ruleUpdates:''},'replace');
+}
+function onReturnFromRuleUpdates(payload:{period?:string;packId?:string}){
+  closeRuleUpdateSubView();
+  if(payload?.period && /^\d{4}-\d{2}$/.test(payload.period)){
+    activePeriod.value=payload.period;
+  }
+  const role=active.value?.role??'';
+  const allowed=active.value?.navSections??[];
+  if(role==='chief_accountant' && allowed.includes('taxes')){
+    section.value='taxes';
+    taxFilingOpen.value=true;
+    taxFilingCtrl.switchScope(buildTaxFilingScope());
+    if(typeof window!=='undefined'){
+      const u=new URL(window.location.href);
+      u.searchParams.set('section','taxes');
+      window.history.pushState(null,'',`${u.pathname}${u.search}${u.hash}`);
+    }
+    if(!taxFilingCtrl.snapshots.value.length)void taxFilingCtrl.loadSnapshots();
+  }
 }
 const ukepActive=computed(()=>
   section.value==='edo' && Boolean(active.value?.navSections?.includes('edo')));
@@ -5812,6 +5899,7 @@ watch(
     bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
     batchPostingCtrl.switchScope(buildBatchPostingScope());
     taxFilingCtrl.switchScope(buildTaxFilingScope());
+    ruleUpdateCtrl.setActor(buildRuleUpdateActor());
   },
 );
 onBeforeUnmount(()=>{
@@ -8942,6 +9030,8 @@ function reset(clearOrgState=false) {
     ukepCtrl.switchScope({...buildUkepScope(''),canRead:false,canSign:false});
     taxFilingCtrl.switchScope({...buildTaxFilingScope(''),canRead:false,canExport:false,canSign:false,canSubmit:false,canReadArchive:false});
     taxFilingOpen.value=false;
+    ruleUpdateCtrl.setActor(buildRuleUpdateActor(''));
+    ruleUpdateOpen.value=false;
     batchPostingCtrl.switchScope({...buildBatchPostingScope(''),canRead:false,canPost:false});
     batchPostingOpen.value=false;
     bulkDecisionCtrl.switchScope({...buildBulkDecisionScope(''),canRead:false,canAccept:false,canEnqueue:false});
@@ -9485,6 +9575,26 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         void taxFilingCtrl.restoreFromRoute(tRoute);
       }
     }
+    if(typeof window!=='undefined' && isRuleUpdateRoutePresent(window.location.search)){
+      const rRoute=readRuleUpdateRoute(window.location.search);
+      const sp=new URLSearchParams(window.location.search);
+      const urlSec=sp.get('section')??'';
+      if(d.role==='chief_accountant' && d.navSections?.includes('taxes') && urlSec==='taxes'){
+        section.value='taxes';
+      } else if(d.navSections?.includes('reports') && (!urlSec || urlSec==='reports')){
+        section.value='reports';
+      } else if(d.role==='org_admin' && d.navSections?.includes('plugins') && !urlSec){
+        section.value='plugins';
+      }
+      openRuleUpdateSubView({
+        tab:rRoute.tab,
+        packId:rRoute.packId,
+        period:rRoute.period,
+        knowledgeAt:rRoute.knowledgeAt,
+        push:false,
+        refresh:Boolean(rRoute.packId),
+      });
+    }
     if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
       const bulkRoute=readBulkDecisionRoute(typeof window==='undefined'?'':window.location.search);
       bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
@@ -9875,6 +9985,9 @@ function onScopeChanged(event:Event){
   session.value?.abort();
   scopeSeq.value++;
   reset(true);
+  if(detail?.orgId){
+    ruleUpdateCtrl.setActor(buildRuleUpdateActor(detail.orgId));
+  }
   choices.value=[];
   mismatch.value=true;
   busy.value=false;
@@ -10779,6 +10892,21 @@ function onPopState(event?:PopStateEvent){
       } else if(taxFilingOpen.value){
         taxFilingOpen.value=false;
       }
+    }
+  }
+  if(typeof window!=='undefined'){
+    if(isRuleUpdateRoutePresent(window.location.search)){
+      const rRoute=readRuleUpdateRoute(window.location.search);
+      openRuleUpdateSubView({
+        tab:rRoute.tab,
+        packId:rRoute.packId,
+        period:rRoute.period,
+        knowledgeAt:rRoute.knowledgeAt,
+        push:false,
+        refresh:false,
+      });
+    } else if(ruleUpdateOpen.value){
+      ruleUpdateOpen.value=false;
     }
   }
   if(active.value?.role==='owner'){
@@ -11800,7 +11928,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <button
               type="button"
               data-af-reports-tab="osv"
-              :aria-pressed="!taxFilingOpen"
+              :aria-pressed="!taxFilingOpen && !ruleUpdateOpen"
               @click="closeTaxFilingSubView"
             >
               ОСВ
@@ -11808,14 +11936,29 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <button
               type="button"
               data-af-reports-tab="filing"
-              :aria-pressed="taxFilingOpen"
-              @click="openTaxFilingSubView"
+              :aria-pressed="taxFilingOpen && !ruleUpdateOpen"
+              @click="closeRuleUpdateSubView(); openTaxFilingSubView()"
             >
               Отчётность
             </button>
+            <button
+              type="button"
+              data-af-reports-tab="rules"
+              data-af-rule-updates-open
+              :aria-pressed="ruleUpdateOpen"
+              @click="openRuleUpdateSubView({tab:'impact',refresh:true})"
+            >
+              Обновления правил → Влияние
+            </button>
           </nav>
+          <AfRuleUpdateImpactPanel
+            v-if="ruleUpdateOpen"
+            :controller="ruleUpdateCtrl"
+            :attempt-key="props.ruleUpdateAttemptKey ?? 'regcontent-attempt-001'"
+            @return-to-calc="onReturnFromRuleUpdates"
+          />
           <AfTaxReturnFilingPanel
-            v-if="taxFilingOpen"
+            v-else-if="taxFilingOpen"
             :controller="taxFilingCtrl"
             :human-proof-token="props.taxHumanProofToken ?? ''"
             :on-open-osv="closeTaxFilingSubView"
@@ -11835,7 +11978,33 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           />
         </div>
         <div v-else-if="page && chiefTaxesActive" data-af-chief-taxes-view>
+          <nav class="workspace-nav" aria-label="Налоги и обновления правил" data-af-chief-taxes-subnav>
+            <button
+              type="button"
+              data-af-chief-taxes-tab="calc"
+              :aria-pressed="!ruleUpdateOpen"
+              @click="closeRuleUpdateSubView"
+            >
+              Расчёт и отчётность
+            </button>
+            <button
+              type="button"
+              data-af-chief-taxes-tab="rules"
+              data-af-rule-updates-open
+              :aria-pressed="ruleUpdateOpen"
+              @click="openRuleUpdateSubView({tab:'impact',refresh:true})"
+            >
+              Обновления правил → Влияние
+            </button>
+          </nav>
+          <AfRuleUpdateImpactPanel
+            v-if="ruleUpdateOpen"
+            :controller="ruleUpdateCtrl"
+            :attempt-key="props.ruleUpdateAttemptKey ?? 'regcontent-attempt-001'"
+            @return-to-calc="onReturnFromRuleUpdates"
+          />
           <AfTaxReturnFilingPanel
+            v-else
             :controller="taxFilingCtrl"
             :heading="'Налоги'"
             :human-proof-token="props.taxHumanProofToken ?? ''"
@@ -12008,27 +12177,53 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             />
           </template>
         </section>
-        <OrgAdminPluginsPanel
-          v-else-if="page && active?.role==='org_admin' && section==='plugins'"
-          :status="adminPluginsStatus"
-          :items="adminPluginsItems"
-          :selected="adminPluginSelected"
-          :can-read-catalog="adminPluginsCanRead"
-          :can-enable-org="adminPluginsCanEnable"
-          :complete="adminPluginsComplete"
-          :next-cursor="adminPluginsNextCursor"
-          :error="adminPluginsError"
-          :support-ref="adminPluginsSupportRef"
-          :notice="adminPluginsNotice"
-          :focus-module-id="adminPluginsFocusModuleId"
-          :on-review="id=>void reviewOrgPlugin(id)"
-          :on-run-action="id=>runOrgPluginAction(id)"
-          :on-load-more="()=>adminPluginsNextCursor && void loadOrgPlugins({cursor:adminPluginsNextCursor,resetSelected:false})"
-          :on-open-catalog="openOrgPluginsCatalog"
-          :on-reload="()=>void loadOrgPlugins({resetSelected:false})"
-          :on-close-detail="closeOrgPluginDetail"
-          :on-open-help="()=>{helpOpen=true;}"
-        />
+        <div v-else-if="page && active?.role==='org_admin' && ruleUpdateOpen" data-af-org-admin-rules-view>
+          <nav class="workspace-nav" aria-label="Обновления правил">
+            <button
+              type="button"
+              data-af-org-admin-rules-back
+              @click="closeRuleUpdateSubView"
+            >
+              Назад к разделу администратора
+            </button>
+          </nav>
+          <AfRuleUpdateImpactPanel
+            :controller="ruleUpdateCtrl"
+            :attempt-key="props.ruleUpdateAttemptKey ?? 'regcontent-attempt-001'"
+            @return-to-calc="onReturnFromRuleUpdates"
+          />
+        </div>
+        <div v-else-if="page && active?.role==='org_admin' && section==='plugins'">
+          <nav class="workspace-nav" aria-label="Расширения и обновления правил" data-af-org-admin-rules-nav>
+            <button
+              type="button"
+              data-af-rule-updates-open
+              @click="openRuleUpdateSubView({tab:'impact',refresh:true})"
+            >
+              Обновления правил → Влияние
+            </button>
+          </nav>
+          <OrgAdminPluginsPanel
+            :status="adminPluginsStatus"
+            :items="adminPluginsItems"
+            :selected="adminPluginSelected"
+            :can-read-catalog="adminPluginsCanRead"
+            :can-enable-org="adminPluginsCanEnable"
+            :complete="adminPluginsComplete"
+            :next-cursor="adminPluginsNextCursor"
+            :error="adminPluginsError"
+            :support-ref="adminPluginsSupportRef"
+            :notice="adminPluginsNotice"
+            :focus-module-id="adminPluginsFocusModuleId"
+            :on-review="id=>void reviewOrgPlugin(id)"
+            :on-run-action="id=>runOrgPluginAction(id)"
+            :on-load-more="()=>adminPluginsNextCursor && void loadOrgPlugins({cursor:adminPluginsNextCursor,resetSelected:false})"
+            :on-open-catalog="openOrgPluginsCatalog"
+            :on-reload="()=>void loadOrgPlugins({resetSelected:false})"
+            :on-close-detail="closeOrgPluginDetail"
+            :on-open-help="()=>{helpOpen=true;}"
+          />
+        </div>
         <OrgAdminStudioPanel
           v-else-if="page && active?.role==='org_admin' && section==='studio'"
           :status="adminStudioStatus"
@@ -12052,20 +12247,30 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-close-opened="closeOrgSandbox"
           :on-open-help="()=>{helpOpen=true;}"
         />
-        <OrgAdminSettingsPanel
-          v-else-if="page && active?.role==='org_admin' && section==='org_settings'"
-          :key="`${activeOrg}:${active?.role??''}`"
-          :org-id="activeOrg"
-          :org-title="activeOrgTitle"
-          :role="active?.role??''"
-          :valid-to-secs="activeValidToSecs"
-          :permissions-version="activePermissionsVersion"
-          :clock="props.clock"
-          :server-offset-ms="serverOffsetMs"
-          :loader="props.orgProfileLoader"
-          @access-revoked="onTrialBalanceAccessRevoked"
-          @open-help="toggleHelp"
-        />
+        <div v-else-if="page && active?.role==='org_admin' && section==='org_settings'">
+          <nav class="workspace-nav" aria-label="Компания и обновления правил" data-af-org-admin-rules-nav>
+            <button
+              type="button"
+              data-af-rule-updates-open
+              @click="openRuleUpdateSubView({tab:'impact',refresh:true})"
+            >
+              Обновления правил → Влияние
+            </button>
+          </nav>
+          <OrgAdminSettingsPanel
+            :key="`${activeOrg}:${active?.role??''}`"
+            :org-id="activeOrg"
+            :org-title="activeOrgTitle"
+            :role="active?.role??''"
+            :valid-to-secs="activeValidToSecs"
+            :permissions-version="activePermissionsVersion"
+            :clock="props.clock"
+            :server-offset-ms="serverOffsetMs"
+            :loader="props.orgProfileLoader"
+            @access-revoked="onTrialBalanceAccessRevoked"
+            @open-help="toggleHelp"
+          />
+        </div>
         <InstanceAdminRolesPanel
           v-else-if="page && active?.role==='instance_admin' && section==='roles'"
           :key="`${activeInstallationId}:${active?.role??''}`"
@@ -12742,7 +12947,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter" :on-field-error="onWorkbenchFieldError"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !chiefTaxesActive && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !chiefTaxesActive && !ruleUpdateOpen && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar' || section==='treasury')))" data-af-calendar-section>
           <div v-if="section==='calendar' && !deferralCtrl.baselineSeries.value" role="status" data-af-calendar-empty>
