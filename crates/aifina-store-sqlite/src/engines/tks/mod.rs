@@ -5,6 +5,7 @@ pub mod authority;
 pub mod delivery;
 pub mod demand_504_builder;
 mod demands;
+pub mod history;
 pub mod mchd_envelope;
 pub mod operator;
 pub mod receipt_events;

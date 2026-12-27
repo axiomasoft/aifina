@@ -54,6 +54,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         | "ru.tks.pdo"
         | "ru.tks.outbox"
         | "ru.tks.outbox.page"
+        | super::history::VIEW
         | "ru.tks.export"
         | "ru.tks.prepare"
         | demands::CURSOR
@@ -404,6 +405,7 @@ pub async fn query(
         "ru.tks.pdo" => return super::delivery::pdo(db, ctx, filters).await,
         "ru.tks.outbox" => return outbox_query(db, ctx, filters, false).await,
         "ru.tks.outbox.page" => return outbox_query(db, ctx, filters, true).await,
+        super::history::VIEW => return super::history::query(db, ctx, filters, now).await,
         "ru.tks.ens" => {
             let rows=db.rows("SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='ru.tks.ion' ORDER BY occurred_at_ms,event_id",vec![ctx.org_id.as_str().into()]).await?;
             let replies = rows
