@@ -207,6 +207,8 @@ fn conflict() -> ProblemDetails {
 fn conflict_with_review(
     existing_doc_id: &DocumentId,
     candidate_doc_id: &DocumentId,
+    existing_revision: Option<i64>,
+    candidate_revision: i64,
     existing_source: &str,
     incoming_source: &str,
     existing: &DealIdentity<'_>,
@@ -221,6 +223,8 @@ fn conflict_with_review(
         "attemptKey": attempt_key,
         "existingDocumentId": existing_doc_id,
         "candidateDocumentId": candidate_doc_id,
+        "existingRevision": existing_revision,
+        "candidateRevision": candidate_revision,
         "existingEnvelopeId": existing_envelope_id,
         "existingSource": existing_source,
         "incomingSource": incoming_source,
@@ -364,7 +368,7 @@ pub(in crate::engines) async fn identify(
     linked: Option<&str>,
 ) -> Result<Option<(DocumentId, String)>, ProblemDetails> {
     let org = ctx.org_id.as_str();
-    let row = db.rows("SELECT h.direction_id,h.party_id,CAST(h.ext AS TEXT) AS ext,
+    let row = db.rows("SELECT h.direction_id,h.party_id,CAST(h.draft_revision AS TEXT) AS draft_revision,CAST(h.ext AS TEXT) AS ext,
         p.doc_signed_on AS document_date,p.currency_code,CAST(p.gross_minor AS TEXT) AS gross,
         CAST((SELECT COUNT(*) FROM doc_primary_line l WHERE l.org_id=p.org_id AND l.document_id=p.id) AS TEXT) AS lines
         FROM doc_primary_header p JOIN doc_header h ON h.org_id=p.org_id AND h.id=p.id
@@ -377,6 +381,11 @@ pub(in crate::engines) async fn identify(
     {
         return Err(missing());
     }
+    let candidate_revision: i64 = row
+        .get("draft_revision")
+        .ok_or_else(|| invalid("missing document draft revision"))?
+        .parse()
+        .map_err(invalid)?;
     let ext: Value = serde_json::from_str(&row["ext"]).map_err(invalid)?;
     let party = row
         .get("party_id")
@@ -427,6 +436,8 @@ pub(in crate::engines) async fn identify(
         return Err(conflict_with_review(
             doc,
             doc,
+            Some(candidate_revision),
+            candidate_revision,
             "EDO",
             "SCAN",
             &deal,
@@ -437,8 +448,11 @@ pub(in crate::engines) async fn identify(
         )?);
     }
     let hash = deal.deal_fingerprint_sha256().map_err(invalid)?;
-    let candidates = db.rows("SELECT id,document_date,CAST(gross_minor AS TEXT) AS gross,original_source
-        FROM doc_primary_dedup_idx WHERE org_id=$1 AND supplier_party_id=$2 AND document_number=$3 AND currency_code=$4",
+    let candidates = db.rows("SELECT i.id,i.document_date,CAST(i.gross_minor AS TEXT) AS gross,i.original_source,
+        CAST(eh.draft_revision AS TEXT) AS existing_revision
+        FROM doc_primary_dedup_idx i
+        LEFT JOIN doc_header eh ON eh.org_id=i.org_id AND eh.id=i.id
+        WHERE i.org_id=$1 AND i.supplier_party_id=$2 AND i.document_number=$3 AND i.currency_code=$4",
         vec![org.into(),party.into(),number.into(),currency.as_str().into()]).await?;
     let mut target = None;
     for r in candidates {
@@ -447,6 +461,11 @@ pub(in crate::engines) async fn identify(
             total: Money::new(r["gross"].parse().map_err(invalid)?, currency).map_err(invalid)?,
             ..deal
         };
+        let existing_revision = r
+            .get("existing_revision")
+            .map(|s| s.parse::<i64>())
+            .transpose()
+            .map_err(invalid)?;
         let id = DocumentId::parse(&r["id"]).map_err(invalid)?;
         let prior = if r["original_source"] == "SCAN" {
             OriginalSource::Scan
@@ -481,6 +500,8 @@ pub(in crate::engines) async fn identify(
                 return Err(conflict_with_review(
                     &id,
                     doc,
+                    existing_revision,
+                    candidate_revision,
                     existing_src,
                     incoming_src,
                     &existing,

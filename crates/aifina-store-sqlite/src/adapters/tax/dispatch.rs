@@ -65,6 +65,7 @@ fn resolve(key: &str) -> Option<(Route, &'static str)> {
             | ocr::RECORD_LATE_REOCR
             | ocr::EXPORT_CONFIRMED_F06
             | ocr::EVALUATE_SOURCE_ARRIVAL
+            | ocr::RESOLVE_PAIR
     )
     .then_some((Route::Ocr, "doc.primary.draft"))
     .or_else(|| seller_reports::ability(key).map(|a| (Route::Seller, a)))
@@ -170,6 +171,9 @@ pub async fn command_in_tx(
         }
         Route::Ocr if key == ocr::EVALUATE_SOURCE_ARRIVAL => {
             ocr::verified_fields::command_evaluate_source_arrival(tx, ctx, &raw, local).await?
+        }
+        Route::Ocr if key == ocr::RESOLVE_PAIR => {
+            ocr::pair_resolution::command_resolve_pair(tx, ctx, &raw, now, local).await?
         }
         Route::Ocr => ocr::storage::save(tx, ctx, &raw, now).await?,
         Route::Primary => return Ok(Dispatch::Primary(raw)),

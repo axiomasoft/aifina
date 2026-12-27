@@ -39,6 +39,10 @@ pub const EXPORT_CONFIRMED_F06: &str = "docs.ocr_export_confirmed_f06";
 pub const EVALUATE_SOURCE_ARRIVAL: &str = "docs.ocr_evaluate_source_arrival";
 /// Query key reading a verified OCR draft snapshot and pending unaccepted edit.
 pub const GET_VERIFIED_DRAFT: &str = "docs.ocr_verified_draft";
+/// Command key recording an immutable manual resolution for a conflicted scan/EDO pair.
+pub const RESOLVE_PAIR: &str = "docs.ocr_resolve_pair";
+/// Query key reading a manual scan/EDO pair resolution under active permissions.
+pub const GET_PAIR_RESOLUTION: &str = "docs.ocr_pair_resolution";
 
 use crate::engines::upd_503_ukd_502::invalid;
 fn unavailable(detail: &str) -> ProblemDetails {

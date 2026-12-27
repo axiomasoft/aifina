@@ -84,27 +84,28 @@ pub use dispatch::command_ability;
 use dispatch::{Dispatch, Host};
 /// Semantic views served by this transaction adapter.
 pub fn query_ability(key: &str) -> Option<&'static str> {
-    (matches!(key, ocr::GET | ocr::GET_ATTEMPT | ocr::GET_VERIFIED_DRAFT))
-        .then_some("doc.primary.read")
-        .or_else(|| {
-            (matches!(
-                key,
-                stock::BALANCE
-                    | super::stock_traceability::GET
-                    | aifina_config_trade::stocktake::GET
-            ))
-            .then_some("inventory.stock.read")
-        })
-        .or_else(|| (key == seller_reports::GET).then_some("sellers.report.read"))
-        .or_else(|| super::sibling::query_ability(key))
-        .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
-        .or_else(|| assets_repo::query_ability(key))
-        .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
-        .or_else(|| aifina_docs::storage::query_ability(key))
-        .or_else(|| ukep::query_ability(key))
-        .or_else(|| edo::query_ability(key))
-        .or_else(|| bank::query_ability(key))
-        .or_else(|| crate::engines::tks::submission_orchestrator::query_ability(key))
+    (matches!(
+        key,
+        ocr::GET | ocr::GET_ATTEMPT | ocr::GET_VERIFIED_DRAFT | ocr::GET_PAIR_RESOLUTION
+    ))
+    .then_some("doc.primary.read")
+    .or_else(|| {
+        (matches!(
+            key,
+            stock::BALANCE | super::stock_traceability::GET | aifina_config_trade::stocktake::GET
+        ))
+        .then_some("inventory.stock.read")
+    })
+    .or_else(|| (key == seller_reports::GET).then_some("sellers.report.read"))
+    .or_else(|| super::sibling::query_ability(key))
+    .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
+    .or_else(|| assets_repo::query_ability(key))
+    .or_else(|| (key == archive::MANIFEST).then_some(archive::EXPORT))
+    .or_else(|| aifina_docs::storage::query_ability(key))
+    .or_else(|| ukep::query_ability(key))
+    .or_else(|| edo::query_ability(key))
+    .or_else(|| bank::query_ability(key))
+    .or_else(|| crate::engines::tks::submission_orchestrator::query_ability(key))
 }
 
 use aifina_core::{ProblemDetails, TenantCtx, canonicalize_jcs_string};
@@ -259,6 +260,9 @@ pub async fn query_in_tx(
     }
     if key == ocr::GET_VERIFIED_DRAFT {
         return ocr::verified_fields::query_snapshot(tx, ctx, filters, local).await;
+    }
+    if key == ocr::GET_PAIR_RESOLUTION {
+        return ocr::pair_resolution::query_pair_resolution(tx, ctx, filters, local).await;
     }
     if aifina_docs::storage::query_ability(key).is_some() {
         let mut page =

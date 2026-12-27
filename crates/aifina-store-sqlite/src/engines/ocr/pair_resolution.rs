@@ -1,10 +1,14 @@
 //! Manual resolution records for near-match or reversed-order scan/EDO document pairs.
 //!
 //! Stores a single immutable decision per canonical document pair in `sys_audit_record`,
-//! verifies access to both originals and matching revisions, rejects conflicting later
-//! decisions without overwriting a confirmed original, replays identical attempts
-//! idempotently, and redirects already-posted documents to authorized correction.
+//! enforces real RBAC (`authorize`) and `policy_epoch` checks on both write and read
+//! (including `edo.envelope.read` whenever an EDO original is involved), guards confirmed
+//! originals in `doc_primary_dedup_idx` / `doc_edo_envelope` / `doc_attachment`, enforces
+//! org-scoped `attempt_key` uniqueness with order-independent idempotent replay, redirects
+//! already-posted documents to authorized correction, and exposes `CommandBus` /
+//! `SemanticQuery` handlers for `aifina-store-sqlite`.
 
+use super::attempt_binding::check_policy_epoch;
 use crate::adapters::tax::transaction::Transaction;
 use crate::engines::archive::jcs;
 use crate::engines::upd_503_ukd_502::invalid;
@@ -13,11 +17,14 @@ use aifina_core::{
     jcs_sha256_hex,
 };
 use aifina_docs::ocr::scan_edo_dedup::OriginalSource;
-use aifina_ports::DualDbSqlTx;
-use aifina_tax::{adapters::dispatch::verify_org, ports::TaxStorePort};
+use aifina_ports::QueryPage;
+use aifina_tax::{
+    adapters::dispatch::{authorize, verify_org},
+    ports::TaxStorePort,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const ACTION_RESOLVED: &str = "OCR_PAIR_RESOLVED";
 const OBJECT_TYPE: &str = "doc_pair_resolution";
@@ -92,6 +99,64 @@ pub struct PairResolutionRecord {
     pub replayed: bool,
 }
 
+impl PairResolutionRecord {
+    fn matches_sides(
+        &self,
+        a_id: &DocumentId,
+        a_rev: i64,
+        a_src: &str,
+        b_id: &DocumentId,
+        b_rev: i64,
+        b_src: &str,
+    ) -> bool {
+        let same_order = self.existing_doc_id == *a_id
+            && self.existing_revision == a_rev
+            && self.existing_source == a_src
+            && self.candidate_doc_id == *b_id
+            && self.candidate_revision == b_rev
+            && self.candidate_source == b_src;
+        let swapped_order = self.existing_doc_id == *b_id
+            && self.existing_revision == b_rev
+            && self.existing_source == b_src
+            && self.candidate_doc_id == *a_id
+            && self.candidate_revision == a_rev
+            && self.candidate_source == a_src;
+        same_order || swapped_order
+    }
+
+    fn matches_request(&self, input: &PairResolutionInput<'_>, justification: &str) -> bool {
+        self.attempt_key == input.attempt_key.trim()
+            && self.chosen_doc_id == *input.chosen_doc_id
+            && self.justification == justification
+            && self.matches_sides(
+                input.existing_doc_id,
+                input.expected_existing_revision,
+                source_label(input.existing_source),
+                input.candidate_doc_id,
+                input.expected_candidate_revision,
+                source_label(input.candidate_source),
+            )
+    }
+
+    fn involves_edo(&self) -> bool {
+        self.existing_source == "EDO" || self.candidate_source == "EDO"
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResolvePairCommand {
+    attempt_key: String,
+    existing_document_id: DocumentId,
+    expected_existing_revision: i64,
+    existing_source: String,
+    candidate_document_id: DocumentId,
+    expected_candidate_revision: i64,
+    candidate_source: String,
+    chosen_document_id: DocumentId,
+    justification: String,
+}
+
 struct DocSnapshot {
     id: DocumentId,
     status: String,
@@ -101,8 +166,21 @@ struct DocSnapshot {
     total: Money,
 }
 
+struct SourceBacking {
+    dedup_source: Option<String>,
+    dedup_fingerprint: Option<String>,
+    active_edo_envelope_id: Option<String>,
+    has_attachment: bool,
+}
+
+impl SourceBacking {
+    fn is_confirmed_edo(&self) -> bool {
+        self.dedup_source.as_deref() == Some("EDO") || self.active_edo_envelope_id.is_some()
+    }
+}
+
 fn forbidden(detail: &str) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.auth.permission_revoked", detail).with_status(403)
+    ProblemDetails::from_code("aifina.authz.access_denied", detail).with_status(403)
 }
 
 fn not_found(detail: &str) -> ProblemDetails {
@@ -113,6 +191,14 @@ fn source_label(src: OriginalSource) -> &'static str {
     match src {
         OriginalSource::Scan => "SCAN",
         OriginalSource::Edo => "EDO",
+    }
+}
+
+fn parse_source(raw: &str) -> Result<OriginalSource, ProblemDetails> {
+    match raw {
+        "SCAN" => Ok(OriginalSource::Scan),
+        "EDO" => Ok(OriginalSource::Edo),
+        _ => Err(invalid("source must be SCAN or EDO")),
     }
 }
 
@@ -136,6 +222,11 @@ fn direction_allowed(ctx: &TenantCtx, direction_id: Option<&str>) -> bool {
             .visible_direction_ids
             .split(',')
             .any(|d| direction_id.is_some_and(|id| id == d))
+}
+
+fn check_record_epoch(ctx: &TenantCtx, stored_epoch: u64) -> Result<(), ProblemDetails> {
+    let epoch = i64::try_from(stored_epoch).unwrap_or(i64::MAX);
+    check_policy_epoch(ctx, epoch)
 }
 
 async fn load_doc_snapshot(
@@ -170,6 +261,65 @@ async fn load_doc_snapshot(
     })
 }
 
+async fn load_source_backing(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    doc_id: &DocumentId,
+) -> Result<SourceBacking, ProblemDetails> {
+    let dedup_row = db
+        .rows(
+            "SELECT original_source, deal_fingerprint_sha256 FROM doc_primary_dedup_idx \
+             WHERE org_id=$1 AND id=$2 LIMIT 1",
+            vec![org.into(), doc_id.as_str().into()],
+        )
+        .await?
+        .pop();
+    let env_row = db
+        .rows(
+            "SELECT e.id FROM doc_edo_envelope e \
+             JOIN doc_edo_artifact a ON a.org_id=e.org_id AND a.id=e.id \
+             WHERE e.org_id=$1 AND e.document_id=$2 AND a.edo_state <> 'QUARANTINED_BY_OPERATOR' \
+             LIMIT 1",
+            vec![org.into(), doc_id.as_str().into()],
+        )
+        .await?
+        .pop();
+    let has_attachment = !db
+        .rows(
+            "SELECT id FROM doc_attachment WHERE org_id=$1 AND document_id=$2 LIMIT 1",
+            vec![org.into(), doc_id.as_str().into()],
+        )
+        .await?
+        .is_empty();
+    Ok(SourceBacking {
+        dedup_source: dedup_row
+            .as_ref()
+            .and_then(|r| r.get("original_source").cloned()),
+        dedup_fingerprint: dedup_row
+            .as_ref()
+            .and_then(|r| r.get("deal_fingerprint_sha256").cloned()),
+        active_edo_envelope_id: env_row.and_then(|r| r.get("id").cloned()),
+        has_attachment,
+    })
+}
+
+fn check_edo_access(
+    ctx: &TenantCtx,
+    involves_edo: bool,
+    standalone: bool,
+) -> Result<(), ProblemDetails> {
+    if !involves_edo {
+        return Ok(());
+    }
+    authorize(ctx, Some("edo.envelope.read"), standalone)?;
+    if ctx.visible_direction_ids != "*" {
+        return Err(forbidden(
+            "EDO original access requires organization-wide visibility",
+        ));
+    }
+    Ok(())
+}
+
 fn parse_stored_record(raw: &str) -> Result<PairResolutionRecord, ProblemDetails> {
     serde_json::from_str(raw).map_err(invalid)
 }
@@ -195,6 +345,113 @@ async fn find_pair_record(
     row.and_then(|r| r.get("payload").cloned())
         .map(|s| parse_stored_record(&s))
         .transpose()
+}
+
+async fn find_attempt_record(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    attempt_key: &str,
+) -> Result<Option<PairResolutionRecord>, ProblemDetails> {
+    let row = db
+        .rows(
+            "SELECT CAST(new_json AS TEXT) AS payload FROM sys_audit_record \
+             WHERE org_id=$1 AND action=$2 AND object_type=$3 AND correlation_id=$4 LIMIT 1",
+            vec![
+                org.into(),
+                ACTION_RESOLVED.into(),
+                OBJECT_TYPE.into(),
+                attempt_key.into(),
+            ],
+        )
+        .await?
+        .pop();
+    row.and_then(|r| r.get("payload").cloned())
+        .map(|s| parse_stored_record(&s))
+        .transpose()
+}
+
+async fn ensure_no_confirmed_original_override(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    pair_key: &str,
+    existing: (&DocumentId, &SourceBacking),
+    candidate: (&DocumentId, &SourceBacking),
+    chosen_doc_id: &DocumentId,
+) -> Result<(), ProblemDetails> {
+    let (existing_doc_id, existing_backing) = existing;
+    let (candidate_doc_id, candidate_backing) = candidate;
+    let lock_err = |reason: &str, locked_doc: &DocumentId, envelope_id: Option<&str>| {
+        let instance = jcs(&json!({
+            "reason": reason,
+            "pairKey": pair_key,
+            "lockedDocumentId": locked_doc,
+            "chosenDocumentId": chosen_doc_id,
+            "existingEnvelopeId": envelope_id,
+            "existingDocumentId": existing_doc_id,
+            "candidateDocumentId": candidate_doc_id,
+            "existingHasAttachment": existing_backing.has_attachment,
+            "candidateHasAttachment": candidate_backing.has_attachment,
+        }))?;
+        Ok::<ProblemDetails, ProblemDetails>(
+            ProblemDetails::from_code(
+                "aifina.ocr.confirmed_original_locked",
+                "confirmed EDO original cannot be overridden by a later manual resolution",
+            )
+            .with_status(409)
+            .with_instance(instance),
+        )
+    };
+    if existing_backing.is_confirmed_edo() && candidate_backing.is_confirmed_edo() {
+        return Err(lock_err(
+            "TWO_CONFIRMED_ORIGINALS",
+            existing_doc_id,
+            existing_backing
+                .active_edo_envelope_id
+                .as_deref()
+                .or(candidate_backing.active_edo_envelope_id.as_deref()),
+        )?);
+    }
+    if existing_backing.is_confirmed_edo() && chosen_doc_id != existing_doc_id {
+        return Err(lock_err(
+            "CONFIRMED_ORIGINAL_LOCKED",
+            existing_doc_id,
+            existing_backing.active_edo_envelope_id.as_deref(),
+        )?);
+    }
+    if candidate_backing.is_confirmed_edo() && chosen_doc_id != candidate_doc_id {
+        return Err(lock_err(
+            "CONFIRMED_ORIGINAL_LOCKED",
+            candidate_doc_id,
+            candidate_backing.active_edo_envelope_id.as_deref(),
+        )?);
+    }
+    // Reject creating a second active binding if either document's fingerprint already maps to a third confirmed EDO record.
+    for (doc_id, backing) in [
+        (existing_doc_id, existing_backing),
+        (candidate_doc_id, candidate_backing),
+    ] {
+        if let Some(fp) = backing.dedup_fingerprint.as_deref() {
+            let third = db
+                .rows(
+                    "SELECT id FROM doc_primary_dedup_idx \
+                     WHERE org_id=$1 AND deal_fingerprint_sha256=$2 AND original_source='EDO' \
+                       AND id<>$3 AND id<>$4 LIMIT 1",
+                    vec![
+                        org.into(),
+                        fp.into(),
+                        existing_doc_id.as_str().into(),
+                        candidate_doc_id.as_str().into(),
+                    ],
+                )
+                .await?
+                .pop();
+            if let Some(row) = third {
+                let locked = DocumentId::parse(&row["id"]).unwrap_or_else(|_| doc_id.clone());
+                return Err(lock_err("CONFIRMED_ORIGINAL_LOCKED", &locked, None)?);
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn ensure_no_second_active_binding(
@@ -245,16 +502,14 @@ async fn ensure_no_second_active_binding(
     Ok(())
 }
 
-/// Record a manual resolution for a conflicted scan/EDO pair inside an immediate SQLite transaction.
-pub async fn resolve_pair_sqlite(
-    conn: &Connection,
+/// Core dual-DB handler recording a manual resolution for a conflicted scan/EDO pair.
+pub(crate) async fn resolve_pair(
+    db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
-    has_permission: bool,
     input: &PairResolutionInput<'_>,
+    standalone: bool,
 ) -> Result<PairResolutionRecord, ProblemDetails> {
-    if !has_permission {
-        return Err(forbidden("pair resolution permission revoked"));
-    }
+    authorize(ctx, Some("doc.primary.draft"), standalone)?;
     let attempt_key = input.attempt_key.trim();
     let justification = input.justification.trim();
     if attempt_key.is_empty() || justification.is_empty() {
@@ -268,23 +523,48 @@ pub async fn resolve_pair_sqlite(
         return Err(invalid("chosen document must belong to the compared pair"));
     }
 
-    let mut db = Transaction(conn);
-    verify_org(&mut db, ctx).await?;
+    verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     let pair_key = canonical_pair_key(org, input.existing_doc_id, input.candidate_doc_id)?;
     db.lock(org, &pair_key).await?;
+    db.lock(org, attempt_key).await?;
 
-    let existing = load_doc_snapshot(&mut db, ctx, input.existing_doc_id).await?;
-    let candidate = load_doc_snapshot(&mut db, ctx, input.candidate_doc_id).await?;
+    let existing = load_doc_snapshot(db, ctx, input.existing_doc_id).await?;
+    let candidate = load_doc_snapshot(db, ctx, input.candidate_doc_id).await?;
     let _ = (&existing.direction_id, &candidate.direction_id);
+    let existing_backing = load_source_backing(db, org, input.existing_doc_id).await?;
+    let candidate_backing = load_source_backing(db, org, input.candidate_doc_id).await?;
+    let involves_edo = input.existing_source == OriginalSource::Edo
+        || input.candidate_source == OriginalSource::Edo
+        || existing_backing.is_confirmed_edo()
+        || candidate_backing.is_confirmed_edo();
+    check_edo_access(ctx, involves_edo, standalone)?;
 
-    if let Some(mut stored) = find_pair_record(&mut db, org, &pair_key).await? {
-        if stored.attempt_key == attempt_key
-            && stored.chosen_doc_id == *input.chosen_doc_id
-            && stored.justification == justification
-            && stored.existing_revision == input.expected_existing_revision
-            && stored.candidate_revision == input.expected_candidate_revision
-        {
+    if let Some(mut stored) = find_attempt_record(db, org, attempt_key).await? {
+        check_record_epoch(ctx, stored.policy_epoch)?;
+        if stored.pair_key == pair_key && stored.matches_request(input, justification) {
+            stored.replayed = true;
+            return Ok(stored);
+        }
+        let instance = jcs(&json!({
+            "reason": "ATTEMPT_KEY_REUSED_WITH_DIFFERENT_BODY",
+            "attemptKey": attempt_key,
+            "confirmedPairKey": stored.pair_key,
+            "requestedPairKey": pair_key,
+            "confirmedChosenDocumentId": stored.chosen_doc_id,
+            "requestedChosenDocumentId": input.chosen_doc_id,
+        }))?;
+        return Err(ProblemDetails::from_code(
+            "aifina.ocr.pair_attempt_conflict",
+            "attempt key already used for a different pair resolution",
+        )
+        .with_status(409)
+        .with_instance(instance));
+    }
+
+    if let Some(mut stored) = find_pair_record(db, org, &pair_key).await? {
+        check_record_epoch(ctx, stored.policy_epoch)?;
+        if stored.matches_request(input, justification) {
             stored.replayed = true;
             return Ok(stored);
         }
@@ -306,8 +586,17 @@ pub async fn resolve_pair_sqlite(
         .with_instance(instance));
     }
 
+    ensure_no_confirmed_original_override(
+        db,
+        org,
+        &pair_key,
+        (input.existing_doc_id, &existing_backing),
+        (input.candidate_doc_id, &candidate_backing),
+        input.chosen_doc_id,
+    )
+    .await?;
     ensure_no_second_active_binding(
-        &mut db,
+        db,
         org,
         &pair_key,
         input.existing_doc_id,
@@ -399,23 +688,105 @@ pub async fn resolve_pair_sqlite(
     Ok(record)
 }
 
+/// Core dual-DB handler reading an existing manual pair resolution under current permissions.
+pub(crate) async fn read_pair_resolution(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    existing_doc_id: &DocumentId,
+    candidate_doc_id: &DocumentId,
+    standalone: bool,
+) -> Result<PairResolutionRecord, ProblemDetails> {
+    authorize(ctx, Some("doc.primary.read"), standalone)?;
+    verify_org(db, ctx).await?;
+    let org = ctx.org_id.as_str();
+    let _ = load_doc_snapshot(db, ctx, existing_doc_id).await?;
+    let _ = load_doc_snapshot(db, ctx, candidate_doc_id).await?;
+    let existing_backing = load_source_backing(db, org, existing_doc_id).await?;
+    let candidate_backing = load_source_backing(db, org, candidate_doc_id).await?;
+    let pair_key = canonical_pair_key(org, existing_doc_id, candidate_doc_id)?;
+    let record = find_pair_record(db, org, &pair_key)
+        .await?
+        .ok_or_else(|| not_found("pair resolution unavailable"))?;
+    let involves_edo = record.involves_edo()
+        || existing_backing.is_confirmed_edo()
+        || candidate_backing.is_confirmed_edo();
+    check_edo_access(ctx, involves_edo, standalone)?;
+    check_record_epoch(ctx, record.policy_epoch)?;
+    Ok(record)
+}
+
+/// Shared `CommandBus` handler for `docs.ocr_resolve_pair`.
+pub(crate) async fn command_resolve_pair(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    raw: &str,
+    now_secs: i64,
+    standalone: bool,
+) -> Result<String, ProblemDetails> {
+    let cmd: ResolvePairCommand = serde_json::from_str(raw).map_err(invalid)?;
+    let record = resolve_pair(
+        db,
+        ctx,
+        &PairResolutionInput {
+            attempt_key: &cmd.attempt_key,
+            existing_doc_id: &cmd.existing_document_id,
+            expected_existing_revision: cmd.expected_existing_revision,
+            existing_source: parse_source(&cmd.existing_source)?,
+            candidate_doc_id: &cmd.candidate_document_id,
+            expected_candidate_revision: cmd.expected_candidate_revision,
+            candidate_source: parse_source(&cmd.candidate_source)?,
+            chosen_doc_id: &cmd.chosen_document_id,
+            justification: &cmd.justification,
+            now_secs,
+        },
+        standalone,
+    )
+    .await?;
+    let mut out = serde_json::to_value(&record).map_err(invalid)?;
+    out["aggregateId"] = json!(record.audit_id);
+    jcs(&out)
+}
+
+/// Shared `SemanticQuery` handler for `docs.ocr_pair_resolution`.
+pub(crate) async fn query_pair_resolution(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &Value,
+    standalone: bool,
+) -> Result<QueryPage, ProblemDetails> {
+    let existing = DocumentId::parse(filters["existingDocumentId"].as_str().unwrap_or_default())
+        .map_err(invalid)?;
+    let candidate = DocumentId::parse(filters["candidateDocumentId"].as_str().unwrap_or_default())
+        .map_err(invalid)?;
+    let record = read_pair_resolution(db, ctx, &existing, &candidate, standalone).await?;
+    Ok(QueryPage {
+        data: serde_json::to_value(&record).map_err(invalid)?,
+        next_cursor: None,
+    })
+}
+
+/// Record a manual resolution for a conflicted scan/EDO pair inside an immediate SQLite transaction.
+pub async fn resolve_pair_sqlite(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    input: &PairResolutionInput<'_>,
+) -> Result<PairResolutionRecord, ProblemDetails> {
+    resolve_pair(&mut Transaction(conn), ctx, input, true).await
+}
+
 /// Read an existing manual pair resolution after re-checking permission and visibility of both sides.
 pub async fn read_pair_resolution_sqlite(
     conn: &Connection,
     ctx: &TenantCtx,
-    has_permission: bool,
     existing_doc_id: &DocumentId,
     candidate_doc_id: &DocumentId,
 ) -> Result<PairResolutionRecord, ProblemDetails> {
-    if !has_permission {
-        return Err(forbidden("pair resolution permission revoked"));
-    }
-    let mut db = Transaction(conn);
-    verify_org(&mut db, ctx).await?;
-    let _ = load_doc_snapshot(&mut db, ctx, existing_doc_id).await?;
-    let _ = load_doc_snapshot(&mut db, ctx, candidate_doc_id).await?;
-    let pair_key = canonical_pair_key(ctx.org_id.as_str(), existing_doc_id, candidate_doc_id)?;
-    find_pair_record(&mut db, ctx.org_id.as_str(), &pair_key)
-        .await?
-        .ok_or_else(|| not_found("pair resolution unavailable"))
+    read_pair_resolution(
+        &mut Transaction(conn),
+        ctx,
+        existing_doc_id,
+        candidate_doc_id,
+        true,
+    )
+    .await
 }
