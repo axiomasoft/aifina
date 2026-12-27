@@ -45,6 +45,8 @@ import 'role_views_http_sources.dart';
 import 'warehouse_stock_view.dart';
 import 'hr_orders_view.dart';
 import 'hr_pii_cards_view.dart';
+import 'month_close_consent_controller.dart';
+import 'month_close_consent_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
 
@@ -442,6 +444,12 @@ class AfDualPersonaShell extends StatefulWidget {
     this.hrOrdersSource,
     this.hrPiiSource,
     this.monthCloseSource,
+    this.monthCloseConsentSource,
+    this.monthCloseClientVersion = kMcClientVersion,
+    this.monthCloseActorId = '',
+    this.allowMonthCloseWrite = true,
+    this.monthCloseCanAckOverride,
+    this.monthCloseCanRunOverride,
     this.bankStatementsSource,
     this.bankFilePicker,
     this.onBankRequestAccess,
@@ -496,6 +504,12 @@ class AfDualPersonaShell extends StatefulWidget {
   final HrOrdersDataSource? hrOrdersSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
+  final MonthCloseConsentDataSource? monthCloseConsentSource;
+  final String monthCloseClientVersion;
+  final String monthCloseActorId;
+  final bool allowMonthCloseWrite;
+  final bool? monthCloseCanAckOverride;
+  final bool? monthCloseCanRunOverride;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
@@ -566,8 +580,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _hrPiiRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _monthCloseRowFocusNodes = <String, FocusNode>{};
   final TextEditingController _monthCloseFilterController = TextEditingController();
+  final TextEditingController _monthCloseAckReasonController = TextEditingController();
+  final FocusNode _monthCloseConsentTabFocus = FocusNode(debugLabel: 'mc_consent_tab');
   final MonthCloseReadinessController _monthCloseController =
       MonthCloseReadinessController();
+  final MonthCloseConsentController _monthCloseConsentController =
+      MonthCloseConsentController();
+  McSectionTab _monthCloseTab = McSectionTab.readiness;
+  int _monthCloseIntentSeq = 0;
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
@@ -1059,6 +1079,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     _monthCloseRowFocusNodes.clear();
     _monthCloseFilterController.dispose();
+    _monthCloseAckReasonController.dispose();
+    _monthCloseConsentTabFocus.dispose();
+    _monthCloseConsentController.dispose();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
     _paymentProofController.dispose();
@@ -1938,6 +1961,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       period: '',
       permissionsVersion: '',
     );
+    _monthCloseConsentController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _monthCloseTab = McSectionTab.readiness;
+    _monthCloseAckReasonController.clear();
     _monthCloseFilterController.clear();
     _holdingConsolidationController.clearOnRevocation();
     _ocrReviewController.resetForScope(
@@ -2089,7 +2119,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _closeTopPanel();
       } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
         _returnToGlobalPalette();
-      } else if (active == 'chief_accountant' &&
+      } else if ((active == 'chief_accountant' || active == 'cfo') &&
+          section == 'close' &&
+          _monthCloseTab != McSectionTab.readiness) {
+        _returnFromMonthCloseConsent();
+      } else if ((active == 'chief_accountant' || active == 'cfo') &&
           section == 'close' &&
           _monthCloseController.drilldownStatus != McDrilldownStatus.none) {
         _closeMonthCloseDrilldown();
@@ -4265,10 +4299,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadUkepSigning();
         } else if (active == 'hr_payroll' && section == 'hr_orders') {
           _loadHrOrders();
-        } else if (active == 'chief_accountant' &&
-            section == 'close' &&
-            widget.monthCloseSource != null) {
-          _loadMonthCloseReadiness();
+        } else if ((active == 'chief_accountant' || active == 'cfo') &&
+            section == 'close') {
+          _syncMonthCloseConsentContext();
+          if (widget.monthCloseSource != null) {
+            _loadMonthCloseReadiness();
+          }
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
@@ -4507,8 +4543,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _syncOcrReviewContext();
             } else if (name == 'edo' && widget.ukepSigningSource != null) {
               _bindAndLoadUkepSigning();
-            } else if (active == 'chief_accountant' && name == 'close') {
-              if (_monthCloseController.status == McReadinessStatus.idle) {
+            } else if ((active == 'chief_accountant' || active == 'cfo') && name == 'close') {
+              _syncMonthCloseConsentContext();
+              if (_monthCloseController.status == McReadinessStatus.idle &&
+                  widget.monthCloseSource != null) {
                 _loadMonthCloseReadiness();
               }
             }
@@ -6175,7 +6213,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
 
   void _loadMonthCloseReadiness() {
-    if (active != 'chief_accountant' || _isProtectedViewClosed) return;
+    if ((active != 'chief_accountant' && active != 'cfo') || _isProtectedViewClosed) return;
     unawaited(
       _monthCloseController.loadReadiness(
         widget.monthCloseSource,
@@ -6186,6 +6224,117 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           if (mounted) setState(() {});
         },
       ),
+    );
+  }
+
+  void _syncMonthCloseConsentContext() {
+    _monthCloseConsentController.bindContext(
+      orgId: widget.orgId ?? '',
+      actorId: widget.monthCloseActorId.isNotEmpty ? widget.monthCloseActorId : 'actor_$active',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+      bookCode: _monthCloseController.bookCode,
+      postingPeriod: period.isNotEmpty ? period : _monthCloseController.postingPeriod,
+      clientVersion: widget.monthCloseClientVersion,
+      allowWrite: widget.allowMonthCloseWrite,
+      canAckOverride: widget.monthCloseCanAckOverride,
+      canRunOverride: widget.monthCloseCanRunOverride,
+    );
+  }
+
+  void _openMonthCloseConsentTab() {
+    _syncMonthCloseConsentContext();
+    setState(() => _monthCloseTab = McSectionTab.consent);
+    if (_monthCloseConsentController.draft == null && widget.monthCloseConsentSource != null) {
+      unawaited(_monthCloseConsentController.loadConsent(widget.monthCloseConsentSource));
+    }
+  }
+
+  void _returnFromMonthCloseConsent() {
+    setState(() => _monthCloseTab = McSectionTab.readiness);
+    _restoreFocusNode(_monthCloseConsentTabFocus, fallback: contentFocus);
+  }
+
+  String _nextMonthCloseIntentKey() {
+    final existing = _monthCloseConsentController.rememberedIntentKey;
+    if (existing.isNotEmpty &&
+        _monthCloseConsentController.attempt?.status == McAttemptStatus.unknownOutcome) {
+      return existing;
+    }
+    _monthCloseIntentSeq++;
+    return 'mc-${_monthCloseController.postingPeriod}-C$_monthCloseIntentSeq';
+  }
+
+  Widget _monthCloseSectionView({required bool isWide}) {
+    if (widget.monthCloseConsentSource == null) {
+      return _monthCloseView(isWide: isWide);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AfButton(
+              key: const ValueKey('mc_tab_readiness_btn'),
+              primary: _monthCloseTab == McSectionTab.readiness,
+              onPressed: _returnFromMonthCloseConsent,
+              child: const Text('Готовность'),
+            ),
+            AfButton(
+              key: const ValueKey('mc_tab_consent_btn'),
+              focusNode: _monthCloseConsentTabFocus,
+              primary: _monthCloseTab == McSectionTab.consent,
+              onPressed: _openMonthCloseConsentTab,
+              child: const Text('Подтверждение'),
+            ),
+          ],
+        ),
+        if (_monthCloseTab == McSectionTab.readiness)
+          _monthCloseView(isWide: isWide)
+        else
+          ListenableBuilder(
+            listenable: _monthCloseConsentController,
+            builder: (_, _) => MonthCloseConsentView(
+              isWideOverride: isWide,
+              controller: _monthCloseConsentController,
+              ackReasonController: _monthCloseAckReasonController,
+              onRefreshDraft: () {
+                _syncMonthCloseConsentContext();
+                unawaited(_monthCloseConsentController.loadConsent(widget.monthCloseConsentSource));
+              },
+              onAcknowledgeWarning: (exceptionId) {
+                _monthCloseConsentController.acknowledgeWarning(
+                  exceptionId: exceptionId,
+                  reason: _monthCloseAckReasonController.text,
+                  nowMs: (widget.clock?.call() ?? DateTime.now()).millisecondsSinceEpoch,
+                );
+              },
+              onConfirmClose: () {
+                _syncMonthCloseConsentContext();
+                unawaited(
+                  _monthCloseConsentController.confirmAndSubmit(
+                    widget.monthCloseConsentSource,
+                    intentKey: _nextMonthCloseIntentKey(),
+                  ),
+                );
+              },
+              onRetrySameKey: () => unawaited(
+                _monthCloseConsentController.retryPendingWithSameKey(widget.monthCloseConsentSource),
+              ),
+              onReconcileReceipt: () => unawaited(
+                _monthCloseConsentController.reconcileByReceiptKey(widget.monthCloseConsentSource),
+              ),
+              onOpenHistory: () {
+                _syncMonthCloseConsentContext();
+                unawaited(_monthCloseConsentController.loadRunHistory(widget.monthCloseConsentSource));
+              },
+              onBackToReadiness: _returnFromMonthCloseConsent,
+            ),
+          ),
+      ],
     );
   }
 
@@ -6403,7 +6552,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   active: !account && section != 'close' && section != 'assets_stock',
                 ),
               if (section == 'close')
-                SingleChildScrollView(child: _monthCloseView(isWide: wrapOwnerScroll))
+                SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
               else
                 const SizedBox.shrink(),
               if (section == 'assets_stock')
@@ -6447,6 +6596,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _paymentOrderHandoffView(isWide: true))
             : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
+      else if (section == 'close' && active == 'cfo')
+        SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
       else if (section == 'bdds' && active == 'cfo' && widget.budgetPlanFactSource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
@@ -6910,9 +7061,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 (active == 'hr_payroll' &&
                     _hrPiiController.hasCardOpen &&
                     !_isProtectedViewClosed) ||
-                (active == 'chief_accountant' &&
+                ((active == 'chief_accountant' || active == 'cfo') &&
                     section == 'close' &&
-                    _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
+                    (_monthCloseTab != McSectionTab.readiness ||
+                        _monthCloseController.drilldownStatus != McDrilldownStatus.none) &&
                     !_isProtectedViewClosed) ||
                 canHandleChiefBack ||
                 canHandleOwnerBack ||
@@ -6938,7 +7090,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _hrPiiController.hasCardOpen &&
                     !_isProtectedViewClosed) {
                   _closeHrCard();
-                } else if (active == 'chief_accountant' &&
+                } else if ((active == 'chief_accountant' || active == 'cfo') &&
+                    section == 'close' &&
+                    _monthCloseTab != McSectionTab.readiness &&
+                    !_isProtectedViewClosed) {
+                  _returnFromMonthCloseConsent();
+                } else if ((active == 'chief_accountant' || active == 'cfo') &&
                     section == 'close' &&
                     _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
                     !_isProtectedViewClosed) {

@@ -58,6 +58,7 @@ abstract interface class ActionResultApi {
   Future<PersonaJson> readActionResult(
     String attemptKey, {
     String? commandKey,
+    String? clientVersion,
   });
 }
 
@@ -199,12 +200,21 @@ class HttpPersonaTransport
         CalendarDeferralApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
-  Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
+  Future<PersonaJson> request(
+    String path, {
+    PersonaJson? body,
+    String? key,
+    Map<String, String>? extraHeaders,
+  }) async {
+    final headers = <String, String>{
+      if (key != null) 'Idempotency-Key': key,
+      if (extraHeaders != null) ...extraHeaders,
+    };
     final reply = await host._sendJson(
       method: body == null ? 'GET' : 'POST',
       path: '/api/v1/$path',
       bodyJson: body == null ? null : _formJson(body),
-      extraHeaders: {if (key != null) 'Idempotency-Key': key},
+      extraHeaders: headers,
     );
     return reply.body;
   }
@@ -308,12 +318,17 @@ class HttpPersonaTransport
   Future<PersonaJson> readActionResult(
     String attemptKey, {
     String? commandKey,
+    String? clientVersion,
   }) {
     final encodedKey = Uri.encodeComponent(attemptKey);
     final query = (commandKey != null && commandKey.isNotEmpty)
         ? '?commandKey=${Uri.encodeQueryComponent(commandKey)}'
         : '';
-    return request('actions/$encodedKey/result$query');
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'actions/$encodedKey/result$query',
+      extraHeaders: ver.isNotEmpty ? <String, String>{'X-Aifina-Client-Version': ver} : null,
+    );
   }
 
   /// Calls `POST /api/v1/reports/export/{format}` (`pdf` or `xlsx`) returning full verified bytes.

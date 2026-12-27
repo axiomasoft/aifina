@@ -18,6 +18,8 @@ import 'src/bank/payment_order_handoff_controller.dart';
 import 'src/extensions/af_webview_sep1865_slot.dart';
 import 'src/shell/af_dual_persona_shell.dart';
 import 'src/shell/extension_command_registry.dart';
+import 'src/shell/month_close_consent_controller.dart';
+import 'src/shell/month_close_consent_http_source.dart';
 import 'src/shell/month_close_http_source.dart';
 import 'src/shell/month_close_readiness_controller.dart';
 import 'src/shell/org_admin_http_sources.dart';
@@ -154,6 +156,7 @@ final class BootstrappedAifinaClient {
     this.hrPiiSource,
     this.assetsStockSource,
     this.monthCloseSource,
+    this.monthCloseConsentSource,
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
     this.writeMode,
@@ -175,6 +178,7 @@ final class BootstrappedAifinaClient {
   final HrPiiCardsDataSource? hrPiiSource;
   final AssetsStockExplainDataSource? assetsStockSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
+  final MonthCloseConsentDataSource? monthCloseConsentSource;
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
   final String? writeMode;
@@ -207,6 +211,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         HttpAssetsStockExplainDataSource(persona);
     final MonthCloseReadinessDataSource monthCloseSource =
         HttpMonthCloseReadinessDataSource(persona);
+    final MonthCloseConsentDataSource monthCloseConsentSource =
+        HttpMonthCloseConsentDataSource(persona);
     final AfWebViewSlotController slotController =
         buildHttpExtensionSlotController(persona);
     try {
@@ -227,6 +233,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         hrPiiSource: hrPiiSource,
         assetsStockSource: assetsStockSource,
         monthCloseSource: monthCloseSource,
+        monthCloseConsentSource: monthCloseConsentSource,
         extensionSlotController: slotController,
       );
     } on ProblemDetails catch (problem) {
@@ -244,6 +251,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         hrPiiSource: hrPiiSource,
         assetsStockSource: assetsStockSource,
         monthCloseSource: monthCloseSource,
+        monthCloseConsentSource: monthCloseConsentSource,
         extensionSlotController: slotController,
         unlockProblem: problem,
       );
@@ -302,6 +310,7 @@ final class AifinaApp extends StatefulWidget {
     this.hrPiiSource,
     this.assetsStockSource,
     this.monthCloseSource,
+    this.monthCloseConsentSource,
     this.correctionSource,
     this.extensionCommands,
     this.extensionSlotController,
@@ -331,6 +340,7 @@ final class AifinaApp extends StatefulWidget {
   final HrPiiCardsDataSource? hrPiiSource;
   final AssetsStockExplainDataSource? assetsStockSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
+  final MonthCloseConsentDataSource? monthCloseConsentSource;
   final CorrectionSourceContext? correctionSource;
   final List<ExtensionCommandEntry>? extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
@@ -510,6 +520,10 @@ final class _AifinaAppState extends State<AifinaApp> {
           widget.monthCloseSource ??
               activeSession.monthCloseSource ??
               (api is HttpPersonaTransport ? HttpMonthCloseReadinessDataSource(api) : null);
+      final MonthCloseConsentDataSource? monthCloseConsentSource =
+          widget.monthCloseConsentSource ??
+              activeSession.monthCloseConsentSource ??
+              (api is HttpPersonaTransport ? HttpMonthCloseConsentDataSource(api) : null);
       final List<ExtensionCommandEntry> extensionCommands =
           widget.extensionCommands ?? activeSession.extensionCommands;
       final AfWebViewSlotController? extensionSlotController =
@@ -533,6 +547,7 @@ final class _AifinaAppState extends State<AifinaApp> {
                 hrPiiSource: hrPiiSource,
                 assetsStockSource: assetsStockSource,
                 monthCloseSource: monthCloseSource,
+                monthCloseConsentSource: monthCloseConsentSource,
                 correctionSource: widget.correctionSource,
                 extensionCommands: extensionCommands,
                 extensionSlotController: extensionSlotController,
