@@ -28,6 +28,10 @@ export const AfTaxReturnFilingPanel = defineComponent({
       type: String,
       default: '',
     },
+    heading: {
+      type: String,
+      default: 'Отчётность',
+    },
     onOpenOsv: {
       type: Function as PropType<() => void>,
       default: undefined,
@@ -74,7 +78,7 @@ export const AfTaxReturnFilingPanel = defineComponent({
           aria-label="Отчётность: выгрузка, подпись и квитанции"
         >
           <header>
-            <h2>Отчётность</h2>
+            <h2>{props.heading}</h2>
             <p data-af-tax-scope-meta>
               Версия прав: {ctrl.scope.value.permissionVersion || '—'} · Клиент: {ctrl.scope.value.clientVersion}
             </p>

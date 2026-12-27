@@ -5259,6 +5259,10 @@ function formatApprovalMoney(raw:unknown):string {
   catch{return '';}
 }
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
+const chiefTaxesActive=computed(()=>
+  active.value?.role==='chief_accountant'
+  && section.value==='taxes'
+  && Boolean(active.value?.navSections?.includes('taxes')));
 const monthCloseActive=computed(()=>section.value==='close' && Boolean(active.value?.navSections?.includes('close')));
 const bankStatementsActive=computed(()=>Boolean(
   active.value
@@ -5633,6 +5637,26 @@ function openTaxFilingSubView(){
   taxFilingOpen.value=true;
   taxFilingCtrl.switchScope(buildTaxFilingScope());
   if(!taxFilingCtrl.snapshots.value.length)void taxFilingCtrl.loadSnapshots();
+}
+const CHIEF_TAXES_ROUTE_REVOKED_MESSAGE='Назначение «Налоги» отозвано или недоступно для текущей версии прав. Показан разрешённый раздел.';
+function revokeChiefTaxesRoute(allowedOverride?:readonly string[]){
+  const allowed=allowedOverride??active.value?.navSections??[];
+  taxFilingOpen.value=false;
+  taxFilingCtrl.clearSensitiveDetails(true);
+  const fallback=allowed.includes('primary_docs')?'primary_docs':(allowed[0]??'');
+  section.value=fallback;
+  routeNotice.value=CHIEF_TAXES_ROUTE_REVOKED_MESSAGE;
+  if(typeof window!=='undefined'){
+    const u=new URL(window.location.href);
+    if(u.searchParams.get('section')==='taxes'){
+      if(fallback)u.searchParams.set('section',fallback);
+      else u.searchParams.delete('section');
+    }
+    for(const k of ['taxView','taxReturnId','taxFilter','taxAttempt','taxSubId','taxFocus'])u.searchParams.delete(k);
+    const nextUrl=`${u.pathname}${u.search}${u.hash}`;
+    const curUrl=`${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if(nextUrl!==curUrl)window.history.replaceState(window.history.state,'',nextUrl);
+  }
 }
 function closeTaxFilingSubView(){
   taxFilingOpen.value=false;
@@ -9429,9 +9453,31 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         }
       }
     }
+    if(d.role==='chief_accountant' && typeof window!=='undefined'){
+      const sp=new URLSearchParams(window.location.search);
+      const urlSec=sp.get('section')??'';
+      const allowed=d.navSections??[];
+      const hasTaxQuery=sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt');
+      if(urlSec==='taxes'){
+        if(!allowed.includes('taxes')){
+          revokeChiefTaxesRoute(allowed);
+        } else {
+          section.value='taxes';
+          taxFilingOpen.value=true;
+          taxFilingCtrl.switchScope(buildTaxFilingScope());
+          if(hasTaxQuery){
+            const tRoute=readTaxFilingRoute(window.location.search);
+            void taxFilingCtrl.restoreFromRoute(tRoute);
+          } else {
+            void taxFilingCtrl.loadSnapshots();
+          }
+        }
+      }
+    }
     if(d.navSections?.some(s=>s==='reports'||s==='trial_balance') && typeof window!=='undefined'){
       const sp=new URLSearchParams(window.location.search);
-      if(sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt')){
+      const isChiefTaxes=d.role==='chief_accountant' && sp.get('section')==='taxes';
+      if(!isChiefTaxes && (sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt'))){
         const tRoute=readTaxFilingRoute(window.location.search);
         section.value=d.navSections.includes('reports')?'reports':'trial_balance';
         taxFilingOpen.value=true;
@@ -10694,16 +10740,45 @@ function onPopState(event?:PopStateEvent){
       }
     }
   }
+  if(active.value?.role==='chief_accountant' && typeof window!=='undefined'){
+    const sp=new URLSearchParams(window.location.search);
+    const urlSec=sp.get('section')??'';
+    const allowed=active.value.navSections??[];
+    const hasTaxQuery=sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt');
+    if(urlSec==='taxes'){
+      if(!allowed.includes('taxes')){
+        revokeChiefTaxesRoute(allowed);
+      } else {
+        section.value='taxes';
+        taxFilingOpen.value=true;
+        taxFilingCtrl.switchScope(buildTaxFilingScope());
+        if(hasTaxQuery){
+          const tRoute=readTaxFilingRoute(window.location.search);
+          void taxFilingCtrl.restoreFromRoute(tRoute);
+        } else {
+          void taxFilingCtrl.loadSnapshots();
+        }
+      }
+    } else if(section.value==='taxes' && !hasTaxQuery){
+      taxFilingOpen.value=false;
+      section.value=urlSec && allowed.includes(urlSec)
+        ? urlSec
+        : (allowed.includes('primary_docs')?'primary_docs':(allowed[0]??''));
+    }
+  }
   if(active.value?.navSections?.some(s=>s==='reports'||s==='trial_balance') && typeof window!=='undefined'){
     const sp=new URLSearchParams(window.location.search);
-    if(sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt')){
-      const tRoute=readTaxFilingRoute(window.location.search);
-      section.value=active.value.navSections.includes('reports')?'reports':'trial_balance';
-      taxFilingOpen.value=true;
-      taxFilingCtrl.switchScope(buildTaxFilingScope());
-      void taxFilingCtrl.restoreFromRoute(tRoute);
-    } else if(taxFilingOpen.value){
-      taxFilingOpen.value=false;
+    const isChiefTaxes=active.value?.role==='chief_accountant' && sp.get('section')==='taxes';
+    if(!isChiefTaxes){
+      if(sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt')){
+        const tRoute=readTaxFilingRoute(window.location.search);
+        section.value=active.value.navSections.includes('reports')?'reports':'trial_balance';
+        taxFilingOpen.value=true;
+        taxFilingCtrl.switchScope(buildTaxFilingScope());
+        void taxFilingCtrl.restoreFromRoute(tRoute);
+      } else if(taxFilingOpen.value){
+        taxFilingOpen.value=false;
+      }
     }
   }
   if(active.value?.role==='owner'){
@@ -10886,6 +10961,11 @@ function navigate(name:string) {
     ownerNavNotice.value=`Раздел «${name}» недоступен для текущей роли.`;
     return;
   }
+  const prevSection=section.value;
+  if(active.value?.role==='chief_accountant' && name==='taxes' && !active.value.navSections?.includes('taxes')){
+    revokeChiefTaxesRoute();
+    return;
+  }
   section.value=name;
   if(!wide.value)menuOpen.value=false;
   const curSec=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('section'):null;
@@ -11025,6 +11105,27 @@ function navigate(name:string) {
     if(!hasPendingHrPrPreview()){
       hrPrPanelMode.value='none';
       hrPrSelectedRow.value=null;
+    }
+  }
+  if(active.value?.role==='chief_accountant'){
+    if(name==='taxes'){
+      taxFilingOpen.value=true;
+      taxFilingCtrl.switchScope(buildTaxFilingScope());
+      pushCleanUrl(u=>{u.searchParams.set('section','taxes');});
+      void taxFilingCtrl.loadSnapshots();
+      void nextTick(()=>{
+        const target=document.querySelector<HTMLElement>('[data-af-screen-id="aifina.chief_accountant.taxes"] [data-af-tax-refresh]') ?? contentEl.value;
+        target?.focus();
+      });
+      return;
+    }
+    if(curSec==='taxes' || prevSection==='taxes'){
+      taxFilingOpen.value=false;
+      pushCleanUrl(u=>{
+        if(u.searchParams.get('section')==='taxes')u.searchParams.delete('section');
+        if(name && active.value?.navSections?.includes(name))u.searchParams.set('section',name);
+        for(const k of ['taxView','taxReturnId','taxFilter','taxAttempt','taxSubId','taxFocus'])u.searchParams.delete(k);
+      });
     }
   }
   if(name==='close' && active.value?.navSections?.includes('close')){
@@ -11731,6 +11832,13 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             @open-document="onTrialBalanceOpenDocument"
             @access-revoked="onTrialBalanceAccessRevoked"
             @open-help="toggleHelp"
+          />
+        </div>
+        <div v-else-if="page && chiefTaxesActive" data-af-chief-taxes-view>
+          <AfTaxReturnFilingPanel
+            :controller="taxFilingCtrl"
+            :heading="'Налоги'"
+            :human-proof-token="props.taxHumanProofToken ?? ''"
           />
         </div>
         <AfBudgetRequestReviewPanel
@@ -12634,7 +12742,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter" :on-field-error="onWorkbenchFieldError"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !chiefTaxesActive && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar' || section==='treasury')))" data-af-calendar-section>
           <div v-if="section==='calendar' && !deferralCtrl.baselineSeries.value" role="status" data-af-calendar-empty>
