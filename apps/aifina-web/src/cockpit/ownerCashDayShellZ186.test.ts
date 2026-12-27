@@ -415,6 +415,64 @@ describe('L20b Z186 live AfPersonaShell integration', () => {
     await vi.waitFor(() => expect(h409.host.querySelector('[data-af-cash-load-more]')).toBeTruthy());
     (h409.host.querySelector('[data-af-cash-load-more]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(h409.host.querySelector('[data-af-cash-composition-snapshot-changed]')).toBeTruthy());
+    expect(h409.host.querySelector('[data-af-cash-flows]')).toBeNull();
+
+    // Verify 403 revocation/error on day-composition hides stale facts.flows and shows supportRef
+    window.history.replaceState({}, '', '/');
+    const h403 = mount({
+      shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, permissionsVersion: 'p7' }),
+      activate: async () => {},
+      screen: async () => makeOwnerPage(snap),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected write'); },
+      loadForecastSnapshot: async () => snap,
+      loadDayComposition: async (q) => {
+        if (q.offset === 0) {
+          return makeCompositionPage({
+            offset: 0,
+            endOffset: 1,
+            rowCount: 2,
+            hasMore: true,
+            complete: false,
+            items: [snap.drilldownTrace[0]!],
+          });
+        }
+        throw await makeProblem(403, 'aifina.authz.access_denied', false, 'sup_comp_403');
+      },
+    });
+    await vi.waitFor(() => expect(h403.host.querySelector('[data-af-section="cash"]')).toBeTruthy());
+    (h403.host.querySelector('[data-af-section="cash"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(h403.host.querySelector('[data-af-cash-load-more]')).toBeTruthy());
+    (h403.host.querySelector('[data-af-cash-load-more]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(h403.host.querySelector('[data-af-cash-composition-error]')).toBeTruthy());
+    expect(h403.host.querySelector('[data-af-cash-composition-error]')?.textContent).toContain('sup_comp_403');
+    expect(h403.host.querySelector('[data-af-cash-flows]')).toBeNull();
+
+    // Verify local permissionsVersion mismatch (p7 -> p8) fails closed and hides stale flows
+    window.history.replaceState({}, '', '/');
+    const hEpoch = mount({
+      shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, permissionsVersion: 'p7' }),
+      activate: async () => {},
+      screen: async () => makeOwnerPage(snap),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected write'); },
+      loadForecastSnapshot: async () => snap,
+      loadDayComposition: async () => makeCompositionPage({
+        permissionsVersion: 'p8',
+        policyEpoch: 8,
+        offset: 0,
+        endOffset: 1,
+        rowCount: 2,
+        hasMore: true,
+        complete: false,
+        items: [snap.drilldownTrace[0]!],
+      }),
+    });
+    await vi.waitFor(() => expect(hEpoch.host.querySelector('[data-af-section="cash"]')).toBeTruthy());
+    (hEpoch.host.querySelector('[data-af-section="cash"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(hEpoch.host.querySelector('[data-af-cash-composition-error]')).toBeTruthy());
+    expect(hEpoch.host.querySelector('[data-af-cash-composition-error]')?.textContent).toContain('p7 → p8');
+    expect(hEpoch.host.querySelector('[data-af-cash-flows]')).toBeNull();
 
     // Verify rollback flag hides breakdown and keeps allowed summary only
     window.history.replaceState({}, '', '/');
@@ -506,7 +564,7 @@ describe('L20b Z186 live AfPersonaShell integration', () => {
         dayClose: { p10: rub('-19000000'), p50: rub('-19000000'), p90: rub('-19000000') },
         dayNetFlow: rub('-47000000'),
         pageNetFlow: rub('-11000000'),
-        rowCount: 2,
+        totalCount: 2,
         offset: 0,
         endOffset: 1,
         limit: 1,
@@ -524,6 +582,7 @@ describe('L20b Z186 live AfPersonaShell integration', () => {
     };
     const parsed = parseDayCompositionPage(rustPayload);
     expect(parsed.snapshotId).toBe('snap_z186_u');
+    expect(parsed.rowCount).toBe(2);
     expect(parsed.hasMore).toBe(true);
     expect(parsed.complete).toBe(false);
     expect(parsed.dayNetFlow.minor).toBe('-47000000');

@@ -6078,6 +6078,15 @@ async function loadOwnerDayComposition(opts:{
       rejectOrgMismatch();
       return;
     }
+    const expectedPerms=cashExpectedPermissionsVersion.value||(opts.policyEpoch!==null?`p${opts.policyEpoch}`:'');
+    if(expectedPerms && pageData.permissionsVersion && pageData.permissionsVersion!==expectedPerms){
+      dayCompContext=null;
+      dayCompState.value={
+        kind:'error',
+        message:`Версия прав изменилась (${expectedPerms} → ${pageData.permissionsVersion}). Требуется полное обновление.`,
+      };
+      return;
+    }
     if(pageData.snapshotId!==opts.snapshotId){
       dayCompContext=null;
       dayCompState.value={

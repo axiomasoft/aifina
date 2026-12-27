@@ -611,9 +611,12 @@ export const AfCashDayPanel = defineComponent({
 
               {(() => {
                 const comp = props.compositionState;
+                const compBlocksFacts = comp?.kind === 'snapshot_changed' || comp?.kind === 'error';
                 const displayFlows = comp && (comp.kind === 'partial' || comp.kind === 'complete')
                   ? comp.items
-                  : facts?.flows ?? [];
+                  : compBlocksFacts
+                    ? []
+                    : facts?.flows ?? [];
                 const loadingComp = comp?.kind === 'loading' || comp?.kind === 'partial';
                 if (!basisDenied && displayFlows.length > 0) {
                   return (
