@@ -58,6 +58,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | crate::workbench::POSTED_SNAPSHOT
             | compensation::COMPENSATION_PREFLIGHT
             | compensation::COMPENSATION_RECOVER
+            | replacement::REPLACEMENT_RESUME
     )
     .then_some("doc.primary.read")
 }
@@ -66,7 +67,9 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         CREATE | SAVE => Some("doc.primary.draft"),
-        POST | compensation::COMPENSATE_STOCK => Some("doc.primary.post"),
+        POST | compensation::COMPENSATE_STOCK | replacement::COMPLETE_REPLACEMENT => {
+            Some("doc.primary.post")
+        }
         _ => None,
     }
 }
@@ -478,6 +481,11 @@ pub async fn query(
         let idem = filter_id.ok_or_else(|| invalid("missing compensation idempotency key"))?;
         return compensation::recover(db, ctx, idem).await;
     }
+    if key == replacement::REPLACEMENT_RESUME {
+        let idem =
+            filter_id.ok_or_else(|| invalid("missing storno or replacement idempotency key"))?;
+        return replacement::resume(db, ctx, idem).await;
+    }
     let id = DocumentId::parse(filter_id.ok_or_else(|| invalid("missing document id"))?)
         .map_err(invalid)?;
     if key == compensation::COMPENSATION_PREFLIGHT {
@@ -520,6 +528,7 @@ mod posting;
 pub mod posting_batch;
 pub mod posting_group_guard;
 mod preview;
+pub mod replacement;
 pub use compensation::{
     APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPENSATION_PREFLIGHT, COMPENSATION_RECOVER,
     CompensateStockRequest, CompensatedLineResult, LedgerStornoLink, PreflightPosition,
@@ -533,3 +542,7 @@ pub use posting_group_guard::{
     verify_mandatory_sealed_group,
 };
 pub(crate) use preview::{posting_preview, verify_preview_token};
+pub use replacement::{
+    COMPLETE_REPLACEMENT, CompleteReplacementRequest, REPLACEMENT_RESUME,
+    ReceiptReplacementReceipt, RecoveredStornoGroup, ReplacementLineResult, ReplacementResumeState,
+};

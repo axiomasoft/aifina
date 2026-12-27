@@ -29,7 +29,7 @@ pub const COMPENSATION_RECOVER: &str = "docs.receipt_compensation.recover";
 /// Methodologist-approved compensation method for full receipt reversal.
 pub const APPROVED_COMPENSATION_METHOD: &str = "RED_STORNO_FULL_RECEIPT_COMPENSATION";
 
-pub(super) struct StoredHeader {
+pub(crate) struct StoredHeader {
     pub status: String,
     pub direction_id: PrefixedUlid,
     pub draft_revision: i64,
@@ -38,7 +38,7 @@ pub(super) struct StoredHeader {
     pub ext: Value,
 }
 
-pub(super) struct StoredMovement {
+pub(crate) struct StoredMovement {
     pub id: PrefixedUlid,
     pub scope_kind: String,
     pub warehouse_id: PrefixedUlid,
@@ -57,13 +57,13 @@ pub(super) struct ExpectedLine<'a> {
     pub original_movement_id: PrefixedUlid,
 }
 
-pub(super) enum KeyLookup {
+pub(crate) enum KeyLookup {
     NotFound,
     Visible(Box<StockCompensationReceipt>),
     HiddenDirection,
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().fold(String::with_capacity(64), |mut s, b| {
         let _ = write!(s, "{b:02x}");
@@ -71,11 +71,11 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     })
 }
 
-pub(super) fn blocked(code: &str, detail: impl Into<String>) -> ProblemDetails {
+pub(crate) fn blocked(code: &str, detail: impl Into<String>) -> ProblemDetails {
     ProblemDetails::from_code(code, detail).with_status(409)
 }
 
-pub(super) async fn load_header(
+pub(crate) async fn load_header(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     doc_id: &DocumentId,
@@ -101,7 +101,7 @@ pub(super) async fn load_header(
     })
 }
 
-pub(super) async fn load_movements(
+pub(crate) async fn load_movements(
     db: &mut impl TaxStorePort,
     org_id: &OrgId,
     doc_id: &DocumentId,
@@ -139,7 +139,7 @@ pub(super) async fn load_movements(
         .collect()
 }
 
-pub(super) async fn is_register_period_open(
+pub(crate) async fn is_register_period_open(
     db: &mut impl TaxStorePort,
     org_id: &OrgId,
     date: BusinessDate,
@@ -192,7 +192,7 @@ pub(super) fn stored_resources(
 }
 
 /// Org-wide idempotency key lookup distinguishing visible receipts from hidden-direction collisions.
-pub(super) async fn find_compensation_by_key(
+pub(crate) async fn find_compensation_by_key(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     key: &str,
@@ -221,6 +221,36 @@ pub(super) async fn find_compensation_by_key(
         }
     }
     Ok(KeyLookup::NotFound)
+}
+
+pub(crate) async fn find_compensation_for_original(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    original_doc_id: &DocumentId,
+) -> Result<Option<StockCompensationReceipt>, ProblemDetails> {
+    let rows = db
+        .rows(
+            "SELECT direction_id,CAST(ext AS TEXT) AS ext FROM doc_header \
+             WHERE org_id=$1 AND corrects_doc_id=$2 AND status='POSTED' \
+             ORDER BY posted_at DESC, id DESC",
+            vec![ctx.org_id.as_str().into(), original_doc_id.as_str().into()],
+        )
+        .await?;
+    for row in rows {
+        let dir = row.get("direction_id").map_or("", String::as_str);
+        if !visible(ctx, dir) {
+            continue;
+        }
+        let ext: Value = serde_json::from_str(field(&row, "ext")?).map_err(invalid)?;
+        if let Some(raw) = ext.get("stockCompensation") {
+            let receipt: StockCompensationReceipt =
+                serde_json::from_value(raw.clone()).map_err(invalid)?;
+            if receipt.org_id == ctx.org_id && receipt.original_doc_id == *original_doc_id {
+                return Ok(Some(receipt));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(super) async fn has_existing_reversal(

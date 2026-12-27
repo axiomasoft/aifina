@@ -30,6 +30,9 @@ pub async fn command<T: PrimaryTransaction>(
     if key == storage::COMPENSATE_STOCK {
         return storage::compensation::compensate(tx, ctx, v, idempotency).await;
     }
+    if key == storage::COMPLETE_REPLACEMENT {
+        return storage::replacement::complete(tx, ctx, v, idempotency).await;
+    }
     let id = if key == storage::POST {
         let post: storage::Post = serde_json::from_str(v).map_err(invalid)?;
         aifina_tax::adapters::dispatch::verify_org(&mut tx.data(), ctx).await?;
