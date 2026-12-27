@@ -10,6 +10,7 @@ use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, OrgId, PaymentId, ProblemDetails, TenantCtx, WireMoney,
 };
 use aifina_ports::{CommandEnvelope, HumanActorProof};
+pub use profile::owner_cockpit_for_profile;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;

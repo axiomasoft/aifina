@@ -85,7 +85,6 @@ fn render_verified(
     let adapted = adapt_verified_to_input(ctx, args, data, evidence)?;
     // Never default a missing, empty, or non-string profile to signal_targets.v2.
     let requested_profile = args.get("profile").and_then(Value::as_str);
-    let is_v2 = parse_cockpit_profile(requested_profile) == Some(CockpitProfile::SignalTargetsV2);
     let can_confirm = data.confirmation
         && aifina_tax::adapters::dispatch::authorize(ctx, Some("bank.draft.push_signed"), true)
             .is_ok();
@@ -103,7 +102,7 @@ fn render_verified(
         },
     };
     let mut rendered =
-        owner_cockpit_for_profile(&compiler, &ctx.org_id, requested_profile, &input)?;
+        owner_cockpit_for_profile(&compiler, &ctx.org_id, requested_profile, &adapted.input)?;
     if args.get("proposalPreview").is_none() {
         return encode(&rendered);
     }
