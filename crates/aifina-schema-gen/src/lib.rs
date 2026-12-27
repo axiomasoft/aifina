@@ -136,6 +136,8 @@ pub mod scenario_tables;
 
 /// OSNO loss pool, AUSN monthly settlement, and PSN patent registry schema.
 pub mod ru_regimes_tables;
+/// Append-only receipt history and discrepancy records for TKS submissions (`J25a`).
+pub mod ru_tks_receipt_history_tables;
 /// Statutory submission, operator docflows and incoming demands.
 pub mod ru_tks_tables;
 /// Simplified-tax book and lot journal schema.
