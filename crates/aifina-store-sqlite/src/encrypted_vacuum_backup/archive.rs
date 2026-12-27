@@ -26,7 +26,11 @@ pub(super) fn visit(
         let org = OrgId::parse(&row.get::<_, String>(0).map_err(corrupt)?).map_err(corrupt)?;
         let blob: String = row.get(1).map_err(corrupt)?;
         let sha: String = row.get(2).map_err(corrupt)?;
-        let bytes = hex::decode(row.get::<_, String>(3).map_err(corrupt)?).map_err(corrupt)?;
+        let payload_hex: Option<String> = row.get(3).map_err(corrupt)?;
+        let Some(payload_hex) = payload_hex else {
+            return Err(corrupt(format!("missing custody_blob '{blob}'")));
+        };
+        let bytes = hex::decode(payload_hex).map_err(corrupt)?;
         if hex::encode(Sha256::digest(&bytes)) != sha || blob != format!("vault://sha256/{sha}") {
             return Err(corrupt("sealed digest mismatch"));
         }
