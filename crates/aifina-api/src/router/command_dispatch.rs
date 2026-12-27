@@ -407,8 +407,9 @@ where
             .with_status(503),
         );
     }
-    let (frozen_jcs, object_id) = if logical_cmd == aifina_docs::storage::POST
+    let (effective_status, frozen_jcs, object_id) = if logical_cmd == aifina_docs::storage::POST
         || logical_cmd == "ledger.month_close.run"
+        || logical_cmd == crate::routes::tax_returns::COMPILE_COMMAND
         || aifina_migration::opening::command(logical_cmd)
         || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(
@@ -454,21 +455,51 @@ where
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .or(object_id);
-        let raw = match canonicalize_jcs_string(&SuccessEnvelope {
-            data: receipt.data,
-            meta: orig_env.meta,
-        }) {
-            Ok(raw) => raw,
-            Err(e) => {
-                return jcs_problem_response(&ProblemDetails::from_code(
-                    "aifina.bank.invalid_receipt",
-                    e.to_string(),
-                ));
+        if logical_cmd == crate::routes::tax_returns::COMPILE_COMMAND
+            && let Err(problem) = aifina_store_sqlite::engines::bank::storage::check_receipt_value(
+                logical_cmd,
+                &receipt.data,
+            )
+        {
+            let mut body = serde_json::to_value(&problem).unwrap_or_else(|_| serde_json::json!({}));
+            if let Some(obj) = body.as_object_mut() {
+                for field in ["aggregateId", "outcome", "controlProtocol"] {
+                    if let Some(val) = receipt.data.get(field) {
+                        obj.insert(field.to_owned(), val.clone());
+                    }
+                }
             }
-        };
-        (raw, updated_object_id)
+            let raw = match canonicalize_jcs_string(&body) {
+                Ok(raw) => raw,
+                Err(e) => {
+                    return jcs_problem_response(&ProblemDetails::from_code(
+                        "aifina.tax.invalid_context",
+                        e.to_string(),
+                    ));
+                }
+            };
+            (
+                StatusCode::from_u16(problem.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY),
+                raw,
+                updated_object_id,
+            )
+        } else {
+            let raw = match canonicalize_jcs_string(&SuccessEnvelope {
+                data: receipt.data,
+                meta: orig_env.meta,
+            }) {
+                Ok(raw) => raw,
+                Err(e) => {
+                    return jcs_problem_response(&ProblemDetails::from_code(
+                        "aifina.bank.invalid_receipt",
+                        e.to_string(),
+                    ));
+                }
+            };
+            (success_status, raw, updated_object_id)
+        }
     } else {
-        (frozen_jcs, object_id)
+        (success_status, frozen_jcs, object_id)
     };
     let commit_res = state.idempotency.commit_cas(
         pctx.tenant_ctx.org_id.as_str(),
@@ -476,7 +507,7 @@ where
         &claim.idempotency_key,
         &claim.lease_token,
         StoredReceiptOutcome::UnaryJson {
-            status_code: success_status.as_u16(),
+            status_code: effective_status.as_u16(),
             cached_response_jcs: frozen_jcs.clone(),
         },
     );
@@ -496,7 +527,7 @@ where
                 .committed_business_writes
                 .fetch_add(1, Ordering::AcqRel);
             Response::builder()
-                .status(success_status)
+                .status(effective_status)
                 .header(CONTENT_TYPE, crate::wire::JSON_CONTENT_TYPE)
                 .header("X-Idempotency-Replayed", "false")
                 .body(Body::from(frozen_jcs.into_bytes()))

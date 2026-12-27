@@ -113,6 +113,12 @@ async fn command(
     {
         return crate::wire::jcs_problem_response(&problem);
     }
+    if key == crate::routes::tax_returns::COMPILE_COMMAND
+        && let Err(problem) =
+            crate::routes::tax_returns::ensure_return_create_enabled(&s, &ctx.parsed_body)
+    {
+        return crate::wire::jcs_problem_response(&problem);
+    }
     dispatch_idempotent_command(s, ctx, &key, StatusCode::CREATED, Clone::clone).await
 }
 #[derive(Deserialize)]

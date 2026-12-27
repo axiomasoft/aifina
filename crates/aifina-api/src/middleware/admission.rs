@@ -171,6 +171,13 @@ pub(super) async fn execute_barriers_2_to_9(
     {
         return jcs_problem_response(&problem);
     }
+    if method == Method::POST
+        && path == crate::routes::tax_returns::GENERATE_PATH
+        && let Err(problem) =
+            crate::routes::tax_returns::authorize_compile(&state, &tenant_ctx, now_secs)
+    {
+        return jcs_problem_response(&problem);
+    }
     // Completed receipts can be returned by Barrier 6 without re-entering the command bus.
     if method == Method::POST && route_template == "/api/v1/metadata/commands/{key}" {
         let key = match Path::<String>::from_request_parts(&mut parts, &state).await {
@@ -218,6 +225,12 @@ pub(super) async fn execute_barriers_2_to_9(
         if key == crate::routes::tax_regcontent::COMMAND
             && let Err(problem) =
                 crate::routes::tax_regcontent::authorize(&state, &tenant_ctx, now_secs)
+        {
+            return jcs_problem_response(&problem);
+        }
+        if key == crate::routes::tax_returns::COMPILE_COMMAND
+            && let Err(problem) =
+                crate::routes::tax_returns::authorize_compile(&state, &tenant_ctx, now_secs)
         {
             return jcs_problem_response(&problem);
         }

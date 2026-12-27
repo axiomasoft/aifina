@@ -462,22 +462,26 @@ pub(crate) async fn handle_get_action_result(
     env.insert("clientVersion".into(), json!(client_version));
     env.insert("coreVersion".into(), json!(CORE_VERSION));
 
-    let cached_data: Option<Value> = match &idemp_state {
+    let (cached_status, cached_root): (Option<u16>, Option<Value>) = match &idemp_state {
         Some(ReceiptState::Completed {
             outcome:
                 StoredReceiptOutcome::UnaryJson {
+                    status_code,
                     cached_response_jcs,
-                    ..
                 },
-        }) => serde_json::from_str::<Value>(cached_response_jcs)
-            .ok()
-            .and_then(|v| v.get("data").cloned()),
-        _ => record
-            .response_jcs
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            .and_then(|v| v.get("data").cloned()),
+        }) => (
+            Some(*status_code),
+            serde_json::from_str::<Value>(cached_response_jcs).ok(),
+        ),
+        _ => (
+            None,
+            record
+                .response_jcs
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok()),
+        ),
     };
+    let cached_data: Option<Value> = cached_root.as_ref().and_then(|v| v.get("data").cloned());
 
     match (idemp_state, record.receipt_id.is_some()) {
         (Some(ReceiptState::Ambiguous { .. } | ReceiptState::Committing { .. }), _) => {
@@ -625,6 +629,65 @@ pub(crate) async fn handle_get_action_result(
                 if let Some(last) = super::edo::last_exchange_at(&state, &record.org_id) {
                     env.insert("lastExchangeAt".into(), json!(last));
                 }
+            } else if record.command_key == crate::routes::tax_returns::COMPILE_COMMAND {
+                let is_refusal = cached_status == Some(422)
+                    || cached_root
+                        .as_ref()
+                        .and_then(|v| v.get("code"))
+                        .and_then(Value::as_str)
+                        == Some("aifina.tax.ks_critical_refusal")
+                    || matches!(
+                        cached_data
+                            .as_ref()
+                            .and_then(|v| v.get("outcome"))
+                            .and_then(Value::as_str),
+                        Some("CriticalRefused" | "CRITICAL_REFUSED")
+                    );
+                if is_refusal {
+                    env.insert("result".into(), json!("rejected_no_effect"));
+                    env.insert("signingAllowed".into(), json!(false));
+                    if let Some(root) = cached_root.as_ref() {
+                        for field in ["code", "outcome", "controlProtocol", "aggregateId"] {
+                            if let Some(val) = root.get(field)
+                                && !val.is_null()
+                            {
+                                env.insert(field.into(), val.clone());
+                            }
+                        }
+                    }
+                } else {
+                    env.insert("result".into(), json!("accepted"));
+                    let outcome = cached_data
+                        .as_ref()
+                        .and_then(|v| v.get("outcome"))
+                        .and_then(Value::as_str);
+                    env.insert(
+                        "signingAllowed".into(),
+                        json!(matches!(
+                            outcome,
+                            Some("ReadyForSign" | "READY_FOR_SIGN" | "Replayed" | "REPLAYED")
+                        )),
+                    );
+                    if let Some(res) = cached_data.as_ref() {
+                        for field in [
+                            "schemaVersion",
+                            "origin",
+                            "outcome",
+                            "contentSha256",
+                            "inputBundleSha256",
+                            "boundCloseRunIds",
+                            "baseSnapshotId",
+                        ] {
+                            if let Some(val) = res.get(field)
+                                && !val.is_null()
+                            {
+                                env.insert(field.into(), val.clone());
+                            }
+                        }
+                    }
+                }
+                env.insert("retryAllowed".into(), json!(false));
+                env.insert("cancelAllowed".into(), json!(false));
             } else {
                 env.insert("result".into(), json!("accepted"));
             }

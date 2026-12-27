@@ -21,13 +21,59 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
+pub(crate) const GENERATE_PATH: &str = "/api/v1/tax/returns/generate";
+pub(crate) const COMPILE_COMMAND: &str = "tax.compile_return";
+
+pub(crate) fn authorize_compile(
+    state: &ApiState,
+    ctx: &aifina_core::TenantCtx,
+    now: i64,
+) -> Result<(), ProblemDetails> {
+    let (_, denial) = state.authz.evaluate_and_record_trace(
+        ctx,
+        "tax.calculation.run",
+        &Default::default(),
+        now,
+    )?;
+    denial.map_or(Ok(()), Err)
+}
+
+pub(crate) fn ensure_return_create_enabled(
+    state: &ApiState,
+    body: &serde_json::Value,
+) -> Result<(), ProblemDetails> {
+    if state
+        .return_create_enabled
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Ok(());
+    }
+    let is_v2_replay = body
+        .get("operationKind")
+        .and_then(|v| v.as_str())
+        .is_some_and(|op| op == "REPLAY");
+    let is_legacy_replay = body.get("schemaVersion").is_none()
+        && body
+            .get("baseSnapshotId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| !id.trim().is_empty());
+    if is_v2_replay || is_legacy_replay {
+        return Ok(());
+    }
+    Err(ProblemDetails::from_code(
+        "aifina.tax.return_creation_disabled",
+        "creating new return versions is closed; stored snapshots and refusals remain readable",
+    )
+    .with_status(503))
+}
+
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route("/api/v1/tax/bfo/generate", post(generate_bfo))
         .route("/api/v1/tax/bfo/{snapshotId}/seal-year", post(seal_bfo))
         .route("/api/v1/tax/vat/books", get(books))
         .route("/api/v1/tax/usn/kudir", get(kudir))
-        .route("/api/v1/tax/returns/generate", post(generate))
+        .route(GENERATE_PATH, post(generate))
         .route("/api/v1/tax/returns/{returnId}/submit", post(submit))
         .route("/api/v1/tax/demands", get(demands))
         .route(
@@ -53,19 +99,15 @@ fn bind(ctx: &mut PipelineRequestContext, key: &str, id: TaxId) -> Result<(), Pr
     obj.insert(key.into(), json!(id));
     Ok(())
 }
-#[utoipa::path(post,path="/api/v1/tax/returns/generate",tag="tax",request_body=Object,responses((status=201,description="Compiled, sealed declaration")))]
+#[utoipa::path(post,path="/api/v1/tax/returns/generate",tag="tax",request_body=Object,responses((status=201,description="Compiled, sealed declaration"),(status=409,description="Incomplete or mismatched return inputs"),(status=422,description="Control protocol refusal without signing access"),(status=503,description="New return version creation disabled")))]
 pub(crate) async fn generate(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
-    dispatch_idempotent_command(
-        s,
-        c,
-        "tax.compile_return",
-        StatusCode::CREATED,
-        Clone::clone,
-    )
-    .await
+    if let Err(problem) = ensure_return_create_enabled(&s, &c.parsed_body) {
+        return jcs_problem_response(&problem);
+    }
+    dispatch_idempotent_command(s, c, COMPILE_COMMAND, StatusCode::CREATED, Clone::clone).await
 }
 #[utoipa::path(post,path="/api/v1/tax/returns/{returnId}/submit", operation_id="tax_return_submit",tag="tax",params(("returnId"=String,Path)),request_body=Object,responses((status=201,description="Signed submission queued"),(status=403,description="Interactive approval required")))]
 pub(crate) async fn submit(
@@ -222,31 +264,5 @@ pub(crate) async fn seal_bfo(
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::{ApiConfig, ApiState, build_router};
-    use axum::{body::Body, http::Request};
-    use tower::ServiceExt;
-    #[tokio::test]
-    async fn bfo_routes_require_authentication() {
-        let api = build_router(std::sync::Arc::new(ApiState::new(
-            ApiConfig::default(),
-            Default::default(),
-        )));
-        let spec = crate::openapi::build_canonical_openapi_document();
-        for path in [
-            "/api/v1/tax/bfo/generate",
-            "/api/v1/tax/bfo/{snapshotId}/seal-year",
-        ] {
-            assert!(spec["paths"][path]["post"].is_object());
-            let req = Request::post(
-                path.replace("{snapshotId}", aifina_core::TaxId::generate().as_str()),
-            )
-            .body(Body::empty())
-            .expect("request");
-            assert_eq!(
-                api.clone().oneshot(req).await.expect("response").status(),
-                401
-            );
-        }
-    }
-}
+#[path = "tax_returns_tests.rs"]
+mod tests;
