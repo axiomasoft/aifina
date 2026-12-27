@@ -290,3 +290,75 @@ pub fn total(
         .try_fold(Money::zero(currency), |sum, m| sum.checked_add(m))
         .map_err(invalid)
 }
+
+/// Auditable breakdown of one rounded tax amount distributed deterministically by key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundingAllocationTrace {
+    /// Exact rational rate `(num, den)`.
+    pub rate_num: i64,
+    /// Strictly positive rational denominator.
+    pub rate_den: i64,
+    /// Explicit rounding policy used (no hidden default).
+    pub rounding_mode: RoundingMode,
+    /// Scale/exponent of the transaction currency.
+    pub exponent: u8,
+    /// Scale/exponent of the reporting currency.
+    pub reporting_exponent: u8,
+    /// Document-currency taxable base.
+    pub base: Money,
+    /// Reporting-currency taxable base.
+    pub reporting_base: Money,
+    /// Document-currency rounded tax total.
+    pub total_tax: Money,
+    /// Reporting-currency rounded tax total.
+    pub total_reporting_tax: Money,
+    /// Exact deterministic key-ordered allocation of `total_tax`.
+    pub shares: BTreeMap<String, Money>,
+    /// Remainder distributed across the ordered keys (`total_tax - sum(floor_shares)`).
+    pub remainder: Money,
+}
+
+/// Computes an auditable allocation trace over a single rule using `MoneyAllocation::allocate_keyed`.
+pub fn trace_allocation(
+    basis: Basis,
+    rule: &Rule,
+    keys: &[&str],
+) -> Result<RoundingAllocationTrace, ProblemDetails> {
+    let _ = rule.validate()?;
+    if keys.is_empty() {
+        return Err(invalid("allocation keys must not be empty"));
+    }
+    let total_tax = rule.tax(basis.amount, basis.exponent, basis.amount, Ok)?;
+    let total_reporting_tax = rule.tax(
+        basis.reporting_amount,
+        basis.reporting_exponent,
+        basis.amount,
+        |_| Ok(basis.reporting_amount),
+    )?;
+    let weights: Vec<(&str, i128)> = keys.iter().map(|k| (*k, 1_i128)).collect();
+    let shares = MoneyAllocation::allocate_keyed(total_tax, &weights).map_err(invalid)?;
+    let n = i64::try_from(keys.len()).map_err(invalid)?;
+    let floor_each = total_tax.minor.div_euclid(n);
+    let floor_sum = Money::new(
+        floor_each
+            .checked_mul(n)
+            .ok_or_else(|| invalid("overflow"))?,
+        total_tax.currency,
+    )
+    .map_err(invalid)?;
+    let remainder = total_tax.checked_sub(floor_sum).map_err(invalid)?;
+    Ok(RoundingAllocationTrace {
+        rate_num: rule.rate_num,
+        rate_den: rule.rate_den,
+        rounding_mode: rule.rounding_mode,
+        exponent: basis.exponent,
+        reporting_exponent: basis.reporting_exponent,
+        base: basis.amount,
+        reporting_base: basis.reporting_amount,
+        total_tax,
+        total_reporting_tax,
+        shares,
+        remainder,
+    })
+}
