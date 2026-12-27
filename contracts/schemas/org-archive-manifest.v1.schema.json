@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axiomasoft.dev/schemas/archive/org-archive-manifest.v1.schema.json",
+  "title": "Organization Full Archive Manifest v1",
+  "description": "Canonical RFC 8785 JCS manifest for a single-organization full export (I34, CP-045/CP-080). Strictly separate from F14 filtered report exports (reports.osv) and single-document sealed manifests (doc_archive_manifest). Zero IEEE-754 floats; all money values are decimal minor-unit strings.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "archiveKind",
+    "orgId",
+    "placementEpoch",
+    "delegationVersion",
+    "entitlementVersion",
+    "dbSchemaVersion",
+    "buildRevision",
+    "configHash",
+    "periodRulesHash",
+    "snapshotPosition",
+    "lastConfirmedOp",
+    "externalLogPositions",
+    "completeness",
+    "exceptions",
+    "externalDependencies",
+    "exclusions",
+    "protectedOriginalsAccess",
+    "requestIdentity",
+    "readerCompat",
+    "classes",
+    "controlTotalsByBookCurrency",
+    "documents",
+    "artifacts",
+    "pendingQueue"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": "aifina.org_archive.v1" },
+    "archiveKind": { "const": "organization_full_archive" },
+    "orgId": {
+      "type": "string",
+      "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "placementEpoch": { "type": "integer", "minimum": 1 },
+    "delegationVersion": { "type": "integer", "minimum": 0 },
+    "entitlementVersion": { "type": "integer", "minimum": 0 },
+    "dbSchemaVersion": { "type": "string", "minLength": 1 },
+    "buildRevision": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+    "configHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "periodRulesHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "snapshotPosition": { "type": "integer", "minimum": 0 },
+    "lastConfirmedOp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opId", "position", "committedAtUtc"],
+      "properties": {
+        "opId": { "type": "string", "minLength": 1 },
+        "position": { "type": "integer", "minimum": 0 },
+        "committedAtUtc": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "externalLogPositions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stream", "position"],
+        "properties": {
+          "stream": { "type": "string", "minLength": 1 },
+          "position": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "completeness": { "type": "string", "enum": ["complete", "incomplete"] },
+    "exceptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dataClass", "itemId", "reason", "owner"],
+        "properties": {
+          "dataClass": { "type": "string", "minLength": 1 },
+          "itemId": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "externalDependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind", "requiredForRead", "notes"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "minLength": 1 },
+          "requiredForRead": { "type": "boolean" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "exclusions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "protectedOriginalsAccess": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "recipientVerified", "keyWrappingSpec"],
+      "properties": {
+        "mode": { "type": "string", "minLength": 1 },
+        "recipientVerified": { "type": "boolean" },
+        "keyWrappingSpec": { "type": "string", "minLength": 1 }
+      }
+    },
+    "requestIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "idempotencyKey",
+        "contentDigestHex",
+        "requestedAtUtc",
+        "expiresAtUtc",
+        "postTerminationAuthRef"
+      ],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1 },
+        "idempotencyKey": { "type": "string", "minLength": 1 },
+        "contentDigestHex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "requestedAtUtc": { "type": "integer", "minimum": 0 },
+        "expiresAtUtc": { "type": "integer", "minimum": 0 },
+        "postTerminationAuthRef": { "type": ["string", "null"] }
+      }
+    },
+    "readerCompat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minReaderVersion",
+        "currentWriterVersion",
+        "requiredSections",
+        "optionalSections"
+      ],
+      "properties": {
+        "minReaderVersion": { "type": "string", "minLength": 1 },
+        "currentWriterVersion": { "type": "string", "minLength": 1 },
+        "requiredSections": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "optionalSections": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "classes": {
+      "type": "array",
+      "minItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dataClass",
+          "rowCount",
+          "sizeBytes",
+          "sha256Hex",
+          "blake3Hex",
+          "rangeMin",
+          "rangeMax",
+          "checkedRefs",
+          "brokenRefs",
+          "independentCheck"
+        ],
+        "properties": {
+          "dataClass": {
+            "type": "string",
+            "enum": [
+              "reference_data",
+              "documents",
+              "links",
+              "movements",
+              "originals",
+              "audit_history",
+              "receipts",
+              "queue"
+            ]
+          },
+          "rowCount": { "type": "integer", "minimum": 0 },
+          "sizeBytes": { "type": "integer", "minimum": 0 },
+          "sha256Hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "blake3Hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "rangeMin": { "type": ["string", "null"] },
+          "rangeMax": { "type": ["string", "null"] },
+          "checkedRefs": { "type": "integer", "minimum": 0 },
+          "brokenRefs": { "type": "integer", "minimum": 0 },
+          "independentCheck": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "controlTotalsByBookCurrency": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bookCode", "currency", "entryCount", "totalMinor"],
+        "properties": {
+          "bookCode": { "type": "string", "minLength": 1 },
+          "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+          "entryCount": { "type": "integer", "minimum": 0 },
+          "totalMinor": { "type": "string", "pattern": "^-?(0|[1-9][0-9]{0,30})$" }
+        }
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "docId",
+          "orgId",
+          "directionId",
+          "bookCode",
+          "position",
+          "amount",
+          "attachmentIds"
+        ],
+        "properties": {
+          "docId": { "type": "string", "pattern": "^doc_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+          "orgId": { "type": "string", "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+          "directionId": { "type": "string", "minLength": 1 },
+          "bookCode": { "type": "string", "minLength": 1 },
+          "position": { "type": "integer", "minimum": 0 },
+          "amount": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["minor", "currency"],
+            "properties": {
+              "minor": { "type": "string", "pattern": "^-?(0|[1-9][0-9]{0,17})$" },
+              "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
+            }
+          },
+          "attachmentIds": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "artifactId",
+          "orgId",
+          "docId",
+          "filename",
+          "blobRef",
+          "sizeBytes",
+          "sha256Hex",
+          "blake3Hex"
+        ],
+        "properties": {
+          "artifactId": { "type": "string", "minLength": 1 },
+          "orgId": { "type": "string", "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+          "docId": { "type": "string", "pattern": "^doc_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+          "filename": { "type": "string", "minLength": 1 },
+          "blobRef": { "type": "string", "pattern": "^vault://sha256/[0-9a-f]{64}$" },
+          "sizeBytes": { "type": "integer", "minimum": 0 },
+          "sha256Hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "blake3Hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "pendingQueue": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["queueId", "orgId", "kind", "idempotencyKey", "status", "createdAtPosition"],
+        "properties": {
+          "queueId": { "type": "string", "minLength": 1 },
+          "orgId": { "type": "string", "pattern": "^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+          "kind": { "type": "string", "minLength": 1 },
+          "idempotencyKey": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "minLength": 1 },
+          "createdAtPosition": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}
