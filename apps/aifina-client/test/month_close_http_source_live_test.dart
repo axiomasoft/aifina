@@ -133,6 +133,7 @@ void main() {
       var fixedD = false;
       var runPosts = 0;
       const amountMinor = '-1250'; // second-amount repeat vs Z156 base -500
+      final capturedReportQueries = <Map<String, Object?>>[];
 
       final http = HttpWsTransport(
         baseUri: Uri.parse('http://127.0.0.1:18081'),
@@ -193,22 +194,29 @@ void main() {
             final parsed = bodyJson == null
                 ? <String, Object?>{}
                 : jsonDecode(bodyJson) as Map<String, Object?>;
-            final viewKey = parsed['viewKey'];
+            capturedReportQueries.add(parsed);
             return (
               statusCode: 200,
               body: <String, Object?>{
                 'data': <String, Object?>{
-                  'orgId': _orgA,
-                  'totalRows': 161,
+                  'pinnedWatermark': '101',
                   'rows': <Object?>[
                     <String, Object?>{
-                      'id': viewKey == 'reports.reconciliation' ? _period : 'C',
+                      'accountId': 'C',
                       'accountCode': 'C',
                       'documentId': 'doc_D_1250',
-                      'closingBalance': <String, String>{
-                        'minor': amountMinor,
-                        'currency': 'RUB',
+                      'period': <String, String>{
+                        'start': '2026-12-01',
+                        'end': '2026-12-31',
                       },
+                      'offBalance': false,
+                      'openingDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'openingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'turnoverDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'turnoverCr': <String, String>{'minor': '1250', 'currency': 'RUB'},
+                      'closingDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'closingCr': <String, String>{'minor': '1250', 'currency': 'RUB'},
+                      'warning': null,
                     },
                   ],
                 },
@@ -248,6 +256,8 @@ void main() {
       await t.tap(find.byKey(const ValueKey('mc_open_$rowKey')));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('mc_detail_empty')), findsNothing);
+      expect(find.textContaining('-1250'), findsWidgets);
+      expect(capturedReportQueries.last['viewKey'], 'reports.osv');
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
       sw.stop();
@@ -261,6 +271,16 @@ void main() {
       final returnSec = sw.elapsedMicroseconds / 1000000.0;
       debugPrint('J09A_RETURN_TIME_SEC=${returnSec.toStringAsFixed(6)}');
       expect(returnSec, lessThan(5.0));
+
+      // Also verify MC-12 (ledger.period.reconciliation) uses valid reports.osv query
+      // and never sends reports.reconciliation without partyId/contractId/roles.
+      const mc12RowKey = 'ledger_precheck:mc-36-l1:MC-12:$_period';
+      await t.tap(find.byKey(const ValueKey('mc_open_$mc12RowKey')));
+      await t.pumpAndSettle();
+      expect(capturedReportQueries.last['viewKey'], 'reports.osv');
+      expect(find.byKey(const ValueKey('mc_detail_empty')), findsNothing);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
 
       fixedD = true;
       await t.tap(find.byKey(const ValueKey('mc_check_readiness_btn')));
@@ -279,8 +299,11 @@ void main() {
       addTearDown(() => HttpOverrides.global = prevOverrides);
 
       var mode = 'ok';
+      var reportMode = 'other';
+      var actionResultMode = 'rejected_no_effect';
       var exportStatus = 200;
       var runPostCount = 0;
+      final reportQueries = <Map<String, Object?>>[];
 
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
@@ -426,30 +449,131 @@ void main() {
             }),
           );
         } else if (p == '/api/v1/reports/query') {
-          req.response.write(
-            jsonEncode(<String, Object?>{
-              'data': <String, Object?>{
-                'orgId': _orgA,
-                'totalRows': 1,
-                'rows': <Object?>[
-                  <String, Object?>{
-                    'id': 'OTHER',
-                    'accountCode': 'OTHER',
-                    'closingBalance': <String, String>{'minor': '100', 'currency': 'RUB'},
-                  },
-                ],
-              },
-            }),
-          );
+          final bodyText = await utf8.decoder.bind(req).join();
+          final parsed = bodyText.isEmpty
+              ? <String, Object?>{}
+              : jsonDecode(bodyText) as Map<String, Object?>;
+          reportQueries.add(parsed);
+          if (reportMode == 'account_ulid') {
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'data': <String, Object?>{
+                  'pinnedWatermark': '200',
+                  'rows': <Object?>[
+                    <String, Object?>{
+                      'accountId': 'acc_01J00000000000000000000081',
+                      'period': <String, String>{'start': '2026-12-01', 'end': '2026-12-31'},
+                      'offBalance': false,
+                      'openingDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'openingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'turnoverDr': <String, String>{'minor': '34050', 'currency': 'RUB'},
+                      'turnoverCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'closingDr': <String, String>{'minor': '34050', 'currency': 'RUB'},
+                      'closingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'warning': null,
+                    },
+                  ],
+                },
+              }),
+            );
+          } else if (reportMode == 'period_osv') {
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'data': <String, Object?>{
+                  'pinnedWatermark': '201',
+                  'rows': <Object?>[
+                    <String, Object?>{
+                      'accountId': 'acc_01J00000000000000000000010',
+                      'period': <String, String>{'start': '2026-12-01', 'end': '2026-12-31'},
+                      'offBalance': false,
+                      'openingDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'openingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'turnoverDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'turnoverCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'closingDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'closingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'warning': null,
+                    },
+                    <String, Object?>{
+                      'accountId': 'acc_01J00000000000000000000051',
+                      'period': <String, String>{'start': '2026-12-01', 'end': '2026-12-31'},
+                      'offBalance': false,
+                      'openingDr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'openingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'turnoverDr': <String, String>{'minor': '1000', 'currency': 'RUB'},
+                      'turnoverCr': <String, String>{'minor': '2250', 'currency': 'RUB'},
+                      'closingDr': <String, String>{'minor': '1000', 'currency': 'RUB'},
+                      'closingCr': <String, String>{'minor': '2250', 'currency': 'RUB'},
+                      'warning': null,
+                    },
+                  ],
+                },
+              }),
+            );
+          } else if (reportMode == 'wrong_period') {
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'data': <String, Object?>{
+                  'pinnedWatermark': '202',
+                  'rows': <Object?>[
+                    <String, Object?>{
+                      'accountId': 'acc_01J00000000000000000000051',
+                      'period': <String, String>{'start': '2025-01-01', 'end': '2025-01-31'},
+                      'offBalance': false,
+                      'closingDr': <String, String>{'minor': '999', 'currency': 'RUB'},
+                      'closingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'warning': null,
+                    },
+                  ],
+                },
+              }),
+            );
+          } else {
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'data': <String, Object?>{
+                  'pinnedWatermark': '203',
+                  'rows': <Object?>[
+                    <String, Object?>{
+                      'accountId': 'OTHER',
+                      'period': <String, String>{'start': '2026-12-01', 'end': '2026-12-31'},
+                      'offBalance': false,
+                      'closingDr': <String, String>{'minor': '100', 'currency': 'RUB'},
+                      'closingCr': <String, String>{'minor': '0', 'currency': 'RUB'},
+                      'warning': null,
+                    },
+                  ],
+                },
+              }),
+            );
+          }
         } else if (p == '/api/v1/actions/intent_z153_001/result') {
+          // Flat B38 financial-action-result.v1 envelope matching action_results.rs.
+          final (resultStr, effectsCount, receiptId, replayed) = switch (actionResultMode) {
+            'accepted' => ('accepted', 1, 'rcp_01J00000000000000000000099', true),
+            'accepted_no_effect' => ('accepted', 0, null, false),
+            'unknown_outcome' => ('unknown_outcome', 0, null, false),
+            'queued' => ('queued', 0, null, false),
+            _ => ('rejected_no_effect', 0, null, false),
+          };
           req.response.write(
             jsonEncode(<String, Object?>{
-              'data': <String, Object?>{
-                'orgId': _orgA,
-                'status': 'REJECTED_BY_OPERATOR',
-                'errorCode': 'aifina.ledger.operator_rejected',
-                'detail': 'cancelled after reconciliation',
-              },
+              'contractVersion': 'financial-action-result.v1',
+              'envelopeKind': 'action_result',
+              'orgId': actionResultMode == 'foreign_org' ? _orgB : _orgA,
+              'placement': 'local_sqlite3mc',
+              'role': 'chief_accountant',
+              'actorKind': 'human',
+              'policyEpoch': 7,
+              'action': 'read_by_key',
+              'attemptKey': 'intent_z153_001',
+              'receiptId': receiptId,
+              'result': resultStr,
+              'effects': effectsCount,
+              'idempotencyReplayed': replayed,
+              'cancelAllowed': false,
+              'retryAllowed': false,
+              'notes': 'recordedClient=1.0.0;commandKey=ledger.month_close.run',
             }),
           );
         } else {
@@ -512,6 +636,75 @@ void main() {
         finding: ok.rows.single,
       );
       expect(missing, isNull);
+      expect(reportQueries.last['viewKey'], 'reports.osv');
+
+      // Account ULID target queries reports.account_osv and extracts closingDr - closingCr (34050).
+      const accUlid = 'acc_01J00000000000000000000081';
+      final ulidFinding = McFindingItem.fromBackendJson(
+        _v2Finding(
+          orgId: _orgA,
+          sourceCode: 'MC-01',
+          displayCode: 'MC-02',
+          objectKind: 'account',
+          objectId: accUlid,
+          message: 'account balance check',
+        ),
+        expectedOrgId: _orgA,
+        expectedBookCode: 'RSBU',
+        expectedPeriod: _period,
+      );
+      reportMode = 'account_ulid';
+      final accDetail = await src.loadDrilldown(
+        orgId: _orgA,
+        bookCode: 'RSBU',
+        postingPeriod: _period,
+        finding: ulidFinding,
+      );
+      expect(accDetail, isNotNull);
+      expect(reportQueries.last['viewKey'], 'reports.account_osv');
+      expect((reportQueries.last['filters'] as Map)['accountId'], accUlid);
+      expect(accDetail!.amountMinor, '34050');
+      expect(accDetail.currency, 'RUB');
+
+      // Period reconciliation (MC-12) queries reports.osv (never invalid reports.reconciliation)
+      // and computes net closing balance closingDr - closingCr using BigInt (1000 - 2250 = -1250).
+      final mc12Finding = McFindingItem.fromBackendJson(
+        _v2Finding(
+          orgId: _orgA,
+          sourceCode: 'MC-12',
+          displayCode: 'MC-01',
+          objectKind: 'period',
+          objectId: _period,
+          message: 'period imbalance',
+          route: 'ledger.period.reconciliation',
+        ),
+        expectedOrgId: _orgA,
+        expectedBookCode: 'RSBU',
+        expectedPeriod: _period,
+      );
+      reportMode = 'period_osv';
+      final periodDetail = await src.loadDrilldown(
+        orgId: _orgA,
+        bookCode: 'RSBU',
+        postingPeriod: _period,
+        finding: mc12Finding,
+      );
+      expect(periodDetail, isNotNull);
+      expect(reportQueries.last['viewKey'], 'reports.osv');
+      final mc12Filters = reportQueries.last['filters'] as Map<String, Object?>;
+      expect(mc12Filters.keys.toSet(), {'bookCode', 'currency', 'period'});
+      expect(periodDetail!.amountMinor, '-1250');
+      expect(periodDetail.accountCode, 'acc_01J00000000000000000000051');
+
+      // Period reconciliation returns null if server only returns rows from a different period.
+      reportMode = 'wrong_period';
+      final wrongPeriod = await src.loadDrilldown(
+        orgId: _orgA,
+        bookCode: 'RSBU',
+        postingPeriod: _period,
+        finding: mc12Finding,
+      );
+      expect(wrongPeriod, isNull);
 
       // PDF and XLSX magic-byte verification + 403 revocation produces no partial file.
       final pdfOk = await src.exportReport(
@@ -538,10 +731,43 @@ void main() {
       expect(xlsxRevoked.complete, isFalse);
       expect(xlsxRevoked.errorCode, 'aifina.auth.permission_denied');
 
-      // Reconcile pending run reads action result without posting a close command.
-      final rec = await src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001');
-      expect(rec.status, 'REJECTED_BY_OPERATOR');
-      expect(rec.sendCount, 1);
+      // Reconcile pending run reads flat B38 financial-action-result.v1 without posting a close command.
+      actionResultMode = 'rejected_no_effect';
+      final rejected = await src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001');
+      expect(rejected.status, 'rejected_no_effect');
+      expect(rejected.errorCode, 'aifina.ledger.rejected_no_effect');
+      expect(rejected.note, contains('commandKey=ledger.month_close.run'));
+      expect(rejected.note, contains('effects=0'));
+      expect(rejected.recheckRequired, isTrue);
+      expect(rejected.sendCount, 1);
+
+      actionResultMode = 'accepted';
+      final accepted = await src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001');
+      expect(accepted.status, 'accepted');
+      expect(accepted.errorCode, isEmpty);
+      expect(accepted.note, contains('effects=1'));
+      expect(accepted.recheckRequired, isFalse);
+
+      actionResultMode = 'accepted_no_effect';
+      final acceptedZero = await src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001');
+      expect(acceptedZero.recheckRequired, isTrue);
+
+      actionResultMode = 'unknown_outcome';
+      final unknown = await src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001');
+      expect(unknown.status, 'unknown_outcome');
+      expect(unknown.errorCode, 'aifina.ledger.unknown_outcome');
+      expect(unknown.recheckRequired, isTrue);
+
+      actionResultMode = 'queued';
+      final queued = await src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001');
+      expect(queued.status, 'queued');
+      expect(queued.recheckRequired, isTrue);
+
+      actionResultMode = 'foreign_org';
+      await expectLater(
+        src.reconcilePendingRun(orgId: _orgA, intentKey: 'intent_z153_001'),
+        throwsA(isA<ProblemDetails>().having((e) => e.status, 'status', 403)),
+      );
       expect(runPostCount, 0);
     },
   );

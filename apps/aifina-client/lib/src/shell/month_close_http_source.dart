@@ -66,6 +66,8 @@ String _bookTitleFor(String bookCode) => switch (bookCode.toUpperCase()) {
   _ => bookCode,
 };
 
+final RegExp _kAccountUlidRe = RegExp(r'^acc_[0-7][0-9A-HJKMNP-TV-Z]{25}$');
+
 ({String minor, String currency}) _extractMoney(Object? raw, String fallbackCurrency) {
   if (raw is Map<Object?, Object?>) {
     final minor = raw['minor'];
@@ -81,6 +83,48 @@ String _bookTitleFor(String bookCode) => switch (bookCode.toUpperCase()) {
     return (minor: raw, currency: fallbackCurrency);
   }
   return (minor: '', currency: fallbackCurrency);
+}
+
+/// Extracts net closing balance (`closingDr - closingCr`) using exact integer [BigInt] math
+/// from live `statement.rs` report rows, falling back to single-field shapes when absent.
+({String minor, String currency}) _extractClosingBalance(
+  Map<String, Object?> row,
+  String fallbackCurrency,
+) {
+  if (row.containsKey('closingDr') || row.containsKey('closingCr')) {
+    final dr = _extractMoney(row['closingDr'], fallbackCurrency);
+    final cr = _extractMoney(row['closingCr'], fallbackCurrency);
+    final hasDr = dr.minor.isNotEmpty;
+    final hasCr = cr.minor.isNotEmpty;
+    if (hasDr && hasCr && dr.currency != cr.currency) {
+      return (minor: '', currency: fallbackCurrency);
+    }
+    final drVal = hasDr ? BigInt.tryParse(dr.minor) : BigInt.zero;
+    final crVal = hasCr ? BigInt.tryParse(cr.minor) : BigInt.zero;
+    if (drVal == null || crVal == null) {
+      return (minor: '', currency: fallbackCurrency);
+    }
+    final resolvedCurrency = hasDr ? dr.currency : (hasCr ? cr.currency : fallbackCurrency);
+    return (minor: (drVal - crVal).toString(), currency: resolvedCurrency);
+  }
+  return _extractMoney(
+    row['closingBalance'] ?? row['balance'] ?? row['amount'],
+    fallbackCurrency,
+  );
+}
+
+bool _rowMatchesPeriod(Map<String, Object?> row, ({String start, String end}) range) {
+  final period = row['period'];
+  if (period is Map) {
+    return period['start']?.toString() == range.start && period['end']?.toString() == range.end;
+  }
+  return false;
+}
+
+bool _hasNonZeroBalance(Map<String, Object?> row, String fallbackCurrency) {
+  final bal = _extractClosingBalance(row, fallbackCurrency);
+  final parsed = BigInt.tryParse(bal.minor);
+  return parsed != null && parsed != BigInt.zero;
 }
 
 bool _hasValidMagic(String format, List<int> bytes) {
@@ -227,16 +271,20 @@ final class HttpMonthCloseReadinessDataSource implements MonthCloseReadinessData
         : (finding.findingRef?.origin.objectId.isNotEmpty == true
               ? finding.findingRef!.origin.objectId
               : finding.objectRef);
-    final viewKey = switch (route) {
-      'ledger.period.reconciliation' => 'reports.reconciliation',
-      'ledger.account.entries' => 'reports.account_osv',
-      _ => 'reports.osv',
-    };
+    final isPeriodReconciliation = route == 'ledger.period.reconciliation';
+    final hasExplicitCandidate = selectedCandidateId != null && selectedCandidateId.isNotEmpty;
+    // `reports.reconciliation` in statement.rs is counterparty settlement reconciliation requiring
+    // partyId, contractId, and roles; period reconciliation uses `reports.osv`. For account OSV,
+    // `reports.account_osv` requires a valid prefixed `AccountId` ULID in filters.
+    final viewKey =
+        (route == 'ledger.account.entries' && _kAccountUlidRe.hasMatch(targetId))
+            ? 'reports.account_osv'
+            : 'reports.osv';
     final filters = <String, Object?>{
       'bookCode': bookCode,
       'currency': currency,
       'period': <String, String>{'start': range.start, 'end': range.end},
-      if (viewKey == 'reports.account_osv' && targetId.isNotEmpty) 'accountId': targetId,
+      if (viewKey == 'reports.account_osv') 'accountId': targetId,
     };
     final raw = await _api.request(
       'reports/query',
@@ -257,27 +305,52 @@ final class HttpMonthCloseReadinessDataSource implements MonthCloseReadinessData
     }
     Map<String, Object?>? matched;
     int? matchedIndex;
+    Map<String, Object?>? firstPeriodRow;
+    int? firstPeriodIndex;
     for (var i = 0; i < rawRows.length; i++) {
       final entry = rawRows[i];
       if (entry is! Map) continue;
       final row = Map<String, Object?>.from(entry);
       final id = (row['id'] ?? row['accountId'] ?? row['documentId'] ?? row['docId'] ?? '')
           .toString();
-      if (targetId.isEmpty || id == targetId || row['accountCode']?.toString() == targetId) {
+      if (hasExplicitCandidate) {
+        if (id == targetId || row['accountCode']?.toString() == targetId) {
+          matched = row;
+          matchedIndex = i + 1;
+          break;
+        }
+      } else if (isPeriodReconciliation) {
+        if (targetId.isNotEmpty && id == targetId) {
+          matched = row;
+          matchedIndex = i + 1;
+          break;
+        }
+        if (_rowMatchesPeriod(row, range)) {
+          firstPeriodRow ??= row;
+          firstPeriodIndex ??= i + 1;
+          final hasWarning = row['warning'] is String && (row['warning'] as String).isNotEmpty;
+          if (hasWarning || _hasNonZeroBalance(row, currency)) {
+            matched = row;
+            matchedIndex = i + 1;
+            break;
+          }
+        }
+      } else if (targetId.isEmpty || id == targetId || row['accountCode']?.toString() == targetId) {
         matched = row;
         matchedIndex = i + 1;
         break;
       }
+    }
+    if (matched == null && !hasExplicitCandidate && isPeriodReconciliation) {
+      matched = firstPeriodRow;
+      matchedIndex = firstPeriodIndex;
     }
     if (matched == null) {
       // Never auto-substitute a different object when the requested target disappeared.
       return null;
     }
     final totalRows = data['totalRows'] is int ? data['totalRows'] as int : rawRows.length;
-    final money = _extractMoney(
-      matched['closingBalance'] ?? matched['balance'] ?? matched['amount'],
-      currency,
-    );
+    final money = _extractClosingBalance(matched, currency);
     final rawCandidates = <McCandidateItem>[];
     final rowDocId = (matched['documentId'] ?? matched['docId'] ?? '').toString();
     final rowAcct = (matched['accountCode'] ?? matched['accountId'] ?? targetId).toString();
@@ -368,16 +441,32 @@ final class HttpMonthCloseReadinessDataSource implements MonthCloseReadinessData
     if (orgId.isNotEmpty && respOrg is String && respOrg.isNotEmpty && respOrg != orgId) {
       throw _orgMismatch('Action result belongs to a different organization.');
     }
-    final status = (data['status'] ?? data['outcome'] ?? 'UNKNOWN').toString();
-    final errCode = (data['errorCode'] ?? data['problemCode'] ?? '').toString();
-    final note = (data['detail'] ?? data['message'] ?? '').toString();
+    final rawResult = data['result'];
+    final status = rawResult is String && rawResult.isNotEmpty
+        ? rawResult
+        : (data['status'] ?? data['outcome'] ?? 'unknown_outcome').toString();
+    final normalized = status.toLowerCase();
+    final effects = data['effects'] is int ? data['effects'] as int : null;
+    final explicitErr = (data['errorCode'] ?? data['problemCode'] ?? '').toString();
+    final errCode = explicitErr.isNotEmpty
+        ? explicitErr
+        : switch (normalized) {
+            'rejected_no_effect' => 'aifina.ledger.rejected_no_effect',
+            'unknown_outcome' => 'aifina.ledger.unknown_outcome',
+            _ => '',
+          };
+    final rawNote = (data['notes'] ?? data['detail'] ?? data['message'] ?? '').toString();
+    final note = effects == null
+        ? rawNote
+        : (rawNote.isNotEmpty ? '$rawNote (effects=$effects)' : 'effects=$effects');
+    final confirmedAccepted = normalized == 'accepted' && (effects == null || effects >= 1);
     return McPendingRunOutcome(
       intentKey: intentKey,
       status: status,
       errorCode: errCode,
       note: note,
       sendCount: 1,
-      recheckRequired: status != 'SUCCEEDED',
+      recheckRequired: !confirmedAccepted,
     );
   }
 }
