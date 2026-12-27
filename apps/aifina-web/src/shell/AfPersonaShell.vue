@@ -260,6 +260,21 @@ import {
   type HrPayrollRunsStatus,
 } from './hrPayrollRuns';
 import {
+  CFO_MGMT_PNL_EXPORT_DENIED_MESSAGE,
+  CFO_MGMT_PNL_FORBIDDEN_MESSAGE,
+  CFO_MGMT_PNL_MISSING_TARGET_MESSAGE,
+  CFO_MGMT_PNL_REVOKED_MESSAGE,
+  CFO_MGMT_PNL_ROUTE_REVOKED_MESSAGE,
+  CfoMgmtPnlPanel,
+  isValidPnlPeriod,
+  mergePnlArticles,
+  readCfoMgmtPnlRoute,
+  writeCfoMgmtPnlRoute,
+  type CfoMgmtPnlArticleRow,
+  type CfoMgmtPnlPanelMode,
+  type CfoMgmtPnlStatus,
+} from './cfoMgmtPnl';
+import {
   MONTH_CLOSE_EXPORT_REVOKED_MESSAGE,
   MONTH_CLOSE_FORBIDDEN_MESSAGE,
   MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
@@ -2928,6 +2943,249 @@ function openHrOrderFromPayrollBasis(orderId:string,period:string){
   setHrFocusTarget('detail_close');
   void loadHrOrders({requestedOrderId:orderId,preservePanel:hasPendingHrDraft()});
 }
+const cfoPnlStatus=ref<CfoMgmtPnlStatus>('idle');
+const cfoPnlPeriod=ref('2026-12');
+const cfoPnlSelectedDir=ref('');
+const cfoPnlAllowedDirs=shallowRef<string[]>([]);
+const cfoPnlRestrictedScope=ref(false);
+const cfoPnlCanReadMgmt=ref(false);
+const cfoPnlRevenueMinor=ref<string|null>(null);
+const cfoPnlGrandTotalMinor=ref<string|null>(null);
+const cfoPnlExportRef=ref<string|null>(null);
+const cfoPnlExportMsg=ref('');
+const cfoPnlItems=shallowRef<CfoMgmtPnlArticleRow[]>([]);
+const cfoPnlSelectedArticle=shallowRef<CfoMgmtPnlArticleRow|null>(null);
+const cfoPnlPanelMode=ref<CfoMgmtPnlPanelMode>('none');
+const cfoPnlResponsible=ref('');
+const cfoPnlComplete=ref(false);
+const cfoPnlNextCursor=ref<string|null>(null);
+const cfoPnlSnapshotLabel=ref('');
+const cfoPnlError=ref('');
+const cfoPnlSupportRef=ref('');
+const cfoPnlNotice=ref('');
+const cfoPnlFocusTarget=ref('');
+const cfoPnlLastOpenerId=ref('');
+let cfoPnlReqSeq=0;
+let cfoPnlAbort:AbortController|null=null;
+function setCfoPnlFocusTarget(target:string){
+  cfoPnlFocusTarget.value='';
+  void nextTick(()=>{
+    cfoPnlFocusTarget.value=target;
+  });
+}
+function resetCfoMgmtPnlState(clearUrl=false){
+  cfoPnlAbort?.abort();
+  cfoPnlAbort=null;
+  cfoPnlReqSeq++;
+  cfoPnlStatus.value='idle';
+  cfoPnlSelectedDir.value='';
+  cfoPnlAllowedDirs.value=[];
+  cfoPnlRestrictedScope.value=false;
+  cfoPnlCanReadMgmt.value=false;
+  cfoPnlRevenueMinor.value=null;
+  cfoPnlGrandTotalMinor.value=null;
+  cfoPnlExportRef.value=null;
+  cfoPnlExportMsg.value='';
+  cfoPnlItems.value=[];
+  cfoPnlSelectedArticle.value=null;
+  cfoPnlPanelMode.value='none';
+  cfoPnlResponsible.value='';
+  cfoPnlComplete.value=false;
+  cfoPnlNextCursor.value=null;
+  cfoPnlSnapshotLabel.value='';
+  cfoPnlError.value='';
+  cfoPnlSupportRef.value='';
+  cfoPnlNotice.value='';
+  cfoPnlFocusTarget.value='';
+  cfoPnlLastOpenerId.value='';
+  if(clearUrl)writeCfoMgmtPnlRoute({section:'',period:'',directionId:'',articleId:''},'replace');
+}
+function clearCfoPnlViewDataOnly(){
+  cfoPnlAbort?.abort();
+  cfoPnlAbort=null;
+  cfoPnlReqSeq++;
+  cfoPnlItems.value=[];
+  cfoPnlSelectedArticle.value=null;
+  cfoPnlPanelMode.value='none';
+  cfoPnlRevenueMinor.value=null;
+  cfoPnlGrandTotalMinor.value=null;
+  cfoPnlExportRef.value=null;
+  cfoPnlComplete.value=false;
+  cfoPnlNextCursor.value=null;
+}
+function normalizeCfoPnlPeriod():string {
+  const fromRoute=readCfoMgmtPnlRoute().period;
+  if(fromRoute && isValidPnlPeriod(fromRoute))return fromRoute;
+  if(cfoPnlPeriod.value && isValidPnlPeriod(cfoPnlPeriod.value))return cfoPnlPeriod.value;
+  return '2026-12';
+}
+async function loadCfoMgmtPnl(opts:{cursor?:string;requestedArticleId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='cfo')return;
+  if(!active.value.navSections?.includes('mgmt_pnl'))return;
+  if(!props.api.listCfoMgmtPnl){
+    cfoPnlStatus.value='unconfigured';
+    clearCfoPnlViewDataOnly();
+    cfoPnlCanReadMgmt.value=false;
+    cfoPnlAllowedDirs.value=[];
+    cfoPnlRestrictedScope.value=false;
+    cfoPnlExportMsg.value='';
+    cfoPnlError.value='';
+    cfoPnlSupportRef.value='';
+    cfoPnlNotice.value='';
+    return;
+  }
+  cfoPnlAbort?.abort();
+  const controller=new AbortController();
+  cfoPnlAbort=controller;
+  const reqSeq=++cfoPnlReqSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const period=normalizeCfoPnlPeriod();
+  cfoPnlPeriod.value=period;
+  const dir=cfoPnlSelectedDir.value;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  cfoPnlStatus.value=isAppend?'loading_more':'loading';
+  cfoPnlError.value='';
+  cfoPnlSupportRef.value='';
+  if(!isAppend){
+    cfoPnlNotice.value='';
+    cfoPnlSelectedArticle.value=null;
+    cfoPnlPanelMode.value='none';
+  }
+  try{
+    const resp=await props.api.listCfoMgmtPnl(
+      {
+        orgId:org,
+        period,
+        ...(dir?{directionId:dir}:{}),
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:25,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==cfoPnlReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetCfoMgmtPnlState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetCfoMgmtPnlState(true);
+      lockProtectedView(CFO_MGMT_PNL_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    cfoPnlCanReadMgmt.value=resp.canReadMgmt;
+    cfoPnlResponsible.value=resp.responsible??'';
+    cfoPnlSnapshotLabel.value=resp.snapshotLabel??'';
+    if(!resp.canReadMgmt){
+      clearCfoPnlViewDataOnly();
+      cfoPnlStatus.value='forbidden';
+      cfoPnlError.value=CFO_MGMT_PNL_FORBIDDEN_MESSAGE;
+      return;
+    }
+    const hadExport=Boolean(cfoPnlExportRef.value);
+    const allowed=new Set(resp.allowedDirectionIds);
+    cfoPnlAllowedDirs.value=[...resp.allowedDirectionIds];
+    cfoPnlRestrictedScope.value=resp.restrictedScope;
+    // Narrowing scope drops grand totals, revenue, and previous export handles immediately (Z193).
+    if(resp.restrictedScope){
+      cfoPnlRevenueMinor.value=null;
+      cfoPnlGrandTotalMinor.value=null;
+      cfoPnlExportRef.value=null;
+      cfoPnlExportMsg.value=(hadExport || resp.exportRef)?CFO_MGMT_PNL_EXPORT_DENIED_MESSAGE:'';
+    } else {
+      cfoPnlRevenueMinor.value=resp.complete?(resp.revenueRubMinor??null):null;
+      cfoPnlGrandTotalMinor.value=resp.complete?(resp.grandTotalRubMinor??null):null;
+      cfoPnlExportRef.value=resp.exportRef??null;
+      cfoPnlExportMsg.value='';
+    }
+    const safeRows=resp.items.filter(r=>allowed.size===0||allowed.has(r.directionId));
+    const merged=isAppend?mergePnlArticles(cfoPnlItems.value,safeRows):[...safeRows];
+    cfoPnlItems.value=merged;
+    cfoPnlComplete.value=resp.complete;
+    cfoPnlNextCursor.value=resp.nextCursor??null;
+    const filtered=dir?merged.filter(i=>i.directionId===dir):merged;
+    cfoPnlStatus.value=filtered.length===0?'empty':'ok';
+    const wantId=opts.requestedArticleId??'';
+    if(wantId){
+      const match=merged.find(i=>i.articleId===wantId && (!dir || i.directionId===dir));
+      if(match){
+        cfoPnlSelectedArticle.value=match;
+        cfoPnlLastOpenerId.value=match.articleId;
+        cfoPnlPanelMode.value='detail';
+        setCfoPnlFocusTarget('detail_close');
+      } else if(resp.complete){
+        cfoPnlSelectedArticle.value=null;
+        cfoPnlPanelMode.value='none';
+        cfoPnlNotice.value=CFO_MGMT_PNL_MISSING_TARGET_MESSAGE;
+        writeCfoMgmtPnlRoute({articleId:''},'replace');
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==cfoPnlReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    clearCfoPnlViewDataOnly();
+    cfoPnlSupportRef.value=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      cfoPnlCanReadMgmt.value=false;
+      cfoPnlStatus.value='forbidden';
+      cfoPnlError.value=CFO_MGMT_PNL_FORBIDDEN_MESSAGE;
+    } else {
+      cfoPnlStatus.value='error';
+      cfoPnlError.value='Не удалось загрузить управленческий отчёт.';
+    }
+  }
+}
+function selectCfoPnlPeriodAndDir(period:string,dirId:string){
+  cfoPnlPeriod.value=period;
+  cfoPnlSelectedDir.value=dirId;
+  writeCfoMgmtPnlRoute({section:'mgmt_pnl',period,directionId:dirId,articleId:''},'push');
+  void loadCfoMgmtPnl();
+}
+function resetCfoPnlFilterAndReload(){
+  cfoPnlSelectedDir.value='';
+  cfoPnlNotice.value='';
+  writeCfoMgmtPnlRoute({section:'mgmt_pnl',period:cfoPnlPeriod.value,directionId:'',articleId:''},'replace');
+  void loadCfoMgmtPnl();
+}
+function openCfoPnlArticle(articleId:string){
+  const row=cfoPnlItems.value.find(i=>i.articleId===articleId);
+  if(!row||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  cfoPnlSelectedArticle.value=row;
+  cfoPnlLastOpenerId.value=row.articleId;
+  cfoPnlPanelMode.value='detail';
+  cfoPnlNotice.value='';
+  writeCfoMgmtPnlRoute({section:'mgmt_pnl',period:cfoPnlPeriod.value,directionId:cfoPnlSelectedDir.value||row.directionId,articleId:row.articleId},'push');
+  setCfoPnlFocusTarget('detail_close');
+}
+function closeCfoPnlDetail(){
+  const backId=cfoPnlLastOpenerId.value;
+  cfoPnlSelectedArticle.value=null;
+  cfoPnlPanelMode.value='none';
+  writeCfoMgmtPnlRoute({section:'mgmt_pnl',articleId:''},'replace');
+  setCfoPnlFocusTarget(backId?`row:${backId}`:'open_article');
+}
+async function requestCfoPnlExport(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='cfo')return;
+  if(cfoPnlRestrictedScope.value || !cfoPnlExportRef.value){
+    cfoPnlExportMsg.value=CFO_MGMT_PNL_EXPORT_DENIED_MESSAGE;
+    return;
+  }
+  if(!props.api.requestCfoMgmtPnlExport)return;
+  try{
+    await props.api.requestCfoMgmtPnlExport({orgId:activeOrg.value,exportRef:cfoPnlExportRef.value});
+    cfoPnlExportMsg.value='Выгрузка готова.';
+  }catch(e){
+    if(isAuthFailure(e)){
+      cfoPnlExportRef.value=null;
+      cfoPnlExportMsg.value=CFO_MGMT_PNL_EXPORT_DENIED_MESSAGE;
+    } else {
+      cfoPnlExportMsg.value='Не удалось получить выгрузку.';
+    }
+  }
+}
 const wmsSellerStatus=ref<SellerReportStatus>('idle');
 const wmsCabinetId=ref('');
 const wmsAllowedCabinets=shallowRef<{id:string;label:string}[]>([]);
@@ -3739,6 +3997,7 @@ function lockProtectedView(
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
     resetHrPayrollRunsState(true);
+    resetCfoMgmtPnlState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
     partiesSection.reset(true);
@@ -7314,6 +7573,23 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       writeWarehouseStockRoute({section:section.value,lotId:''},'replace');
     }
   }
+  if(active.value?.role==='cfo'){
+    const pRoute=readCfoMgmtPnlRoute();
+    const allowed=active.value.navSections??[];
+    if(pRoute.section==='mgmt_pnl' && !allowed.includes('mgmt_pnl')){
+      resetCfoMgmtPnlState(false);
+      const fallback=allowed.includes('treasury')?'treasury':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=CFO_MGMT_PNL_ROUTE_REVOKED_MESSAGE;
+      writeCfoMgmtPnlRoute({section:fallback,period:'',directionId:'',articleId:''},'replace');
+    } else if(pRoute.section==='mgmt_pnl' && allowed.includes('mgmt_pnl')){
+      section.value='mgmt_pnl';
+      if(pRoute.period)cfoPnlPeriod.value=pRoute.period;
+      cfoPnlSelectedDir.value=pRoute.directionId;
+      setCfoPnlFocusTarget(pRoute.articleId?'detail_close':'heading');
+      void loadCfoMgmtPnl({requestedArticleId:pRoute.articleId});
+    }
+  }
   if(active.value?.role==='hr_payroll'){
     const hRoute=readHrOrdersRoute();
     const tsRoute=readHrTimesheetsRoute();
@@ -8627,6 +8903,7 @@ function reset(clearOrgState=false) {
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
     resetHrPayrollRunsState(true);
+    resetCfoMgmtPnlState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
     partiesSection.reset(true);
@@ -8976,6 +9253,23 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
+      }
+    }
+    if(d.role==='cfo'){
+      const pRoute=readCfoMgmtPnlRoute();
+      const allowed=d.navSections??[];
+      if(pRoute.section==='mgmt_pnl' && !allowed.includes('mgmt_pnl')){
+        resetCfoMgmtPnlState(false);
+        const fallback=allowed.includes('treasury')?'treasury':(allowed[0]??'');
+        section.value=fallback;
+        routeNotice.value=CFO_MGMT_PNL_ROUTE_REVOKED_MESSAGE;
+        writeCfoMgmtPnlRoute({section:fallback,period:'',directionId:'',articleId:''},'replace');
+      } else if(pRoute.section==='mgmt_pnl' && allowed.includes('mgmt_pnl')){
+        section.value='mgmt_pnl';
+        if(pRoute.period)cfoPnlPeriod.value=pRoute.period;
+        cfoPnlSelectedDir.value=pRoute.directionId;
+        setCfoPnlFocusTarget(pRoute.articleId?'detail_close':'heading');
+        void loadCfoMgmtPnl({requestedArticleId:pRoute.articleId});
       }
     }
     if(d.role==='hr_payroll'){
@@ -10769,6 +11063,21 @@ function navigate(name:string) {
     void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
     return;
   }
+  if(name==='mgmt_pnl' && active.value?.role==='cfo'){
+    if(!active.value.navSections?.includes('mgmt_pnl')){
+      routeNotice.value=CFO_MGMT_PNL_ROUTE_REVOKED_MESSAGE;
+      return;
+    }
+    writeCfoMgmtPnlRoute({
+      section:'mgmt_pnl',
+      period:cfoPnlPeriod.value,
+      ...(cfoPnlSelectedDir.value?{directionId:cfoPnlSelectedDir.value}:{}),
+      articleId:'',
+    },'push');
+    setCfoPnlFocusTarget('heading');
+    void loadCfoMgmtPnl();
+    return;
+  }
   if(name==='what_if' && active.value?.navSections?.includes('what_if')){
     planFactCtrl.setScope({...buildPlanFactScope(),canRead:true,canPublish:false});
     whatIfCtrl.setScope(buildWhatIfScope());
@@ -11734,6 +12043,39 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-choose-cabinet="()=>void loadSellerReports({resetSelected:false})"
           :on-reload="()=>void loadSellerReports({resetSelected:false})"
           :on-close-report="closeSellerReport"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
+        <CfoMgmtPnlPanel
+          v-else-if="page && active?.role==='cfo' && section==='mgmt_pnl'"
+          :status="cfoPnlStatus"
+          :period="cfoPnlPeriod"
+          :selected-direction-id="cfoPnlSelectedDir"
+          :allowed-direction-ids="cfoPnlAllowedDirs"
+          :restricted-scope="cfoPnlRestrictedScope"
+          :can-read-mgmt="cfoPnlCanReadMgmt"
+          :revenue-rub-minor="cfoPnlRevenueMinor"
+          :grand-total-rub-minor="cfoPnlGrandTotalMinor"
+          :export-ref="cfoPnlExportRef"
+          :export-status-message="cfoPnlExportMsg"
+          :items="cfoPnlItems"
+          :selected-article="cfoPnlSelectedArticle"
+          :panel-mode="cfoPnlPanelMode"
+          :responsible="cfoPnlResponsible"
+          :complete="cfoPnlComplete"
+          :next-cursor="cfoPnlNextCursor"
+          :snapshot-label="cfoPnlSnapshotLabel"
+          :error="cfoPnlError"
+          :support-ref="cfoPnlSupportRef"
+          :notice="cfoPnlNotice"
+          :focus-target="cfoPnlFocusTarget"
+          :on-select-period-and-direction="selectCfoPnlPeriodAndDir"
+          :on-reset-filter-and-reload="resetCfoPnlFilterAndReload"
+          :on-open-article="openCfoPnlArticle"
+          :on-close-detail="closeCfoPnlDetail"
+          :on-request-export="()=>void requestCfoPnlExport()"
+          :on-select-empty-step="()=>setCfoPnlFocusTarget('period_picker')"
+          :on-load-more="()=>cfoPnlNextCursor && void loadCfoMgmtPnl({cursor:cfoPnlNextCursor})"
+          :on-reload="()=>void loadCfoMgmtPnl()"
           :on-open-help="()=>{helpOpen=true;}"
         />
         <HrPayrollRunsPanel

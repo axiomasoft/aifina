@@ -112,6 +112,13 @@ import type {
   HrPayrollRunsListRequest,
   HrPayrollRunsListResponse,
 } from './hrPayrollRuns';
+import type {
+  CfoMgmtPnlArticleRow,
+  CfoMgmtPnlExportRequest,
+  CfoMgmtPnlListRequest,
+  CfoMgmtPnlOpenArticleRequest,
+  CfoMgmtPnlResponse,
+} from './cfoMgmtPnl';
 import {
   MONTH_CLOSE_CLIENT_VERSION,
   parseMonthCloseConsentDraft,
@@ -331,6 +338,9 @@ export interface PersonaTransport {
   listHrPayrollRuns?(req:HrPayrollRunsListRequest,signal?:AbortSignal):Promise<HrPayrollRunsListResponse>;
   previewHrPayrollRun?(req:HrPayrollPreviewRequest,signal?:AbortSignal):Promise<HrPayrollPreviewResult>;
   rereadHrPayrollPreview?(req:HrPayrollPreviewRereadRequest,signal?:AbortSignal):Promise<HrPayrollPreviewResult|null>;
+  listCfoMgmtPnl?(req:CfoMgmtPnlListRequest,signal?:AbortSignal):Promise<CfoMgmtPnlResponse>;
+  openCfoMgmtPnlArticle?(req:CfoMgmtPnlOpenArticleRequest,signal?:AbortSignal):Promise<CfoMgmtPnlArticleRow>;
+  requestCfoMgmtPnlExport?(req:CfoMgmtPnlExportRequest,signal?:AbortSignal):Promise<void>;
 }
 export {HttpProblem as PersonaProblem} from '../transport/http';
 
