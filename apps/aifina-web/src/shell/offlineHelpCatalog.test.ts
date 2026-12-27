@@ -216,4 +216,220 @@ describe('AfPersonaShell contextual offline help DOM (L81b / Z246)', () => {
     expect(card?.querySelector('[data-af-help-command]')).toBeNull();
     app.unmount();
   });
+
+  it('wires confirmed line 2 warehouse error to field_error help, focuses line 2 warehouse select, and renders all 8 chief sections', async () => {
+    const chiefSections = [
+      'ledger',
+      'primary_docs',
+      'edo',
+      'bank_statements',
+      'taxes',
+      'assets_stock',
+      'close',
+      'reports',
+    ];
+    let postCalls = 0;
+    const api: PersonaTransport = {
+      shell: async (): Promise<Navigation> => ({
+        orgId: 'org_a',
+        orgTitle: 'Фирма А',
+        actorId: 'usr_chief',
+        permissionsVersion: 'p7',
+        serverTimeSecs: 1_766_000_000,
+        validToSecs: 1_766_003_600,
+        active: { role: 'chief_accountant', title: 'Главбух', screenKey: 'studio.chief_workbench', navSections: chiefSections },
+        destinations: [{ role: 'chief_accountant', title: 'Главбух', screenKey: 'studio.chief_workbench', navSections: chiefSections }],
+      }),
+      activate: async () => undefined,
+      screen: async (): Promise<Page> => ({
+        orgId: 'org_a',
+        actorId: 'usr_chief',
+        role: 'chief_accountant',
+        permissionsVersion: 'p7',
+        dimensions: [
+          { warehouse: 'wh_1', variant: 'sku_1' },
+          { warehouse: 'wh_2', variant: 'sku_2' },
+        ],
+        drafts: [{
+          id: 'doc_wh2',
+          orgId: 'org_a',
+          cmdId: 'cmd_01J00000000000000000000101',
+          revision: 1,
+          idempotencyKey: 'idem_wh2_1',
+          date: '2026-12-01',
+          number: '101',
+          ocrBoxes: [],
+          lines: [
+            { id: 'line_1', lineNo: 1, amount: { minor: '10000', currency: 'RUB' } },
+            { id: 'line_2', lineNo: 2, amount: { minor: '24050', currency: 'RUB' } },
+          ],
+          resources: {
+            line_1: { scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_1' },
+          },
+        }],
+        screen: structuredClone(fixture.chiefAccountant) as unknown as Page['screen'],
+      }),
+      search: async () => [],
+      post: async () => {
+        postCalls++;
+        throw await PersonaProblem.from(
+          new Response(
+            JSON.stringify({
+              code: 'aifina.validation.missing_warehouse',
+              status: 422,
+              retryable: false,
+              violations: [{ field: '/resources/line_2', code: 'required', message: 'Не указан склад для второй строки' }],
+            }),
+            {
+              status: 422,
+              headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req_wh2_422' },
+            },
+          ),
+        );
+      },
+    };
+
+    const app = createApp({ render: () => h(AfPersonaShell, { api, orgId: 'org_a', orgTitle: 'Фирма А' }) });
+    app.mount(host);
+    await flush();
+
+    // L85-02 regression guard: chief_accountant must see all 8 rail sections including 8th 'reports'.
+    const sectionButtons = [...host.querySelectorAll('[data-af-section]')].map((el) => el.getAttribute('data-af-section'));
+    expect(sectionButtons).toEqual(chiefSections);
+    expect(host.querySelector('[data-af-section="reports"]')).not.toBeNull();
+
+    // Trigger confirmed 422 missing warehouse error on second line.
+    const postBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Post document');
+    expect(postBtn).toBeTruthy();
+    postBtn!.click();
+    await flush(8);
+    expect(postCalls).toBe(1);
+
+    // Open contextual offline help and confirm field_error card for lines[1].warehouseId.
+    host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+    await flush(4);
+    const card = host.querySelector('[data-af-contextual-help="field_error.chief_accountant.line2_warehouse"]');
+    expect(card).not.toBeNull();
+    expect(card?.querySelector('[data-af-help-text]')?.textContent).toContain('второй строки');
+
+    const cmdBtn = card?.querySelector<HTMLButtonElement>('[data-af-help-command]');
+    expect(cmdBtn).not.toBeNull();
+    cmdBtn!.click();
+    await flush(6);
+
+    // Focus must move to line_2 warehouse select and help panel closes.
+    expect(host.querySelector('[data-af-local-help]')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-af-dim-select')).toBe('line_2');
+    app.unmount();
+  });
+
+  it('opens read-only correction.preview comparison via help command with 0 extra posts and hides it on 403', async () => {
+    let postCalls = 0;
+    let denyScreen = false;
+    const api: PersonaTransport = {
+      shell: async (): Promise<Navigation> => ({
+        orgId: 'org_a',
+        orgTitle: 'Фирма А',
+        actorId: 'usr_chief',
+        permissionsVersion: 'p7',
+        serverTimeSecs: 1_766_000_000,
+        validToSecs: 1_766_003_600,
+        active: { role: 'chief_accountant', title: 'Главбух', screenKey: 'studio.chief_workbench', navSections: ['primary_docs', 'ledger'] },
+        destinations: [{ role: 'chief_accountant', title: 'Главбух', screenKey: 'studio.chief_workbench', navSections: ['primary_docs', 'ledger'] }],
+      }),
+      activate: async () => undefined,
+      screen: async (): Promise<Page> => {
+        if (denyScreen) {
+          throw await PersonaProblem.from(
+            new Response(JSON.stringify({ code: 'aifina.authz.forbidden' }), {
+              status: 403,
+              headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req_403_help' },
+            }),
+          );
+        }
+        return {
+          orgId: 'org_a',
+          actorId: 'usr_chief',
+          role: 'chief_accountant',
+          permissionsVersion: 'p7',
+          drafts: [{
+            id: 'doc_184_ok',
+            orgId: 'org_a',
+            cmdId: 'cmd_01J00000000000000000000184',
+            revision: 1,
+            idempotencyKey: 'idem_184_ok',
+            date: '2026-12-01',
+            number: '184',
+            ocrBoxes: [],
+            lines: [{ id: 'line_1', lineNo: 1, amount: { minor: '34050', currency: 'RUB' } }],
+            resources: {
+              line_1: { scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_1' },
+            },
+          }],
+          screen: structuredClone(fixture.chiefAccountant) as unknown as Page['screen'],
+        };
+      },
+      search: async () => [],
+      post: async (draft) => {
+        postCalls++;
+        return {
+          aggregateId: draft.id,
+          cmdReceiptId: 'cmd_01J00000000000000000000184',
+          journalEntryId: 'jrn_184',
+          orgId: 'org_a',
+        };
+      },
+    };
+
+    const app = createApp({ render: () => h(AfPersonaShell, { api, orgId: 'org_a', orgTitle: 'Фирма А' }) });
+    app.mount(host);
+    await flush();
+
+    // Post once so a journal entry is active in chief_accountant context.
+    const postBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Post document');
+    expect(postBtn).toBeTruthy();
+    postBtn!.click();
+    await flush(8);
+    expect(postCalls).toBe(1);
+
+    // Open help -> correction.preview command is shown and opens reverse comparison without writing.
+    host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+    await flush(4);
+    const card = host.querySelector('[data-af-contextual-help="ready.chief_accountant.correction_preview"]');
+    expect(card).not.toBeNull();
+    const cmdBtn = card?.querySelector<HTMLButtonElement>('[data-af-help-command]');
+    expect(cmdBtn).not.toBeNull();
+    cmdBtn!.click();
+    await flush(6);
+
+    expect(host.querySelector('aside[aria-label="reverse"]')).not.toBeNull();
+    expect(postCalls).toBe(1);
+
+    // On 403 forbidden, stale correction command must be hidden.
+    denyScreen = true;
+    const switchBtn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Workspace"] button')].find((b) => b.textContent?.includes('Главбух'));
+    if (switchBtn) {
+      switchBtn.click();
+    } else {
+      // Reload screen with same role via unmount + remount with 403 screen response.
+      app.unmount();
+      const app403 = createApp({ render: () => h(AfPersonaShell, { api, orgId: 'org_a', orgTitle: 'Фирма А' }) });
+      app403.mount(host);
+      await flush(8);
+      host.querySelector<HTMLButtonElement>('[data-af-error-help-btn]')!.click();
+      await flush(4);
+      expect(host.querySelector('[data-af-contextual-help="forbidden.any"]')).not.toBeNull();
+      expect(host.querySelector('[data-af-help-command]')).toBeNull();
+      expect(postCalls).toBe(1);
+      app403.unmount();
+      return;
+    }
+    await flush(8);
+    host.querySelector<HTMLButtonElement>('[data-af-error-help-btn]')!.click();
+    await flush(4);
+    expect(host.querySelector('[data-af-contextual-help="forbidden.any"]')).not.toBeNull();
+    expect(host.querySelector('[data-af-help-command]')).toBeNull();
+    expect(postCalls).toBe(1);
+    app.unmount();
+  });
 });

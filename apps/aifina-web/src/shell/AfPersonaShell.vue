@@ -99,9 +99,11 @@ import {
   type OfflineHelpState,
 } from './offlineHelpCatalog';
 import {
+  SUPPORT_CONTACT_FALLBACK,
   SupportCodeRecoveryController,
   buildSanitizedSupportReport,
   formatSupportClipboardText,
+  type AttemptOutcomeLookupFn,
 } from './supportCodeRecovery';
 import {
   SAVED_TARGET_DENIED_MSG,
@@ -2983,6 +2985,7 @@ function lockProtectedView(
   busy.value=Boolean(opts.awaitResume);
   snapshotOffline.value=false;
   helpOpen.value=false;
+  activeFieldError.value=null;
   roleRevokedNotice.value='';
   errorSupportRef.value='';
   errorIsAuth.value=Boolean(opts.isAuth);
@@ -3086,6 +3089,7 @@ const workbenchRef=ref<{
   hasUncertainAttempt?:()=>boolean;
   reopenUnsaved?:(focus?:boolean)=>void;
   discardUnsaved?:()=>void;
+  focusLineField?:(field:string)=>boolean;
 }|null>(null);
 const pendingRoleSwitch=shallowRef<{
   destination:Destination;
@@ -3210,32 +3214,65 @@ const errorSupportRef=ref(''),errorIsAuth=ref(false),snapshotOffline=ref(false);
 const helpOpen=ref(false),reconcilingLastAction=ref(false);
 const supportCtrl=new SupportCodeRecoveryController();
 const supportRev=ref(0);
+type WorkbenchFieldError={
+  docId:string;
+  lineId:string;
+  lineIndex:number;
+  field:string;
+  message:string;
+  confirmed:boolean;
+  orgId:string;
+  role:string;
+};
+const activeFieldError=ref<WorkbenchFieldError|null>(null);
+const scopedFieldError=computed<WorkbenchFieldError|null>(()=>{
+  const fe=activeFieldError.value;
+  if(!fe || !fe.confirmed || mismatch.value || errorIsAuth.value || protectedViewLocked.value)return null;
+  if(fe.orgId!==activeOrg.value || fe.role!==(active.value?.role??''))return null;
+  return fe;
+});
+function onWorkbenchFieldError(info:{docId:string;lineId:string;lineIndex:number;field:string;message:string;confirmed:boolean}|null){
+  if(!info){
+    activeFieldError.value=null;
+    return;
+  }
+  activeFieldError.value={
+    ...info,
+    orgId:activeOrg.value,
+    role:active.value?.role??'',
+  };
+}
 const helpContextState=computed<OfflineHelpState>(()=>{
   if(errorIsAuth.value)return 'forbidden';
   if(lastAction.value?.status==='uncertain' || currentSaveAttempt.value?.status==='uncertain')return 'unknown_outcome';
   if(!page.value || !active.value)return 'pre_menu';
+  if(scopedFieldError.value)return 'field_error';
+  if(active.value.role==='chief_accountant' && entry.value){
+    return 'ready';
+  }
   if(active.value.role==='owner' && (ownerActiveKey.value==='cash' || section.value==='statements' || section.value==='bank_statements')){
     return 'empty';
   }
   if(page.value.queueEmptyConfirmed || (Array.isArray(page.value.drafts) && page.value.drafts.length===0 && !page.value.nextCursor)){
     return 'empty';
   }
-  if(active.value.role==='chief_accountant' && entry.value){
-    return 'ready';
-  }
   return 'generic';
 });
 const contextualHelp=computed<OfflineHelpResolution>(()=>{
   const state=helpContextState.value;
+  const fe=scopedFieldError.value;
   const screenId=state==='pre_menu'
     ? 'app.launch_gate'
-    : (state==='ready' && active.value?.role==='chief_accountant' ? 'studio.journal' : (active.value?.screenKey??'*'));
+    : (state==='field_error' && fe
+      ? (active.value?.screenKey??'studio.chief_workbench')
+      : (state==='ready' && active.value?.role==='chief_accountant' ? 'studio.journal' : (active.value?.screenKey??'*')));
   const role=state==='pre_menu'?'*':(active.value?.role??'*');
   return resolveOfflineHelp({
     screenId,
     role,
     state,
-    confirmedFailure:Boolean(error.value && !errorIsAuth.value && state==='field_error'),
+    field:state==='field_error' && fe ? fe.field : null,
+    confirmedFailure:state==='field_error' && Boolean(fe?.confirmed),
   });
 });
 const supportDraft=computed(()=>{
@@ -3276,6 +3313,16 @@ async function copySupportCode(){
 function runHelpCommand(){
   const cmd=contextualHelp.value.command;
   if(!cmd || !cmd.readOnly || errorIsAuth.value || protectedViewLocked.value || mismatch.value)return;
+  if(cmd.actionId==='field.focus'){
+    const target=scopedFieldError.value?.field ?? contextualHelp.value.returnTo.targetField ?? '';
+    helpOpen.value=false;
+    if(target && workbenchRef.value?.focusLineField?.(target))return;
+    void nextTick(()=>{
+      const fallbackEl=shellRoot.value?.querySelector<HTMLElement>('[data-af-line-issue="true"], [data-af-dim-select], [data-af-line-id]');
+      fallbackEl?.focus();
+    });
+    return;
+  }
   if(cmd.actionId==='correction.preview' && entry.value){
     helpOpen.value=false;
     open('reverse');
@@ -3327,6 +3374,7 @@ const lastActionSummary=computed(()=>{
   }
   if(act.journalRequestId)parts.push(`Код обращения (журнал): ${act.journalRequestId}`);
   if(act.supportRef)parts.push(`Код обращения: ${act.supportRef}`);
+  if(act.status==='uncertain' && act.note.includes('службу поддержки'))parts.push(act.note);
   return parts.join(' · ');
 });
 const errorModeText=computed(()=>{
@@ -3349,8 +3397,7 @@ const helpModeText=computed(()=>{
 const canReconcileLastAction=computed(()=>Boolean(
   lastAction.value?.status==='uncertain'
   && !mismatch.value
-  && !errorIsAuth.value
-  && (props.api.reconcilePost || props.api.lookupJournal),
+  && !errorIsAuth.value,
 ));
 const canRetryJournalReadLastAction=computed(()=>Boolean(
   lastAction.value?.status==='committed'
@@ -3566,7 +3613,7 @@ const form=ref<InstanceType<typeof AfFormRenderer>>();
 const session=shallowRef<AbortController>();
 const dialog=ref<HTMLDialogElement>(),signing=ref(false),signed=ref(false);
 const schema=computed(()=>page.value?.screen.document.schemaJson);
-const sections=computed(()=>active.value?.navSections?.slice(0,7)??[]);
+const sections=computed(()=>active.value?.navSections?.slice(0,8)??[]);
 const companyLabel=computed(()=>protectedViewLocked.value||errorIsAuth.value||mismatch.value?'':(activeOrgTitle.value||activeOrg.value||'не указана'));
 const roleLabel=computed(()=>protectedViewLocked.value||errorIsAuth.value||mismatch.value?'':(active.value?.title||active.value?.role||attemptedRole.value||'не назначена'));
 const ownerAllowedKeys=computed<OwnerRouteKey[]>(()=>{
@@ -6167,27 +6214,69 @@ async function reconcileLastAction(){
   if(!act || act.status!=='uncertain' || reconcilingLastAction.value || mismatch.value)return;
   const seq=scopeSeq.value;
   const org=activeOrg.value;
+  const actor=page.value?.actorId||active.value?.role||'';
+  let authErr:unknown=null;
   reconcilingLastAction.value=true;
   try {
-    let outcome:Awaited<ReturnType<NonNullable<PersonaTransport['reconcilePost']>>>;
-    if(props.api.reconcilePost){
-      outcome=await props.api.reconcilePost(act.docId,act.revision,act.idempotencyKey);
-    } else if(props.api.lookupJournal){
-      const jrn=await props.api.lookupJournal(act.docId);
-      outcome=jrn?{outcome:'posted',journalEntryId:jrn}:{outcome:'unknown',reason:'Квитанция ещё не подтверждена.'};
-    } else {
-      return;
-    }
-    if(seq!==scopeSeq.value || org!==activeOrg.value || lastAction.value?.attemptKey!==act.attemptKey)return;
-    if(outcome.outcome==='posted'){
-      const receiptRef=outcome.cmdReceiptId && CMD_RECEIPT_RE.test(outcome.cmdReceiptId)?outcome.cmdReceiptId:act.receiptRef;
-      const journalEntryId=outcome.journalEntryId ?? act.journalEntryId ?? null;
+    const hasLookup=Boolean(props.api.reconcilePost || props.api.lookupJournal);
+    const lookupFn:AttemptOutcomeLookupFn|null=hasLookup?async({orgId,actorId,attemptKey})=>{
+      try {
+        if(props.api.reconcilePost){
+          const res=await props.api.reconcilePost(act.docId,act.revision,attemptKey);
+          if(res.outcome==='posted'){
+            return {
+              orgId:res.orgId??orgId,
+              actorId,
+              attemptKey,
+              status:'committed',
+              ...(res.cmdReceiptId?{receiptId:res.cmdReceiptId}:{}),
+              ...(res.journalEntryId?{postingGroupId:res.journalEntryId}:{}),
+            };
+          }
+          if(res.outcome==='draft'){
+            return {
+              orgId:res.draft?.orgId??orgId,
+              actorId,
+              attemptKey,
+              status:'rejected',
+              reason:'Подтверждено: документ остался в черновиках.',
+            };
+          }
+          return {
+            orgId,
+            actorId,
+            attemptKey,
+            status:'pending',
+            reason:res.reason,
+          };
+        }
+        const jrn=await props.api.lookupJournal!(act.docId);
+        return jrn
+          ? {orgId,actorId,attemptKey,status:'committed',postingGroupId:jrn}
+          : {orgId,actorId,attemptKey,status:'pending',reason:'Квитанция ещё не подтверждена.'};
+      } catch(err){
+        if(isAuthFailure(err))authErr=err;
+        throw err;
+      }
+    }:null;
+    const rec=await supportCtrl.lookupAttemptOutcome(
+      {orgId:org,actorId:actor,attemptKey:act.idempotencyKey||act.attemptKey},
+      lookupFn,
+    );
+    supportRev.value=supportCtrl.revision;
+    if(authErr!==null)throw authErr;
+    if(seq!==scopeSeq.value || org!==activeOrg.value || lastAction.value?.attemptKey!==act.attemptKey || !rec)return;
+    if(rec.status==='committed'){
+      const receiptRef=rec.receiptId && CMD_RECEIPT_RE.test(rec.receiptId)?rec.receiptId:act.receiptRef;
+      const journalEntryId=rec.postingGroupId ?? act.journalEntryId ?? null;
       lastAction.value={...act,status:'committed',receiptRef,journalEntryId,note:'Подтверждено чтением квитанции без повтора.'};
       if(journalEntryId){entry.value=journalEntryId;reversed.value=false;}
       snapshotOffline.value=false;
       if(!errorIsAuth.value)error.value='';
-    } else if(outcome.outcome==='draft'){
-      lastAction.value={...act,status:'rejected',note:'Подтверждено: документ остался в черновиках.'};
+    } else if(rec.status==='rejected'){
+      lastAction.value={...act,status:'rejected',note:rec.reason||'Подтверждено: документ остался в черновиках.'};
+    } else if(rec.status==='unavailable'){
+      lastAction.value={...act,status:'uncertain',note:supportCtrl.notice||`Статус попытки недоступен. ${SUPPORT_CONTACT_FALLBACK}`};
     } else {
       lastAction.value={...act,status:'uncertain',note:'Проверяем результат — квитанция ещё не подтверждена.'};
     }
@@ -6199,7 +6288,7 @@ async function reconcileLastAction(){
       return;
     }
     errorSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):errorSupportRef.value;
-    lastAction.value={...act,status:'uncertain',note:'Не удалось сверить квитанцию. Повтор отправки остановлен.'};
+    lastAction.value={...act,status:'uncertain',note:`Не удалось сверить квитанцию. Повтор отправки остановлен. ${SUPPORT_CONTACT_FALLBACK}`};
     problem(e);
   } finally {
     reconcilingLastAction.value=false;
@@ -7619,6 +7708,7 @@ function reset(clearOrgState=false) {
   auditorInitialDocId.value='';
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   missingRequestedDoc.value=false;
+  activeFieldError.value=null;
   ownerInspectorMode.value='';
   actionResult.value=null;
   pendingActionConfirm.value=null;
@@ -7639,6 +7729,8 @@ function reset(clearOrgState=false) {
   panelInitiator.value=null;
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
+    supportCtrl.bindContext('','');
+    supportRev.value=supportCtrl.revision;
     savedTargetsCtrl.clearResolved(true);
     bumpSavedTargets();
     resetGlobalPalette(true);
@@ -8665,6 +8757,11 @@ const workbenchApi=computed<PersonaTransport>(()=>{
         const result=await api.reconcilePost!(docId,expectedRevision,idempotencyKey,signal);
         if(stillCurrent(c) && lastAction.value?.docId===docId && lastAction.value.idempotencyKey===idempotencyKey){
           const prev=lastAction.value;
+          const resOrg=result.outcome==='posted'?result.orgId:(result.outcome==='draft'?result.draft?.orgId:undefined);
+          if(resOrg && resOrg!==c.org){
+            lastAction.value={...prev,status:'uncertain',note:`Ответ относится к другой области и скрыт. ${SUPPORT_CONTACT_FALLBACK}`};
+            return result;
+          }
           if(result.outcome==='posted'){
             const receiptRef=result.cmdReceiptId && CMD_RECEIPT_RE.test(result.cmdReceiptId)?result.cmdReceiptId:prev.receiptRef;
             const journalEntryId=result.journalEntryId??prev.journalEntryId??null;
@@ -11034,7 +11131,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           @action="handleFormAction" @change="(field,v)=>emit('change',field,v)"/>
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
-          :initial-filter="queueFilter" :on-filter-change="updateFilter"
+          :initial-filter="queueFilter" :on-filter-change="updateFilter" :on-field-error="onWorkbenchFieldError"
           :suppress-auto-open="missingRequestedDoc"
           :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>

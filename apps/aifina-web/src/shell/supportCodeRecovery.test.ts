@@ -15,6 +15,7 @@ import {
   type PersonaTransport,
 } from './personaTransport';
 import fixture from '../generated/schemas/dual_persona.json';
+import { clearAllStoredAttempts } from '../workbench/postAttempts';
 
 async function flush(ticks = 6): Promise<void> {
   for (let i = 0; i < ticks; i++) {
@@ -140,11 +141,15 @@ describe('AfPersonaShell support code preview & copy DOM (L82b / Z247)', () => {
   let host: HTMLDivElement;
 
   beforeEach(() => {
+    clearAllStoredAttempts();
+    sessionStorage.clear();
     host = document.createElement('div');
     document.body.appendChild(host);
   });
 
   afterEach(() => {
+    clearAllStoredAttempts();
+    sessionStorage.clear();
     host.remove();
     vi.restoreAllMocks();
   });
@@ -210,10 +215,9 @@ describe('AfPersonaShell support code preview & copy DOM (L82b / Z247)', () => {
     app.unmount();
   });
 
-  it('reconciles uncertain outcome without re-posting and shows read-only receipt check', async () => {
-    let postCalls = 0;
-    let reconcileCalls = 0;
-    const api: PersonaTransport = {
+  it('handles lost post response on №184, copies sanitized code, reconciles k_184 with 0 re-posts, and isolates org/unavailable outcomes', async () => {
+    const RECEIPT_K184 = 'cmd_01J00000000000000000000184';
+    const makeBaseApi = (overrides: Partial<PersonaTransport> = {}): PersonaTransport => ({
       shell: async (): Promise<Navigation> => ({
         orgId: 'org_a',
         orgTitle: 'Фирма А',
@@ -233,7 +237,7 @@ describe('AfPersonaShell support code preview & copy DOM (L82b / Z247)', () => {
         drafts: [{
           id: 'doc_184_a',
           orgId: 'org_a',
-          cmdId: 'cmd_184',
+          cmdId: RECEIPT_K184,
           revision: 1,
           idempotencyKey: 'k_184',
           date: '2026-12-01',
@@ -246,6 +250,22 @@ describe('AfPersonaShell support code preview & copy DOM (L82b / Z247)', () => {
       }),
       search: async () => [],
       post: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      ...overrides,
+    });
+
+    // Scenario 1: post fails with network drop -> unknown_outcome -> copy safe code -> reconcile authorized org_a receipt.
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    let postCalls = 0;
+    let reconcileCalls = 0;
+    const apiOk = makeBaseApi({
+      post: async () => {
         postCalls++;
         throw new TypeError('Failed to fetch');
       },
@@ -253,21 +273,108 @@ describe('AfPersonaShell support code preview & copy DOM (L82b / Z247)', () => {
         reconcileCalls++;
         expect(docId).toBe('doc_184_a');
         expect(key).toBe('k_184');
-        return { outcome: 'posted', cmdReceiptId: 'k_184', journalEntryId: 'jrn_184', orgId: 'org_a' };
+        return { outcome: 'posted', cmdReceiptId: RECEIPT_K184, journalEntryId: 'jrn_184', orgId: 'org_a' };
       },
-    };
+    });
 
-    const app = createApp({ render: () => h(AfPersonaShell, { api, orgId: 'org_a', orgTitle: 'Фирма А' }) });
-    app.mount(host);
+    const app1 = createApp({ render: () => h(AfPersonaShell, { api: apiOk, orgId: 'org_a', orgTitle: 'Фирма А' }) });
+    app1.mount(host);
     await flush();
 
-    // Even when help is opened before any failure, preview stays clean and sanitized.
+    const postBtn1 = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Post document');
+    expect(postBtn1).toBeTruthy();
+    postBtn1!.click();
+    await flush(8);
+    expect(postCalls).toBe(1);
+    expect(reconcileCalls).toBe(0);
+
     host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
-    await flush(3);
+    await flush(4);
+    expect(host.querySelector('[data-af-contextual-help="unknown_outcome.any"]')).not.toBeNull();
     const preview = host.querySelector('[data-af-support-preview]')?.textContent ?? '';
     expect(preview.split('\n').map((l) => l.split('=')[0])).toEqual([...SUPPORT_ALLOWED_FIELDS]);
-    expect(postCalls).toBe(0);
-    expect(reconcileCalls).toBe(0);
-    app.unmount();
+    expect(preview).toContain('phase=post_submit_unknown');
+    expect(preview).toContain('version=help-v1');
+    expect(preview).toContain('errorClass=unknown_outcome');
+    expect(preview).not.toContain('34050');
+    expect(preview).not.toContain('doc_184_a');
+
+    host.querySelector<HTMLButtonElement>('[data-af-support-copy]')!.click();
+    await flush(4);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0]![0]).toBe(preview);
+
+    host.querySelector<HTMLButtonElement>('[data-af-help-reconcile]')!.click();
+    await flush(8);
+    expect(postCalls).toBe(1);
+    expect(reconcileCalls).toBe(1);
+    const afterSummary = host.querySelector('[data-af-help-last-action]')?.textContent ?? '';
+    expect(afterSummary).toContain('Подтверждено');
+    expect(afterSummary).toContain(RECEIPT_K184);
+    expect(afterSummary).toContain('jrn_184');
+    app1.unmount();
+
+    // Scenario 2: foreign org_b outcome is rejected and support contact fallback is shown.
+    clearAllStoredAttempts();
+    sessionStorage.clear();
+    host.innerHTML = '';
+    postCalls = 0;
+    reconcileCalls = 0;
+    const apiForeign = makeBaseApi({
+      post: async () => {
+        postCalls++;
+        throw new TypeError('Failed to fetch');
+      },
+      reconcilePost: async () => {
+        reconcileCalls++;
+        return { outcome: 'posted', cmdReceiptId: 'cmd_01J00000000000000000000999', journalEntryId: 'jrn_foreign_b', orgId: 'org_b' };
+      },
+    });
+    const app2 = createApp({ render: () => h(AfPersonaShell, { api: apiForeign, orgId: 'org_a', orgTitle: 'Фирма А' }) });
+    app2.mount(host);
+    await flush();
+
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Post document')!.click();
+    await flush(8);
+    host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+    await flush(4);
+    host.querySelector<HTMLButtonElement>('[data-af-help-reconcile]')!.click();
+    await flush(8);
+
+    expect(postCalls).toBe(1);
+    expect(reconcileCalls).toBe(1);
+    expect(host.textContent).not.toContain('jrn_foreign_b');
+    expect(host.querySelector('[data-af-help-last-action]')?.textContent).toContain('Проверяем результат');
+    expect(host.querySelector('[data-af-support-copy-status]')?.textContent).toContain('службу поддержки');
+    app2.unmount();
+
+    // Scenario 3: unconfigured status source shows unavailable notice + support contact without re-posting.
+    clearAllStoredAttempts();
+    sessionStorage.clear();
+    host.innerHTML = '';
+    postCalls = 0;
+    const apiNoLookup = makeBaseApi({
+      post: async () => {
+        postCalls++;
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    const app3 = createApp({ render: () => h(AfPersonaShell, { api: apiNoLookup, orgId: 'org_a', orgTitle: 'Фирма А' }) });
+    app3.mount(host);
+    await flush();
+
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Post document')!.click();
+    await flush(8);
+    host.querySelector<HTMLButtonElement>('[data-af-help-toggle]')!.click();
+    await flush(4);
+    const reconcileBtn3 = host.querySelector<HTMLButtonElement>('[data-af-help-reconcile]');
+    expect(reconcileBtn3).not.toBeNull();
+    reconcileBtn3!.click();
+    await flush(6);
+
+    expect(postCalls).toBe(1);
+    expect(host.querySelector('[data-af-support-copy-status]')?.textContent).toContain('не подключён');
+    expect(host.querySelector('[data-af-support-copy-status]')?.textContent).toContain('службу поддержки');
+    app3.unmount();
   });
 });

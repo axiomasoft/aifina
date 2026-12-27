@@ -137,6 +137,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   period?:string|undefined;
   initialFilter?:string|undefined;
   onFilterChange?:((filter:string)=>void)|undefined;
+  onFieldError?:((info:{docId:string;lineId:string;lineIndex:number;field:string;message:string;confirmed:boolean}|null)=>void)|undefined;
   suppressAutoOpen?:boolean|undefined;
 }, {expose}) => {
   const registry=inject(registryKey,null);
@@ -253,6 +254,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     suspendedUnsaved = null;
   }
   function clearScopedData(clearUnsaved:boolean, preserveUnsavedForSameOrg = false){
+    props.onFieldError?.(null);
     ++queueEpoch.value;
     ++searchEpoch.value;
     if(clearUnsaved)++accessEpoch;
@@ -858,6 +860,26 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       setSupplierPickerOpen(false);
       setUnsavedDraft(createEmptyReceiptDraft());
       setUnsavedOpen(false);
+    },
+    focusLineField: (field: string): boolean => {
+      const draft = currentDraft();
+      if (!draft || draft.lines.length === 0) return false;
+      const match = /^lines\[(\d+)\]/.exec(field.trim());
+      const line = match
+        ? draft.lines[Number(match[1])]
+        : draft.lines.find(l => l.id === field.trim());
+      if (!line) return false;
+      setFocusedLineId(line.id);
+      setLookup(true);
+      void nextTick(() => {
+        const selectEl = host.value?.querySelector<HTMLSelectElement>(`[data-af-dim-select="${CSS.escape(line.id)}"]`);
+        if (selectEl) {
+          selectEl.focus();
+          return;
+        }
+        host.value?.querySelector<HTMLElement>(`[data-af-line-id="${CSS.escape(line.id)}"]`)?.focus();
+      });
+      return true;
     },
   });
   return () => {
@@ -1627,6 +1649,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setTsvOpen(false);
     setTsvText('');
     setTsvError('');
+    props.onFieldError?.(null);
   }
   function updateDraftResources(docId:string, updater:(res:Record<string,import('../shell/personaTransport').Resource>)=>Record<string,import('../shell/personaTransport').Resource>, clearedLineIds:string[]){
     const rejectedKey = rejectedPostKeys.get(docId);
@@ -1648,6 +1671,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         if(!existing)return prev;
         const copy={...existing};
         for(const id of clearedLineIds)delete copy[id];
+        if(Object.keys(copy).length===0)props.onFieldError?.(null);
         return {...prev,[docId]:copy};
       });
     }
@@ -2030,6 +2054,15 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         restoreDraftToQueue(draft);
         if(fieldErrKeys.length > 0){
           const firstErrLine = draft.lines.find(l => l.id in fieldErrors)?.id ?? fieldErrKeys[0]!;
+          const lineIndex = draft.lines.findIndex(l => l.id === firstErrLine);
+          props.onFieldError?.({
+            docId: draft.id,
+            lineId: firstErrLine,
+            lineIndex: Math.max(lineIndex, 0),
+            field: `lines[${Math.max(lineIndex, 0)}].warehouseId`,
+            message: fieldErrors[firstErrLine] ?? 'Не указан склад',
+            confirmed: true,
+          });
           focusLineById(firstErrLine);
         }
         return;
@@ -2691,4 +2724,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!isAccessBlocked&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
   </section>;
   };
-}, {props:['page','api','active','bookmark','orgId','orgTitle','actorScope','period','initialFilter','onFilterChange','suppressAutoOpen']});
+}, {props:['page','api','active','bookmark','orgId','orgTitle','actorScope','period','initialFilter','onFilterChange','onFieldError','suppressAutoOpen']});
