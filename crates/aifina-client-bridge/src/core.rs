@@ -389,6 +389,107 @@ pub struct TksLocalResumeReport {
 }
 
 impl crate::api::AifinaLocalCore {
+    /// Rust host only. Read-only lookup of TKS submission exchange history (`ru.tks.history`)
+    /// with freshness metadata and strict organization binding check before returning.
+    /// Never triggers outbound sends or requires re-signing.
+    pub async fn read_tks_history(
+        &self,
+        filters_jcs: &str,
+        expected_org_id: Option<&str>,
+        online: bool,
+    ) -> Result<String, ProblemDetailsDto> {
+        let ctx = self
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+        if let Some(expected) = expected_org_id
+            && expected != ctx.org_id.as_str()
+        {
+            return Err(problem_from_core(
+                aifina_core::ProblemDetails::from_code(
+                    "aifina.authz.tenant_mismatch",
+                    "opened local database does not match expected organization",
+                )
+                .with_status(403),
+            ));
+        }
+        let filters: serde_json::Value = serde_json::from_str(filters_jcs).map_err(|e| {
+            problem_from_core(
+                aifina_core::ProblemDetails::from_code(
+                    "aifina.validation.invalid_payload",
+                    e.to_string(),
+                )
+                .with_status(422),
+            )
+        })?;
+        let reads = crate::adapters::NativeSemanticQuery(self.engine.host.clone());
+        let page = aifina_ports::SemanticQuery::execute(
+            &reads,
+            &ctx,
+            aifina_ports::QueryRequest {
+                view_key: "ru.tks.history".into(),
+                filters,
+                limit: 100,
+                cursor: None,
+            },
+        )
+        .await
+        .map_err(problem_from_core)?;
+
+        let mut data = page.data;
+        let last_confirmed_at_ms = data
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|item| {
+                let ev_max = item
+                    .get("events")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| {
+                        e.get("evidenceStatus").and_then(serde_json::Value::as_str)
+                            == Some("CONFIRMED_EVIDENCE")
+                    })
+                    .filter_map(|e| e.get("recordedAtMs").and_then(serde_json::Value::as_i64));
+                ev_max.chain(item.get("updatedAtMs").and_then(serde_json::Value::as_i64))
+            })
+            .max();
+        let has_unverified_or_sent = data
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("needsReconciliation")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                        || item
+                            .get("evidenceStatus")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("UNVERIFIED_LEGACY")
+                })
+            });
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("orgId".into(), serde_json::json!(ctx.org_id.as_str()));
+            obj.insert("source".into(), serde_json::json!("LOCAL_SQLITE"));
+            obj.insert("offline".into(), serde_json::json!(!online));
+            obj.insert(
+                "stale".into(),
+                serde_json::json!(!online || has_unverified_or_sent),
+            );
+            obj.insert(
+                "lastConfirmedAtMs".into(),
+                serde_json::json!(last_confirmed_at_ms),
+            );
+        }
+        aifina_core::canonicalize_jcs_string(&data).map_err(|e| {
+            problem_from_core(aifina_core::ProblemDetails::from_code(
+                "aifina.tax.invalid_input",
+                e.to_string(),
+            ))
+        })
+    }
+
     /// Rust host only. Inbound polling only — never sends queued outbound declarations.
     pub async fn poll_tks(
         &self,
