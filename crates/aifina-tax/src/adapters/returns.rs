@@ -60,6 +60,22 @@ pub async fn compile_bound<R: CountryTaxPackRunner>(
     runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
     validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
 ) -> Result<ReturnInputReceiptV2, ProblemDetails> {
+    compile_bound_with_gate(db, ctx, bundle, now, true, runner, validate).await
+}
+
+/// Compile, verify, or replay a bound `v2` return with an explicit creation rollback gate.
+///
+/// When `allow_create_new_version` is `false`, `FRESH` and `AMENDMENT` creation are closed with
+/// `503 aifina.tax.return_creation_disabled`, while `REPLAY` and stored reads remain available.
+pub async fn compile_bound_with_gate<R: CountryTaxPackRunner>(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    bundle: &ReturnInputBundleV2,
+    now: i64,
+    allow_create_new_version: bool,
+    runner: impl FnOnce(&[u8], &str) -> Result<R, ProblemDetails>,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<ReturnInputReceiptV2, ProblemDetails> {
     if bundle.org_id != ctx.org_id {
         return Err(ProblemDetails::from_code(
             "aifina.authz.tenant_mismatch",
@@ -68,6 +84,13 @@ pub async fn compile_bound<R: CountryTaxPackRunner>(
         .with_status(403));
     }
     let _ = bundle.validate()?;
+    if bundle.operation_kind != ReturnOperationKind::Replay && !allow_create_new_version {
+        return Err(ProblemDetails::from_code(
+            "aifina.tax.return_creation_disabled",
+            "creating new return versions is closed; stored snapshots and refusals remain readable",
+        )
+        .with_status(503));
+    }
     let request = ReturnRequest {
         filing_unit_id: bundle.filing_unit_id.clone(),
         period: bundle.tax_period.clone(),
@@ -210,6 +233,50 @@ pub async fn read_stored_snapshot(
         snapshot_id.clone(),
         Some(file_digest),
     ))
+}
+
+/// Persisted control-ratio refusal entry returned without granting signing access.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlProtocolEntry {
+    /// Failed control rule identifier.
+    pub rule_code: String,
+    /// Severity recorded in `tax_control_finding`.
+    pub severity: String,
+    /// Diagnostic detail (PII-free).
+    pub detail: String,
+}
+
+/// Reads the persisted control refusal protocol for a snapshot scoped to `(ctx.org_id, ctx.tenant_id)`.
+pub async fn read_control_protocol(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    snapshot_id: &TaxId,
+) -> Result<Vec<ControlProtocolEntry>, ProblemDetails> {
+    let rows = db
+        .rows(
+            "SELECT f.rule_code,f.severity,f.detail \
+             FROM tax_control_finding f \
+             JOIN tax_return_snapshot s ON s.org_id=f.org_id AND s.id=f.snapshot_id \
+             JOIN tax_filing_unit u ON u.org_id=s.org_id AND u.id=s.filing_unit_id \
+             WHERE f.org_id=$1 AND u.tenant_id=$2 AND f.snapshot_id=$3 \
+             ORDER BY f.rule_code,f.id",
+            vec![
+                ctx.org_id.as_str().into(),
+                ctx.tenant_id.as_str().into(),
+                snapshot_id.as_str().into(),
+            ],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(ControlProtocolEntry {
+                rule_code: field(row, "rule_code")?.to_owned(),
+                severity: field(row, "severity")?.to_owned(),
+                detail: field(row, "detail")?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 async fn compile_inner<R: CountryTaxPackRunner>(
