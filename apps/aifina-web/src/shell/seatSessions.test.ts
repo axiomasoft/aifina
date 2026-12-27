@@ -478,4 +478,142 @@ describe('S07b admin seat sessions and confirmed eviction', () => {
       clientApp.unmount();
     }
   });
+
+  it('S07b-B1: avoids zero-button deadlock after lost evict and active() reread (active status, omitted S07a status, soft_evict_pending, and awaiting_reread)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    type ListMode = 'active_seq1' | 'active_seq2' | 'omitted_status' | 'soft_pending' | 'only2';
+    type EvictMode = 'drop' | 'soft' | 'evicted_keep' | 'evicted_remove';
+    let listMode: ListMode = 'active_seq1';
+    let evictMode: EvictMode = 'drop';
+    let hasLease1 = true;
+    const evictCalls: Array<{leaseId: string; opts: SeatEvictOptions | AbortSignal | undefined}> = [];
+
+    const seats: SeatLeaseApi = {
+      active: vi.fn(async () => {
+        if (listMode === 'only2' || !hasLease1) {
+          return [{leaseId: LEASE_2, clientKind: 'web_browser', expiresAtSecs: now + 150}];
+        }
+        if (listMode === 'active_seq1') {
+          return [
+            {leaseId: LEASE_1, clientKind: 'web_browser', expiresAtSecs: now + 120, status: 'active', fencingSeq: 1},
+            {leaseId: LEASE_2, clientKind: 'web_browser', expiresAtSecs: now + 150, status: 'active', fencingSeq: 1},
+          ];
+        }
+        if (listMode === 'active_seq2') {
+          return [
+            {leaseId: LEASE_1, clientKind: 'web_browser', expiresAtSecs: now + 120, status: 'active', fencingSeq: 2},
+            {leaseId: LEASE_2, clientKind: 'web_browser', expiresAtSecs: now + 150, status: 'active', fencingSeq: 1},
+          ];
+        }
+        if (listMode === 'soft_pending') {
+          return [
+            {leaseId: LEASE_1, clientKind: 'web_browser', expiresAtSecs: now + 120, status: 'soft_evict_pending', fencingSeq: 2, evictionReason: 'admin_soft_evict'},
+            {leaseId: LEASE_2, clientKind: 'web_browser', expiresAtSecs: now + 150, status: 'active', fencingSeq: 1},
+          ];
+        }
+        // Live S07a backend shape: no status, no fencingSeq, no principalId, no evictionReason.
+        return [
+          {leaseId: LEASE_1, clientKind: 'web_browser', expiresAtSecs: now + 120},
+          {leaseId: LEASE_2, clientKind: 'web_browser', expiresAtSecs: now + 150},
+        ];
+      }),
+      acquire: vi.fn(async () => makeGrant(now)),
+      heartbeat: vi.fn(async g => g),
+      release: vi.fn(async () => {}),
+      evict: vi.fn(async (leaseId, opts) => {
+        evictCalls.push({leaseId, opts});
+        if (evictMode === 'drop') throw new TypeError('Connection reset');
+        if (evictMode === 'soft') {
+          listMode = 'soft_pending';
+          return {status: 'soft_evict_pending', clientGraceWindow: 900, fencingSeq: 2, released: false};
+        }
+        if (evictMode === 'evicted_keep') {
+          return {status: 'evicted', clientGraceWindow: 0, fencingSeq: 3, released: true};
+        }
+        hasLease1 = false;
+        listMode = 'only2';
+        return {status: 'evicted', clientGraceWindow: 0, fencingSeq: 4, released: true};
+      }),
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(SeatSessionsPanel, {
+      seats,
+      scopeKey: `${ORG_A}::instance_admin::b1`,
+      activeOrgId: ORG_A,
+      activeRole: 'instance_admin',
+    });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-seat-row]').length).toBe(2));
+
+      // 1. Lost evict -> unknown_outcome still exposes explicit «Подтвердить прекращение» (no zero-button deadlock).
+      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-start="${LEASE_1}"]`)!.click();
+      await nextTick();
+      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-yes="${LEASE_1}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)?.getAttribute('data-af-evict-phase')).toBe('unknown_outcome'));
+      expect(host.querySelector(`[data-af-seat-evict-confirm-final="${LEASE_1}"]`)?.textContent).toContain('Подтвердить прекращение');
+      expect(evictCalls).toHaveLength(1);
+
+      // 2. Re-read returns LEASE_1 with status === 'active' and fresh fencingSeq: 2.
+      //    Panel clears stale unknown_outcome, shows factual active status and «Завершить сеанс» button, 0 auto-retries.
+      listMode = 'active_seq2';
+      host.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)).toBeNull());
+      expect(host.querySelector(`[data-af-seat-row="${LEASE_1}"] [data-af-seat-row-status="active"]`)?.textContent).toContain('активен');
+      expect(host.querySelector(`[data-af-seat-evict-start="${LEASE_1}"]`)?.textContent).toContain('Завершить сеанс');
+      expect(host.querySelector('[data-af-seat-occupancy="1"]')?.textContent).toContain('Занято мест: 2');
+      expect(host.querySelector('[data-af-seat-sessions-notice="1"]')?.textContent).toContain('остаётся активным на сервере');
+      expect(evictCalls).toHaveLength(1);
+
+      // Repeating eviction uses the fresh server fencingSeq: 2.
+      evictMode = 'drop';
+      listMode = 'omitted_status';
+      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-start="${LEASE_1}"]`)!.click();
+      await nextTick();
+      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-yes="${LEASE_1}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)?.getAttribute('data-af-evict-phase')).toBe('unknown_outcome'));
+      expect(evictCalls[1]).toEqual({leaseId: LEASE_1, opts: {confirm: false, expectedFencingSeq: 2}});
+
+      // 3. Re-read returns live S07a backend shape (NO status, NO fencingSeq):
+      //    unknown_outcome stays visible (never falsely freed) AND «Подтвердить прекращение» (confirm: true) is available.
+      const activeBeforeRecheck = vi.mocked(seats.active).mock.calls.length;
+      host.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
+      await vi.waitFor(() => expect(vi.mocked(seats.active).mock.calls.length).toBe(activeBeforeRecheck + 1));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-seat-recheck]')?.hasAttribute('disabled')).toBe(false));
+      await nextTick();
+      expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)?.getAttribute('data-af-evict-phase')).toBe('unknown_outcome');
+      expect(host.querySelector('[data-af-seat-occupancy="1"]')?.textContent).toContain('Занято мест: 2');
+      expect(host.querySelector(`[data-af-seat-evict-confirm-final="${LEASE_1}"]`)).toBeTruthy();
+      expect(evictCalls).toHaveLength(2);
+
+      // 4. Re-read returns status === 'soft_evict_pending' -> transitions cleanly to soft_evict_pending with confirm button.
+      listMode = 'soft_pending';
+      host.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)?.getAttribute('data-af-evict-phase')).toBe('soft_evict_pending'));
+      expect(host.querySelector(`[data-af-seat-evict-confirm-final="${LEASE_1}"]`)).toBeTruthy();
+      expect(evictCalls).toHaveLength(2);
+
+      // 5. awaiting_reread when confirmed evict returns released: true but live S07a active() still lists LEASE_1 without status:
+      //    keeps awaiting_reread, keeps occupied count at 2, and still exposes «Подтвердить прекращение» (confirm: true).
+      evictMode = 'evicted_keep';
+      listMode = 'omitted_status';
+      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-confirm-final="${LEASE_1}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)?.getAttribute('data-af-evict-phase')).toBe('awaiting_reread'));
+      expect(evictCalls[2]).toEqual({leaseId: LEASE_1, opts: {confirm: true, expectedFencingSeq: 2}});
+      expect(host.querySelector('[data-af-seat-occupancy="1"]')?.textContent).toContain('Занято мест: 2');
+      expect(host.querySelector(`[data-af-seat-evict-confirm-final="${LEASE_1}"]`)).toBeTruthy();
+
+      // 6. Clicking «Подтвердить прекращение» again sends confirm: true with fencingSeq: 3; once removed from active(), slot frees.
+      evictMode = 'evicted_remove';
+      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-confirm-final="${LEASE_1}"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-seat-row]').length).toBe(1));
+      expect(evictCalls[3]).toEqual({leaseId: LEASE_1, opts: {confirm: true, expectedFencingSeq: 3}});
+      expect(host.querySelector('[data-af-seat-occupancy="1"]')?.textContent).toContain('Занято мест: 1');
+      expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)).toBeNull();
+    } finally {
+      app.unmount();
+    }
+  });
 });

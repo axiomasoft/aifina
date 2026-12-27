@@ -38,10 +38,12 @@ function mergePendingWithServerList(
 ): {
   next: Record<string, PendingSeatEviction>;
   clearedLeaseIds: string[];
+  reconciledActiveLeaseIds: string[];
 } {
   const byId = new Map<string, SeatSummary>(list.map(s => [s.leaseId, s]));
   const next: Record<string, PendingSeatEviction> = {};
   const clearedLeaseIds: string[] = [];
+  const reconciledActiveLeaseIds: string[] = [];
   for (const [id, entry] of Object.entries(current)) {
     const serverRow = byId.get(id);
     if (!serverRow) {
@@ -57,7 +59,15 @@ function mergePendingWithServerList(
         expiresAtSecs: serverRow.expiresAtSecs,
         ...safeOptionalFencing(serverRow.fencingSeq ?? entry.fencingSeq),
       };
+    } else if (serverRow.status === 'active') {
+      // Server explicitly confirmed the lease is still active (e.g. lost evict never committed,
+      // rolled back, or takeover happened): drop stale pending state so actual status and
+      // «Завершить сеанс» action are shown without freeing the slot.
+      reconciledActiveLeaseIds.push(id);
     } else {
+      // Live S07a backend omits `status` (or server returned another non-terminal status):
+      // keep pending/unknown_outcome/awaiting_reread so the slot is never falsely freed and
+      // explicit «Подтвердить прекращение» (confirm: true) remains available.
       next[id] = {
         ...entry,
         expiresAtSecs: serverRow.expiresAtSecs,
@@ -65,7 +75,7 @@ function mergePendingWithServerList(
       };
     }
   }
-  return {next, clearedLeaseIds};
+  return {next, clearedLeaseIds, reconciledActiveLeaseIds};
 }
 
 export const SeatSessionsPanel = defineComponent({
@@ -134,8 +144,11 @@ export const SeatSessionsPanel = defineComponent({
           return false;
         }
         items.value = list;
-        const {next, clearedLeaseIds} = mergePendingWithServerList(pendingEvictions.value, list);
+        const {next, clearedLeaseIds, reconciledActiveLeaseIds} = mergePendingWithServerList(pendingEvictions.value, list);
         updatePending(next);
+        if (confirmingLeaseId.value && next[confirmingLeaseId.value]) {
+          confirmingLeaseId.value = '';
+        }
 
         if (afterConfirm) {
           const stillPresent = list.some(s => s.leaseId === afterConfirm.leaseId);
@@ -156,8 +169,15 @@ export const SeatSessionsPanel = defineComponent({
             const genText = afterConfirm.fencingSeq !== undefined ? ` (поколение ${afterConfirm.fencingSeq})` : '';
             notice.value = `Сеанс ${afterConfirm.leaseId} завершён${genText}, список перечитан. Освобождённое место подтверждено.`;
           }
-        } else if (clearedLeaseIds.length > 0 && !notice.value) {
-          notice.value = `Сеанс ${clearedLeaseIds.join(', ')} отсутствует в списке активных (проверено повторным чтением).`;
+        } else if (clearedLeaseIds.length > 0 || reconciledActiveLeaseIds.length > 0) {
+          const parts: string[] = [];
+          if (clearedLeaseIds.length > 0 && !notice.value) {
+            parts.push(`Сеанс ${clearedLeaseIds.join(', ')} отсутствует в списке активных (проверено повторным чтением).`);
+          }
+          if (reconciledActiveLeaseIds.length > 0) {
+            parts.push(`Сеанс ${reconciledActiveLeaseIds.join(', ')} остаётся активным на сервере (проверено повторным чтением) — место не освобождено.`);
+          }
+          if (parts.length > 0) notice.value = parts.join(' ');
         }
         return true;
       } catch (e) {
@@ -468,7 +488,7 @@ export const SeatSessionsPanel = defineComponent({
                         Освободить своё место
                       </button>
                     )}
-                    {!isOwn && props.seats?.evict && pending && pending.phase === 'soft_evict_pending' && (
+                    {!isOwn && props.seats?.evict && pending && (
                       <button
                         type="button"
                         data-af-seat-evict-confirm-final={item.leaseId}
