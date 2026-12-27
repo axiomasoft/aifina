@@ -13,7 +13,7 @@ use aifina_testkit::{
     TestPg19, human_ctx,
     license::{signed_license_for_account, test_signing_key},
 };
-use axioma_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_bytes};
+use axioma_core::{PrefixedUlid, TenantCtx, canonicalize_jcs_bytes, jcs_sha256_hex};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -189,6 +189,92 @@ async fn reject(app: &Router, cmd: &Value, key: &SigningKey, status: u16, code: 
     Ok(())
 }
 
+fn caddy_admin(socket: &std::path::Path) -> Res<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .unix_socket(socket.to_path_buf())
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+async fn caddy_routes(admin: &reqwest::Client) -> Res<Vec<Value>> {
+    let resp = admin
+        .get("http://localhost/config/apps/http/servers/srv0/routes")
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    let body = resp.error_for_status()?.bytes().await?;
+    if body.is_empty() || body.as_ref() == b"null" {
+        return Ok(Vec::new());
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
+fn assert_receipt(receipt: &Value, cmd: &Value, state: &str, replay: bool) -> Res<String> {
+    let obj = receipt.as_object().ok_or("receipt must be object")?;
+    let mut keys: Vec<_> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "idempotent_replay",
+            "operation_id",
+            "payload_sha256",
+            "state"
+        ]
+    );
+    let sha = jcs_sha256_hex(cmd)?;
+    assert_eq!(receipt["operation_id"], cmd["operation_id"]);
+    assert_eq!(receipt["payload_sha256"], sha);
+    assert_eq!(receipt["state"], state);
+    assert_eq!(receipt["idempotent_replay"], replay);
+    Ok(sha)
+}
+
+fn order_and_op(
+    db: &rusqlite::Connection,
+    line: &str,
+    op: &str,
+) -> Res<(String, String, String, String)> {
+    let order_state: String = db.query_row(
+        "SELECT state FROM orders WHERE origin_order_line_id=?1",
+        [line],
+        |r| r.get(0),
+    )?;
+    let (target, op_state, sha): (String, String, String) = db.query_row(
+        "SELECT target,state,payload_sha256 FROM operations WHERE operation_id=?1",
+        [op],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok((order_state, target, op_state, sha))
+}
+
+fn transitions_csv(db: &rusqlite::Connection) -> Res<String> {
+    Ok(db.query_row(
+        "SELECT group_concat(state,',' ORDER BY rowid) FROM transitions",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+fn replica_ids(inst: &str) -> Res<Vec<String>> {
+    let out = docker(&[
+        "ps",
+        "-q",
+        "--filter",
+        &format!("label=axioma.instance={inst}"),
+    ])?;
+    let mut ids: Vec<String> = out
+        .lines()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
 async fn bootstrap(pg: &TestPg19, ctx: &TenantCtx, inst: &str) -> Res<PgPool> {
     let cp = PgPool::connect(&pg.dsn("control", "postgres", "testpw")).await?;
     sqlx::raw_sql(include_str!(
@@ -269,8 +355,7 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
     denied["order"]["release"]["image_ref"] = json!("sample:latest");
     reject(&app, &denied, &key, 403, "RELEASE_DENIED").await?;
     let receipt = post(&app, &payment, &key, 200).await?;
-    assert_eq!(receipt["operation_id"], "op_01J00000000000000000000001");
-    assert_eq!(receipt["state"], "INSTANCE_RESERVED");
+    assert_receipt(&receipt, &payment, "INSTANCE_RESERVED", false)?;
     let early = command(6, "ADMIT_RUNTIME");
     reject(&app, &early, &key, 409, "INVALID_TRANSITION").await?;
     db.execute_batch(
@@ -278,22 +363,71 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
         WHEN NEW.state='DATABASE_READY' BEGIN SELECT RAISE(ABORT,'lost response'); END;",
     )?;
     let create = command(2, "CREATE_DATABASE");
+    let create_sha = jcs_sha256_hex(&create)?;
     reject(&app, &create, &key, 503, "HOST_UNAVAILABLE").await?;
     drop(app);
     let count = || {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_database WHERE datname LIKE 'inst_%'")
             .fetch_one(&cp)
     };
-    assert_eq!(count().await?, 1);
+    let line_id = "pord_01J00000000000000000000001";
+    let db_before_reconcile = count().await?;
+    assert_eq!(db_before_reconcile, 1);
+    let z6_before = order_and_op(&db, line_id, "op_01J00000000000000000000002")?;
+    assert_eq!(
+        z6_before,
+        (
+            "INSTANCE_RESERVED".into(),
+            "DATABASE_READY".into(),
+            "PENDING".into(),
+            create_sha.clone()
+        )
+    );
+    let z6_trans_before = transitions_csv(&db)?;
+    assert_eq!(z6_trans_before, "PAYMENT_CONFIRMED,INSTANCE_RESERVED");
     db.execute_batch("DROP TRIGGER simulated_disk_failure")?;
     app = router(dir, &dsn).await?;
+    // Before reconciling CREATE_DATABASE, COMMIT_PLACEMENT must be rejected.
+    reject(
+        &app,
+        &command(3, "COMMIT_PLACEMENT"),
+        &key,
+        409,
+        "INVALID_TRANSITION",
+    )
+    .await?;
+    eprintln!(
+        "PROTOCOL_JSON={}",
+        json!({
+            "stage": "z6_before_reconcile",
+            "db_count": db_before_reconcile,
+            "orders_state": z6_before.0,
+            "operation_target": z6_before.1,
+            "operation_state": z6_before.2,
+            "transitions": z6_trans_before,
+            "commit_placement_before_reconcile_status": 409,
+            "commit_placement_before_reconcile_code": "INVALID_TRANSITION",
+        })
+    );
     let saved = "SELECT origin_order_line_id FROM operations WHERE operation_id='op_01J00000000000000000000001'";
     let line: String = db.query_row(saved, [], |row| row.get(0))?;
-    assert_eq!(line, "pord_01J00000000000000000000001");
+    assert_eq!(line, line_id);
+    // Two workers concurrently resume the same CREATE_DATABASE key.
+    let (w1, w2) = tokio::join!(
+        post(&app, &create, &key, 200),
+        post(&app, &create, &key, 200)
+    );
+    assert_receipt(&w1?, &create, "DATABASE_READY", true)?;
+    assert_receipt(&w2?, &create, "DATABASE_READY", true)?;
     let mut redelivery = command(8, "RESERVE_INSTANCE");
     redelivery["operation_id"] = json!("op_7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
-    for c in [&create, &payment, &redelivery] {
-        assert_eq!(post(&app, c, &key, 200).await?["idempotent_replay"], true);
+    for c in [&payment, &redelivery] {
+        assert_receipt(
+            &post(&app, c, &key, 200).await?,
+            c,
+            "INSTANCE_RESERVED",
+            true,
+        )?;
     }
     // The two reservation operation IDs have independent receipts for the
     // same order. Only one instance and one CREATE_DATABASE step may exist.
@@ -301,9 +435,38 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
         [&line, inst], |row| row.get::<_,i64>(0))?, 1);
     assert_eq!(db.query_row("SELECT group_concat(target,',' ORDER BY target) FROM operations WHERE origin_order_line_id=?1 AND state=target",
         [&line], |row| row.get::<_,String>(0))?, "DATABASE_READY,INSTANCE_RESERVED,INSTANCE_RESERVED");
+    assert_eq!(
+        transitions_csv(&db)?,
+        "PAYMENT_CONFIRMED,INSTANCE_RESERVED,DATABASE_READY"
+    );
     let drift = command(2, "COMMIT_PLACEMENT");
     reject(&app, &drift, &key, 409, "OPERATION_PAYLOAD_CONFLICT").await?;
-    assert_eq!(count().await?, 1);
+    let db_after_reconcile = count().await?;
+    assert_eq!(db_after_reconcile, 1);
+    let z6_after = order_and_op(&db, &line, "op_01J00000000000000000000002")?;
+    assert_eq!(
+        z6_after,
+        (
+            "DATABASE_READY".into(),
+            "DATABASE_READY".into(),
+            "DATABASE_READY".into(),
+            create_sha
+        )
+    );
+    eprintln!(
+        "PROTOCOL_JSON={}",
+        json!({
+            "stage": "z6_after_reconcile",
+            "db_count": db_after_reconcile,
+            "orders_state": z6_after.0,
+            "operation_target": z6_after.1,
+            "operation_state": z6_after.2,
+            "transitions": transitions_csv(&db)?,
+            "drift_status": 409,
+            "drift_code": "OPERATION_PAYLOAD_CONFLICT",
+            "concurrent_workers": 2,
+        })
+    );
     let name = inst.to_lowercase();
     let admin = PgPool::connect(&pg.dsn(&name, "postgres", "testpw")).await?;
 
@@ -311,19 +474,143 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
         (3, "COMMIT_PLACEMENT", "PLACEMENT_COMMITTED"),
         (4, "APPLY_ENTITLEMENT", "ENTITLEMENT_APPLIED"),
         (5, "ADMIT_RUNTIME", "RUNTIME_ADMITTED"),
-        (6, "PUBLISH_ROUTE", "READY"),
     ] {
-        let r = post(&app, &command(n, action), &key, 200).await?;
-        assert_eq!(r["state"], state);
-        assert_eq!(r["idempotent_replay"], false);
+        let cmd = command(n, action);
+        let r = post(&app, &cmd, &key, 200).await?;
+        assert_receipt(&r, &cmd, state, false)?;
     }
+    let publish = command(6, "PUBLISH_ROUTE");
+    let mut malformed = publish.clone();
+    malformed["unexpected"] = json!(true);
+    reject(&app, &malformed, &key, 400, "INVALID_COMMAND").await?;
     assert_eq!(
-        db.query_row(
-            "SELECT group_concat(state,',' ORDER BY rowid) FROM transitions",
-            [],
-            |r| r.get::<_, String>(0)
+        db.query_row::<String, _, _>(
+            "SELECT state FROM orders WHERE origin_order_line_id=?1",
+            [&line],
+            |r| r.get(0)
         )?,
-        "PAYMENT_CONFIRMED,INSTANCE_RESERVED,DATABASE_READY,PLACEMENT_COMMITTED,ENTITLEMENT_APPLIED,RUNTIME_ADMITTED,ROUTE_READY,READY"
+        "RUNTIME_ADMITTED"
+    );
+    assert_eq!(
+        db.query_row::<i64, _, _>(
+            "SELECT count(*) FROM operations WHERE operation_id='op_01J00000000000000000000006'",
+            [],
+            |r| r.get(0)
+        )?,
+        0
+    );
+    let caddy = caddy_admin(&dir.join("admin.sock"))?;
+    let base_routes = caddy_routes(&caddy).await?;
+    let publish_receipt = post(&app, &publish, &key, 200).await?;
+    let publish_sha = assert_receipt(&publish_receipt, &publish, "READY", false)?;
+    let expected_transitions = "PAYMENT_CONFIRMED,INSTANCE_RESERVED,DATABASE_READY,PLACEMENT_COMMITTED,ENTITLEMENT_APPLIED,RUNTIME_ADMITTED,ROUTE_READY,READY";
+    assert_eq!(transitions_csv(&db)?, expected_transitions);
+    let z8_before = order_and_op(&db, &line, "op_01J00000000000000000000006")?;
+    assert_eq!(
+        z8_before,
+        (
+            "READY".into(),
+            "ROUTE_READY".into(),
+            "READY".into(),
+            publish_sha.clone()
+        )
+    );
+    let ops_before: i64 = db.query_row("SELECT count(*) FROM operations", [], |r| r.get(0))?;
+    assert_eq!(ops_before, 7);
+    let routes_before = caddy_routes(&caddy).await?;
+    let instance_routes = |routes: &[Value]| {
+        routes
+            .iter()
+            .filter(|r| r.get("@id").is_some_and(|v| v == &name))
+            .count()
+    };
+    assert_eq!(routes_before.len(), base_routes.len() + 1);
+    assert_eq!(instance_routes(&routes_before), 1);
+    assert_eq!(routes_before[0]["@id"], name);
+    assert_eq!(routes_before[0]["match"][0]["host"][0], "blue.example.test");
+    assert_eq!(
+        routes_before[0]["handle"][0]["upstreams"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    let replicas_before = replica_ids(inst)?;
+    assert_eq!(replicas_before.len(), 2);
+    let db_before_replay = count().await?;
+    assert_eq!(db_before_replay, 1);
+    eprintln!(
+        "PROTOCOL_JSON={}",
+        json!({
+            "stage": "z8_before_restart_replay",
+            "db_count": db_before_replay,
+            "base_caddy_routes": base_routes.len(),
+            "total_caddy_routes": routes_before.len(),
+            "instance_route_count": instance_routes(&routes_before),
+            "operations_count": ops_before,
+            "orders_state": z8_before.0,
+            "operation_target": z8_before.1,
+            "operation_state": z8_before.2,
+            "receipt_state": publish_receipt["state"],
+            "payload_sha256": publish_sha,
+            "transitions": expected_transitions,
+            "replicas_count": replicas_before.len(),
+            "malformed_status": 400,
+            "malformed_code": "INVALID_COMMAND",
+        })
+    );
+    // Restart agent and replay the saved PUBLISH_ROUTE command plus conflicting bodies.
+    drop(app);
+    app = router(dir, &dsn).await?;
+    let publish_replay = post(&app, &publish, &key, 200).await?;
+    assert_receipt(&publish_replay, &publish, "READY", true)?;
+    let publish_action_drift = command(6, "ADMIT_RUNTIME");
+    reject(
+        &app,
+        &publish_action_drift,
+        &key,
+        409,
+        "OPERATION_PAYLOAD_CONFLICT",
+    )
+    .await?;
+    let mut publish_slug_drift = publish.clone();
+    publish_slug_drift["order"]["slug"] = json!("green");
+    reject(
+        &app,
+        &publish_slug_drift,
+        &key,
+        409,
+        "OPERATION_PAYLOAD_CONFLICT",
+    )
+    .await?;
+    let z8_after = order_and_op(&db, &line, "op_01J00000000000000000000006")?;
+    assert_eq!(z8_after, z8_before);
+    let ops_after: i64 = db.query_row("SELECT count(*) FROM operations", [], |r| r.get(0))?;
+    assert_eq!(ops_after, ops_before);
+    assert_eq!(transitions_csv(&db)?, expected_transitions);
+    let routes_after = caddy_routes(&caddy).await?;
+    assert_eq!(routes_after, routes_before);
+    let db_after_replay = count().await?;
+    assert_eq!(db_after_replay, 1);
+    let replicas_after = replica_ids(inst)?;
+    assert_eq!(replicas_after, replicas_before);
+    eprintln!(
+        "PROTOCOL_JSON={}",
+        json!({
+            "stage": "z8_after_restart_replay",
+            "db_count": db_after_replay,
+            "total_caddy_routes": routes_after.len(),
+            "instance_route_count": instance_routes(&routes_after),
+            "operations_count": ops_after,
+            "orders_state": z8_after.0,
+            "operation_target": z8_after.1,
+            "operation_state": z8_after.2,
+            "replay_state": publish_replay["state"],
+            "replay_idempotent": publish_replay["idempotent_replay"],
+            "transitions": transitions_csv(&db)?,
+            "replicas_unchanged": replicas_after == replicas_before,
+            "action_drift_status": 409,
+            "slug_drift_status": 409,
+        })
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT status FROM aifina_cp.cp_entitlement_outbox")
@@ -355,5 +642,43 @@ async fn signed_provisioning_restart_and_physical_restore() -> Res {
     assert_eq!(edge.status(), 200);
     seed_pg_org_and_accounts(&admin, tenant, ctx.org_id.as_str(), 1, "ACTIVE", false).await?;
     let dp = PgPool::connect(&pg.dsn(&name, "aifina_runtime", "runtime")).await?;
-    recovery::exercise(pg, &cp, &ap, &dp, &ctx, inst).await
+    recovery::exercise(pg, &cp, &ap, &dp, &ctx, inst).await?;
+    // Rollback verification: remove the test route and confirm only one DB exists.
+    caddy
+        .delete(format!("http://localhost/id/{name}"))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        caddy
+            .get(format!("http://localhost/id/{name}"))
+            .send()
+            .await?
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+    let after_remove = reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .get(format!("http://{address}"))
+        .header("host", "blue.example.test")
+        .send()
+        .await?;
+    assert_eq!(after_remove.status(), 404);
+    let routes_removed = caddy_routes(&caddy).await?;
+    assert_eq!(routes_removed, base_routes);
+    assert_eq!(instance_routes(&routes_removed), 0);
+    let db_after_rollback = count().await?;
+    assert_eq!(db_after_rollback, 1);
+    eprintln!(
+        "PROTOCOL_JSON={}",
+        json!({
+            "stage": "rollback",
+            "route_removed_status": 404,
+            "total_caddy_routes": routes_removed.len(),
+            "instance_route_count": instance_routes(&routes_removed),
+            "db_count": db_after_rollback,
+        })
+    );
+    Ok(())
 }

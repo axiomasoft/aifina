@@ -607,6 +607,7 @@ name = "aifina-host-deployer"
 version = "0.1.0"
 dependencies = [
  "aifina-api",
+ "aifina-authz",
  "aifina-licensing",
  "aifina-ports",
  "aifina-store-pg",
