@@ -1,5 +1,6 @@
 import {safeOpaqueRef} from './accessGuard';
 import {
+  LEDGER_PRECHECK_CATALOG,
   MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
   MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE,
   MONTH_CLOSE_SCOPE_MISMATCH_MESSAGE,
@@ -171,6 +172,26 @@ function findingIdentityKey(item: McFindingItem): string {
   return findingRowKey(item);
 }
 
+function removeMatchingLegacyV1(
+  map: Map<string, McFindingItem>,
+  confirmed: McFindingItem,
+): void {
+  const origin = confirmed.findingRef?.origin;
+  if (!confirmed.originConfirmed || !origin || origin.catalog !== LEDGER_PRECHECK_CATALOG) {
+    return;
+  }
+  for (const [k, existing] of map.entries()) {
+    if (
+      !existing.originConfirmed &&
+      !existing.findingRef &&
+      existing.ruleCode === origin.sourceCode &&
+      existing.objectRef === origin.objectId
+    ) {
+      map.delete(k);
+    }
+  }
+}
+
 export function mergeMonthCloseSources(
   l1Raw: unknown,
   a1Outcome: A1SourceOutcome,
@@ -294,6 +315,7 @@ export function mergeMonthCloseSources(
           };
         }
         if (!res.item) continue;
+        removeMatchingLegacyV1(findingsById, res.item);
         const idKey = findingIdentityKey(res.item);
         const existing = findingsById.get(idKey);
         if (!existing || (!existing.findingRef?.translation && res.item.findingRef?.translation)) {
@@ -317,6 +339,8 @@ export function mergeMonthCloseSources(
           };
         }
         if (!res.item) continue;
+        removeMatchingLegacyV1(findingsById, res.item);
+        removeMatchingLegacyV1(unmappedById, res.item);
         unmappedById.set(findingIdentityKey(res.item), res.item);
       }
     }
@@ -324,8 +348,9 @@ export function mergeMonthCloseSources(
 
   const mergedFindings = Array.from(findingsById.values());
   const mergedUnmapped = Array.from(unmappedById.values());
+  const l1ExplicitLegacy = unwrapEnvelopeData(l1Raw)?.['legacyV1'] === true;
   const legacyV1 =
-    base.legacyV1 ||
+    l1ExplicitLegacy ||
     mergedFindings.some(f => !f.originConfirmed) ||
     mergedUnmapped.some(f => !f.originConfirmed);
   const effectivePassed =

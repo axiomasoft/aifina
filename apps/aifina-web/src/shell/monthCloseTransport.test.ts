@@ -251,6 +251,335 @@ describe('J09b production personaTransport (L1+A1, drilldown, export)', () => {
     expect(snap.reconciliationDigest).toBe('sched-sha-abc');
   });
 
+  it('parses exact snake_case MonthCloseFindingRow wire format and merges v1 preflight with v2 A1 without duplicates (J09B-WIRE-01, J09B-MERGE-01)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/v1/ledger/periods/2026-12/preflight')) {
+          // Exact PrecheckReport wire format from PrecheckAuditEngine::from_sources (no findingRef, no legacyV1).
+          return jsonResponse(
+            {
+              data: {
+                postingPeriod: '2026-12',
+                checksEvaluated: 36,
+                passed: false,
+                findings: [
+                  {
+                    ruleCode: 'MC-01',
+                    severity: 'BLOCKING',
+                    objectRef: 'acc_41',
+                    message: 'Negative closing balance',
+                  },
+                  {
+                    ruleCode: 'MC-12',
+                    severity: 'BLOCKING',
+                    objectRef: '2026-12',
+                    message: 'Trial balance mismatch',
+                  },
+                  {
+                    ruleCode: 'MC-21',
+                    severity: 'BLOCKING',
+                    objectRef: 'finbridge_batch_7',
+                    message: 'Unmapped FinBridge quarantine blocker',
+                  },
+                ],
+              },
+            },
+            200,
+            {'x-aifina-org-id': 'org_01JTESTA'},
+          );
+        }
+        if (url.includes('/api/v1/metadata/views/analytics.month_close_findings')) {
+          // Exact MonthCloseFindingsReport (camelCase envelope) with MonthCloseFindingRow (snake_case items).
+          return jsonResponse(
+            {
+              data: {
+                postingPeriod: '2026-12',
+                scheduleSha256: 'sched-wire-01',
+                packSha256: 'pack-wire-01',
+                checksEvaluated: 36,
+                passed: false,
+                rows: [
+                  {
+                    rule_code: 'MC-02',
+                    severity: 'BLOCKING',
+                    object_ref: 'acc_41',
+                    message: 'Negative closing balance',
+                    finding_ref: makeL1Ref({
+                      sourceCode: 'MC-01',
+                      displayCode: 'MC-02',
+                      objectKind: 'account',
+                      objectId: 'acc_41',
+                      actionRoute: 'ledger.account.entries',
+                      includeTranslation: true,
+                    }),
+                  },
+                  {
+                    rule_code: 'MC-01',
+                    severity: 'BLOCKING',
+                    object_ref: '2026-12',
+                    message: 'Trial balance mismatch',
+                    finding_ref: makeL1Ref({
+                      sourceCode: 'MC-12',
+                      displayCode: 'MC-01',
+                      objectKind: 'period',
+                      objectId: '2026-12',
+                      actionRoute: 'ledger.period.reconciliation',
+                      includeTranslation: true,
+                    }),
+                  },
+                  {
+                    rule_code: 'MC-01',
+                    severity: 'WARNING',
+                    object_ref: 'period_2026-12',
+                    message: 'Standalone copilot warning',
+                    finding_ref: {
+                      schemaVersion: FINDING_REF_SCHEMA_V2,
+                      origin: {
+                        orgId: 'org_01JTESTA',
+                        bookCode: 'RSBU',
+                        postingPeriod: '2026-12',
+                        checkVersion: 'sched-wire-01',
+                        catalog: COPILOT_ANALYTICS_CATALOG,
+                        revision: COPILOT_ANALYTICS_REVISION,
+                        sourceCode: 'MC-01',
+                        objectKind: 'period',
+                        objectId: 'period_2026-12',
+                      },
+                      severity: 'WARNING',
+                      source: 'COPILOT_PREDICATE',
+                      actionRoute: 'analytics.check',
+                    },
+                  },
+                ],
+                unmappedLedgerBlockers: [
+                  {
+                    rule_code: 'MC-21',
+                    severity: 'BLOCKING',
+                    object_ref: 'finbridge_batch_7',
+                    message: 'Unmapped FinBridge quarantine blocker',
+                    finding_ref: makeL1Ref({
+                      sourceCode: 'MC-21',
+                      objectKind: 'subledger',
+                      objectId: 'finbridge_batch_7',
+                      actionRoute: 'ledger.finbridge.quarantine',
+                      includeTranslation: false,
+                    }),
+                  },
+                ],
+              },
+            },
+            200,
+            {'x-aifina-org-id': 'org_01JTESTA'},
+          );
+        }
+        return jsonResponse({detail: 'unexpected url ' + url}, 404);
+      }),
+    );
+
+    const snap = await personaTransport.loadMonthCloseReadiness!({
+      orgId: 'org_01JTESTA',
+      bookCode: 'RSBU',
+      postingPeriod: '2026-12',
+    });
+
+    expect(snap.legacyV1).toBe(false);
+    expect(snap.effectivePassed).toBe(false);
+    expect(snap.reconciliationDigest).toBe('sched-wire-01');
+    expect(snap.findings.length).toBe(3);
+    expect(snap.findings.every(f => f.originConfirmed)).toBe(true);
+
+    const translatedMc01 = snap.findings.find(
+      f => f.findingRef?.origin.catalog === LEDGER_PRECHECK_CATALOG && f.ruleCode === 'MC-01',
+    );
+    expect(translatedMc01?.displayCode).toBe('MC-02');
+    expect(translatedMc01?.objectRef).toBe('acc_41');
+
+    const translatedMc12 = snap.findings.find(
+      f => f.findingRef?.origin.catalog === LEDGER_PRECHECK_CATALOG && f.ruleCode === 'MC-12',
+    );
+    expect(translatedMc12?.displayCode).toBe('MC-01');
+    expect(translatedMc12?.objectRef).toBe('2026-12');
+
+    const standalone = snap.findings.find(f => f.findingRef?.source === 'COPILOT_PREDICATE');
+    expect(standalone?.ruleCode).toBe('MC-01');
+    expect(standalone?.displayCode).toBe('MC-01');
+    expect(standalone?.objectRef).toBe('period_2026-12');
+
+    expect(snap.unmappedLedgerBlockers.length).toBe(1);
+    const mc21 = snap.unmappedLedgerBlockers[0];
+    expect(mc21?.originConfirmed).toBe(true);
+    expect(mc21?.ruleCode).toBe('MC-21');
+    expect(mc21?.displayCode).toBe('MC-21');
+    expect(mc21?.objectRef).toBe('finbridge_batch_7');
+    expect(mc21?.unmappedLedgerBlocker).toBe(true);
+  });
+
+  it('rejects foreign/empty finding_ref.origin.orgId and keeps unmatched v1 ledger findings legacyV1=true (J09B-WIRE-01, J09B-MERGE-01)', async () => {
+    const stubWithA1 = (a1Data: Record<string, unknown>, l1Findings: unknown[] = []) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/preflight')) {
+            return jsonResponse(
+              {data: {postingPeriod: '2026-12', checksEvaluated: 36, passed: l1Findings.length === 0, findings: l1Findings}},
+              200,
+              {'x-aifina-org-id': 'org_01JTESTA'},
+            );
+          }
+          return jsonResponse({data: a1Data}, 200, {'x-aifina-org-id': 'org_01JTESTA'});
+        }),
+      );
+    };
+
+    // Foreign orgId in snake_case finding_ref inside A1 rows -> 403.
+    stubWithA1({
+      postingPeriod: '2026-12',
+      passed: false,
+      rows: [
+        {
+          rule_code: 'MC-02',
+          severity: 'BLOCKING',
+          object_ref: 'acc_41',
+          message: 'Foreign org row',
+          finding_ref: makeL1Ref({
+            orgId: 'org_01JOTHER',
+            sourceCode: 'MC-01',
+            displayCode: 'MC-02',
+            objectKind: 'account',
+            objectId: 'acc_41',
+            actionRoute: 'ledger.account.entries',
+          }),
+        },
+      ],
+    });
+    await expect(
+      personaTransport.loadMonthCloseReadiness!({orgId: 'org_01JTESTA', bookCode: 'RSBU', postingPeriod: '2026-12'}),
+    ).rejects.toMatchObject({status: 403, code: 'aifina.auth.permission_denied'});
+
+    // Foreign orgId in snake_case finding_ref inside unmappedLedgerBlockers -> 403.
+    stubWithA1({
+      postingPeriod: '2026-12',
+      passed: false,
+      rows: [],
+      unmappedLedgerBlockers: [
+        {
+          rule_code: 'MC-21',
+          severity: 'BLOCKING',
+          object_ref: 'batch_99',
+          message: 'Foreign org unmapped blocker',
+          finding_ref: makeL1Ref({
+            orgId: 'org_01JOTHER',
+            sourceCode: 'MC-21',
+            objectKind: 'subledger',
+            objectId: 'batch_99',
+            actionRoute: 'ledger.finbridge.quarantine',
+            includeTranslation: false,
+          }),
+        },
+      ],
+    });
+    await expect(
+      personaTransport.loadMonthCloseReadiness!({orgId: 'org_01JTESTA', bookCode: 'RSBU', postingPeriod: '2026-12'}),
+    ).rejects.toMatchObject({status: 403, code: 'aifina.auth.permission_denied'});
+
+    // Empty orgId in snake_case finding_ref -> fail-closed 403.
+    stubWithA1({
+      postingPeriod: '2026-12',
+      passed: false,
+      rows: [
+        {
+          rule_code: 'MC-02',
+          severity: 'BLOCKING',
+          object_ref: 'acc_41',
+          message: 'Unscoped A1 row',
+          finding_ref: makeL1Ref({
+            orgId: '',
+            sourceCode: 'MC-01',
+            displayCode: 'MC-02',
+            objectKind: 'account',
+            objectId: 'acc_41',
+            actionRoute: 'ledger.account.entries',
+          }),
+        },
+      ],
+    });
+    await expect(
+      personaTransport.loadMonthCloseReadiness!({orgId: 'org_01JTESTA', bookCode: 'RSBU', postingPeriod: '2026-12'}),
+    ).rejects.toMatchObject({status: 403, code: 'aifina.auth.permission_denied'});
+
+    // Standalone COPILOT_PREDICATE with same rule_code/object_ref must NOT erase unconfirmed v1 L1 MC-01.
+    stubWithA1(
+      {
+        postingPeriod: '2026-12',
+        passed: true,
+        rows: [
+          {
+            rule_code: 'MC-01',
+            severity: 'WARNING',
+            object_ref: 'acc_41',
+            message: 'Standalone copilot warning',
+            finding_ref: {
+              schemaVersion: FINDING_REF_SCHEMA_V2,
+              origin: {
+                orgId: 'org_01JTESTA',
+                bookCode: 'RSBU',
+                postingPeriod: '2026-12',
+                checkVersion: 'sched-wire-02',
+                catalog: COPILOT_ANALYTICS_CATALOG,
+                revision: COPILOT_ANALYTICS_REVISION,
+                sourceCode: 'MC-01',
+                objectKind: 'account',
+                objectId: 'acc_41',
+              },
+              severity: 'WARNING',
+              source: 'COPILOT_PREDICATE',
+              actionRoute: 'analytics.check',
+            },
+          },
+        ],
+      },
+      [{ruleCode: 'MC-01', severity: 'BLOCKING', objectRef: 'acc_41', message: 'Unconfirmed L1 blocker'}],
+    );
+    const snap = await personaTransport.loadMonthCloseReadiness!({
+      orgId: 'org_01JTESTA',
+      bookCode: 'RSBU',
+      postingPeriod: '2026-12',
+    });
+    expect(snap.legacyV1).toBe(true);
+    expect(snap.effectivePassed).toBe(false);
+    expect(snap.findings.length).toBe(2);
+    expect(snap.findings.some(f => !f.originConfirmed && f.ruleCode === 'MC-01')).toBe(true);
+    expect(snap.findings.some(f => f.originConfirmed && f.findingRef?.source === 'COPILOT_PREDICATE')).toBe(true);
+
+    // Mismatched postingPeriod in snake_case finding_ref -> 409.
+    stubWithA1({
+      postingPeriod: '2026-12',
+      passed: false,
+      rows: [
+        {
+          rule_code: 'MC-02',
+          severity: 'BLOCKING',
+          object_ref: 'acc_41',
+          message: 'Wrong period row',
+          finding_ref: makeL1Ref({
+            postingPeriod: '2026-11',
+            sourceCode: 'MC-01',
+            displayCode: 'MC-02',
+            objectKind: 'account',
+            objectId: 'acc_41',
+            actionRoute: 'ledger.account.entries',
+          }),
+        },
+      ],
+    });
+    await expect(
+      personaTransport.loadMonthCloseReadiness!({orgId: 'org_01JTESTA', bookCode: 'RSBU', postingPeriod: '2026-12'}),
+    ).rejects.toMatchObject({status: 409, code: 'aifina.ledger.finding_context_mismatch'});
+  });
+
   it('preserves L1 blockers and surfaces sourceErrors separately when A1 fails with 422 or foreign org header', async () => {
     vi.stubGlobal(
       'fetch',

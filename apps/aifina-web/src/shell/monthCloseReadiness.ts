@@ -491,11 +491,19 @@ export function normalizeFindingItem(
 ): {readonly item: McFindingItem | null; readonly rejectedStatus?: number; readonly rejectedMessage?: string} {
   const rec = asRecord(raw);
   if (!rec) return {item: null};
-  const ruleCode = typeof rec['ruleCode'] === 'string' ? rec['ruleCode'] : '';
-  const objectRef = typeof rec['objectRef'] === 'string' ? rec['objectRef'] : '';
+  const rawRuleCode =
+    typeof rec['ruleCode'] === 'string' && rec['ruleCode']
+      ? rec['ruleCode']
+      : rec['rule_code'];
+  const ruleCode = typeof rawRuleCode === 'string' ? rawRuleCode : '';
+  const rawObjectRef =
+    typeof rec['objectRef'] === 'string' && rec['objectRef']
+      ? rec['objectRef']
+      : rec['object_ref'];
+  const objectRef = typeof rawObjectRef === 'string' ? rawObjectRef : '';
   const message = typeof rec['message'] === 'string' ? rec['message'] : '';
   const severity: McFindingSeverity = rec['severity'] === 'WARNING' ? 'WARNING' : 'BLOCKING';
-  const ref = parseFindingRef(rec['findingRef']);
+  const ref = parseFindingRef(rec['findingRef'] ?? rec['finding_ref']);
   const candidatesRaw = Array.isArray(rec['candidates']) ? rec['candidates'] : [];
   const candidates: McCandidateItem[] = [];
   for (const c of candidatesRaw) {
