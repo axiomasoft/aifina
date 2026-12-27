@@ -357,6 +357,95 @@ final class LocalStoreInspection {
   }
 }
 
+/// Non-secret snapshot of a committed company onboarding record read from `onboarding.state`.
+final class _CompanySnapshot {
+  const _CompanySnapshot({
+    required this.orgId,
+    required this.persona,
+    required this.name,
+    required this.nameSource,
+    required this.taxId,
+    required this.regime,
+    required this.regimeVersion,
+    required this.currentRegimeVersion,
+    required this.confirmed,
+    required this.confirmedRegime,
+    required this.confirmedAt,
+    required this.confirmedBy,
+    required this.creationKey,
+    required this.pending,
+    required this.hasFinancialData,
+    required this.entryCount,
+    required this.nextTask,
+  });
+
+  final String orgId;
+  final String persona;
+  final String name;
+  final String nameSource;
+  final String taxId;
+  final String regime;
+  final String regimeVersion;
+  final String currentRegimeVersion;
+  final bool confirmed;
+  final String confirmedRegime;
+  final int? confirmedAt;
+  final String confirmedBy;
+  final String creationKey;
+  final bool pending;
+  final bool hasFinancialData;
+  final int entryCount;
+  final String nextTask;
+
+  static bool looksCommitted(Json state) =>
+      state['branch'] == 'company' &&
+      ((state['orgId'] is String && (state['orgId']! as String).isNotEmpty) ||
+          (state['regime'] is String && (state['regime']! as String).isNotEmpty) ||
+          state['confirmed'] == true ||
+          (state['persona'] is String && (state['persona']! as String).isNotEmpty));
+
+  factory _CompanySnapshot.fromState(Json state, {required String fallbackOrgId}) {
+    String str(String k, [String fb = '']) {
+      final v = state[k];
+      return v is String ? v : fb;
+    }
+
+    final rawEntries = state['entryCount'];
+    final entryCount = rawEntries is int
+        ? rawEntries
+        : rawEntries is num
+            ? rawEntries.toInt()
+            : 0;
+    final rawConfirmedAt = state['confirmedAt'];
+    final confirmedAt = rawConfirmedAt is int
+        ? rawConfirmedAt
+        : rawConfirmedAt is num
+            ? rawConfirmedAt.toInt()
+            : null;
+    final regime = str('regime');
+    final confirmedRegime = str('confirmedRegime');
+    return _CompanySnapshot(
+      orgId: str('orgId', fallbackOrgId),
+      persona: str('persona'),
+      name: str('name'),
+      nameSource: str('nameSource', 'legacy_unknown'),
+      taxId: str('taxId'),
+      regime: regime,
+      regimeVersion: str('regimeVersion'),
+      currentRegimeVersion: str('currentRegimeVersion'),
+      confirmed: state['confirmed'] == true || confirmedAt != null,
+      confirmedRegime: confirmedRegime.isNotEmpty ? confirmedRegime : (confirmedAt != null ? regime : ''),
+      confirmedAt: confirmedAt,
+      confirmedBy: str('confirmedBy'),
+      creationKey: str('creationKey'),
+      pending: state['pending'] == true,
+      hasFinancialData: state['hasFinancialData'] == true || entryCount > 0,
+      entryCount: entryCount,
+      nextTask: str('nextTask'),
+    );
+  }
+}
+
 /// Non-secret setup draft persisted separately from passwords and recovery words.
 final class LocalOnboardingDraft {
   const LocalOnboardingDraft({
@@ -365,9 +454,16 @@ final class LocalOnboardingDraft {
     this.persona = 'owner',
     this.taxId = '',
     this.name = '',
+    this.nameSource = '',
     this.regime = '',
+    this.previousRegime = '',
+    this.regimeVersion = '',
+    this.confirmedRegime = '',
+    this.confirmedRegimeVersion = '',
+    this.regimeChanged = false,
     this.enriched = false,
     this.pendingCmdId = '',
+    this.pendingOutcomeUnknown = false,
   });
 
   static const int currentSchemaVersion = 1;
@@ -388,9 +484,16 @@ final class LocalOnboardingDraft {
   final String persona;
   final String taxId;
   final String name;
+  final String nameSource;
   final String regime;
+  final String previousRegime;
+  final String regimeVersion;
+  final String confirmedRegime;
+  final String confirmedRegimeVersion;
+  final bool regimeChanged;
   final bool enriched;
   final String pendingCmdId;
+  final bool pendingOutcomeUnknown;
 
   List<String> get missingCompanyFields => <String>[
         if (taxId.trim().isEmpty) 'ИНН',
@@ -405,9 +508,16 @@ final class LocalOnboardingDraft {
         'persona': persona,
         'taxId': taxId,
         'name': name,
+        if (nameSource.isNotEmpty) 'nameSource': nameSource,
         'regime': regime,
+        if (previousRegime.isNotEmpty) 'previousRegime': previousRegime,
+        if (regimeVersion.isNotEmpty) 'regimeVersion': regimeVersion,
+        if (confirmedRegime.isNotEmpty) 'confirmedRegime': confirmedRegime,
+        if (confirmedRegimeVersion.isNotEmpty) 'confirmedRegimeVersion': confirmedRegimeVersion,
+        if (regimeChanged) 'regimeChanged': true,
         'enriched': enriched,
         'pendingCmdId': pendingCmdId,
+        if (pendingOutcomeUnknown) 'pendingOutcomeUnknown': true,
       };
 
   static LocalOnboardingDraft? tryParse(String raw) {
@@ -435,9 +545,17 @@ final class LocalOnboardingDraft {
           : 'owner',
       taxId: decoded['taxId'] is String ? decoded['taxId']! as String : '',
       name: decoded['name'] is String ? decoded['name']! as String : '',
+      nameSource: decoded['nameSource'] is String ? decoded['nameSource']! as String : '',
       regime: decoded['regime'] is String ? decoded['regime']! as String : '',
+      previousRegime: decoded['previousRegime'] is String ? decoded['previousRegime']! as String : '',
+      regimeVersion: decoded['regimeVersion'] is String ? decoded['regimeVersion']! as String : '',
+      confirmedRegime: decoded['confirmedRegime'] is String ? decoded['confirmedRegime']! as String : '',
+      confirmedRegimeVersion:
+          decoded['confirmedRegimeVersion'] is String ? decoded['confirmedRegimeVersion']! as String : '',
+      regimeChanged: decoded['regimeChanged'] == true,
       enriched: decoded['enriched'] == true,
       pendingCmdId: decoded['pendingCmdId'] is String ? decoded['pendingCmdId']! as String : '',
+      pendingOutcomeUnknown: decoded['pendingOutcomeUnknown'] == true,
     );
   }
 }
@@ -585,6 +703,26 @@ class _Launch extends State<AppLaunchGate> {
   String _recoveryOrgId = '';
   String _pendingCmdId = '';
   String _draftNotice = '';
+  String _nameSource = '';
+  String _lookupStatus = '';
+  bool _lookupInFlight = false;
+  bool _lookupSuggestedPendingConfirm = false;
+  int _taxIdVersion = 0;
+  int _nameEditVersion = 0;
+  int _lookupSeq = 0;
+  String _activeRegimeVersion = '';
+  String _previousRegime = '';
+  String _confirmedRegime = '';
+  String _confirmedRegimeVersion = '';
+  bool _regimeChanged = false;
+  bool _regimeVersionStale = false;
+  bool _pendingOutcomeUnknown = false;
+  bool _unknownOutcomeCheckedEmpty = false;
+  bool _companyRecovered = false;
+  bool _companySnapshotUnverified = false;
+  String _companyMismatchNotice = '';
+  Map<String, String> _companyFieldErrors = const <String, String>{};
+  _CompanySnapshot? _createdCompany;
   bool _resumeRequiresSetup = false;
   int _teamEpoch = 0;
   int _activeRunId = 0;
@@ -595,6 +733,8 @@ class _Launch extends State<AppLaunchGate> {
   final _targetDocController = TextEditingController();
   final _altDataDirController = TextEditingController();
   final _recoveryOrgController = TextEditingController();
+  final _taxIdController = TextEditingController();
+  final _nameController = TextEditingController();
   BootstrappedAifinaClient? session;
   Json? profile;
   TeamInvitationInfo? _pendingInvite;
@@ -634,6 +774,58 @@ class _Launch extends State<AppLaunchGate> {
     tmp.renameSync(target.path);
   }
 
+  void _syncController(TextEditingController ctrl, String value) {
+    if (ctrl.text != value) {
+      ctrl.value = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      );
+    }
+  }
+
+  void _setTaxIdValue(String value) {
+    taxId = value;
+    _syncController(_taxIdController, value);
+  }
+
+  void _setNameValue(String value) {
+    name = value;
+    _syncController(_nameController, value);
+  }
+
+  void _clearCompanyConfirmation() {
+    confirmed = false;
+    _confirmedRegime = '';
+    _confirmedRegimeVersion = '';
+  }
+
+  void _clearCompanyFieldError(String fieldPointer) {
+    if (!_companyFieldErrors.containsKey(fieldPointer)) return;
+    final next = Map<String, String>.from(_companyFieldErrors)..remove(fieldPointer);
+    _companyFieldErrors = next;
+  }
+
+  String _profileRegimeVersion(Json? loadedProfile) {
+    final raw = loadedProfile?['regimeVersion'];
+    return raw is String ? raw.trim() : '';
+  }
+
+  void _applyProfile(Json? loadedProfile) {
+    profile = loadedProfile;
+    _activeRegimeVersion = _profileRegimeVersion(loadedProfile);
+  }
+
+  Json? _tryDecodeHintJson(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return null;
+    }
+    return decoded is Map<String, Object?> ? decoded : null;
+  }
+
   void _saveLocalDraft(String orgId, {String? activeBranch}) {
     if (!_isValidOrgId(orgId)) return;
     final draft = LocalOnboardingDraft(
@@ -642,9 +834,16 @@ class _Launch extends State<AppLaunchGate> {
       persona: role,
       taxId: taxId,
       name: name,
+      nameSource: _nameSource,
       regime: regime,
+      previousRegime: _previousRegime,
+      regimeVersion: _activeRegimeVersion,
+      confirmedRegime: _confirmedRegime,
+      confirmedRegimeVersion: _confirmedRegimeVersion,
+      regimeChanged: _regimeChanged,
       enriched: enriched,
       pendingCmdId: _pendingCmdId,
+      pendingOutcomeUnknown: _pendingOutcomeUnknown,
     );
     _writeFileAtomic(_draftFile, jsonEncode(draft.toJson()));
   }
@@ -653,26 +852,50 @@ class _Launch extends State<AppLaunchGate> {
     if (_draftFile.existsSync()) _draftFile.deleteSync();
     _draftNotice = '';
     _pendingCmdId = '';
+    _pendingOutcomeUnknown = false;
+    _unknownOutcomeCheckedEmpty = false;
     _resumeRequiresSetup = false;
   }
 
   void _applyDraft(LocalOnboardingDraft? draft) {
     if (draft == null) {
       _draftNotice = 'Черновик настройки не найден. Несохранённые поля нужно заполнить заново: ИНН, название, налоговый режим.';
-      confirmed = false;
+      _clearCompanyConfirmation();
       return;
     }
     role = draft.persona;
-    taxId = draft.taxId;
-    name = draft.name;
-    regime = draft.regime;
+    _setTaxIdValue(draft.taxId);
+    _setNameValue(draft.name);
     enriched = draft.enriched;
+    if (draft.nameSource.isNotEmpty) {
+      _nameSource = draft.nameSource;
+      _lookupSuggestedPendingConfirm = draft.nameSource == 'lookup_suggested';
+    } else if (draft.name.trim().isNotEmpty) {
+      _nameSource = draft.enriched ? 'lookup_suggested' : 'manual';
+      _lookupSuggestedPendingConfirm = draft.enriched;
+    } else {
+      _nameSource = '';
+      _lookupSuggestedPendingConfirm = false;
+    }
+    regime = draft.regime;
+    _previousRegime = draft.previousRegime;
+    _regimeChanged = draft.regimeChanged;
     _pendingCmdId = draft.pendingCmdId;
-    confirmed = false;
+    _pendingOutcomeUnknown = draft.pendingOutcomeUnknown;
+    _regimeVersionStale = draft.regimeVersion.isNotEmpty &&
+        _activeRegimeVersion.isNotEmpty &&
+        draft.regimeVersion != _activeRegimeVersion;
+    _clearCompanyConfirmation();
     final missing = draft.missingCompanyFields;
-    _draftNotice = missing.isEmpty
-        ? 'Черновик восстановлен. Подтвердите налоговый режим перед сохранением.'
-        : 'Черновик восстановлен. Несохранённые поля: ${missing.join(', ')}.';
+    if (_pendingOutcomeUnknown && _pendingCmdId.isNotEmpty) {
+      _draftNotice = 'Ответ на создание компании не получен. Сначала проверьте статус записи по ключу $_pendingCmdId.';
+    } else if (_regimeVersionStale) {
+      _draftNotice = 'Черновик восстановлен. Условия налоговых режимов изменились — подтвердите режим заново.';
+    } else {
+      _draftNotice = missing.isEmpty
+          ? 'Черновик восстановлен. Подтвердите налоговый режим перед сохранением.'
+          : 'Черновик восстановлен. Несохранённые поля: ${missing.join(', ')}.';
+    }
   }
 
   @override
@@ -723,12 +946,15 @@ class _Launch extends State<AppLaunchGate> {
   @override
   void dispose() {
     ++_teamEpoch;
+    ++_lookupSeq;
     password.dispose();
     _serverController.dispose();
     _inviteCodeController.dispose();
     _targetDocController.dispose();
     _altDataDirController.dispose();
     _recoveryOrgController.dispose();
+    _taxIdController.dispose();
+    _nameController.dispose();
     super.dispose();
   }
 
@@ -1092,16 +1318,298 @@ class _Launch extends State<AppLaunchGate> {
     await _resumeAfterLocalOpen(opened, targetOrg);
   }
 
+  void _onTaxIdChanged(String value) {
+    setState(() {
+      final changed = value != taxId;
+      taxId = value;
+      if (changed) {
+        ++_taxIdVersion;
+        ++_lookupSeq;
+        _lookupInFlight = false;
+        _lookupStatus = '';
+        _clearCompanyConfirmation();
+        enriched = false;
+        if (_nameSource == 'lookup_suggested') {
+          _setNameValue('');
+          _nameSource = '';
+          _lookupSuggestedPendingConfirm = false;
+        }
+        _clearCompanyFieldError('/taxId');
+        _saveLocalDraft(org, activeBranch: branch);
+      }
+    });
+  }
+
+  void _onNameChanged(String value) {
+    setState(() {
+      final changed = value != name;
+      name = value;
+      if (changed) {
+        ++_nameEditVersion;
+        ++_lookupSeq;
+        _lookupInFlight = false;
+        enriched = false;
+        _lookupSuggestedPendingConfirm = false;
+        _nameSource = value.trim().isEmpty ? '' : 'manual';
+        if (_lookupStatus == 'suggested') _lookupStatus = '';
+        _clearCompanyFieldError('/name');
+        _saveLocalDraft(org, activeBranch: branch);
+      }
+    });
+  }
+
+  void _cancelLookup() {
+    ++_lookupSeq;
+    setState(() {
+      _lookupInFlight = false;
+      _lookupStatus = 'cancelled';
+      message = 'Поиск отменён. Введённые реквизиты сохранены.';
+    });
+  }
+
+  Future<void> _lookupCompany() async {
+    final lookupFn = widget.lookup;
+    if (lookupFn == null) {
+      setState(() {
+        _lookupInFlight = false;
+        _lookupStatus = 'not_configured';
+        message = 'Автозаполнение не подключено. Введите название вручную. Администратор может подключить справочник в настройках.';
+      });
+      return;
+    }
+    final requested = taxId;
+    final reqSeq = ++_lookupSeq;
+    final reqTaxIdVer = _taxIdVersion;
+    final reqNameEditVer = _nameEditVersion;
+    setState(() {
+      _lookupInFlight = true;
+      _lookupStatus = 'searching';
+      message = '';
+    });
+    String? value;
+    String? errorStatus;
+    String? errorMessage;
+    try {
+      value = await lookupFn(requested).timeout(const Duration(milliseconds: 2500));
+    } on TimeoutException {
+      errorStatus = 'timeout';
+      errorMessage = 'Время ожидания поиска истекло. Это не подтверждает отсутствие сети — введите название вручную или повторите позже.';
+    } on SocketException {
+      errorStatus = 'offline';
+      errorMessage = 'Нет связи со справочником. Введите название вручную и выполните сверку позже.';
+    } on ProblemDetails catch (p) {
+      final hint = (p.hint ?? '').trim();
+      final ref = p.traceId.isNotEmpty ? ' Обращение: ${p.traceId}.' : '';
+      if (p.status == 429 || p.code.contains('rate_limit')) {
+        errorStatus = 'rate_limited';
+        errorMessage = 'Превышен лимит запросов к справочнику. ${hint.isNotEmpty ? hint : 'Повторите позже.'} Введённый текст сохранён.';
+      } else if (p.status == 503 && p.code.contains('not_configured')) {
+        errorStatus = 'not_configured';
+        errorMessage = 'Автозаполнение не подключено (${p.code}). Введите название вручную. Администратор может подключить справочник в настройках.';
+      } else if (p.code.contains('offline') || p.code.contains('network')) {
+        errorStatus = 'offline';
+        errorMessage = 'Нет связи со справочником (${p.code}). Введите название вручную и выполните сверку позже.';
+      } else {
+        errorStatus = 'provider_error';
+        errorMessage = 'Ошибка справочника (${p.code}).${hint.isNotEmpty ? ' $hint' : ''}$ref Введённый текст сохранён — введите название вручную или обратитесь в поддержку.';
+      }
+    } on Exception {
+      errorStatus = 'provider_error';
+      errorMessage = 'Ошибка справочника. Введённый текст сохранён — введите название вручную или повторите позже.';
+    }
+    // Discard stale responses if lookup was superseded, INN changed, or name was edited manually.
+    if (!mounted ||
+        branch != 'company' ||
+        reqSeq != _lookupSeq ||
+        requested != taxId ||
+        reqTaxIdVer != _taxIdVersion ||
+        reqNameEditVer != _nameEditVersion) {
+      return;
+    }
+    setState(() {
+      _lookupInFlight = false;
+      if (errorStatus != null) {
+        _lookupStatus = errorStatus;
+        message = errorMessage!;
+        return;
+      }
+      final suggested = value?.trim() ?? '';
+      if (suggested.isEmpty) {
+        _lookupStatus = 'not_found';
+        message = 'Компания по этому ИНН не найдена. Введите название вручную.';
+        return;
+      }
+      if (_nameSource == 'manual' && name.trim().isNotEmpty) {
+        _lookupStatus = 'manual_preserved';
+        message = 'Ручное название сохранено. Предложение справочника («$suggested») не подставлено.';
+        return;
+      }
+      _setNameValue(suggested);
+      enriched = true;
+      _nameSource = 'lookup_suggested';
+      _lookupSuggestedPendingConfirm = true;
+      _clearCompanyConfirmation();
+      _lookupStatus = 'suggested';
+      _clearCompanyFieldError('/name');
+      message = 'Предложено справочником — проверьте и подтвердите название и налоговый режим.';
+      _saveLocalDraft(org, activeBranch: branch);
+    });
+  }
+
+  String _nameSourceLabel() => switch (_nameSource) {
+        'manual' => 'Источник названия: введено вручную',
+        'lookup_suggested' => 'Источник названия: предложено справочником (требуется подтверждение)',
+        'lookup_confirmed' => 'Источник названия: справочник (подтверждено)',
+        'tax_id_fallback' => 'Источник названия: не указано (будет подставлен ИНН)',
+        'legacy_unknown' => 'Источник названия: прежняя запись',
+        _ => 'Источник названия: не задано',
+      };
+
+  String _snapshotSourceLabel(String source) => switch (source) {
+        'manual' => 'введено вручную',
+        'tax_id_fallback' => 'подставлен ИНН',
+        'legacy_unknown' => 'прежняя запись',
+        _ => source,
+      };
+
+  bool get _canSubmitCompany =>
+      confirmed &&
+      regime.isNotEmpty &&
+      !_lookupSuggestedPendingConfirm &&
+      !_pendingOutcomeUnknown &&
+      _confirmedRegime == regime &&
+      _confirmedRegimeVersion == _activeRegimeVersion;
+
+  void _applyCompanySnapshot(_CompanySnapshot snap, {required bool recovered}) {
+    _createdCompany = snap;
+    _companyRecovered = recovered;
+    _companySnapshotUnverified = false;
+    final mismatches = <String>[];
+    if (name.trim().isNotEmpty && snap.name.isNotEmpty && snap.name != name.trim()) {
+      mismatches.add('название («${snap.name}» вместо «${name.trim()}»)');
+    }
+    if (regime.isNotEmpty && snap.regime.isNotEmpty && snap.regime != regime) {
+      mismatches.add('режим («${snap.regime}» вместо «$regime»)');
+    }
+    _companyMismatchNotice = mismatches.isEmpty
+        ? ''
+        : 'Фактически принятые реквизиты отличаются от черновика: ${mismatches.join(', ')}.';
+    if (snap.persona.isNotEmpty) {
+      role = snap.persona;
+      if (session?.personaTransport case final NativePersonaTransport nativeApi) {
+        nativeApi.activeRole = snap.persona;
+      }
+    }
+    _companyFieldErrors = const <String, String>{};
+    _deleteLocalDraft();
+    accepted = true;
+    ready = false;
+  }
+
+  void _applyServerErrorToDraft(ProblemDetails p) {
+    final errors = <String, String>{};
+    for (final fe in p.fieldErrors) {
+      if (fe.fieldPointer.isNotEmpty) {
+        errors[fe.fieldPointer] = fe.message.isNotEmpty ? fe.message : fe.code;
+      }
+    }
+    _companyFieldErrors = errors;
+    final hint = _tryDecodeHintJson(p.hint);
+    final rawDraft = hint?['draft'];
+    if (rawDraft is Map<String, Object?>) {
+      if (taxId.isEmpty && rawDraft['taxId'] is String) _setTaxIdValue(rawDraft['taxId']! as String);
+      if (name.isEmpty && rawDraft['name'] is String) {
+        _setNameValue(rawDraft['name']! as String);
+        if (name.isNotEmpty && _nameSource.isEmpty) _nameSource = 'manual';
+      }
+      if (regime.isEmpty && rawDraft['regime'] is String) regime = rawDraft['regime']! as String;
+      if (_previousRegime.isEmpty && rawDraft['previousRegime'] is String) {
+        _previousRegime = rawDraft['previousRegime']! as String;
+      }
+      if (_pendingCmdId.isEmpty && rawDraft['creationKey'] is String) {
+        _pendingCmdId = rawDraft['creationKey']! as String;
+      }
+    }
+    final expectedVer = hint?['expectedRegimeVersion'];
+    if (expectedVer is String && expectedVer.isNotEmpty) {
+      _activeRegimeVersion = expectedVer;
+    }
+    final action = hint?['action'];
+    if (p.code == 'aifina.onboarding.regime_version_mismatch' || action == 'reconfirm_regime') {
+      _regimeVersionStale = p.code == 'aifina.onboarding.regime_version_mismatch';
+      _clearCompanyConfirmation();
+    }
+    _pendingOutcomeUnknown = false;
+    _saveLocalDraft(org, activeBranch: branch);
+  }
+
+  Future<void> _rereadCompanyState({bool fromUnknownOutcome = false}) async {
+    final current = session;
+    if (current == null) return;
+    final state = await _localStore.readOnboardingState(current, org);
+    if (_CompanySnapshot.looksCommitted(state)) {
+      _applyCompanySnapshot(
+        _CompanySnapshot.fromState(state, fallbackOrgId: org),
+        recovered: fromUnknownOutcome || _pendingOutcomeUnknown,
+      );
+      message = fromUnknownOutcome
+          ? 'Найдена ранее созданная компания. Повторное создание не выполнялось.'
+          : 'Реквизиты компании обновлены.';
+      return;
+    }
+    if (fromUnknownOutcome || _pendingOutcomeUnknown) {
+      _unknownOutcomeCheckedEmpty = true;
+      message = 'Запись компании пока не подтверждена в базе. Можно повторить отправку с тем же ключом попытки.';
+    } else {
+      _companySnapshotUnverified = true;
+      message = 'Не удалось получить карточку компании при повторном чтении.';
+    }
+  }
+
+  Future<void> _retrySameCompanyKey() async {
+    _pendingOutcomeUnknown = false;
+    _unknownOutcomeCheckedEmpty = false;
+    _saveLocalDraft(org, activeBranch: branch);
+    await finish();
+  }
+
+  bool _isUncertainWriteError(Object error) {
+    if (error is TimeoutException || error is SocketException) return true;
+    if (error is ProblemDetails) {
+      if (error.code == 'aifina.onboarding.already_exists' ||
+          error.code == 'aifina.onboarding.invalid' ||
+          error.code == 'aifina.onboarding.regime_version_mismatch' ||
+          error.code == 'aifina.idempotency.payload_mismatch') {
+        return false;
+      }
+      if (error.retryable || error.status == 0 || error.status >= 500) return true;
+      return false;
+    }
+    return true;
+  }
+
   Future<void> _resumeAfterLocalOpen(BootstrappedAifinaClient opened, String targetOrg) async {
     final state = await _localStore.readOnboardingState(opened, targetOrg);
     final rawPersona = state['persona'];
     final rawBranch = state['branch'];
+    final draft = _localInspection?.draft;
+    final sameOrgDraft = draft != null && draft.orgId == targetOrg ? draft : null;
     if (state.isEmpty || rawPersona is! String || rawPersona.isEmpty) {
-      profile = await _localStore.loadOnboardingProfile(opened);
-      final draft = _localInspection?.draft;
-      final sameOrgDraft = draft != null && draft.orgId == targetOrg ? draft : null;
+      _applyProfile(await _localStore.loadOnboardingProfile(opened));
       _applyDraft(sameOrgDraft);
       branch = sameOrgDraft?.branch == 'migration' || rawBranch == 'migration' ? 'migration' : 'company';
+      return;
+    }
+    if (rawBranch == 'company' &&
+        sameOrgDraft != null &&
+        (sameOrgDraft.pendingOutcomeUnknown || sameOrgDraft.pendingCmdId.isNotEmpty) &&
+        _CompanySnapshot.looksCommitted(state)) {
+      _applyDraft(sameOrgDraft);
+      branch = 'company';
+      _applyCompanySnapshot(
+        _CompanySnapshot.fromState(state, fallbackOrgId: targetOrg),
+        recovered: true,
+      );
       return;
     }
     _deleteLocalDraft();
@@ -1161,10 +1669,11 @@ class _Launch extends State<AppLaunchGate> {
     );
     password.clear();
     session = created.session;
-    profile = created.profile;
+    _applyProfile(created.profile);
     if (!demo) {
       recovery = created.recoveryMnemonic24Words;
       _pendingCmdId = '';
+      _pendingOutcomeUnknown = false;
       // Save non-secret draft BEFORE writing active-org so crash before pointer keeps orgId/branch.
       _saveLocalDraft(id, activeBranch: branch);
       _writeFileAtomic(pointer, id);
@@ -1174,26 +1683,131 @@ class _Launch extends State<AppLaunchGate> {
   }
 
   Future<void> finish() async {
+    if (branch == 'company') {
+      if (_lookupSuggestedPendingConfirm) {
+        message = 'Подтвердите предложенное справочником название или введите своё вручную.';
+        return;
+      }
+      if (!confirmed ||
+          regime.isEmpty ||
+          _confirmedRegime != regime ||
+          _confirmedRegimeVersion != _activeRegimeVersion) {
+        _clearCompanyConfirmation();
+        message = 'Подтвердите действующий налоговый режим перед созданием компании.';
+        return;
+      }
+    }
     if (_pendingCmdId.isEmpty) {
       _pendingCmdId = 'cmd_${Ulid().toString().toUpperCase()}';
       if (branch != 'demo') _saveLocalDraft(org, activeBranch: branch);
     }
-    await _localStore.submitOnboardingStart(
-      session!,
-      org,
-      <String, Object?>{
-        'branch': branch,
-        'persona': role,
-        'taxId': taxId,
-        'name': name,
-        'regime': regime,
-        'confirmed': confirmed,
-        'enriched': enriched,
+    final payload = <String, Object?>{
+      'branch': branch,
+      'persona': role,
+      'taxId': taxId,
+      'name': name,
+      'regime': regime,
+      'confirmed': confirmed,
+      'enriched': enriched,
+      if (branch == 'company') ...<String, Object?>{
+        'creationKey': _pendingCmdId,
+        if (_activeRegimeVersion.isNotEmpty) 'regimeVersion': _activeRegimeVersion,
+        if (_confirmedRegime.isNotEmpty) 'confirmedRegime': _confirmedRegime,
+        if (_confirmedRegimeVersion.isNotEmpty) 'confirmedRegimeVersion': _confirmedRegimeVersion,
+        if (_previousRegime.isNotEmpty) 'previousRegime': _previousRegime,
+        if (_regimeChanged) 'regimeChanged': true,
       },
-      _pendingCmdId,
-    );
+    };
+    try {
+      await _localStore.submitOnboardingStart(
+        session!,
+        org,
+        payload,
+        _pendingCmdId,
+      );
+    } catch (e) {
+      if (branch != 'company') rethrow;
+      if (e is ProblemDetails && e.code == 'aifina.onboarding.already_exists') {
+        final state = await _localStore.readOnboardingState(session!, org);
+        if (_CompanySnapshot.looksCommitted(state)) {
+          _applyCompanySnapshot(_CompanySnapshot.fromState(state, fallbackOrgId: org), recovered: true);
+          message = 'Компания уже была создана ранее. Открыта существующая карточка.';
+          return;
+        }
+        final hint = _tryDecodeHintJson(e.hint);
+        final existing = hint?['existing'];
+        if (existing is Map<String, Object?>) {
+          _applyCompanySnapshot(_CompanySnapshot.fromState(existing, fallbackOrgId: org), recovered: true);
+          message = 'Компания уже была создана ранее. Открыта существующая карточка.';
+          return;
+        }
+        rethrow;
+      }
+      if (e is ProblemDetails && e.code == 'aifina.idempotency.payload_mismatch') {
+        _applyServerErrorToDraft(e);
+        final state = await _localStore.readOnboardingState(session!, org);
+        if (_CompanySnapshot.looksCommitted(state)) {
+          _applyCompanySnapshot(_CompanySnapshot.fromState(state, fallbackOrgId: org), recovered: true);
+          message = 'Сохранённая компания отличается от изменённого черновика. Новое создание не выполнялось.';
+          return;
+        }
+        rethrow;
+      }
+      if (_isUncertainWriteError(e)) {
+        _pendingOutcomeUnknown = true;
+        _unknownOutcomeCheckedEmpty = false;
+        _saveLocalDraft(org, activeBranch: branch);
+        message = 'Ответ на создание компании потерян. Статус записи неизвестен — проверьте статус без повторного создания.';
+        return;
+      }
+      if (e is ProblemDetails) {
+        _applyServerErrorToDraft(e);
+        if (e.code == 'aifina.onboarding.regime_version_mismatch') {
+          try {
+            final freshProfile = await _localStore.loadOnboardingProfile(session!);
+            if (_profileRegimeVersion(freshProfile).isNotEmpty) {
+              _applyProfile(freshProfile);
+            } else {
+              profile = freshProfile;
+            }
+          } catch (_) {
+            // Keep expectedRegimeVersion received in error hint.
+          }
+          message = 'Версия налоговых режимов изменилась. Подтвердите режим заново — черновик сохранён.';
+          return;
+        }
+        final reason = _tryDecodeHintJson(e.hint)?['reason'];
+        message = reason is String && reason.isNotEmpty
+            ? 'Ошибка ${e.code}: $reason. Черновик сохранён.'
+            : 'Ошибка ${e.code}. ${e.hint ?? 'Проверьте выделенные поля — черновик сохранён.'}';
+        return;
+      }
+      rethrow;
+    }
     if (session!.personaTransport case final NativePersonaTransport nativeApi) {
       nativeApi.activeRole = role;
+    }
+    if (branch == 'company') {
+      final Json state;
+      try {
+        state = await _localStore.readOnboardingState(session!, org);
+      } catch (_) {
+        _pendingOutcomeUnknown = true;
+        _unknownOutcomeCheckedEmpty = false;
+        _saveLocalDraft(org, activeBranch: branch);
+        message = 'Команда отправлена, но не удалось перечитать реквизиты компании. Проверьте статус.';
+        return;
+      }
+      if (_CompanySnapshot.looksCommitted(state)) {
+        _applyCompanySnapshot(_CompanySnapshot.fromState(state, fallbackOrgId: org), recovered: false);
+        return;
+      }
+      _companySnapshotUnverified = true;
+      _companyFieldErrors = const <String, String>{};
+      _deleteLocalDraft();
+      accepted = true;
+      ready = false;
+      return;
     }
     if (branch != 'demo') _deleteLocalDraft();
     accepted = true;
@@ -1504,6 +2118,45 @@ class _Launch extends State<AppLaunchGate> {
                 Text(recovery),
                 action('Слова сохранены', () async => recovery = ''),
               ] else if (accepted) ...[
+                if (_createdCompany case final _CompanySnapshot snap) ...[
+                  AfCard(
+                    key: const ValueKey('company_created_card'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _companyRecovered ? 'Компания восстановлена по сохранённой ссылке' : 'Компания создана',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text('Название: ${snap.name} (${_snapshotSourceLabel(snap.nameSource)})'),
+                        if (snap.taxId.isNotEmpty) Text('ИНН: ${snap.taxId}'),
+                        Text('Действующий режим: ${snap.regime}'),
+                        if (snap.confirmedRegime.isNotEmpty) Text('Подтверждённый режим: ${snap.confirmedRegime}'),
+                        if (snap.regimeVersion.isNotEmpty) Text('Версия режима: ${snap.regimeVersion}'),
+                        Text('Подтверждение: ${snap.confirmed ? 'подтверждено' : 'не подтверждено'}'),
+                        if (snap.confirmedBy.isNotEmpty) Text('Автор подтверждения: ${snap.confirmedBy}'),
+                        if (snap.confirmedAt != null) Text('Время подтверждения (UTC мс): ${snap.confirmedAt}'),
+                        if (snap.creationKey.isNotEmpty) Text('Ключ попытки: ${snap.creationKey}'),
+                        if (snap.pending) const Text('Сверка реквизитов со справочником ожидается.'),
+                        Text(
+                          snap.hasFinancialData
+                              ? 'Финансовые данные: есть (${snap.entryCount} проводок)'
+                              : 'Финансовые данные: пока нет (0 проводок)',
+                        ),
+                        if (!snap.hasFinancialData && snap.nextTask == 'bank_statement_import')
+                          const Text('Следующая задача: загрузка банковской выписки'),
+                      ],
+                    ),
+                  ),
+                  if (_companyMismatchNotice.isNotEmpty)
+                    Text(_companyMismatchNotice, key: const ValueKey('company_snapshot_mismatch')),
+                ] else if (_companySnapshotUnverified)
+                  const Text(
+                    'Карточка компании не вернулась при повторном чтении — перечитайте реквизиты.',
+                    key: ValueKey('company_snapshot_unverified'),
+                  ),
+                if (branch == 'company')
+                  action('Перечитать реквизиты', () => _rereadCompanyState(), key: const ValueKey('company_reread_state_btn')),
                 const Text('Банковская выписка'),
                 action('Открыть выписки', () async {
                   // Preserve operator's chosen role instead of overwriting with chief_accountant (B34a).
@@ -1517,59 +2170,118 @@ class _Launch extends State<AppLaunchGate> {
                 }),
               ] else if (branch == 'company') ...[
                 if (_draftNotice.isNotEmpty) Text(_draftNotice, key: const ValueKey('local_draft_notice')),
+                if (_pendingOutcomeUnknown)
+                  AfCard(
+                    key: const ValueKey('company_unknown_outcome_banner'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Статус создания компании проверяется. Не создавайте вторую компанию заново.'),
+                        if (_pendingCmdId.isNotEmpty) Text('Ключ попытки: $_pendingCmdId'),
+                        action(
+                          'Проверить статус',
+                          () => _rereadCompanyState(fromUnknownOutcome: true),
+                          key: const ValueKey('company_recheck_state_btn'),
+                        ),
+                        if (_unknownOutcomeCheckedEmpty)
+                          action(
+                            'Повторить с тем же ключом',
+                            _retrySameCompanyKey,
+                            key: const ValueKey('company_retry_same_key_btn'),
+                          ),
+                      ],
+                    ),
+                  ),
                 AfTextField(
                   key: const ValueKey('company_tax_id_field'),
                   label: 'ИНН',
-                  initialValue: taxId,
-                  onChanged: (v) => setState(() {
-                    taxId = v;
-                    confirmed = false;
-                    enriched = false;
-                    _saveLocalDraft(org, activeBranch: branch);
-                  }),
+                  controller: _taxIdController,
+                  error: _companyFieldErrors['/taxId'],
+                  onChanged: _onTaxIdChanged,
                 ),
-                action('Найти компанию', () async {
-                  final requested = taxId;
-                  String? value;
-                  try {
-                    value = await widget.lookup?.call(requested).timeout(const Duration(milliseconds: 2500));
-                  } on Exception {
-                    value = null;
-                  }
-                  if (requested != taxId) return;
-                  if (value != null && name.isEmpty) {
-                    name = value;
-                    enriched = true;
-                    _saveLocalDraft(org, activeBranch: branch);
-                  }
-                  if (value == null) message = 'Нет связи. Введите название вручную.';
-                }),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    AfButton(
+                      key: const ValueKey('company_lookup_btn'),
+                      onPressed: _lookupCompany,
+                      child: const Text('Найти компанию'),
+                    ),
+                    if (_lookupInFlight) ...[
+                      const Text('Поиск...', key: ValueKey('company_lookup_progress')),
+                      cancelAction('Отменить поиск', _cancelLookup, key: const ValueKey('company_lookup_cancel_btn')),
+                    ],
+                  ],
+                ),
+                if (_lookupStatus.isNotEmpty && _lookupStatus != 'searching')
+                  Text('Статус поиска: $_lookupStatus', key: const ValueKey('company_lookup_status')),
                 AfTextField(
-                  key: ValueKey('company_name_$enriched'),
+                  key: const ValueKey('company_name_field'),
                   label: 'Название',
-                  initialValue: name,
-                  onChanged: (v) {
-                    name = v;
-                    _saveLocalDraft(org, activeBranch: branch);
-                  },
+                  controller: _nameController,
+                  error: _companyFieldErrors['/name'],
+                  onChanged: _onNameChanged,
                 ),
+                Text(_nameSourceLabel(), key: const ValueKey('company_name_source')),
+                if (_lookupSuggestedPendingConfirm)
+                  action(
+                    'Подтвердить предложенное название',
+                    () async {
+                      _nameSource = 'lookup_confirmed';
+                      _lookupSuggestedPendingConfirm = false;
+                      _saveLocalDraft(org, activeBranch: branch);
+                    },
+                    key: const ValueKey('company_confirm_suggested_name_btn'),
+                  ),
                 const Text('Налоговый режим'),
+                Text(
+                  regime.isNotEmpty ? 'Выбранный режим: $regime' : 'Выбранный режим: не выбран',
+                  key: const ValueKey('company_active_regime'),
+                ),
+                if (_activeRegimeVersion.isNotEmpty)
+                  Text('Версия профиля режимов: $_activeRegimeVersion', key: const ValueKey('company_regime_version')),
+                if (_regimeChanged && _previousRegime.isNotEmpty && regime != _previousRegime)
+                  Text(
+                    'Режим изменён: $_previousRegime → $regime. Требуется новое подтверждение.',
+                    key: const ValueKey('company_regime_change_notice'),
+                  ),
+                if (_regimeVersionStale)
+                  const Text(
+                    'Версия профиля режимов обновилась. Подтвердите налоговый режим заново.',
+                    key: ValueKey('company_regime_version_notice'),
+                  ),
+                if (_companyFieldErrors['/regime'] case final String err)
+                  Text(err, key: const ValueKey('company_regime_error')),
+                if (_companyFieldErrors['/regimeVersion'] case final String err)
+                  Text(err, key: const ValueKey('company_regime_version_error')),
                 Wrap(
                   children: [
                     for (final v in (profile!['regimes'] as List<Object?>).cast<String>())
                       AfFilterChip(
+                        key: ValueKey('company_regime_chip_$v'),
                         label: Text(v),
                         selected: regime == v,
                         onSelected: (_) => setState(() {
-                          regime = v;
-                          confirmed = false;
-                          _saveLocalDraft(org, activeBranch: branch);
+                          if (regime != v) {
+                            if (regime.isNotEmpty) {
+                              _previousRegime = regime;
+                              _regimeChanged = true;
+                            }
+                            regime = v;
+                            _clearCompanyConfirmation();
+                            _clearCompanyFieldError('/regime');
+                            _clearCompanyFieldError('/confirmed');
+                            _saveLocalDraft(org, activeBranch: branch);
+                          }
                         }),
                       ),
                   ],
                 ),
                 for (final r in const {'owner': 'Руководитель', 'chief_accountant': 'Главный бухгалтер'}.entries)
                   AfFilterChip(
+                    key: ValueKey('company_role_chip_${r.key}'),
                     label: Text(r.value),
                     selected: role == r.key,
                     onSelected: (_) => setState(() {
@@ -1578,11 +2290,27 @@ class _Launch extends State<AppLaunchGate> {
                     }),
                   ),
                 AfFilterChip(
+                  key: const ValueKey('company_confirm_regime_chip'),
                   label: const Text('Подтверждаю налоговый режим'),
                   selected: confirmed,
-                  onSelected: (v) => setState(() => confirmed = v),
+                  onSelected: (v) => setState(() {
+                    if (v && regime.isNotEmpty) {
+                      confirmed = true;
+                      _confirmedRegime = regime;
+                      _confirmedRegimeVersion = _activeRegimeVersion;
+                      _regimeVersionStale = false;
+                      _clearCompanyFieldError('/confirmed');
+                      _clearCompanyFieldError('/regimeVersion');
+                    } else {
+                      _clearCompanyConfirmation();
+                    }
+                  }),
                 ),
-                if (confirmed && regime.isNotEmpty) action('Создать компанию', finish),
+                if (_companyFieldErrors['/confirmed'] case final String err)
+                  Text(err, key: const ValueKey('company_confirmed_error')),
+                if (_companyFieldErrors['/creationKey'] case final String err)
+                  Text(err, key: const ValueKey('company_creation_key_error')),
+                if (_canSubmitCompany) action('Создать компанию', finish),
               ] else
                 action('Повторить', finish),
               if (message.isNotEmpty) Text(message),
