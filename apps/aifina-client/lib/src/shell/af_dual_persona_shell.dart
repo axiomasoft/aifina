@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'dart:io' show IOException;
+import 'dart:convert';
+import 'dart:io' show File, FileSystemException, IOException;
 
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
@@ -469,6 +470,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
+    this.launchStepSource,
     this.clock,
   });
   final String? orgId;
@@ -491,6 +493,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final String? initialSection;
   final String directionId;
   final String warehouseId;
+  final LaunchStepChecklistSource? launchStepSource;
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
@@ -538,6 +541,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _palettePreferredDocId = '';
   ExtensionCommandRecipient? _activeExtensionRecipient;
   int _extensionInvocationEpoch = 0;
+  int _launchCheckEpoch = 0;
+  LaunchStepCheckStatus _launchCheckStatus = LaunchStepCheckStatus.open;
+  LaunchStepVerificationRecord? _launchVerifiedRecord;
+  String _launchCurrentObjectId = '';
+  String _launchCurrentObjectLabel = '';
+  String _launchCurrentVersion = '';
+  bool _launchSourceAvailable = true;
+  bool _launchCheckBusy = false;
+  String _launchCheckMessage = '';
+  String _launchOpenedResultRef = '';
   bool _extensionLoading = false;
   String _extensionResultText = '';
   String _extensionErrorText = '';
@@ -776,6 +789,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     ++_contextEpoch;
+    ++_launchCheckEpoch;
     _cancelExpiryTimer();
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_handleHardwareEscape);
@@ -1417,6 +1431,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         (value == 'help' && (panel == 'inspector' || panel == 'correction' || panel == 'review')) ||
         (value == 'correction' && panel == 'inspector');
     setState(() => _setPanel(value, pushReturn: pushReturn));
+    if (value == 'checklist' && widget.launchStepSource != null) {
+      unawaited(_refreshLaunchStepStatus());
+    }
   }
 
   void _toggleMenu(bool wide) {
@@ -1633,6 +1650,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _assignmentExpiresAtUtcMs = null;
     _serverClockOffsetMs = 0;
     _clearDayDrilldown(clearOrigin: true);
+    _resetLaunchStepState();
     rail = [];
     help = [];
     ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
@@ -3183,6 +3201,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         pages.clear();
         selectedDay = '';
         _clearDayDrilldown(clearOrigin: true);
+    _resetLaunchStepState();
         _resetVisibleCorrectionFields(preserveReceipt: false);
         if (hadSnapshot) {
           setState(resetSelection);
@@ -3228,6 +3247,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _syncPaletteContext();
       _restoreSuspendedReconcileIfEligible();
       _scheduleExpiryTimer();
+      _resetLaunchStepState();
+      if (widget.launchStepSource != null && panel == 'checklist') {
+        unawaited(_refreshLaunchStepStatus());
+      }
       chat = ChatSession(
         widget.api,
         d['screenKey'] as String,
@@ -3786,6 +3809,218 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  void _resetLaunchStepState() {
+    ++_launchCheckEpoch;
+    _launchCheckStatus = LaunchStepCheckStatus.open;
+    _launchVerifiedRecord = null;
+    _launchCurrentObjectId = '';
+    _launchCurrentObjectLabel = '';
+    _launchCurrentVersion = '';
+    _launchSourceAvailable = true;
+    _launchCheckBusy = false;
+    _launchCheckMessage = '';
+    _launchOpenedResultRef = '';
+  }
+
+  LaunchStepCheckStatus _evaluateLaunchStepStatus({
+    required LaunchStepVerificationRecord? saved,
+    required String objectId,
+    required String version,
+    required bool sourceAvailable,
+  }) {
+    if (!sourceAvailable || objectId.isEmpty || version.isEmpty) {
+      return LaunchStepCheckStatus.sourceMissing;
+    }
+    if (saved == null || saved.resultRef.isEmpty || saved.verifiedVersion.isEmpty) {
+      return LaunchStepCheckStatus.open;
+    }
+    if (saved.objectId == objectId && saved.verifiedVersion == version) {
+      return LaunchStepCheckStatus.verified;
+    }
+    return LaunchStepCheckStatus.staleVersion;
+  }
+
+  Future<void> _refreshLaunchStepStatus() async {
+    final source = widget.launchStepSource;
+    final orgId = widget.orgId ?? '';
+    final role = active;
+    if (source == null || role.isEmpty) return;
+    final epoch = ++_launchCheckEpoch;
+    setState(() {
+      _launchCheckBusy = true;
+      _launchCheckMessage = '';
+    });
+    try {
+      final saved = await source.loadSaved(orgId: orgId, role: role);
+      if (!mounted || epoch != _launchCheckEpoch || role != active || orgId != (widget.orgId ?? '')) {
+        return;
+      }
+      final current = await source.readCurrentObject(orgId: orgId, role: role);
+      if (!mounted || epoch != _launchCheckEpoch || role != active || orgId != (widget.orgId ?? '')) {
+        return;
+      }
+      final validSaved = (saved != null &&
+              saved.orgId == orgId &&
+              saved.role == role &&
+              saved.objectId.isNotEmpty &&
+              saved.verifiedVersion.isNotEmpty &&
+              saved.resultRef.isNotEmpty)
+          ? saved
+          : null;
+      if (current == null || !current.sourceAvailable || current.objectId.isEmpty || current.version.isEmpty) {
+        setState(() {
+          _launchVerifiedRecord = null;
+          _launchCurrentObjectId = current?.objectId ?? '';
+          _launchCurrentObjectLabel = current?.label ?? '';
+          _launchCurrentVersion = current?.version ?? '';
+          _launchSourceAvailable = false;
+          _launchCheckStatus = LaunchStepCheckStatus.sourceMissing;
+          _launchCheckMessage = 'Источник проверки недоступен — отметка успеха снята.';
+        });
+        return;
+      }
+      final nextStatus = _evaluateLaunchStepStatus(
+        saved: validSaved,
+        objectId: current.objectId,
+        version: current.version,
+        sourceAvailable: true,
+      );
+      setState(() {
+        _launchVerifiedRecord = validSaved;
+        _launchCurrentObjectId = current.objectId;
+        _launchCurrentObjectLabel = current.label;
+        _launchCurrentVersion = current.version;
+        _launchSourceAvailable = true;
+        _launchCheckStatus = nextStatus;
+        _launchCheckMessage = switch (nextStatus) {
+          LaunchStepCheckStatus.verified =>
+            'Проверена актуальная версия ${current.version} (${validSaved!.resultRef}).',
+          LaunchStepCheckStatus.staleVersion =>
+            'Версия изменилась: проверена версия ${validSaved!.verifiedVersion}, текущая версия ${current.version}. Требуется повторная проверка.',
+          _ => '',
+        };
+      });
+    } catch (e) {
+      if (!mounted || epoch != _launchCheckEpoch || role != active || orgId != (widget.orgId ?? '')) {
+        return;
+      }
+      final code = _safeCode(e);
+      setState(() {
+        _launchSourceAvailable = false;
+        _launchVerifiedRecord = null;
+        _launchCheckStatus = LaunchStepCheckStatus.sourceMissing;
+        _launchCheckMessage = code.isNotEmpty
+            ? 'Источник проверки недоступен ($code) — отметка успеха снята.'
+            : 'Источник проверки недоступен — отметка успеха снята.';
+      });
+    } finally {
+      if (mounted && epoch == _launchCheckEpoch) {
+        setState(() => _launchCheckBusy = false);
+      }
+    }
+  }
+
+  Future<void> _verifyCurrentLaunchStepObject() async {
+    final source = widget.launchStepSource;
+    final orgId = widget.orgId ?? '';
+    final role = active;
+    final objectId = _launchCurrentObjectId;
+    final version = _launchCurrentVersion;
+    if (source == null || _launchCheckBusy || role.isEmpty) return;
+    if (!_launchSourceAvailable || objectId.isEmpty || version.isEmpty) {
+      await _refreshLaunchStepStatus();
+      return;
+    }
+    final epoch = ++_launchCheckEpoch;
+    setState(() {
+      _launchCheckBusy = true;
+      _launchCheckStatus = LaunchStepCheckStatus.checking;
+      _launchCheckMessage = 'Проверяем версию $version…';
+    });
+    try {
+      final result = await source.verifyObjectVersion(
+        orgId: orgId,
+        role: role,
+        objectId: objectId,
+        version: version,
+      );
+      if (!mounted || epoch != _launchCheckEpoch || role != active || orgId != (widget.orgId ?? '')) {
+        return;
+      }
+      if (!result.sourceAvailable) {
+        setState(() {
+          _launchSourceAvailable = false;
+          _launchVerifiedRecord = null;
+          _launchCheckStatus = LaunchStepCheckStatus.sourceMissing;
+          _launchCheckMessage = result.message.isNotEmpty
+              ? '${result.message} Отметка успеха снята.'
+              : 'Источник проверки отсутствует — отметка успеха снята.';
+        });
+        return;
+      }
+      if (!result.passed) {
+        setState(() {
+          _launchCheckStatus = LaunchStepCheckStatus.failed;
+          _launchCheckMessage = result.message.isNotEmpty
+              ? result.message
+              : 'Проверка версии $version не пройдена. Шаг остаётся открытым.';
+        });
+        return;
+      }
+      final safeResultRef = _safeRef(result.resultRef);
+      if (result.objectId != objectId || result.version != version || safeResultRef.isEmpty) {
+        setState(() {
+          _launchCheckStatus = LaunchStepCheckStatus.failed;
+          _launchCheckMessage =
+              'Ответ проверки относится к другой версии (${result.version.isNotEmpty ? result.version : "не указана"}), ожидалась версия $version. Повторите проверку.';
+        });
+        return;
+      }
+      final record = LaunchStepVerificationRecord(
+        orgId: orgId,
+        role: role,
+        objectId: objectId,
+        verifiedVersion: version,
+        resultRef: safeResultRef,
+        checkedAtUtcMs: result.checkedAtUtcMs ?? (widget.clock?.call() ?? DateTime.now()).millisecondsSinceEpoch,
+      );
+      await source.saveVerified(record);
+      if (!mounted || epoch != _launchCheckEpoch || role != active || orgId != (widget.orgId ?? '')) {
+        return;
+      }
+      setState(() {
+        _launchVerifiedRecord = record;
+        _launchCheckStatus = LaunchStepCheckStatus.verified;
+        _launchCheckMessage = 'Версия $version успешно проверена.';
+      });
+    } catch (e) {
+      if (!mounted || epoch != _launchCheckEpoch || role != active || orgId != (widget.orgId ?? '')) {
+        return;
+      }
+      final isMissing = e is ProblemDetails && (e.status == 404 || e.status == 410 || e.status == 403 || e.status == 503);
+      final code = _safeCode(e);
+      setState(() {
+        if (isMissing) {
+          _launchSourceAvailable = false;
+          _launchVerifiedRecord = null;
+          _launchCheckStatus = LaunchStepCheckStatus.sourceMissing;
+          _launchCheckMessage = code.isNotEmpty
+              ? 'Источник проверки недоступен ($code) — отметка успеха снята.'
+              : 'Источник проверки недоступен — отметка успеха снята.';
+        } else {
+          _launchCheckStatus = LaunchStepCheckStatus.failed;
+          _launchCheckMessage = code.isNotEmpty
+              ? 'Ошибка проверки ($code). Шаг остаётся открытым.'
+              : 'Ошибка проверки версии $version. Шаг остаётся открытым.';
+        }
+      });
+    } finally {
+      if (mounted && epoch == _launchCheckEpoch) {
+        setState(() => _launchCheckBusy = false);
+      }
+    }
+  }
+
   Widget _panelContent() => switch (panel) {
     'help' => ContextualHelpCard(
       help,
@@ -3794,7 +4029,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       supportRef: errorSupportRef,
       lastAction: _lastAction,
     ),
-    'checklist' => OnboardingChecklist(active, account, _activeLastDraft.isNotEmpty),
+    'checklist' => OnboardingChecklist(
+      active,
+      account || _activeLastDraft.isNotEmpty,
+      _launchCheckStatus == LaunchStepCheckStatus.verified &&
+          _launchSourceAvailable &&
+          _launchVerifiedRecord != null &&
+          _launchVerifiedRecord!.objectId == _launchCurrentObjectId &&
+          _launchVerifiedRecord!.verifiedVersion == _launchCurrentVersion &&
+          _launchVerifiedRecord!.resultRef.isNotEmpty,
+      hasSource: widget.launchStepSource != null,
+      status: _launchCheckStatus,
+      objectId: _launchCurrentObjectId,
+      objectLabel: _launchCurrentObjectLabel,
+      currentVersion: _launchCurrentVersion,
+      savedRecord: _launchVerifiedRecord,
+      message: _launchCheckMessage,
+      busy: _launchCheckBusy,
+      openedResultRef: _launchOpenedResultRef,
+      onVerify: widget.launchStepSource == null ? null : () => unawaited(_verifyCurrentLaunchStepObject()),
+      onRefresh: widget.launchStepSource == null ? null : () => unawaited(_refreshLaunchStepStatus()),
+      onOpenResultRef: (ref) => setState(() => _launchOpenedResultRef = ref),
+    ),
     'palette' => GlobalPalettePanel(
       session: _paletteSession,
       queryController: _paletteQueryController,
@@ -4970,12 +5226,301 @@ class ContextualHelpCard extends StatelessWidget {
   }
 }
 
-class OnboardingChecklist extends StatelessWidget{
-  const OnboardingChecklist(this.role,this.account,this.reviewed,{super.key});
+/// Lifecycle status of the version-bound launch verification step (A14/F15).
+enum LaunchStepCheckStatus {
+  open,
+  checking,
+  failed,
+  verified,
+  staleVersion,
+  sourceMissing,
+}
+
+/// Non-secret org/role-scoped record proving a specific object version passed verification.
+final class LaunchStepVerificationRecord {
+  const LaunchStepVerificationRecord({
+    required this.orgId,
+    required this.role,
+    required this.objectId,
+    required this.verifiedVersion,
+    required this.resultRef,
+    this.checkedAtUtcMs,
+  });
+
+  static const int currentSchemaVersion = 1;
+  static const Set<String> _forbiddenKeys = <String>{
+    'token',
+    'bearer',
+    'bearertoken',
+    'accesstoken',
+    'refreshtoken',
+    'password',
+    'secret',
+    'authorization',
+    'sessionid',
+    'cookie',
+  };
+
+  final String orgId;
   final String role;
-  final bool account,reviewed;
-  @override Widget build(BuildContext context)=>Column(children:[
-    Text('Роль · $role'),Text('${account?"✓":"○"} Открыть карточку'),Text('${reviewed?"✓":"○"} Проверить документ')]);
+  final String objectId;
+  final String verifiedVersion;
+  final String resultRef;
+  final int? checkedAtUtcMs;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'schemaVersion': currentSchemaVersion,
+    'orgId': orgId.trim(),
+    'role': role.trim(),
+    'objectId': objectId.trim(),
+    'verifiedVersion': verifiedVersion.trim(),
+    'resultRef': resultRef.trim(),
+    if (checkedAtUtcMs != null) 'checkedAtUtcMs': checkedAtUtcMs,
+  };
+
+  static LaunchStepVerificationRecord? tryParse(
+    String raw, {
+    required String expectedOrgId,
+    required String expectedRole,
+  }) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<Object?, Object?>) return null;
+    for (final key in decoded.keys) {
+      if (key is String && _forbiddenKeys.contains(key.toLowerCase())) return null;
+    }
+    final schemaVersion = decoded['schemaVersion'];
+    if (schemaVersion != null && schemaVersion != currentSchemaVersion) return null;
+    final rawOrg = decoded['orgId'];
+    final rawRole = decoded['role'];
+    final rawObj = decoded['objectId'];
+    final rawVer = decoded['verifiedVersion'];
+    final rawRef = decoded['resultRef'];
+    final orgId = rawOrg is String ? rawOrg.trim() : '';
+    final role = rawRole is String ? rawRole.trim() : '';
+    final objectId = rawObj is String ? rawObj.trim() : '';
+    final verifiedVersion = rawVer is String
+        ? rawVer.trim()
+        : rawVer is int
+            ? rawVer.toString()
+            : '';
+    final resultRef = rawRef is String ? _safeRef(rawRef) : '';
+    if (objectId.isEmpty || verifiedVersion.isEmpty || resultRef.isEmpty) return null;
+    if (expectedOrgId.trim().isNotEmpty && orgId != expectedOrgId.trim()) return null;
+    if (expectedRole.trim().isNotEmpty && role != expectedRole.trim()) return null;
+    final rawCheckedAt = decoded['checkedAtUtcMs'];
+    final checkedAt = rawCheckedAt is int
+        ? rawCheckedAt
+        : rawCheckedAt is num
+            ? rawCheckedAt.toInt()
+            : null;
+    return LaunchStepVerificationRecord(
+      orgId: orgId,
+      role: role,
+      objectId: objectId,
+      verifiedVersion: verifiedVersion,
+      resultRef: resultRef,
+      checkedAtUtcMs: checkedAt,
+    );
+  }
+}
+
+/// Result returned by verifying a specific object version.
+final class LaunchStepVerificationResult {
+  const LaunchStepVerificationResult({
+    required this.passed,
+    required this.objectId,
+    required this.version,
+    this.resultRef = '',
+    this.message = '',
+    this.sourceAvailable = true,
+    this.checkedAtUtcMs,
+  });
+
+  final bool passed;
+  final String objectId;
+  final String version;
+  final String resultRef;
+  final String message;
+  final bool sourceAvailable;
+  final int? checkedAtUtcMs;
+}
+
+/// Provider boundary for reading the current object version, verifying it, and persisting the outcome.
+abstract interface class LaunchStepChecklistSource {
+  Future<LaunchStepVerificationRecord?> loadSaved({required String orgId, required String role});
+  Future<void> saveVerified(LaunchStepVerificationRecord record);
+  Future<void> clearSaved({required String orgId, required String role});
+  Future<({String objectId, String version, bool sourceAvailable, String label})?> readCurrentObject({
+    required String orgId,
+    required String role,
+  });
+  Future<LaunchStepVerificationResult> verifyObjectVersion({
+    required String orgId,
+    required String role,
+    required String objectId,
+    required String version,
+  });
+}
+
+/// Non-secret atomic file store for version-bound launch step verification records.
+final class FileLaunchStepChecklistStore {
+  const FileLaunchStepChecklistStore(this.directoryPath);
+
+  final String directoryPath;
+
+  String _filePath(String orgId, String role) {
+    final orgHex = base64Url.encode(utf8.encode(orgId.trim())).replaceAll('=', '');
+    final roleHex = base64Url.encode(utf8.encode(role.trim())).replaceAll('=', '');
+    return '$directoryPath/launch-step-$orgHex-$roleHex.json';
+  }
+
+  LaunchStepVerificationRecord? load({required String orgId, required String role}) {
+    final file = File(_filePath(orgId, role));
+    if (!file.existsSync()) return null;
+    try {
+      return LaunchStepVerificationRecord.tryParse(
+        file.readAsStringSync(),
+        expectedOrgId: orgId,
+        expectedRole: role,
+      );
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  void save(LaunchStepVerificationRecord record) {
+    final file = File(_filePath(record.orgId, record.role));
+    if (!file.parent.existsSync()) file.parent.createSync(recursive: true);
+    final tmp = File('${file.path}.tmp');
+    tmp.writeAsStringSync(jsonEncode(record.toJson()), flush: true);
+    tmp.renameSync(file.path);
+  }
+
+  void clear({required String orgId, required String role}) {
+    final file = File(_filePath(orgId, role));
+    if (file.existsSync()) file.deleteSync();
+  }
+}
+
+class OnboardingChecklist extends StatelessWidget {
+  const OnboardingChecklist(
+    this.role,
+    this.account,
+    this.reviewed, {
+    super.key,
+    this.hasSource = false,
+    this.status = LaunchStepCheckStatus.open,
+    this.objectId = '',
+    this.objectLabel = '',
+    this.currentVersion = '',
+    this.savedRecord,
+    this.message = '',
+    this.busy = false,
+    this.openedResultRef = '',
+    this.onVerify,
+    this.onRefresh,
+    this.onOpenResultRef,
+  });
+
+  final String role;
+  final bool account;
+  final bool reviewed;
+  final bool hasSource;
+  final LaunchStepCheckStatus status;
+  final String objectId;
+  final String objectLabel;
+  final String currentVersion;
+  final LaunchStepVerificationRecord? savedRecord;
+  final String message;
+  final bool busy;
+  final String openedResultRef;
+  final VoidCallback? onVerify;
+  final VoidCallback? onRefresh;
+  final ValueChanged<String>? onOpenResultRef;
+
+  @override
+  Widget build(BuildContext context) {
+    final isVerified = reviewed && status == LaunchStepCheckStatus.verified;
+    final needsRecheck =
+        status == LaunchStepCheckStatus.failed || status == LaunchStepCheckStatus.staleVersion;
+    final displayObject = objectLabel.isNotEmpty ? objectLabel : objectId;
+    return AfCard(
+      key: const ValueKey('onboarding_checklist_card'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Роль · $role'),
+          Text('${account ? "✓" : "○"} Открыть карточку'),
+          Text(
+            '${isVerified ? "✓" : "○"} Проверить документ'
+            '${currentVersion.isNotEmpty ? " · версия $currentVersion" : ""}',
+            key: const ValueKey('checklist_verify_status'),
+          ),
+          if (displayObject.isNotEmpty)
+            Text('Объект: $displayObject', key: const ValueKey('checklist_object_label')),
+          if (!isVerified && !hasSource)
+            const Text(
+              'Открытие карточки не подтверждает проверку. Источник проверки не подключён.',
+              key: ValueKey('checklist_no_source_notice'),
+              softWrap: true,
+            ),
+          if (status == LaunchStepCheckStatus.sourceMissing)
+            const Text(
+              'Источник отсутствует — отметка успеха снята.',
+              key: ValueKey('checklist_source_missing_notice'),
+              softWrap: true,
+            ),
+          if (status == LaunchStepCheckStatus.staleVersion && savedRecord != null)
+            Text(
+              'Текущая версия $currentVersion не подтверждена проверкой версии ${savedRecord!.verifiedVersion}.',
+              key: const ValueKey('checklist_stale_version_notice'),
+              softWrap: true,
+            ),
+          if (savedRecord != null && status != LaunchStepCheckStatus.sourceMissing)
+            AfButton(
+              key: const ValueKey('checklist_saved_result_link'),
+              onPressed: onOpenResultRef == null ? null : () => onOpenResultRef!(savedRecord!.resultRef),
+              child: Text(
+                status == LaunchStepCheckStatus.verified
+                    ? 'Итог проверки версии ${savedRecord!.verifiedVersion}: ${savedRecord!.resultRef}'
+                    : 'Предыдущий итог версии ${savedRecord!.verifiedVersion}: ${savedRecord!.resultRef}',
+              ),
+            ),
+          if (openedResultRef.isNotEmpty)
+            Text(
+              'Открыт сохранённый итог: $openedResultRef',
+              key: const ValueKey('checklist_opened_result_ref'),
+            ),
+          if (message.isNotEmpty)
+            Text(message, key: const ValueKey('checklist_message'), softWrap: true),
+          if (hasSource) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                if (status != LaunchStepCheckStatus.sourceMissing && !isVerified)
+                  AfButton(
+                    key: const ValueKey('checklist_verify_btn'),
+                    onPressed: busy ? null : onVerify,
+                    child: Text(needsRecheck ? 'Проверить ещё раз' : 'Проверить версию'),
+                  ),
+                AfButton(
+                  key: const ValueKey('checklist_refresh_btn'),
+                  onPressed: busy ? null : onRefresh,
+                  child: const Text('Обновить статус'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class CorrectionPanel extends StatefulWidget {
