@@ -1,12 +1,15 @@
 //! 1-Click Non-Blocking `Client Handover` route (`POST /api/v1/partner/clients/{clientOrgId}/handover`).
 //!
-//! Security boundary (§3.5 / §6.4 / §6.6):
+//! Security boundary (§3.5 / §6.4 / §6.6 / I38):
 //! - Caller MUST be a `Human` (`ActorKind::Human`) with verified `HumanActorProof`.
 //! - `client_org_id` MUST equal the authenticated `pctx.tenant_ctx.org_id` (zero cross-tenant takeover).
 //! - Partner staff sessions/assertions are STRICTLY forbidden from executing handover.
-//! - Owner + EGRUL EIO verification is resolved strictly server-side from Control Plane
-//!   (`cp_tenant_account.owner_identity_id` + `cp_org_eio_verification.egrul_verified`) BEFORE
-//!   `CommandBus` dispatch; client JSON flags (`isVerifiedEio`) are ignored.
+//! - Personal owner confirmation (`confirmedByOwner = true`, `intent = "TERMINATE_PARTNER_HANDOVER"`)
+//!   and optional engagement binding (`expectedPartnerFirmId`, `expectedGrantId`,
+//!   `expectedEngagementEpoch`) are validated BEFORE `CommandBus` dispatch; client `isVerifiedEio`
+//!   flags are always ignored in favor of authoritative Control Plane verification.
+//! - Missing dependencies fail closed with `503` naming `unavailableStep`, `phase: "before_dispatch"`,
+//!   and no SLA promise when no support channel is configured.
 
 use std::sync::Arc;
 
@@ -20,18 +23,177 @@ use axum::response::Response;
 use axum::routing::post;
 use axum::{Router, body::Body};
 use bytes::Bytes;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::authz_cqrs::with_human_proof_ctx;
 use crate::middleware::{PipelineRequestContext, current_epoch_secs};
 use crate::router::ApiState;
 use crate::wire::{jcs_json_response, jcs_problem_response, parse_json_body_strict};
 
+#[cfg(test)]
+#[path = "handover_tests.rs"]
+mod tests;
+
+/// Required explicit intent string for terminating a partner engagement.
+pub const HANDOVER_INTENT: &str = "TERMINATE_PARTNER_HANDOVER";
+
+/// Owner confirmation payload bound to the viewed partner engagement.
+/// Note: any client-supplied `isVerifiedEio` is intentionally ignored.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HandoverConfirmationInput {
+    #[serde(default)]
+    pub confirmed_by_owner: bool,
+    #[serde(default)]
+    pub intent: Option<String>,
+    #[serde(default)]
+    pub expected_partner_firm_id: Option<String>,
+    #[serde(default)]
+    pub expected_grant_id: Option<String>,
+    #[serde(default)]
+    pub expected_engagement_epoch: Option<i64>,
+}
+
+/// Server-observed active engagement snapshot used to detect drift between preview and confirm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveEngagementBinding {
+    pub partner_firm_id: String,
+    pub grant_id: String,
+    pub engagement_epoch: i64,
+}
+
 pub(super) fn handover_router() -> Router<Arc<ApiState>> {
     Router::new().route(
         "/api/v1/partner/clients/{clientOrgId}/handover",
         post(handle_client_handover),
     )
+}
+
+fn json_problem(status: StatusCode, body: &Value) -> Response<Body> {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/problem+json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+pub(crate) fn unavailable_response(
+    code: &str,
+    unavailable_step: &str,
+    support_channel: Option<&str>,
+    detail: &str,
+) -> (StatusCode, Value) {
+    let notice = if support_channel.is_some() {
+        "support_channel_available"
+    } else {
+        "support_unavailable_no_sla"
+    };
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({
+            "type": format!("https://axiomasoft.dev/problems/{code}"),
+            "title": "Service Unavailable",
+            "status": 503,
+            "code": code,
+            "detail": detail,
+            "phase": "before_dispatch",
+            "commandDispatched": false,
+            "unavailableStep": unavailable_step,
+            "supportChannel": support_channel,
+            "serviceNotice": notice
+        }),
+    )
+}
+
+pub(crate) fn post_dispatch_failure(
+    prob: &ProblemDetails,
+    idempotency_key: &str,
+) -> (StatusCode, Value) {
+    let status = StatusCode::from_u16(prob.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    (
+        status,
+        json!({
+            "type": prob.problem_type,
+            "title": prob.title,
+            "status": prob.status,
+            "code": prob.code,
+            "detail": prob.detail,
+            "phase": "after_dispatch",
+            "commandDispatched": true,
+            "lastConfirmedStep": "command_receipt_registered",
+            "idempotencyKey": idempotency_key
+        }),
+    )
+}
+
+/// Validates personal owner confirmation and optional engagement binding before dispatch.
+pub(crate) fn validate_confirmation_and_binding(
+    body: &[u8],
+    active: Option<&ActiveEngagementBinding>,
+) -> Result<HandoverConfirmationInput, ProblemDetails> {
+    if body.is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.partner.handover_confirmation_required",
+            "explicit owner confirmation body is required before handover",
+        )
+        .with_status(403));
+    }
+    let parsed_val = parse_json_body_strict(body)?;
+    let input: HandoverConfirmationInput = serde_json::from_value(parsed_val).map_err(|e| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            format!("invalid handover confirmation payload: {e}"),
+        )
+        .with_status(400)
+    })?;
+    if !input.confirmed_by_owner {
+        return Err(ProblemDetails::from_code(
+            "aifina.partner.handover_confirmation_required",
+            "owner must explicitly confirm partner handover (confirmedByOwner=true)",
+        )
+        .with_status(403));
+    }
+    if let Some(ref intent) = input.intent
+        && intent != HANDOVER_INTENT
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.partner.handover_invalid_intent",
+            format!("unexpected handover intent `{intent}`; expected `{HANDOVER_INTENT}`"),
+        )
+        .with_status(400));
+    }
+    if let Some(current) = active {
+        if let Some(ref firm) = input.expected_partner_firm_id
+            && firm != &current.partner_firm_id
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.partner.handover_binding_stale",
+                "partner firm changed between preview and confirmation; review again",
+            )
+            .with_status(409));
+        }
+        if let Some(ref grant) = input.expected_grant_id
+            && grant != &current.grant_id
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.partner.handover_binding_stale",
+                "partner grant changed between preview and confirmation; review again",
+            )
+            .with_status(409));
+        }
+        if let Some(epoch) = input.expected_engagement_epoch
+            && epoch != current.engagement_epoch
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.partner.handover_binding_stale",
+                "engagement epoch changed between preview and confirmation; review again",
+            )
+            .with_status(409));
+        }
+    }
+    Ok(input)
 }
 
 async fn handle_client_handover(
@@ -86,32 +248,63 @@ async fn handle_client_handover(
         );
     }
 
-    // Validate optional JSON syntax (ignoring any client-supplied `isVerifiedEio` field!).
-    if !body.is_empty()
-        && let Err(prob) = parse_json_body_strict(&body)
-    {
-        return jcs_problem_response(&prob);
+    if pctx.human_actor_proof.is_none() {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.human_confirmation_required",
+                "verified HumanActorProof is required before Client Handover",
+            )
+            .with_status(403),
+        );
     }
 
-    let Some(ref handover_repo) = state.partner_handover_repo else {
-        return jcs_problem_response(
-            &PartnerError::Backend("partner handover repository not configured".to_owned())
-                .to_problem_details(),
+    let support_channel = std::env::var("AIFINA_SUPPORT_CHANNEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    // Rollback kill-switch blocks starting NEW handovers while preserving receipt/support checks.
+    if std::env::var("AIFINA_HANDOVER_PAUSED").is_ok_and(|v| v == "1" || v == "true") {
+        let (st, val) = unavailable_response(
+            "aifina.partner.handover_paused",
+            "handover_paused",
+            support_channel.as_deref(),
+            "new partner handovers are temporarily paused; inspect existing receipts or support",
         );
+        return json_problem(st, &val);
+    }
+
+    // Validate explicit personal confirmation (ignoring any client `isVerifiedEio` flag).
+    let confirmation = match validate_confirmation_and_binding(&body, None) {
+        Ok(c) => c,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+
+    let Some(ref handover_repo) = state.partner_handover_repo else {
+        let (st, val) = unavailable_response(
+            "aifina.partner.service_unavailable",
+            "handover_repository",
+            support_channel.as_deref(),
+            "partner handover repository not configured",
+        );
+        return json_problem(st, &val);
     };
     let Some(ref axlic_issuer) = state.axlic_issuer else {
-        return jcs_problem_response(
-            &PartnerError::Backend("AxlicIssuerService not configured for handover".to_owned())
-                .to_problem_details(),
+        let (st, val) = unavailable_response(
+            "aifina.partner.service_unavailable",
+            "axlic_issuer",
+            support_channel.as_deref(),
+            "AxlicIssuerService not configured for handover",
         );
+        return json_problem(st, &val);
     };
     let Some(ref snapshot_provider) = state.partner_handover_snapshot_provider else {
-        return jcs_problem_response(
-            &PartnerError::Backend(
-                "handover Tariffler snapshot provider not configured".to_owned(),
-            )
-            .to_problem_details(),
+        let (st, val) = unavailable_response(
+            "aifina.partner.service_unavailable",
+            "entitlement_snapshot",
+            support_channel.as_deref(),
+            "handover Tariffler snapshot provider not configured",
         );
+        return json_problem(st, &val);
     };
 
     // Server-authoritative Control Plane verification of `cp_tenant_account.owner_identity_id`
@@ -133,6 +326,37 @@ async fn handle_client_handover(
         Err(e) => return jcs_problem_response(&e.to_problem_details()),
     }
 
+    // Live engagement-epoch drift check BEFORE CommandBus dispatch when caller pins an epoch.
+    if let (Some(expected_epoch), Some(epoch_repo)) = (
+        confirmation.expected_engagement_epoch,
+        state.partner_epoch_repo.as_ref(),
+    ) {
+        match epoch_repo.live_max_engagement_epoch(&client_org_id).await {
+            Ok(Some(actual_epoch)) if actual_epoch != expected_epoch => {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.partner.handover_binding_stale",
+                        format!(
+                            "engagement epoch changed from {expected_epoch} to {actual_epoch}; review again"
+                        ),
+                    )
+                    .with_status(409),
+                );
+            }
+            Ok(None) => {
+                return jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.partner.handover_binding_stale",
+                        "no active partner engagement found for confirmation; review again",
+                    )
+                    .with_status(409),
+                );
+            }
+            Ok(Some(_)) => {}
+            Err(e) => return jcs_problem_response(&e.to_problem_details()),
+        }
+    }
+
     let idemp_key = crate::idempotency::key_or_receipt(&headers);
 
     // Record command through CommandBus (`partner.client.handover` -> `partner.engagement.handover`).
@@ -145,6 +369,10 @@ async fn handle_client_handover(
                 idempotency_key: format!("{idemp_key}:cmd"),
                 payload: json!({
                     "clientOrgId": client_org_id,
+                    "intent": confirmation.intent.as_deref().unwrap_or(HANDOVER_INTENT),
+                    "expectedPartnerFirmId": confirmation.expected_partner_firm_id,
+                    "expectedGrantId": confirmation.expected_grant_id,
+                    "expectedEngagementEpoch": confirmation.expected_engagement_epoch,
                 }),
             },
         ),
@@ -166,7 +394,7 @@ async fn handle_client_handover(
         actor_id: pctx.tenant_ctx.actor_id.as_str().to_owned(),
         is_verified_eio: true,
         is_owner_or_ceo: true,
-        idempotency_key: idemp_key,
+        idempotency_key: idemp_key.clone(),
         now_secs,
     };
     match saga.execute(&req).await {
@@ -181,6 +409,9 @@ async fn handle_client_handover(
             state.ws_hub.notify_partner_invalidation();
             jcs_json_response(StatusCode::OK, &res, &[])
         }
-        Err(e) => jcs_problem_response(&e.to_problem_details()),
+        Err(e) => {
+            let (st, val) = post_dispatch_failure(&e.to_problem_details(), &idemp_key);
+            json_problem(st, &val)
+        }
     }
 }
