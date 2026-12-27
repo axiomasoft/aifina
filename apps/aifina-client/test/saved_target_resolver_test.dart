@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/shell/saved_target_resolver.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
@@ -19,6 +21,7 @@ final class _FakeSavedTargetResolver implements SavedTargetResolver {
     String targetId,
     SavedTargetKind via,
   ) onResolve;
+  final List<SavedTargetKind> vias = <SavedTargetKind>[];
   int calls = 0;
 
   @override
@@ -28,6 +31,7 @@ final class _FakeSavedTargetResolver implements SavedTargetResolver {
     required SavedTargetKind via,
   }) {
     calls++;
+    vias.add(via);
     return onResolve(scope, targetId, via);
   }
 }
@@ -40,6 +44,13 @@ PersonaJson _chiefShell(String orgId, {String permissionsVersion = 'p7'}) {
     'navSections': <String>['ledger', 'primary_docs'],
     'rowHeightPx': 28,
   };
+  const owner = <String, Object?>{
+    'role': 'owner',
+    'screenKey': 'studio.owner_cockpit',
+    'title': 'Руководитель',
+    'navSections': <String>['cockpit', 'cash'],
+    'rowHeightPx': 28,
+  };
   return <String, Object?>{
     'orgId': orgId,
     'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
@@ -47,7 +58,7 @@ PersonaJson _chiefShell(String orgId, {String permissionsVersion = 'p7'}) {
     'freshness': 'Снимок $permissionsVersion',
     'permissionsVersion': permissionsVersion,
     'active': chief,
-    'destinations': <PersonaJson>[chief],
+    'destinations': <PersonaJson>[chief, owner],
     'help': <String>['Помощь по сохранённым целям.'],
   };
 }
@@ -95,11 +106,8 @@ Future<void> _setWidth(WidgetTester t, double width) async {
 
 void main() {
   testWidgets(
-    'Z244: unified re-resolution for favorites/recents/link, cancel dirty leave, zero org B leakage or substitution, revocation/cold-start clear',
+    'Z244 controller: unified re-resolution, zero substitution, dirty leave, org B isolation, cold-start and p8 hide',
     (t) async {
-      addTearDown(t.view.reset);
-      await _setWidth(t, 1366);
-
       const scopeAP7 = SavedTargetScope(
         actorId: _actor1,
         orgId: _orgA,
@@ -193,117 +201,253 @@ void main() {
       final ctrl = SavedTargetController();
       ctrl.syncScope(scopeAP7);
       ctrl.pinFavorite(ref184A);
-
-      // Before live resolution, cachedLabel must NOT leak!
       expect(ctrl.safeDisplayLabel(ref184A), isNot(contains('ЗАКРЫТАЯ_ПОДПИСЬ_184_А')));
 
-      // Unconfigured resolver stays closed.
       final closed = await ctrl.openFavorite(null, ref184A, onChanged: () {});
       expect(closed, isNull);
       expect(ctrl.status, SavedTargetStatus.unconfigured);
 
-      // Pin -> open via favorite, recent, and deep link through the exact same rule.
-      final favRes = await ctrl.openFavorite(resolver, ref184A, onChanged: () {});
-      expect(favRes?.resolvedLabel, 'УПД №184 Поставка');
-      expect(ctrl.lastVia, SavedTargetKind.favorite);
-      expect(ctrl.currentRecents.length, 1);
+      expect((await ctrl.openFavorite(resolver, ref184A, onChanged: () {}))?.resolvedLabel, 'УПД №184 Поставка');
+      expect((await ctrl.openRecent(resolver, ref184A, onChanged: () {}))?.resolvedLabel, 'УПД №184 Поставка');
+      expect((await ctrl.openDeepLink(resolver, ref184A, onChanged: () {}))?.resolvedLabel, 'УПД №184 Поставка');
 
-      final recRes = await ctrl.openRecent(resolver, ref184A, onChanged: () {});
-      expect(recRes?.resolvedLabel, 'УПД №184 Поставка');
-      expect(ctrl.lastVia, SavedTargetKind.recent);
-
-      final linkRes = await ctrl.openDeepLink(resolver, ref184A, onChanged: () {});
-      expect(linkRes?.resolvedLabel, 'УПД №184 Поставка');
-      expect(ctrl.lastVia, SavedTargetKind.deepLink);
-
-      // Remove and re-add favorite.
       ctrl.removeFavorite(_doc184A);
       expect(ctrl.currentFavorites, isEmpty);
       ctrl.pinFavorite(ref184A);
-      expect(ctrl.currentFavorites.length, 1);
 
-      // Substitution by doc number / different targetId is strictly rejected.
       substituteWrongId = true;
-      final subRes = await ctrl.openDeepLink(resolver, ref184A, onChanged: () {});
-      expect(subRes, isNull);
+      expect(await ctrl.openDeepLink(resolver, ref184A, onChanged: () {}), isNull);
       expect(ctrl.status, SavedTargetStatus.denied);
       substituteWrongId = false;
 
-      // Cancel leave during dirty input keeps draft in A.
       expect(ctrl.requestLeave(hasDirtyInput: true, userConfirmed: false), isFalse);
-      expect(ctrl.dirtyInputPendingLeave, isTrue);
-      expect(ctrl.scope.orgId, _orgA);
-
-      // Confirmed switch to org B: zero org A favorites, recents, or cached labels!
       expect(ctrl.requestLeave(hasDirtyInput: true, userConfirmed: true), isTrue);
+
       ctrl.syncScope(scopeBP7);
       expect(ctrl.currentFavorites, isEmpty);
       expect(ctrl.currentRecents, isEmpty);
-      // Old org A link in org B is strictly denied without substitution to org B's №184.
-      final oldLinkInB = await ctrl.openDeepLink(resolver, ref184A, onChanged: () {});
-      expect(oldLinkInB, isNull);
-      expect(ctrl.status, SavedTargetStatus.denied);
-      // Opening org B's own №184 works cleanly.
-      final ownB = await ctrl.openDeepLink(resolver, ref184B, onChanged: () {});
-      expect(ownB?.targetId, _doc184B);
+      expect(await ctrl.openDeepLink(resolver, ref184A, onChanged: () {}), isNull);
+      expect((await ctrl.openDeepLink(resolver, ref184B, onChanged: () {}))?.targetId, _doc184B);
 
-      // Logout / cold start wipes resolved labels so re-entering A must re-resolve.
       ctrl.clearOnLogoutOrColdStart();
       ctrl.syncScope(scopeAP7);
       expect(ctrl.safeDisplayLabel(ref184A), isNot(contains('УПД №184 Поставка')));
-      final reenterA = await ctrl.openDeepLink(resolver, ref184A, onChanged: () {});
-      expect(reenterA?.resolvedLabel, 'УПД №184 Поставка');
+      expect((await ctrl.openDeepLink(resolver, ref184A, onChanged: () {}))?.resolvedLabel, 'УПД №184 Поставка');
 
-      // After revocation (p8), target is hidden even if previously pinned.
       allow184A = false;
       ctrl.syncScope(scopeAP8);
-      final revokedA = await ctrl.openFavorite(resolver, ref184A, onChanged: () {});
-      expect(revokedA, isNull);
-      expect(ctrl.status, SavedTargetStatus.denied);
+      expect(await ctrl.openFavorite(resolver, ref184A, onChanged: () {}), isNull);
       expect(ctrl.safeDisplayLabel(ref184A), isNot(contains('УПД №184')));
+    },
+  );
 
-      // Render SavedTargetPanelView at 1365 / 1366 / 1367 px.
-      for (final w in <double>[1365, 1366, 1367]) {
-        await _setWidth(t, w);
-        await t.pumpWidget(
-          AfTheme(
-            data: const AfThemeData(),
-            child: WidgetsApp(
-              color: const Color(0xFFFFFFFF),
-              builder: (_, _) => SavedTargetPanelView(
-                controller: ctrl,
-                onOpenFavorite: (_) {},
-                onRemoveFavorite: (_) {},
-                onOpenRecent: (_) {},
-                onOpenHelp: () {},
-              ),
-            ),
-          ),
-        );
-        await t.pumpAndSettle();
-        expect(find.byKey(const ValueKey('saved_targets_panel')), findsOneWidget);
-        expect(find.textContaining('УПД №184'), findsNothing);
-      }
+  testWidgets(
+    'Z244 shell interaction: AfDualPersonaShell pin/open/remove/re-add, dirty leave cancel, org B deny, p8 hide, 1365/1366/1367, Escape focus return, collapse clear',
+    (t) async {
+      addTearDown(t.view.reset);
+      await _setWidth(t, 1366);
 
-      // Shell integration: Escape back & collapse hide protected pages.
+      const scopeAP7 = SavedTargetScope(
+        actorId: _actor1,
+        orgId: _orgA,
+        role: 'chief_accountant',
+        permissionsVersion: 'p7',
+      );
+      final ref184A = const SavedTargetRef(
+        targetId: _doc184A,
+        docNumber: '184',
+        routeKey: 'primary_docs',
+        version: 1,
+        cachedLabel: 'ЗАКРЫТАЯ_ПОДПИСЬ_184_А',
+        scope: scopeAP7,
+      );
+
+      var currentOrg = _orgA;
+      var permsVer = 'p7';
+      var allow184A = true;
+      Completer<void>? resumeGate;
+      final resolver = _FakeSavedTargetResolver(
+        onResolve: (scope, targetId, via) async {
+          if (scope.orgId == _orgA && targetId == _doc184A && allow184A && scope.permissionsVersion == 'p7') {
+            return SavedTargetResolution(
+              allowed: true,
+              orgId: _orgA,
+              targetId: _doc184A,
+              permissionsVersion: scope.permissionsVersion,
+              resolvedLabel: 'УПД №184 Поставка',
+              resolvedVersion: 1,
+              routeKey: 'primary_docs',
+            );
+          }
+          return SavedTargetResolution(
+            allowed: false,
+            orgId: scope.orgId,
+            targetId: targetId,
+            permissionsVersion: scope.permissionsVersion,
+            reason: 'Сохранённая цель недоступна.',
+          );
+        },
+      );
+
       final api = _makeTransport(({required method, required uri, required headers, bodyJson}) async {
-        if (uri.path == '/api/v1/ui/shell') return (statusCode: 200, body: _chiefShell(_orgA));
-        return (statusCode: 200, body: _chiefPage(_orgA));
+        final gate = resumeGate;
+        if (gate != null) await gate.future;
+        if (uri.path == '/api/v1/ui/shell') {
+          return (statusCode: 200, body: _chiefShell(currentOrg, permissionsVersion: permsVer));
+        }
+        return (statusCode: 200, body: _chiefPage(currentOrg, permissionsVersion: permsVer));
       });
+
+      // 1. Fail-closed inside shell when resolver is null.
       await t.pumpWidget(
-        AfDualPersonaShell(api: api, orgId: _orgA, account: const Text('account')),
+        AfDualPersonaShell(
+          api: api,
+          orgId: _orgA,
+          savedTargetActorId: _actor1,
+          activeSavedTargetRef: ref184A,
+          savedTargetDeepLink: ref184A,
+          account: const Text('account'),
+        ),
       );
       await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_saved_targets_toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_targets_panel')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('saved_targets_pin_active_btn')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('ЗАКРЫТАЯ_ПОДПИСЬ_184_А'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('saved_fav_open_$_doc184A')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('не подключён'), findsOneWidget);
+      expect(find.textContaining('УПД №184 Поставка'), findsNothing);
+
+      // 2. Wired resolver inside shell: pin, open via favorite, recent, deep link, remove & re-add.
+      await t.pumpWidget(
+        AfDualPersonaShell(
+          key: const ValueKey('shell_with_resolver'),
+          api: api,
+          orgId: _orgA,
+          savedTargetActorId: _actor1,
+          savedTargetResolver: resolver,
+          activeSavedTargetRef: ref184A,
+          savedTargetDeepLink: ref184A,
+          account: const Text('account'),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.tap(find.byKey(const ValueKey('shell_saved_targets_toggle')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('saved_targets_pin_active_btn')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('ЗАКРЫТАЯ_ПОДПИСЬ_184_А'), findsNothing);
+      expect(find.text('Требуется проверка доступа'), findsOneWidget);
+
+      await t.tap(find.byKey(const ValueKey('saved_fav_open_$_doc184A')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_target_active_$_doc184A')), findsOneWidget);
+      expect(find.textContaining('УПД №184 Поставка'), findsWidgets);
+      expect(resolver.vias.last, SavedTargetKind.favorite);
+
+      await t.tap(find.byKey(const ValueKey('saved_recent_open_$_doc184A')));
+      await t.pumpAndSettle();
+      expect(resolver.vias.last, SavedTargetKind.recent);
+
+      await t.tap(find.byKey(const ValueKey('saved_targets_open_link_btn')));
+      await t.pumpAndSettle();
+      expect(resolver.vias.last, SavedTargetKind.deepLink);
+
+      // Remove and re-add favorite via UI buttons.
+      await t.tap(find.byKey(const ValueKey('saved_fav_remove_$_doc184A')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_favs_empty')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('saved_targets_pin_active_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_fav_open_$_doc184A')), findsOneWidget);
+
+      // Widths 1365 / 1366 / 1367 px with panel open.
+      for (final w in <double>[1365, 1366, 1367]) {
+        await _setWidth(t, w);
+        expect(find.byKey(const ValueKey('saved_targets_panel')), findsOneWidget);
+      }
+
+      // Escape closes panel and restores focus to toggle button.
       await t.sendKeyEvent(LogicalKeyboardKey.escape);
       await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_targets_panel')), findsNothing);
+      final focused = FocusManager.instance.primaryFocus;
+      expect(focused, isNotNull);
+      expect(focused!.debugLabel, 'saved_targets_toggle');
+
+      // Dirty leave cancel keeps input in A.
+      await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
+      await t.pumpAndSettle();
+      final entryField = find.descendant(
+        of: find.byType(CorrectionPanel),
+        matching: find.byType(EditableText),
+      ).first;
+      await t.enterText(entryField, 'jrn_184_draft');
+      await t.pumpAndSettle();
+      await t.tap(find.text('Руководитель'));
+      await t.pumpAndSettle();
+      // Cancel switch -> stay in chief_accountant with draft kept!
+      expect(find.byKey(const ValueKey('shell_switch_stay_btn')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('shell_switch_stay_btn')));
+      await t.pumpAndSettle();
+      expect(find.text('jrn_184_draft'), findsWidgets);
+
+      // Re-open saved targets panel and test collapse clears pages & labels before first resumed frame.
+      await t.tap(find.byKey(const ValueKey('shell_saved_targets_toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_targets_panel')), findsOneWidget);
+      resumeGate = Completer<void>();
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      permsVer = 'p8';
+      allow184A = false;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
-      expect(find.textContaining('УПД №184'), findsNothing);
+      expect(find.byKey(const ValueKey('saved_targets_panel')), findsNothing);
+      expect(find.textContaining('УПД №184 Поставка'), findsNothing);
+
+      // After p8 revocation, old link is denied and label stays hidden.
+      final gate = resumeGate;
+      resumeGate = null;
+      gate.complete();
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_saved_targets_toggle')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('saved_targets_open_link_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_targets_notice')), findsOneWidget);
+      expect(find.textContaining('УПД №184 Поставка'), findsNothing);
+
+      // Switch to org B: old org A link denied without substitution, zero org A favorites.
+      currentOrg = _orgB;
+      permsVer = 'p7';
+      await t.pumpWidget(
+        AfDualPersonaShell(
+          key: const ValueKey('shell_org_b'),
+          api: api,
+          orgId: _orgB,
+          savedTargetActorId: _actor1,
+          savedTargetResolver: resolver,
+          savedTargetDeepLink: ref184A,
+          account: const Text('account'),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('shell_saved_targets_toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_favs_empty')), findsOneWidget);
+      expect(find.byKey(const ValueKey('saved_recents_empty')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('saved_targets_open_link_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('saved_targets_notice')), findsOneWidget);
+      expect(find.textContaining('УПД №184 Поставка'), findsNothing);
     },
   );
 }

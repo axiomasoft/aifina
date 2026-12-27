@@ -55,6 +55,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.sessionState,
     this.onSentIdAdded,
     this.onSentIdRemoved,
+    this.onOpenLineHelp,
   });
 
   final PersonaJson page;
@@ -74,6 +75,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final ChiefWorkbenchSessionState? sessionState;
   final ValueChanged<String>? onSentIdAdded;
   final ValueChanged<String>? onSentIdRemoved;
+  final void Function(String lineId, int lineNo, String message)? onOpenLineHelp;
 
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
@@ -778,6 +780,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _filterController.text = filter;
     _syncUnsavedControllersFromSession();
     _session.handleSystemBack = _handleSystemBack;
+    _session.focusLine = _focusLine;
     queue = <PersonaJson>[];
     _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
     _scheduleMissingRestoreReloadIfNeeded();
@@ -791,7 +794,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       if (identical(prev.handleSystemBack, _handleSystemBack)) {
         prev.handleSystemBack = null;
       }
+      if (identical(prev.focusLine, _focusLine)) {
+        prev.focusLine = null;
+      }
       _session.handleSystemBack = _handleSystemBack;
+      _session.focusLine = _focusLine;
     }
     if (widget.orgId != oldWidget.orgId) {
       ++_orgEpoch;
@@ -842,6 +849,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   void dispose() {
     if (identical(_session.handleSystemBack, _handleSystemBack)) {
       _session.handleSystemBack = null;
+    }
+    if (identical(_session.focusLine, _focusLine)) {
+      _session.focusLine = null;
     }
     ++_orgEpoch;
     ++queueEpoch;
@@ -1551,6 +1561,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     } else {
       unawaited(openDraftById(target.docId, pushHistory: false));
     }
+  }
+
+  void _focusLine(String lineId, int lineNo) {
+    final node = _lineFocusNode(lineId, lineNo);
+    if (node.canRequestFocus) node.requestFocus();
   }
 
   bool _handleSystemBack() {
@@ -2847,12 +2862,20 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                                           key: ValueKey('chief_line_issue_$lineNo'),
                                           softWrap: true,
                                         ),
-                                        if (whIssue.isNotEmpty && lineId.isNotEmpty)
+                                        if (whIssue.isNotEmpty && lineId.isNotEmpty) ...[
                                           Text(
                                             whIssue,
                                             key: ValueKey('chief_line_warehouse_error_$lineId'),
                                             softWrap: true,
                                           ),
+                                          if (widget.onOpenLineHelp != null)
+                                            AfButton(
+                                              key: ValueKey('chief_line_warehouse_help_$lineId'),
+                                              onPressed: () =>
+                                                  widget.onOpenLineHelp!(lineId, lineNo, whIssue),
+                                              child: const Text('Пояснить ошибку'),
+                                            ),
+                                        ],
                                         if (selectedRes is PersonaJson)
                                           Text(
                                             "Selected ${selectedRes['warehouseId']} / ${selectedRes['itemVariantId']}",

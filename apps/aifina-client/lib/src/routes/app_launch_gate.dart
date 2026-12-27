@@ -10,7 +10,8 @@ class AppLaunchGate extends StatefulWidget {
 
 class _Launch extends State<AppLaunchGate> {
   String branch = '', message = '', supportRef = '', role = 'owner', regime = '', taxId = '', name = '', server = '', recovery = '';
-  bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false, showHelp = false, errorIsLocal = false;
+  bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false, showHelp = false, showSupportCode = false, errorIsLocal = false;
+  final SupportCodeRecoveryController _supportCodeController = SupportCodeRecoveryController();
   final password = TextEditingController();
   BootstrappedAifinaClient? session;
   Json? profile;
@@ -28,6 +29,7 @@ class _Launch extends State<AppLaunchGate> {
   @override
   void dispose() {
     password.dispose();
+    _supportCodeController.clearOnCollapseOrRevocation();
     super.dispose();
   }
 
@@ -272,11 +274,68 @@ class _Launch extends State<AppLaunchGate> {
                   onPressed: () => setState(() => showHelp = !showHelp),
                   child: const Text('Локальная помощь'),
                 ),
+                AfButton(
+                  key: const ValueKey('launch_error_support_code_btn'),
+                  onPressed: () => setState(() {
+                    showSupportCode = !showSupportCode;
+                    if (showSupportCode) {
+                      _supportCodeController.bindContext(
+                        orgId: '',
+                        actorId: '',
+                      );
+                      _supportCodeController.prepareReport(
+                        code: supportRef.isNotEmpty ? supportRef : 'unavailable',
+                        phase: 'pre_menu',
+                        version: '2.0.0',
+                        errorClass: errorIsLocal ? 'local_store_error' : 'network_unavailable',
+                      );
+                    }
+                  }),
+                  child: const Text('Код обращения'),
+                ),
                 if (showHelp)
                   ContextualHelpCard(
                     const <String>[],
                     isLocalMode: errorIsLocal,
                     supportRef: supportRef,
+                    entry: OfflineHelpCatalog.builtIn.resolve(
+                      role: '*',
+                      state: 'pre_menu',
+                    ),
+                    onOpenSupportCode: () => setState(() {
+                      showSupportCode = true;
+                      _supportCodeController.bindContext(orgId: '', actorId: '');
+                      _supportCodeController.prepareReport(
+                        code: supportRef.isNotEmpty ? supportRef : 'unavailable',
+                        phase: 'pre_menu',
+                        version: '2.0.0',
+                        errorClass: errorIsLocal ? 'local_store_error' : 'network_unavailable',
+                      );
+                    }),
+                  ),
+                if (showSupportCode)
+                  SupportCodeRecoveryView(
+                    controller: _supportCodeController,
+                    onCopyCode: () => unawaited(
+                      _supportCodeController.copyPreview().then((_) {
+                        if (mounted) setState(() {});
+                      }),
+                    ),
+                    onCheckOutcome: () => unawaited(
+                      _supportCodeController.checkOutcome(
+                        null,
+                        orgId: '',
+                        actorId: '',
+                        attemptKey: '',
+                        onChanged: () {
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                    ),
+                    onBackToSignIn: () => setState(() {
+                      showSupportCode = false;
+                      _supportCodeController.clearOnCollapseOrRevocation();
+                    }),
                   ),
               ],
             ],

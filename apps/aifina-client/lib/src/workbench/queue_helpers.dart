@@ -839,6 +839,7 @@ final class ChiefWorkbenchSessionState {
   final List<QueueRouteState> historyForward = <QueueRouteState>[];
   bool Function()? handleSystemBack;
   void Function(bool)? onBackAvailabilityChanged;
+  void Function(String lineId, int lineNo)? focusLine;
 
   bool get hasUnsavedDraft => unsavedDraft.hasContent;
 

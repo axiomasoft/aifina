@@ -71,6 +71,9 @@ import 'month_close_decision_controller.dart';
 import 'month_close_decision_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
+import 'offline_help_catalog.dart';
+import 'saved_target_resolver.dart';
+import 'support_code_recovery_view.dart';
 
 const _kSectionLabels = <String, String>{
   'cockpit': 'Обзор',
@@ -622,6 +625,15 @@ class AfDualPersonaShell extends StatefulWidget {
     this.directionId = '',
     this.warehouseId = '',
     this.clock,
+    this.savedTargetResolver,
+    this.savedTargetActorId = '',
+    this.activeSavedTargetRef,
+    this.savedTargetDeepLink,
+    this.attemptOutcomePort,
+    this.supportActorId = '',
+    this.supportClientVersion = '2.0.0',
+    this.onBackToSignIn,
+    this.ownerStatementEmpty = false,
   });
   final String? orgId;
   final String? initialOwnerRoute;
@@ -717,6 +729,15 @@ class AfDualPersonaShell extends StatefulWidget {
   final PersonaTransport api;
   final Widget account;
   final DateTime Function()? clock;
+  final SavedTargetResolver? savedTargetResolver;
+  final String savedTargetActorId;
+  final SavedTargetRef? activeSavedTargetRef;
+  final SavedTargetRef? savedTargetDeepLink;
+  final AttemptOutcomeLookupPort? attemptOutcomePort;
+  final String supportActorId;
+  final String supportClientVersion;
+  final VoidCallback? onBackToSignIn;
+  final bool ownerStatementEmpty;
   @override
   State<AfDualPersonaShell> createState() => _Shell();
 }
@@ -767,6 +788,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   int _monthCloseD1Seq = 0;
   int _monthClosePostSeq = 0;
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
+  final SavedTargetController _savedTargetController = SavedTargetController();
+  final FocusNode _savedTargetsToggleFocus = FocusNode(debugLabel: 'saved_targets_toggle');
+  final SupportCodeRecoveryController _supportCodeController = SupportCodeRecoveryController();
+  final FocusNode _supportCodeToggleFocus = FocusNode(debugLabel: 'support_code_toggle');
+  OfflineHelpCatalog _helpCatalog = OfflineHelpCatalog.builtIn;
+  String _helpStateOverride = '';
+  String _helpFieldOverride = '';
+  bool _helpConfirmedFailure = false;
+  String _helpTargetLineId = '';
+  int _helpTargetLineNo = 0;
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   final OrgAdminSettingsController _orgSettingsController = OrgAdminSettingsController();
@@ -1291,6 +1322,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _clearSuspendedReconcile();
     final hadReceipt = _lastAction != null;
     setState(() {
+      _savedTargetController.clearOnRevocation();
+      _supportCodeController.clearOnCollapseOrRevocation();
       _clearContext(preserveReceipt: hadReceipt);
       _protectedViewLocked = true;
       _resumeVerificationPending = false;
@@ -1300,6 +1333,130 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       errorSupportRef = '';
     });
     _restoreFocusNode(contentFocus);
+  }
+
+  void _clearHelpContextOverride() {
+    _helpStateOverride = '';
+    _helpFieldOverride = '';
+    _helpConfirmedFailure = false;
+    _helpTargetLineId = '';
+    _helpTargetLineNo = 0;
+  }
+
+  SavedTargetScope _currentSavedTargetScope() => SavedTargetScope(
+    actorId: widget.savedTargetActorId,
+    orgId: widget.orgId ?? '',
+    role: active,
+    permissionsVersion: _permissionsVersion,
+  );
+
+  SavedTargetRef? _activePinRef() {
+    if (widget.activeSavedTargetRef != null) return widget.activeSavedTargetRef;
+    final draftId = _activeLastDraft;
+    if (draftId.isNotEmpty) {
+      return SavedTargetRef(
+        targetId: draftId,
+        routeKey: 'primary_docs',
+        scope: _currentSavedTargetScope(),
+      );
+    }
+    return null;
+  }
+
+  OfflineHelpEntry _resolveCurrentHelpEntry() {
+    if (_helpStateOverride.isNotEmpty) {
+      return _helpCatalog.resolve(
+        role: active.isEmpty ? '*' : active,
+        state: _helpStateOverride,
+        field: _helpFieldOverride.isEmpty ? null : _helpFieldOverride,
+        confirmedFailure: _helpConfirmedFailure,
+      );
+    }
+    if (_isProtectedViewClosed || (error.isNotEmpty && active.isEmpty)) {
+      return _helpCatalog.resolve(role: '*', state: 'pre_menu');
+    }
+    if (_hasBlockingPendingAction) {
+      return _helpCatalog.resolve(role: active.isEmpty ? '*' : active, state: 'unknown_outcome');
+    }
+    if (active == 'owner' &&
+        (widget.ownerStatementEmpty ||
+            (ownerActiveKey == OwnerRouteKey.cash && _daySnapshot == null && !_dayLoading))) {
+      return _helpCatalog.resolve(role: 'owner', state: 'empty');
+    }
+    if (active == 'chief_accountant' &&
+        _isBankStatementsSection(section) &&
+        _bankImportController.accounts.isEmpty) {
+      return _helpCatalog.resolve(role: 'chief_accountant', state: 'empty');
+    }
+    if (active == 'chief_accountant' && section != 'close' && section != 'assets_stock') {
+      return _helpCatalog.resolve(role: 'chief_accountant', state: 'ready');
+    }
+    return _helpCatalog.fallback;
+  }
+
+  void _openLineWarehouseHelp(String lineId, int lineNo, String message) {
+    setState(() {
+      _helpStateOverride = 'field_error';
+      _helpFieldOverride = lineNo == 2 ? 'lines[1].warehouseId' : 'lines[${lineNo - 1}].warehouseId';
+      _helpConfirmedFailure = true;
+      _helpTargetLineId = lineId;
+      _helpTargetLineNo = lineNo;
+      _setPanel('help', pushReturn: panel.isNotEmpty);
+    });
+  }
+
+  void _executeHelpCommand(OfflineHelpCommand command) {
+    switch (command.actionId) {
+      case 'field.focus':
+        final lid = _helpTargetLineId;
+        final lno = _helpTargetLineNo;
+        _closeTopPanel();
+        if (lid.isNotEmpty && lno > 0) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _chiefSession.focusLine?.call(lid, lno);
+          });
+        }
+      case 'view.refresh':
+        _closeTopPanel();
+        unawaited(open(notifyStart: true));
+      case 'correction.preview':
+        setState(() {
+          _clearHelpContextOverride();
+          _openedCorrectionFromInspector = false;
+          _setPanel('correction', pushReturn: true);
+        });
+    }
+  }
+
+  void _openSupportCodePanel({
+    String? code,
+    String? phase,
+    String? errorClass,
+    FocusNode? origin,
+  }) {
+    final resolvedCode = code ??
+        (_lastAction?.supportRef.isNotEmpty == true
+            ? _lastAction!.supportRef
+            : (errorSupportRef.isNotEmpty ? errorSupportRef : 'unavailable'));
+    final resolvedPhase = phase ??
+        (active.isEmpty ? 'pre_menu' : (_lastAction != null ? 'post_document' : 'workspace'));
+    final resolvedClass = errorClass ??
+        (_hasBlockingPendingAction
+            ? 'unknown_outcome'
+            : (error.isNotEmpty ? 'problem_details' : 'user_request'));
+    setState(() {
+      _supportCodeController.bindContext(
+        orgId: widget.orgId ?? '',
+        actorId: widget.supportActorId,
+      );
+      _supportCodeController.prepareReport(
+        code: resolvedCode,
+        phase: resolvedPhase,
+        version: widget.supportClientVersion,
+        errorClass: resolvedClass,
+      );
+      _setPanel('support_code', pushReturn: panel.isNotEmpty, origin: origin);
+    });
   }
 
   bool get _isProtectedViewClosed =>
@@ -1548,6 +1705,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _edoRowFocusNodes.clear();
     _ocrReviewController.dispose();
     _globalSearchToggleFocus.dispose();
+    _savedTargetsToggleFocus.dispose();
+    _supportCodeToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
       node.dispose();
@@ -2159,6 +2318,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _closeTopPanel();
       return;
     }
+    if (value == 'help') {
+      _clearHelpContextOverride();
+    }
     final pushReturn =
         (value == 'help' && (panel == 'inspector' || panel == 'correction' || panel == 'review')) ||
         (value == 'correction' && panel == 'inspector');
@@ -2393,6 +2555,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ownerSearchController.clear();
     _paletteSession.clearOnRevocationOrPause();
     _paletteQueryController.clear();
+    _savedTargetController.clearOnLogoutOrColdStart();
+    _supportCodeController.clearOnCollapseOrRevocation();
+    _clearHelpContextOverride();
     _openedFromPaletteKey = '';
     _palettePreferredDocId = '';
     _clearExtensionState();
@@ -2961,6 +3126,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (_hasBlockingPendingAction ||
         _hasUnsavedCorrectionDraft ||
         _hasUnsavedWorkbenchDraft) {
+      _savedTargetController.requestLeave(hasDirtyInput: true, userConfirmed: false);
       _switchConfirmOriginFocus = FocusManager.instance.primaryFocus;
       setState(() => _pendingRoleSwitch = destination);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -4429,6 +4595,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     setState(() {
       _bankImportController.clearOnRevocation();
       _edoHistoryController.clearOnRevocation();
+      _savedTargetController.clearOnRevocation();
+      _supportCodeController.clearOnCollapseOrRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
       _protectedViewLocked = true;
       _resumeVerificationPending = false;
@@ -4506,7 +4674,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         try {
           final profile = await widget.api.load('onboarding.profile');
           if (!mounted || epoch != _contextEpoch) return;
-          help = ((profile['help'] as PersonaJson)['workspace'] as List<Object?>).cast<String>();
+          final rawHelp = profile['help'];
+          final parsedCatalog = OfflineHelpCatalog.tryFromJson(rawHelp);
+          if (parsedCatalog != null) {
+            _helpCatalog = parsedCatalog;
+            help = parsedCatalog.workspaceLines;
+          } else if (rawHelp is PersonaJson && rawHelp['workspace'] is List<Object?>) {
+            help = (rawHelp['workspace'] as List<Object?>).cast<String>();
+          }
         } catch (_) {
           if (!mounted || epoch != _contextEpoch) return;
           help = [];
@@ -4727,6 +4902,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _restoreRoleCorrection(active);
       }
       _syncPaletteContext();
+      _savedTargetController.syncScope(_currentSavedTargetScope());
+      _supportCodeController.bindContext(
+        orgId: widget.orgId ?? '',
+        actorId: widget.supportActorId,
+      );
       _restoreSuspendedReconcileIfEligible();
       _scheduleExpiryTimer();
       chat = ChatSession(
@@ -5033,6 +5213,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               Text('День · $selectedDay', key: const ValueKey('shell_context_day'), softWrap: true),
             if (section.isNotEmpty)
               Text('Раздел · ${_sectionLabel(section)}', key: const ValueKey('shell_context_section'), softWrap: true),
+            if (active.isNotEmpty && !account && !_isProtectedViewClosed)
+              Semantics(
+                label: 'Сохранённые цели',
+                child: AfButton(
+                  key: const ValueKey('shell_saved_targets_toggle'),
+                  focusNode: _savedTargetsToggleFocus,
+                  onPressed: () {
+                    if (panel == 'saved_targets') {
+                      _closeTopPanel();
+                    } else {
+                      setState(() => _setPanel('saved_targets', origin: _savedTargetsToggleFocus));
+                    }
+                  },
+                  child: const Text('Сохранённые', softWrap: true),
+                ),
+              ),
           ],
         ),
       ),
@@ -5270,8 +5466,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               ),
               AfButton(
                 key: const ValueKey('shell_error_help_btn'),
-                onPressed: () => setState(() => _setPanel('help', pushReturn: panel.isNotEmpty)),
+                onPressed: () => setState(() {
+                  _clearHelpContextOverride();
+                  _setPanel('help', pushReturn: panel.isNotEmpty);
+                }),
                 child: const Text('Локальная помощь'),
+              ),
+              AfButton(
+                key: const ValueKey('shell_error_support_code_btn'),
+                onPressed: () => _openSupportCodePanel(),
+                child: const Text('Код обращения'),
               ),
             ],
           ),
@@ -5426,6 +5630,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             onPressed: () => setState(() => _setPanel('correction')),
             child: const Text('Проверить статус'),
           ),
+          AfButton(
+            key: const ValueKey('shell_pending_support_code_btn'),
+            onPressed: () => _openSupportCodePanel(
+              code: act.supportRef.isNotEmpty ? act.supportRef : 'unavailable',
+              phase: 'post_document',
+              errorClass: 'unknown_outcome',
+            ),
+            child: const Text('Код обращения'),
+          ),
         ],
       ),
     );
@@ -5452,12 +5665,87 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   Widget _panelContent() => switch (panel) {
-    'help' => ContextualHelpCard(
-      help,
-      isLocalMode: _isLocalMode,
-      snapshotFreshness: snapshotOffline ? (freshness.isNotEmpty ? freshness : 'дата не указана') : '',
-      supportRef: errorSupportRef,
-      lastAction: _lastAction,
+    'help' => () {
+      final entry = _resolveCurrentHelpEntry();
+      return ContextualHelpCard(
+        help,
+        isLocalMode: _isLocalMode,
+        snapshotFreshness: snapshotOffline ? (freshness.isNotEmpty ? freshness : 'дата не указана') : '',
+        supportRef: errorSupportRef,
+        lastAction: _lastAction,
+        entry: entry,
+        contactText: _helpCatalog.contactFor(entry),
+        onCommandAction: entry.command != null ? () => _executeHelpCommand(entry.command!) : null,
+        onOpenSupportCode: () => _openSupportCodePanel(origin: _panelOriginFocus),
+      );
+    }(),
+    'saved_targets' => SavedTargetPanelView(
+      controller: _savedTargetController,
+      canPinCurrent: _activePinRef() != null,
+      onPinCurrent: () {
+        final ref = _activePinRef();
+        if (ref == null) return;
+        setState(() => _savedTargetController.pinFavorite(ref));
+      },
+      onOpenDeepLink: widget.savedTargetDeepLink != null ||
+              _savedTargetController.currentFavorites.isNotEmpty
+          ? () {
+              final ref = widget.savedTargetDeepLink ?? _savedTargetController.currentFavorites.first;
+              unawaited(
+                _savedTargetController.openDeepLink(
+                  widget.savedTargetResolver,
+                  ref,
+                  onChanged: () {
+                    if (mounted) setState(() {});
+                  },
+                ),
+              );
+            }
+          : null,
+      onCancelLeave: () => setState(() => _savedTargetController.requestLeave(hasDirtyInput: false, userConfirmed: true)),
+      onConfirmLeave: () => setState(() => _savedTargetController.requestLeave(hasDirtyInput: false, userConfirmed: true)),
+      onOpenFavorite: (ref) => unawaited(
+        _savedTargetController.openFavorite(
+          widget.savedTargetResolver,
+          ref,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onRemoveFavorite: (id) => setState(() => _savedTargetController.removeFavorite(id)),
+      onOpenRecent: (ref) => unawaited(
+        _savedTargetController.openRecent(
+          widget.savedTargetResolver,
+          ref,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    ),
+    'support_code' => SupportCodeRecoveryView(
+      controller: _supportCodeController,
+      onCopyCode: () => unawaited(
+        _supportCodeController.copyPreview().then((_) {
+          if (mounted) setState(() {});
+        }),
+      ),
+      onCheckOutcome: () => unawaited(
+        _supportCodeController.checkOutcome(
+          widget.attemptOutcomePort,
+          orgId: widget.orgId ?? '',
+          actorId: widget.supportActorId,
+          attemptKey: _lastAction?.attemptKey.isNotEmpty == true
+              ? _lastAction!.attemptKey
+              : _correctionAttemptKey,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onBackToSignIn: widget.onBackToSignIn ?? () => unawaited(open(notifyStart: true)),
     ),
     'checklist' => OnboardingChecklist(active, account, _activeLastDraft.isNotEmpty),
     'palette' => GlobalPalettePanel(
@@ -8342,6 +8630,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                         sessionState: _chiefSession,
                         onSentIdAdded: (id) => _chiefSentIds.add(id),
                         onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                        onOpenLineHelp: _openLineWarehouseHelp,
                         bookmark: (id) {
                           if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
                           if (id.isEmpty) {
@@ -8383,6 +8672,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   sessionState: _chiefSession,
                   onSentIdAdded: (id) => _chiefSentIds.add(id),
                   onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                  onOpenLineHelp: _openLineWarehouseHelp,
                   bookmark: (id) {
                     if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
                     if (id.isEmpty) {
@@ -9029,20 +9319,31 @@ class ContextualHelpCard extends StatelessWidget {
     this.isLocalMode = false,
     this.snapshotFreshness = '',
     this.supportRef = '',
+    this.entry,
+    this.contactText,
+    this.onCommandAction,
+    this.onOpenSupportCode,
     _LastActionState? lastAction,
   }) : _lastAction = lastAction;
   final List<String> lines;
   final bool isLocalMode;
   final String snapshotFreshness;
   final String supportRef;
+  final OfflineHelpEntry? entry;
+  final String? contactText;
+  final VoidCallback? onCommandAction;
+  final VoidCallback? onOpenSupportCode;
   final _LastActionState? _lastAction;
   @override
   Widget build(BuildContext context) {
+    final resolved = entry ?? OfflineHelpCatalog.builtIn.fallback;
     final items = lines.isEmpty ? _kLocalHelpLines : [...lines.take(5), ..._kLocalHelpLines];
+    final effectiveContact = contactText ?? OfflineHelpCatalog.builtIn.contactFor(resolved);
     return AfCard(
       key: const ValueKey('shell_local_help_card'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 4,
         children: [
           const Text('Локальная помощь (работает без сети и ИИ)', softWrap: true),
           Text(
@@ -9053,6 +9354,47 @@ class ContextualHelpCard extends StatelessWidget {
                 : 'Режим · Сеть. При обрыве сети повторите загрузку после восстановления связи.',
             softWrap: true,
           ),
+          Text(resolved.title, key: const ValueKey('help_entry_title'), softWrap: true),
+          if (resolved.purpose.isNotEmpty)
+            Text('Цель · ${resolved.purpose}', key: const ValueKey('help_entry_purpose'), softWrap: true),
+          if (resolved.consequence.isNotEmpty)
+            Text(
+              'Последствия · ${resolved.consequence}',
+              key: const ValueKey('help_entry_consequence'),
+              softWrap: true,
+            ),
+          if (resolved.requiredRight != null && resolved.requiredRight!.isNotEmpty)
+            Text(
+              'Право · ${resolved.requiredRight}',
+              key: const ValueKey('help_entry_required_right'),
+              softWrap: true,
+            ),
+          if (resolved.text.isNotEmpty)
+            Text(resolved.text, key: const ValueKey('help_entry_text'), softWrap: true),
+          if (resolved.missingRouteReason != null && resolved.missingRouteReason!.isNotEmpty)
+            Text(
+              resolved.missingRouteReason!,
+              key: const ValueKey('help_entry_missing_route'),
+              softWrap: true,
+            ),
+          if (effectiveContact != null && effectiveContact.isNotEmpty)
+            Text(
+              'Контакт · $effectiveContact',
+              key: const ValueKey('help_entry_contact'),
+              softWrap: true,
+            ),
+          if (resolved.command != null && onCommandAction != null)
+            AfButton(
+              key: ValueKey('help_command_btn_${resolved.command!.actionId}'),
+              onPressed: onCommandAction,
+              child: Text(resolved.command!.label),
+            ),
+          if (onOpenSupportCode != null)
+            AfButton(
+              key: const ValueKey('help_open_support_code_btn'),
+              onPressed: onOpenSupportCode,
+              child: const Text('Код обращения'),
+            ),
           if (supportRef.isNotEmpty)
             Text('Код обращения · $supportRef', softWrap: true),
           if (_lastAction case final _LastActionState act)

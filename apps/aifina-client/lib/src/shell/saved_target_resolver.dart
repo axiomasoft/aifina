@@ -328,6 +328,11 @@ final class SavedTargetPanelView extends StatelessWidget {
     required this.onRemoveFavorite,
     required this.onOpenRecent,
     required this.onOpenHelp,
+    this.onPinCurrent,
+    this.canPinCurrent = false,
+    this.onOpenDeepLink,
+    this.onCancelLeave,
+    this.onConfirmLeave,
   });
 
   final SavedTargetController controller;
@@ -335,6 +340,11 @@ final class SavedTargetPanelView extends StatelessWidget {
   final ValueChanged<String> onRemoveFavorite;
   final ValueChanged<SavedTargetRef> onOpenRecent;
   final VoidCallback onOpenHelp;
+  final VoidCallback? onPinCurrent;
+  final bool canPinCurrent;
+  final VoidCallback? onOpenDeepLink;
+  final VoidCallback? onCancelLeave;
+  final VoidCallback? onConfirmLeave;
 
   @override
   Widget build(BuildContext context) {
@@ -353,6 +363,25 @@ final class SavedTargetPanelView extends StatelessWidget {
               key: const ValueKey('saved_targets_notice'),
               child: Text(controller.notice, softWrap: true),
             ),
+          if (controller.dirtyInputPendingLeave &&
+              (onCancelLeave != null || onConfirmLeave != null))
+            Wrap(
+              spacing: 6,
+              children: [
+                if (onCancelLeave != null)
+                  AfButton(
+                    key: const ValueKey('saved_targets_cancel_leave_btn'),
+                    onPressed: onCancelLeave,
+                    child: const Text('Остаться'),
+                  ),
+                if (onConfirmLeave != null)
+                  AfButton(
+                    key: const ValueKey('saved_targets_confirm_leave_btn'),
+                    onPressed: onConfirmLeave,
+                    child: const Text('Перейти'),
+                  ),
+              ],
+            ),
           if (controller.supportRef.isNotEmpty)
             Text('Код обращения · ${controller.supportRef}', softWrap: true),
           if (active != null && controller.status == SavedTargetStatus.resolved)
@@ -362,6 +391,24 @@ final class SavedTargetPanelView extends StatelessWidget {
                 'Открыта цель · ${active.resolvedLabel} (v${active.resolvedVersion})',
                 softWrap: true,
               ),
+            ),
+          if (canPinCurrent && onPinCurrent != null || onOpenDeepLink != null)
+            Wrap(
+              spacing: 6,
+              children: [
+                if (canPinCurrent && onPinCurrent != null)
+                  AfButton(
+                    key: const ValueKey('saved_targets_pin_active_btn'),
+                    onPressed: onPinCurrent,
+                    child: const Text('Закрепить текущий'),
+                  ),
+                if (onOpenDeepLink != null)
+                  AfButton(
+                    key: const ValueKey('saved_targets_open_link_btn'),
+                    onPressed: onOpenDeepLink,
+                    child: const Text('Открыть по ссылке'),
+                  ),
+              ],
             ),
           const Text('Избранное', softWrap: true),
           if (favs.isEmpty)

@@ -39,6 +39,8 @@ import 'src/shell/role_views_http_sources.dart';
 import 'src/shell/warehouse_stock_view.dart';
 import 'src/shell/hr_pii_cards_view.dart';
 import 'src/shell/owner_navigation_registry.dart';
+import 'src/shell/offline_help_catalog.dart';
+import 'src/shell/support_code_recovery_view.dart';
 import 'src/ui_schema/af_form_renderer.dart';
 import 'src/grid/ax_windowed_grid_source.dart';
 import 'package:aifina_ui/aifina_ui.dart';
@@ -388,6 +390,10 @@ final class AifinaApp extends StatefulWidget {
     this.allowDraftHandoff = true,
     this.isAssistantActor = false,
     this.onRetryBootstrap,
+    this.attemptOutcomePort,
+    this.supportActorId = '',
+    this.supportClientVersion = '2.0.0',
+    this.onBackToSignIn,
     super.key,
   });
 
@@ -435,6 +441,10 @@ final class AifinaApp extends StatefulWidget {
   final bool allowDraftHandoff;
   final bool isAssistantActor;
   final Future<BootstrappedAifinaClient> Function()? onRetryBootstrap;
+  final AttemptOutcomeLookupPort? attemptOutcomePort;
+  final String supportActorId;
+  final String supportClientVersion;
+  final VoidCallback? onBackToSignIn;
 
   @override
   State<AifinaApp> createState() => _AifinaAppState();
@@ -442,10 +452,13 @@ final class AifinaApp extends StatefulWidget {
 
 final class _AifinaAppState extends State<AifinaApp> {
   final FormActionSessionController _actionController = FormActionSessionController();
+  final SupportCodeRecoveryController _preMenuSupportController =
+      SupportCodeRecoveryController();
   BootstrappedAifinaClient? _retriedSession;
   AfWebViewSlotController? _ownedExtensionSlotController;
   HttpPersonaTransport? _ownedExtensionSlotApi;
   bool _showPreMenuHelp = false;
+  bool _showPreMenuSupportCode = false;
   bool _retryingBootstrap = false;
 
   BootstrappedAifinaClient get _activeSession => _retriedSession ?? widget.session;
@@ -477,12 +490,15 @@ final class _AifinaAppState extends State<AifinaApp> {
       _retriedSession = null;
       _disposeOwnedSlotController();
       _showPreMenuHelp = false;
+      _showPreMenuSupportCode = false;
+      _preMenuSupportController.clearOnCollapseOrRevocation();
     }
   }
 
   @override
   void dispose() {
     _actionController.dispose();
+    _preMenuSupportController.clearOnCollapseOrRevocation();
     _disposeOwnedSlotController();
     _retriedSession?.extensionSlotController?.dispose();
     _retriedSession?.lifecycle?.dispose();
@@ -506,6 +522,8 @@ final class _AifinaAppState extends State<AifinaApp> {
         _retriedSession = next;
         if (next.initialSchema != null) {
           _showPreMenuHelp = false;
+          _showPreMenuSupportCode = false;
+          _preMenuSupportController.clearOnCollapseOrRevocation();
         }
       });
       prev?.lifecycle?.dispose();
@@ -704,6 +722,10 @@ final class _AifinaAppState extends State<AifinaApp> {
                 isAssistantActor: widget.isAssistantActor,
                 initialSection: widget.initialSection,
                 initialOwnerRoute: widget.initialOwnerRoute,
+                attemptOutcomePort: widget.attemptOutcomePort,
+                supportActorId: widget.supportActorId,
+                supportClientVersion: widget.supportClientVersion,
+                onBackToSignIn: widget.onBackToSignIn,
               )),
       );
     }
@@ -765,6 +787,27 @@ final class _AifinaAppState extends State<AifinaApp> {
                               onPressed: () => setState(() => _showPreMenuHelp = !_showPreMenuHelp),
                               child: const Text('Локальная помощь'),
                             ),
+                            AfButton(
+                              key: const ValueKey('app_pre_menu_support_code_btn'),
+                              onPressed: () => setState(() {
+                                _showPreMenuSupportCode = !_showPreMenuSupportCode;
+                                if (_showPreMenuSupportCode) {
+                                  _preMenuSupportController.bindContext(
+                                    orgId: activeSession.orgId ?? '',
+                                    actorId: widget.supportActorId,
+                                  );
+                                  _preMenuSupportController.prepareReport(
+                                    code: supportRef.isNotEmpty ? supportRef : 'unavailable',
+                                    phase: 'pre_menu',
+                                    version: widget.supportClientVersion,
+                                    errorClass: safeCode.isNotEmpty
+                                        ? 'problem_details'
+                                        : 'network_unavailable',
+                                  );
+                                }
+                              }),
+                              child: const Text('Код обращения'),
+                            ),
                           ],
                         ),
                       ],
@@ -777,6 +820,53 @@ final class _AifinaAppState extends State<AifinaApp> {
                         const <String>[],
                         isLocalMode: isLocalMode,
                         supportRef: supportRef,
+                        entry: OfflineHelpCatalog.builtIn.resolve(
+                          role: '*',
+                          state: 'pre_menu',
+                        ),
+                        onOpenSupportCode: () => setState(() {
+                          _showPreMenuSupportCode = true;
+                          _preMenuSupportController.bindContext(
+                            orgId: activeSession.orgId ?? '',
+                            actorId: widget.supportActorId,
+                          );
+                          _preMenuSupportController.prepareReport(
+                            code: supportRef.isNotEmpty ? supportRef : 'unavailable',
+                            phase: 'pre_menu',
+                            version: widget.supportClientVersion,
+                            errorClass: safeCode.isNotEmpty
+                                ? 'problem_details'
+                                : 'network_unavailable',
+                          );
+                        }),
+                      ),
+                    ),
+                  if (_showPreMenuSupportCode)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: SupportCodeRecoveryView(
+                        controller: _preMenuSupportController,
+                        onCopyCode: () => unawaited(
+                          _preMenuSupportController.copyPreview().then((_) {
+                            if (mounted) setState(() {});
+                          }),
+                        ),
+                        onCheckOutcome: () => unawaited(
+                          _preMenuSupportController.checkOutcome(
+                            widget.attemptOutcomePort,
+                            orgId: activeSession.orgId ?? '',
+                            actorId: widget.supportActorId,
+                            attemptKey: '',
+                            onChanged: () {
+                              if (mounted) setState(() {});
+                            },
+                          ),
+                        ),
+                        onBackToSignIn: () => setState(() {
+                          _showPreMenuSupportCode = false;
+                          _preMenuSupportController.clearOnCollapseOrRevocation();
+                          widget.onBackToSignIn?.call();
+                        }),
                       ),
                     ),
                 ],
