@@ -61,6 +61,7 @@ export const AfBudgetPlanFactPanel = defineComponent({
           ref={rootRef}
           class="af-budget-plan-fact-panel"
           data-af-plan-fact-panel
+          data-af-screen-id="aifina.cfo.bdds"
           data-af-plan-phase={c.phase.value}
           data-af-plan-compat={compat.mode}
           aria-label="План-факт и история версий бюджета"
@@ -108,21 +109,33 @@ export const AfBudgetPlanFactPanel = defineComponent({
           {c.phase.value === 'empty' && compat.readAllowed && props.scope.canRead && (
             <section data-af-plan-empty role="status">
               <p>До первой публикации плана нет. Выберите опубликованный план, когда он появится.</p>
-              {c.publishedPeriods.value.map(p => (
+              {c.publishedPeriods.value.length === 0 ? (
                 <button
-                  key={p}
                   type="button"
-                  data-af-plan-pick-period={p}
-                  onClick={() => c.selectPeriod(p)}
+                  data-af-plan-select-published
+                  data-af-action-id="explain_variance"
+                  disabled
                 >
-                  {p}
+                  Выбрать опубликованный план
                 </button>
-              ))}
+              ) : (
+                c.publishedPeriods.value.map(p => (
+                  <button
+                    key={p}
+                    type="button"
+                    data-af-plan-pick-period={p}
+                    data-af-action-id="explain_variance"
+                    onClick={() => c.selectPeriod(p)}
+                  >
+                    {p}
+                  </button>
+                ))
+              )}
             </section>
           )}
 
           {rev && metrics && compat.readAllowed && props.scope.canRead && (
-            <section data-af-plan-active={rev.revisionId}>
+            <section data-af-plan-active={rev.revisionId} data-af-action-id="explain_variance">
               <dl>
                 <div>
                   <dt>Период / редакция</dt>
