@@ -47,6 +47,8 @@ import 'hr_orders_view.dart';
 import 'hr_pii_cards_view.dart';
 import 'month_close_consent_controller.dart';
 import 'month_close_consent_view.dart';
+import 'month_close_decision_controller.dart';
+import 'month_close_decision_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
 
@@ -445,6 +447,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.hrPiiSource,
     this.monthCloseSource,
     this.monthCloseConsentSource,
+    this.monthCloseDecisionSource,
     this.monthCloseClientVersion = kMcClientVersion,
     this.monthCloseActorId = '',
     this.allowMonthCloseWrite = true,
@@ -505,6 +508,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final HrPiiCardsDataSource? hrPiiSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
   final MonthCloseConsentDataSource? monthCloseConsentSource;
+  final MonthCloseDecisionDataSource? monthCloseDecisionSource;
   final String monthCloseClientVersion;
   final String monthCloseActorId;
   final bool allowMonthCloseWrite;
@@ -581,13 +585,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _monthCloseRowFocusNodes = <String, FocusNode>{};
   final TextEditingController _monthCloseFilterController = TextEditingController();
   final TextEditingController _monthCloseAckReasonController = TextEditingController();
+  final TextEditingController _monthCloseDecisionReasonController = TextEditingController();
   final FocusNode _monthCloseConsentTabFocus = FocusNode(debugLabel: 'mc_consent_tab');
+  final FocusNode _monthCloseDecisionTabFocus = FocusNode(debugLabel: 'mc_decision_tab');
   final MonthCloseReadinessController _monthCloseController =
       MonthCloseReadinessController();
   final MonthCloseConsentController _monthCloseConsentController =
       MonthCloseConsentController();
+  final MonthCloseDecisionController _monthCloseDecisionController =
+      MonthCloseDecisionController();
   McSectionTab _monthCloseTab = McSectionTab.readiness;
   int _monthCloseIntentSeq = 0;
+  int _monthCloseD1Seq = 0;
+  int _monthClosePostSeq = 0;
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
@@ -1080,8 +1090,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _monthCloseRowFocusNodes.clear();
     _monthCloseFilterController.dispose();
     _monthCloseAckReasonController.dispose();
+    _monthCloseDecisionReasonController.dispose();
     _monthCloseConsentTabFocus.dispose();
+    _monthCloseDecisionTabFocus.dispose();
     _monthCloseConsentController.dispose();
+    _monthCloseDecisionController.dispose();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
     _paymentProofController.dispose();
@@ -1966,8 +1979,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       period: '',
       permissionsVersion: '',
     );
+    _monthCloseDecisionController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
     _monthCloseTab = McSectionTab.readiness;
     _monthCloseAckReasonController.clear();
+    _monthCloseDecisionReasonController.clear();
     _monthCloseFilterController.clear();
     _holdingConsolidationController.clearOnRevocation();
     _ocrReviewController.resetForScope(
@@ -6250,9 +6269,39 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
+  void _syncMonthCloseDecisionContext() {
+    _monthCloseDecisionController.bindContext(
+      orgId: widget.orgId ?? '',
+      actorId: widget.monthCloseActorId.isNotEmpty ? widget.monthCloseActorId : 'actor_$active',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+      bookCode: _monthCloseController.bookCode,
+      postingPeriod: period.isNotEmpty ? period : _monthCloseController.postingPeriod,
+      clientVersion: widget.monthCloseClientVersion,
+    );
+  }
+
+  void _openMonthCloseDecisionTab() {
+    _syncMonthCloseDecisionContext();
+    setState(() => _monthCloseTab = McSectionTab.history);
+    if (_monthCloseDecisionController.latePart == null &&
+        widget.monthCloseDecisionSource != null) {
+      unawaited(
+        _monthCloseDecisionController.loadLatePart(
+          widget.monthCloseDecisionSource,
+          sourceRunId: _monthCloseDecisionController.activeRunId,
+          externalPartKey: 'S',
+        ),
+      );
+    }
+  }
+
   void _returnFromMonthCloseConsent() {
+    final focus = _monthCloseTab == McSectionTab.history
+        ? _monthCloseDecisionTabFocus
+        : _monthCloseConsentTabFocus;
     setState(() => _monthCloseTab = McSectionTab.readiness);
-    _restoreFocusNode(_monthCloseConsentTabFocus, fallback: contentFocus);
+    _restoreFocusNode(focus, fallback: contentFocus);
   }
 
   String _nextMonthCloseIntentKey() {
@@ -6266,7 +6315,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   Widget _monthCloseSectionView({required bool isWide}) {
-    if (widget.monthCloseConsentSource == null) {
+    if (widget.monthCloseConsentSource == null && widget.monthCloseDecisionSource == null) {
       return _monthCloseView(isWide: isWide);
     }
     return Column(
@@ -6283,17 +6332,95 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               onPressed: _returnFromMonthCloseConsent,
               child: const Text('Готовность'),
             ),
-            AfButton(
-              key: const ValueKey('mc_tab_consent_btn'),
-              focusNode: _monthCloseConsentTabFocus,
-              primary: _monthCloseTab == McSectionTab.consent,
-              onPressed: _openMonthCloseConsentTab,
-              child: const Text('Подтверждение'),
-            ),
+            if (widget.monthCloseConsentSource != null)
+              AfButton(
+                key: const ValueKey('mc_tab_consent_btn'),
+                focusNode: _monthCloseConsentTabFocus,
+                primary: _monthCloseTab == McSectionTab.consent,
+                onPressed: _openMonthCloseConsentTab,
+                child: const Text('Подтверждение'),
+              ),
+            if (widget.monthCloseDecisionSource != null)
+              AfButton(
+                key: const ValueKey('mc_tab_decision_btn'),
+                focusNode: _monthCloseDecisionTabFocus,
+                primary: _monthCloseTab == McSectionTab.history,
+                onPressed: _openMonthCloseDecisionTab,
+                child: const Text('Решения / Сравнение'),
+              ),
           ],
         ),
         if (_monthCloseTab == McSectionTab.readiness)
           _monthCloseView(isWide: isWide)
+        else if (_monthCloseTab == McSectionTab.history)
+          ListenableBuilder(
+            listenable: _monthCloseDecisionController,
+            builder: (_, _) => MonthCloseDecisionView(
+              isWideOverride: isWide,
+              controller: _monthCloseDecisionController,
+              reasonController: _monthCloseDecisionReasonController,
+              onSelectOption: _monthCloseDecisionController.selectOption,
+              onRecordD1: () {
+                _syncMonthCloseDecisionContext();
+                final prev = _monthCloseDecisionController.attemptFor(McStepKind.decisionD1);
+                final key = (prev?.status == McStepStatus.unknownOutcome)
+                    ? prev!.intentKey
+                    : 'd1-${++_monthCloseD1Seq}';
+                unawaited(
+                  _monthCloseDecisionController.recordDecisionD1(
+                    widget.monthCloseDecisionSource,
+                    intentKey: key,
+                    reason: _monthCloseDecisionReasonController.text,
+                  ),
+                );
+              },
+              onRetryD1: () => unawaited(
+                _monthCloseDecisionController.retryDecisionD1(widget.monthCloseDecisionSource),
+              ),
+              onPostByD1: () {
+                _syncMonthCloseDecisionContext();
+                final key = 'p1-${++_monthClosePostSeq}';
+                unawaited(
+                  _monthCloseDecisionController.postLatePartByDecision(
+                    widget.monthCloseDecisionSource,
+                    postingIntentKey: key,
+                    reason: _monthCloseDecisionReasonController.text,
+                  ),
+                );
+              },
+              onRecalculateC2: () {
+                _syncMonthCloseDecisionContext();
+                final key = 'c2-${++_monthCloseIntentSeq}';
+                unawaited(
+                  _monthCloseDecisionController.recalculateC2(
+                    widget.monthCloseDecisionSource,
+                    intentKey: key,
+                    expectedPredecessorRunId: _monthCloseDecisionController.activeRunId,
+                    body: <String, Object?>{
+                      'expectedPredecessorRunId': _monthCloseDecisionController.activeRunId,
+                      'linkedPartKey': _monthCloseDecisionController.latePart?.externalPartKey ?? '',
+                    },
+                  ),
+                );
+              },
+              onRetryC2: () => unawaited(
+                _monthCloseDecisionController.retryRecloseC2(widget.monthCloseDecisionSource),
+              ),
+              onReconcileStep: (step) => unawaited(
+                _monthCloseDecisionController.reconcileStepReceipt(
+                  widget.monthCloseDecisionSource,
+                  step: step,
+                  commandKey: switch (step) {
+                    McStepKind.decisionD1 => kMcLateDateCmd,
+                    McStepKind.postPart => kMcLatePostCmd,
+                    McStepKind.recloseC2 => kMcRecloseCmd,
+                    McStepKind.reopenPeriod => 'ledger.period.reopen',
+                  },
+                ),
+              ),
+              onBack: _returnFromMonthCloseConsent,
+            ),
+          )
         else
           ListenableBuilder(
             listenable: _monthCloseConsentController,
