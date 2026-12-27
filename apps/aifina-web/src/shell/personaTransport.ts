@@ -29,6 +29,20 @@ import {
   type LogisticsVarianceQuery,
 } from '../analytics/logisticsVariance';
 import type {AssignmentMeta} from './accessGuard';
+import type {
+  McDateDecisionReceipt,
+  McDecisionSubmitRequest,
+  McLatePartDetail,
+  McLatePartRequest,
+  McLatePostingReceipt,
+  McPostByDecisionRequest,
+  McRecloseRequest,
+  McReopenReceipt,
+  McReopenRequest,
+  McRunComparison,
+  McStepReceiptLookupRequest,
+  McStepReceiptLookupResult,
+} from './monthCloseDecision';
 import {
   SEARCH_SCHEMA_V1,
   parseSearchV1Response,
@@ -288,6 +302,12 @@ export interface PersonaTransport {
   submitMonthCloseRun?(req:McRunRequestPayload,signal?:AbortSignal):Promise<McRunSubmitResponse>;
   lookupMonthCloseActionResult?(req:MonthCloseActionLookupRequest,signal?:AbortSignal):Promise<MonthCloseActionLookupResult>;
   listMonthCloseRuns?(req:MonthCloseRunsRequest,signal?:AbortSignal):Promise<readonly McRunRecord[]>;
+  loadMonthCloseLatePart?(req:McLatePartRequest,signal?:AbortSignal):Promise<McLatePartDetail>;
+  recordLateDateDecision?(req:McDecisionSubmitRequest,signal?:AbortSignal):Promise<McDateDecisionReceipt>;
+  postLatePartByDecision?(req:McPostByDecisionRequest,signal?:AbortSignal):Promise<McLatePostingReceipt>;
+  triggerMonthCloseReclose?(req:McRecloseRequest,signal?:AbortSignal):Promise<McRunComparison>;
+  requestPeriodReopen?(req:McReopenRequest,signal?:AbortSignal):Promise<McReopenReceipt>;
+  lookupMonthCloseStepReceipt?(req:McStepReceiptLookupRequest,signal?:AbortSignal):Promise<McStepReceiptLookupResult>;
   listHrOrders?(req:HrOrdersListRequest,signal?:AbortSignal):Promise<HrOrdersListResponse>;
   prepareHrOrder?(req:HrPrepareOrderRequest,signal?:AbortSignal):Promise<HrPrepareOrderResult>;
   rereadHrOrder?(req:HrRereadOrderRequest,signal?:AbortSignal):Promise<HrPrepareOrderResult|null>;
@@ -1576,6 +1596,102 @@ export const personaTransport:PersonaTransport={
       ));
     }
     return parsed.runs;
+  },
+  loadMonthCloseLatePart:async ()=>{
+    throw await HttpProblem.from(new Response(
+      JSON.stringify({
+        code:'aifina.ledger.route_not_mounted',
+        detail:'HTTP route for late-part D1 inspection is not mounted in aifina-api yet',
+      }),
+      {status:501, headers:{'Content-Type':'application/json'}},
+    ));
+  },
+  recordLateDateDecision:async ()=>{
+    throw await HttpProblem.from(new Response(
+      JSON.stringify({
+        code:'aifina.ledger.route_not_mounted',
+        detail:'HTTP route for ledger.period.decide_late_date is not mounted in aifina-api yet',
+      }),
+      {status:501, headers:{'Content-Type':'application/json'}},
+    ));
+  },
+  postLatePartByDecision:async ()=>{
+    throw await HttpProblem.from(new Response(
+      JSON.stringify({
+        code:'aifina.ledger.route_not_mounted',
+        detail:'HTTP route for ledger.period.post_late_document_v2 is not mounted in aifina-api yet',
+      }),
+      {status:501, headers:{'Content-Type':'application/json'}},
+    ));
+  },
+  requestPeriodReopen:async ()=>{
+    throw await HttpProblem.from(new Response(
+      JSON.stringify({
+        code:'aifina.ledger.route_not_mounted',
+        detail:'HTTP route for ledger.period.reopen is not mounted in aifina-api yet',
+      }),
+      {status:501, headers:{'Content-Type':'application/json'}},
+    ));
+  },
+  triggerMonthCloseReclose:async (req,signal)=>{
+    const {data,response}=await requestWithResponse<unknown>(
+      'ledger/month-close/run',
+      req.body as Record<string,unknown>,
+      req.intentKey,
+      signal,
+      undefined,
+      {'X-Aifina-Client-Version':req.clientVersion},
+    );
+    const root=(data && typeof data==='object')?data as Record<string,unknown>:{};
+    const meta=(root['meta'] && typeof root['meta']==='object')?root['meta'] as Record<string,unknown>:{};
+    const body=(root['data'] && typeof root['data']==='object')?root['data'] as Record<string,unknown>:root;
+    const m2RunId=typeof body['closeRunId']==='string'?body['closeRunId']:'';
+    if(!m2RunId){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const rev1=body['m1Revenue'] as {minor:string;currency:string}|undefined;
+    const rev2=body['m2Revenue'] as {minor:string;currency:string}|undefined;
+    if(!rev1||!rev2){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    return {
+      m1RunId:req.predecessorRunId,
+      m2RunId,
+      m1Status:'SUPERSEDED',
+      m2Status:typeof body['status']==='string'?body['status']:'SUCCEEDED',
+      m1Revenue:rev1,
+      m2Revenue:rev2,
+      linkedPartKey:typeof body['linkedPartKey']==='string'?body['linkedPartKey']:'',
+      linkedDecisionId:typeof body['linkedDecisionId']==='string'?body['linkedDecisionId']:'',
+      diffAuthor:typeof body['diffAuthor']==='string'?body['diffAuthor']:'',
+      effectiveDate:typeof body['effectiveDate']==='string'?body['effectiveDate']:'',
+      activeRunId:typeof body['activeRunId']==='string'?body['activeRunId']:m2RunId,
+      m1ReversalCount:typeof body['reversalCount']==='number'?body['reversalCount']:0,
+      sourceSaleReversed:body['sourceSaleReversed']===true,
+      replayed:response.headers.get('x-idempotency-replayed')==='true'||meta['idempotencyReplayed']===true,
+    };
+  },
+  lookupMonthCloseStepReceipt:async (req,signal)=>{
+    const raw=await request<unknown>(
+      'actions/'+encodeURIComponent(req.intentKey)+'/result',
+      undefined,
+      undefined,
+      signal,
+      undefined,
+      {'X-Aifina-Client-Version':req.clientVersion},
+    );
+    const rec=(raw && typeof raw==='object')?raw as Record<string,unknown>:{};
+    const data=(rec['data'] && typeof rec['data']==='object')?rec['data'] as Record<string,unknown>:rec;
+    const resStr=typeof data['result']==='string'?data['result']:'';
+    const replayed=data['idempotencyReplayed']===true;
+    return {
+      status:resStr==='accepted'?'committed':resStr==='unknown_outcome'?'unknown_outcome':'rejected',
+      receiptId:typeof data['receiptId']==='string'?data['receiptId']:'',
+      effects:resStr==='accepted' && !replayed?1:0,
+      replayed,
+      errorCode:typeof data['errorCode']==='string'?data['errorCode']:'',
+      note:resStr?`Статус операции: ${resStr}`:'Статус не подтверждён.',
+    };
   },
   matchSuppliers:async (input,signal)=>{
     if (!supplierMatchCapabilityConfirmed) {

@@ -49,7 +49,7 @@ const SAFE_INT_RE = /^-?\d+$/;
 export type McFindingSeverity = 'BLOCKING' | 'WARNING';
 export type McFindingSourceKind = 'LEDGER_PRECHECK' | 'COPILOT_PREDICATE' | 'SIGNED_PACK_RULE';
 export type McSourceFilter = 'all' | 'ledger' | 'copilot' | 'unmapped';
-export type McTab = 'readiness' | 'consent' | 'history';
+export type McTab = 'readiness' | 'consent' | 'history' | 'decision';
 export type McReadinessStatus =
   | 'idle'
   | 'unconfigured'
@@ -234,6 +234,7 @@ export type MonthCloseRouteState = {
   readonly findingKey: string;
   readonly pos: number | null;
   readonly runId: string;
+  readonly partKey: string;
 };
 
 export type McRefValidationResult =
@@ -752,7 +753,10 @@ export function readMonthCloseRoute(
   const rawPeriod = (params.get('period') ?? '').trim();
   const period = SAFE_PERIOD_RE.test(rawPeriod) ? rawPeriod : '';
   const rawTab = (params.get('mcTab') ?? '').trim();
-  const tab: McTab = rawTab === 'consent' || rawTab === 'history' ? rawTab : 'readiness';
+  const tab: McTab =
+    rawTab === 'consent' || rawTab === 'history' || rawTab === 'decision'
+      ? rawTab
+      : 'readiness';
   const rawFilter = (params.get('mcFilter') ?? '').trim();
   const filter: McSourceFilter =
     rawFilter === 'ledger' || rawFilter === 'copilot' || rawFilter === 'unmapped'
@@ -764,6 +768,8 @@ export function readMonthCloseRoute(
   const posNum = /^\d{1,6}$/.test(rawPos) ? Number.parseInt(rawPos, 10) : null;
   const rawRun = (params.get('mcRun') ?? '').trim();
   const runId = SAFE_ID_RE.test(rawRun) ? rawRun : '';
+  const rawPart = (params.get('mcPart') ?? '').trim();
+  const partKey = SAFE_ID_RE.test(rawPart) ? rawPart : '';
   return {
     section,
     book,
@@ -774,6 +780,7 @@ export function readMonthCloseRoute(
     findingKey: rawFinding,
     pos: posNum,
     runId,
+    partKey,
   };
 }
 
@@ -800,6 +807,7 @@ export function writeMonthCloseRoute(
   if ('findingKey' in next) setParam('mcFinding', (next.findingKey ?? '').trim().slice(0, 240));
   if ('pos' in next) setParam('mcPos', next.pos !== null && next.pos !== undefined && next.pos >= 0 ? String(next.pos) : '');
   if ('runId' in next) setParam('mcRun', next.runId && SAFE_ID_RE.test(next.runId) ? next.runId : '');
+  if ('partKey' in next) setParam('mcPart', next.partKey && SAFE_ID_RE.test(next.partKey) ? next.partKey : '');
   if (changed) {
     const target = `${url.pathname}${url.search}${url.hash}`;
     if (mode === 'push') window.history.pushState({afMonthClose: next.findingKey ?? ''}, '', target);

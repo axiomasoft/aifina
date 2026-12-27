@@ -234,6 +234,32 @@ import {
   type McWarningAck,
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
+import {
+  MC_DECISION_FORBIDDEN_MESSAGE,
+  MC_DECISION_REQUIRED_MESSAGE,
+  MC_NO_SILENT_REDIRECT_MESSAGE,
+  MC_PREDECESSOR_DRIFT_MESSAGE,
+  MC_READONLY_CLIENT_MESSAGE,
+  MC_SEPARATE_POST_KEY_MESSAGE,
+  MC_SOURCE_REVOKED_MESSAGE,
+  MC_STEP_UNKNOWN_OUTCOME_MESSAGE,
+  buildD1CommandBody,
+  buildPostByDecisionBody,
+  buildRecloseC2Body,
+  commandKeyForStep,
+  resolveDecisionPermissions,
+  validateD1Submission,
+  validateReopenGuard,
+  type McDateDecisionReceipt,
+  type McDecisionStepKind,
+  type McLateDateOption,
+  type McLatePartDetail,
+  type McLatePostingReceipt,
+  type McPeriodLockState,
+  type McRunComparison,
+  type McStepAttempt,
+} from './monthCloseDecision';
+import {MonthCloseDecisionPanel} from './MonthCloseDecisionPanel';
 import {AfBankStatementImportPanel} from '../bank/AfBankStatementImportPanel';
 import {
   httpBankStatementImportClient,
@@ -3954,6 +3980,24 @@ const mcRuns=shallowRef<readonly McRunRecord[]>([]);
 const mcSelectedRun=shallowRef<McRunRecord|null>(null);
 const mcHistoryStatus=ref<'idle'|'loading'|'ready'|'missing'|'forbidden'|'error'>('idle');
 const mcHistoryError=ref('');
+const mcDecisionPart=shallowRef<McLatePartDetail|null>(null);
+const mcDecisionOption=shallowRef<McLateDateOption|null>(null);
+const mcDecisionReceipt=shallowRef<McDateDecisionReceipt|null>(null);
+const mcDecisionPosting=shallowRef<McLatePostingReceipt|null>(null);
+const mcDecisionComparison=shallowRef<McRunComparison|null>(null);
+const mcDecisionAttempts=shallowRef<Partial<Record<McDecisionStepKind,McStepAttempt>>>({});
+const mcDecisionActiveRunId=ref('mcr_m1');
+const mcDecisionDecemberState=ref<McPeriodLockState>('SOFT_CLOSED');
+const mcDecisionSourceRevoked=ref(false);
+const mcDecisionErrorCode=ref('');
+const mcDecisionErrorMessage=ref('');
+const mcDecisionReason=ref('');
+const mcDecisionPartKey=ref('');
+let mcDecisionEpoch=0;
+const mcDecisionPerms=computed(()=>resolveDecisionPermissions({
+  role:active.value?.role??'',
+  clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+}));
 const mcRoleCaps=computed(()=>resolveRoleCapabilities(active.value?.role??'',mcConsentDraft.value?.clientContractVersion??'1.0'));
 const mcHasBlocking=computed(()=>{
   const s=mcSnapshot.value;
@@ -4006,7 +4050,423 @@ function resetMonthCloseState(clearUrl=false){
     mcSourceFilter.value='all';
     mcSearchQuery.value='';
     mcPendingAttempt.value=null;
-    writeMonthCloseRoute({section:'',book:'',period:'',tab:'readiness',filter:'all',query:'',findingKey:'',pos:null,runId:''},'replace');
+    mcDecisionEpoch++;
+    mcDecisionPart.value=null;
+    mcDecisionOption.value=null;
+    mcDecisionReceipt.value=null;
+    mcDecisionPosting.value=null;
+    mcDecisionComparison.value=null;
+    mcDecisionAttempts.value={};
+    mcDecisionActiveRunId.value='mcr_m1';
+    mcDecisionDecemberState.value='SOFT_CLOSED';
+    mcDecisionSourceRevoked.value=false;
+    mcDecisionErrorCode.value='';
+    mcDecisionErrorMessage.value='';
+    mcDecisionReason.value='';
+    mcDecisionPartKey.value='';
+    writeMonthCloseRoute({section:'',book:'',period:'',tab:'readiness',filter:'all',query:'',findingKey:'',pos:null,runId:'',partKey:''},'replace');
+  }
+}
+function makeDecisionIntentKey(prefix:string):string{
+  const rand=typeof crypto!=='undefined' && typeof crypto.randomUUID==='function'
+    ? crypto.randomUUID().replaceAll('-','').slice(0,12)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2,6)}`;
+  return `${prefix}-${mcBookCode.value.toLowerCase()}-${(mcPeriod.value||activePeriod.value).replace('-','')}-${rand}`.slice(0,96);
+}
+function setDecisionAttempt(step:McDecisionStepKind,attempt:McStepAttempt){
+  mcDecisionAttempts.value={...mcDecisionAttempts.value,[step]:attempt};
+}
+function revokeDecisionSourceAccess(code='aifina.auth.permission_denied'){
+  mcDecisionEpoch++;
+  mcDecisionSourceRevoked.value=true;
+  mcDecisionPart.value=null;
+  mcDecisionOption.value=null;
+  mcDecisionComparison.value=null;
+  mcDecisionErrorCode.value=code;
+  mcDecisionErrorMessage.value=MC_SOURCE_REVOKED_MESSAGE;
+}
+function handleDecisionStepError(
+  step:McDecisionStepKind,
+  intentKey:string,
+  body:Readonly<Record<string,unknown>>,
+  sendCount:number,
+  e:unknown,
+){
+  const code=e instanceof PersonaProblem?e.code:'';
+  const status=e instanceof PersonaProblem?e.status:0;
+  const detail=e instanceof PersonaProblem?e.message:'';
+  if(status===426||code==='aifina.contract.incompatible_version'){
+    setDecisionAttempt(step,{step,intentKey,status:'read_only_client',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:MC_READONLY_CLIENT_MESSAGE,frozenBody:body});
+    mcDecisionErrorCode.value=code;
+    mcDecisionErrorMessage.value=MC_READONLY_CLIENT_MESSAGE;
+    return;
+  }
+  if(isAuthFailure(e)){
+    setDecisionAttempt(step,{step,intentKey,status:'forbidden',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:MC_DECISION_FORBIDDEN_MESSAGE});
+    revokeDecisionSourceAccess(code||'aifina.auth.permission_denied');
+    return;
+  }
+  if(status===503||status===408||isNetworkFailure(e)){
+    setDecisionAttempt(step,{step,intentKey,status:'unknown_outcome',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:MC_STEP_UNKNOWN_OUTCOME_MESSAGE,frozenBody:body});
+    mcDecisionErrorCode.value=code;
+    mcDecisionErrorMessage.value=MC_STEP_UNKNOWN_OUTCOME_MESSAGE;
+    return;
+  }
+  setDecisionAttempt(step,{step,intentKey,status:'rejected',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:detail||'Действие отклонено.',frozenBody:body});
+  mcDecisionErrorCode.value=code;
+  mcDecisionErrorMessage.value=detail||'Действие отклонено.';
+}
+async function openMonthCloseDecision(sourceRunId?:string,externalPartKey?:string,opts:{pushRoute?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  const runId=sourceRunId||mcDecisionActiveRunId.value||'mcr_m1';
+  const partKey=externalPartKey||mcDecisionPartKey.value||'shift-S';
+  mcDecisionActiveRunId.value=runId;
+  mcDecisionPartKey.value=partKey;
+  mcTab.value='decision';
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  writeMonthCloseRoute({
+    section:'close',
+    book:mcBookCode.value||'RSBU',
+    period:mcPeriod.value||activePeriod.value,
+    tab:'decision',
+    runId,
+    partKey,
+  },opts.pushRoute===false?'replace':'push');
+  if(!props.api.loadMonthCloseLatePart || !mcDecisionPerms.value.canReadSource){
+    if(!mcDecisionPerms.value.canReadSource)revokeDecisionSourceAccess();
+    return;
+  }
+  const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  try{
+    const loaded=await props.api.loadMonthCloseLatePart({
+      orgId:org,
+      bookCode:mcBookCode.value||'RSBU',
+      postingPeriod:mcPeriod.value||activePeriod.value,
+      sourceRunId:runId,
+      externalPartKey:partKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+    });
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(loaded.orgId!==org){
+      revokeDecisionSourceAccess('aifina.auth.permission_denied');
+      return;
+    }
+    mcDecisionSourceRevoked.value=false;
+    mcDecisionPart.value=loaded;
+    mcDecisionOption.value=loaded.options[0]??null;
+    mcDecisionDecemberState.value=loaded.periodState;
+  }catch(e){
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      revokeDecisionSourceAccess(e instanceof PersonaProblem?e.code:'aifina.auth.permission_denied');
+    }else{
+      mcDecisionErrorCode.value=e instanceof PersonaProblem?e.code:'';
+      mcDecisionErrorMessage.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить позднюю часть.';
+    }
+  }
+}
+async function runDecisionD1(intentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
+  if(!props.api.recordLateDateDecision)return;
+  const ep=mcDecisionEpoch;
+  const sendCount=priorSend+1;
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
+  try{
+    const receipt=await props.api.recordLateDateDecision({
+      orgId:activeOrg.value,
+      intentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      body,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(receipt.groupConfirmed||receipt.postingGroupId){
+      mcDecisionErrorCode.value='aifina.ledger.date_decision_must_not_confirm_group';
+      mcDecisionErrorMessage.value='Решение D1 не может само подтверждать группу проводок.';
+      setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey,status:'rejected',sendCount,receiptId:'',effects:0,replayed:false,errorCode:mcDecisionErrorCode.value,note:mcDecisionErrorMessage.value,frozenBody:body});
+      return;
+    }
+    mcDecisionReceipt.value=receipt;
+    setDecisionAttempt('decisionD1',{
+      step:'decisionD1',
+      intentKey,
+      status:'committed',
+      sendCount,
+      receiptId:receipt.decisionId,
+      effects:receipt.replayedWithoutNewDecision?0:1,
+      replayed:receipt.replayedWithoutNewDecision,
+      errorCode:'',
+      note:receipt.resolution==='redirect_open_period'?MC_NO_SILENT_REDIRECT_MESSAGE:'D1 записано без проведения группы проводок.',
+      frozenBody:body,
+    });
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('decisionD1',intentKey,body,sendCount,e);
+  }
+}
+async function submitDecisionD1(){
+  const check=validateD1Submission({
+    part:mcDecisionPart.value,
+    option:mcDecisionOption.value,
+    reason:mcDecisionReason.value,
+    permissions:mcDecisionPerms.value,
+  });
+  if(!check.ok){
+    mcDecisionErrorCode.value=check.code;
+    mcDecisionErrorMessage.value=check.message;
+    if(check.code==='aifina.contract.incompatible_version'){
+      setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey:makeDecisionIntentKey('d1'),status:'read_only_client',sendCount:0,receiptId:'',effects:0,replayed:false,errorCode:check.code,note:check.message});
+    }
+    return;
+  }
+  const part=mcDecisionPart.value!;
+  const option=mcDecisionOption.value!;
+  const intentKey=makeDecisionIntentKey('d1');
+  const body=buildD1CommandBody({
+    intentKey,
+    orgId:activeOrg.value,
+    actorId:page.value?.actorId??'',
+    bookCode:mcBookCode.value||'RSBU',
+    part,
+    option,
+    reason:mcDecisionReason.value,
+  });
+  await runDecisionD1(intentKey,body,0);
+}
+async function retryDecisionD1(){
+  const prev=mcDecisionAttempts.value.decisionD1;
+  if(!prev?.frozenBody)return;
+  await runDecisionD1(prev.intentKey,prev.frozenBody,prev.sendCount);
+}
+async function runPostByD1(postingIntentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
+  if(!props.api.postLatePartByDecision)return;
+  const ep=mcDecisionEpoch;
+  const sendCount=priorSend+1;
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  setDecisionAttempt('postPart',{step:'postPart',intentKey:postingIntentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
+  try{
+    const receipt=await props.api.postLatePartByDecision({
+      orgId:activeOrg.value,
+      postingIntentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      body,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    mcDecisionPosting.value=receipt;
+    setDecisionAttempt('postPart',{
+      step:'postPart',
+      intentKey:postingIntentKey,
+      status:'committed',
+      sendCount,
+      receiptId:receipt.postingGroupId,
+      effects:receipt.replayedWithoutNewPosting?0:1,
+      replayed:receipt.replayedWithoutNewPosting,
+      errorCode:'',
+      note:'Группа S проведена один раз; M1 остаётся прежней до C2.',
+      frozenBody:body,
+    });
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('postPart',postingIntentKey,body,sendCount,e);
+  }
+}
+async function submitPostByD1(explicitKey?:string){
+  const d1=mcDecisionReceipt.value;
+  const part=mcDecisionPart.value;
+  if(!d1||!part){
+    mcDecisionErrorCode.value='aifina.ledger.late_date_decision_required';
+    mcDecisionErrorMessage.value=MC_DECISION_REQUIRED_MESSAGE;
+    return;
+  }
+  const postingIntentKey=(explicitKey??makeDecisionIntentKey('p1')).trim();
+  if(!postingIntentKey||postingIntentKey===d1.intentKey){
+    mcDecisionErrorCode.value='aifina.ledger.separate_posting_key_required';
+    mcDecisionErrorMessage.value=MC_SEPARATE_POST_KEY_MESSAGE;
+    return;
+  }
+  if(!mcDecisionPerms.value.canPostLateDoc){
+    mcDecisionErrorCode.value='aifina.auth.permission_denied';
+    mcDecisionErrorMessage.value=MC_DECISION_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const body=buildPostByDecisionBody({
+    postingIntentKey,
+    orgId:activeOrg.value,
+    actorId:page.value?.actorId??'',
+    bookCode:mcBookCode.value||'RSBU',
+    part,
+    decision:d1,
+    reason:mcDecisionReason.value||'Проведение по решению D1',
+  });
+  await runPostByD1(postingIntentKey,body,0);
+}
+async function retryPostByD1(){
+  const prev=mcDecisionAttempts.value.postPart;
+  if(!prev?.frozenBody)return;
+  await runPostByD1(prev.intentKey,prev.frozenBody,prev.sendCount);
+}
+async function runRecloseC2(intentKey:string,predecessor:string,body:Readonly<Record<string,unknown>>,priorSend:number){
+  if(!props.api.triggerMonthCloseReclose)return;
+  const ep=mcDecisionEpoch;
+  const sendCount=priorSend+1;
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  setDecisionAttempt('recloseC2',{step:'recloseC2',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
+  try{
+    const cmp=await props.api.triggerMonthCloseReclose({
+      orgId:activeOrg.value,
+      intentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      predecessorRunId:predecessor,
+      body,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    mcDecisionComparison.value=cmp;
+    mcDecisionActiveRunId.value=cmp.activeRunId;
+    setDecisionAttempt('recloseC2',{
+      step:'recloseC2',
+      intentKey,
+      status:'committed',
+      sendCount,
+      receiptId:cmp.m2RunId,
+      effects:cmp.replayed?0:1,
+      replayed:cmp.replayed,
+      errorCode:'',
+      note:'M2 активна; заменённые записи M1 сторнированы 1-к-1.',
+      frozenBody:body,
+    });
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('recloseC2',intentKey,body,sendCount,e);
+  }
+}
+async function submitRecloseC2(explicitPredecessor?:string){
+  if(mcDecisionPerms.value.readOnlyClient){
+    setDecisionAttempt('recloseC2',{step:'recloseC2',intentKey:makeDecisionIntentKey('c2'),status:'read_only_client',sendCount:0,receiptId:'',effects:0,replayed:false,errorCode:'aifina.contract.incompatible_version',note:MC_READONLY_CLIENT_MESSAGE});
+    mcDecisionErrorCode.value='aifina.contract.incompatible_version';
+    mcDecisionErrorMessage.value=MC_READONLY_CLIENT_MESSAGE;
+    return;
+  }
+  if(!mcDecisionPerms.value.canRerunClose){
+    mcDecisionErrorCode.value='aifina.auth.permission_denied';
+    mcDecisionErrorMessage.value=MC_DECISION_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const pred=explicitPredecessor??mcDecisionActiveRunId.value;
+  if(pred!==mcDecisionActiveRunId.value){
+    mcDecisionErrorCode.value='aifina.ledger.predecessor_mismatch';
+    mcDecisionErrorMessage.value=MC_PREDECESSOR_DRIFT_MESSAGE;
+    return;
+  }
+  const intentKey=makeDecisionIntentKey('c2');
+  const body=buildRecloseC2Body({
+    intentKey,
+    orgId:activeOrg.value,
+    bookCode:mcBookCode.value||'RSBU',
+    postingPeriod:mcPeriod.value||activePeriod.value,
+    expectedPredecessorRunId:pred,
+    partKey:mcDecisionPart.value?.externalPartKey??mcDecisionPartKey.value,
+    decisionId:mcDecisionReceipt.value?.decisionId??'',
+    ...(mcDecisionPosting.value?{postingGroupId:mcDecisionPosting.value.postingGroupId}:{}),
+  });
+  await runRecloseC2(intentKey,pred,body,0);
+}
+async function retryRecloseC2(){
+  const prev=mcDecisionAttempts.value.recloseC2;
+  if(!prev?.frozenBody)return;
+  const pred=typeof prev.frozenBody['expectedPredecessorRunId']==='string'?prev.frozenBody['expectedPredecessorRunId']:mcDecisionActiveRunId.value;
+  await runRecloseC2(prev.intentKey,pred,prev.frozenBody,prev.sendCount);
+}
+async function submitPeriodReopen(approverActorId:string){
+  const part=mcDecisionPart.value;
+  const currentState=part?.periodState??mcDecisionDecemberState.value;
+  const currentEpoch=part?.periodEpoch??1;
+  const guard=validateReopenGuard({
+    currentState,
+    currentEpoch,
+    expectedEpoch:currentEpoch,
+    requesterActorId:page.value?.actorId??'',
+    approverActorId,
+  });
+  if(!guard.ok){
+    mcDecisionErrorCode.value=guard.code;
+    mcDecisionErrorMessage.value=guard.message;
+    return;
+  }
+  if(!props.api.requestPeriodReopen){
+    mcDecisionErrorCode.value='aifina.ledger.route_not_mounted';
+    mcDecisionErrorMessage.value='HTTP-маршрут открытия периода ещё не подключён в aifina-api.';
+    return;
+  }
+  const intentKey=makeDecisionIntentKey('reopen');
+  const ep=mcDecisionEpoch;
+  try{
+    const res=await props.api.requestPeriodReopen({
+      orgId:activeOrg.value,
+      intentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      bookCode:mcBookCode.value||'RSBU',
+      postingPeriod:mcPeriod.value||activePeriod.value,
+      currentState,
+      currentEpoch,
+      expectedEpoch:currentEpoch,
+      requesterActorId:page.value?.actorId??'',
+      approverActorId,
+      reason:mcDecisionReason.value||'Открытие периода двумя участниками',
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    mcDecisionDecemberState.value=res.periodState;
+    if(mcDecisionPart.value){
+      mcDecisionPart.value={...mcDecisionPart.value,periodState:res.periodState,periodEpoch:res.periodEpoch};
+    }
+    setDecisionAttempt('reopenPeriod',{step:'reopenPeriod',intentKey,status:'committed',sendCount:1,receiptId:res.approvalId,effects:res.replayed?0:1,replayed:res.replayed,errorCode:'',note:'Период возвращён в мягкое закрытие.'});
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('reopenPeriod',intentKey,{},1,e);
+  }
+}
+async function reconcileDecisionStep(step:McDecisionStepKind){
+  const cur=mcDecisionAttempts.value[step];
+  if(!cur?.intentKey||!props.api.lookupMonthCloseStepReceipt)return;
+  const ep=mcDecisionEpoch;
+  try{
+    const res=await props.api.lookupMonthCloseStepReceipt({
+      orgId:activeOrg.value,
+      intentKey:cur.intentKey,
+      commandKey:commandKeyForStep(step),
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    setDecisionAttempt(step,{
+      step,
+      intentKey:cur.intentKey,
+      status:res.status,
+      sendCount:cur.sendCount,
+      receiptId:res.receiptId,
+      effects:res.effects,
+      replayed:res.replayed,
+      errorCode:res.errorCode,
+      note:res.note,
+      ...(cur.frozenBody?{frozenBody:cur.frozenBody}:{}),
+    });
+    if(res.decision)mcDecisionReceipt.value=res.decision;
+    if(res.posting)mcDecisionPosting.value=res.posting;
+    if(res.comparison){
+      mcDecisionComparison.value=res.comparison;
+      mcDecisionActiveRunId.value=res.comparison.activeRunId;
+    }
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      revokeDecisionSourceAccess(e instanceof PersonaProblem?e.code:'aifina.auth.permission_denied');
+    }else{
+      mcDecisionErrorCode.value=e instanceof PersonaProblem?e.code:'';
+      mcDecisionErrorMessage.value=`Не удалось сверить квитанцию по ключу ${cur.intentKey}.`;
+    }
   }
 }
 function makeMonthCloseIntentKey():string {
@@ -6673,7 +7133,9 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         mcSourceFilter.value=mcRoute.filter;
         mcSearchQuery.value=mcRoute.query;
         if(mcRoute.pos!==null)mcScrollPosition.value=mcRoute.pos;
-        if(mcRoute.tab==='consent'){
+        if(mcRoute.tab==='decision'){
+          void openMonthCloseDecision(mcRoute.runId||undefined,mcRoute.partKey||undefined,{pushRoute:false});
+        } else if(mcRoute.tab==='consent'){
           void openMonthCloseConsent(mcRoute.runId||undefined,{pushRoute:false});
         } else {
           mcTab.value='readiness';
@@ -7719,7 +8181,9 @@ function onPopState(event?:PopStateEvent){
       else if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
       mcSourceFilter.value=mcRoute.filter;
       mcSearchQuery.value=mcRoute.query;
-      if(mcRoute.tab==='consent'){
+      if(mcRoute.tab==='decision'){
+        void openMonthCloseDecision(mcRoute.runId||undefined,mcRoute.partKey||undefined,{pushRoute:false});
+      } else if(mcRoute.tab==='consent'){
         void openMonthCloseConsent(mcRoute.runId||undefined,{pushRoute:false});
       } else {
         mcTab.value='readiness';
@@ -8758,7 +9222,35 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-check-receipt="()=>void checkMonthCloseReceipt()"
           :on-load-history="()=>void loadMonthCloseHistory()"
           :on-select-run="id=>{writeMonthCloseRoute({section:'close',book:mcBookCode,period:mcPeriod||activePeriod,tab:'consent',runId:id},'push');void loadMonthCloseHistory(id);}"
+          :on-open-decision="id=>void openMonthCloseDecision(id)"
           :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'push');}"
+        />
+        <MonthCloseDecisionPanel
+          v-else-if="page && monthCloseActive && mcTab==='decision'"
+          :active-run-id="mcDecisionActiveRunId"
+          :december-state="mcDecisionDecemberState"
+          :part="mcDecisionPart"
+          :selected-option="mcDecisionOption"
+          :decision="mcDecisionReceipt"
+          :posting="mcDecisionPosting"
+          :comparison="mcDecisionComparison"
+          :attempts="mcDecisionAttempts"
+          :permissions="mcDecisionPerms"
+          :source-revoked="mcDecisionSourceRevoked"
+          :error-code="mcDecisionErrorCode"
+          :error-message="mcDecisionErrorMessage"
+          :reason="mcDecisionReason"
+          :on-update-reason="val=>{mcDecisionReason=val;}"
+          :on-select-option="opt=>{mcDecisionOption=opt;mcDecisionErrorCode='';mcDecisionErrorMessage='';}"
+          :on-record-d1="()=>void submitDecisionD1()"
+          :on-retry-d1="()=>void retryDecisionD1()"
+          :on-post-by-d1="()=>void submitPostByD1()"
+          :on-retry-post="()=>void retryPostByD1()"
+          :on-recalculate-c2="()=>void submitRecloseC2()"
+          :on-retry-c2="()=>void retryRecloseC2()"
+          :on-reopen-period="approver=>void submitPeriodReopen(approver)"
+          :on-reconcile-step="step=>void reconcileDecisionStep(step)"
+          :on-back="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:'',partKey:''},'push');}"
         />
         <AfBankStatementImportPanel
           v-else-if="page && bankStatementsActive"
