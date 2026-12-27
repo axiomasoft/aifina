@@ -271,15 +271,19 @@ async fn apply_bundle_enforces_role_reconciles_lost_response_and_closes_route() 
 
     // 1. Calculator, auditor, and switched role before acceptance are denied with 0 dispatches.
     for token in ["tok-calc", "tok-auditor", "tok-switched"] {
-        let (st, _, err) = send(&app, post_apply(token, "j16c-denied-bundle-0001", &bundle)?).await?;
+        let (st, _, err) =
+            send(&app, post_apply(token, "j16c-denied-bundle-0001", &bundle)?).await?;
         assert_eq!(st, StatusCode::FORBIDDEN, "token={token} body={err}");
         assert_eq!(err["code"], "aifina.auth.permission_denied");
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // 2. org_admin applies once -> 201 Created, receipt recorded.
-    let (st, replayed, ok) =
-        send(&app, post_apply("tok-admin", "j16c-apply-bundle-0001", &bundle)?).await?;
+    let (st, replayed, ok) = send(
+        &app,
+        post_apply("tok-admin", "j16c-apply-bundle-0001", &bundle)?,
+    )
+    .await?;
     assert_eq!(st, StatusCode::CREATED, "{ok}");
     assert_ne!(replayed.as_deref(), Some("true"));
     let receipt_id = ok["meta"]["cmdReceiptId"]
@@ -289,16 +293,22 @@ async fn apply_bundle_enforces_role_reconciles_lost_response_and_closes_route() 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // 3. Repeat with same key replays without re-dispatching.
-    let (st2, replayed2, ok2) =
-        send(&app, post_apply("tok-admin", "j16c-apply-bundle-0001", &bundle)?).await?;
+    let (st2, replayed2, ok2) = send(
+        &app,
+        post_apply("tok-admin", "j16c-apply-bundle-0001", &bundle)?,
+    )
+    .await?;
     assert_eq!(st2, StatusCode::CREATED, "{ok2}");
     assert_eq!(replayed2.as_deref(), Some("true"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // 4. Same key with mutated payload fails with 422 idempotency mismatch.
     let mutated = json!({"target": "base-xx/9.9.9", "archive": "AA==", "metadata": {}});
-    let (st_mut, _, err_mut) =
-        send(&app, post_apply("tok-admin", "j16c-apply-bundle-0001", &mutated)?).await?;
+    let (st_mut, _, err_mut) = send(
+        &app,
+        post_apply("tok-admin", "j16c-apply-bundle-0001", &mutated)?,
+    )
+    .await?;
     assert_eq!(st_mut, StatusCode::UNPROCESSABLE_ENTITY, "{err_mut}");
     assert_eq!(err_mut["code"], "aifina.idempotency.fingerprint_mismatch");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -322,8 +332,11 @@ async fn apply_bundle_enforces_role_reconciles_lost_response_and_closes_route() 
     state
         .regcontent_apply_enabled
         .store(false, Ordering::Release);
-    let (st_closed, _, err_closed) =
-        send(&app, post_apply("tok-admin", "j16c-apply-bundle-0002", &bundle)?).await?;
+    let (st_closed, _, err_closed) = send(
+        &app,
+        post_apply("tok-admin", "j16c-apply-bundle-0002", &bundle)?,
+    )
+    .await?;
     assert_eq!(st_closed, StatusCode::SERVICE_UNAVAILABLE, "{err_closed}");
     assert_eq!(err_closed["code"], "aifina.tax.regcontent_apply_disabled");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
