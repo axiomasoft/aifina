@@ -208,6 +208,10 @@ export type MonthCloseDrilldownRequest = {
   readonly objectId: string;
   readonly candidateId?: string;
   readonly position?: number;
+  readonly originConfirmed?: boolean;
+  readonly sourceCode?: string;
+  readonly displayCode?: string;
+  readonly checkVersion?: string;
 };
 
 export type MonthCloseExportRequest = {
@@ -216,6 +220,8 @@ export type MonthCloseExportRequest = {
   readonly postingPeriod: string;
   readonly checkVersion: string;
   readonly format: 'pdf' | 'xlsx';
+  readonly currency?: string;
+  readonly pinnedWatermark?: string;
 };
 
 export type MonthCloseRouteState = {

@@ -99,7 +99,7 @@ import {
   type MonthCloseRunsRequest,
 } from './monthCloseConsent';
 import {
-  parsePreflightPayload,
+  MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
   type McDrilldownDetail,
   type McExportArtifact,
   type McReadinessSnapshot,
@@ -107,6 +107,15 @@ import {
   type MonthCloseExportRequest,
   type MonthCloseReadinessRequest,
 } from './monthCloseReadiness';
+import {
+  buildMonthCloseOsvExportQuery,
+  isPrimaryDocTarget,
+  mergeMonthCloseSources,
+  parseOsvDrilldownDetail,
+  parsePrimaryDocDrilldownDetail,
+  readOsvPageMeta,
+  type A1SourceOutcome,
+} from './monthCloseTransport';
 
 export type ServerCapabilities = {readonly supplierMatch?:boolean};
 export type Destination = {role:string; title:string; screenKey:string; navSections?:string[]; rowHeightPx?:number} & AssignmentMeta;
@@ -1299,24 +1308,174 @@ export const personaTransport:PersonaTransport={
   },
   loadMonthCloseReadiness:async (req,signal)=>{
     const qs=new URLSearchParams({bookCode:req.bookCode}).toString();
-    const raw=await request<unknown>(
+    const a1Filters=JSON.stringify({bookCode:req.bookCode,postingPeriod:req.postingPeriod});
+    const l1Promise=requestWithResponse<unknown>(
       'ledger/periods/'+encodeURIComponent(req.postingPeriod)+'/preflight?'+qs,
       undefined,
       undefined,
       signal,
     );
-    const parsed=parsePreflightPayload(raw,{
-      orgId:req.orgId,
-      bookCode:req.bookCode,
-      postingPeriod:req.postingPeriod,
-    });
-    if(!parsed.ok){
+    const a1Promise:Promise<A1SourceOutcome>=requestWithResponse<unknown>(
+      'metadata/views/analytics.month_close_findings?filters='+encodeURIComponent(a1Filters),
+      undefined,
+      undefined,
+      signal,
+    ).then(
+      ({data,response})=>({
+        kind:'ok' as const,
+        raw:data,
+        orgHeader:response.headers.get('x-aifina-org-id')??'',
+      }),
+      (err:unknown)=>{
+        if(err instanceof HttpProblem){
+          return {
+            kind:'error' as const,
+            status:err.status,
+            code:err.code||'aifina.copilot.unavailable',
+            message:err.message||'Помощник закрытия (A1) недоступен.',
+            ...(err.requestId?{requestId:err.requestId}:{}),
+          };
+        }
+        if(err instanceof DOMException && err.name==='AbortError') throw err;
+        return {
+          kind:'error' as const,
+          status:503,
+          code:'aifina.copilot.unavailable',
+          message:'Помощник закрытия (A1) временно недоступен. Блокировка книги сохранена.',
+        };
+      },
+    );
+    const [l1Result,a1Outcome]=await Promise.all([l1Promise,a1Promise]);
+    const merged=mergeMonthCloseSources(
+      l1Result.data,
+      a1Outcome,
+      {orgId:req.orgId,bookCode:req.bookCode,postingPeriod:req.postingPeriod},
+      l1Result.response.headers.get('x-aifina-org-id')??'',
+    );
+    if(!merged.ok){
       throw await HttpProblem.from(new Response(
-        JSON.stringify({code: parsed.status===403?'aifina.auth.permission_denied':'aifina.ledger.preflight_invalid', detail: parsed.message}),
-        {status: parsed.status, headers: {'Content-Type': 'application/json'}},
+        JSON.stringify({code:merged.code,detail:merged.message}),
+        {status:merged.status,headers:{'Content-Type':'application/json'}},
       ));
     }
-    return parsed.snapshot;
+    return merged.snapshot;
+  },
+  loadMonthCloseDrilldown:async (req,signal)=>{
+    const docId=isPrimaryDocTarget(req);
+    if(docId){
+      const {data,response}=await requestWithResponse<unknown>(
+        'docs/primary/'+encodeURIComponent(docId),
+        undefined,
+        undefined,
+        signal,
+      );
+      const parsed=parsePrimaryDocDrilldownDetail(
+        data,
+        req,
+        docId,
+        response.headers.get('x-aifina-org-id')??'',
+      );
+      if(!parsed.ok){
+        throw await HttpProblem.from(new Response(
+          JSON.stringify({code:parsed.code,detail:parsed.message}),
+          {status:parsed.status,headers:{'Content-Type':'application/json'}},
+        ));
+      }
+      return parsed.detail;
+    }
+    const queryBody=buildMonthCloseOsvExportQuery(req,undefined,200);
+    const {data,response}=await requestWithResponse<unknown>(
+      'reports/query',
+      queryBody,
+      undefined,
+      signal,
+    );
+    const parsed=parseOsvDrilldownDetail(
+      data,
+      req,
+      response.headers.get('x-aifina-org-id')??'',
+    );
+    if(!parsed.ok){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:parsed.code,detail:parsed.message}),
+        {status:parsed.status,headers:{'Content-Type':'application/json'}},
+      ));
+    }
+    return parsed.detail;
+  },
+  exportMonthClose:async (req,signal)=>{
+    let watermark=req.pinnedWatermark??'';
+    let totalRows=0;
+    if(!watermark){
+      const pageQuery=buildMonthCloseOsvExportQuery(req,undefined,200);
+      const {data,response}=await requestWithResponse<unknown>(
+        'reports/query',
+        pageQuery,
+        undefined,
+        signal,
+      );
+      const meta=readOsvPageMeta(
+        data,
+        req.orgId,
+        response.headers.get('x-aifina-org-id')??'',
+      );
+      if(!meta.ok){
+        throw await HttpProblem.from(new Response(
+          JSON.stringify({code:meta.code,detail:meta.message}),
+          {status:meta.status,headers:{'Content-Type':'application/json'}},
+        ));
+      }
+      watermark=meta.pinnedWatermark;
+      totalRows=meta.rowCount;
+    }
+    const exportBody=buildMonthCloseOsvExportQuery(req,watermark,200);
+    const init:RequestInit={
+      method:'POST',
+      body:canonicalBody(exportBody),
+      credentials:'same-origin',
+      headers:{
+        'Content-Type':'application/json',
+        'AiFina-Version':'2026-10-01',
+        'Idempotency-Key':makePartyRequestKey('mce_'),
+      },
+    };
+    if(signal)init.signal=signal;
+    const response=await bff.request('/api/v1/reports/export/'+req.format,init);
+    if(!response.ok){
+      throw await HttpProblem.from(response);
+    }
+    const respOrg=(response.headers.get('x-aifina-org-id')??'').trim();
+    if(req.orgId && respOrg && respOrg!==req.orgId){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:MONTH_CLOSE_FOREIGN_ORG_MESSAGE}),
+        {status:403,headers:{'Content-Type':'application/json'}},
+      ));
+    }
+    if(isJsonContentType(response.headers.get('content-type'))){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    const blob=await response.blob();
+    if(blob.size===0){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.reports.empty_export',detail:'Получен пустой файл выгрузки.'}),
+        {status:502,headers:{'Content-Type':'application/json'}},
+      ));
+    }
+    const fileName=`month-close-${req.bookCode}-${req.postingPeriod}.${req.format}`;
+    if(typeof document!=='undefined' && typeof URL.createObjectURL==='function'){
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(blob);
+      link.download=fileName;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    }
+    return {
+      format:req.format,
+      sliceVersion:watermark,
+      rowCount:totalRows,
+      includesLastRow:true,
+      fileName,
+    };
   },
   loadMonthCloseConsentDraft:async (req,signal)=>{
     const preflightQs=new URLSearchParams({bookCode:req.bookCode}).toString();
