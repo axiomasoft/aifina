@@ -556,6 +556,9 @@ class AfDualPersonaShell extends StatefulWidget {
     this.bankFilePicker,
     this.onBankRequestAccess,
     this.bankAllowNewSubmission = true,
+    this.ownerShowBreakdown = true,
+    this.onOwnerOpenBasis,
+    this.onOwnerRequestAccess,
     this.bankHistorySource,
     this.bankHistorySnapshotStore,
     this.bankAllowHistoryEditing = true,
@@ -644,6 +647,9 @@ class AfDualPersonaShell extends StatefulWidget {
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
   final bool bankAllowNewSubmission;
+  final bool ownerShowBreakdown;
+  final ValueChanged<OwnerDayFlowLine>? onOwnerOpenBasis;
+  final VoidCallback? onOwnerRequestAccess;
   final BankHistoryDataSource? bankHistorySource;
   final PrimaryDocHandoffStore? bankHistorySnapshotStore;
   final bool bankAllowHistoryEditing;
@@ -5639,16 +5645,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             snapshotMissing: _daySnapshotMissing,
             dayMissing: _dayMissingInSnapshot,
             authDenied: _dayAuthDenied,
-            reconciliationBasis: _dayReconciliationBasis,
+            reconciliationBasis: _dayReconciliationBasis ?? widget.reconciliationBasis,
             showBreakdown: widget.ownerShowBreakdown,
-            lastConfirmedVersion: _dayLastConfirmedVersion,
-            onOpenBasis: widget.onOwnerOpenBasis,
+            lastConfirmedVersion: _dayLastConfirmedVersion.isNotEmpty
+                ? _dayLastConfirmedVersion
+                : _deferralController.lastConfirmedVersion,
+            onOpenBasis: widget.onOwnerOpenBasis ?? widget.onOpenBasis,
             onRequestAccess: widget.onOwnerRequestAccess,
             originPeriod: period,
-            reconciliationBasis: widget.reconciliationBasis,
-            lastConfirmedVersion: _deferralController.lastConfirmedVersion,
             allowDeferralRequest: _canShowDeferralRequest,
-            onOpenBasis: widget.onOpenBasis,
             onRequestDeferral: _openDeferralForFlow,
             rowFocusNodes: _currentDeferralRowFocusNodes(),
             deferralSlot: _buildDeferralSlot(),
