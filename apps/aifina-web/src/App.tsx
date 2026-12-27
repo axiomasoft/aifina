@@ -90,7 +90,7 @@ export const App = defineComponent((props: {
       {props.transport && <button onClick={()=>approval.value=!approval.value}>{approval.value?"Close approval":"Review proposal"}</button>}
       {approval.value && <AfHitlApprovalDrawer key={effectiveOrgId}/>}
       <button onClick={()=>migration.value=!migration.value}>{migration.value?'Close migration':'Migration'}</button>
-      {migration.value?<MigrationWizardSlot key={effectiveOrgId}/>:<><button onClick={()=>workspace.value=!workspace.value}>{workspace.value?'Account card':'Workspace'}</button>
+      {migration.value?<MigrationWizardSlot key={effectiveOrgId} orgId={effectiveOrgId}/>:<><button onClick={()=>workspace.value=!workspace.value}>{workspace.value?'Account card':'Workspace'}</button>
       {workspace.value?<AfPersonaShell key={effectiveOrgId+':'+(props.actorId??'')} api={props.personaApi??personaTransport}
         orgId={effectiveOrgId} actorId={props.actorId} orgTitle={props.orgTitle}
         formAction={hostFormAction}
