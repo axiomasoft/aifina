@@ -385,7 +385,7 @@ describe('B36b Vue cash explanation & reconciliation (Z120, Z121, Z125, Z126, Z1
     }
   });
 
-  it('detects meta.policyEpoch change, pending reload, and history after logout/re-login', async () => {
+  it('detects meta.policyEpoch change, pending reload, and history after logout/re-login with recovery timing', async () => {
     const epoch1 = makeZ125Snapshot('snap_ep', 1);
     const epoch2 = makeZ125Snapshot('snap_ep', 2);
     const v = verifyCashDaySnapshot(epoch2, {
@@ -399,6 +399,8 @@ describe('B36b Vue cash explanation & reconciliation (Z120, Z121, Z125, Z126, Z1
     writeCashDayRoute({ asOfDay: '2026-12-21', day: '2026-12-28', snapshotId: 'snap_ep', horizonDays: 30, currency: 'RUB' });
     window.history.replaceState(null, '', `/?section=cash${window.location.search.replace('?', '&')}`);
     let loggedOut = false;
+    let writes = 0;
+    let activeSnap = epoch1;
     let resolvePending: ((s: ForecastSnapshot) => void) | undefined;
     const makePage = (snap: ForecastSnapshot): Page => {
       const screen = structuredClone(fixture.owner) as unknown as Page['screen'];
@@ -408,12 +410,12 @@ describe('B36b Vue cash explanation & reconciliation (Z120, Z121, Z125, Z126, Z1
     const api: PersonaTransport = {
       shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, period: '2026-12-01 — 2026-12-31' }),
       activate: async () => {},
-      screen: async () => makePage(epoch1),
+      screen: async () => makePage(activeSnap),
       search: async () => [],
-      post: async () => { throw new Error('unexpected write'); },
+      post: async () => { writes++; throw new Error('unexpected write'); },
       loadForecastSnapshot: async () => {
         if (loggedOut) {
-          throw PersonaProblem.from(new Response(JSON.stringify({ code: 'aifina.authz.access_denied', retryable: false }), {
+          throw await PersonaProblem.from(new Response(JSON.stringify({ code: 'aifina.authz.access_denied', retryable: false }), {
             status: 403,
             headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req-logout' },
           }));
@@ -448,6 +450,321 @@ describe('B36b Vue cash explanation & reconciliation (Z120, Z121, Z125, Z126, Z1
       expect(host.textContent).not.toContain('doc_r_rent_01');
     } finally {
       app2.unmount();
+    }
+
+    // Re-login with fresh access and updated snapshot epoch2: verify full recovery and measure elapsed time.
+    loggedOut = false;
+    activeSnap = epoch2;
+    const apiRestored: PersonaTransport = {
+      ...api,
+      loadForecastSnapshot: async () => epoch2,
+    };
+    const t0 = performance.now();
+    const app3 = createApp(AfPersonaShell, { api: apiRestored, orgId: ORG_A });
+    app3.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-state="ok"]')).toBeTruthy());
+      const recoveryMs = Math.round(performance.now() - t0);
+      expect(host.querySelector('[data-af-cash-day]')?.getAttribute('data-af-cash-day')).toBe('2026-12-28');
+      expect(host.querySelector('[data-af-cash-closing]')?.textContent).toContain('−190\u00A0000,00 RUB');
+      expect(host.querySelector('[data-af-cash-meta]')?.textContent).toContain('epoch:2');
+      expect(host.querySelectorAll('[data-af-cash-flow-row]').length).toBe(2);
+      expect(writes).toBe(0);
+      expect(recoveryMs).toBeGreaterThanOrEqual(0);
+      console.info(`B36B_RELOGIN_RECOVERY_MS=${recoveryMs} B36B_RELOGIN_RECOVERY_SECS=${(recoveryMs / 1000).toFixed(6)} WRITES=${writes}`);
+    } finally {
+      app3.unmount();
+    }
+  });
+});
+
+describe('B36b real AfPersonaShell integration (B36B-01, B36B-02)', () => {
+  const ORG_B = 'org_01J00000000000000000000002';
+
+  function makeShellSnapshot(
+    id: string,
+    basis: CashReconciliationBasis | null,
+    opts: { orgId?: string; policyEpoch?: number; opening?: string; day?: string; minimum?: string } = {},
+  ): ForecastSnapshot {
+    const orgId = opts.orgId ?? ORG_A;
+    const day = opts.day ?? '2026-12-28';
+    const min = opts.minimum ?? '-19000000';
+    return parseForecastSnapshot({
+      data: {
+        id,
+        orgId,
+        asOfDay: '2026-12-21',
+        horizonDays: 30,
+        currency: 'RUB',
+        freeCashB0: rub(opts.opening ?? '28000000'),
+        ensUpcomingReserve: rub('0'),
+        minBalance: { p10: rub(min), p50: rub(min), p90: rub(min) },
+        firstGapDays: [day, day, day],
+        dailySeries: [{ day, p10: rub(min), p50: rub(min), p90: rub(min) }],
+        narrativeSummaryRu: 'Минимум −190 000 ₽ на 28 декабря.',
+        drilldownTrace: [
+          {
+            day,
+            sourceId: 'doc_r_rent_01',
+            sourceVersion: 'v2',
+            basisKind: 'applied_request',
+            reason: 'Аренда R (остаток заявки)',
+            contribution: { p10: rub('-11000000'), p50: rub('-11000000'), p90: rub('-11000000') },
+          },
+          {
+            day,
+            sourceId: 'doc_supply_01',
+            sourceVersion: 'v1',
+            basisKind: 'planned',
+            reason: 'Поставка',
+            contribution: { p10: rub('-36000000'), p50: rub('-36000000'), p90: rub('-36000000') },
+          },
+        ],
+        ...(basis ? { reconciliationBasis: basis } : {}),
+      },
+      meta: { policyEpoch: opts.policyEpoch ?? 1 },
+    });
+  }
+
+  function makeOwnerPageWithSnapshot(snap: ForecastSnapshot, orgId = ORG_A): Page {
+    const screen = structuredClone(fixture.owner) as unknown as Page['screen'];
+    screen.forecast = snap;
+    return {
+      screen,
+      orgId,
+      period: '2026-12-01 — 2026-12-31',
+      freshness: '2026-12-21T10:00:00Z',
+    };
+  }
+
+  it('shell Z120/Z121/Z125: wires How Computed into AfPersonaShell, clears variance after reconciliation, and rejects stale out-of-order basis', async () => {
+    let current = makeShellSnapshot(
+      'snap_shell_z120',
+      makeZ125Basis({ snapshotId: 'snap_shell_z120', version: 1, bookClosing: rub('35000000') }),
+    );
+    let writes = 0;
+    const api: PersonaTransport = {
+      shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, period: '2026-12-01 — 2026-12-31' }),
+      activate: async () => {},
+      screen: async () => makeOwnerPageWithSnapshot(current),
+      search: async () => [],
+      post: async () => { writes++; throw new Error('unexpected write'); },
+      loadForecastSnapshot: async () => current,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, { api, orgId: ORG_A });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-open-first-gap="2026-12-28"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-open-first-gap="2026-12-28"]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-how-computed]')).toBeTruthy());
+
+      // Z120 before book fix + Z125 exact figures inside real shell.
+      expect(host.querySelector('[data-af-cash-start]')?.textContent).toContain('280\u00A0000,00 RUB');
+      expect(host.querySelector('[data-af-cash-remaining-rent]')?.textContent).toContain('110\u00A0000,00 RUB');
+      expect(host.querySelector('[data-af-cash-future-outflows]')?.textContent).toContain('470\u00A0000,00 RUB');
+      expect(host.querySelector('[data-af-cash-book-variance]')?.textContent).toContain('−70\u00A0000,00 RUB');
+      expect(host.querySelector('[data-af-cash-reconciliation-warning]')).toBeTruthy();
+      expect(host.querySelector('[data-af-cash-flow-kind="applied_request"]')?.textContent).toContain('погашение заявки');
+
+      // Z120/Z121 fixed v2 arrives.
+      current = makeShellSnapshot(
+        'snap_shell_z120',
+        makeZ125Basis({ snapshotId: 'snap_shell_z120', version: 2, bookClosing: rub('28000000') }),
+      );
+      host.querySelector<HTMLButtonElement>('[data-af-cash-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-reconciliation-warning]')).toBeNull());
+      expect(host.querySelector('[data-af-cash-book-variance]')?.textContent).toContain('0,00 RUB');
+
+      // Stale v1 with continuity gap arrives out of order — MUST NOT overwrite v2.
+      current = makeShellSnapshot(
+        'snap_shell_z120',
+        makeZ125Basis({
+          snapshotId: 'snap_shell_z120',
+          version: 1,
+          bankClosing: rub('28000001'),
+          bookClosing: rub('28000001'),
+          continuityGap: { day: '2026-12-22', previousClosing: rub('28000001'), currentOpening: rub('27999000') },
+          missingBalancePairDate: '2026-12-23',
+        }),
+      );
+      host.querySelector<HTMLButtonElement>('[data-af-cash-refresh]')!.click();
+      await nextTick();
+      await new Promise(r => setTimeout(r, 20));
+      expect(host.querySelector('[data-af-cash-reconciliation-warning]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-continuity-gap]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-missing-pair]')).toBeNull();
+      expect(writes).toBe(0);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('shell Z128: revokes basis mid-flight through PersonaTransport, requests access, drops stale reply, restores R, handles snapshot change, org switch, and rollback', async () => {
+    let current = makeShellSnapshot(
+      'snap_z128_v1',
+      makeZ125Basis({ snapshotId: 'snap_z128_v1', version: 1, lastConfirmedVersion: 'snap_z128_v1' }),
+    );
+    let basisMode: 'deny_pending' | 'allow' = 'deny_pending';
+    let denyPendingBasis: ((err: Error) => void) | undefined;
+    let resolveStaleBasis: ((page: Page) => void) | undefined;
+    let basisCall = 0;
+    let writes = 0;
+    const makeBasisPage = (id: string, num: string, revision: number, orgId = ORG_A): Page => ({
+      screen: structuredClone(fixture.owner) as unknown as Page['screen'],
+      orgId,
+      drafts: [{
+        id,
+        orgId,
+        cmdId: 'cmd_r',
+        revision,
+        idempotencyKey: 'ik_r',
+        date: '2026-12-21',
+        number: num,
+        docKind: 'Счёт аренды',
+        ocrBoxes: [],
+        lines: [],
+        resources: {},
+      }],
+    });
+
+    const api: PersonaTransport = {
+      shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, period: '2026-12-01 — 2026-12-31' }),
+      activate: async () => {},
+      screen: async (key, after) => {
+        if (key === 'studio.chief_workbench' && after === '=doc_r_rent_01') {
+          basisCall++;
+          if (basisMode === 'deny_pending') {
+            return new Promise<Page>((resolve, reject) => {
+              if (basisCall === 1) {
+                denyPendingBasis = reject;
+              } else {
+                resolveStaleBasis = resolve;
+              }
+            });
+          }
+          return makeBasisPage('doc_r_rent_01', 'R-01', 2);
+        }
+        return makeOwnerPageWithSnapshot(current);
+      },
+      search: async () => [],
+      post: async () => { writes++; throw new Error('unexpected write'); },
+      loadForecastSnapshot: async () => current,
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, { api, orgId: ORG_A });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-open-first-gap="2026-12-28"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-open-first-gap="2026-12-28"]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-open-basis="0"]')).toBeTruthy());
+
+      // 1. Click basis R; access revoked mid-flight (403).
+      const t0 = performance.now();
+      host.querySelector<HTMLButtonElement>('[data-af-cash-open-basis="0"]')!.click();
+      await vi.waitFor(() => expect(denyPendingBasis).toBeDefined());
+      denyPendingBasis!(await PersonaProblem.from(new Response(JSON.stringify({ code: 'aifina.authz.access_denied', retryable: false }), {
+        status: 403,
+        headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req-z128-403' },
+      })));
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-basis-denied]')).toBeTruthy());
+      expect(host.querySelector('[data-af-cash-flows]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-basis-detail]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-last-confirmed-version]')?.textContent).toContain('snap_z128_v1');
+      expect(host.querySelector('[data-af-cash-support-ref]')?.textContent).toContain('req-z128-403');
+      expect(host.textContent).not.toContain('doc_r_rent_01');
+
+      // 2. Request access shows confirmation without leaking document ID.
+      host.querySelector<HTMLButtonElement>('[data-af-cash-request-access]')!.click();
+      await nextTick();
+      expect(host.querySelector('[data-af-cash-access-requested]')?.textContent).toContain('snap_z128_v1');
+      expect(host.querySelector('[data-af-cash-access-requested]')?.textContent).not.toContain('doc_r_rent_01');
+
+      // 3. Re-open day after access restored; first start a slow stale call, then fresh allow call.
+      host.querySelector<HTMLButtonElement>('[data-af-cash-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-open-basis="0"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-cash-open-basis="0"]')!.click();
+      await vi.waitFor(() => expect(resolveStaleBasis).toBeDefined());
+
+      basisMode = 'allow';
+      host.querySelector<HTMLButtonElement>('[data-af-cash-open-basis="0"]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-basis-detail]')).toBeTruthy());
+      const recoveryMs = Math.round(performance.now() - t0);
+      expect(host.querySelector('[data-af-cash-basis-version]')?.textContent).toContain('doc_r_rent_01');
+      expect(host.querySelector('[data-af-cash-basis-version]')?.textContent).toContain('v2 (r2)');
+
+      // Late stale response must NOT overwrite R-01 v2 (r2).
+      resolveStaleBasis!(makeBasisPage('doc_r_rent_01', 'STALE-99', 1));
+      await nextTick();
+      await new Promise(r => setTimeout(r, 20));
+      expect(host.querySelector('[data-af-cash-basis-detail]')?.textContent).toContain('R-01');
+      expect(host.querySelector('[data-af-cash-basis-detail]')?.textContent).not.toContain('STALE-99');
+
+      // 4. Snapshot changed mid-session stops reveal until explicit full refresh returning to 28 Dec.
+      current = makeShellSnapshot(
+        'snap_z128_v2',
+        makeZ125Basis({ snapshotId: 'snap_z128_v2', version: 2, lastConfirmedVersion: 'snap_z128_v2' }),
+      );
+      host.querySelector<HTMLButtonElement>('[data-af-cash-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-state="snapshot_changed"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-cash-refresh-all]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-snapshot="snap_z128_v2"]')).toBeTruthy());
+      expect(host.querySelector('[data-af-cash-day]')?.getAttribute('data-af-cash-day')).toBe('2026-12-28');
+
+      // 5. Mismatched reconciliationBasis.snapshotId stops reveal without mixing versions.
+      current = makeShellSnapshot(
+        'snap_z128_v2',
+        makeZ125Basis({ snapshotId: 'snap_foreign_v9', version: 9 }),
+      );
+      host.querySelector<HTMLButtonElement>('[data-af-cash-refresh]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-basis-snapshot-changed]')).toBeTruthy());
+      expect(host.querySelector('[data-af-cash-how-computed]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-flows]')).toBeNull();
+
+      // 6. Org switch clears previous org's snapshot and lastConfirmedVersion.
+      window.dispatchEvent(new CustomEvent('aifina:scope-changed', { detail: { orgId: ORG_B } }));
+      await nextTick();
+      expect(host.querySelector('[data-af-cash-basis-snapshot-changed]')).toBeNull();
+      expect(host.textContent).not.toContain('snap_z128_v2');
+      expect(writes).toBe(0);
+      console.info(`B36B_Z128_SHELL_RECOVERY_MS=${recoveryMs} B36B_Z128_SHELL_RECOVERY_SECS=${(recoveryMs / 1000).toFixed(6)} WRITES=${writes}`);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('shell rollback mode (cashShowBreakdown=false) hides details and keeps approved summary + date', async () => {
+    const current = makeShellSnapshot(
+      'snap_rb',
+      makeZ125Basis({ snapshotId: 'snap_rb', version: 1, bookClosing: rub('35000000') }),
+    );
+    const api: PersonaTransport = {
+      shell: async () => ({ active: OWNER, destinations: [OWNER], orgId: ORG_A, period: '2026-12-01 — 2026-12-31' }),
+      activate: async () => {},
+      screen: async () => makeOwnerPageWithSnapshot(current),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected write'); },
+      loadForecastSnapshot: async () => current,
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, { api, orgId: ORG_A, cashShowBreakdown: false });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-open-first-gap="2026-12-28"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-open-first-gap="2026-12-28"]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-cash-rollback-summary]')).toBeTruthy());
+      expect(host.querySelector('[data-af-cash-how-computed]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-flows]')).toBeNull();
+      expect(host.querySelector('[data-af-cash-rollback-summary]')?.textContent).toContain('28 декабря');
+      expect(host.querySelector('[data-af-cash-rollback-summary]')?.textContent).toContain('−190\u00A0000,00 RUB');
+      expect(host.querySelector('[data-af-cash-rollback-summary]')?.textContent).toContain('требуется сверка с книгой');
+    } finally {
+      app.unmount();
     }
   });
 });

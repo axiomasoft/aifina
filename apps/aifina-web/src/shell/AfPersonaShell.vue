@@ -15,6 +15,11 @@ import {
 } from '../cockpit/taxDeadline';
 import type {CashBasisAccessState,CashReconciliationBasis} from '../cockpit/bankExplanation';
 import {
+  selectMonotonicReconciliationBasis,
+  type CashBasisAccessState,
+  type CashReconciliationBasis,
+} from '../cockpit/bankExplanation';
+import {
   extractOwnerSignalDetails,
   formatCashDayRu,
   parseForecastSnapshot,
@@ -2800,6 +2805,10 @@ const cashCurrency=ref('');
 const cashDayKind=ref<CashDayKind|''>('');
 const cashOriginSignalId=ref('');
 const cashPanelState=shallowRef<CashDayPanelState>({kind:'idle'});
+const cashReconciliationBasis=shallowRef<CashReconciliationBasis|null>(null);
+const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
+const cashLastConfirmedVersion=ref('');
+const cashAccessRequestedMessage=ref('');
 let cashRequestSeq=0;
 const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
 let cashBasisSeq=0;
@@ -5878,6 +5887,9 @@ function clearCashDayState(clearUrl=false){
   cashBasisSeq++;
   dayCompSeq++;
   cashSnapshot.value=null;
+  cashReconciliationBasis.value=null;
+  cashBasisState.value=null;
+  cashAccessRequestedMessage.value='';
   cashExpectedSnapshotId.value='';
   cashExpectedPermissionsVersion.value='';
   cashExpectedPolicyEpoch.value=null;
@@ -5894,6 +5906,7 @@ function clearCashDayState(clearUrl=false){
   ownerBankGuideTriggerEl=null;
   clearOwnerTaxState(clearUrl);
   if(clearUrl){
+    cashLastConfirmedVersion.value='';
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
   }
 }
@@ -6639,8 +6652,11 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDa
     if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
     }
+    applyForecastReconciliationBasis(parsed,activeDay.value,false);
   }catch(e){
     cashSnapshot.value=null;
+    cashReconciliationBasis.value=null;
+    cashBasisState.value=null;
     const msg=e instanceof Error && e.message.includes('currency_mismatch')
       ?'Несовместимые валюты в снимке прогноза. Раскрытие остановлено.'
       :'Не удалось прочитать снимок прогноза.';
@@ -6746,6 +6762,17 @@ async function loadOwnerCashDay(opts:{
             period:activePeriod.value,
           },'replace');
         }
+        applyForecastReconciliationBasis(
+          verification.snapshot,
+          opts.preserveEmptyDay?'':(verification.day||day),
+          opts.replaceSnapshot===true,
+        );
+      } else {
+        cashBasisRequestSeq++;
+        cashBasisAbort?.abort();
+        cashBasisAbort=null;
+        cashReconciliationBasis.value=null;
+        cashBasisState.value=null;
       }
       cashPanelState.value={kind:'verified',verification};
       if(verification.status==='ok' && props.api.loadDayComposition && verification.day && verification.snapshot.id){
@@ -6768,6 +6795,11 @@ async function loadOwnerCashDay(opts:{
       if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'')){
         return;
       }
+      cashBasisRequestSeq++;
+      cashBasisAbort?.abort();
+      cashBasisAbort=null;
+      cashReconciliationBasis.value=null;
+      cashBasisState.value=null;
       const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
       if(e instanceof PersonaProblem && e.status===404 && expectedSnapshotId){
         cashSnapshot.value=null;
@@ -6826,6 +6858,12 @@ async function loadOwnerCashDay(opts:{
     ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
     ...(day?{day}:{}),
   });
+  if(verification.status==='ok'){
+    applyForecastReconciliationBasis(verification.snapshot,verification.day||day,opts.replaceSnapshot===true);
+  } else {
+    cashReconciliationBasis.value=null;
+    cashBasisState.value=null;
+  }
   cashPanelState.value={kind:'verified',verification};
 }
 function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
@@ -6855,6 +6893,11 @@ function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
   });
 }
 function switchOwnerCashDay(day:string,dayKind:CashDayKind){
+  cashBasisRequestSeq++;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
+  cashBasisState.value=null;
+  cashAccessRequestedMessage.value='';
   cashDayKind.value=dayKind;
   activeDay.value=day;
   void loadOwnerCashDay({
@@ -8919,6 +8962,8 @@ onBeforeUnmount(()=>{
   clearExpiryTimer();
   selectController?.abort();
   selectController=null;
+  cashBasisAbort?.abort();
+  cashBasisAbort=null;
   targets.dispose();
   window.removeEventListener('resize',onResize);
   window.removeEventListener('popstate',onPopState,true);

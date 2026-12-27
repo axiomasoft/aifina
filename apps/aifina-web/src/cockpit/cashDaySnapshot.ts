@@ -1,4 +1,5 @@
 import { formatMoneyDto, parseMoneyDto, type CurrencyCode, type MoneyDto } from '../transport/apiClient';
+import { parseCashReconciliationBasis, type CashReconciliationBasis } from './bankExplanation';
 import { parseServerDayComposition, type ServerDayComposition } from './ownerSignalTargets';
 
 export {
@@ -67,6 +68,7 @@ export interface ForecastSnapshot {
   readonly firstGapDays: readonly [string | null, string | null, string | null];
   readonly minimumDay?: string | null;
   readonly serverDayComposition?: ServerDayComposition | null;
+  readonly reconciliationBasis?: CashReconciliationBasis | null;
   readonly dailySeries: readonly ForecastDayPoint[];
   readonly narrativeSummaryRu: string;
   readonly drilldownTrace: readonly ForecastTraceEntry[];
@@ -464,6 +466,16 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
       : null;
   const minimumDay = optionalSafeString(rec['minimumDay']);
   const serverDayComposition = parseServerDayComposition(rec['dayComposition']);
+  const rawReconciliationBasis = rec['reconciliationBasis'];
+  const reconciliationBasis =
+    rawReconciliationBasis !== undefined && rawReconciliationBasis !== null
+      ? parseCashReconciliationBasis(rawReconciliationBasis)
+      : null;
+  if (reconciliationBasis && reconciliationBasis.currency !== currency) {
+    throw new TypeError(
+      `aifina.treasury.currency_mismatch:reconciliationBasis:${reconciliationBasis.currency}!=${currency}`,
+    );
+  }
 
   return {
     id,
@@ -480,6 +492,7 @@ export function parseForecastSnapshot(raw: unknown): ForecastSnapshot {
     firstGapDays,
     ...(minimumDay && SAFE_DAY_RE.test(minimumDay) ? { minimumDay } : {}),
     ...(serverDayComposition ? { serverDayComposition } : {}),
+    ...(reconciliationBasis ? { reconciliationBasis } : {}),
     dailySeries,
     narrativeSummaryRu: typeof rec['narrativeSummaryRu'] === 'string' ? rec['narrativeSummaryRu'] : '',
     drilldownTrace,
