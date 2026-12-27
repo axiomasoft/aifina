@@ -27,6 +27,13 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/licensing/seats/evict", post(evict))
 }
 
+/// Drops an expired `X-Seat-Grant` capability (`expires_at_secs <= now_secs`) before
+/// binding it to the request transaction, so stale or pre-heartbeat grants cannot be
+/// accepted on protected writes, heartbeats, or releases.
+pub(crate) fn active_grant(grant: Option<SeatLeaseGrant>, now_secs: i64) -> Option<SeatLeaseGrant> {
+    grant.filter(|g| g.expires_at_secs > now_secs)
+}
+
 #[utoipa::path(get,path="/api/v1/licensing/seats",tag="licensing",responses((status=200,description="Active seats without bearer material",body=[Object])))]
 pub(crate) async fn active(
     State(state): State<Arc<ApiState>>,
@@ -98,3 +105,7 @@ pub(crate) async fn evict(
 ) -> Response {
     send(s, c, "lic.seat.evict").await
 }
+
+#[cfg(test)]
+#[path = "licensing_seats_tests.rs"]
+mod tests;
