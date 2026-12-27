@@ -1,4 +1,5 @@
 //! Deterministic tax rules and exact monetary calculations.
+pub mod advance_offset;
 pub mod amendment;
 pub mod bitemporal_repro;
 pub mod calculator;
