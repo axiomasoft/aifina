@@ -58,7 +58,11 @@ fn security_requirements(path: &str, method: &str) -> Value {
         json!([by(&[SCHEME_WIRE])])
     } else if path.starts_with("/api/v1/seams/sibling/") {
         json!([by(&[SCHEME_SIBLING])])
-    } else if path == crate::routes::construction::KS_PACKAGE_LOOKUP_PATH && method == "get" {
+    } else if (path == crate::routes::construction::KS_PACKAGE_LOOKUP_PATH && method == "get")
+        || (path == crate::routes::federated_reads::COUNTERPARTY_BALANCE_PATH && method == "post")
+        || (path == crate::routes::federated_reads::RECONCILIATION_COMPARE_PATH && method == "post")
+        || (path == crate::routes::federated_reads::CONNECTION_STATUS_PATH && method == "get")
+    {
         json!([
             by(&[SCHEME_BEARER]),
             by(&[SCHEME_BFF_COOKIE]),

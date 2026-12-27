@@ -237,6 +237,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         *method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && !is_f1_read_only_post_route(method, path)
+        && !crate::routes::federated_reads::is_read_only_federated_post(method, path)
         && path != "/mcp/v1"
         && path != "/api/v1/ai/mcp"
         && !(path.starts_with("/api/v1/ai/runs/") && path.ends_with("/cancel"))

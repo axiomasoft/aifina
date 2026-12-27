@@ -33,7 +33,12 @@ pub(super) async fn authenticate_and_verify_persona(
     let headers = &parts.headers;
     // Federated `X-Axioma-Sibling-Token` (or transitional `X-Sibling-Token`) Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
     if wire::extract_sibling_token_header(headers)?.is_some() {
-        if path != "/mcp/v1" && !matches!(parts.method, Method::GET | Method::HEAD) {
+        let is_federated_read_post =
+            crate::routes::federated_reads::is_read_only_federated_post(&parts.method, path);
+        if path != "/mcp/v1"
+            && !is_federated_read_post
+            && !matches!(parts.method, Method::GET | Method::HEAD)
+        {
             return Err(aifina_bridges::sibling::denied()
                 .with_hint("Use the registered Sibling seam for writes."));
         }

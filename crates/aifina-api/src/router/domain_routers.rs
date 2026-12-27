@@ -209,6 +209,7 @@ pub(super) fn platform_and_verticals_router() -> OpenApiRouter<Arc<ApiState>> {
                 post(crate::routes::attendance::import),
             )
             .merge(crate::routes::sibling_deals::router())
+            .merge(crate::routes::federated_reads::router())
             .merge(crate::routes::entitlements::entitlements_router())
             .merge(crate::adapters::metadata::router())
             .merge(crate::routes::ui_schema::router())
