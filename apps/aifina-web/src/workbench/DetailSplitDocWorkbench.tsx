@@ -123,13 +123,14 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   active:boolean;
   bookmark:(id:string)=>void;
   orgId?:string|undefined;
+  actorId?:string|undefined;
   orgTitle?:string|undefined;
   period?:string|undefined;
   initialFilter?:string|undefined;
   onFilterChange?:((filter:string)=>void)|undefined;
 }, {expose}) => {
   const registry=inject(registryKey,null);
-  const initialAttempts = loadStoredAttempts(props.orgId??'');
+  const initialAttempts = loadStoredAttempts(props.orgId??'', undefined, props.actorId);
   const initialDrafts = (props.page.drafts??[]).filter(d=>!initialAttempts[d.id]&&(!props.orgId||!d.orgId||d.orgId===props.orgId));
   const [queueRef,setQueue]=state<Draft[]>(initialDrafts);
   const [selectedIdRef,setSelectedId]=state<string>(initialDrafts[0]?.id??'');
@@ -157,7 +158,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [canCreateFlagRef,setCanCreateFlag]=state<boolean|undefined>(props.page.canCreateDraft);
   const [asOfRef,setAsOf]=state<string>(props.page.asOf ?? props.page.freshness ?? (Array.isArray(props.page.drafts) ? new Date().toISOString() : ''));
   const [hasDraftsArrayRef,setHasDraftsArray]=state<boolean>(Array.isArray(props.page.drafts));
-  const restoredUnsaved = consumeUnsavedReceiptSnapshot(props.orgId??'');
+  const restoredUnsaved = consumeUnsavedReceiptSnapshot(props.orgId??'', props.actorId);
   const [unsavedOpenRef,setUnsavedOpen]=state(Boolean(restoredUnsaved));
   const [unsavedDraftRef,setUnsavedDraft]=state<UnsavedReceiptDraft>(restoredUnsaved ?? createEmptyReceiptDraft());
   const [unsavedLookupRef,setUnsavedLookup]=state(false);
@@ -276,9 +277,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const onReleaseEvent = () => releaseSeat();
   const onSessionExpired = (event:Event) => {
     const reason = (event as CustomEvent<{reason?:string}>).detail?.reason;
-    if(reason==='expired'){
+    if(reason==='expired' || reason==='logout'){
       if(hasUnsavedContent(unsavedDraftRef.value)){
-        saveUnsavedReceiptSnapshot(props.orgId??'', unsavedDraftRef.value);
+        saveUnsavedReceiptSnapshot(props.orgId??'', unsavedDraftRef.value, props.actorId);
       }
       releaseSeat();
       if(!disposed){
@@ -648,10 +649,10 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   watch(() => props.initialFilter, next => {
     if (next !== undefined && next !== filterRef.value) setFilter(next);
   });
-  watch(() => props.orgId, nextOrg => {
+  watch(() => [props.orgId, props.actorId] as const, ([nextOrg, nextActor]) => {
     ++supplierEpoch.value;
     attemptDrafts.clear();
-    const restored = loadStoredAttempts(nextOrg??'');
+    const restored = loadStoredAttempts(nextOrg??'', undefined, nextActor);
     const restoredSupplier = loadStoredSupplierAttempt(nextOrg??'');
     sent.value = new Set(Object.keys(restored));
     releaseSeat();
@@ -1359,11 +1360,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   function markUncertain(draft:Draft, reason:string, requestId='', cmdReceiptId=''){
     attemptDrafts.set(draft.id, draft);
     sent.value.add(draft.id);
+    const actor = props.actorId?.trim();
     updateAttempts(prev=>({
       ...prev,
       [draft.id]:{
         docId:draft.id,
         orgId:draft.orgId,
+        ...(actor ? {actorId:actor} : {}),
         revision:draft.revision,
         idempotencyKey:draft.idempotencyKey,
         cmdId:draft.cmdId,
@@ -1522,11 +1525,13 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     setSeatConfirm(false);
     setSeatNotice('');
     // Persist attempt identity (no body/amounts/tokens) BEFORE sending the command.
+    const actor = props.actorId?.trim();
     updateAttempts(prev=>({
       ...prev,
       [draft.id]:{
         docId:draft.id,
         orgId:draft.orgId,
+        ...(actor ? {actorId:actor} : {}),
         revision:draft.revision,
         idempotencyKey:draft.idempotencyKey,
         cmdId:draft.cmdId,
@@ -2233,4 +2238,4 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!isAuthError&&<><output>{section}</output>{Object.entries(statuses).map(([id,status])=><p role="status" key={id}>{id} {status}</p>)}</>}
   </section>;
   };
-}, {props:['page','api','active','bookmark','orgId','orgTitle','period','initialFilter','onFilterChange']});
+}, {props:['page','api','active','bookmark','orgId','actorId','orgTitle','period','initialFilter','onFilterChange']});

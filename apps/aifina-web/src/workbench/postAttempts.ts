@@ -11,6 +11,7 @@ export type PostAttemptState = 'pending' | 'uncertain' | 'posted';
 export interface PostAttempt {
   readonly docId: string;
   readonly orgId: string;
+  readonly actorId?: string | undefined;
   readonly revision: number;
   readonly idempotencyKey: string;
   readonly cmdId: string;
@@ -24,6 +25,7 @@ export interface PostAttempt {
 interface StoredAttempt {
   readonly docId: string;
   readonly orgId: string;
+  readonly actorId?: string;
   readonly revision: number;
   readonly idempotencyKey: string;
   readonly cmdId: string;
@@ -67,12 +69,14 @@ export function isDefinitivePostRejection(error: unknown): boolean {
 export function loadStoredAttempts(
   orgId: string,
   storage: Storage | undefined = globalThis.sessionStorage,
+  actorId?: string | undefined,
 ): Record<string, PostAttempt> {
   try {
     const raw = storage?.getItem(storageKey(orgId));
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return {};
+    const expectedActor = (actorId ?? '').trim();
     const out: Record<string, PostAttempt> = {};
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue;
@@ -86,10 +90,18 @@ export function loadStoredAttempts(
       ) {
         continue;
       }
+      const storedActor = typeof r['actorId'] === 'string' ? r['actorId'].trim() : '';
+      if (expectedActor && storedActor && storedActor !== expectedActor) {
+        continue;
+      }
+      if (!expectedActor && storedActor) {
+        continue;
+      }
       // After a reload, any previously pending attempt must be reconciled before allowing retry.
       out[r['docId']] = {
         docId: r['docId'],
         orgId: r['orgId'],
+        ...(storedActor ? {actorId: storedActor} : {}),
         revision: r['revision'],
         idempotencyKey: r['idempotencyKey'],
         cmdId: r['cmdId'],
@@ -116,15 +128,19 @@ export function saveStoredAttempts(
   try {
     const rows: StoredAttempt[] = Object.values(attempts)
       .filter((a): a is PostAttempt & {state: 'pending' | 'uncertain'} => a.state === 'pending' || a.state === 'uncertain')
-      .map(a => ({
-        docId: a.docId,
-        orgId: a.orgId,
-        revision: a.revision,
-        idempotencyKey: a.idempotencyKey,
-        cmdId: a.cmdId,
-        state: a.state,
-        cmdReceiptId: a.cmdReceiptId,
-      }));
+      .map(a => {
+        const actor = a.actorId?.trim();
+        return {
+          docId: a.docId,
+          orgId: a.orgId,
+          ...(actor ? {actorId: actor} : {}),
+          revision: a.revision,
+          idempotencyKey: a.idempotencyKey,
+          cmdId: a.cmdId,
+          state: a.state,
+          cmdReceiptId: a.cmdReceiptId,
+        };
+      });
     if (rows.length === 0) {
       storage?.removeItem(storageKey(orgId));
     } else {

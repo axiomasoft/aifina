@@ -24,6 +24,7 @@ export interface SessionProbeResult {
   readonly requestId: string;
   readonly code: string;
   readonly orgId?: string;
+  readonly actorId?: string;
   readonly writeBlocked?: BffWriteBlocked;
   readonly writeFailureKind?: BffFailureKind;
   readonly writeErrorCode?: string;
@@ -372,11 +373,17 @@ export async function probeActiveSession(signal?: AbortSignal): Promise<SessionP
       ? payload.orgId.trim()
       : '';
     const orgId = bodyOrgId || headerOrgId;
+    const headerActorId = (response.headers.get('x-aifina-actor-id') ?? '').trim();
+    const bodyActorId = 'actorId' in payload && typeof payload.actorId === 'string'
+      ? payload.actorId.trim()
+      : '';
+    const actorId = bodyActorId || headerActorId;
     let writeBlocked: BffWriteBlocked | undefined;
     let writeFailureKind: BffFailureKind | undefined;
     let writeErrorCode: string | undefined;
     let writeRequestId: string | undefined;
     try {
+      bff.setExpectedScope({orgId, actorId});
       await bff.restore(signal);
     } catch (restoreErr) {
       if (signal?.aborted) {
@@ -384,6 +391,7 @@ export async function probeActiveSession(signal?: AbortSignal): Promise<SessionP
       }
       const kind = classifyBffFailure(restoreErr);
       if (kind === 'reauth_required') {
+        bff.setExpectedScope(null);
         return {
           status: 'unauthenticated',
           requestId: restoreErr instanceof HttpProblem ? restoreErr.requestId || requestId : requestId,
@@ -405,6 +413,7 @@ export async function probeActiveSession(signal?: AbortSignal): Promise<SessionP
       requestId,
       code: '',
       ...(orgId ? { orgId } : {}),
+      ...(actorId ? { actorId } : {}),
       ...(writeFailureKind ? { writeFailureKind } : {}),
       ...(writeBlocked && writeBlocked !== 'none' ? { writeBlocked } : {}),
       ...(writeErrorCode ? { writeErrorCode } : {}),
@@ -413,9 +422,11 @@ export async function probeActiveSession(signal?: AbortSignal): Promise<SessionP
   } catch (error) {
     if (error instanceof HttpProblem) {
       if (error.status === 401) {
+        bff.setExpectedScope(null);
         return { status: 'unauthenticated', requestId: error.requestId, code: error.code };
       }
       if (error.status === 403) {
+        bff.setExpectedScope(null);
         return { status: 'forbidden', requestId: error.requestId, code: error.code || 'aifina.auth.permission_denied' };
       }
       return { status: 'error', requestId: error.requestId, code: error.code };

@@ -36,6 +36,7 @@ export const App = defineComponent((props: {
   transport?:FormTransport|undefined;
   initialFilters?:Filters|undefined;
   orgId?:string|undefined;
+  actorId?:string|undefined;
   orgTitle?:string|undefined;
   onScopeChange?:((scope:{orgId:string;orgTitle:string;role:string})=>void)|undefined;
   onReturnToCompanies?:(()=>void)|undefined;
@@ -90,8 +91,8 @@ export const App = defineComponent((props: {
       {approval.value && <AfHitlApprovalDrawer key={effectiveOrgId}/>}
       <button onClick={()=>migration.value=!migration.value}>{migration.value?'Close migration':'Migration'}</button>
       {migration.value?<MigrationWizardSlot key={effectiveOrgId}/>:<><button onClick={()=>workspace.value=!workspace.value}>{workspace.value?'Account card':'Workspace'}</button>
-      {workspace.value?<AfPersonaShell key={effectiveOrgId} api={props.personaApi??personaTransport}
-        orgId={effectiveOrgId} orgTitle={props.orgTitle}
+      {workspace.value?<AfPersonaShell key={effectiveOrgId+':'+(props.actorId??'')} api={props.personaApi??personaTransport}
+        orgId={effectiveOrgId} actorId={props.actorId} orgTitle={props.orgTitle}
         formAction={hostFormAction}
         {...(props.onScopeChange ? {onScopeChange: props.onScopeChange} : {})}
         {...(props.onReturnToCompanies ? {onReturnToCompanies: props.onReturnToCompanies} : {})}/>:<>
@@ -102,4 +103,4 @@ export const App = defineComponent((props: {
     </main>
   );
 };
-}, {props:['personaApi','brandContext','schema','transport','initialFilters','orgId','orgTitle','onScopeChange','onReturnToCompanies','onFormAction']});
+}, {props:['personaApi','brandContext','schema','transport','initialFilters','orgId','actorId','orgTitle','onScopeChange','onReturnToCompanies','onFormAction']});

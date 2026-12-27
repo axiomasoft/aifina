@@ -82,6 +82,7 @@ const requestId = ref('');
 const notice = ref('');
 const selected = shallowRef<InstanceOption | null>(null);
 const confirmedOrgId = ref('');
+const confirmedActorId = ref('');
 const orgConfirmedByServer = ref(false);
 const mismatchedTargetOrg = ref('');
 const writeWarning = shallowRef<WriteWarning | null>(null);
@@ -90,6 +91,9 @@ const pendingTarget = ref('/');
 const loadedInstances = shallowRef<InstanceOption[] | null>(null);
 const confirmingInstance = ref(false);
 let abortController: AbortController | undefined;
+let scopeEpoch = 0;
+let needsWakeRecheck = false;
+let scopeInvalidated = false;
 
 function availableInstances(): InstanceOption[] | undefined {
   return props.instances ?? loadedInstances.value ?? undefined;
@@ -125,6 +129,9 @@ async function runCheck() {
   abortController?.abort();
   const controller = new AbortController();
   abortController = controller;
+  const epoch = ++scopeEpoch;
+  needsWakeRecheck = false;
+  scopeInvalidated = false;
   state.value = 'checking';
   errorCode.value = '';
   requestId.value = '';
@@ -132,6 +139,8 @@ async function runCheck() {
   mismatchedTargetOrg.value = '';
   writeWarning.value = null;
   pendingTarget.value = currentTarget();
+
+  const isStale = () => controller.signal.aborted || epoch !== scopeEpoch;
 
   if (props.instances !== undefined) {
     if (props.instances.length === 0) {
@@ -147,10 +156,10 @@ async function runCheck() {
       const list = props.loadInstances
         ? await props.loadInstances(controller.signal)
         : await fetchPortalInstances(props.instancesUrl, controller.signal);
-      if (controller.signal.aborted) return;
+      if (isStale()) return;
       loadedInstances.value = list;
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (isStale()) return;
       if (error instanceof HttpProblem) {
         requestId.value = error.requestId;
         errorCode.value = error.code;
@@ -172,8 +181,16 @@ async function runCheck() {
   }
 
   const probe = props.probe ?? probeActiveSession;
-  const result = await probe(controller.signal);
-  if (controller.signal.aborted) return;
+  let result: SessionProbeResult;
+  try {
+    result = await probe(controller.signal);
+  } catch {
+    if (isStale()) return;
+    errorCode.value = 'aifina.transport.network_error';
+    state.value = 'error';
+    return;
+  }
+  if (isStale()) return;
 
   requestId.value = result.requestId;
   errorCode.value = result.code;
@@ -181,33 +198,46 @@ async function runCheck() {
   if (result.status === 'authenticated') {
     const targetOrg = extractTargetOrg(pendingTarget.value);
     const serverOrg = result.orgId?.trim() ?? '';
+    const serverActor = result.actorId?.trim() ?? '';
     if (serverOrg) {
       if (targetOrg && targetOrg !== serverOrg) {
         confirmedOrgId.value = serverOrg;
+        confirmedActorId.value = serverActor;
         orgConfirmedByServer.value = true;
+        bff.setExpectedScope({orgId: serverOrg, actorId: serverActor});
         mismatchedTargetOrg.value = targetOrg;
         notice.value = 'Ссылка относится к другой компании. Документ не открыт.';
         state.value = 'mismatch';
         return;
       }
       confirmedOrgId.value = serverOrg;
+      confirmedActorId.value = serverActor;
       orgConfirmedByServer.value = true;
+      bff.setExpectedScope({orgId: serverOrg, actorId: serverActor});
       clearOtherOrgDrafts(serverOrg);
     } else if (isDocumentDeepLink(pendingTarget.value) && !targetOrg) {
       confirmedOrgId.value = '';
+      confirmedActorId.value = '';
       orgConfirmedByServer.value = false;
+      bff.setExpectedScope(null);
       notice.value = 'Не удалось подтвердить компанию для документа. Выберите установку вручную.';
       state.value = loadedInstances.value && loadedInstances.value.length > 0 ? 'select' : 'mismatch';
       return;
     } else {
       confirmedOrgId.value = targetOrg ?? '';
+      confirmedActorId.value = serverActor;
       orgConfirmedByServer.value = false;
+      bff.setExpectedScope({orgId: targetOrg ?? '', actorId: serverActor});
       if (targetOrg) clearOtherOrgDrafts(targetOrg);
     }
-    const restoredTarget = consumeExpiredReturnTarget(confirmedOrgId.value || undefined);
+    const restoredTarget = consumeExpiredReturnTarget(
+      confirmedOrgId.value || undefined,
+      confirmedActorId.value || undefined,
+    );
     clearReturnTarget();
     if (restoredTarget && route.fullPath !== restoredTarget) {
       await router.replace(restoredTarget);
+      if (isStale()) return;
     }
     applyWriteWarningFromResult(result);
     state.value = 'ready';
@@ -216,17 +246,29 @@ async function runCheck() {
   if (result.status === 'empty') {
     if (result.orgId) {
       confirmedOrgId.value = result.orgId;
+      confirmedActorId.value = result.actorId?.trim() ?? '';
       orgConfirmedByServer.value = true;
+      bff.setExpectedScope({orgId: result.orgId, actorId: confirmedActorId.value});
+    } else {
+      bff.setExpectedScope(null);
     }
     applyWriteWarningFromResult(result);
     state.value = 'empty';
     return;
   }
   if (result.status === 'forbidden') {
+    confirmedOrgId.value = '';
+    confirmedActorId.value = '';
+    orgConfirmedByServer.value = false;
+    bff.setExpectedScope(null);
     state.value = 'forbidden';
     return;
   }
   if (result.status === 'unauthenticated') {
+    confirmedOrgId.value = '';
+    confirmedActorId.value = '';
+    orgConfirmedByServer.value = false;
+    bff.setExpectedScope(null);
     saveReturnTarget(pendingTarget.value);
     const list = availableInstances();
     if (list && list.length > 0 && !safeLoginUrl()) {
@@ -236,6 +278,10 @@ async function runCheck() {
     state.value = 'login';
     return;
   }
+  confirmedOrgId.value = '';
+  confirmedActorId.value = '';
+  orgConfirmedByServer.value = false;
+  bff.setExpectedScope(null);
   state.value = 'error';
 }
 
@@ -276,11 +322,16 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
   abortController?.abort();
   const controller = new AbortController();
   abortController = controller;
+  const epoch = ++scopeEpoch;
+  needsWakeRecheck = false;
+  scopeInvalidated = false;
   confirmingInstance.value = true;
   errorCode.value = '';
   requestId.value = '';
   notice.value = '';
   state.value = 'checking';
+
+  const isStale = () => controller.signal.aborted || epoch !== scopeEpoch;
 
   let result: SessionProbeResult;
   try {
@@ -288,7 +339,7 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
       ? await props.confirmInstance(instance, controller.signal)
       : await (props.probe ?? probeActiveSession)(controller.signal);
   } catch {
-    if (controller.signal.aborted) return;
+    if (isStale()) return;
     confirmingInstance.value = false;
     errorCode.value = 'aifina.transport.network_error';
     notice.value = 'Не удалось подтвердить выбранную установку. Предыдущая компания не открыта.';
@@ -296,13 +347,16 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
     return;
   }
   confirmingInstance.value = false;
-  if (controller.signal.aborted) return;
+  if (isStale()) return;
 
   requestId.value = result.requestId;
   errorCode.value = result.code;
 
   if (result.status === 'unauthenticated') {
     selected.value = null;
+    confirmedOrgId.value = '';
+    confirmedActorId.value = '';
+    bff.setExpectedScope(null);
     saveReturnTarget(destinationPath);
     state.value = 'login';
     return;
@@ -310,7 +364,9 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
   if (result.status === 'forbidden') {
     selected.value = null;
     confirmedOrgId.value = '';
+    confirmedActorId.value = '';
     orgConfirmedByServer.value = false;
+    bff.setExpectedScope(null);
     state.value = 'forbidden';
     return;
   }
@@ -320,8 +376,9 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
     state.value = 'select';
     return;
   }
+  const serverOrg = result.orgId?.trim() ?? '';
+  const serverActor = result.actorId?.trim() ?? '';
   if (result.status === 'empty' || instance.empty) {
-    const serverOrg = result.orgId?.trim() ?? '';
     if (serverOrg && serverOrg !== instance.orgId) {
       selected.value = null;
       notice.value = 'Поставщик вернул другую компанию. Переход отменён.';
@@ -330,7 +387,9 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
     }
     selected.value = instance;
     confirmedOrgId.value = instance.orgId;
+    confirmedActorId.value = serverActor;
     orgConfirmedByServer.value = true;
+    bff.setExpectedScope({orgId: instance.orgId, actorId: serverActor});
     clearOtherOrgDrafts(instance.orgId);
     clearReturnTarget();
     applyWriteWarningFromResult(result);
@@ -338,18 +397,21 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
     state.value = 'empty';
     return;
   }
-  const serverOrg = result.orgId?.trim() ?? '';
   if (!serverOrg || serverOrg !== instance.orgId) {
     selected.value = null;
     confirmedOrgId.value = '';
+    confirmedActorId.value = '';
     orgConfirmedByServer.value = false;
+    bff.setExpectedScope(null);
     notice.value = 'Поставщик не подтвердил выбранную компанию. Документ не открыт.';
     state.value = 'select';
     return;
   }
   selected.value = instance;
   confirmedOrgId.value = serverOrg;
+  confirmedActorId.value = serverActor;
   orgConfirmedByServer.value = true;
+  bff.setExpectedScope({orgId: serverOrg, actorId: serverActor});
   clearOtherOrgDrafts(serverOrg);
   clearReturnTarget();
   applyWriteWarningFromResult(result);
@@ -357,6 +419,7 @@ async function confirmAndEnter(instance: InstanceOption, destinationPath: string
   channel?.postMessage({type: 'scope-changed', orgId: serverOrg});
   if (route.fullPath !== destinationPath) {
     await router.replace(destinationPath);
+    if (isStale()) return;
   }
   state.value = 'ready';
 }
@@ -409,16 +472,42 @@ function handleSessionReady() {
   }
 }
 
+function invalidateAndCloseScope(reason?: string) {
+  abortController?.abort();
+  scopeEpoch++;
+  scopeInvalidated = true;
+  confirmingInstance.value = false;
+  bff.clear();
+  selected.value = null;
+  confirmedOrgId.value = '';
+  confirmedActorId.value = '';
+  orgConfirmedByServer.value = false;
+  mismatchedTargetOrg.value = '';
+  writeWarning.value = null;
+  if (reason) {
+    notice.value = reason;
+  }
+  if (state.value === 'ready' || state.value === 'checking') {
+    state.value = 'checking';
+  }
+}
+
 let channel: BroadcastChannel | undefined;
 function onExpired(event: Event) {
-  if (state.value === 'checking') return;
   const detail = (event as CustomEvent<{reason?: string}>).detail;
+  if (detail?.reason === 'logout') {
+    endSession(true);
+    return;
+  }
   if (detail?.reason === 'expired') {
+    if (state.value === 'checking') return;
     const activeOrg = selected.value?.orgId ?? confirmedOrgId.value;
+    const activeActor = confirmedActorId.value;
     const savedPath = sanitizeReturnTarget(route.fullPath);
-    markSessionExpiredContext(activeOrg, savedPath);
+    markSessionExpiredContext(activeOrg, savedPath, activeActor);
     saveReturnTarget(savedPath);
     abortController?.abort();
+    scopeEpoch++;
     bff.clear();
     writeWarning.value = null;
     errorCode.value = requestId.value = notice.value = '';
@@ -426,15 +515,22 @@ function onExpired(event: Event) {
     state.value = 'login';
     return;
   }
-  endSession();
+  endSession(false);
 }
 
-function endSession() {
+function endSession(preserveAuthorState = false) {
   abortController?.abort();
+  scopeEpoch++;
+  confirmingInstance.value = false;
+  needsWakeRecheck = false;
+  scopeInvalidated = false;
   bff.clear();
-  clearAllDraftSnapshots();
+  if (!preserveAuthorState) {
+    clearAllDraftSnapshots();
+  }
   selected.value = null;
   confirmedOrgId.value = '';
+  confirmedActorId.value = '';
   orgConfirmedByServer.value = false;
   mismatchedTargetOrg.value = '';
   writeWarning.value = null;
@@ -448,7 +544,8 @@ async function logout() {
   if (!window.confirm('Выйти из AiFina? Несохранённые изменения будут потеряны.')) return;
   window.dispatchEvent(new Event('aifina:seat-release-requested'));
   const pending = bff.logout();
-  clearAllDraftSnapshots();
+  // Keep author-scoped unsaved input & opaque sent-operation refs separated for F8;
+  // immediately clear all visible UI and active session credentials.
   window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'logout'}}));
   channel?.postMessage('logout');
   state.value = 'checking';
@@ -466,17 +563,55 @@ async function logout() {
 
 function onReturn(event: PageTransitionEvent) {
   if (event.persisted) {
-    endSession();
+    endSession(true);
     void runCheck();
+  }
+}
+
+function onVisibilityChange() {
+  if (typeof document === 'undefined') return;
+  if (document.visibilityState === 'hidden') {
+    if (state.value === 'ready' || state.value === 'checking' || abortController) {
+      needsWakeRecheck = true;
+      abortController?.abort();
+      scopeEpoch++;
+    }
+    return;
+  }
+  if (document.visibilityState === 'visible' && (needsWakeRecheck || scopeInvalidated)) {
+    invalidateAndCloseScope();
+    void runCheck();
+  }
+}
+
+function onPopState() {
+  if (scopeInvalidated || needsWakeRecheck) {
+    invalidateAndCloseScope();
+    void runCheck();
+  }
+}
+
+function onOffline() {
+  if (state.value === 'checking') {
+    abortController?.abort();
+    scopeEpoch++;
+    confirmingInstance.value = false;
+    errorCode.value = 'aifina.transport.network_error';
+    state.value = 'error';
   }
 }
 
 function returnToCompanies() {
   abortController?.abort();
+  scopeEpoch++;
   confirmingInstance.value = false;
+  needsWakeRecheck = false;
+  scopeInvalidated = false;
   selected.value = null;
   confirmedOrgId.value = '';
+  confirmedActorId.value = '';
   orgConfirmedByServer.value = false;
+  bff.setExpectedScope(null);
   mismatchedTargetOrg.value = '';
   writeWarning.value = null;
   notice.value = '';
@@ -495,22 +630,36 @@ onMounted(() => {
     channel = new BroadcastChannel('aifina:session');
     channel.onmessage = (event: MessageEvent<unknown>) => {
       if (event.data === 'logout') {
-        endSession();
+        endSession(true);
         window.dispatchEvent(new CustomEvent('aifina:session-expired', {detail: {reason: 'logout'}}));
         return;
       }
       if (event.data && typeof event.data === 'object' && 'type' in event.data && event.data.type === 'scope-changed') {
         const nextOrgId = 'orgId' in event.data && typeof event.data.orgId === 'string' ? event.data.orgId : '';
         const activeOrg = selected.value?.orgId ?? confirmedOrgId.value;
-        if (!activeOrg || nextOrgId !== activeOrg) {
+        // Close on any cross-tab scope shift, including A -> B -> A while sleeping (F7).
+        if (!activeOrg || nextOrgId !== activeOrg || needsWakeRecheck || scopeInvalidated) {
+          invalidateAndCloseScope('Компания изменена в другой вкладке. Вернитесь к списку компаний для повторного выбора.');
           window.dispatchEvent(new CustomEvent('aifina:scope-changed', {detail: {orgId: nextOrgId}}));
+          if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+            if ((availableInstances()?.length ?? 0) > 0) {
+              state.value = 'select';
+            } else {
+              void runCheck();
+            }
+          }
         }
       }
     };
   }
   window.addEventListener('pageshow', onReturn);
+  window.addEventListener('popstate', onPopState);
+  window.addEventListener('offline', onOffline);
   window.addEventListener('aifina:session-expired', onExpired);
   window.addEventListener('aifina:session-ready', handleSessionReady);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   void runCheck();
 });
 
@@ -518,8 +667,13 @@ onBeforeUnmount(() => {
   abortController?.abort();
   channel?.close();
   window.removeEventListener('pageshow', onReturn);
+  window.removeEventListener('popstate', onPopState);
+  window.removeEventListener('offline', onOffline);
   window.removeEventListener('aifina:session-expired', onExpired);
   window.removeEventListener('aifina:session-ready', handleSessionReady);
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  }
 });
 </script>
 
@@ -535,8 +689,9 @@ onBeforeUnmount(() => {
       Повторить подготовку записи
     </button>
   </div>
-  <Shell v-if="state === 'ready'" :key="(selected?.orgId ?? confirmedOrgId) || 'default'"
+  <Shell v-if="state === 'ready'" :key="((selected?.orgId ?? confirmedOrgId) || 'default') + ':' + confirmedActorId"
     :org-id="selected?.orgId ?? (confirmedOrgId || undefined)"
+    :actor-id="confirmedActorId || undefined"
     :org-title="selected?.title ?? (orgConfirmedByServer && confirmedOrgId ? confirmedOrgId : undefined)"
     :persona-api="personaApi"
     :show-company-switch="Boolean((availableInstances()?.length ?? 0) > 1)"
