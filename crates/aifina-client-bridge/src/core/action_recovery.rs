@@ -707,6 +707,32 @@ pub(crate) async fn read_action_result(
                     }
                 }
             }
+        } else if command_type
+            == aifina_store_sqlite::adapters::ru_tks::submission_orchestrator::SUBMIT
+        {
+            // Enqueue acceptance never implies operator receipt or final filing confirmation.
+            env.insert("result".into(), json!("queued"));
+            env.insert("deliveryConfirmed".into(), json!(false));
+            env.insert("operatorVerified".into(), json!(false));
+            env.insert("retryAllowed".into(), json!(false));
+            env.insert("cancelAllowed".into(), json!(false));
+            if let Some(sub_id) = parsed_result
+                .as_ref()
+                .and_then(|v| v.get("aggregateId"))
+                .and_then(Value::as_str)
+                .or_else(|| is_prefixed_ulid(&aggregate_id).then_some(aggregate_id.as_str()))
+            {
+                env.insert("submissionId".into(), json!(sub_id));
+            }
+            if let Some(res) = parsed_result.as_ref() {
+                for field in ["returnId", "artifactSha256"] {
+                    if let Some(val) = res.get(field)
+                        && !val.is_null()
+                    {
+                        env.insert(field.into(), val.clone());
+                    }
+                }
+            }
         } else {
             env.insert("result".into(), json!("accepted"));
         }

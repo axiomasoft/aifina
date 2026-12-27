@@ -225,3 +225,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "action_recovery_sqlite"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "tks_submit_atomicity_sqlite"
+required-features = ["test-hooks"]

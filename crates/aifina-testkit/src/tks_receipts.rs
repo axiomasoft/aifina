@@ -74,7 +74,7 @@ pub fn signature() -> String {
 /// Expected immutable bytes from Inspect and the winning Claim.
 pub fn signed() -> String {
     format!(
-        r#"{{"authorityCode":"7701","formKnd":"1151001","mchd":null,"signatureB64":"{}","submissionId":"tax_01J00000000000000000000731","xmlB64":"PHJldHVybi8+"}}"#,
+        r#"{{"artifactSha256":"2ebb711355fd55d5f562bec0f0b26ff02f953e5ea646c74421bd28e4f5743003","attemptKey":"approved-return-731","authorityCode":"7701","formKnd":"1151001","mchd":null,"returnId":"tax_01J0000000000000000000041M","signatureB64":"{}","submissionId":"tax_01J00000000000000000000731","xmlB64":"PHJldHVybi8+"}}"#,
         signature()
     )
 }

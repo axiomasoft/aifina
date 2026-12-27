@@ -30,8 +30,7 @@ mod reservation;
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const WAIT: Duration = Duration::from_secs(15);
-pub(super) const QUEUED: &str =
-    r#"{"aggregateId":"tax_01J00000000000000000000731","status":"QUEUED"}"#;
+pub(super) const QUEUED: &str = r#"{"aggregateId":"tax_01J00000000000000000000731","artifactSha256":"2ebb711355fd55d5f562bec0f0b26ff02f953e5ea646c74421bd28e4f5743003","attemptKey":"approved-return-731","deliveryConfirmed":false,"operatorVerified":false,"returnId":"tax_01J0000000000000000000041M","status":"QUEUED"}"#;
 pub(super) const FAULTS: [(&str, &str, &str); 3] = [
     ("ru_tks_docflow", "UPDATE", "expected one reserved docflow"),
     ("sys_outbox", "UPDATE", "expected one pending signed event"),
