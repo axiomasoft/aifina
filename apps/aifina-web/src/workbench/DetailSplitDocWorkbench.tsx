@@ -2329,7 +2329,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     {!unsavedOpen&&emptyConfirmed&&<section aria-label="Пустая очередь" data-af-empty-queue="1" data-af-zero-turnover={turnoverZeroFlagRef.value?'1':undefined}>
       <p>{turnoverZeroFlagRef.value?'Очередь документов пуста. За период зафиксирован нулевой оборот (0,00 RUB).':'Очередь документов пуста.'}{props.orgTitle||props.orgId?` Компания: ${props.orgTitle||props.orgId}.`:''}{props.period?` Период: ${props.period}.`:''}</p>
       {canCreate
-        ? <><p>{hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':'Подтверждено: документов к проверке нет. Можно начать новое поступление.'}</p>
+        ? <><p>{hasLocalUnsaved?'Есть локальный несохранённый черновик поступления.':'Подтверждено: документов к проверке нет. Создать первый документ.'}</p>
           <button type="button" data-af-create-receipt onClick={openUnsavedReceipt}>{hasLocalUnsaved?'Продолжить несохранённое поступление':'Создать поступление'}</button></>
         : <div role="status" data-af-create-denied="1">
           <p>Создание недоступно: у текущей роли нет права на создание поступления. Запросите доступ без смены роли.</p>

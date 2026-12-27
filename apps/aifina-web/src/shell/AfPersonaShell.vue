@@ -511,9 +511,28 @@ function writeDetailRoute(next:{day?:string;detail?:Panel},mode:'push'|'replace'
   }
   if(changed){
     const target=`${url.pathname}${url.search}${url.hash}`;
-    if(mode==='push')window.history.pushState({afDetail:next.detail??''},'',target);
+    const existing=(typeof window.history.state==='object' && window.history.state!==null)
+      ? (window.history.state as Record<string,unknown>)
+      : {};
+    if(mode==='push')window.history.pushState({
+      ...existing,
+      afDetail:next.detail??'',
+      afContextGen:contextGen,
+      afDetailOrg:activeOrg.value,
+      afDetailRole:active.value?.role??'',
+    },'',target);
     else window.history.replaceState(window.history.state,'',target);
   }
+}
+function isHistoryDetailStateCurrent():boolean {
+  if(typeof window==='undefined')return true;
+  const st=window.history.state;
+  if(!st || typeof st!=='object')return true;
+  const rec=st as Record<string,unknown>;
+  if(typeof rec.afContextGen==='number' && rec.afContextGen!==contextGen)return false;
+  if(typeof rec.afDetailOrg==='string' && rec.afDetailOrg!==activeOrg.value)return false;
+  if(typeof rec.afDetailRole==='string' && rec.afDetailRole!==(active.value?.role??''))return false;
+  return true;
 }
 const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
 const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
@@ -2699,6 +2718,10 @@ function lockProtectedView(
   selectController=null;
   session.value?.abort();
   scopeSeq.value++;
+  contextGen++;
+  pendingNavMeta=null;
+  ownerInspectorMode.value='';
+  resetOwnerHistory();
   activeValidToSecs.value=null;
   activePermissionsVersion.value='';
   lastNavValidToSecs=null;
@@ -2738,7 +2761,9 @@ function lockProtectedView(
     ownerFilter.value='';
     selectedOwnerRowBySection.value={};
     ownerRowMissingNotice.value='';
-    ownerBackStack.value=[];
+    resetOwnerHistory();
+    pendingNavMeta=null;
+    contextGen++;
     ownerSearchQuery.value='';
     clearRoleContextUrlParams(true);
     writeQueueRoute({docId:'',filter:''},'replace');
@@ -2782,7 +2807,11 @@ const ownerActiveKey=ref<OwnerRouteKey>('cockpit');
 const ownerFilter=ref('');
 const selectedOwnerRowBySection=ref<Partial<Record<OwnerRouteKey,string>>>({});
 const ownerRowMissingNotice=ref('');
-const ownerBackStack=ref<Array<{section:OwnerRouteKey;filter:string;row:string}>>([]);
+type OwnerHistoryEntry={section:OwnerRouteKey;filter:string;row:string};
+const ownerHistory=ref<OwnerHistoryEntry[]>([]);
+const ownerHistoryIndex=ref(0);
+const ownerBackStack=computed<OwnerHistoryEntry[]>(()=>ownerHistory.value.slice(0,ownerHistoryIndex.value));
+const ownerInspectorMode=ref<''|'due'|'deadline'|'explain'>('');
 const ownerSearchQuery=ref('');
 const ownerNavNotice=ref('');
 const ownerBasisDoc=shallowRef<Draft|null>(null);
@@ -2791,6 +2820,26 @@ const ownerBasisSupportRef=ref('');
 const ownerBasisMissingNotice=ref('');
 const ownerBasisOriginSignalId=ref('');
 let ownerBasisSeq=0;
+let contextGen=0;
+let pendingNavMeta:{orgId:string;period:string;freshness:string;selectedDay:string}|null=null;
+function resetOwnerHistory(){
+  ownerHistory.value=[];
+  ownerHistoryIndex.value=0;
+}
+function pruneOwnerHistory(allowed:readonly OwnerRouteKey[]){
+  if(!ownerHistory.value.length)return;
+  const kept:OwnerHistoryEntry[]=[];
+  let newIdx=0;
+  for(let i=0;i<ownerHistory.value.length;i++){
+    const item=ownerHistory.value[i]!;
+    if(allowed.includes(item.section)){
+      if(i<=ownerHistoryIndex.value)newIdx=kept.length;
+      kept.push(item);
+    }
+  }
+  ownerHistory.value=kept;
+  ownerHistoryIndex.value=kept.length?Math.min(newIdx,kept.length-1):0;
+}
 const cashSnapshot=shallowRef<ForecastSnapshot|null>(null);
 const cashExpectedSnapshotId=ref('');
 const cashExpectedPermissionsVersion=ref('');
@@ -3237,13 +3286,13 @@ const roleLabel=computed(()=>protectedViewLocked.value||errorIsAuth.value||misma
 const ownerAllowedKeys=computed<OwnerRouteKey[]>(()=>{
   if(active.value?.role!=='owner')return [];
   const raw=active.value.navSections;
-  if(!raw)return ['cockpit'];
-  const allowed=raw.filter(isOwnerRouteKey);
-  return allowed.length?allowed:['cockpit'];
+  if(raw===undefined)return ['cockpit'];
+  return raw.filter(isOwnerRouteKey);
 });
 const ownerItem=computed(()=>OWNER_NAV_BY_KEY[ownerActiveKey.value]);
 const ownerSearchResults=computed(()=>searchOwnerNav(ownerSearchQuery.value,ownerAllowedKeys.value));
 const ownerSignals=computed(()=>{
+  if(!ownerAllowedKeys.value.includes(ownerActiveKey.value))return [];
   const bindings=page.value?.screen.bindings??{};
   const doc=page.value?.screen.document.schemaJson;
   const labelOf=(id:string):string=>{
@@ -3275,29 +3324,79 @@ const ownerSignals=computed(()=>{
     })
     .filter((item):item is NonNullable<typeof item>=>item!==null);
 });
+const ownerSliceUnavailable=computed<{slice:string;title:string;message:string;whenEmpty:string}|null>(()=>{
+  if(ownerActiveKey.value==='pnl' && ownerFilter.value==='sales'){
+    return {
+      slice:'sales',
+      title:'Продажи',
+      message:'Источник среза «Продажи» не подключён. Общий агрегат прибыли скрыт, чтобы не подменять продажи.',
+      whenEmpty:OWNER_NAV_BY_KEY.pnl.whenEmpty,
+    };
+  }
+  if(ownerActiveKey.value==='pnl' && ownerFilter.value==='balance'){
+    return {
+      slice:'balance',
+      title:'Баланс',
+      message:'Источник среза «Баланс» не подключён. Общий агрегат прибыли скрыт, чтобы не подменять баланс.',
+      whenEmpty:OWNER_NAV_BY_KEY.pnl.whenEmpty,
+    };
+  }
+  if(ownerActiveKey.value==='cash' && ownerFilter.value==='calendar' && !cashSnapshot.value){
+    return {
+      slice:'calendar',
+      title:'Календарь',
+      message:'Источник платёжного календаря не подключён. Общие остатки скрыты, чтобы не подменять календарь.',
+      whenEmpty:OWNER_NAV_BY_KEY.cash.whenEmpty,
+    };
+  }
+  return null;
+});
 const ownerVisibleSignals=computed(()=>{
   const items=ownerSignals.value;
   if(ownerActiveKey.value==='cash'){
     if(ownerFilter.value==='receivables')return items.filter(s=>s.key==='overdue_receivables');
     if(ownerFilter.value==='forecast_minimum')return items.filter(s=>s.key==='forecast_minimum'||s.key==='free_cash');
+    if(ownerFilter.value==='calendar')return [];
+  }
+  if(ownerActiveKey.value==='pnl' && (ownerFilter.value==='sales'||ownerFilter.value==='balance')){
+    return [];
   }
   return items;
 });
 const ownerPrimaryLabel=computed(()=>{
   const item=ownerItem.value;
-  if(item.routeKey==='cash' && activeDay.value){
-    return `Показать платежи на ${formatCashDayRu(activeDay.value)}`;
+  if(item.routeKey==='cash'){
+    return activeDay.value
+      ? `Показать платежи на ${formatCashDayRu(activeDay.value)}`
+      : 'Показать платежи по выбранному дню';
   }
   return item.primary.label;
 });
 const ownerFilterLabel=computed(()=>OWNER_FILTER_LABELS[ownerFilter.value]??ownerFilter.value);
+const CLOSED_APPROVAL_STATES=new Set(['completed','committed','approved','rejected','cancelled','done','closed','archived']);
+const PAYMENT_APPROVAL_KINDS=new Set(['payment','payment_order','pay','bank_payment','платёж','платеж','платежное_поручение']);
+function isPendingPaymentApproval(item:Handoff):boolean {
+  const st=item.requestState.trim().toLowerCase();
+  if(!st || CLOSED_APPROVAL_STATES.has(st))return false;
+  if(/(^|_)(completed|committed|approved|rejected|cancelled|done|closed|archived)(_|$)/.test(st))return false;
+  if(scopedApprovalDone.value.has(item.requestState))return false;
+  const itemRec=item as unknown as Record<string,unknown>;
+  const argRec=(item.arguments??{}) as unknown as Record<string,unknown>;
+  const rawKind=[itemRec.kind,itemRec.docKind,itemRec.category,argRec.kind,argRec.docKind,argRec.category]
+    .find(v=>typeof v==='string' && v.trim().length>0);
+  if(typeof rawKind==='string'){
+    return PAYMENT_APPROVAL_KINDS.has(rawKind.trim().toLowerCase());
+  }
+  if(item.bucket==='correction')return false;
+  return true;
+}
 const ownerApprovals=computed(()=>page.value?.approvals??[]);
 const ownerVisibleApprovals=computed(()=>{
   const items=ownerApprovals.value;
   const f=ownerFilter.value.trim().toLowerCase();
   if(!f)return items;
   if(f==='pending_payments'){
-    return items.filter(a=>a.requestState!=='completed');
+    return items.filter(isPendingPaymentApproval);
   }
   if(f==='urgent'||f==='review'||f==='correction'){
     return items.filter(a=>a.bucket===f);
@@ -3403,6 +3502,10 @@ async function handleRoleRevocation(
   }
   const savedLabel=choices.value.find(c=>c.role===revokedRole)?.title||revokedRole;
   pendingRoleSwitch.value=null;
+  contextGen++;
+  pendingNavMeta=null;
+  ownerInspectorMode.value='';
+  resetOwnerHistory();
   resetGlobalPalette(true);
   reset(false);
   clearRoleContextUrlParams(true);
@@ -5787,11 +5890,12 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
 function focusActivePanelClose(){
   void nextTick(()=>(panel.value==='chat'?chatClose.value:panelClose.value)?.focus());
 }
-function open(panelName:Panel){
+function open(panelName:Panel,preserveOwnerInspector=false){
   if(panel.value===panelName){closePanel(true);return;}
   if(!panel.value && panelName){
     panelInitiator.value=capturePanelInitiator();
   }
+  if(!preserveOwnerInspector)ownerInspectorMode.value='';
   helpOpen.value=false;
   menuOpen.value=false;
   panel.value=panelName;
@@ -5803,10 +5907,11 @@ function open(panelName:Panel){
     focusActivePanelClose();
   }
 }
-function openDayDetail(day:string){
+function openDayDetail(day:string,preserveOwnerInspector=false){
   if(!panel.value){
     panelInitiator.value=capturePanelInitiator(`[data-af-day="${CSS.escape(day)}"]`,`День · ${day}`);
   }
+  if(!preserveOwnerInspector)ownerInspectorMode.value='';
   activeDay.value=day;
   helpOpen.value=false;
   menuOpen.value=false;
@@ -5823,6 +5928,7 @@ function closePanel(restoreFocus=false){
   const wasOpen=panel.value!=='';
   const initiator=panelInitiator.value;
   panel.value='';
+  ownerInspectorMode.value='';
   if(wasOpen){
     panelInitiator.value=null;
     pushedDetailRoute=false;
@@ -6991,6 +7097,7 @@ function reset(clearOrgState=false) {
   clearOwnerBasisState();
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   missingRequestedDoc.value=false;
+  ownerInspectorMode.value='';
   actionResult.value=null;
   pendingActionConfirm.value=null;
   errorIsAuth.value=snapshotOffline.value=false;
@@ -7043,7 +7150,9 @@ function reset(clearOrgState=false) {
     ownerFilter.value='';
     selectedOwnerRowBySection.value={};
     ownerRowMissingNotice.value='';
-    ownerBackStack.value=[];
+    resetOwnerHistory();
+    pendingNavMeta=null;
+    contextGen++;
     ownerSearchQuery.value='';
     clearRoleContextUrlParams(true);
   }
@@ -7135,13 +7244,15 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
   const hadSnapshot=!protectedViewLocked.value && !resumeVerificationPending.value && !isCurrentAssignmentExpired()
     && Boolean(prevPage && prevActive && !mismatch.value && (!expectedOrg || prevPage.orgId===undefined || prevPage.orgId===expectedOrg));
   lastAttemptedRoute.value=d.screenKey;
+  const navMeta=pendingNavMeta && (!expectedOrg || pendingNavMeta.orgId===expectedOrg)?pendingNavMeta:null;
+  pendingNavMeta=null;
   if(hadSnapshot){
     error.value=errorSupportRef.value='';
     errorIsAuth.value=false;
   } else {
-    const keepNavPeriod=!activate?activePeriod.value:'';
-    const keepNavFreshness=!activate?activeFreshness.value:'';
-    const keepNavDay=!activate?activeDay.value:'';
+    const keepNavPeriod=navMeta?navMeta.period:(!activate?activePeriod.value:'');
+    const keepNavFreshness=navMeta?navMeta.freshness:(!activate?activeFreshness.value:'');
+    const keepNavDay=navMeta?navMeta.selectedDay:(!activate?activeDay.value:'');
     reset(false);
     if(keepNavPeriod)activePeriod.value=keepNavPeriod;
     if(keepNavFreshness)activeFreshness.value=keepNavFreshness;
@@ -7217,7 +7328,11 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     resumeVerificationPending.value=false;
     armExpiryTimer(resultValidTo);
     const savedReturn=activate?savedReturnStateByScope.get(roleScopeKey(expectedOrg,d.role)):undefined;
-    if(activate && prevRole!==d.role){
+    if(navMeta){
+      activePeriod.value=navMeta.period;
+      activeFreshness.value=navMeta.freshness;
+      activeDay.value=navMeta.selectedDay;
+    } else if(activate && prevRole!==d.role){
       activePeriod.value='';
       activeDay.value='';
       activeFreshness.value='';
@@ -7227,13 +7342,16 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     if(savedReturn?.period && !activePeriod.value){
       activePeriod.value=savedReturn.period;
     }
-    if(!activeDay.value){
-      const detailRoute=readDetailRoute();
-      if(detailRoute.day && isDayCompatibleWithPeriod(detailRoute.day,activePeriod.value)){
-        activeDay.value=detailRoute.day;
-      }
+    const detailRoute=readDetailRoute();
+    if((detailRoute.day || detailRoute.detail) && !isHistoryDetailStateCurrent()){
+      writeDetailRoute({day:'',detail:''},'replace');
+    } else if(!activeDay.value && detailRoute.day && isDayCompatibleWithPeriod(detailRoute.day,activePeriod.value)){
+      activeDay.value=detailRoute.day;
     }
     page.value=result;
+    if(d.role==='owner'){
+      pruneOwnerHistory(ownerAllowedKeys.value);
+    }
     if(syncHistory && activate && choices.value.length>1){
       writeRoleRoute({role:d.role},prevRole && prevRole!==d.role?'push':'replace');
     }
@@ -7688,6 +7806,12 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
       activeInstallationId.value=navInst;
     }
     applyContextMeta(nav);
+    pendingNavMeta={
+      orgId:activeOrg.value,
+      period:readMetaString(nav,['period','periodLabel']),
+      freshness:readMetaString(nav,['freshness','asOf','updatedAt','dataMode']),
+      selectedDay:readMetaString(nav,['selectedDay','asOfDay']),
+    };
     if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
     choices.value=liveChoices;
     const requestedRole=readRoleRoute();
@@ -7745,7 +7869,15 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
         problem(e);
       } else {
         const wasHelp=!orgChanged && helpOpen.value && !isAuthFailure(e);
-        reset(false);
+        if(isAuthFailure(e)){
+          contextGen++;
+          pendingNavMeta=null;
+          resetOwnerHistory();
+          reset(false);
+          clearRoleContextUrlParams(true);
+        } else {
+          reset(false);
+        }
         if(wasHelp)helpOpen.value=true;
         problem(e);
       }
@@ -8004,16 +8136,41 @@ function reconcileOwnerSelectedRow(key:OwnerRouteKey,requestedRow:string,focusRo
   setOwnerRowSelection(key,'');
   ownerRowMissingNotice.value=`Запись «${requestedRow}» больше не найдена в текущем списке${ownerFilter.value?` по фильтру «${ownerFilterLabel.value}»`:''}.`;
 }
+function stampInitialOwnerHistory(){
+  if(ownerHistory.value.length)return;
+  ownerHistory.value=[{section:ownerActiveKey.value,filter:ownerFilter.value,row:ownerSelectedRow.value}];
+  ownerHistoryIndex.value=0;
+  writeOwnerRoute(
+    {section:ownerActiveKey.value,filter:ownerFilter.value,row:ownerSelectedRow.value},
+    'replace',
+    {afOwnerIdx:0,afOwnerGen:contextGen,afContextGen:contextGen},
+  );
+}
 function selectOwnerRow(rowKey:string){
   const key=ownerActiveKey.value;
   setOwnerRowSelection(key,rowKey);
   ownerRowMissingNotice.value='';
-  writeOwnerRoute({section:key,filter:ownerFilter.value,row:rowKey},'push');
+  if(ownerHistory.value.length){
+    const nextHist=ownerHistory.value.slice(0,ownerHistoryIndex.value+1);
+    nextHist.push({section:key,filter:ownerFilter.value,row:rowKey});
+    ownerHistory.value=nextHist;
+    ownerHistoryIndex.value=nextHist.length-1;
+  }
+  writeOwnerRoute(
+    {section:key,filter:ownerFilter.value,row:rowKey},
+    'push',
+    {afOwnerIdx:ownerHistoryIndex.value,afOwnerGen:contextGen,afContextGen:contextGen},
+  );
 }
 function syncOwnerRouteFromUrl(mode:'push'|'replace'='replace'){
   const route=readOwnerRoute();
   const allowed=ownerAllowedKeys.value;
-  if(!allowed.length)return;
+  if(!allowed.length){
+    ownerFilter.value='';
+    ownerRowMissingNotice.value='';
+    ownerNavNotice.value='Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.';
+    return;
+  }
   if(route.section){
     const resolved=resolveOwnerRoute(route.section);
     if(resolved.ok && allowed.includes(resolved.routeKey)){
@@ -8049,14 +8206,16 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,ne
   if(nextKey!=='cash')ownerBankGuideOpen.value=false;
   if(nextKey!=='taxes')taxCalendarGuideOpen.value=false;
   if(panel.value)closePanel(false);
-  if(recordBack && (ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter)){
-    ownerBackStack.value=[...ownerBackStack.value,{
-      section:ownerActiveKey.value,
-      filter:ownerFilter.value,
-      row:ownerSelectedRow.value,
-    }];
-  }
+  ownerInspectorMode.value='';
   const rowForSection=nextRow || (selectedOwnerRowBySection.value[nextKey]??'');
+  const changed=ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter || ownerSelectedRow.value!==rowForSection;
+  if(recordBack && changed){
+    stampInitialOwnerHistory();
+    const nextHist=ownerHistory.value.slice(0,ownerHistoryIndex.value+1);
+    nextHist.push({section:nextKey,filter:nextFilter,row:rowForSection});
+    ownerHistory.value=nextHist;
+    ownerHistoryIndex.value=nextHist.length-1;
+  }
   ownerActiveKey.value=nextKey;
   ownerFilter.value=nextFilter;
   section.value=nextKey;
@@ -8064,7 +8223,11 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,ne
   ownerRowMissingNotice.value='';
   if(nextRow)setOwnerRowSelection(nextKey,nextRow);
   if(!wide.value)menuOpen.value=false;
-  writeOwnerRoute({section:nextKey,filter:nextFilter,row:rowForSection},'push');
+  writeOwnerRoute(
+    {section:nextKey,filter:nextFilter,row:rowForSection},
+    recordBack && changed ? 'push' : 'replace',
+    {afOwnerIdx:ownerHistoryIndex.value,afOwnerGen:contextGen,afContextGen:contextGen},
+  );
   if(autoLoadCash && nextKey==='cash' && cashPanelState.value.kind==='idle'){
     const snap=cashSnapshot.value;
     const targetDay=activeDay.value || (snap?(resolveFirstGapDay(snap)??resolveMinimumDay(snap)??''):'');
@@ -8094,20 +8257,39 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,ne
   }
 }
 function ownerGoBack(){
-  const prev=ownerBackStack.value.at(-1);
-  if(!prev)return;
-  ownerBackStack.value=ownerBackStack.value.slice(0,-1);
+  const allowed=ownerAllowedKeys.value;
+  if(ownerHistoryIndex.value<=0 || !ownerHistory.value.length)return;
   domain.value='';
   if(panel.value)closePanel(false);
-  if(!ownerAllowedKeys.value.includes(prev.section)){
-    ownerNavNotice.value=`Раздел «${sectionLabel(prev.section)}» недоступен для текущей роли.`;
+  ownerInspectorMode.value='';
+  let targetIdx=ownerHistoryIndex.value-1;
+  while(targetIdx>=0 && !allowed.includes(ownerHistory.value[targetIdx]!.section)){
+    targetIdx--;
+  }
+  if(targetIdx<0){
+    const blocked=ownerHistory.value[ownerHistoryIndex.value-1]!;
+    pruneOwnerHistory(allowed);
+    ownerNavNotice.value=`Раздел «${sectionLabel(blocked.section)}» недоступен для текущей роли.`;
     return;
   }
+  const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
+    ? (window.history.state as Record<string,unknown>)
+    : null;
+  if(st && typeof st.afOwnerIdx==='number' && st.afOwnerGen===contextGen && targetIdx===ownerHistoryIndex.value-1 && typeof window.history.back==='function'){
+    window.history.back();
+    return;
+  }
+  const prev=ownerHistory.value[targetIdx]!;
+  ownerHistoryIndex.value=targetIdx;
   ownerActiveKey.value=prev.section;
   ownerFilter.value=prev.filter;
   section.value=prev.section;
   ownerNavNotice.value='';
-  writeOwnerRoute({section:prev.section,filter:prev.filter,row:prev.row},'replace');
+  writeOwnerRoute(
+    {section:prev.section,filter:prev.filter,row:prev.row},
+    'replace',
+    {afOwnerIdx:targetIdx,afOwnerGen:contextGen,afContextGen:contextGen},
+  );
   if(prev.row){
     reconcileOwnerSelectedRow(prev.section,prev.row,true);
   } else {
@@ -8173,34 +8355,34 @@ function executeOwnerPrimary(){
     }
     goToOwnerSection('cash','forecast_minimum',true);
   } else if(item.routeKey==='cash'){
-    if(activeDay.value){
-      openDayDetail(activeDay.value);
-      if(cashSnapshot.value || props.api.loadForecastSnapshot){
-        void loadOwnerCashDay({
-          day:activeDay.value,
-          dayKind:cashDayKind.value,
-          snapshotId:cashExpectedSnapshotId.value,
-          asOfDay:cashAsOfDay.value,
-          horizonDays:cashHorizonDays.value,
-          currency:cashCurrency.value,
-          syncUrl:true,
-          urlMode:'replace',
-        });
-      }
+    ownerInspectorMode.value='due';
+    if(activeDay.value && (cashSnapshot.value || props.api.loadForecastSnapshot)){
+      openDayDetail(activeDay.value,true);
+      void loadOwnerCashDay({
+        day:activeDay.value,
+        dayKind:cashDayKind.value,
+        snapshotId:cashExpectedSnapshotId.value,
+        asOfDay:cashAsOfDay.value,
+        horizonDays:cashHorizonDays.value,
+        currency:cashCurrency.value,
+        syncUrl:true,
+        urlMode:'replace',
+      });
     } else {
-      ownerFilter.value='due';
-      writeOwnerRoute({section:'cash',filter:'due'},'replace');
-      open('inspector');
+      open('inspector',true);
     }
   } else if(item.routeKey==='taxes'){
     taxDeadlineTriggerEl=shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-primary="open_deadline"]')??null;
     ownerFilter.value='calendar';
+    ownerInspectorMode.value='deadline';
     writeOwnerRoute({section:'taxes',filter:'calendar',row:ownerSelectedRow.value},'replace');
-    open('inspector');
+    open('inspector',true);
     void loadOwnerTaxDeadline({syncUrl:true,urlMode:'replace'});
   } else if(item.routeKey==='pnl'){
-    open('inspector');
+    ownerInspectorMode.value='explain';
+    open('inspector',true);
   } else if(item.routeKey==='approvals'){
+    ownerInspectorMode.value='';
     open('review');
   }
 }
@@ -8466,36 +8648,61 @@ function onPopState(event?:PopStateEvent){
     }
   }
   if(active.value?.role==='owner'){
-    const prev=readOwnerRoute();
-    const resolved=prev.section?resolveOwnerRoute(prev.section):null;
-    if(resolved?.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
-      ownerActiveKey.value=resolved.routeKey;
-      ownerFilter.value=prev.filter||resolved.filter;
-      section.value=resolved.routeKey;
-      ownerNavNotice.value='';
-      reconcileOwnerSelectedRow(resolved.routeKey,prev.row,true);
-    } else if(prev.section){
-      // Revoked or unknown history target: close previous selection and refuse cleanly.
-      const fallback=ownerAllowedKeys.value.includes(ownerActiveKey.value)
-        ? ownerActiveKey.value
-        : (ownerAllowedKeys.value[0]??'cockpit');
+    const allowed=ownerAllowedKeys.value;
+    const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
+      ? (window.history.state as Record<string,unknown>)
+      : null;
+    if(st && typeof st.afOwnerIdx==='number' && st.afOwnerGen===contextGen && ownerHistory.value.length){
+      ownerHistoryIndex.value=Math.max(0,Math.min(st.afOwnerIdx,ownerHistory.value.length-1));
+    }
+    if(!allowed.length){
       if(panel.value)closePanel(false);
-      setOwnerRowSelection(fallback,'');
-      ownerActiveKey.value=fallback;
-      section.value=fallback;
       ownerFilter.value='';
       ownerRowMissingNotice.value='';
-      ownerNavNotice.value=`Раздел «${prev.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
-    } else if(ownerAllowedKeys.value.length){
-      ownerActiveKey.value=ownerAllowedKeys.value[0]!;
-      ownerFilter.value=prev.filter;
-      section.value=ownerActiveKey.value;
-      ownerNavNotice.value='';
-      reconcileOwnerSelectedRow(ownerActiveKey.value,prev.row,true);
+      ownerNavNotice.value='Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.';
+    } else {
+      const prev=readOwnerRoute();
+      const resolved=prev.section?resolveOwnerRoute(prev.section):null;
+      if(resolved?.ok && allowed.includes(resolved.routeKey)){
+        ownerActiveKey.value=resolved.routeKey;
+        ownerFilter.value=prev.filter||resolved.filter;
+        section.value=resolved.routeKey;
+        ownerNavNotice.value='';
+        reconcileOwnerSelectedRow(resolved.routeKey,prev.row,true);
+      } else if(prev.section){
+        // Revoked or unknown history target: close previous selection and refuse cleanly.
+        const fallback=allowed.includes(ownerActiveKey.value)
+          ? ownerActiveKey.value
+          : allowed[0]!;
+        if(panel.value)closePanel(false);
+        setOwnerRowSelection(fallback,'');
+        ownerActiveKey.value=fallback;
+        section.value=fallback;
+        ownerFilter.value='';
+        ownerRowMissingNotice.value='';
+        ownerNavNotice.value=`Раздел «${prev.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
+      } else {
+        ownerActiveKey.value=allowed[0]!;
+        ownerFilter.value=prev.filter;
+        section.value=ownerActiveKey.value;
+        ownerNavNotice.value='';
+        reconcileOwnerSelectedRow(ownerActiveKey.value,prev.row,true);
+      }
     }
   }
   const route=readDetailRoute();
   const cashRoute=readCashDayRoute();
+  const detailStateOk=isHistoryDetailStateCurrent();
+  if(!detailStateOk && (route.day || route.detail)){
+    if(panel.value){
+      panelInitiator.value=null;
+      pushedDetailRoute=false;
+      panel.value='';
+      ownerInspectorMode.value='';
+    }
+    writeDetailRoute({day:'',detail:''},'replace');
+    return;
+  }
   if(active.value?.role==='owner' && ownerActiveKey.value==='cash' && cashRoute.period){
     activePeriod.value=cashRoute.period;
   }
@@ -8557,6 +8764,7 @@ function onPopState(event?:PopStateEvent){
     panelInitiator.value=null;
     pushedDetailRoute=false;
     panel.value='';
+    ownerInspectorMode.value='';
     focusSelectedDay(initiator);
   } else if(route.detail && route.detail!==panel.value){
     if(!panel.value){
@@ -9591,6 +9799,9 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           v-else-if="page && batchPostingActive"
           :controller="batchPostingCtrl"
         />
+        <section v-else-if="page && active?.role==='owner' && !ownerAllowedKeys.length" class="owner-section" data-af-owner-no-sections role="alert">
+          <p>{{ownerNavNotice || 'Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.'}}</p>
+        </section>
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -9656,9 +9867,26 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </template>
           <div v-else-if="ownerActiveKey==='cash'" class="owner-cards" data-af-owner-view="cash">
-            <p v-if="ownerFilter==='calendar'" role="status" data-af-owner-calendar-note>
-              Календарь платежей на основе подтверждённых источников. Справочные дни резерва требуют проверки календаря.
-            </p>
+            <template v-if="ownerFilter==='calendar'">
+              <div v-if="ownerSliceUnavailable" role="alert" :data-af-owner-slice-unavailable="ownerSliceUnavailable.slice">
+                <p>{{ownerSliceUnavailable.message}}</p>
+                <p>{{ownerSliceUnavailable.whenEmpty}}</p>
+                <button v-if="ownerBackStack.length" type="button" data-af-owner-slice-back @click="ownerGoBack">Вернуться назад</button>
+                <button v-else type="button" data-af-owner-slice-reset @click="clearOwnerFilter">Сбросить фильтр</button>
+              </div>
+              <template v-else-if="cashSnapshot">
+                <p role="status" data-af-owner-calendar-note>
+                  Календарь платежей по подтверждённому снимку {{cashSnapshot.id}}.
+                </p>
+                <ul data-af-owner-calendar-days>
+                  <li v-for="pt in cashSnapshot.dailySeries" :key="pt.day">
+                    <button type="button" :data-af-cash-pick-date="pt.day" @click="switchOwnerCashDay(pt.day, resolveFirstGapDay(cashSnapshot)===pt.day?'first_gap':(resolveMinimumDay(cashSnapshot)===pt.day?'minimum':'day'))">
+                      {{pt.day}} · {{formatMoneyDto(pt.p50)}}
+                    </button>
+                  </li>
+                </ul>
+              </template>
+            </template>
             <AfCashDayPanel :state="cashPanelState" :period="activePeriod" :freshness="activeFreshness"
               :origin-label="OWNER_NAV_BY_KEY.cockpit.label" surface="main"
               :reconciliation-basis="props.cashReconciliationBasis??null"
@@ -9686,7 +9914,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               <strong>{{sig.value || '—'}}</strong>
               <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
             </article>
-            <div v-if="!ownerVisibleSignals.length" role="status" data-af-owner-empty="cash">
+            <div v-if="!ownerSliceUnavailable && !ownerVisibleSignals.length && !(ownerFilter==='calendar' && cashSnapshot)" role="status" data-af-owner-empty="cash">
               <button type="button" data-af-owner-when-empty="connect_bank" @click="openOwnerBankGuide($event)">
                 {{ownerItem.whenEmpty}}
               </button>
@@ -9737,25 +9965,33 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             </section>
           </div>
           <div v-else-if="ownerActiveKey==='pnl'" class="owner-cards" data-af-owner-view="pnl">
-            <p v-if="ownerFilter==='sales' || ownerFilter==='balance'" role="status" data-af-owner-pnl-note>
-              Открыт срез «{{ownerFilterLabel}}». Детализация по статьям и балансу появится после подключения источника.
-            </p>
-            <AfLogisticsVariancePanel
-              v-if="ownerFilter==='logistics'"
-              :state="logisticsPanelState"
-              :period="activePeriod"
-              :on-retry="retryLogistics"
-              :on-apply-periods="applyLogisticsPeriods"
-              :on-back="backFromLogistics"
-            />
-            <article v-for="sig in ownerSignals" :key="sig.key" :data-af-signal="sig.key">
-              <h3>{{sig.label}}</h3>
-              <strong>{{sig.value || '—'}}</strong>
-              <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
-            </article>
-            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+            <div v-if="ownerSliceUnavailable" role="alert" :data-af-owner-slice-unavailable="ownerSliceUnavailable.slice">
+              <p>{{ownerSliceUnavailable.message}}</p>
+              <p>{{ownerSliceUnavailable.whenEmpty}}</p>
+              <button v-if="ownerBackStack.length" type="button" data-af-owner-slice-back @click="ownerGoBack">Вернуться назад</button>
+              <button v-else type="button" data-af-owner-slice-reset @click="clearOwnerFilter">Сбросить фильтр</button>
+            </div>
+            <template v-else>
+              <AfLogisticsVariancePanel
+                v-if="ownerFilter==='logistics' || logisticsPanelState.kind!=='idle'"
+                :state="logisticsPanelState"
+                :period="activePeriod"
+                :on-retry="retryLogistics"
+                :on-apply-periods="applyLogisticsPeriods"
+                :on-back="backFromLogistics"
+              />
+              <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
+                <h3>{{sig.label}}</h3>
+                <strong>{{sig.value || '—'}}</strong>
+                <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
+              </article>
+              <p v-if="!ownerVisibleSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+            </template>
           </div>
           <div v-else-if="ownerActiveKey==='approvals'" class="owner-cards" data-af-owner-view="approvals">
+            <p v-if="ownerFilter==='pending_payments'" role="status" data-af-owner-approvals-filter-note>
+              Показаны только неподтверждённые платежи к согласованию (завершённые и неплатёжные заявки скрыты).
+            </p>
             <article v-for="(item, idx) in ownerVisibleApprovals" :key="item.proposal.targetId || idx" :data-af-approval="item.proposal.targetId">
               <button type="button" :data-af-owner-row-select="item.proposal.targetId" :aria-pressed="ownerSelectedRow===item.proposal.targetId" @click="selectOwnerRow(item.proposal.targetId)">
                 {{item.proposal.targetId}}
@@ -9794,40 +10030,119 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       </div>
       <aside v-if="panel && panel!=='chat' && page" :aria-label="panel">
         <button ref="panelClose" type="button" @click="closePanel(true)">{{activeDay && panel==='inspector' ? 'Назад к дню' : 'Закрыть'}}</button>
-        <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
-          <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
-            :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
-            surface="inspector"
-            :reconciliation-basis="props.cashReconciliationBasis??null"
-            :basis-state="cashBasisState"
-            :show-breakdown="props.cashShowBreakdown!==false"
-            :composition-state="dayCompState"
-            :on-load-more-composition="loadMoreCashDayComposition"
-            :on-open-basis="openCashDayBasis"
-            :on-request-access="requestCashDayAccess"
-            :on-close-basis="closeCashDayBasis"
-            :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
-            :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
-          <AfCalendarDeferralPanel
-            v-if="active?.role==='owner' && deferralVisible"
-            :controller="deferralCtrl"
-            :permissions="buildDeferralScope().permissions"
-            :show-request-action="props.deferralShowRequest!==false"
-            :on-close="closeDeferralPanel"
-          />
-          <AfTaxDeadlinePanel
-            v-if="active?.role==='owner' && ownerActiveKey==='taxes' && taxDeadlineState.kind!=='idle'"
-            :state="taxDeadlineState"
-            :basis-state="taxBasisState"
-            surface="inspector"
-            :when-empty-label="ownerItem.whenEmpty"
-            :on-open-basis="()=>void loadOwnerTaxBasis(false)"
-            :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
-            :on-close-basis="closeOwnerTaxBasis"
-            :on-check-calendar="openOwnerTaxCalendarGuide"
-            :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
-            :on-back="backFromTaxDeadline"
-          />
+        <template v-if="panel==='inspector'">
+          <template v-if="active?.role==='owner' && ownerInspectorMode==='due'">
+            <h2 data-af-owner-inspector-heading>{{activeDay ? `Платежи на ${formatCashDayRu(activeDay)}` : 'Платежи по дням'}}</h2>
+            <p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
+            <AfCashDayPanel v-if="cashPanelState.kind!=='idle'" :state="cashPanelState"
+              :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
+              surface="inspector"
+              :reconciliation-basis="props.cashReconciliationBasis??null"
+              :basis-state="cashBasisState"
+              :show-breakdown="props.cashShowBreakdown!==false"
+              :composition-state="dayCompState"
+              :on-load-more-composition="loadMoreCashDayComposition"
+              :on-open-basis="openCashDayBasis"
+              :on-request-access="requestCashDayAccess"
+              :on-close-basis="closeCashDayBasis"
+              :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
+              :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
+            <div v-else role="alert" data-af-owner-action-unavailable="open_due">
+              <p v-if="!activeDay">Дата не выбрана. Выберите день, чтобы раскрыть платежи по снимку.</p>
+              <p v-else>Источник детализации платежей на выбранную дату не подключён.</p>
+              <p>{{OWNER_NAV_BY_KEY.cash.whenEmpty}}</p>
+              <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.cash.label}}»</button>
+            </div>
+            <AfCalendarDeferralPanel
+              v-if="deferralVisible"
+              :controller="deferralCtrl"
+              :permissions="buildDeferralScope().permissions"
+              :show-request-action="props.deferralShowRequest!==false"
+              :on-close="closeDeferralPanel"
+            />
+          </template>
+          <template v-else-if="active?.role==='owner' && ownerInspectorMode==='deadline'">
+            <h2 data-af-owner-inspector-heading>Ближайший срок по налогам</h2>
+            <AfTaxDeadlinePanel
+              v-if="taxDeadlineState.kind!=='idle'"
+              :state="taxDeadlineState"
+              :basis-state="taxBasisState"
+              surface="inspector"
+              :when-empty-label="ownerItem.whenEmpty"
+              :on-open-basis="()=>void loadOwnerTaxBasis(false)"
+              :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
+              :on-close-basis="closeOwnerTaxBasis"
+              :on-check-calendar="openOwnerTaxCalendarGuide"
+              :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
+              :on-back="backFromTaxDeadline"
+            />
+            <template v-if="taxDeadlineState.kind==='idle' || taxDeadlineState.kind==='empty' || (taxDeadlineState.kind==='ready' && taxDeadlineState.fromLegacyFallback)">
+              <article v-for="sig in ownerSignals" :key="sig.key">
+                <p>{{sig.label}}: <strong>{{sig.value || '—'}}</strong></p>
+                <p v-if="sig.scheduledDays.length" data-af-inspector-tax-days>
+                  Справочные дни (не подтверждённый календарь компании): {{sig.scheduledDays.join(' / ')}}.
+                </p>
+              </article>
+              <div role="alert" data-af-owner-action-unavailable="open_deadline">
+                <p>Подтверждённый календарь налоговых обязательств компании не подключён. Обязательство, основание и покрытие требуют проверки.</p>
+                <p>{{OWNER_NAV_BY_KEY.taxes.whenEmpty}}</p>
+                <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.taxes.label}}»</button>
+              </div>
+            </template>
+          </template>
+          <template v-else-if="active?.role==='owner' && ownerInspectorMode==='explain'">
+            <h2 data-af-owner-inspector-heading>Состав изменения прибыли</h2>
+            <AfLogisticsVariancePanel v-if="logisticsPanelState.kind==='ready'"
+              :state="logisticsPanelState" :period="activePeriod"
+              :on-retry="retryLogistics" :on-apply-periods="applyLogisticsPeriods" :on-back="()=>closePanel(true)"/>
+            <template v-else>
+              <article v-for="sig in ownerSignals" :key="sig.key">
+                <p>{{sig.label}}: <strong>{{sig.value || '—'}}</strong></p>
+                <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
+              </article>
+              <div role="alert" data-af-owner-action-unavailable="explain_change">
+                <p>Источник детализации отклонения по статьям и направлениям не подключён.</p>
+                <p>{{OWNER_NAV_BY_KEY.pnl.whenEmpty}}</p>
+                <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.pnl.label}}»</button>
+              </div>
+            </template>
+          </template>
+          <template v-else>
+            <h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
+            <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
+              :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
+              surface="inspector"
+              :reconciliation-basis="props.cashReconciliationBasis??null"
+              :basis-state="cashBasisState"
+              :show-breakdown="props.cashShowBreakdown!==false"
+              :composition-state="dayCompState"
+              :on-load-more-composition="loadMoreCashDayComposition"
+              :on-open-basis="openCashDayBasis"
+              :on-request-access="requestCashDayAccess"
+              :on-close-basis="closeCashDayBasis"
+              :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
+              :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
+            <AfCalendarDeferralPanel
+              v-if="active?.role==='owner' && deferralVisible"
+              :controller="deferralCtrl"
+              :permissions="buildDeferralScope().permissions"
+              :show-request-action="props.deferralShowRequest!==false"
+              :on-close="closeDeferralPanel"
+            />
+            <AfTaxDeadlinePanel
+              v-if="active?.role==='owner' && ownerActiveKey==='taxes' && taxDeadlineState.kind!=='idle'"
+              :state="taxDeadlineState"
+              :basis-state="taxBasisState"
+              surface="inspector"
+              :when-empty-label="ownerItem.whenEmpty"
+              :on-open-basis="()=>void loadOwnerTaxBasis(false)"
+              :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
+              :on-close-basis="closeOwnerTaxBasis"
+              :on-check-calendar="openOwnerTaxCalendarGuide"
+              :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
+              :on-back="backFromTaxDeadline"
+            />
+          </template>
           <slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>

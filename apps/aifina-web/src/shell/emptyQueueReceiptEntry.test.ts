@@ -866,6 +866,7 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
       mode = 'role_changed';
       host.querySelector<HTMLButtonElement>('[data-af-workbench-retry]')!.click();
       await vi.waitFor(() => expect(host.querySelector('[data-af-create-receipt]')).toBeTruthy());
+      expect(host.querySelector('[data-af-empty-queue]')?.textContent).toContain('Создать первый документ');
       expect(host.querySelector('[data-af-create-receipt]')?.textContent).toContain('Создать поступление');
 
       // 403 followed by org switch to ORG_B MUST NOT leak draft to ORG_B
@@ -884,6 +885,7 @@ describe('F01a: empty queue receipt entry, state distinction, permissions, and n
       stateProps.orgId = ORG_B;
       stateProps.page = makeChiefPage({orgId: ORG_B, role: 'chief_accountant', drafts: [], queueEmptyConfirmed: true, queueCount: 0, canCreateDraft: true});
       await nextTick();
+      expect(host.querySelector('[data-af-empty-queue]')?.textContent).toContain('Создать первый документ');
       expect(host.querySelector('[data-af-create-receipt]')?.textContent).toContain('Создать поступление');
       expect(host.textContent).not.toContain('ЧЕРН-ORG-A');
     } finally {
