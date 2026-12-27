@@ -15,6 +15,17 @@ use sqlx::{PgPool, Row};
 use crate::placement_router::PlacementRouter;
 use crate::tenant_tx::{TenantPrologueCtx, begin_write_tx};
 
+/// Server-observed active partner engagement row from `aifina_cp.cp_partner_client_grant`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePartnerEngagement {
+    /// Active partner firm identifier (`cp_partner_client_grant.partner_firm_id`).
+    pub partner_firm_id: String,
+    /// Active partner grant identifier (`cp_partner_client_grant.id`).
+    pub grant_id: String,
+    /// Current engagement epoch (`cp_partner_client_grant.engagement_epoch`).
+    pub engagement_epoch: i64,
+}
+
 /// Real PostgreSQL Control Plane + Data Plane implementation of [`PartnerHandoverRepository`].
 #[derive(Clone)]
 pub struct PgPartnerHandoverRepository {
@@ -30,6 +41,30 @@ impl PgPartnerHandoverRepository {
             cp_pool,
             placement_router,
         }
+    }
+
+    /// Reads the active partner engagement (`partner_firm_id`, `grant_id`, `engagement_epoch`)
+    /// for `org_id` from Control Plane (`aifina_cp.cp_partner_client_grant`).
+    pub async fn active_engagement_binding(
+        &self,
+        org_id: &str,
+    ) -> Result<Option<ActivePartnerEngagement>, PartnerError> {
+        let row = sqlx::query(
+            "SELECT partner_firm_id, id AS grant_id, engagement_epoch
+             FROM aifina_cp.cp_partner_client_grant
+             WHERE org_id = $1 AND status = 'ACTIVE'
+             ORDER BY engagement_epoch DESC
+             LIMIT 1",
+        )
+        .bind(org_id)
+        .fetch_optional(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("active_engagement_binding failed: {e}")))?;
+        Ok(row.map(|r| ActivePartnerEngagement {
+            partner_firm_id: r.get("partner_firm_id"),
+            grant_id: r.get("grant_id"),
+            engagement_epoch: r.get("engagement_epoch"),
+        }))
     }
 
     /// Server-side Control Plane check verifying BOTH `cp_tenant_account.owner_identity_id = actor_id`

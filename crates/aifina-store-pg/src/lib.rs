@@ -117,9 +117,9 @@ pub use outbox::{
     t07_safe_chunk_rows,
 };
 pub use partners::{
-    ActiveCpDelegation, LiveActorPartnerStatus, PgHandoverTarifflerSnapshotProvider,
-    PgPartnerBrandRepository, PgPartnerEpochRepository, PgPartnerHandoverRepository,
-    PgPartnerRadarRepository, acquire_cp_partner_shared_lock,
+    ActiveCpDelegation, ActivePartnerEngagement, LiveActorPartnerStatus,
+    PgHandoverTarifflerSnapshotProvider, PgPartnerBrandRepository, PgPartnerEpochRepository,
+    PgPartnerHandoverRepository, PgPartnerRadarRepository, acquire_cp_partner_shared_lock,
     verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx,
 };
 pub use placement_router::{

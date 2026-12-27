@@ -16,7 +16,7 @@ use std::sync::Arc;
 use aifina_core::{ActorKind, ProblemDetails};
 use aifina_partners::PartnerError;
 use aifina_partners::client_handover::{ClientHandoverSaga, HandoverRequest};
-use aifina_ports::CommandEnvelope;
+use aifina_ports::{BoxFuture, CommandEnvelope};
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -63,6 +63,80 @@ pub(crate) struct ActiveEngagementBinding {
     pub engagement_epoch: i64,
 }
 
+/// Runtime switches for handover pause/rollback and support channel reporting.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HandoverRuntimeFlags {
+    pub paused: bool,
+    pub support_channel: Option<String>,
+}
+
+impl HandoverRuntimeFlags {
+    pub(crate) fn from_env() -> Self {
+        Self {
+            paused: std::env::var("AIFINA_HANDOVER_PAUSED").is_ok_and(|v| v == "1" || v == "true"),
+            support_channel: std::env::var("AIFINA_SUPPORT_CHANNEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+        }
+    }
+}
+
+/// Server-authoritative Control Plane read checks required before `CommandBus` dispatch.
+pub(crate) trait HandoverControlPlane: Send + Sync {
+    fn verify_owner_and_eio<'a>(
+        &'a self,
+        org_id: &'a str,
+        actor_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, PartnerError>>;
+
+    fn active_engagement_binding<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ActiveEngagementBinding>, PartnerError>>;
+}
+
+impl HandoverControlPlane for aifina_store_pg::PgPartnerHandoverRepository {
+    fn verify_owner_and_eio<'a>(
+        &'a self,
+        org_id: &'a str,
+        actor_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, PartnerError>> {
+        Box::pin(Self::verify_owner_and_eio(self, org_id, actor_id))
+    }
+
+    fn active_engagement_binding<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ActiveEngagementBinding>, PartnerError>> {
+        Box::pin(async move {
+            Ok(Self::active_engagement_binding(self, org_id)
+                .await?
+                .map(|row| ActiveEngagementBinding {
+                    partner_firm_id: row.partner_firm_id,
+                    grant_id: row.grant_id,
+                    engagement_epoch: row.engagement_epoch,
+                }))
+        })
+    }
+}
+
+/// Control Plane max engagement epoch lookup used to guard against concurrent handover races.
+pub(crate) trait EngagementEpochLookup: Send + Sync {
+    fn live_max_engagement_epoch<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<i64>, PartnerError>>;
+}
+
+impl EngagementEpochLookup for aifina_store_pg::PgPartnerEpochRepository {
+    fn live_max_engagement_epoch<'a>(
+        &'a self,
+        org_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<i64>, PartnerError>> {
+        Box::pin(Self::live_max_engagement_epoch(self, org_id))
+    }
+}
+
 pub(super) fn handover_router() -> Router<Arc<ApiState>> {
     Router::new().route(
         "/api/v1/partner/clients/{clientOrgId}/handover",
@@ -71,7 +145,8 @@ pub(super) fn handover_router() -> Router<Arc<ApiState>> {
 }
 
 fn json_problem(status: StatusCode, body: &Value) -> Response<Body> {
-    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    let bytes = aifina_core::canonicalize_jcs_bytes(body)
+        .unwrap_or_else(|_| serde_json::to_vec(body).unwrap_or_default());
     Response::builder()
         .status(status)
         .header("content-type", "application/problem+json")
@@ -203,87 +278,35 @@ async fn handle_client_handover(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response<Body> {
-    if pctx.tenant_ctx.actor_kind != ActorKind::Human {
-        return jcs_problem_response(
-            &ProblemDetails::from_code(
-                "aifina.auth.ai_execution_forbidden",
-                "AI/service actors cannot execute Client Handover",
-            )
-            .with_status(403),
-        );
-    }
-
-    // Strict tenant boundary: caller may ONLY hand over their own authenticated organization.
-    if client_org_id != pctx.tenant_ctx.org_id.as_str() {
-        return jcs_problem_response(
-            &PartnerError::HandoverRejected(format!(
-                "cross-tenant handover forbidden: path org `{client_org_id}` != authenticated org `{}`",
-                pctx.tenant_ctx.org_id
-            ))
-            .to_problem_details(),
-        );
-    }
-
-    // Outsourcer partner staff may NEVER initiate a client handover.
-    if pctx.partner_context.is_some() || pctx.partner_binding.is_some() {
-        return jcs_problem_response(
-            &PartnerError::HandoverRejected(
-                "partner staff sessions cannot initiate Client Handover; client Owner/CEO required"
-                    .to_owned(),
-            )
-            .to_problem_details(),
-        );
-    }
-
-    let is_owner_or_ceo = matches!(
-        pctx.tenant_ctx.active_role_id.as_str(),
-        "owner" | "builtin.owner" | "OWNER" | "CEO" | "OWNER_CEO"
-    );
-    if !is_owner_or_ceo {
-        return jcs_problem_response(
-            &PartnerError::HandoverRejected(
-                "only verified Client Owner / CEO persona may initiate Client Handover".to_owned(),
-            )
-            .to_problem_details(),
-        );
-    }
-
-    if pctx.human_actor_proof.is_none() {
-        return jcs_problem_response(
-            &ProblemDetails::from_code(
-                "aifina.auth.human_confirmation_required",
-                "verified HumanActorProof is required before Client Handover",
-            )
-            .with_status(403),
-        );
-    }
-
-    let support_channel = std::env::var("AIFINA_SUPPORT_CHANNEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
-
-    // Rollback kill-switch blocks starting NEW handovers while preserving receipt/support checks.
-    if std::env::var("AIFINA_HANDOVER_PAUSED").is_ok_and(|v| v == "1" || v == "true") {
-        let (st, val) = unavailable_response(
-            "aifina.partner.handover_paused",
-            "handover_paused",
-            support_channel.as_deref(),
-            "new partner handovers are temporarily paused; inspect existing receipts or support",
-        );
-        return json_problem(st, &val);
-    }
-
-    // Validate explicit personal confirmation (ignoring any client `isVerifiedEio` flag).
-    let confirmation = match validate_confirmation_and_binding(&body, None) {
+    let flags = HandoverRuntimeFlags::from_env();
+    let cp = state
+        .partner_handover_repo
+        .as_deref()
+        .map(|r| r as &dyn HandoverControlPlane);
+    let epoch_lookup = state
+        .partner_epoch_repo
+        .as_deref()
+        .map(|r| r as &dyn EngagementEpochLookup);
+    let confirmation = match run_pre_dispatch_checks(
+        &state,
+        &pctx,
+        &client_org_id,
+        &body,
+        cp,
+        epoch_lookup,
+        &flags,
+    )
+    .await
+    {
         Ok(c) => c,
-        Err(prob) => return jcs_problem_response(&prob),
+        Err(resp) => return resp,
     };
 
     let Some(ref handover_repo) = state.partner_handover_repo else {
         let (st, val) = unavailable_response(
             "aifina.partner.service_unavailable",
             "handover_repository",
-            support_channel.as_deref(),
+            flags.support_channel.as_deref(),
             "partner handover repository not configured",
         );
         return json_problem(st, &val);
@@ -292,7 +315,7 @@ async fn handle_client_handover(
         let (st, val) = unavailable_response(
             "aifina.partner.service_unavailable",
             "axlic_issuer",
-            support_channel.as_deref(),
+            flags.support_channel.as_deref(),
             "AxlicIssuerService not configured for handover",
         );
         return json_problem(st, &val);
@@ -301,61 +324,11 @@ async fn handle_client_handover(
         let (st, val) = unavailable_response(
             "aifina.partner.service_unavailable",
             "entitlement_snapshot",
-            support_channel.as_deref(),
+            flags.support_channel.as_deref(),
             "handover Tariffler snapshot provider not configured",
         );
         return json_problem(st, &val);
     };
-
-    // Server-authoritative Control Plane verification of `cp_tenant_account.owner_identity_id`
-    // AND `cp_org_eio_verification.egrul_verified = TRUE` BEFORE dispatching to `CommandBus`.
-    match handover_repo
-        .verify_owner_and_eio(&client_org_id, pctx.tenant_ctx.actor_id.as_str())
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => {
-            return jcs_problem_response(
-                &PartnerError::HandoverRejected(
-                    "caller is not the authoritative Control Plane org owner with EGRUL-verified EIO"
-                        .to_owned(),
-                )
-                .to_problem_details(),
-            );
-        }
-        Err(e) => return jcs_problem_response(&e.to_problem_details()),
-    }
-
-    // Live engagement-epoch drift check BEFORE CommandBus dispatch when caller pins an epoch.
-    if let (Some(expected_epoch), Some(epoch_repo)) = (
-        confirmation.expected_engagement_epoch,
-        state.partner_epoch_repo.as_ref(),
-    ) {
-        match epoch_repo.live_max_engagement_epoch(&client_org_id).await {
-            Ok(Some(actual_epoch)) if actual_epoch != expected_epoch => {
-                return jcs_problem_response(
-                    &ProblemDetails::from_code(
-                        "aifina.partner.handover_binding_stale",
-                        format!(
-                            "engagement epoch changed from {expected_epoch} to {actual_epoch}; review again"
-                        ),
-                    )
-                    .with_status(409),
-                );
-            }
-            Ok(None) => {
-                return jcs_problem_response(
-                    &ProblemDetails::from_code(
-                        "aifina.partner.handover_binding_stale",
-                        "no active partner engagement found for confirmation; review again",
-                    )
-                    .with_status(409),
-                );
-            }
-            Ok(Some(_)) => {}
-            Err(e) => return jcs_problem_response(&e.to_problem_details()),
-        }
-    }
 
     let idemp_key = crate::idempotency::key_or_receipt(&headers);
 
@@ -414,4 +387,195 @@ async fn handle_client_handover(
             json_problem(st, &val)
         }
     }
+}
+
+pub(crate) async fn run_pre_dispatch_checks(
+    state: &ApiState,
+    pctx: &PipelineRequestContext,
+    client_org_id: &str,
+    body: &Bytes,
+    cp: Option<&dyn HandoverControlPlane>,
+    epoch_lookup: Option<&dyn EngagementEpochLookup>,
+    flags: &HandoverRuntimeFlags,
+) -> Result<HandoverConfirmationInput, Response<Body>> {
+    if pctx.tenant_ctx.actor_kind != ActorKind::Human {
+        return Err(jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "AI/service actors cannot execute Client Handover",
+            )
+            .with_status(403),
+        ));
+    }
+
+    // Strict tenant boundary: caller may ONLY hand over their own authenticated organization.
+    if client_org_id != pctx.tenant_ctx.org_id.as_str() {
+        return Err(jcs_problem_response(
+            &PartnerError::HandoverRejected(format!(
+                "cross-tenant handover forbidden: path org `{client_org_id}` != authenticated org `{}`",
+                pctx.tenant_ctx.org_id
+            ))
+            .to_problem_details(),
+        ));
+    }
+
+    // Outsourcer partner staff may NEVER initiate a client handover.
+    if pctx.partner_context.is_some() || pctx.partner_binding.is_some() {
+        return Err(jcs_problem_response(
+            &PartnerError::HandoverRejected(
+                "partner staff sessions cannot initiate Client Handover; client Owner/CEO required"
+                    .to_owned(),
+            )
+            .to_problem_details(),
+        ));
+    }
+
+    let is_owner_or_ceo = matches!(
+        pctx.tenant_ctx.active_role_id.as_str(),
+        "owner" | "builtin.owner" | "OWNER" | "CEO" | "OWNER_CEO"
+    );
+    if !is_owner_or_ceo {
+        return Err(jcs_problem_response(
+            &PartnerError::HandoverRejected(
+                "only verified Client Owner / CEO persona may initiate Client Handover".to_owned(),
+            )
+            .to_problem_details(),
+        ));
+    }
+
+    if pctx.human_actor_proof.is_none() {
+        return Err(jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.human_confirmation_required",
+                "verified HumanActorProof is required before Client Handover",
+            )
+            .with_status(403),
+        ));
+    }
+
+    let support = flags.support_channel.as_deref();
+
+    // Rollback kill-switch blocks starting NEW handovers while preserving receipt/support checks.
+    if flags.paused {
+        let (st, val) = unavailable_response(
+            "aifina.partner.handover_paused",
+            "handover_paused",
+            support,
+            "new partner handovers are temporarily paused; inspect existing receipts or support",
+        );
+        return Err(json_problem(st, &val));
+    }
+
+    // First-pass validation of explicit personal confirmation (ignoring any client `isVerifiedEio`).
+    let confirmation =
+        validate_confirmation_and_binding(body, None).map_err(|p| jcs_problem_response(&p))?;
+
+    let Some(handover_cp) = cp else {
+        let (st, val) = unavailable_response(
+            "aifina.partner.service_unavailable",
+            "handover_repository",
+            support,
+            "partner handover repository not configured",
+        );
+        return Err(json_problem(st, &val));
+    };
+    if state.axlic_issuer.is_none() {
+        let (st, val) = unavailable_response(
+            "aifina.partner.service_unavailable",
+            "axlic_issuer",
+            support,
+            "AxlicIssuerService not configured for handover",
+        );
+        return Err(json_problem(st, &val));
+    }
+    if state.partner_handover_snapshot_provider.is_none() {
+        let (st, val) = unavailable_response(
+            "aifina.partner.service_unavailable",
+            "entitlement_snapshot",
+            support,
+            "handover Tariffler snapshot provider not configured",
+        );
+        return Err(json_problem(st, &val));
+    }
+
+    // Server-authoritative Control Plane verification of `cp_tenant_account.owner_identity_id`
+    // AND `cp_org_eio_verification.egrul_verified = TRUE` BEFORE dispatching to `CommandBus`.
+    match handover_cp
+        .verify_owner_and_eio(client_org_id, pctx.tenant_ctx.actor_id.as_str())
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(jcs_problem_response(
+                &PartnerError::HandoverRejected(
+                    "caller is not the authoritative Control Plane org owner with EGRUL-verified EIO"
+                        .to_owned(),
+                )
+                .to_problem_details(),
+            ));
+        }
+        Err(e) => return Err(jcs_problem_response(&e.to_problem_details())),
+    }
+
+    // Live active engagement binding check (partner firm, grant id, engagement epoch) BEFORE dispatch.
+    let active_binding = handover_cp
+        .active_engagement_binding(client_org_id)
+        .await
+        .map_err(|e| jcs_problem_response(&e.to_problem_details()))?;
+    let has_binding_pin = confirmation.expected_partner_firm_id.is_some()
+        || confirmation.expected_grant_id.is_some()
+        || confirmation.expected_engagement_epoch.is_some();
+    let confirmation = match active_binding.as_ref() {
+        Some(active) => validate_confirmation_and_binding(body, Some(active))
+            .map_err(|p| jcs_problem_response(&p))?,
+        None if has_binding_pin => {
+            return Err(jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.partner.handover_binding_stale",
+                    "no active partner engagement found for confirmation; review again",
+                )
+                .with_status(409),
+            ));
+        }
+        None => confirmation,
+    };
+
+    // Fail-closed live max engagement-epoch check BEFORE CommandBus dispatch when caller pins an epoch.
+    if let Some(expected_epoch) = confirmation.expected_engagement_epoch {
+        let Some(epoch_repo) = epoch_lookup else {
+            let (st, val) = unavailable_response(
+                "aifina.partner.service_unavailable",
+                "engagement_epoch_repository",
+                support,
+                "partner engagement epoch repository not configured",
+            );
+            return Err(json_problem(st, &val));
+        };
+        match epoch_repo.live_max_engagement_epoch(client_org_id).await {
+            Ok(Some(actual_epoch)) if actual_epoch != expected_epoch => {
+                return Err(jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.partner.handover_binding_stale",
+                        format!(
+                            "engagement epoch changed from {expected_epoch} to {actual_epoch}; review again"
+                        ),
+                    )
+                    .with_status(409),
+                ));
+            }
+            Ok(None) => {
+                return Err(jcs_problem_response(
+                    &ProblemDetails::from_code(
+                        "aifina.partner.handover_binding_stale",
+                        "no active partner engagement found for confirmation; review again",
+                    )
+                    .with_status(409),
+                ));
+            }
+            Ok(Some(_)) => {}
+            Err(e) => return Err(jcs_problem_response(&e.to_problem_details())),
+        }
+    }
+
+    Ok(confirmation)
 }
