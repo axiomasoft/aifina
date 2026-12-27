@@ -178,6 +178,7 @@ export const AfPaymentOrderHandoffPanel = defineComponent({
           ref={panelRootRef}
           class="af-payment-order-handoff-panel"
           data-af-handoff-panel
+          data-af-screen-id="aifina.bank_treasury_operator.payment_drafts"
           data-af-handoff-org={st.orgId}
           data-af-handoff-layout={props.narrow ? 'narrow' : 'wide'}
           aria-label="Казначейство → Рассмотреть заявку"
@@ -290,7 +291,17 @@ export const AfPaymentOrderHandoffPanel = defineComponent({
                 <nav aria-label="Список поручений" data-af-handoff-list>
                   <h3>Поручения</h3>
                   {st.orders.length === 0 ? (
-                    <p data-af-handoff-empty>Нет доступных поручений для передачи.</p>
+                    <div data-af-handoff-empty>
+                      <p>Нет доступных поручений для передачи.</p>
+                      <button
+                        type="button"
+                        data-af-handoff-select-basis
+                        data-af-action-id="new_payment"
+                        onClick={props.onRetryLoad}
+                      >
+                        Выбрать основание
+                      </button>
+                    </div>
                   ) : (
                     <ul>
                       {st.orders.map((item, idx) => (
@@ -299,6 +310,7 @@ export const AfPaymentOrderHandoffPanel = defineComponent({
                             ref={el => setRowRef(item.orderId, el)}
                             type="button"
                             data-af-handoff-row={item.orderId}
+                            data-af-action-id="new_payment"
                             aria-current={order?.orderId === item.orderId ? 'true' : undefined}
                             onClick={() => props.onSelectOrder(item.orderId)}
                             onKeydown={e => handleListKeydown(e, idx)}
