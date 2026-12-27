@@ -132,8 +132,8 @@ async fn catalog(pool: &PgPool, c: &TenantCtx, peers: &[&TenantCtx]) -> Check {
             rows.len(),
             match table {
                 "bnk_statement_tx" => 4,
-                // 1 DRAFT + 2 STATEMENT polls + 3 statement lineage records (hold/unmatched/external-42).
-                "bnk_sync_job" => 6,
+                // 1 DRAFT + 2 STATEMENT polls (statement lineage lives in bnk_statement_tx_source).
+                "bnk_sync_job" => 3,
                 _ => 1,
             }
         );
