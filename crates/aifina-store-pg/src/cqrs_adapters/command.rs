@@ -50,7 +50,10 @@ impl TxCommand {
         {
             return Ok(());
         }
-        crate::licensing::seat_lease_repo::verify_write_admission(tx, &self.ctx).await
+        crate::licensing::seat_lease_repo::verify_write_admission(tx, &self.ctx).await?;
+        crate::adapters::finbridge::verify_tx_owner(tx, &self.ctx, &self.key)
+            .await
+            .map_err(PgStoreError::Metadata)
     }
 }
 

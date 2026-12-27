@@ -360,6 +360,24 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
+    /// Acquire the transaction-scoped subscription lock and verify that the
+    /// caller's bound owner/generation matches the active persisted lease.
+    /// Transactional `CommandBus` adapters invoke this before returning any
+    /// cached idempotency receipt or applying a FinBridge mutation, serializing
+    /// progress writes with concurrent owner handover across connections.
+    pub async fn verify_tx_owner(&mut self, ctx: &TenantCtx, key: &str) -> Result<()> {
+        if !service::mutation(key) || key == service::OWNER_CONTROL {
+            return Ok(());
+        }
+        let source = service::current(ctx, key)?;
+        self.lock_binding(&source).await?;
+        let stream = self.existing_stream(&source).await?;
+        if let Some(id) = &stream {
+            self.db.lock(self.scope.org_id.as_str(), id).await?;
+        }
+        self.verify_active_owner(stream.as_deref(), &source).await
+    }
+
     pub(super) async fn owner_control(
         &mut self,
         source: &Service,
