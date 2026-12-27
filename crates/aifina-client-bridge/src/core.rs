@@ -371,8 +371,25 @@ mod migration_ingest;
 #[cfg(test)]
 mod onec_import;
 
+/// Summary of a local SQLite outbox resume pass (distinct from inbound [`AifinaLocalCore::poll_tks`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TksLocalResumeReport {
+    /// Whether an outbound operator gateway was attached.
+    pub outbound_enabled: bool,
+    /// Number of keyset pages fetched from `ru.tks.outbox.page`.
+    pub pages_read: usize,
+    /// Unique queued/historical rows inspected across all pages.
+    pub items_inspected: usize,
+    /// Number of `QUEUED`/`SENT` rows handed to `deliver`.
+    pub attempted_count: usize,
+    /// Number of items that failed delivery and remain pending for reconciliation.
+    pub pending_count: usize,
+    /// Whether the final page tail was reached cleanly.
+    pub complete: bool,
+}
+
 impl crate::api::AifinaLocalCore {
-    /// Rust host only. Operator trust roots and egress come from the native composition root.
+    /// Rust host only. Inbound polling only — never sends queued outbound declarations.
     pub async fn poll_tks(
         &self,
         operators: &aifina_store_sqlite::engines::tks::delivery::Operators,
@@ -386,6 +403,123 @@ impl crate::api::AifinaLocalCore {
             .poll(&ctx, self.engine.command_bus.as_ref(), &reads, egress, None)
             .await
             .map_err(problem_from_core)
+    }
+
+    /// Rust host only. Drains all pages of `ru.tks.outbox.page` under the active local writer
+    /// fence. When `operators` is `None`, returns `aifina.tks.operator_unconfigured` with zero
+    /// outbound calls so callers can guide the user to operator settings without losing the queue.
+    pub async fn resume_tks_outbox(
+        &self,
+        operators: Option<&aifina_store_sqlite::engines::tks::delivery::Operators>,
+        egress: &dyn aifina_ports::EgressPort,
+        custody: &dyn aifina_ports::FileCustodyPort,
+        page_size: u32,
+        now_ms: i64,
+    ) -> Result<TksLocalResumeReport, ProblemDetailsDto> {
+        let Some(operators) = operators else {
+            return Err(problem_from_core(
+                aifina_core::ProblemDetails::from_code(
+                    "aifina.tks.operator_unconfigured",
+                    "operator gateway is not configured; open Settings -> TKS Operator to enable outbound delivery",
+                )
+                .with_status(503),
+            ));
+        };
+        let ctx = self
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+        let reads = crate::adapters::NativeSemanticQuery(self.engine.host.clone());
+        let store = aifina_store_sqlite::adapters::ru_tks::SqliteDeliveryStore(
+            self.engine.host.as_ref(),
+            self.engine.authority.as_ref(),
+        );
+        let mut after_id: Option<String> = None;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pages_read = 0usize;
+        let mut items_inspected = 0usize;
+        let mut attempted_count = 0usize;
+        let mut pending_count = 0usize;
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Page {
+            items: Vec<Row>,
+            next_cursor: Option<String>,
+            has_more: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Row {
+            id: aifina_core::TaxId,
+            state: String,
+        }
+
+        loop {
+            let mut filters = serde_json::json!({ "limit": page_size });
+            if let Some(cur) = &after_id {
+                filters["afterId"] = serde_json::Value::String(cur.clone());
+            }
+            let res = aifina_ports::SemanticQuery::execute(
+                &reads,
+                &ctx,
+                aifina_ports::QueryRequest {
+                    view_key: "ru.tks.outbox.page".into(),
+                    filters,
+                    limit: page_size,
+                    cursor: after_id.clone(),
+                },
+            )
+            .await
+            .map_err(problem_from_core)?;
+            let page: Page = serde_json::from_value(res.data).map_err(|_| {
+                problem_from_core(aifina_core::ProblemDetails::from_code(
+                    "aifina.tks.store",
+                    "invalid outbox page projection",
+                ))
+            })?;
+            pages_read += 1;
+
+            for row in page.items {
+                if !seen.insert(row.id.clone()) {
+                    continue;
+                }
+                items_inspected += 1;
+                if matches!(row.state.as_str(), "QUEUED" | "SENT") {
+                    attempted_count += 1;
+                    if aifina_store_sqlite::engines::tks::delivery::deliver(
+                        &store, &ctx, &row.id, operators, egress, custody, now_ms,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        pending_count += 1;
+                    }
+                }
+            }
+
+            if !page.has_more {
+                return Ok(TksLocalResumeReport {
+                    outbound_enabled: true,
+                    pages_read,
+                    items_inspected,
+                    attempted_count,
+                    pending_count,
+                    complete: true,
+                });
+            }
+            let Some(next) = page.next_cursor else {
+                return Err(problem_from_core(aifina_core::ProblemDetails::from_code(
+                    "aifina.tks.incomplete_page",
+                    "outbox reported hasMore without nextCursor",
+                )));
+            };
+            if after_id.as_deref() == Some(next.as_str()) || next.trim().is_empty() {
+                return Err(problem_from_core(aifina_core::ProblemDetails::from_code(
+                    "aifina.tks.cursor_stalled",
+                    "outbox pagination cursor did not advance",
+                )));
+            }
+            after_id = Some(next);
+        }
     }
 }
 
