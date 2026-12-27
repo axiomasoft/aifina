@@ -92,6 +92,7 @@ describe('B34b AfPersonaShell «Выписки» menu integration (B34B-01, B34B
     let failNextLookup = false;
     let dropNextAccept = true;
     let acceptCalls = 0;
+    let readReceiptCalls = 0;
     let committedIntentKey = '';
     const accounts: BankAccountOption[] = [
       {
@@ -221,11 +222,13 @@ describe('B34b AfPersonaShell «Выписки» menu integration (B34B-01, B34B
           );
         }
         if (committedIntentKey && intentKey === committedIntentKey) {
-          return { ...previewFor(intentKey), state: 'ACCEPTED' };
+          // Live accept.rs saves receipt separately and does NOT mutate stage/poll state from PARSED/REVIEWED.
+          return { ...previewFor(intentKey), state: 'PARSED' };
         }
         return previewFor(intentKey);
       },
       async readReceipt(intentKey) {
+        readReceiptCalls++;
         return committedIntentKey === intentKey ? receiptFor(intentKey) : null;
       },
       async readUnprocessed(intentKey) {
@@ -309,11 +312,15 @@ describe('B34b AfPersonaShell «Выписки» menu integration (B34B-01, B34B
       await flush();
       expect(host.querySelector('[data-af-bank-pending-banner]')).toBeTruthy();
 
-      // Network restores -> recover via intentKey -> receipt + unprocessed report.
+      // Network restores -> recover via intentKey -> by-intent returns PARSED (live Rust shape),
+      // recoverByIntent MUST still call readReceipt and open receipt without duplicate accept!
       failNextLookup = false;
+      const receiptCallsBeforeRecover = readReceiptCalls;
       host.querySelector<HTMLButtonElement>('[data-af-bank-recover-intent]')!.click();
       await flush();
       const recoverySeconds = Number(((performance.now() - recoveryStart) / 1000).toFixed(4));
+      expect(readReceiptCalls).toBeGreaterThan(receiptCallsBeforeRecover);
+      expect(host.querySelector('[data-af-bank-pending-banner]')).toBeNull();
       expect(host.querySelector('[data-af-bank-receipt-summary]')?.textContent).toContain('Добавлено: 2');
       expect(host.querySelector('[data-af-bank-doc-link="tx_r"]')?.textContent).toContain('doc_r_rent');
       expect(acceptCalls).toBe(1); // Recovered by read-only lookup, ZERO duplicate accept!
@@ -376,6 +383,200 @@ describe('B34b AfPersonaShell «Выписки» menu integration (B34B-01, B34B
       await flush();
       expect(host.querySelector('[data-af-bank-receipt]')).toBeNull();
       expect(window.location.search).not.toContain(`intentKey=${committedIntentKey}`);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('B34B-FIX-02 & B34B-FIX-03: handles {data:null} without fake QUEUED and completes live requestSync without account20 in connections through AfPersonaShell', async () => {
+    const orgIdRef = ref('org_alpha');
+    let syncCalls = 0;
+    let lastSyncAccount20 = '';
+    let pollPhase: 'missing' | 'rejected' | 'parsed' = 'missing';
+
+    const bankClient: BankStatementImportClient = {
+      async capabilities(): Promise<BankImportCapabilities> {
+        return {
+          contractVersion: '2',
+          announcedVersions: ['2'],
+          lastConfirmedVersion: '2',
+          bankWorkerAvailable: true,
+          fallbackToLegacy: false,
+        };
+      },
+      async listConnections(): Promise<readonly BankAccountOption[]> {
+        // Live GET /api/v1/bank/connections returns only { id, provider } -> empty accountId/account20.
+        return [
+          {
+            connectionId: 'pay_conn_1',
+            provider: 'tochka',
+            accountId: '',
+            account20: '',
+            currency: RUB,
+          },
+        ];
+      },
+      async stageFile() {
+        throw await HttpProblem.from(
+          new Response(JSON.stringify({ code: 'aifina.transport.timeout', detail: 'Dropped before commit' }), {
+            status: 504,
+            headers: { 'content-type': 'application/json', 'x-request-id': 'req-precommit-504' },
+          }),
+        );
+      },
+      async requestSync(payload) {
+        syncCalls++;
+        lastSyncAccount20 = payload.account20;
+        return { status: 'QUEUED', intentKey: payload.intentKey };
+      },
+      async acceptSelection() {
+        throw new Error('unexpected accept');
+      },
+      async lookupByIntent(intentKey) {
+        if (pollPhase === 'missing') {
+          return null;
+        }
+        if (pollPhase === 'rejected') {
+          return {
+            contractVersion: '2',
+            attemptId: 'att_sync_z111',
+            intentKey,
+            previewVersion: 0,
+            state: 'REJECTED',
+            sourceKind: 'API_POLL',
+            stageStatus: 'STALE_CONNECTION_PERIOD_MISMATCH',
+            connectionId: 'pay_conn_1',
+            period: { start: '2026-12-21', end: '2026-12-21' },
+            accounts: [],
+            legacyFallbackUsed: false,
+          };
+        }
+        return {
+          contractVersion: '2',
+          attemptId: 'att_sync_z111',
+          intentKey,
+          previewVersion: 1,
+          state: 'PARSED',
+          sourceKind: 'API_POLL',
+          stageStatus: 'PARSED_AWAITING_REVIEW',
+          connectionId: 'pay_conn_1',
+          sourceSha256: SHA,
+          period: { start: '2026-12-21', end: '2026-12-21' },
+          legacyFallbackUsed: false,
+          accounts: [
+            {
+              accountId: 'acc_s',
+              account20: '40702810400000000001',
+              unknownAccount: false,
+              coverage: 'COMPLETE',
+              totalsByCurrency: {
+                RUB: {
+                  newInflow: rub('0'),
+                  newOutflow: rub('7000000'),
+                  duplicateInflow: rub('0'),
+                  duplicateOutflow: rub('0'),
+                },
+              },
+              items: [
+                {
+                  lineIndex: 0,
+                  disposition: 'NEW',
+                  selected: false,
+                  amount: rub('7000000'),
+                },
+              ],
+            },
+          ],
+        };
+      },
+      async readReceipt() {
+        return null;
+      },
+      async readUnprocessed(intentKey) {
+        return { intentKey, previewVersion: 1, items: [], coverageOpen: false };
+      },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp({
+      render: () =>
+        h(AfPersonaShell, {
+          api: makeTransport(orgIdRef),
+          orgId: orgIdRef.value,
+          bankImportClient: bankClient,
+        }),
+    });
+    app.mount(host);
+    await flush();
+
+    try {
+      host.querySelector<HTMLButtonElement>('[data-af-section="statements"]')!.click();
+      await flush();
+
+      // Select live connection without account20.
+      const sel = host.querySelector<HTMLSelectElement>('[data-af-bank-account-select]')!;
+      sel.value = 'pay_conn_1';
+      sel.dispatchEvent(new Event('change'));
+      await flush();
+
+      // B34B-FIX-02: drop before commit -> recoverByIntent gets null -> MUST NOT fabricate QUEUED.
+      const input = host.querySelector<HTMLInputElement>('[data-af-bank-file-input]')!;
+      Object.defineProperty(input, 'files', { value: [makeFile()], configurable: true });
+      input.dispatchEvent(new Event('change'));
+      await flush();
+      expect(host.querySelector('[data-af-bank-pending-banner]')).toBeTruthy();
+
+      host.querySelector<HTMLButtonElement>('[data-af-bank-recover-intent]')!.click();
+      await flush();
+      expect(host.querySelector('[data-af-bank-pending-banner]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-queued]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-error]')?.getAttribute('data-af-bank-error-code')).toBe('ATTEMPT_NOT_FOUND');
+
+      // B34B-FIX-03: manual 20-digit account20 validation & requestSync flow.
+      const accInput = host.querySelector<HTMLInputElement>('[data-af-bank-account20-input]')!;
+      expect(accInput).toBeTruthy();
+
+      // Empty account20 rejected without calling requestSync.
+      host.querySelector<HTMLButtonElement>('[data-af-bank-request-sync]')!.click();
+      await flush();
+      expect(syncCalls).toBe(0);
+      expect(host.querySelector('[data-af-bank-error]')?.getAttribute('data-af-bank-error-code')).toBe('MISSING_ACCOUNT_20');
+
+      // Short/invalid account20 rejected without calling requestSync.
+      accInput.value = '40702';
+      accInput.dispatchEvent(new Event('input'));
+      await flush();
+      host.querySelector<HTMLButtonElement>('[data-af-bank-request-sync]')!.click();
+      await flush();
+      expect(syncCalls).toBe(0);
+      expect(host.querySelector('[data-af-bank-error]')?.getAttribute('data-af-bank-error-code')).toBe('INVALID_ACCOUNT_20');
+
+      // Valid 20-digit account20 succeeds -> QUEUED (not movement) and account20 NEVER enters URL.
+      accInput.value = '40702810400000000001';
+      accInput.dispatchEvent(new Event('input'));
+      await flush();
+      host.querySelector<HTMLButtonElement>('[data-af-bank-request-sync]')!.click();
+      await flush();
+      expect(syncCalls).toBe(1);
+      expect(lastSyncAccount20).toBe('40702810400000000001');
+      expect(host.querySelector('[data-af-bank-queued]')?.textContent).toContain('не движение');
+      expect(window.location.search).not.toMatch(/account20|40702810400000000001/);
+
+      // Z111: stale connection / wrong period rejected without movement or receipt.
+      pollPhase = 'rejected';
+      host.querySelector<HTMLButtonElement>('[data-af-bank-check-status]')!.click();
+      await flush();
+      expect(host.querySelector('[data-af-bank-attempt-rejected]')?.textContent).toContain('STALE_CONNECTION_PERIOD_MISMATCH');
+      expect(host.querySelector('[data-af-bank-receipt]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-preview]')).toBeNull();
+
+      // Z111: valid PARSED batch transitions to preview with version.
+      pollPhase = 'parsed';
+      host.querySelector<HTMLButtonElement>('[data-af-bank-check-status]')!.click();
+      await flush();
+      expect(host.querySelector('[data-af-bank-attempt-rejected]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-preview]')?.getAttribute('data-af-bank-preview-version')).toBe('1');
     } finally {
       app.unmount();
     }

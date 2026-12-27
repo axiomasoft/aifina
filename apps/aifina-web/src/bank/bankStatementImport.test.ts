@@ -6,6 +6,7 @@ import {
   buildAcceptSelectionPayload,
   createBankImportSessionStore,
   httpBankStatementImportClient,
+  parseImportAttempt,
   readBankImportRoute,
   writeBankImportRoute,
   type AcceptanceReceiptView,
@@ -636,8 +637,8 @@ describe('B34b Vue interactive bank statement import (Z108, Z109, Z110, Z111, Z1
 
     // Z111 rejected stale connection / wrong period reply with zero movements.
     const z111 = await httpBankStatementImportClient.lookupByIntent('ik_sync_z111');
-    expect(z111.state).toBe('REJECTED');
-    expect(z111.stageStatus).toBe('STALE_CONNECTION_PERIOD_MISMATCH');
+    expect(z111?.state).toBe('REJECTED');
+    expect(z111?.stageStatus).toBe('STALE_CONNECTION_PERIOD_MISMATCH');
 
     // Z119 stale preview (409) and payload mismatch (422).
     await expect(
@@ -679,5 +680,39 @@ describe('B34b Vue interactive bank statement import (Z108, Z109, Z110, Z111, Z1
         'ik_z119_mismatch',
       ),
     ).rejects.toMatchObject({ status: 422, code: 'aifina.idempotency.fingerprint_mismatch' } satisfies Partial<HttpProblem>);
+  });
+
+  it('B34B-FIX-02: parseImportAttempt and lookupByIntent return null on {data:null} or empty payloads instead of fabricating QUEUED', async () => {
+    expect(parseImportAttempt(null)).toBeNull();
+    expect(parseImportAttempt({ data: null })).toBeNull();
+    expect(parseImportAttempt({ data: {} })).toBeNull();
+    expect(parseImportAttempt({ data: { attemptId: 'att_no_state' } })).toBeNull();
+
+    // Real live API_POLL QUEUED row from intent.rs still parses cleanly.
+    const liveQueued = parseImportAttempt({
+      data: {
+        aggregateId: 'job_sync_1',
+        connectionId: 'pay_conn_1',
+        jobKind: 'STATEMENT',
+        status: 'QUEUED',
+        intentKey: 'ik_live_q',
+        mode: 'REVIEW_ONLY',
+      },
+    });
+    expect(liveQueued).not.toBeNull();
+    expect(liveQueued?.state).toBe('QUEUED');
+    expect(liveQueued?.attemptId).toBe('job_sync_1');
+    expect(liveQueued?.intentKey).toBe('ik_live_q');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/by-intent/ik_missing')) {
+        return jsonResp({ data: null }, 200);
+      }
+      return jsonResp({ data: null }, 404);
+    });
+
+    const missing = await httpBankStatementImportClient.lookupByIntent('ik_missing');
+    expect(missing).toBeNull();
   });
 });

@@ -68,6 +68,7 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
   const session = reactive(createBankImportSessionStore(ctx.getRole() || 'bank_treasury_operator'));
   const accounts = shallowRef<readonly BankAccountOption[]>([]);
   const selectedAccountId = ref('');
+  const manualAccount20 = ref('');
   const missingAccountNotice = ref('');
   const attempt = shallowRef<ImportAttemptView | null>(null);
   const receipt = shallowRef<AcceptanceReceiptView | null>(null);
@@ -232,9 +233,18 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
 
   function selectAccount(accountId: string) {
     selectedAccountId.value = accountId;
+    manualAccount20.value = '';
     session.activeAccountId = accountId;
     missingAccountNotice.value = '';
     writeBankImportRoute({ accountId, view: 'accounts' }, 'replace');
+  }
+
+  function setManualAccount20(value: string) {
+    manualAccount20.value = value.replace(/\D+/g, '').slice(0, 20);
+    if (errorCode.value === 'MISSING_ACCOUNT_20' || errorCode.value === 'INVALID_ACCOUNT_20') {
+      errorCode.value = '';
+      errorMessage.value = '';
+    }
   }
 
   async function stagePickedFile(file: File) {
@@ -304,9 +314,15 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
       errorMessage.value = 'Выберите счёт перед запросом у банка.';
       return;
     }
-    if (!acc.account20) {
+    const targetAccount20 = (acc.account20 || manualAccount20.value).trim();
+    if (!targetAccount20) {
       errorCode.value = 'MISSING_ACCOUNT_20';
-      errorMessage.value = 'У подключения отсутствует номер счёта (account20) для запроса у банка.';
+      errorMessage.value = 'Введите 20-значный номер счёта (account20) для запроса у банка.';
+      return;
+    }
+    if (!/^\d{20}$/.test(targetAccount20)) {
+      errorCode.value = 'INVALID_ACCOUNT_20';
+      errorMessage.value = 'Номер счёта (account20) должен содержать ровно 20 цифр.';
       return;
     }
     const mySeq = ++reqSeq;
@@ -323,7 +339,7 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
       const queued = await client.requestSync(
         {
           connectionId: acc.connectionId,
-          account20: acc.account20,
+          account20: targetAccount20,
           period,
           intentKey,
         },
@@ -430,31 +446,69 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
     errorCode.value = '';
     if (opts.internalSeq === undefined) busy.value = true;
 
-    try {
-      const client = ctx.getClient() ?? httpBankStatementImportClient;
-      const found = await client.lookupByIntent(cleanKey, reqOpts(opts.signal));
-      if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
+    const applyReceipt = (rec: AcceptanceReceiptView, cleanKey: string, startedAt: number) => {
+      receipt.value = rec;
+      if (rec.lastConfirmedVersion > 0) {
+        session.lastConfirmedVersion = String(rec.lastConfirmedVersion);
+      }
+      attempt.value = null;
       session.activeIntentKey = cleanKey;
       session.pendingUnknownOutcome = false;
       session.pendingErrorCode = '';
       session.pendingSupportRef = '';
+      writeBankImportRoute({ intentKey: cleanKey, view: 'receipt' }, 'replace');
+      lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - startedAt));
+    };
 
-      if (opts.viewHint === 'receipt' || found.state === 'ACCEPTED') {
-        const rec = await client.readReceipt(cleanKey, reqOpts(opts.signal));
-        if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
-        if (rec) {
-          receipt.value = rec;
-          if (rec.lastConfirmedVersion > 0) {
-            session.lastConfirmedVersion = String(rec.lastConfirmedVersion);
-          }
-          attempt.value = null;
-          writeBankImportRoute({ intentKey: cleanKey, view: 'receipt' }, 'replace');
-        } else {
-          attempt.value = found;
+    const readReceiptIfPresent = async (
+      client: BankStatementImportClient,
+      cleanKey: string,
+      signal?: AbortSignal,
+    ): Promise<AcceptanceReceiptView | null> => {
+      try {
+        return await client.readReceipt(cleanKey, reqOpts(signal));
+      } catch (recErr) {
+        if (recErr instanceof HttpProblem && recErr.status === 404) {
+          return null;
         }
-      } else {
+        throw recErr;
+      }
+    };
+
+    try {
+      const client = ctx.getClient() ?? httpBankStatementImportClient;
+      const found = await client.lookupByIntent(cleanKey, reqOpts(opts.signal));
+      if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
+
+      // Always check receipt before clearing pendingUnknownOutcome or showing preview:
+      // live accept.rs writes accept:<intentKey> without changing stage/poll state from PARSED/REVIEWED.
+      const rec = await readReceiptIfPresent(client, cleanKey, opts.signal);
+      if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
+
+      if (rec) {
+        applyReceipt(rec, cleanKey, started);
+      } else if (found) {
+        session.activeIntentKey = cleanKey;
+        session.pendingUnknownOutcome = false;
+        session.pendingErrorCode = '';
+        session.pendingSupportRef = '';
         attempt.value = found;
+        receipt.value = null;
         writeBankImportRoute({ intentKey: cleanKey, view: 'preview' }, 'replace');
+        lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - started));
+      } else {
+        // Explicit absence: never fabricate QUEUED when server returned { data: null }.
+        session.activeIntentKey = cleanKey;
+        session.pendingUnknownOutcome = false;
+        session.pendingErrorCode = '';
+        session.pendingSupportRef = '';
+        attempt.value = null;
+        receipt.value = null;
+        errorCode.value = 'ATTEMPT_NOT_FOUND';
+        errorMessage.value = `Попытка ${cleanKey} не найдена на сервере (фиксация отсутствует).`;
+        writeBankImportRoute({ intentKey: '', view: 'accounts' }, 'replace');
+        lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - started));
+        return;
       }
 
       if (opts.viewHint === 'unprocessed') {
@@ -462,26 +516,29 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
         if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
         unprocessed.value = report;
       }
-      lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - started));
     } catch (err) {
       if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
       // Fallback read of receipt when by-intent fails with 404 on already-accepted attempt.
       if (err instanceof HttpProblem && err.status === 404) {
         try {
           const client = ctx.getClient() ?? httpBankStatementImportClient;
-          const rec = await client.readReceipt(cleanKey, reqOpts(opts.signal));
+          const rec = await readReceiptIfPresent(client, cleanKey, opts.signal);
           if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
           if (rec) {
-            receipt.value = rec;
-            if (rec.lastConfirmedVersion > 0) {
-              session.lastConfirmedVersion = String(rec.lastConfirmedVersion);
-            }
-            session.pendingUnknownOutcome = false;
-            session.pendingErrorCode = '';
-            session.pendingSupportRef = '';
-            lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - started));
+            applyReceipt(rec, cleanKey, started);
             return;
           }
+          session.activeIntentKey = cleanKey;
+          session.pendingUnknownOutcome = false;
+          session.pendingErrorCode = '';
+          session.pendingSupportRef = '';
+          attempt.value = null;
+          receipt.value = null;
+          errorCode.value = 'ATTEMPT_NOT_FOUND';
+          errorMessage.value = `Попытка ${cleanKey} не найдена на сервере (фиксация отсутствует).`;
+          writeBankImportRoute({ intentKey: '', view: 'accounts' }, 'replace');
+          lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - started));
+          return;
         } catch (recErr) {
           handleReadFailure(recErr);
           return;
@@ -557,6 +614,7 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
     if (clearOrgState) {
       accounts.value = [];
       selectedAccountId.value = '';
+      manualAccount20.value = '';
       allowNewSubmission.value = true;
       lastRecoveryMs.value = null;
       session.activeAccountId = '';
@@ -574,6 +632,7 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
     session,
     accounts,
     selectedAccountId,
+    manualAccount20,
     missingAccountNotice,
     attempt,
     receipt,
@@ -587,6 +646,7 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
     lastRecoveryMs,
     openSection,
     selectAccount,
+    setManualAccount20,
     stagePickedFile,
     requestSync,
     toggleLine,

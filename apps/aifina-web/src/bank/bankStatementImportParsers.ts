@@ -310,8 +310,9 @@ function parseAttemptRecord(
     rawBatches?: Record<string, unknown>[];
     lineErrors?: BankLineError[];
     fallbackIntentKey?: string;
+    parentStatus?: string;
   } = {},
-): ImportAttemptView {
+): ImportAttemptView | null {
   const periodRec = asRecord(rec['period']) ?? {};
   const rawAccounts = Array.isArray(rec['accounts']) ? rec['accounts'] : [];
   const rawBatches = meta.rawBatches ?? extractRawBatches(rec);
@@ -399,7 +400,13 @@ function parseAttemptRecord(
     (typeof rec['sourceSha256'] === 'string' && rec['sourceSha256']) ||
     meta.sourceSha256 ||
     null;
-  const rawState = String(rec['state'] ?? rec['status'] ?? 'QUEUED');
+  const rawState =
+    typeof rec['state'] === 'string' && rec['state'].trim()
+      ? rec['state'].trim()
+      : typeof rec['status'] === 'string' && rec['status'].trim()
+        ? rec['status'].trim()
+        : (meta.parentStatus ?? '').trim();
+  if (!rawState) return null;
   const state: AttemptState =
     rawState === 'DONE' && meta.stageStatus === 'PARSED_AWAITING_REVIEW'
       ? 'PARSED'
@@ -431,11 +438,25 @@ function parseAttemptRecord(
   };
 }
 
-/** Parses both direct `ImportAttemptView` (`stage-file`) and `by-intent` wrappers (`FILE_STAGE` / `API_POLL`). */
-export function parseImportAttempt(raw: unknown, fallbackIntentKey = ''): ImportAttemptView {
+/** Parses both direct `ImportAttemptView` (`stage-file`) and `by-intent` wrappers (`FILE_STAGE` / `API_POLL`). Returns `null` when absent/empty instead of fabricating `QUEUED`. */
+export function parseImportAttempt(raw: unknown, fallbackIntentKey = ''): ImportAttemptView | null {
   const unwrapped = unwrapEnvelope(raw);
-  const rec = asRecord(unwrapped) ?? {};
+  if (unwrapped === null || unwrapped === undefined) return null;
+  const rec = asRecord(unwrapped);
+  if (!rec) return null;
   const innerAttempt = asRecord(rec['attempt']);
+  const target = innerAttempt ?? rec;
+  const hasId =
+    (typeof target['attemptId'] === 'string' && target['attemptId'].trim().length > 0) ||
+    (typeof target['aggregateId'] === 'string' && target['aggregateId'].trim().length > 0) ||
+    (typeof rec['aggregateId'] === 'string' && rec['aggregateId'].trim().length > 0);
+  const rawStateVal = target['state'] ?? target['status'] ?? rec['status'];
+  const hasState = typeof rawStateVal === 'string' && rawStateVal.trim().length > 0;
+  if (!hasId && !hasState) return null;
+  const parentStatus =
+    typeof rec['status'] === 'string' && rec['status'].trim().length > 0
+      ? rec['status'].trim()
+      : undefined;
   const meta = {
     ...(typeof rec['connectionId'] === 'string' ? { connectionId: rec['connectionId'] } : {}),
     ...(typeof rec['sourceSha256'] === 'string'
@@ -449,6 +470,7 @@ export function parseImportAttempt(raw: unknown, fallbackIntentKey = ''): Import
     rawBatches: extractRawBatches(rec),
     lineErrors: parseLineErrors(rec['lineErrors']),
     fallbackIntentKey: typeof rec['intentKey'] === 'string' ? rec['intentKey'] : fallbackIntentKey,
+    ...(parentStatus ? { parentStatus } : {}),
   };
   if (innerAttempt) {
     return parseAttemptRecord(innerAttempt, meta);

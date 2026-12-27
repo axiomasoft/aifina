@@ -320,7 +320,7 @@ export interface BankStatementImportClient {
   lookupByIntent(
     intentKey: string,
     opts?: BankStatementRequestOptions,
-  ): Promise<ImportAttemptView>;
+  ): Promise<ImportAttemptView | null>;
   readReceipt(
     intentKey: string,
     opts?: BankStatementRequestOptions,
@@ -397,6 +397,9 @@ export const httpBankStatementImportClient: BankStatementImportClient = {
       ...(opts.orgId ? { orgId: opts.orgId } : {}),
     });
     const parsed = parseImportAttempt(raw, payload.intentKey);
+    if (!parsed) {
+      throw HttpProblem.unexpectedContentType(502, 'empty-stage-attempt');
+    }
     const needsHydration =
       !parsed.sourceSha256 ||
       !parsed.connectionId ||
@@ -405,13 +408,15 @@ export const httpBankStatementImportClient: BankStatementImportClient = {
       );
     if (needsHydration) {
       try {
-        return await this.lookupByIntent(payload.intentKey, opts);
+        const hydrated = await this.lookupByIntent(payload.intentKey, opts);
+        if (hydrated) return hydrated;
       } catch {
-        return {
-          ...parsed,
-          connectionId: parsed.connectionId ?? payload.connectionId,
-        };
+        // Fall back to parsed stage response when lookup hydration is unavailable.
       }
+      return {
+        ...parsed,
+        connectionId: parsed.connectionId ?? payload.connectionId,
+      };
     }
     return parsed;
   },

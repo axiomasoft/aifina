@@ -24,6 +24,10 @@ export const AfBankStatementImportPanel = defineComponent({
       type: String,
       default: '',
     },
+    manualAccount20: {
+      type: String,
+      default: '',
+    },
     missingAccountNotice: {
       type: String,
       default: '',
@@ -70,6 +74,10 @@ export const AfBankStatementImportPanel = defineComponent({
     },
     onSelectAccount: {
       type: Function as PropType<(accountId: string) => void>,
+      default: undefined,
+    },
+    onUpdateManualAccount20: {
+      type: Function as PropType<(value: string) => void>,
       default: undefined,
     },
     onUploadFile: {
@@ -150,6 +158,7 @@ export const AfBankStatementImportPanel = defineComponent({
         session,
         accounts,
         selectedAccountId,
+        manualAccount20,
         missingAccountNotice,
         attempt,
         receipt,
@@ -157,6 +166,16 @@ export const AfBankStatementImportPanel = defineComponent({
         allowNewSubmission,
         authDenied,
       } = props;
+      const selectedAcc = selectedAccountId
+        ? accounts.find(a => a.accountId === selectedAccountId || a.connectionId === selectedAccountId)
+        : undefined;
+      const needsManualAccount20 = Boolean(
+        !authDenied &&
+          allowNewSubmission &&
+          selectedAcc &&
+          !selectedAcc.account20 &&
+          props.onUpdateManualAccount20,
+      );
 
       return (
         <section
@@ -243,6 +262,25 @@ export const AfBankStatementImportPanel = defineComponent({
             </div>
           )}
 
+          {needsManualAccount20 && (
+            <div class="af-bank-manual-account20">
+              <label>
+                Номер счёта (20 цифр):{' '}
+                <input
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="20"
+                  placeholder="40702810400000000001"
+                  value={manualAccount20}
+                  data-af-bank-account20-input
+                  onInput={(e: Event) =>
+                    props.onUpdateManualAccount20?.((e.target as HTMLInputElement).value)
+                  }
+                />
+              </label>
+            </div>
+          )}
+
           {!authDenied && allowNewSubmission && (
             <div class="af-bank-entry-actions">
               {props.onFilePicked && (
@@ -311,6 +349,29 @@ export const AfBankStatementImportPanel = defineComponent({
             <section role="status" data-af-bank-queued>
               <p>
                 Ожидает ответа банка (не движение). Попытка: {attempt.intentKey}.
+              </p>
+              {props.onRecoverByIntent && (
+                <button
+                  type="button"
+                  data-af-bank-check-status
+                  onClick={() => props.onRecoverByIntent?.(attempt.intentKey)}
+                >
+                  Проверить статус
+                </button>
+              )}
+            </section>
+          )}
+
+          {!authDenied && attempt && attempt.state === 'REJECTED' && (
+            <section
+              role="alert"
+              data-af-bank-attempt-rejected
+              data-af-bank-stage-status={attempt.stageStatus ?? undefined}
+            >
+              <p>
+                Ответ банка отклонён без записи движений
+                {attempt.stageStatus ? `: ${attempt.stageStatus}` : ''}. Попытка:{' '}
+                {attempt.intentKey}.
               </p>
               {props.onRecoverByIntent && (
                 <button
