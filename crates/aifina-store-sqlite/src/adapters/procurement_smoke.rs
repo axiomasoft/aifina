@@ -74,7 +74,10 @@ async fn seed(db: &Connection, dir: &tempfile::TempDir) -> Result<TenantCtx, Err
         (ORG, json!({"bankLedgerAccounts":map}).to_string()),
     )?;
     let zero = json!({"minor":"0","currency":"RUB"});
-    db.execute("INSERT INTO info_register_version(org_id,id,resource_id,valid_from,recorded_at,value_json) VALUES(?1,?2,?3,'2026-01-01',1,?4)",(ORG,id("inf",1),id("pay",3),json!({"irreducibleMin":zero,"art76Frozen":zero,"fullDebitStop":false}).to_string()))?;
+    let terms = json!({"irreducibleMin":zero,"art76Frozen":zero,"fullDebitStop":false}).to_string();
+    for i in [1_u8, 2, 3] {
+        db.execute("INSERT INTO info_register_version(org_id,id,resource_id,valid_from,recorded_at,value_json) VALUES(?1,?2,?3,'2026-01-01',1,?4)",(ORG,id("inf",i),id("pay",i),&terms))?;
+    }
     let grants = json!([{"articleId":id("art",1),"code":"BANK_FEES"},{"articleId":id("art",2),"code":"POST_EIS_PROFIT_SWEEP"}]);
     for (i, role) in [(1, "HEAD_CONTRACTOR"), (2, "SUBCONTRACTOR_SUPPLIER")] {
         let (contract, link) = (id("cnt", i), id("ext", i));

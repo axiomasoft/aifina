@@ -56,6 +56,7 @@ impl Fixture {
         }
         aifina_store_sqlite::adapters::coa::apply_coa_dimensions_migration(db)?;
         journal::apply_journal_migration(db)?;
+        tax::migrate(db)?;
         db.execute_batch("CREATE TABLE _aifina_authority_state(id INTEGER PRIMARY KEY,active_lineage_id TEXT NOT NULL) STRICT;
         INSERT INTO _aifina_authority_state VALUES(1,'local');")?;
         let org = ctx.org_id.as_str();
@@ -78,10 +79,20 @@ impl Fixture {
             _dir: dir,
         })
     }
-    fn import(&mut self, db: &Connection, file: &str, key: &str) -> Result<String, ProblemDetails> {
+    fn import_period(
+        &mut self,
+        db: &Connection,
+        file: &str,
+        key: &str,
+        start: &str,
+        end: &str,
+    ) -> Result<String, ProblemDetails> {
         self.ctx.correlation_id = CommandReceiptId::generate();
-        let body = json!({"connectionId":self.connection,"format":if file.starts_with('<'){"CAMT"}else{"CLIENT_BANK"},"period":{"start":"2026-04-14","end":"2026-04-16"},"fileBase64":STANDARD.encode(file)});
+        let body = json!({"connectionId":self.connection,"format":if file.starts_with('<'){"CAMT"}else{"CLIENT_BANK"},"period":{"start":start,"end":end},"fileBase64":STANDARD.encode(file)});
         tax::command(db, &self.ctx, IMPORT, &body, key, NOW)
+    }
+    fn import(&mut self, db: &Connection, file: &str, key: &str) -> Result<String, ProblemDetails> {
+        self.import_period(db, file, key, "2026-04-14", "2026-04-16")
     }
     fn blocked(&self, db: &Connection) -> Test {
         let e = metadata::dispatch(
@@ -122,23 +133,83 @@ async fn daily_pairs_retire_only_confirmed_holds_and_replay_refreshes_sealed_gl(
         for day in ["14", "15", "16"] {
             docs.push_str(&format!("СекцияДокумент=Поручение\nНомер={day}\nДата={day}.04.2026\nПлательщикСчет={NUMBER}\nСумма={day}.00\nКонецДокумента\n"));
         }
+        // FULL-01 (B24): incomplete multi-day files without per-day balances are rejected (422, 0 writes).
         let outer = section("14", "0", "0").replace("ДатаКонца=14", "ДатаКонца=16");
-        f.import(
-            db,
-            &statement(&format!("{outer}{docs}")),
-            "intraday-holds-01",
-        )?;
-        assert_eq!(counts(db)?, [1, 3, 0, 1]);
+        let err = f
+            .import(
+                db,
+                &statement(&format!("{outer}{docs}")),
+                "intraday-holds-01",
+            )
+            .expect_err("outer-only multi-day period rejected");
+        assert_eq!(
+            (err.code.as_str(), err.status),
+            ("aifina.bank.incomplete_statement_period", 422)
+        );
+        assert_eq!(counts(db)?, [0, 0, 0, 0]);
         let credit = format!(
             "СекцияДокумент=Поручение\nНомер=1\nДатаПоступило=14.04.2026\nПолучательСчет={NUMBER}\nСумма=2.15\nКонецДокумента\n"
         );
-        let file = statement(&format!(
+        let sparse = statement(&format!(
             "{}{}{credit}",
             section("14", "0", "2.15"),
             section("16", "2.15", "2.15")
         ));
-        let response = f.import(db, &file, "confirmed-days-01")?;
-        assert_eq!(counts(db)?, [2, 4, 2, 2]);
+        let err = f
+            .import(db, &sparse, "confirmed-days-sparse")
+            .expect_err("missing interior day balance rejected");
+        assert_eq!(
+            (err.code.as_str(), err.status),
+            ("aifina.bank.incomplete_statement_period", 422)
+        );
+        assert_eq!(counts(db)?, [0, 0, 0, 0]);
+        // Seed prior intraday PENDING_HOLD rows (e.g. from incremental poll), leaving day 15 open.
+        db.execute(
+            "INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end)
+             VALUES(?1,?2,?3,?4,'2026-04-14','2026-04-16')",
+            params![f.ctx.org_id.as_str(), "imp_01J00000000000000000000001", BANK, "d".repeat(64)],
+        )?;
+        let scope = aifina_treasury::dedup::StatementScope {
+            org: f.ctx.org_id.clone(),
+            account: BANK.parse()?,
+        };
+        let ccy: CurrencyCode = currency.parse()?;
+        for (n, day, minor) in [
+            (1_u64, "2026-04-14", 1400_i64),
+            (2, "2026-04-15", 1500),
+            (3, "2026-04-16", 1600),
+        ] {
+            let entry = aifina_ports::RawBankStatementEntry {
+                external_entry_id: String::new(),
+                provider_tx_id_mutable: false,
+                rrn: None,
+                sbp_trx_id: None,
+                settled_rail: None,
+                status: aifina_ports::BankStatementEntryStatus::PendingHold,
+                booking_date: BusinessDate::parse(day)?,
+                amount: Money::new(minor, ccy)?,
+                is_credit: false,
+                counterparty_name: "vendor".into(),
+                counterparty_inn: String::new(),
+                purpose: "hold".into(),
+                occurrence_seq: 0,
+            };
+            let fp = aifina_treasury::dedup::econ_fp_sha256(&scope, &entry)?;
+            let slot = format!("{fp}:0");
+            db.execute(
+                "INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)
+                 VALUES(?1,?2,?3,'imp_01J00000000000000000000001',?4,?5,?6,0,0,?7,0,?8,'PENDING_HOLD','vendor','','hold')",
+                params![f.ctx.org_id.as_str(), PaymentId::from_parts(1, 0, 100 + n).as_str(), BANK, day, minor, currency, fp, slot],
+            )?;
+        }
+        assert_eq!(counts(db)?, [1, 3, 0, 0]);
+        // Import day 14 and day 16 individually with full single-day balance pairs; day 15 stays PENDING_HOLD.
+        let file14 = statement(&format!("{}{credit}", section("14", "0", "2.15")));
+        let response14 =
+            f.import_period(db, &file14, "confirmed-day-14", "2026-04-14", "2026-04-14")?;
+        let file16 = statement(&section("16", "2.15", "2.15"));
+        let _ = f.import_period(db, &file16, "confirmed-day-16", "2026-04-16", "2026-04-16")?;
+        assert_eq!(counts(db)?, [3, 4, 2, 2]);
         let statuses=db.prepare("SELECT booking_date || ' ' || status FROM bnk_statement_tx ORDER BY booking_date,status")?.query_map([],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
         assert_eq!(
             statuses,
@@ -173,25 +244,44 @@ async fn daily_pairs_retire_only_confirmed_holds_and_replay_refreshes_sealed_gl(
         posting.currency = currency;
         posting.amount = 215;
         db.execute_batch(&posting.sql()?.complete())?;
-        let replay = f.import(db, &file, "confirmed-days-02")?;
+        let replay14 =
+            f.import_period(db, &file14, "confirmed-days-02", "2026-04-14", "2026-04-14")?;
+        let _ = f.import_period(db, &file16, "confirmed-days-03", "2026-04-16", "2026-04-16")?;
         assert_eq!(
-            serde_json::from_str::<Value>(&response)?["imports"],
-            serde_json::from_str::<Value>(&replay)?["imports"]
+            serde_json::from_str::<Value>(&response14)?["imports"],
+            serde_json::from_str::<Value>(&replay14)?["imports"]
         );
-        assert_eq!(counts(db)?, [2, 4, 2, 3]);
+        assert_eq!(counts(db)?, [3, 4, 2, 4]);
+        // Day 14 is now RECONCILED; day 16 is intentionally held back across missing day 15
+        // (DATE_GAP_MISSING_PAIR / Z121) until day 15 receives a complete balance pair.
         assert_eq!(
             balances(db)?,
             [
                 format!("2026-04-14 {currency} 0 215 0 215 215 0 0 RECONCILED"),
+                format!("2026-04-16 {currency} 215 0 0 215 0 0 215 GAP_DETECTED")
+            ]
+        );
+        // Supplying day 15's confirmed pair retires its hold and lets replay16 reconcile day 16.
+        let file15 = statement(&section("15", "2.15", "2.15"));
+        let _ = f.import_period(db, &file15, "confirmed-day-15", "2026-04-15", "2026-04-15")?;
+        let _ = f.import_period(db, &file16, "confirmed-days-04", "2026-04-16", "2026-04-16")?;
+        assert_eq!(counts(db)?, [4, 4, 3, 6]);
+        assert_eq!(
+            balances(db)?,
+            [
+                format!("2026-04-14 {currency} 0 215 0 215 215 0 0 RECONCILED"),
+                format!("2026-04-15 {currency} 215 0 0 215 215 0 0 RECONCILED"),
                 format!("2026-04-16 {currency} 215 0 0 215 215 0 0 RECONCILED")
             ]
         );
-        f.import(
+        f.import_period(
             db,
-            &file.replace("НачальныйОстаток=0", "НачальныйОстаток=1"),
+            &file14.replace("НачальныйОстаток=0", "НачальныйОстаток=1"),
             "corrected-days-01",
+            "2026-04-14",
+            "2026-04-14",
         )?;
-        assert_eq!(counts(db)?, [3, 4, 2, 4]);
+        assert_eq!(counts(db)?, [5, 4, 3, 7]);
         assert_eq!(
             balances(db)?[0],
             format!("2026-04-14 {currency} 100 215 0 215 215 100 0 GAP_DETECTED")
@@ -330,18 +420,44 @@ async fn camt_interior_day_accepts_only_complete_matching_evidence() -> Test {
         );
         assert_eq!(counts(db)?, [0; 4]);
     }
-    f.import(db, &file(&pair), "interior-day-001")?;
+    // FULL-01 (B24): a multi-day period (14..16) with only day 15 balance is rejected before merge.
+    let e = f
+        .import(db, &file(&pair), "incomplete-camt-001")
+        .expect_err("incomplete multi-day CAMT period rejected");
+    assert_eq!(
+        (e.code.as_str(), e.status),
+        ("aifina.bank.incomplete_statement_period", 422)
+    );
+    assert_eq!(counts(db)?, [0; 4]);
+    // Single-day period (15..15) with complete OPBD/CLBD pair succeeds.
+    f.import_period(
+        db,
+        &file(&pair),
+        "interior-day-001",
+        "2026-04-15",
+        "2026-04-15",
+    )?;
     assert_eq!(counts(db)?, [1, 0, 1, 1]);
     assert_eq!(
         balances(db)?,
         ["2026-04-15 EUR -123 0 0 -123 0 0 -123 GAP_DETECTED"]
     );
+    // A balance-less hold-only CAMT file is refused in complete mode (FULL-01).
     let hold = r#"<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>PDNG</Sts><BookgDt><Dt>2026-04-15</Dt></BookgDt></Ntry>"#;
-    f.import(db, &file(hold), "late-hold-000001")?;
-    let state: String =
-        db.query_row("SELECT status FROM bnk_statement_tx", [], |row| row.get(0))?;
-    assert_eq!(state, "EXPIRED_HOLD");
-    assert_eq!(counts(db)?, [2, 1, 1, 2]);
+    let e = f
+        .import_period(
+            db,
+            &file(hold),
+            "late-hold-000001",
+            "2026-04-15",
+            "2026-04-15",
+        )
+        .expect_err("balance-less CAMT hold rejected in complete mode");
+    assert_eq!(
+        (e.code.as_str(), e.status),
+        ("aifina.bank.incomplete_statement_period", 422)
+    );
+    assert_eq!(counts(db)?, [1, 0, 1, 1]);
     tx.commit()?;
     Ok(())
 }
@@ -351,14 +467,25 @@ async fn outer_totals_bind_source_without_creating_daily_rows() -> Test {
     let mut f = Fixture::new("RUB").await?;
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
-    for (key, n, expected) in [
-        ("outer-import-001", "1", 1),
-        ("outer-import-002", "1", 1),
-        ("outer-import-003", "2", 2),
+    // FULL-01 (B24): unbacked multi-day outer sections are rejected before merge (0 rows written).
+    let outer = section("14", "1", "1").replace("ДатаКонца=14", "ДатаКонца=16");
+    let err = f
+        .import(db, &statement(&outer), "outer-import-001")
+        .expect_err("unbacked multi-day outer section rejected");
+    assert_eq!(
+        (err.code.as_str(), err.status),
+        ("aifina.bank.incomplete_statement_period", 422)
+    );
+    assert_eq!(counts(db)?, [0; 4]);
+    // Complete single-day sections preserve idempotent replay and corrected-evidence updates.
+    for (key, n, expected, outbox) in [
+        ("single-import-001", "1", 1, 1),
+        ("single-import-002", "1", 1, 2),
+        ("single-import-003", "2", 2, 3),
     ] {
-        let body = section("14", n, n).replace("ДатаКонца=14", "ДатаКонца=16");
-        f.import(db, &statement(&body), key)?;
-        assert_eq!(counts(db)?[..3], [expected, 0, 0]);
+        let body = section("14", n, n);
+        f.import_period(db, &statement(&body), key, "2026-04-14", "2026-04-14")?;
+        assert_eq!(counts(db)?, [expected, 0, 1, outbox]);
     }
     tx.commit()?;
     Ok(())
