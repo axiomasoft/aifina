@@ -31,6 +31,8 @@ class TaxReturnExportView extends StatelessWidget {
     required this.onBack,
     this.onSelectModePeriod,
     this.isWideOverride,
+    this.filingSlot,
+    this.receiptsSlot,
   });
 
   final TaxReturnExportController controller;
@@ -48,6 +50,8 @@ class TaxReturnExportView extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback? onSelectModePeriod;
   final bool? isWideOverride;
+  final Widget? filingSlot;
+  final Widget? receiptsSlot;
 
   @override
   Widget build(BuildContext context) {
@@ -85,6 +89,8 @@ class TaxReturnExportView extends StatelessWidget {
             )
           else
             _listSection(),
+          if (filingSlot != null) filingSlot!,
+          if (receiptsSlot != null) receiptsSlot!,
         ],
       ),
     );

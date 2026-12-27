@@ -95,6 +95,15 @@ import 'rule_update_impact_view.dart';
 import 'tax_return_export_controller.dart';
 import 'tax_return_export_http_source.dart';
 import 'tax_return_export_view.dart';
+import 'tax_return_filing_controller.dart';
+import 'tax_return_filing_http_source.dart';
+import 'tax_return_filing_models.dart';
+import 'tax_return_filing_view.dart';
+import 'tax_return_submit_controller.dart';
+import 'tax_return_submit_view.dart';
+import 'tax_return_receipts_controller.dart';
+import 'tax_return_receipts_http_source.dart';
+import 'tax_return_receipts_view.dart';
 import 'offline_help_catalog.dart';
 import 'saved_target_resolver.dart';
 import 'support_code_recovery_view.dart';
@@ -598,6 +607,14 @@ class AfDualPersonaShell extends StatefulWidget {
     this.monthCloseCanRunOverride,
     this.taxReturnExportSource,
     this.taxArchiveDocumentId,
+    this.taxReturnFilingSource,
+    this.taxReturnSigner,
+    this.taxReturnSubmitSource,
+    this.taxReturnReceiptsSource,
+    this.taxReturnHumanProofProvider,
+    this.taxReturnClientVersion = '1.0',
+    this.taxReturnActorKind = 'human',
+    this.taxReturnIsAssistant = false,
     this.ruleUpdateImpactSource,
     this.ruleUpdatePackCode = '',
     this.ruleUpdatePreviewFilters,
@@ -717,6 +734,14 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool? monthCloseCanRunOverride;
   final TaxReturnExportDataSource? taxReturnExportSource;
   final String? taxArchiveDocumentId;
+  final TaxReturnFilingDataSource? taxReturnFilingSource;
+  final TaxReturnSignerPort? taxReturnSigner;
+  final TaxReturnSubmitDataSource? taxReturnSubmitSource;
+  final TaxReturnReceiptsDataSource? taxReturnReceiptsSource;
+  final String Function()? taxReturnHumanProofProvider;
+  final String taxReturnClientVersion;
+  final String taxReturnActorKind;
+  final bool taxReturnIsAssistant;
   final RuleUpdateImpactDataSource? ruleUpdateImpactSource;
   final String ruleUpdatePackCode;
   final PersonaJson? ruleUpdatePreviewFilters;
@@ -863,6 +888,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       MonthCloseDecisionController();
   final TaxReturnExportController _taxReturnExportController =
       TaxReturnExportController();
+  final TaxReturnFilingController _taxReturnFilingController =
+      TaxReturnFilingController();
+  final TaxReturnSubmitController _taxReturnSubmitController =
+      TaxReturnSubmitController();
+  final TaxReturnReceiptsController _taxReturnReceiptsController =
+      TaxReturnReceiptsController();
+  final TextEditingController _taxReturnReceiptsQueryController =
+      TextEditingController();
+  TaxReturnReceiptsDataSource? _derivedTaxReturnReceiptsSource;
+  PersonaTransport? _derivedTaxReturnReceiptsApi;
+  final TextEditingController _taxReturnAuthorityController =
+      TextEditingController();
+  TaxReturnFilingDataSource? _derivedTaxReturnFilingSource;
+  PersonaTransport? _derivedTaxReturnFilingApi;
   final RuleUpdateImpactController _ruleUpdateController =
       RuleUpdateImpactController();
   RuleUpdateImpactDataSource? _derivedRuleUpdateSource;
@@ -1726,6 +1765,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _orgSettingsLoadMoreFocus.dispose();
     _orgSettingsController.dispose();
     _ruleUpdateController.dispose();
+    _taxReturnFilingController.dispose();
+    _taxReturnSubmitController.dispose();
+    _taxReturnReceiptsController.dispose();
+    _taxReturnReceiptsQueryController.dispose();
+    _taxReturnAuthorityController.dispose();
     _bankRequestArticleController.dispose();
     _bankRequestAmountController.dispose();
     for (final node in _bankRequestRowFocusNodes.values) {
@@ -2876,6 +2920,29 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _taxReturnFilterController.clear();
+    _taxReturnFilingController.bindContext(
+      orgId: widget.orgId ?? '',
+      roleId: '',
+      permissionsVersion: '',
+      actorKind: widget.taxReturnActorKind,
+      isAssistant: widget.taxReturnIsAssistant,
+      clientVersion: widget.taxReturnClientVersion,
+    );
+    _taxReturnSubmitController.bindContext(
+      orgId: widget.orgId ?? '',
+      roleId: '',
+      permissionsVersion: '',
+      actorKind: widget.taxReturnActorKind,
+      isAssistant: widget.taxReturnIsAssistant,
+      clientVersion: widget.taxReturnClientVersion,
+    );
+    _taxReturnReceiptsController.bindContext(
+      orgId: widget.orgId ?? '',
+      roleId: '',
+      permissionsVersion: '',
+      clientVersion: widget.taxReturnClientVersion,
+    );
+    _taxReturnAuthorityController.clear();
     _clearRuleUpdateAttempts();
     _ruleUpdatesOpen = false;
     _ruleUpdateOriginFocus = null;
@@ -3040,6 +3107,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _edoHistoryController.clearOnRevocation();
     _clearTaxReturnAttempts();
     _taxReturnExportController.clearOnRevocation();
+    _taxReturnFilingController.clearOnRevocation();
+    _taxReturnSubmitController.clearOnRevocation(keepPendingKeyForSuccessor: false);
+    _taxReturnReceiptsController.clearOnRevocation();
     _clearRuleUpdateAttempts();
     _ruleUpdatesOpen = false;
     _ruleUpdateController.clearOnRevocation(
@@ -4901,6 +4971,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _edoHistoryController.clearOnRevocation();
       _clearTaxReturnAttempts();
       _taxReturnExportController.clearOnRevocation(
+        code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
+        supportRef: ref,
+      );
+      _taxReturnFilingController.clearOnRevocation(
+        code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
+        supportRef: ref,
+      );
+      _taxReturnSubmitController.clearOnRevocation(
+        code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
+        supportRef: ref,
+        keepPendingKeyForSuccessor: true,
+      );
+      _taxReturnReceiptsController.clearOnRevocation(
         code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
         supportRef: ref,
       );
@@ -9993,6 +10076,229 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     return null;
   }
 
+  TaxReturnFilingDataSource? get _effectiveTaxReturnFilingSource {
+    if (widget.taxReturnFilingSource != null) return widget.taxReturnFilingSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedTaxReturnFilingApi, api)) {
+        _derivedTaxReturnFilingApi = api;
+        _derivedTaxReturnFilingSource = HttpTaxReturnFilingDataSource(api);
+      }
+      return _derivedTaxReturnFilingSource;
+    }
+    return null;
+  }
+
+  TaxReturnSignerPort get _effectiveTaxReturnSigner =>
+      widget.taxReturnSigner ?? const UnavailableTaxReturnSignerPort();
+
+  TaxReturnSubmitDataSource? get _effectiveTaxReturnSubmitSource {
+    if (widget.taxReturnSubmitSource != null) return widget.taxReturnSubmitSource;
+    final filing = _effectiveTaxReturnFilingSource;
+    return filing is TaxReturnSubmitDataSource ? filing as TaxReturnSubmitDataSource : null;
+  }
+
+  TaxReturnReceiptsDataSource? get _effectiveTaxReturnReceiptsSource {
+    if (widget.taxReturnReceiptsSource != null) return widget.taxReturnReceiptsSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedTaxReturnReceiptsApi, api)) {
+        _derivedTaxReturnReceiptsApi = api;
+        _derivedTaxReturnReceiptsSource = HttpTaxReturnReceiptsDataSource(api);
+      }
+      return _derivedTaxReturnReceiptsSource;
+    }
+    return null;
+  }
+
+  Widget _taxReturnReceiptsSlot({required bool isWide}) {
+    final source = _effectiveTaxReturnReceiptsSource;
+    return ListenableBuilder(
+      listenable: _taxReturnReceiptsController,
+      builder: (_, _) => TaxReturnReceiptsView(
+        controller: _taxReturnReceiptsController,
+        queryController: _taxReturnReceiptsQueryController,
+        isWide: isWide,
+        onSearchByKey: () {
+          final q = _taxReturnReceiptsQueryController.text.trim();
+          _taxReturnReceiptsController.bindContext(
+            orgId: widget.orgId ?? '',
+            roleId: active,
+            permissionsVersion: _permissionsVersion,
+            clientVersion: widget.taxReturnClientVersion,
+          );
+          final isTaxId = isValidTaxId(q);
+          unawaited(
+            _taxReturnReceiptsController.lookupHistory(
+              source,
+              attemptKey: isTaxId ? '' : q,
+              submissionId: isTaxId ? q : '',
+            ),
+          );
+        },
+        onLoadOutboxPage: () {
+          _taxReturnReceiptsController.bindContext(
+            orgId: widget.orgId ?? '',
+            roleId: active,
+            permissionsVersion: _permissionsVersion,
+            clientVersion: widget.taxReturnClientVersion,
+          );
+          unawaited(_taxReturnReceiptsController.loadOutboxPage(source, reset: true));
+        },
+        onLoadMoreOutbox: () =>
+            unawaited(_taxReturnReceiptsController.loadOutboxPage(source)),
+        onSelectItem: _taxReturnReceiptsController.selectHistoryItem,
+        onBack: () {
+          if (_taxReturnReceiptsController.selectedHistoryItem != null) {
+            _taxReturnReceiptsController.backFromDetail();
+          } else {
+            _taxReturnReceiptsController.closePanel();
+          }
+        },
+        onOpenReturn: (returnId) => _taxReturnExportController.selectReturn(
+          returnId,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+        onCreateAmendment: (item) => _taxReturnExportController.selectReturn(
+          item.returnId,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _taxReturnFilingSlot({required bool isWide}) {
+    final source = _effectiveTaxReturnFilingSource;
+    final submitSource = _effectiveTaxReturnSubmitSource;
+    final signer = _effectiveTaxReturnSigner;
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[
+        _taxReturnFilingController,
+        _taxReturnSubmitController,
+      ]),
+      builder: (_, _) => TaxReturnFilingView(
+        controller: _taxReturnFilingController,
+        authorityController: _taxReturnAuthorityController,
+        isWide: isWide,
+        submitSlot: submitSource != null
+            ? TaxReturnSubmitSection(
+                controller: _taxReturnSubmitController,
+                signed: _taxReturnFilingController.signedPayload,
+                selectedReturnId: _taxReturnFilingController.selectedReturnId,
+                expectedSha256: _taxReturnFilingController.expectedSha256,
+                authorityCode: _taxReturnFilingController.authorityCode,
+                onSubmit: () {
+                  _taxReturnSubmitController.bindContext(
+                    orgId: widget.orgId ?? '',
+                    roleId: active,
+                    permissionsVersion: _permissionsVersion,
+                    actorKind: widget.taxReturnActorKind,
+                    isAssistant: widget.taxReturnIsAssistant,
+                    clientVersion: widget.taxReturnClientVersion,
+                  );
+                  unawaited(
+                    _taxReturnSubmitController.submitSigned(
+                      submitSource,
+                      signed: _taxReturnFilingController.signedPayload,
+                      selectedReturnId: _taxReturnFilingController.selectedReturnId,
+                      expectedSha256: _taxReturnFilingController.expectedSha256,
+                      authorityCode: _taxReturnFilingController.authorityCode,
+                      humanProofToken: widget.taxReturnHumanProofProvider?.call() ?? '',
+                      onQueueChanged: (queued) =>
+                          _taxReturnFilingController.markQueued(queued: queued),
+                    ),
+                  );
+                },
+                onReconcileQ2: () => unawaited(
+                  _taxReturnSubmitController.reconcilePending(
+                    submitSource,
+                    onQueueChanged: (queued) =>
+                        _taxReturnFilingController.markQueued(queued: queued),
+                  ),
+                ),
+                onOpenReceipts: _effectiveTaxReturnReceiptsSource != null
+                    ? () {
+                        final key = _taxReturnSubmitController.queuedReceipt?.attemptKey ??
+                            _taxReturnSubmitController.pendingSubmission?.attemptKey ??
+                            '';
+                        if (key.isNotEmpty) {
+                          _taxReturnReceiptsQueryController.text = key;
+                        }
+                        _taxReturnReceiptsController.openPanel(attemptKey: key);
+                        if (key.isNotEmpty) {
+                          _taxReturnReceiptsController.bindContext(
+                            orgId: widget.orgId ?? '',
+                            roleId: active,
+                            permissionsVersion: _permissionsVersion,
+                            clientVersion: widget.taxReturnClientVersion,
+                          );
+                          unawaited(
+                            _taxReturnReceiptsController.lookupHistory(
+                              _effectiveTaxReturnReceiptsSource,
+                              attemptKey: key,
+                            ),
+                          );
+                        }
+                      }
+                    : null,
+              )
+            : null,
+        onPrepare: () {
+          final snap = _taxReturnExportController.selectedSnapshot;
+          if (snap == null) return;
+          _taxReturnFilingController.bindContext(
+            orgId: widget.orgId ?? '',
+            roleId: active,
+            permissionsVersion: _permissionsVersion,
+            actorKind: widget.taxReturnActorKind,
+            isAssistant: widget.taxReturnIsAssistant,
+            clientVersion: widget.taxReturnClientVersion,
+          );
+          unawaited(
+            _taxReturnFilingController.prepareForSigning(
+              source,
+              signer,
+              snapshot: snap,
+              authorityCode: _taxReturnAuthorityController.text,
+            ),
+          );
+        },
+        onAuthorityChanged: _taxReturnFilingController.setAuthorityCode,
+        onSelectCert: _taxReturnFilingController.selectCertificate,
+        onToggleConsent: _taxReturnFilingController.setConsentConfirmed,
+        onSign: () => unawaited(_taxReturnFilingController.signSelected(signer)),
+        onBack: () {
+          final focusId = _taxReturnFilingController.returnFocusId;
+          _taxReturnFilingController.closePanel();
+          if (focusId.isNotEmpty) {
+            final node = _taxReturnRowFocusNodes[focusId];
+            if (node != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _restoreFocusNode(node, fallback: contentFocus);
+              });
+            }
+          }
+        },
+        onReturnToForm: () {
+          final focusId = _taxReturnFilingController.returnFocusId;
+          _taxReturnFilingController.closePanel();
+          if (focusId.isNotEmpty) {
+            final node = _taxReturnRowFocusNodes[focusId];
+            if (node != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _restoreFocusNode(node, fallback: contentFocus);
+              });
+            }
+          }
+        },
+      ),
+    );
+  }
+
   void _clearTaxReturnAttempts() {
     final derived = _derivedTaxReturnExportSource;
     if (derived is HttpTaxReturnExportDataSource) {
@@ -10225,6 +10531,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ),
       ),
       onBack: _backFromTaxReturnDetail,
+      filingSlot: _effectiveTaxReturnFilingSource != null || widget.taxReturnSigner != null
+          ? _taxReturnFilingSlot(isWide: isWide)
+          : null,
+      receiptsSlot: _effectiveTaxReturnReceiptsSource != null
+          ? _taxReturnReceiptsSlot(isWide: isWide)
+          : null,
     );
   }
 
