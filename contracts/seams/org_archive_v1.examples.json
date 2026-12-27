@@ -1,0 +1,271 @@
+{
+  "description": "I34 full vs reduced compatibility pairs and negative examples for Z92/Z93 (no real client data, no secrets).",
+  "fullV1Pair": {
+    "schemaVersion": "aifina.org_archive.v1",
+    "archiveKind": "organization_full_archive",
+    "orgId": "org_01J00000000000000000000001",
+    "placementEpoch": 7,
+    "delegationVersion": 4,
+    "entitlementVersion": 12,
+    "dbSchemaVersion": "2026-12-pg19-v1",
+    "buildRevision": "a4b4716c",
+    "configHash": "1111111111111111111111111111111111111111111111111111111111111111",
+    "periodRulesHash": "2222222222222222222222222222222222222222222222222222222222222222",
+    "snapshotPosition": 40,
+    "lastConfirmedOp": {
+      "opId": "cmd_01J00000000000000000000040",
+      "position": 40,
+      "committedAtUtc": 1796600000
+    },
+    "externalLogPositions": [
+      { "stream": "edo.outbox", "position": "12" },
+      { "stream": "tks.receipts", "position": "5" }
+    ],
+    "completeness": "complete",
+    "exceptions": [],
+    "externalDependencies": [
+      {
+        "name": "retention-keyring",
+        "kind": "external_keyring",
+        "requiredForRead": false,
+        "notes": "Excluded from archive to preserve 152-FZ crypto-shredding; supplied separately for WORM replay."
+      },
+      {
+        "name": "regcontent-atcp",
+        "kind": "signed_pack",
+        "requiredForRead": true,
+        "notes": "Signed .atcp packs pinned by periodRulesHash."
+      }
+    ],
+    "exclusions": [
+      "active_sessions",
+      "service_secrets",
+      "delegate_grants",
+      "active_payment_orders",
+      "retention_keyring",
+      "foreign_orgs"
+    ],
+    "protectedOriginalsAccess": {
+      "mode": "recipient_key_wrap",
+      "recipientVerified": true,
+      "keyWrappingSpec": "envelope-dek-v1"
+    },
+    "requestIdentity": {
+      "requestId": "req_01J00000000000000000000092",
+      "idempotencyKey": "org-archive-o-pos-40",
+      "contentDigestHex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "requestedAtUtc": 1796600010,
+      "expiresAtUtc": 1797204810,
+      "postTerminationAuthRef": "e60_auth_01J00000000000000000000001"
+    },
+    "readerCompat": {
+      "minReaderVersion": "aifina.org_archive.v1",
+      "currentWriterVersion": "aifina.org_archive.v1",
+      "requiredSections": [
+        "classes",
+        "controlTotalsByBookCurrency",
+        "documents",
+        "artifacts",
+        "pendingQueue",
+        "exclusions",
+        "requestIdentity"
+      ],
+      "optionalSections": ["externalLogPositions", "legacyNotes"]
+    },
+    "classes": [
+      {
+        "dataClass": "reference_data",
+        "rowCount": 4,
+        "sizeBytes": 512,
+        "sha256Hex": "4444444444444444444444444444444444444444444444444444444444444444",
+        "blake3Hex": "5555555555555555555555555555555555555555555555555555555555555555",
+        "rangeMin": "ref_01",
+        "rangeMax": "ref_04",
+        "checkedRefs": 4,
+        "brokenRefs": 0,
+        "independentCheck": "count and BLAKE3 over sorted canonical rows scoped to org_id"
+      },
+      {
+        "dataClass": "documents",
+        "rowCount": 2,
+        "sizeBytes": 1024,
+        "sha256Hex": "6666666666666666666666666666666666666666666666666666666666666666",
+        "blake3Hex": "7777777777777777777777777777777777777777777777777777777777777777",
+        "rangeMin": "doc_01J00000000000000000000001",
+        "rangeMax": "doc_01J00000000000000000000002",
+        "checkedRefs": 2,
+        "brokenRefs": 0,
+        "independentCheck": "sum document minor amounts per (bookCode, currency) == controlTotalsByBookCurrency"
+      },
+      {
+        "dataClass": "links",
+        "rowCount": 3,
+        "sizeBytes": 384,
+        "sha256Hex": "8888888888888888888888888888888888888888888888888888888888888888",
+        "blake3Hex": "9999999999999999999999999999999999999999999999999999999999999999",
+        "rangeMin": "lnk_01",
+        "rangeMax": "lnk_03",
+        "checkedRefs": 3,
+        "brokenRefs": 0,
+        "independentCheck": "verify every doc-to-artifact and advance link resolves inside snapshot"
+      },
+      {
+        "dataClass": "movements",
+        "rowCount": 2,
+        "sizeBytes": 512,
+        "sha256Hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "blake3Hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "rangeMin": "je_39",
+        "rangeMax": "je_40",
+        "checkedRefs": 2,
+        "brokenRefs": 0,
+        "independentCheck": "recompute double-entry balance and control totals per book/currency"
+      },
+      {
+        "dataClass": "originals",
+        "rowCount": 3,
+        "sizeBytes": 180,
+        "sha256Hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "blake3Hex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "rangeMin": "art_01",
+        "rangeMax": "art_03",
+        "checkedRefs": 3,
+        "brokenRefs": 0,
+        "independentCheck": "read every raw blob, verify exact byte length, SHA-256, and BLAKE3"
+      },
+      {
+        "dataClass": "audit_history",
+        "rowCount": 5,
+        "sizeBytes": 640,
+        "sha256Hex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "blake3Hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "rangeMin": "aud_01",
+        "rangeMax": "aud_05",
+        "checkedRefs": 5,
+        "brokenRefs": 0,
+        "independentCheck": "verify contiguous audit range up to position 40"
+      },
+      {
+        "dataClass": "receipts",
+        "rowCount": 2,
+        "sizeBytes": 256,
+        "sha256Hex": "1212121212121212121212121212121212121212121212121212121212121212",
+        "blake3Hex": "3434343434343434343434343434343434343434343434343434343434343434",
+        "rangeMin": "rcp_39",
+        "rangeMax": "rcp_40",
+        "checkedRefs": 2,
+        "brokenRefs": 0,
+        "independentCheck": "verify receipt IDs and idempotency keys are unique and <= position 40"
+      },
+      {
+        "dataClass": "queue",
+        "rowCount": 1,
+        "sizeBytes": 128,
+        "sha256Hex": "5656565656565656565656565656565656565656565656565656565656565656",
+        "blake3Hex": "7878787878787878787878787878787878787878787878787878787878787878",
+        "rangeMin": "out_01",
+        "rangeMax": "out_01",
+        "checkedRefs": 1,
+        "brokenRefs": 0,
+        "independentCheck": "verify pending item is stored read-only for reconciliation, never executed on restore"
+      }
+    ],
+    "controlTotalsByBookCurrency": [
+      { "bookCode": "BU", "currency": "RUB", "entryCount": 2, "totalMinor": "67600" }
+    ],
+    "documents": [
+      {
+        "docId": "doc_01J00000000000000000000001",
+        "orgId": "org_01J00000000000000000000001",
+        "directionId": "dir_a",
+        "bookCode": "BU",
+        "position": 39,
+        "amount": { "minor": "34050", "currency": "RUB" },
+        "attachmentIds": ["art_01", "art_02"]
+      },
+      {
+        "docId": "doc_01J00000000000000000000002",
+        "orgId": "org_01J00000000000000000000001",
+        "directionId": "dir_b",
+        "bookCode": "BU",
+        "position": 40,
+        "amount": { "minor": "33550", "currency": "RUB" },
+        "attachmentIds": ["art_03"]
+      }
+    ],
+    "artifacts": [
+      {
+        "artifactId": "art_01",
+        "orgId": "org_01J00000000000000000000001",
+        "docId": "doc_01J00000000000000000000001",
+        "filename": "doc1-orig.xml",
+        "blobRef": "vault://sha256/0000000000000000000000000000000000000000000000000000000000000001",
+        "sizeBytes": 60,
+        "sha256Hex": "0000000000000000000000000000000000000000000000000000000000000001",
+        "blake3Hex": "0000000000000000000000000000000000000000000000000000000000000002"
+      },
+      {
+        "artifactId": "art_02",
+        "orgId": "org_01J00000000000000000000001",
+        "docId": "doc_01J00000000000000000000001",
+        "filename": "doc1-orig.sig",
+        "blobRef": "vault://sha256/0000000000000000000000000000000000000000000000000000000000000003",
+        "sizeBytes": 60,
+        "sha256Hex": "0000000000000000000000000000000000000000000000000000000000000003",
+        "blake3Hex": "0000000000000000000000000000000000000000000000000000000000000004"
+      },
+      {
+        "artifactId": "art_03",
+        "orgId": "org_01J00000000000000000000001",
+        "docId": "doc_01J00000000000000000000002",
+        "filename": "doc2-orig.xml",
+        "blobRef": "vault://sha256/0000000000000000000000000000000000000000000000000000000000000005",
+        "sizeBytes": 60,
+        "sha256Hex": "0000000000000000000000000000000000000000000000000000000000000005",
+        "blake3Hex": "0000000000000000000000000000000000000000000000000000000000000006"
+      }
+    ],
+    "pendingQueue": [
+      {
+        "queueId": "out_01",
+        "orgId": "org_01J00000000000000000000001",
+        "kind": "edo.send_envelope",
+        "idempotencyKey": "idem-edo-001",
+        "status": "PENDING",
+        "createdAtPosition": 40
+      }
+    ]
+  },
+  "reducedLegacyPair": {
+    "formatVersion": "aifina.backup.v1",
+    "createdAtUtcMs": 1796600000000,
+    "dbSha256Hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "keystoreSha256Hex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "casManifestSha256Hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "entries": {
+      "db.aifina": {
+        "sizeBytes": 4096,
+        "sha256Hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "blake3Hex": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    }
+  },
+  "f14ReportComparison": {
+    "archiveKind": "f14_report_export",
+    "viewKey": "reports.osv",
+    "filterDirectionId": "dir_a",
+    "totalMinor": "34050",
+    "currency": "RUB",
+    "note": "Filtered analytical report projection ONLY; lacks doc_02 (dir_b), originals, links, and pending queue."
+  },
+  "singleDocumentManifestComparison": {
+    "archiveKind": "document_manifest",
+    "documentId": "doc_01J00000000000000000000001",
+    "retentionRule": "FiveYears",
+    "retainUntil": "2031-12-31",
+    "artifacts": [
+      { "filename": "doc1-orig.xml", "blobRef": "vault://sha256/0000000000000000000000000000000000000000000000000000000000000001" }
+    ],
+    "note": "Single primary document custody manifest (doc_archive_manifest); lacks org boundary, sibling docs, movements, and queue."
+  }
+}
