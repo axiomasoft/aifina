@@ -47,6 +47,7 @@ pub(crate) async fn pull(
                         .map_err(invalid)?,
                     state: "IN_RECEIVED_RAW".into(),
                     custody_refs: vec![blob],
+                    occurred_at: None,
                 },
             )?,
         );

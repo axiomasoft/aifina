@@ -27,6 +27,12 @@ const BRV_2: &str = "brv_01J00000000000000000000002";
 const BOP_1: &str = "bop_01J00000000000000000000001";
 const BOP_2: &str = "bop_01J00000000000000000000002";
 const USR_1: &str = "usr_01J00000000000000000000001";
+const ACC_1: &str = "acc_01J00000000000000000000001";
+const REQ_1: &str = "pay_01J00000000000000000000001";
+const TX_1: &str = "btx_01J00000000000000000000001";
+const TX_2: &str = "btx_01J00000000000000000000002";
+const BDB_DEC: &str = "bdb_01J00000000000000000000001";
+const BDB_MAR: &str = "bdb_01J00000000000000000000002";
 
 #[derive(Clone)]
 struct RevRow {
@@ -61,12 +67,49 @@ struct LimitRow {
     legacy_unsplit_reserved_minor: Option<i64>,
 }
 
+#[derive(Clone)]
+struct ReqRow {
+    id: String,
+    limit_id: String,
+    payer_account_id: String,
+    currency: String,
+    settled_rows_jcs: String,
+}
+
+#[derive(Clone)]
+struct StmtTxRow {
+    id: String,
+    account_id: String,
+    booking_date: String,
+    currency: String,
+    amount_minor: i64,
+    is_credit: bool,
+    status: String,
+}
+
+#[derive(Clone)]
+struct DailyBalRow {
+    id: String,
+    account_id: String,
+    balance_date: String,
+    currency: String,
+    status: String,
+    opening_minor: i64,
+    closing_minor: i64,
+    gl_closing_minor: i64,
+    movement_variance_minor: i64,
+    variance_minor: i64,
+}
+
 #[derive(Default)]
 struct Store {
     org_id: String,
     limits: BTreeMap<String, LimitRow>,
     revisions: Vec<RevRow>,
     ops: BTreeMap<String, (String, String)>,
+    requests: Vec<ReqRow>,
+    statement_txs: Vec<StmtTxRow>,
+    daily_balances: Vec<DailyBalRow>,
 }
 
 fn p_str(arg: &SqlParam) -> Option<&str> {
@@ -271,6 +314,101 @@ impl DualDbSqlTx for Store {
                 .max_by_key(|r| r.revision_no)
                 .map(rev_to_row)
                 .into_iter()
+                .collect());
+        }
+        if sql.contains("FROM trs_payment_request p") && sql.contains("p.settled_rows_jcs") {
+            let org = p_str(&args[0]).unwrap_or_default();
+            let id = p_str(&args[3]).unwrap_or_default();
+            if org != self.org_id {
+                return Ok(vec![]);
+            }
+            return Ok(self
+                .requests
+                .iter()
+                .filter(|r| r.limit_id == id)
+                .map(|r| {
+                    row_of(vec![
+                        ("id", Some(r.id.clone())),
+                        ("payer_account_id", Some(r.payer_account_id.clone())),
+                        ("currency_code", Some(r.currency.clone())),
+                        ("settled_rows_jcs", Some(r.settled_rows_jcs.clone())),
+                    ])
+                })
+                .collect());
+        }
+        if sql.contains("FROM bnk_statement_tx") {
+            let org = p_str(&args[0]).unwrap_or_default();
+            if org != self.org_id {
+                return Ok(vec![]);
+            }
+            let ids: Vec<&str> = args[1..].iter().filter_map(p_str).collect();
+            return Ok(self
+                .statement_txs
+                .iter()
+                .filter(|t| ids.contains(&t.id.as_str()))
+                .map(|t| {
+                    row_of(vec![
+                        ("id", Some(t.id.clone())),
+                        ("account_id", Some(t.account_id.clone())),
+                        ("booking_date", Some(t.booking_date.clone())),
+                        ("currency_code", Some(t.currency.clone())),
+                        ("amount_minor", Some(t.amount_minor.to_string())),
+                        (
+                            "is_credit",
+                            Some(if t.is_credit { "1" } else { "0" }.into()),
+                        ),
+                        ("status", Some(t.status.clone())),
+                    ])
+                })
+                .collect());
+        }
+        if sql.contains("FROM bnk_daily_balance") {
+            let org = p_str(&args[0]).unwrap_or_default();
+            let start = p_str(&args[1]).unwrap_or_default();
+            let end = p_str(&args[2]).unwrap_or_default();
+            if org != self.org_id {
+                return Ok(vec![]);
+            }
+            let by_ccy = sql.contains("AND currency_code=$4");
+            let upper_idx = if by_ccy { 4 } else { 3 };
+            let has_upper = sql.contains("AND balance_date <=");
+            let upper = has_upper.then(|| p_str(&args[upper_idx])).flatten();
+            let acct_start = if has_upper { 4 } else { 3 };
+            let accts: Vec<&str> = if by_ccy {
+                vec![]
+            } else {
+                args[acct_start..].iter().filter_map(p_str).collect()
+            };
+            let ccy_filter = by_ccy.then(|| p_str(&args[3])).flatten();
+            return Ok(self
+                .daily_balances
+                .iter()
+                .filter(|b| b.balance_date.as_str() >= start && b.balance_date.as_str() < end)
+                .filter(|b| upper.is_none_or(|u| b.balance_date.as_str() <= u))
+                .filter(|b| {
+                    if by_ccy {
+                        ccy_filter.is_none_or(|cc| b.currency == cc)
+                    } else {
+                        accts.contains(&b.account_id.as_str())
+                    }
+                })
+                .map(|b| {
+                    row_of(vec![
+                        ("id", Some(b.id.clone())),
+                        ("account_id", Some(b.account_id.clone())),
+                        ("balance_date", Some(b.balance_date.clone())),
+                        ("currency_code", Some(b.currency.clone())),
+                        ("status", Some(b.status.clone())),
+                        ("opening_minor", Some(b.opening_minor.to_string())),
+                        ("closing_minor", Some(b.closing_minor.to_string())),
+                        ("gl_closing_minor", Some(b.gl_closing_minor.to_string())),
+                        (
+                            "movement_variance_minor",
+                            Some(b.movement_variance_minor.to_string()),
+                        ),
+                        ("variance_minor", Some(b.variance_minor.to_string())),
+                    ])
+                })
                 .collect());
         }
         Err(ProblemDetails::from_code("test.unexpected_sql", sql).with_status(500))
@@ -509,17 +647,55 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
         l.executed_minor = Some(6_000_000);
     }
 
-    // 1. Before midnight -> selects December v1, fact 6M, variance -4M.
+    // Populate DB-backed settled request, confirmed bank debits, and B28 daily balance.
+    store.requests.push(ReqRow {
+        id: REQ_1.into(),
+        limit_id: LIM_1.into(),
+        payer_account_id: ACC_1.into(),
+        currency: "RUB".into(),
+        settled_rows_jcs: json!({
+            TX_1: money(4_000_000, CurrencyCode::RUB),
+            TX_2: money(2_000_000, CurrencyCode::RUB),
+        })
+        .to_string(),
+    });
+    store.statement_txs.push(StmtTxRow {
+        id: TX_1.into(),
+        account_id: ACC_1.into(),
+        booking_date: "2026-12-31".into(),
+        currency: "RUB".into(),
+        amount_minor: 4_000_000,
+        is_credit: false,
+        status: "POSTED_SETTLED".into(),
+    });
+    store.statement_txs.push(StmtTxRow {
+        id: TX_2.into(),
+        account_id: ACC_1.into(),
+        booking_date: "2026-12-31".into(),
+        currency: "RUB".into(),
+        amount_minor: 2_000_000,
+        is_credit: false,
+        status: "POSTED_SETTLED".into(),
+    });
+    store.daily_balances.push(DailyBalRow {
+        id: BDB_DEC.into(),
+        account_id: ACC_1.into(),
+        balance_date: "2026-12-31".into(),
+        currency: "RUB".into(),
+        status: "RECONCILED".into(),
+        opening_minor: 10_000_000,
+        closing_minor: 4_000_000,
+        gl_closing_minor: 4_000_000,
+        movement_variance_minor: 0,
+        variance_minor: 0,
+    });
+
+    // 1. Before midnight -> selects December v1, DB fact 6M, variance -4M.
     let dec_filter = json!({
         "limitId": LIM_1,
         "schemaVersion": 1,
         "asOfEpochMs": before_midnight_ms,
-        "orgTzOffsetMinutes": 180,
-        "confirmedFact": money(6_000_000, CurrencyCode::RUB),
-        "factBasis": "confirmed_bank_debit",
-        "factSnapshotId": "snp_b28_dec_31",
-        "factEvidenceRefs": ["bnk_tx_02", "bnk_tx_01", "bnk_tx_01"],
-        "reconciliationComplete": true
+        "orgTzOffsetMinutes": 180
     })
     .to_string();
     let dec: Value = serde_json::from_str(&query(&mut store, &c, PLAN_FACT, &dec_filter).await?)?;
@@ -535,9 +711,14 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     assert_eq!(dec["reserves"]["requestReserved"]["minor"], "2000000");
     assert_eq!(dec["reserves"]["executionReserved"]["minor"], "1000000");
     assert_eq!(dec["reserves"]["executed"]["minor"], "6000000");
-    assert_eq!(dec["factEvidenceRefs"], json!(["bnk_tx_01", "bnk_tx_02"]));
+    assert_eq!(dec["factEvidenceRefs"], json!([TX_1, TX_2]));
+    assert!(
+        dec["factSnapshotId"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("snp_b28_"))
+    );
 
-    // 2. After midnight without explicit periodMonth -> January v2 (12M).
+    // 2. After midnight without explicit periodMonth -> January v2 (12M), incomplete recon.
     let jan: Value = serde_json::from_str(
         &query(
             &mut store,
@@ -557,10 +738,10 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     assert_eq!(jan["periodMonth"], "2027-01");
     assert_eq!(jan["selectedRevision"]["revisionNo"], 2);
     assert_eq!(jan["plan"]["minor"], "12000000");
-    assert_eq!(jan["factStatus"], "missing");
+    assert_eq!(jan["factStatus"], "incomplete_reconciliation");
     assert!(jan["factMinusPlan"].is_null());
 
-    // 3. Re-selecting v1 after midnight on the same snapshot yields identical evidence & -4M.
+    // 3. Re-selecting v1 after midnight on the same DB snapshot yields identical evidence & -4M.
     let v1_replay: Value = serde_json::from_str(
         &query(
             &mut store,
@@ -572,12 +753,7 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
                 "periodMonth": "2026-12",
                 "revisionNo": 1,
                 "asOfEpochMs": after_midnight_ms,
-                "orgTzOffsetMinutes": 180,
-                "confirmedFact": money(6_000_000, CurrencyCode::RUB),
-                "factBasis": "confirmed_bank_debit",
-                "factSnapshotId": "snp_b28_dec_31",
-                "factEvidenceRefs": ["bnk_tx_01", "bnk_tx_02"],
-                "reconciliationComplete": true
+                "orgTzOffsetMinutes": 180
             })
             .to_string(),
         )
@@ -588,9 +764,21 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     assert_eq!(v1_replay["selectedRevision"]["revisionNo"], 1);
     assert_eq!(v1_replay["factMinusPlan"]["minor"], "-4000000");
     assert_eq!(v1_replay["factEvidenceRefs"], dec["factEvidenceRefs"]);
-    assert_eq!(v1_replay["factSnapshotId"], "snp_b28_dec_31");
+    assert_eq!(v1_replay["factSnapshotId"], dec["factSnapshotId"]);
 
-    // 4. Empty plan vs confirmed zero vs incomplete reconciliation.
+    // 4. Empty plan vs confirmed zero (reconciled B28 day, 0 debits) vs incomplete reconciliation.
+    store.daily_balances.push(DailyBalRow {
+        id: BDB_MAR.into(),
+        account_id: ACC_1.into(),
+        balance_date: "2027-03-31".into(),
+        currency: "RUB".into(),
+        status: "RECONCILED".into(),
+        opening_minor: 4_000_000,
+        closing_minor: 4_000_000,
+        gl_closing_minor: 4_000_000,
+        movement_variance_minor: 0,
+        variance_minor: 0,
+    });
     let empty_plan: Value = serde_json::from_str(
         &query(
             &mut store,
@@ -598,10 +786,7 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
             PLAN_FACT,
             &json!({
                 "limitId": LIM_1,
-                "periodMonth": "2027-03",
-                "confirmedFact": money(0, CurrencyCode::RUB),
-                "factBasis": "zero_confirmed_expense",
-                "reconciliationComplete": true
+                "periodMonth": "2027-03"
             })
             .to_string(),
         )
@@ -612,6 +797,8 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     assert!(empty_plan["factMinusPlan"].is_null());
     assert_eq!(empty_plan["factStatus"], "confirmed_zero");
 
+    // Remove December debits temporarily -> confirmed zero against published Dec v1 (10M).
+    let saved_reqs = std::mem::take(&mut store.requests);
     let zero_vs_plan: Value = serde_json::from_str(
         &query(
             &mut store,
@@ -619,10 +806,7 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
             PLAN_FACT,
             &json!({
                 "limitId": LIM_1,
-                "periodMonth": "2026-12",
-                "confirmedFact": money(0, CurrencyCode::RUB),
-                "factBasis": "zero_confirmed_expense",
-                "reconciliationComplete": true
+                "periodMonth": "2026-12"
             })
             .to_string(),
         )
@@ -630,7 +814,11 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     )?;
     assert_eq!(zero_vs_plan["factStatus"], "confirmed_zero");
     assert_eq!(zero_vs_plan["factMinusPlan"]["minor"], "-10000000");
+    store.requests = saved_reqs;
 
+    // GAP_DETECTED in B28 withdraws completeness and suppresses variance.
+    store.daily_balances[0].status = "GAP_DETECTED".into();
+    store.daily_balances[0].variance_minor = 100;
     let incomplete: Value = serde_json::from_str(
         &query(
             &mut store,
@@ -638,10 +826,7 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
             PLAN_FACT,
             &json!({
                 "limitId": LIM_1,
-                "periodMonth": "2026-12",
-                "confirmedFact": money(0, CurrencyCode::RUB),
-                "factBasis": "confirmed_bank_debit",
-                "reconciliationComplete": false
+                "periodMonth": "2026-12"
             })
             .to_string(),
         )
@@ -651,6 +836,8 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     assert!(incomplete["fact"].is_null());
     assert!(incomplete["factMinusPlan"].is_null());
     assert!(incomplete["varianceSign"].is_null());
+    store.daily_balances[0].status = "RECONCILED".into();
+    store.daily_balances[0].variance_minor = 0;
 
     // 5. Legacy UNSPLIT_LEGACY_HOLD keeps separate reserves null (unknown != 0).
     store.limits.insert(
@@ -685,7 +872,7 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
         "9000000"
     );
 
-    // 6. Negative guards: period mismatch, currency mismatch, unsupported version, wrong org.
+    // 6. Negative guards: period mismatch, spoofed client fact, currency mismatch, version, wrong org.
     let err_period = query(
         &mut store,
         &c,
@@ -696,21 +883,37 @@ async fn z133_midnight_boundary_plan_fact_states_and_replay_snapshot() -> Check 
     .expect_err("period mismatch");
     assert_eq!(err_period.status, 422);
 
-    let err_fx = query(
+    let err_spoof = query(
         &mut store,
         &c,
         PLAN_FACT,
         &json!({
             "limitId": LIM_1,
             "periodMonth": "2026-12",
-            "confirmedFact": money(100, CurrencyCode::USD),
+            "confirmedFact": money(100, CurrencyCode::RUB),
             "reconciliationComplete": true
+        })
+        .to_string(),
+    )
+    .await
+    .expect_err("spoofed client fact");
+    assert_eq!(err_spoof.status, 422);
+
+    store.statement_txs[0].currency = "USD".into();
+    let err_fx = query(
+        &mut store,
+        &c,
+        PLAN_FACT,
+        &json!({
+            "limitId": LIM_1,
+            "periodMonth": "2026-12"
         })
         .to_string(),
     )
     .await
     .expect_err("currency mismatch");
     assert_eq!(err_fx.status, 422);
+    store.statement_txs[0].currency = "RUB".into();
 
     let err_ver = query(
         &mut store,

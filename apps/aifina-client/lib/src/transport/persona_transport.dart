@@ -163,6 +163,15 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
       host._invoke(
         () => (host._invoker as FrbNativeRustBridgeInvoker).readMigration(viewKey, filtersJson),
       );
+
+  /// Reads a registered metadata view through the native bridge (`query_metadata`).
+  Future<PersonaJson> readMetadata(String viewKey, PersonaJson filters) =>
+      host._invoke(
+        () => (host._invoker as FrbNativeRustBridgeInvoker).readMigration(
+          viewKey,
+          _formJson(filters),
+        ),
+      );
 }
 
 /// Read-only holding consolidation composition port (`POST /api/v1/reports/holding/consolidated`).

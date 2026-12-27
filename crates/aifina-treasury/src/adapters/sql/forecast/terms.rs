@@ -45,21 +45,27 @@ pub(super) fn available(
     settled: Money,
     held: i64,
 ) -> Result<(Money, Money), ProblemDetails> {
+    if held < 0 {
+        return Err(invalid("Expected nonnegative pending hold amount"));
+    }
     let terms: Availability = terms(row)?;
-    let min = nonnegative(terms.irreducible_min, settled.currency)?;
-    let frozen = nonnegative(terms.art76_frozen, settled.currency)?;
-    let available = (settled.minor.max(0) - held)
-        .max(0)
-        .saturating_sub(min)
-        .max(0);
+    let min = i128::from(nonnegative(terms.irreducible_min, settled.currency)?);
+    let frozen = i128::from(nonnegative(terms.art76_frozen, settled.currency)?);
+    let gross_positive = i128::from(settled.minor.max(0));
+    let restricted = if terms.full_debit_stop {
+        gross_positive
+    } else {
+        let held_applied = i128::from(held).min(gross_positive);
+        let after_held = gross_positive - held_applied;
+        let min_applied = min.min(after_held);
+        let after_min = after_held - min_applied;
+        let art76_applied = frozen.min(after_min);
+        held_applied + min_applied + art76_applied
+    };
     Ok((
-        Money::new(available, settled.currency).map_err(invalid)?,
+        settled,
         Money::new(
-            if terms.full_debit_stop {
-                available
-            } else {
-                frozen
-            },
+            i64::try_from(restricted).map_err(invalid)?,
             settled.currency,
         )
         .map_err(invalid)?,

@@ -11,10 +11,12 @@ use crate::{
     },
     payment_request::PaymentRequestDraft,
 };
-use aifina_core::{BusinessDate, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_core::{
+    BusinessDate, CurrencyCode, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx,
+};
 use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) async fn check_funding_account(
@@ -232,4 +234,205 @@ pub async fn query(
         result.push(cell);
     }
     encode(&result)
+}
+
+fn parse_history_entry(action: &str, object_id: &str, raw_reason: &str) -> Option<Value> {
+    let parsed: Value = serde_json::from_str(raw_reason).ok()?;
+    if !parsed.is_object() {
+        return None;
+    }
+    let outcome = parsed["status"]
+        .as_str()
+        .or_else(|| parsed["outcome"].as_str())
+        .unwrap_or("DRAFT");
+    let request_id = parsed["aggregateId"]
+        .as_str()
+        .or_else(|| parsed["sourceRequestId"].as_str())
+        .unwrap_or(object_id);
+    let order_state = match &parsed["order"] {
+        Value::String(s) => s.as_str(),
+        _ => "none",
+    };
+    let payment_state = parsed["payment"].as_str().unwrap_or("unconfirmed");
+    let overrun = parsed
+        .get("overAmount")
+        .filter(|v| v.is_object())
+        .cloned()
+        .or_else(|| parsed.get("overrun").filter(|v| v.is_object()).cloned())
+        .unwrap_or_else(|| json!({"minor":"0","currency":"RUB"}));
+    let reserved_delta = parsed
+        .get("reservedDelta")
+        .filter(|v| v.is_object())
+        .cloned()
+        .or_else(|| {
+            parsed
+                .get("releasedAmount")
+                .filter(|v| v.is_object())
+                .cloned()
+        })
+        .unwrap_or_else(|| json!({"minor":"0","currency":"RUB"}));
+    Some(json!({
+        "attemptKey": parsed["attemptKey"].as_str().unwrap_or_default(),
+        "requestId": request_id,
+        "action": action,
+        "outcome": outcome,
+        "budgetRevisionNo": parsed["budgetRevisionNo"].as_i64().unwrap_or(0),
+        "policyEpoch": parsed["policyEpoch"].as_u64().unwrap_or(0),
+        "actorRole": parsed["actorRole"].as_str().unwrap_or_default(),
+        "overrun": overrun,
+        "reservedDelta": reserved_delta,
+        "intentDigest": parsed["intentDigest"].as_str().unwrap_or_default(),
+        "orderState": order_state,
+        "paymentState": payment_state,
+        "reason": parsed["reason"].as_str().unwrap_or_default(),
+        "linkedNewRequestId": parsed["newRequestId"].as_str().unwrap_or_default(),
+    }))
+}
+
+/// Read-only approval queue and decision history projection across all scoped requests.
+/// Includes `DRAFT`, `BEC_HOLD`, `ESCALATED_CFO`, `APPROVED_IN_CALENDAR`, `PARTIALLY_PAID`, and `CANCELLED`.
+pub async fn approval_queue(
+    db: &mut impl DualDbSqlTx,
+    ctx: &TenantCtx,
+    _filters: &str,
+    has_budget_counter: bool,
+    has_audit_table: bool,
+) -> Result<String, ProblemDetails> {
+    db.verify_org(ctx).await?;
+    let rev_select = if has_budget_counter {
+        "CAST(c.active_revision_no AS TEXT) AS active_revision_no"
+    } else {
+        "NULL AS active_revision_no"
+    };
+    let rev_join = if has_budget_counter {
+        "LEFT JOIN trs_budget_counter c ON c.org_id=p.org_id AND c.id=p.limit_id"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "{} SELECT p.id,p.org_id,p.planned_day,p.limit_id,p.payee_id,
+        COALESCE(pt.name, p.payee_id) AS payee_name,
+        p.payee_account,p.initiator_principal_id,p.currency_code,
+        CAST(p.amount_minor AS TEXT) AS amount,
+        CAST(p.paid_minor AS TEXT) AS paid,
+        CAST(p.bec_quarantine_hold AS TEXT) AS bec_hold,
+        p.state,
+        l.currency_code AS limit_currency,
+        l.policy,
+        CAST(l.limit_minor AS TEXT) AS limit_minor,
+        CAST(l.reserved_minor AS TEXT) AS reserved_minor,
+        COALESCE(o.state, 'none') AS order_state,
+        {rev_select}
+        FROM trs_payment_request p
+        JOIN visible v ON v.org_id=p.org_id AND v.id=p.limit_id
+        JOIN trs_bdds_limit l ON l.org_id=p.org_id AND l.id=p.limit_id
+        LEFT JOIN party_party pt ON pt.org_id=p.org_id AND pt.id=p.payee_id
+        LEFT JOIN bnk_payment_order_58n o ON o.org_id=p.org_id AND o.id=p.id
+        {rev_join}
+        ORDER BY p.planned_day, p.id",
+        budget::VISIBLE
+    );
+    let rows = query_text_rows(db, &sql, budget::scope_args(ctx)).await?;
+    let mut requests = Vec::with_capacity(rows.len());
+    let mut max_active_rev: Option<i64> = None;
+    for row in rows {
+        let req_currency: CurrencyCode = field(&row, "currency_code")?.parse().map_err(invalid)?;
+        let limit_currency: CurrencyCode =
+            field(&row, "limit_currency")?.parse().map_err(invalid)?;
+        let amount_minor: i64 = field(&row, "amount")?.parse().map_err(invalid)?;
+        let limit_minor: i64 = field(&row, "limit_minor")?.parse().map_err(invalid)?;
+        let reserved_minor: i64 = field(&row, "reserved_minor")?.parse().map_err(invalid)?;
+        let amount = Money::new(amount_minor, req_currency).map_err(invalid)?;
+        let limit_amount = Money::new(limit_minor, limit_currency).map_err(invalid)?;
+        let reserved_before = Money::new(reserved_minor, limit_currency).map_err(invalid)?;
+        let (available_before, overrun_amount) = if req_currency == limit_currency {
+            let avail_raw = limit_minor.saturating_sub(reserved_minor);
+            let avail = avail_raw.max(0);
+            let over = amount_minor.saturating_sub(avail_raw).max(0);
+            (
+                Money::new(avail, limit_currency).map_err(invalid)?,
+                Money::new(over, req_currency).map_err(invalid)?,
+            )
+        } else {
+            (Money::zero(limit_currency), Money::zero(req_currency))
+        };
+        let rev = row
+            .get("active_revision_no")
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|v| *v > 0);
+        if let Some(r) = rev {
+            max_active_rev = Some(max_active_rev.map_or(r, |cur| cur.max(r)));
+        }
+        let state = field(&row, "state")?;
+        let bec_held = row.get("bec_hold").map(String::as_str) == Some("1") || state == "BEC_HOLD";
+        let next_approver_role = if state == "ESCALATED_CFO" { "cfo" } else { "" };
+        let hold_reason = if bec_held {
+            "BEC_ACCOUNT_QUARANTINED"
+        } else if state == "ESCALATED_CFO" {
+            "BUDGET_LIMIT_EXCEEDED"
+        } else {
+            ""
+        };
+        let payment_state = match state {
+            "PAID" => "paid",
+            "PARTIALLY_PAID" => "partial",
+            _ => "unconfirmed",
+        };
+        requests.push(json!({
+            "requestId": field(&row, "id")?,
+            "orgId": field(&row, "org_id")?,
+            "dayIso": field(&row, "planned_day")?,
+            "limitId": field(&row, "limit_id")?,
+            "payeeId": field(&row, "payee_id")?,
+            "payeeName": field(&row, "payee_name")?,
+            "payeeAccount": field(&row, "payee_account")?,
+            "payeeVerified": !bec_held,
+            "amount": amount,
+            "limitAmount": limit_amount,
+            "reservedBefore": reserved_before,
+            "availableBefore": available_before,
+            "overrunAmount": overrun_amount,
+            "policy": field(&row, "policy")?,
+            "budgetRevisionNo": rev,
+            "requestRevisionNo": 1,
+            "state": state,
+            "initiatorId": field(&row, "initiator_principal_id")?,
+            "nextApproverRole": next_approver_role,
+            "holdReason": hold_reason,
+            "orderState": field(&row, "order_state")?,
+            "paymentState": payment_state,
+        }));
+    }
+    let mut history = Vec::new();
+    if has_audit_table {
+        let audit_rows = query_text_rows(
+            db,
+            "SELECT action, object_id, reason FROM sys_audit_record
+             WHERE org_id=$1 AND action IN (
+                 'treasury.payment_request.approve',
+                 'treasury.payment_request.reject_escalation',
+                 'treasury.payment_request.re_review',
+                 'treasury.payment_request.cancel_and_replace',
+                 'treasury.payment_request.replace'
+             )
+             ORDER BY created_at DESC LIMIT 100",
+            vec![ctx.org_id.as_str().into()],
+        )
+        .await?;
+        for r in audit_rows {
+            if let (Some(action), Some(obj_id), Some(reason)) =
+                (r.get("action"), r.get("object_id"), r.get("reason"))
+                && let Some(entry) = parse_history_entry(action, obj_id, reason)
+            {
+                history.push(entry);
+            }
+        }
+    }
+    encode(&json!({
+        "orgId": ctx.org_id,
+        "policyEpoch": ctx.policy_epoch,
+        "activeBudgetRevisionNo": max_active_rev,
+        "requests": requests,
+        "history": history,
+    }))
 }

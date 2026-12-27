@@ -178,10 +178,11 @@ async function confirm(action:ApprovalAction){
       if(!unmounted)notice.value=reason;
       return;
     }
-    const payload=await response.json() as {result?:{resultType?:unknown;challenge?:unknown;receiptId?:unknown}};
+    const payload=await response.json() as {result?:{resultType?:unknown;challenge?:unknown;receiptId?:unknown;planId?:unknown}};
     const result=payload?.result;
     if(result?.resultType==='completed'){
-      const receiptRef=sanitizeApprovalRef(result.receiptId);
+      // Live MCP HITL handler returns `planId` on commit; keep `receiptId` fallback for older callers.
+      const receiptRef=sanitizeApprovalRef(result.receiptId??result.planId);
       writeAttempt({...baseAttempt,status:'committed',reason:'',receiptRef});
       completeItem(x.requestState,action==='reject'?'rejected':'approved');
       if(!unmounted)notice.value=action==='reject'?'Отклонено':'Подтверждено';

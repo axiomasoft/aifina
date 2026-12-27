@@ -278,15 +278,75 @@ pub(crate) fn parse_source_status_row(
     })
 }
 
-/// Translate an unconfirmed bank account status into a structured `ProblemDetails`.
-pub(crate) fn account_error(entry: Option<&SourceCompletenessEntry>) -> ProblemDetails {
-    let Some(entry) = entry else {
+fn state_priority(state: SourceState) -> u8 {
+    match state {
+        SourceState::Loading => 0,
+        SourceState::Disconnected => 1,
+        SourceState::Unreconciled => 2,
+        SourceState::Stale => 3,
+        SourceState::IncompletePeriod => 4,
+        SourceState::OutsideCoverage => 5,
+        SourceState::MissingTerms => 6,
+        SourceState::MissingStatement => 7,
+        SourceState::NoAccounts => 8,
+        SourceState::MissingDueDate => 9,
+        SourceState::MissingPeriodData => 10,
+        SourceState::HoldExcluded => 11,
+        SourceState::AwaitingApproval => 12,
+        SourceState::Confirmed | SourceState::ConfirmedZero | SourceState::NotConfigured => 99,
+    }
+}
+
+pub(crate) fn is_blocking_account_state(state: SourceState) -> bool {
+    !matches!(state, SourceState::Confirmed | SourceState::ConfirmedZero)
+}
+
+/// Fail-closed error when no bank accounts (or no confirmed bank account rows) exist.
+pub(crate) fn no_accounts_error(report: &CompletenessReport) -> ProblemDetails {
+    let mut reasons: Vec<&'static str> = report
+        .sources
+        .iter()
+        .filter(|e| !matches!(e.state, SourceState::Confirmed | SourceState::ConfirmedZero))
+        .map(|e| e.reason_code)
+        .collect();
+    reasons.dedup();
+    let suffix = if reasons.is_empty() {
+        "no_bank_accounts".to_owned()
+    } else {
+        reasons.join(", ")
+    };
+    ProblemDetails::from_code(
+        "aifina.treasury.source_no_accounts",
+        format!(
+            "No confirmed bank accounts or statements for asOfDay; numeric opening balance is unavailable (reasons: {suffix}; action: {})",
+            report.recommended_action
+        ),
+    )
+    .with_status(409)
+}
+
+/// Translate unconfirmed bank account statuses into a structured `ProblemDetails`,
+/// preserving every simultaneously applicable reason code.
+pub(crate) fn account_error(entries: &[SourceCompletenessEntry]) -> ProblemDetails {
+    let primary = entries
+        .iter()
+        .filter(|e| is_blocking_account_state(e.state))
+        .min_by_key(|e| state_priority(e.state));
+    let Some(entry) = primary else {
         return ProblemDetails::from_code(
             "aifina.treasury.source_unavailable",
             "Missing reconciled closing bank balance for asOfDay; check the bank statement source",
         )
         .with_status(409);
     };
+    let mut reasons: Vec<&'static str> = entries
+        .iter()
+        .filter(|e| is_blocking_account_state(e.state))
+        .map(|e| e.reason_code)
+        .collect();
+    reasons.sort_unstable();
+    reasons.dedup();
+    let reasons_list = reasons.join(", ");
     let (code, status, detail) = match entry.state {
         SourceState::Loading => (
             "aifina.treasury.source_loading",
@@ -318,13 +378,25 @@ pub(crate) fn account_error(entry: Option<&SourceCompletenessEntry>) -> ProblemD
             422,
             "Bank account is outside ledger coverage; configure a mapped cash account",
         ),
+        SourceState::MissingTerms => (
+            "aifina.treasury.source_unavailable",
+            409,
+            "Missing dated treasury terms for reconciled bank account",
+        ),
         _ => (
             "aifina.treasury.source_unavailable",
             409,
             "Missing reconciled closing bank balance for asOfDay; check the bank statement source",
         ),
     };
-    ProblemDetails::from_code(code, detail).with_status(status)
+    ProblemDetails::from_code(
+        code,
+        format!(
+            "{detail} (reasons: {reasons_list}; action: {})",
+            entry.action_hint
+        ),
+    )
+    .with_status(status)
 }
 
 /// Evaluate forecast input completeness purely from `source_status` rows and optional context.
@@ -403,7 +475,8 @@ pub fn evaluate_completeness(
     let any_optional_blocker = optional_integrations
         .iter()
         .any(|e| e.state == SourceState::MissingPeriodData);
-    let complete = !any_core_blocker && !any_optional_blocker;
+    // An empty or unconfirmed bank set can never yield `complete = true`.
+    let complete = numeric_balance_allowed && !any_core_blocker && !any_optional_blocker;
     let confident_conclusion_allowed = complete;
 
     let recommended_action = if complete {
@@ -411,16 +484,17 @@ pub fn evaluate_completeness(
     } else if let Some(entry) = sources
         .iter()
         .chain(optional_integrations.iter())
-        .find(|e| {
+        .filter(|e| {
             !matches!(
                 e.state,
                 SourceState::Confirmed | SourceState::ConfirmedZero | SourceState::NotConfigured
             )
         })
+        .min_by_key(|e| state_priority(e.state))
     {
         entry.action_hint
     } else if can_import {
-        "check_source"
+        "import_statement"
     } else {
         "contact_administrator"
     };
@@ -953,5 +1027,67 @@ mod tests {
             assert_eq!(err.code, expected_code, "status={status}");
             assert_eq!(err.status, expected_http, "status={status}");
         }
+
+        // Empty status_rows must NEVER report complete=true or confident_conclusion_allowed=true.
+        let empty = evaluate_completeness(day, CurrencyCode::RUB, false, &[], &[], &[])
+            .expect("empty completeness");
+        assert!(!empty.complete);
+        assert!(!empty.confident_conclusion_allowed);
+        assert!(!empty.numeric_balance_allowed);
+        assert_eq!(empty.recommended_action, "contact_administrator");
+
+        // NO_ACCOUNTS fails inputs::load closed with 409 and no numeric opening balance.
+        let mut db_empty = StubTx {
+            rows: vec![
+                jurisdiction_row(),
+                status_row(
+                    "org_1",
+                    None,
+                    "bank_coverage",
+                    "MISSING",
+                    None,
+                    "NO_ACCOUNTS",
+                ),
+            ],
+            queried: 0,
+        };
+        let no_acct = inputs::load(&mut db_empty, &owner, &q, "acc_51", &DummyRules)
+            .await
+            .err()
+            .expect("NO_ACCOUNTS rejected");
+        assert_eq!(no_acct.status, 409);
+        assert_eq!(no_acct.code, "aifina.treasury.source_no_accounts");
+
+        // Simultaneous STALE + INCOMPLETE_PERIOD preserves BOTH reason codes in error detail.
+        let mut db_dual = StubTx {
+            rows: vec![
+                jurisdiction_row(),
+                cash_row(),
+                status_row(
+                    "bnk_1",
+                    Some("2026-12-18"),
+                    "bank_account",
+                    "MISSING",
+                    Some("2026-12-18"),
+                    "STALE",
+                ),
+                status_row(
+                    "bnk_1",
+                    Some("2026-12-18"),
+                    "bank_account",
+                    "MISSING",
+                    Some("2026-12-18"),
+                    "INCOMPLETE_PERIOD",
+                ),
+            ],
+            queried: 0,
+        };
+        let dual_err = inputs::load(&mut db_dual, &owner, &q, "acc_51", &DummyRules)
+            .await
+            .err()
+            .expect("dual stale+incomplete rejected");
+        assert_eq!(dual_err.status, 409);
+        assert!(dual_err.detail.contains("balance_stale"));
+        assert!(dual_err.detail.contains("statement_period_incomplete"));
     }
 }

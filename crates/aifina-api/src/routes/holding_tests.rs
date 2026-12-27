@@ -25,9 +25,10 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 type DynErr = Box<dyn std::error::Error>;
+type HoldingQueryFn = Arc<dyn Fn(&QueryRequest) -> Result<QueryPage, ProblemDetails> + Send + Sync>;
 
 struct StubHoldingQuery {
-    handler: Arc<dyn Fn(&QueryRequest) -> Result<QueryPage, ProblemDetails> + Send + Sync>,
+    handler: HoldingQueryFn,
     calls: Arc<AtomicUsize>,
 }
 

@@ -280,6 +280,9 @@ async fn settle_dual_counter(
     delta_minor: i64,
     now: i64,
 ) -> Result<Option<(Money, Money, Money)>, ProblemDetails> {
+    if !db.has_budget_counter_table().await? {
+        return Ok(None);
+    }
     let Some(row) = optional_row(
         db,
         "SELECT currency_code, split_status,

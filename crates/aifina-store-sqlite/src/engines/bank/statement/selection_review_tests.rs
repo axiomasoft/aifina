@@ -83,8 +83,8 @@ async fn setup_statement_50() -> Result<
     )?;
     tx.commit()?;
 
-    let ctx_a = make_ctx(&org_a, "accountant", 1, 7)?;
-    let ctx_b = make_ctx(&org_b, "accountant", 2, 7)?;
+    let ctx_a = make_ctx(&org_a, "primary_accountant", 1, 7)?;
+    let ctx_b = make_ctx(&org_b, "primary_accountant", 2, 7)?;
     let day = BusinessDate::parse(DAY)?;
     let entries: Vec<RawBankStatementEntry> = (0..50)
         .map(|i| RawBankStatementEntry {
@@ -312,24 +312,24 @@ async fn z144_z147_selection_review_reorder_article_drift_replay_and_scope() -> 
         .expect_err("org B must not read org A review");
     assert_eq!(err_xorg.status, 403);
     let org_a = OrgId::from_parts(1, 0, 1);
-    let ctx_stale = make_ctx(&org_a, "accountant", 1, 6)?;
+    let ctx_stale = make_ctx(&org_a, "primary_accountant", 1, 6)?;
     let err_epoch = load_review_checked(&mut SqlTx(&tx), &ctx_stale, &snap.review_id)
         .await
         .expect_err("stale policy epoch must fail closed");
     assert_eq!(err_epoch.status, 403);
     // Restricted direction scope fails before counting totals.
-    let mut ctx_partial = make_ctx(&org_a, "accountant", 1, 7)?;
+    let mut ctx_partial = make_ctx(&org_a, "primary_accountant", 1, 7)?;
     ctx_partial.visible_direction_ids = "dir_01J00000000000000000000001".into();
     let err_scope = create_selection_review(
         &mut SqlTx(&tx),
         &ctx_partial,
         &CreateSelectionReviewRequest {
-            connection_id: cid,
-            account_id: acc_id,
+            connection_id: cid.clone(),
+            account_id: acc_id.clone(),
             period,
             criterion: "unambiguous_rule_suggestion".into(),
             intent_key: "rev_intent_partial".into(),
-            proposals,
+            proposals: proposals.clone(),
             created_at_ms: 1_766_300_000_001,
         },
     )
@@ -337,5 +337,116 @@ async fn z144_z147_selection_review_reorder_article_drift_replay_and_scope() -> 
     .expect_err("partial direction scope must be denied before counting");
     assert_eq!(err_scope.status, 403);
     tx.commit()?;
+
+    // 6. B54A-01 & B54A-02: Real CommandBus/SemanticQuery path via tax::command and tax::query.
+    // 6a. Authorized role (primary_accountant) creates & compares through tax::command / tax::query.
+    let create_payload = json!({
+        "connectionId": cid,
+        "accountId": acc_id,
+        "period": period,
+        "criterion": "unambiguous_rule_suggestion",
+        "intentKey": "rev_intent_tax_bus_1",
+        "proposals": proposals,
+        "createdAtMs": 1_766_300_000_100i64,
+    });
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let bus_raw = tax::command(
+        &tx,
+        &ctx_a,
+        CREATE_REVIEW_COMMAND,
+        &create_payload,
+        "idem-rev-tax-bus-1",
+        1_766_300_000_100,
+    )?;
+    tx.commit()?;
+    let bus_snap: SelectionReviewSnapshot = serde_json::from_str(&bus_raw)?;
+    assert_eq!(bus_snap.candidates.len(), 47);
+    assert_eq!(bus_snap.exclusions.len(), 3);
+
+    // 6b. standalone_owner routes through Route::Bank (never Route::Tax/tks).
+    let ctx_standalone = make_ctx(&org_a, "standalone_owner", 1, 7)?;
+    let bus_cmp_owner = tax::query(
+        &conn,
+        &ctx_standalone,
+        COMPARE_REVIEW_QUERY,
+        &json!({
+            "reviewId": bus_snap.review_id,
+            "currentProposals": drifted_props,
+        }),
+        1_766_300_000_200,
+    )?;
+    let owner_report: ReviewComparisonReport = serde_json::from_value(bus_cmp_owner.data)?;
+    assert_eq!(owner_report.unchanged.len(), 46);
+    assert_eq!(owner_report.drifted.len(), 1);
+
+    // 6c. Role without capability (cfo lacks import_match; hr_payroll lacks read & import_match) rejected with 403 before counting.
+    let ctx_cfo = make_ctx(&org_a, "cfo", 3, 7)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let err_cfo_create = tax::command(
+        &tx,
+        &ctx_cfo,
+        CREATE_REVIEW_COMMAND,
+        &json!({
+            "connectionId": cid,
+            "accountId": acc_id,
+            "period": period,
+            "criterion": "unambiguous_rule_suggestion",
+            "intentKey": "rev_intent_cfo_denied",
+            "proposals": proposals,
+            "createdAtMs": 1_766_300_000_250i64,
+        }),
+        "idem-rev-cfo-denied",
+        1_766_300_000_250,
+    )
+    .expect_err("cfo lacks bank.statement.import_match");
+    assert_eq!(err_cfo_create.status, 403);
+    tx.commit()?;
+
+    // 6d. Z147 p7 -> p8 role revocation blocks create and compare with 403 (no snapshot details leaked).
+    let ctx_revoked_p8 = make_ctx(&org_a, "hr_payroll", 1, 8)?;
+    let err_revoked_cmp = tax::query(
+        &conn,
+        &ctx_revoked_p8,
+        COMPARE_REVIEW_QUERY,
+        &json!({
+            "reviewId": bus_snap.review_id,
+            "currentProposals": drifted_props,
+        }),
+        1_766_300_000_300,
+    )
+    .expect_err("revoked role at p8 must be denied compare");
+    assert_eq!(err_revoked_cmp.status, 403);
+    assert!(!err_revoked_cmp.detail.contains("60.01"));
+    assert!(!err_revoked_cmp.detail.contains("460000"));
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let err_revoked_create = tax::command(
+        &tx,
+        &ctx_revoked_p8,
+        CREATE_REVIEW_COMMAND,
+        &create_payload,
+        "idem-rev-p8-denied",
+        1_766_300_000_301,
+    )
+    .expect_err("revoked role at p8 must be denied create");
+    assert_eq!(err_revoked_create.status, 403);
+    tx.commit()?;
+
+    // 6e. Re-granting primary_accountant at p8 restores compare access cleanly with zero side effects.
+    let ctx_regranted_p8 = make_ctx(&org_a, "primary_accountant", 1, 8)?;
+    let restored_page = tax::query(
+        &conn,
+        &ctx_regranted_p8,
+        COMPARE_REVIEW_QUERY,
+        &json!({
+            "reviewId": bus_snap.review_id,
+            "currentProposals": drifted_props,
+        }),
+        1_766_300_000_400,
+    )?;
+    let restored_report: ReviewComparisonReport = serde_json::from_value(restored_page.data)?;
+    assert_eq!(restored_report.unchanged.len(), 46);
+    assert_eq!(restored_report.drifted.len(), 1);
+    assert_eq!(restored_report.original_exclusions.len(), 3);
+    assert_eq!(side_effect_counts(&conn)?, (0, 0, 0));
     Ok(())
 }

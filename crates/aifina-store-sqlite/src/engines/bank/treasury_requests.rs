@@ -5,11 +5,13 @@ use crate::engines::bank::{
 use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 pub use aifina_treasury::adapters::sql::treasury_requests::{
-    APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE,
-    DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_DECIDE,
+    APPROVAL_QUEUE, APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL,
+    CREATE, DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_DECIDE,
     DEFERRAL_GRANT_KEY_PREFIX, DEFERRAL_HISTORY_KEY_PREFIX, DEFERRAL_LOOKUP,
-    DEFERRAL_POLICY_KEY_PREFIX, DEFERRAL_REQUEST, DeferralAccessContext, HISTORY, LIMITS, MANAGE,
-    PLAN_FACT, PREFLIGHT_DIR, PUBLISH, READ, SETTLE, TreasurySqlHost, command_ability, query,
+    DEFERRAL_POLICY_KEY_PREFIX, DEFERRAL_REQUEST, DeferralAccessContext,
+    ESCALATION_CANCEL_REPLACE, ESCALATION_REJECT, ESCALATION_REREVIEW, HISTORY, LIMITS, MANAGE,
+    PLAN_FACT, PREFLIGHT_DIR, PUBLISH, READ, REPLACE, SETTLE, TreasurySqlHost, approval_queue,
+    command_ability, query,
 };
 use aifina_treasury::dedup::StatementRow;
 use serde_json::Value;
@@ -69,6 +71,12 @@ impl<S: StatementStore> TreasurySqlHost for Host<'_, S> {
         id: &str,
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
         self.0.lock_budget(org, id)
+    }
+
+    fn has_budget_counter_table(
+        &mut self,
+    ) -> impl Future<Output = Result<bool, ProblemDetails>> + Send {
+        self.0.has_table("trs_budget_counter")
     }
 
     fn validate_payment_order(
@@ -174,3 +182,7 @@ pub(super) async fn command(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "treasury_requests_tests.rs"]
+mod tests;

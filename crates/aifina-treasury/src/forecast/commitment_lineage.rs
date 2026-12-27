@@ -8,7 +8,7 @@ use crate::{
     payment_request::PaymentRequestState,
 };
 use aifina_core::{
-    BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, WireMoney,
+    BusinessDate, CurrencyCode, Money, OrgId, PrefixedUlid, ProblemDetails, TenantCtx, WireMoney,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +86,8 @@ pub enum FactStatus {
     UnmatchedForReview,
     /// Conflicting or non-unique durable links; sent to manual reconciliation.
     AmbiguousForReview,
+    /// Execution carries a bank value date strictly after `as_of_day` and cannot reduce the current plan.
+    FutureDatedForReview,
     /// Payment exceeds remaining open balance; held for reconciliation without touching other rows.
     OverpaymentForReview,
 }
@@ -178,7 +180,26 @@ pub struct ReconciledCommitments {
 
 impl ReconciledCommitments {
     /// Emit remaining open obligations as forecast outflows (omitting fully settled items).
+    ///
+    /// Halts with `409 aifina.treasury.reconciliation_review_required` whenever unresolved
+    /// conflicts or review items are present so unconfirmed balances never reach the forecast.
     pub fn to_outflows(&self) -> Result<Vec<ScheduledOutflow>, ProblemDetails> {
+        if self.has_review_items {
+            let detail = match self.last_confirmed_as_of_day {
+                Some(day) => format!(
+                    "Unresolved commitment reconciliation items; roll back to last confirmed calculation as of {day}"
+                ),
+                None => {
+                    "Unresolved commitment reconciliation items; no confirmed calculation available"
+                        .to_owned()
+                }
+            };
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.reconciliation_review_required",
+                detail,
+            )
+            .with_status(409));
+        }
         let mut out = Vec::new();
         for item in &self.open_commitments {
             if item.open.minor > 0 {
@@ -191,6 +212,37 @@ impl ReconciledCommitments {
             }
         }
         Ok(out)
+    }
+
+    /// Verify and return the last confirmed reconciliation snapshot referenced by this result.
+    pub fn rollback_to_confirmed<'a>(
+        &self,
+        confirmed: &'a ReconciledCommitments,
+    ) -> Result<&'a ReconciledCommitments, ProblemDetails> {
+        if confirmed.has_review_items {
+            return Err(invalid("Fallback reconciliation snapshot is unconfirmed"));
+        }
+        if confirmed.currency != self.currency {
+            return Err(invalid("Fallback reconciliation currency mismatch"));
+        }
+        let expected_day = self.last_confirmed_as_of_day.ok_or_else(|| {
+            ProblemDetails::from_code(
+                "aifina.treasury.reconciliation_review_required",
+                "No confirmed reconciliation date is available for rollback",
+            )
+            .with_status(409)
+        })?;
+        if confirmed.as_of_day != expected_day {
+            return Err(ProblemDetails::from_code(
+                "aifina.treasury.reconciliation_review_required",
+                format!(
+                    "Fallback snapshot date {} does not match last confirmed date {expected_day}",
+                    confirmed.as_of_day
+                ),
+            )
+            .with_status(409));
+        }
+        Ok(confirmed)
     }
 }
 
@@ -247,6 +299,32 @@ fn resolve_target(
     }
 }
 
+/// Access-checked wrapper around `reconcile_commitments` for organization-wide treasury reads.
+pub fn reconcile_commitments_authorized(
+    ctx: &TenantCtx,
+    as_of_day: BusinessDate,
+    currency: CurrencyCode,
+    commitments: &[CommitmentRecord],
+    facts: &[BankExecutionFact],
+    reversals: &[ReversalFact],
+    last_confirmed_as_of_day: Option<BusinessDate>,
+) -> Result<ReconciledCommitments, ProblemDetails> {
+    if ctx.visible_direction_ids != "*" || !ctx.read_sensitive {
+        return Err(access_denied(
+            "Commitment reconciliation requires full organization scope and sensitive read access",
+        ));
+    }
+    reconcile_commitments(
+        &ctx.org_id,
+        as_of_day,
+        currency,
+        commitments,
+        facts,
+        reversals,
+        last_confirmed_as_of_day,
+    )
+}
+
 /// Reconcile recurring/budgeted commitments with bank executions and confirmed reversals.
 ///
 /// Guarantees:
@@ -264,6 +342,11 @@ pub fn reconcile_commitments(
     reversals: &[ReversalFact],
     last_confirmed_as_of_day: Option<BusinessDate>,
 ) -> Result<ReconciledCommitments, ProblemDetails> {
+    if let Some(confirmed_day) = last_confirmed_as_of_day
+        && confirmed_day > as_of_day
+    {
+        return Err(invalid("last_confirmed_as_of_day cannot exceed as_of_day"));
+    }
     let mut by_obligation = BTreeMap::new();
     let mut by_invoice: BTreeMap<PrefixedUlid, Vec<usize>> = BTreeMap::new();
     let mut by_request: BTreeMap<PrefixedUlid, Vec<usize>> = BTreeMap::new();
@@ -302,13 +385,10 @@ pub fn reconcile_commitments(
         planned.push(i128::from(refined));
     }
 
-    let mut seen_executions: BTreeSet<PrefixedUlid> = BTreeSet::new();
-    let mut applied_by_execution: BTreeMap<PrefixedUlid, (usize, i128)> = BTreeMap::new();
-    let mut outcomes = Vec::with_capacity(facts.len());
-    let mut net_reduction = 0_i128;
-    let mut has_review_items = false;
-
-    for fact in facts {
+    // Validate every fact and group by execution_id before mutating balances so
+    // conflicts are detected deterministically regardless of input ordering.
+    let mut fact_groups: BTreeMap<PrefixedUlid, Vec<(usize, &BankExecutionFact)>> = BTreeMap::new();
+    for (idx, fact) in facts.iter().enumerate() {
         if &fact.org_id != org_id {
             return Err(access_denied(
                 "Bank execution belongs to another organization",
@@ -320,81 +400,115 @@ pub fn reconcile_commitments(
         if fact.amount.minor <= 0 {
             return Err(invalid("Bank execution amount must be strictly positive"));
         }
-        if !seen_executions.insert(fact.execution_id.clone()) {
-            outcomes.push(FactOutcome {
-                execution_id: fact.execution_id.clone(),
-                obligation_id: applied_by_execution
-                    .get(&fact.execution_id)
-                    .map(|&(idx, _)| commitments[idx].obligation_id.clone()),
-                status: FactStatus::DuplicateIgnored,
-                applied: WireMoney::new(0, currency),
-            });
+        fact_groups
+            .entry(fact.execution_id.clone())
+            .or_default()
+            .push((idx, fact));
+    }
+
+    let mut applied_by_execution: BTreeMap<PrefixedUlid, (usize, i128)> = BTreeMap::new();
+    let mut outcomes: Vec<Option<FactOutcome>> = vec![None; facts.len()];
+    let mut net_reduction = 0_i128;
+    let mut has_review_items = false;
+
+    for (exec_id, group) in fact_groups {
+        let first = group[0].1;
+        let payload_conflict = group.iter().any(|(_, f)| {
+            f.org_id != first.org_id
+                || f.obligation_id != first.obligation_id
+                || f.invoice_id != first.invoice_id
+                || f.request_id != first.request_id
+                || f.amount != first.amount
+                || f.booked_on != first.booked_on
+        });
+        if payload_conflict {
+            has_review_items = true;
+            for (idx, _) in group {
+                outcomes[idx] = Some(FactOutcome {
+                    execution_id: exec_id.clone(),
+                    obligation_id: None,
+                    status: FactStatus::AmbiguousForReview,
+                    applied: WireMoney::new(0, currency),
+                });
+            }
             continue;
         }
 
-        let target = match resolve_target(fact, &by_obligation, &by_invoice, &by_request) {
-            Ok(Some(idx)) => idx,
-            Ok(None) => {
+        // Same payload observed before and after statement sync: prefer the synced observation
+        // deterministically in either order; subsequent identical copies are DuplicateIgnored.
+        let synced = group.iter().any(|(_, f)| f.statement_synced);
+        let canonical_pos = group
+            .iter()
+            .position(|(_, f)| f.statement_synced == synced)
+            .unwrap_or(0);
+        let canonical_input_idx = group[canonical_pos].0;
+
+        let (matched_obligation_id, status, applied_minor) = if first.booked_on > as_of_day {
+            if synced {
                 has_review_items = true;
-                outcomes.push(FactOutcome {
-                    execution_id: fact.execution_id.clone(),
-                    obligation_id: None,
-                    status: FactStatus::UnmatchedForReview,
-                    applied: WireMoney::new(0, currency),
-                });
-                continue;
             }
-            Err(status) => {
-                has_review_items = true;
-                outcomes.push(FactOutcome {
-                    execution_id: fact.execution_id.clone(),
-                    obligation_id: None,
-                    status,
-                    applied: WireMoney::new(0, currency),
-                });
-                continue;
+            let target_oid = resolve_target(first, &by_obligation, &by_invoice, &by_request)
+                .ok()
+                .flatten()
+                .map(|t| commitments[t].obligation_id.clone());
+            (target_oid, FactStatus::FutureDatedForReview, 0)
+        } else {
+            match resolve_target(first, &by_obligation, &by_invoice, &by_request) {
+                Ok(Some(target)) => {
+                    let oid = commitments[target].obligation_id.clone();
+                    if !synced {
+                        (Some(oid), FactStatus::PendingStatementSync, 0)
+                    } else {
+                        let open_now = planned[target] - paid[target];
+                        let amount = i128::from(first.amount.minor);
+                        if amount > open_now {
+                            has_review_items = true;
+                            (Some(oid), FactStatus::OverpaymentForReview, 0)
+                        } else {
+                            paid[target] += amount;
+                            net_reduction += amount;
+                            applied_by_execution.insert(exec_id.clone(), (target, amount));
+                            (Some(oid), FactStatus::Applied, first.amount.minor)
+                        }
+                    }
+                }
+                Ok(None) => {
+                    has_review_items = true;
+                    (None, FactStatus::UnmatchedForReview, 0)
+                }
+                Err(err_status) => {
+                    has_review_items = true;
+                    (None, err_status, 0)
+                }
             }
         };
 
-        if !fact.statement_synced {
-            outcomes.push(FactOutcome {
-                execution_id: fact.execution_id.clone(),
-                obligation_id: Some(commitments[target].obligation_id.clone()),
-                status: FactStatus::PendingStatementSync,
-                applied: WireMoney::new(0, currency),
-            });
-            continue;
+        for (pos, (idx, _)) in group.into_iter().enumerate() {
+            if idx == canonical_input_idx {
+                outcomes[idx] = Some(FactOutcome {
+                    execution_id: exec_id.clone(),
+                    obligation_id: matched_obligation_id.clone(),
+                    status,
+                    applied: WireMoney::new(applied_minor, currency),
+                });
+            } else {
+                let _ = pos;
+                outcomes[idx] = Some(FactOutcome {
+                    execution_id: exec_id.clone(),
+                    obligation_id: matched_obligation_id.clone(),
+                    status: FactStatus::DuplicateIgnored,
+                    applied: WireMoney::new(0, currency),
+                });
+            }
         }
-
-        let open_now = planned[target] - paid[target];
-        let amount = i128::from(fact.amount.minor);
-        if amount > open_now {
-            has_review_items = true;
-            outcomes.push(FactOutcome {
-                execution_id: fact.execution_id.clone(),
-                obligation_id: Some(commitments[target].obligation_id.clone()),
-                status: FactStatus::OverpaymentForReview,
-                applied: WireMoney::new(0, currency),
-            });
-            continue;
-        }
-
-        paid[target] += amount;
-        net_reduction += amount;
-        applied_by_execution.insert(fact.execution_id.clone(), (target, amount));
-        outcomes.push(FactOutcome {
-            execution_id: fact.execution_id.clone(),
-            obligation_id: Some(commitments[target].obligation_id.clone()),
-            status: FactStatus::Applied,
-            applied: WireMoney::new(fact.amount.minor, currency),
-        });
     }
+    let outcomes: Vec<FactOutcome> = outcomes
+        .into_iter()
+        .map(|o| o.ok_or_else(|| invalid("Missing execution reconciliation outcome")))
+        .collect::<Result<_, _>>()?;
 
-    let mut seen_reversals: BTreeSet<PrefixedUlid> = BTreeSet::new();
-    let mut restored_by_execution: BTreeMap<PrefixedUlid, i128> = BTreeMap::new();
-    let mut reversal_outcomes = Vec::with_capacity(reversals.len());
-
-    for rev in reversals {
+    let mut reversal_groups: BTreeMap<PrefixedUlid, Vec<(usize, &ReversalFact)>> = BTreeMap::new();
+    for (idx, rev) in reversals.iter().enumerate() {
         if &rev.org_id != org_id {
             return Err(access_denied("Reversal belongs to another organization"));
         }
@@ -404,78 +518,104 @@ pub fn reconcile_commitments(
         if rev.amount.minor <= 0 {
             return Err(invalid("Reversal amount must be strictly positive"));
         }
-        if !seen_reversals.insert(rev.reversal_id.clone()) {
-            reversal_outcomes.push(ReversalOutcome {
-                reversal_id: rev.reversal_id.clone(),
-                execution_id: rev.execution_id.clone(),
-                obligation_id: applied_by_execution
-                    .get(&rev.execution_id)
-                    .map(|&(idx, _)| commitments[idx].obligation_id.clone()),
-                status: ReversalStatus::DuplicateIgnored,
-                restored: WireMoney::new(0, currency),
-            });
-            continue;
-        }
-        if !rev.confirmed {
-            reversal_outcomes.push(ReversalOutcome {
-                reversal_id: rev.reversal_id.clone(),
-                execution_id: rev.execution_id.clone(),
-                obligation_id: applied_by_execution
-                    .get(&rev.execution_id)
-                    .map(|&(idx, _)| commitments[idx].obligation_id.clone()),
-                status: ReversalStatus::UnconfirmedIgnored,
-                restored: WireMoney::new(0, currency),
-            });
-            continue;
-        }
-        let Some(&(target, applied_amount)) = applied_by_execution.get(&rev.execution_id) else {
-            has_review_items = true;
-            reversal_outcomes.push(ReversalOutcome {
-                reversal_id: rev.reversal_id.clone(),
-                execution_id: rev.execution_id.clone(),
-                obligation_id: None,
-                status: ReversalStatus::AmbiguousForReview,
-                restored: WireMoney::new(0, currency),
-            });
-            continue;
-        };
-        if !rev.statement_synced {
-            reversal_outcomes.push(ReversalOutcome {
-                reversal_id: rev.reversal_id.clone(),
-                execution_id: rev.execution_id.clone(),
-                obligation_id: Some(commitments[target].obligation_id.clone()),
-                status: ReversalStatus::PendingStatementSync,
-                restored: WireMoney::new(0, currency),
-            });
-            continue;
-        }
-        let already_restored = restored_by_execution
-            .get(&rev.execution_id)
-            .copied()
-            .unwrap_or(0);
-        let amount = i128::from(rev.amount.minor);
-        if already_restored + amount > applied_amount {
-            has_review_items = true;
-            reversal_outcomes.push(ReversalOutcome {
-                reversal_id: rev.reversal_id.clone(),
-                execution_id: rev.execution_id.clone(),
-                obligation_id: Some(commitments[target].obligation_id.clone()),
-                status: ReversalStatus::AmbiguousForReview,
-                restored: WireMoney::new(0, currency),
-            });
-            continue;
-        }
-        paid[target] -= amount;
-        net_reduction -= amount;
-        restored_by_execution.insert(rev.execution_id.clone(), already_restored + amount);
-        reversal_outcomes.push(ReversalOutcome {
-            reversal_id: rev.reversal_id.clone(),
-            execution_id: rev.execution_id.clone(),
-            obligation_id: Some(commitments[target].obligation_id.clone()),
-            status: ReversalStatus::Restored,
-            restored: WireMoney::new(rev.amount.minor, currency),
-        });
+        reversal_groups
+            .entry(rev.reversal_id.clone())
+            .or_default()
+            .push((idx, rev));
     }
+
+    let mut restored_by_execution: BTreeMap<PrefixedUlid, i128> = BTreeMap::new();
+    let mut reversal_outcomes: Vec<Option<ReversalOutcome>> = vec![None; reversals.len()];
+
+    for (rev_id, group) in reversal_groups {
+        let first = group[0].1;
+        let payload_conflict = group.iter().any(|(_, r)| {
+            r.org_id != first.org_id
+                || r.execution_id != first.execution_id
+                || r.amount != first.amount
+                || r.confirmed != first.confirmed
+        });
+        if payload_conflict {
+            has_review_items = true;
+            for (idx, r) in group {
+                reversal_outcomes[idx] = Some(ReversalOutcome {
+                    reversal_id: rev_id.clone(),
+                    execution_id: r.execution_id.clone(),
+                    obligation_id: None,
+                    status: ReversalStatus::AmbiguousForReview,
+                    restored: WireMoney::new(0, currency),
+                });
+            }
+            continue;
+        }
+
+        let synced = group.iter().any(|(_, r)| r.statement_synced);
+        let canonical_pos = group
+            .iter()
+            .position(|(_, r)| r.statement_synced == synced)
+            .unwrap_or(0);
+        let canonical_input_idx = group[canonical_pos].0;
+
+        let (matched_oid, status, restored_minor) = if !first.confirmed {
+            (
+                applied_by_execution
+                    .get(&first.execution_id)
+                    .map(|&(idx, _)| commitments[idx].obligation_id.clone()),
+                ReversalStatus::UnconfirmedIgnored,
+                0,
+            )
+        } else if let Some(&(target, applied_amount)) =
+            applied_by_execution.get(&first.execution_id)
+        {
+            let oid = commitments[target].obligation_id.clone();
+            if !synced {
+                (Some(oid), ReversalStatus::PendingStatementSync, 0)
+            } else {
+                let already_restored = restored_by_execution
+                    .get(&first.execution_id)
+                    .copied()
+                    .unwrap_or(0);
+                let amount = i128::from(first.amount.minor);
+                if already_restored + amount > applied_amount {
+                    has_review_items = true;
+                    (Some(oid), ReversalStatus::AmbiguousForReview, 0)
+                } else {
+                    paid[target] -= amount;
+                    net_reduction -= amount;
+                    restored_by_execution
+                        .insert(first.execution_id.clone(), already_restored + amount);
+                    (Some(oid), ReversalStatus::Restored, first.amount.minor)
+                }
+            }
+        } else {
+            has_review_items = true;
+            (None, ReversalStatus::AmbiguousForReview, 0)
+        };
+
+        for (idx, _) in group {
+            if idx == canonical_input_idx {
+                reversal_outcomes[idx] = Some(ReversalOutcome {
+                    reversal_id: rev_id.clone(),
+                    execution_id: first.execution_id.clone(),
+                    obligation_id: matched_oid.clone(),
+                    status,
+                    restored: WireMoney::new(restored_minor, currency),
+                });
+            } else {
+                reversal_outcomes[idx] = Some(ReversalOutcome {
+                    reversal_id: rev_id.clone(),
+                    execution_id: first.execution_id.clone(),
+                    obligation_id: matched_oid.clone(),
+                    status: ReversalStatus::DuplicateIgnored,
+                    restored: WireMoney::new(0, currency),
+                });
+            }
+        }
+    }
+    let reversal_outcomes: Vec<ReversalOutcome> = reversal_outcomes
+        .into_iter()
+        .map(|o| o.ok_or_else(|| invalid("Missing reversal reconciliation outcome")))
+        .collect::<Result<_, _>>()?;
 
     let wire = |n: i128| {
         Ok::<_, ProblemDetails>(WireMoney::new(i64::try_from(n).map_err(invalid)?, currency))
@@ -501,7 +641,11 @@ pub fn reconcile_commitments(
         outcomes,
         reversal_outcomes,
         has_review_items,
-        last_confirmed_as_of_day,
+        last_confirmed_as_of_day: if has_review_items {
+            last_confirmed_as_of_day
+        } else {
+            Some(as_of_day)
+        },
     })
 }
 
@@ -744,7 +888,7 @@ mod tests {
         ];
 
         let facts = vec![
-            // No durable link despite exact amount and date -> UnmatchedForReview.
+            // No durable link despite exact amount and current value date -> UnmatchedForReview.
             BankExecutionFact {
                 execution_id: id("txn", 10),
                 org_id: org.clone(),
@@ -752,7 +896,7 @@ mod tests {
                 invoice_id: None,
                 request_id: None,
                 amount: rub(18_000_000),
-                booked_on: due,
+                booked_on: as_of,
                 statement_synced: true,
             },
             // Conflicting durable links (obl_1 vs doc_2) -> AmbiguousForReview.
@@ -861,5 +1005,244 @@ mod tests {
         .expect_err("foreign org rejected");
         assert_eq!(foreign_err.status, 403);
         assert_eq!(foreign_err.code, "aifina.authz.access_denied");
+    }
+
+    #[test]
+    fn conflicting_ids_future_dates_sync_replay_and_confirmed_rollback_are_order_independent() {
+        let org = OrgId::from_parts(1, 0, 1);
+        let confirmed_day = BusinessDate::new(2026, 12, 20).expect("date");
+        let as_of = BusinessDate::new(2026, 12, 21).expect("date");
+        let due = BusinessDate::new(2026, 12, 28).expect("date");
+
+        let commitments = vec![CommitmentRecord {
+            obligation_id: id("obl", 1),
+            org_id: org.clone(),
+            due_day: due,
+            currency: CurrencyCode::RUB,
+            budget_minor: 18_000_000,
+            linked_invoice_id: Some(id("doc", 1)),
+            linked_invoice_minor: Some(18_000_000),
+            linked_request_id: None,
+        }];
+        let baseline_confirmed = reconcile_commitments(
+            &org,
+            confirmed_day,
+            CurrencyCode::RUB,
+            &commitments,
+            &[],
+            &[],
+            None,
+        )
+        .expect("confirmed baseline");
+        assert!(!baseline_confirmed.has_review_items);
+        assert_eq!(
+            baseline_confirmed.last_confirmed_as_of_day,
+            Some(confirmed_day)
+        );
+
+        // 1. Same execution_id with conflicting amounts (70k vs 110k) in BOTH orders.
+        let f_70 = BankExecutionFact {
+            execution_id: id("txn", 50),
+            org_id: org.clone(),
+            obligation_id: Some(id("obl", 1)),
+            invoice_id: None,
+            request_id: None,
+            amount: rub(7_000_000),
+            booked_on: as_of,
+            statement_synced: true,
+        };
+        let f_110 = BankExecutionFact {
+            amount: rub(11_000_000),
+            ..f_70.clone()
+        };
+        for pair in [[f_70.clone(), f_110.clone()], [f_110.clone(), f_70.clone()]] {
+            let res = reconcile_commitments(
+                &org,
+                as_of,
+                CurrencyCode::RUB,
+                &commitments,
+                &pair,
+                &[],
+                Some(confirmed_day),
+            )
+            .expect("conflict result");
+            assert!(res.has_review_items);
+            assert_eq!(res.synced_opening_reduction.minor, 0);
+            assert_eq!(res.open_commitments[0].open.minor, 18_000_000);
+            assert!(
+                res.outcomes
+                    .iter()
+                    .all(|o| o.status == FactStatus::AmbiguousForReview && o.applied.minor == 0)
+            );
+            let err = res
+                .to_outflows()
+                .err()
+                .expect("unconfirmed output must halt");
+            assert_eq!(err.status, 409);
+            assert_eq!(err.code, "aifina.treasury.reconciliation_review_required");
+            assert!(err.detail.contains("2026-12-20"));
+            let recovered = res
+                .rollback_to_confirmed(&baseline_confirmed)
+                .expect("rollback to confirmed");
+            assert_eq!(recovered.as_of_day, confirmed_day);
+            assert_eq!(recovered.to_outflows().expect("outflows").len(), 1);
+        }
+
+        // 2. Conflicting link on the same execution_id.
+        let f_link_conflict = BankExecutionFact {
+            obligation_id: Some(id("obl", 2)),
+            ..f_70.clone()
+        };
+        let link_res = reconcile_commitments(
+            &org,
+            as_of,
+            CurrencyCode::RUB,
+            &commitments,
+            &[f_70.clone(), f_link_conflict],
+            &[],
+            Some(confirmed_day),
+        )
+        .expect("link conflict");
+        assert!(link_res.has_review_items);
+        assert_eq!(link_res.synced_opening_reduction.minor, 0);
+
+        // 3. Same payload replayed after statement sync catches up: applied once in BOTH orders.
+        let f_unsynced = BankExecutionFact {
+            statement_synced: false,
+            ..f_70.clone()
+        };
+        for pair in [
+            [f_unsynced.clone(), f_70.clone()],
+            [f_70.clone(), f_unsynced],
+        ] {
+            let res = reconcile_commitments(
+                &org,
+                as_of,
+                CurrencyCode::RUB,
+                &commitments,
+                &pair,
+                &[],
+                Some(confirmed_day),
+            )
+            .expect("sync replay");
+            assert!(!res.has_review_items);
+            assert_eq!(res.synced_opening_reduction.minor, 7_000_000);
+            assert_eq!(res.open_commitments[0].open.minor, 11_000_000);
+            assert_eq!(res.last_confirmed_as_of_day, Some(as_of));
+        }
+
+        // 4. Conflicting reversal_id (confirmed false vs true, and different amounts) fails closed.
+        let r_ok = ReversalFact {
+            reversal_id: id("rev", 9),
+            org_id: org.clone(),
+            execution_id: id("txn", 50),
+            amount: rub(7_000_000),
+            confirmed: true,
+            statement_synced: true,
+        };
+        let r_unconf = ReversalFact {
+            confirmed: false,
+            ..r_ok.clone()
+        };
+        let r_diff_amt = ReversalFact {
+            amount: rub(5_000_000),
+            ..r_ok.clone()
+        };
+        for rev_pair in [[r_ok.clone(), r_unconf], [r_ok.clone(), r_diff_amt]] {
+            let res = reconcile_commitments(
+                &org,
+                as_of,
+                CurrencyCode::RUB,
+                &commitments,
+                std::slice::from_ref(&f_70),
+                &rev_pair,
+                Some(confirmed_day),
+            )
+            .expect("reversal conflict");
+            assert!(res.has_review_items);
+            assert_eq!(res.synced_opening_reduction.minor, 7_000_000);
+            assert!(
+                res.reversal_outcomes
+                    .iter()
+                    .all(|r| r.status == ReversalStatus::AmbiguousForReview)
+            );
+            assert_eq!(
+                res.to_outflows()
+                    .err()
+                    .expect("halt on reversal conflict")
+                    .status,
+                409
+            );
+        }
+
+        // 5. Future-dated execution (booked_on = Dec 28 > as_of = Dec 21) with statement_synced=true
+        // never reduces the current plan and halts unconfirmed output.
+        let f_future = BankExecutionFact {
+            execution_id: id("txn", 60),
+            booked_on: due,
+            ..f_70.clone()
+        };
+        let future_res = reconcile_commitments(
+            &org,
+            as_of,
+            CurrencyCode::RUB,
+            &commitments,
+            &[f_future],
+            &[],
+            Some(confirmed_day),
+        )
+        .expect("future payment");
+        assert!(future_res.has_review_items);
+        assert_eq!(
+            future_res.outcomes[0].status,
+            FactStatus::FutureDatedForReview
+        );
+        assert_eq!(future_res.synced_opening_reduction.minor, 0);
+        assert_eq!(future_res.open_commitments[0].open.minor, 18_000_000);
+        assert_eq!(
+            future_res.to_outflows().err().expect("future halts").status,
+            409
+        );
+
+        // 6. Future last_confirmed_as_of_day fails validation (422).
+        let bad_date = reconcile_commitments(
+            &org,
+            as_of,
+            CurrencyCode::RUB,
+            &commitments,
+            &[],
+            &[],
+            Some(due),
+        )
+        .expect_err("future confirmed date rejected");
+        assert_eq!(bad_date.status, 422);
+
+        // 7. Restricted role (missing read_sensitive or partial scope) fails closed (403).
+        let restricted = TenantCtx {
+            org_id: org,
+            actor_id: aifina_core::ActorId::from_parts(1, 0, 2),
+            actor_kind: aifina_core::ActorKind::Human,
+            tenant_id: aifina_core::TenantId::from_parts(1, 0, 3),
+            session_id: aifina_core::SessionId::from_parts(1, 0, 4),
+            active_role_id: "limited".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: aifina_core::CommandReceiptId::generate(),
+            visible_direction_ids: "dir_a".to_owned(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let role_err = reconcile_commitments_authorized(
+            &restricted,
+            as_of,
+            CurrencyCode::RUB,
+            &commitments,
+            &[],
+            &[],
+            Some(confirmed_day),
+        )
+        .expect_err("restricted role rejected");
+        assert_eq!(role_err.status, 403);
     }
 }

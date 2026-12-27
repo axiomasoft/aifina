@@ -6,7 +6,9 @@ use aifina_ports::{
     BankStatementEntryStatus, DualDbSqlTx, RawBankStatementEntry, SqlCell, SqlParam, SqlRow,
 };
 use aifina_treasury::{
-    adapters::sql::statement_balance::{BalanceStore, reconcile},
+    adapters::sql::statement_balance::{
+        BalanceStore, DayReconcileOptions, reconcile, reconcile_assessed, withdraw_completeness,
+    },
     dedup::{StatementRow, StatementScope},
     reconciler::{
         ConfirmedPairSnapshot, DailyBalanceReconciler, DayAssessmentInput, ReconciliationStatus,
@@ -57,6 +59,8 @@ impl DualDbSqlTx for RecordingBalanceStore {
             );
         } else if sql.contains("fin_account") {
             row.insert("code".to_owned(), SqlCell::Text("51.1".to_owned()));
+        } else if sql.contains("bnk_account") && sql.contains("currency_code") {
+            row.insert("currency_code".to_owned(), SqlCell::Text("RUB".to_owned()));
         }
         std::future::ready(Ok(vec![SqlRow(row)]))
     }
@@ -332,5 +336,191 @@ fn z120_and_z121_distinct_variances_continuity_gap_stale_replay_and_rollback() -
         z120_fixed.last_confirmed_pair
     );
     assert_eq!(rolled_back.last_confirmed_version, 3);
+
+    // B28-02: assess_day rejects stale source_version replay without overwriting last_confirmed_pair.
+    let stale_report = DailyBalanceReconciler::assess_day(DayAssessmentInput {
+        date: d1,
+        pair: Some([rub(42_000_000), rub(28_000_000)]),
+        inflow: rub(0),
+        outflow: rub(14_000_000),
+        gl_closing: rub(28_000_000),
+        day_complete: true,
+        previous_confirmed: z120_fixed.last_confirmed_pair,
+        source_version: 2,
+    })?;
+    assert_eq!(stale_report.status, ReconciliationStatus::StaleReplay);
+    assert_eq!(stale_report.reason_code, "STALE_REPLAY_IGNORED");
+    assert!(!stale_report.confident_forecast_allowed);
+    assert_eq!(
+        stale_report.last_confirmed_pair,
+        z120_fixed.last_confirmed_pair
+    );
+    assert_eq!(stale_report.last_confirmed_version, 3);
+
+    // B28-03: skipped intermediate date (2026-12-21 -> 2026-12-23, missing 2026-12-22)
+    // is classified as ContinuityGap and blocks confident forecast.
+    let d3 = day("2026-12-23")?;
+    let skipped = DailyBalanceReconciler::assess_day(DayAssessmentInput {
+        date: d3,
+        pair: Some([rub(28_000_000), rub(28_000_000)]),
+        inflow: rub(0),
+        outflow: rub(0),
+        gl_closing: rub(28_000_000),
+        day_complete: true,
+        previous_confirmed: z120_fixed.last_confirmed_pair,
+        source_version: 4,
+    })?;
+    assert_eq!(skipped.status, ReconciliationStatus::ContinuityGap);
+    assert_eq!(skipped.reason_code, "DATE_GAP_MISSING_PAIR");
+    assert!(!skipped.confident_forecast_allowed);
+    assert_eq!(skipped.previous_reconciled_date, Some(d1));
+    assert_eq!(skipped.last_confirmed_pair, z120_fixed.last_confirmed_pair);
+    Ok(())
+}
+
+#[tokio::test]
+async fn statement_balance_wires_stale_replay_gap_missing_pair_and_rollback() -> TestResult {
+    let org = OrgId::from_parts(1, 0, 1);
+    let acc = PrefixedUlid::from_parts("pay", 1, 0, 10)?;
+    let d1 = day("2026-12-21")?;
+    let d3 = day("2026-12-23")?;
+    let prev = ConfirmedPairSnapshot {
+        date: d1,
+        opening: rub(42_000_000),
+        closing: rub(28_000_000),
+        source_version: 3,
+    };
+
+    // 1. Stale replay through statement_balance::reconcile_assessed MUST NOT write to bnk_daily_balance.
+    let mut store = RecordingBalanceStore {
+        account_id: acc.as_str().to_owned(),
+        gl_balance: 28_000_000,
+        saved_params: Vec::new(),
+    };
+    let stale = reconcile_assessed(
+        &mut store,
+        &org,
+        &acc,
+        d1,
+        Some([rub(42_000_000), rub(28_000_000)]),
+        &[],
+        DayReconcileOptions {
+            day_complete: true,
+            previous_confirmed: Some(prev),
+            source_version: 2,
+        },
+    )
+    .await?;
+    assert_eq!(stale.status, ReconciliationStatus::StaleReplay);
+    assert!(!stale.confident_forecast_allowed);
+    assert_eq!(stale.last_confirmed_version, 3);
+    assert!(
+        store.saved_params.is_empty(),
+        "stale replay must not overwrite bnk_daily_balance"
+    );
+
+    // 2. Missing date (d1 -> d3) with zero local variances MUST NOT write RECONCILED.
+    let gap = reconcile_assessed(
+        &mut store,
+        &org,
+        &acc,
+        d3,
+        Some([rub(28_000_000), rub(28_000_000)]),
+        &[],
+        DayReconcileOptions {
+            day_complete: true,
+            previous_confirmed: Some(prev),
+            source_version: 4,
+        },
+    )
+    .await?;
+    assert_eq!(gap.status, ReconciliationStatus::ContinuityGap);
+    assert_eq!(gap.reason_code, "DATE_GAP_MISSING_PAIR");
+    assert!(!gap.confident_forecast_allowed);
+    assert!(
+        store.saved_params.is_empty(),
+        "skipped date must not be persisted as RECONCILED"
+    );
+
+    // 3. Incomplete day with zero local variances MUST NOT write RECONCILED.
+    store.gl_balance = 42_000_000;
+    let incomplete = reconcile_assessed(
+        &mut store,
+        &org,
+        &acc,
+        d1,
+        Some([rub(42_000_000), rub(42_000_000)]),
+        &[],
+        DayReconcileOptions {
+            day_complete: false,
+            previous_confirmed: None,
+            source_version: 1,
+        },
+    )
+    .await?;
+    assert_eq!(incomplete.status, ReconciliationStatus::IncompleteDay);
+    assert!(!incomplete.confident_forecast_allowed);
+    assert!(
+        store.saved_params.is_empty(),
+        "incomplete day must not be persisted as RECONCILED"
+    );
+
+    // 4. Missing balance pair through statement_balance::reconcile_assessed preserves previous date.
+    let missing = reconcile_assessed(
+        &mut store,
+        &org,
+        &acc,
+        d3,
+        None,
+        &[],
+        DayReconcileOptions {
+            day_complete: true,
+            previous_confirmed: Some(prev),
+            source_version: 4,
+        },
+    )
+    .await?;
+    assert_eq!(missing.status, ReconciliationStatus::MissingPair);
+    assert_eq!(missing.previous_reconciled_date, Some(d1));
+    assert!(store.saved_params.is_empty());
+
+    // 5. Real GL gap writes GAP_DETECTED with exact variances; withdraw_completeness keeps anchor.
+    store.gl_balance = 35_000_000;
+    let rows = vec![stmt_row(
+        &org,
+        &acc,
+        10,
+        d1,
+        14_000_000,
+        BankStatementEntryStatus::PostedSettled,
+    )?];
+    let gl_gap = reconcile_assessed(
+        &mut store,
+        &org,
+        &acc,
+        d1,
+        Some([rub(42_000_000), rub(28_000_000)]),
+        &rows,
+        DayReconcileOptions {
+            day_complete: true,
+            previous_confirmed: Some(prev),
+            source_version: 4,
+        },
+    )
+    .await?;
+    assert_eq!(gl_gap.status, ReconciliationStatus::GlGap);
+    assert_eq!(gl_gap.movement_variance, Some(rub(0)));
+    assert_eq!(gl_gap.gl_variance, Some(rub(-7_000_000)));
+    assert_eq!(store.saved_params.len(), 1);
+    assert_eq!(store.saved_params[0][10], SqlParam::Int(0));
+    assert_eq!(store.saved_params[0][11], SqlParam::Int(-7_000_000));
+    assert_eq!(
+        store.saved_params[0][12],
+        SqlParam::Text("GAP_DETECTED".to_owned())
+    );
+    let withdrawn = withdraw_completeness(&gl_gap);
+    assert_eq!(withdrawn.status, ReconciliationStatus::IncompleteDay);
+    assert_eq!(withdrawn.reason_code, "COMPLETENESS_UNCONFIRMED");
+    assert_eq!(withdrawn.last_confirmed_pair, Some(prev));
     Ok(())
 }

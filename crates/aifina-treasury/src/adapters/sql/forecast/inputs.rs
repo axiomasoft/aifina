@@ -21,19 +21,62 @@ pub(crate) async fn load(
     bank_ledger_account: &str,
     rules: &dyn ForecastTaxRules,
 ) -> Result<ForecastInputs, ProblemDetails> {
+    let (inputs, _report) =
+        load_with_completeness(db, ctx, q, bank_ledger_account, rules, true, &[], &[]).await?;
+    Ok(inputs)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single SQL read evaluates completeness, import permission, undated outflows and profile integrations together"
+)]
+pub(crate) async fn load_with_completeness(
+    db: &mut impl DualDbSqlTx,
+    ctx: &TenantCtx,
+    q: &CashGapForecastQuery,
+    bank_ledger_account: &str,
+    rules: &dyn ForecastTaxRules,
+    can_import: bool,
+    undated_outflow_ids: &[String],
+    optional_checks: &[completeness::OptionalIntegrationCheck],
+) -> Result<(ForecastInputs, completeness::CompletenessReport), ProblemDetails> {
     let facts = fetch_fact_rows(db, ctx, q, bank_ledger_account, rules).await?;
-    let mut source_states: BTreeMap<String, completeness::SourceCompletenessEntry> =
+    let mut status_rows: Vec<Row> = Vec::new();
+    let mut source_states: BTreeMap<String, Vec<completeness::SourceCompletenessEntry>> =
         BTreeMap::new();
     let mut deferred_rows: Vec<Row> = Vec::with_capacity(facts.len());
     for row in facts {
         if row.get("kind").map(String::as_str) == Some("source_status") {
             let entry = completeness::parse_source_status_row(&row)?;
             if entry.kind == completeness::SourceKind::BankAccount {
-                source_states.insert(entry.source_id.clone(), entry);
+                source_states
+                    .entry(entry.source_id.clone())
+                    .or_default()
+                    .push(entry);
             }
+            status_rows.push(row);
         } else {
             deferred_rows.push(row);
         }
+    }
+    let report = completeness::evaluate_completeness(
+        q.as_of_day,
+        q.currency,
+        can_import,
+        &status_rows,
+        undated_outflow_ids,
+        optional_checks,
+    )?;
+    let has_no_accounts = report
+        .sources
+        .iter()
+        .any(|e| e.state == completeness::SourceState::NoAccounts);
+    let has_any_bank_account = report
+        .sources
+        .iter()
+        .any(|e| e.kind == completeness::SourceKind::BankAccount);
+    if has_no_accounts || !has_any_bank_account {
+        return Err(completeness::no_accounts_error(&report));
     }
     let mut inputs = ForecastInputs {
         org_id: ctx.org_id.clone(),
@@ -61,9 +104,18 @@ pub(crate) async fn load(
                 kind: OutflowKind::Payroll,
             }),
             "cash" => {
-                if row.get("status").map(String::as_str) != Some("RECONCILED") {
-                    let entry = row.get("id").and_then(|acct_id| source_states.get(acct_id));
-                    return Err(completeness::account_error(entry));
+                let acct_entries = row
+                    .get("id")
+                    .and_then(|acct_id| source_states.get(acct_id))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let has_blocking_status = acct_entries
+                    .iter()
+                    .any(|e| completeness::is_blocking_account_state(e.state));
+                if row.get("status").map(String::as_str) != Some("RECONCILED")
+                    || has_blocking_status
+                {
+                    return Err(completeness::account_error(acct_entries));
                 }
                 let code = field(&row, "tag")?;
                 let operating = ["51", "52", "55.09"].iter().any(|root| {
@@ -148,6 +200,9 @@ pub(crate) async fn load(
             _ => return Err(invalid("Unknown forecast source")),
         }
     }
+    if inputs.accounts.is_empty() {
+        return Err(completeness::no_accounts_error(&report));
+    }
     for row in &inputs.outflows {
         if row.kind == OutflowKind::EnsTax {
             rules.verify_due(&inputs.calendar, first_day(q)?, horizon_end(q)?, row)?;
@@ -160,7 +215,7 @@ pub(crate) async fn load(
             .payment_workday(first_day(q)?.max(payment.due_day))?;
         inputs.outflows.push(payment);
     }
-    Ok(inputs)
+    Ok((inputs, report))
 }
 
 fn first_day(q: &CashGapForecastQuery) -> Result<aifina_core::BusinessDate, ProblemDetails> {

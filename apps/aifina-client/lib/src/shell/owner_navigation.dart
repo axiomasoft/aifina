@@ -109,6 +109,7 @@ class AfOwnerSectionView extends StatelessWidget {
     required this.onPrimary,
     required this.onRecover,
     this.headingFocus,
+    this.primaryButtonFocus,
     this.snapshotId = '',
     this.asOfDay = '',
     this.currency = '',
@@ -166,6 +167,7 @@ class AfOwnerSectionView extends StatelessWidget {
   final VoidCallback onPrimary;
   final VoidCallback onRecover;
   final FocusNode? headingFocus;
+  final FocusNode? primaryButtonFocus;
   final String snapshotId;
   final String asOfDay;
   final String currency;
@@ -477,6 +479,7 @@ class AfOwnerSectionView extends StatelessWidget {
                 Text(item.content, softWrap: true),
                 AfButton(
                   key: ValueKey('owner_primary_${item.primary.actionId}'),
+                  focusNode: primaryButtonFocus,
                   primary: true,
                   onPressed: onPrimary,
                   child: Text(ownerPrimaryLabel(item, activeDay), softWrap: true),

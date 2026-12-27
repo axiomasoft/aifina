@@ -43,6 +43,9 @@ import '../cockpit/calendar_deferral_controller.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
 import '../webview/af_webview_slot.dart';
 import '../grid/grid_edit_session.dart';
+import '../treasury/af_payment_approval_panel.dart';
+import '../treasury/live_payment_approval_transport.dart';
+import '../treasury/payment_approval_controller.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
 import '../workbench/detail_split_doc_workbench.dart';
@@ -235,6 +238,61 @@ class _LastActionState {
   };
 }
 
+final class _RoleCorrectionSlot {
+  const _RoleCorrectionSlot({
+    this.entry = '',
+    this.date = '',
+    this.reason = '',
+    this.attemptKey = '',
+    this.draftState = const CorrectionDraftState(),
+    this.dirty = false,
+    this.transientNotice = '',
+    this.result = '',
+    this.lastAction,
+    this.submitting = false,
+    this.reconciling = false,
+  });
+
+  final String entry;
+  final String date;
+  final String reason;
+  final String attemptKey;
+  final CorrectionDraftState draftState;
+  final bool dirty;
+  final String transientNotice;
+  final String result;
+  final _LastActionState? lastAction;
+  final bool submitting;
+  final bool reconciling;
+
+  _RoleCorrectionSlot copyWith({
+    String? entry,
+    String? date,
+    String? reason,
+    String? attemptKey,
+    CorrectionDraftState? draftState,
+    bool? dirty,
+    String? transientNotice,
+    String? result,
+    _LastActionState? lastAction,
+    bool clearLastAction = false,
+    bool? submitting,
+    bool? reconciling,
+  }) => _RoleCorrectionSlot(
+    entry: entry ?? this.entry,
+    date: date ?? this.date,
+    reason: reason ?? this.reason,
+    attemptKey: attemptKey ?? this.attemptKey,
+    draftState: draftState ?? this.draftState,
+    dirty: dirty ?? this.dirty,
+    transientNotice: transientNotice ?? this.transientNotice,
+    result: result ?? this.result,
+    lastAction: clearLastAction ? null : (lastAction ?? this.lastAction),
+    submitting: submitting ?? this.submitting,
+    reconciling: reconciling ?? this.reconciling,
+  );
+}
+
 enum CorrectionReversalMode { partial, full }
 
 enum CorrectionRestrictionKind {
@@ -357,6 +415,32 @@ final class CorrectionDraftState {
   final String supportRef;
   final String fallbackPeriodHint;
   final String? staleVersion;
+
+  CorrectionDraftState copyWith({
+    String? entry,
+    String? date,
+    String? reason,
+    CorrectionReversalMode? mode,
+    String? proposedAmountText,
+    bool? review,
+    CorrectionRestrictionKind? restriction,
+    String? errorMessage,
+    String? supportRef,
+    String? fallbackPeriodHint,
+    String? staleVersion,
+  }) => CorrectionDraftState(
+    entry: entry ?? this.entry,
+    date: date ?? this.date,
+    reason: reason ?? this.reason,
+    mode: mode ?? this.mode,
+    proposedAmountText: proposedAmountText ?? this.proposedAmountText,
+    review: review ?? this.review,
+    restriction: restriction ?? this.restriction,
+    errorMessage: errorMessage ?? this.errorMessage,
+    supportRef: supportRef ?? this.supportRef,
+    fallbackPeriodHint: fallbackPeriodHint ?? this.fallbackPeriodHint,
+    staleVersion: staleVersion ?? this.staleVersion,
+  );
 }
 
 final _kCanonicalMinorRe = RegExp(r'^(?:0|-?[1-9][0-9]{0,18})$');
@@ -478,11 +562,11 @@ class AfDualPersonaShell extends StatefulWidget {
     this.bankShowHistoryInitially = false,
     this.bulkDecisionSource,
     this.bankBulkDecisionSnapshotStore,
-    this.bankBulkDecisionCanDecide = true,
-    this.bankBulkDecisionCanQueue = true,
+    this.bankBulkDecisionCanDecide,
+    this.bankBulkDecisionCanQueue,
     this.bankShowProposalsInitially = false,
     this.batchPostingSource,
-    this.bankBatchPostingCanPost = true,
+    this.bankBatchPostingCanPost,
     this.bankBatchPostingEnabled = true,
     this.bankShowPostingInitially = false,
     this.onOpenPostingGroup,
@@ -524,6 +608,8 @@ class AfDualPersonaShell extends StatefulWidget {
     this.canActAsTreasurer = false,
     this.reconciliationBasis,
     this.onOpenBasis,
+    this.paymentApprovalSource,
+    this.paymentApprovalAllowConfirm = true,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -563,11 +649,11 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool bankShowHistoryInitially;
   final BulkDecisionDataSource? bulkDecisionSource;
   final PrimaryDocHandoffStore? bankBulkDecisionSnapshotStore;
-  final bool bankBulkDecisionCanDecide;
-  final bool bankBulkDecisionCanQueue;
+  final bool? bankBulkDecisionCanDecide;
+  final bool? bankBulkDecisionCanQueue;
   final bool bankShowProposalsInitially;
   final BatchPostingDataSource? batchPostingSource;
-  final bool bankBatchPostingCanPost;
+  final bool? bankBatchPostingCanPost;
   final bool bankBatchPostingEnabled;
   final bool bankShowPostingInitially;
   final ValueChanged<String>? onOpenPostingGroup;
@@ -609,6 +695,8 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool canActAsTreasurer;
   final OwnerBankReconciliationBasis? reconciliationBasis;
   final ValueChanged<OwnerDayFlowLine>? onOpenBasis;
+  final PaymentApprovalTransport? paymentApprovalSource;
+  final bool paymentApprovalAllowConfirm;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -677,6 +765,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final BankSettlementController _bankSettlementController = BankSettlementController();
   final BulkDecisionController _bulkDecisionController = BulkDecisionController();
   final BatchPostingController _batchPostingController = BatchPostingController();
+  late final PaymentApprovalController _paymentApprovalController =
+      PaymentApprovalController(clock: widget.clock);
+  String? _paymentApprovalAutoLoadKey;
   final TextEditingController _bankAttemptSearchController = TextEditingController();
   final TextEditingController _bankArticleCodeController = TextEditingController();
   final TextEditingController _bankArticleLabelController = TextEditingController();
@@ -1021,18 +1112,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, OwnerDayDrilldownTarget?> _roleDayTargets = <String, OwnerDayDrilldownTarget?>{};
   final Map<String, String> _rolePermissionsVersions = <String, String>{};
   final Map<String, List<OwnerNavBackEntry>> _roleBackStacks = <String, List<OwnerNavBackEntry>>{};
+  final Map<String, _RoleCorrectionSlot> _roleCorrections = <String, _RoleCorrectionSlot>{};
   final Set<String> _chiefSentIds = <String>{};
   final ChiefWorkbenchSessionState _chiefSession = ChiefWorkbenchSessionState();
   final ValueNotifier<bool> _chiefCanGoBack = ValueNotifier<bool>(false);
   PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
+  FocusNode? _switchConfirmOriginFocus;
+  final FocusNode _ownerPrimaryFocus = FocusNode(debugLabel: 'owner_primary_action');
+  final FocusScopeNode _switchConfirmScopeFocus = FocusScopeNode(debugLabel: 'switch_confirm_scope');
+  final FocusNode _switchStayBtnFocus = FocusNode(debugLabel: 'switch_confirm_stay_btn');
   final GlobalKey _chiefWorkbenchKey = GlobalKey(debugLabel: 'chief_doc_workbench');
   int _contextEpoch = 0;
+  int _orgContextEpoch = 0;
   int _dayRequestEpoch = 0;
   bool _showAllowedWorkspaces = false;
   bool _switchSaving = false;
   bool _switchReconciling = false;
+  bool _correctionDirty = false;
+  bool _correctionSubmitting = false;
+  bool _correctionReconciling = false;
+  String _correctionResult = '';
   bool _appPaused = false;
   bool _resumeVerificationPending = false;
   bool _protectedViewLocked = false;
@@ -1202,9 +1303,32 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _correctionReason.trim().isNotEmpty;
     if (!hasText) return false;
     final st = _lastAction?.status;
-    return st != _ActionStatus.pending &&
-        st != _ActionStatus.uncertain &&
-        st != _ActionStatus.committed;
+    if (st == _ActionStatus.pending || st == _ActionStatus.uncertain) return false;
+    if (st == _ActionStatus.committed) return _correctionDirty;
+    return true;
+  }
+
+  bool get _isSwitchConfirmActive => _pendingRoleSwitch != null;
+
+  Widget _inertWhen(bool inert, Widget child) => inert
+      ? ExcludeSemantics(
+          child: ExcludeFocus(
+            child: IgnorePointer(child: child),
+          ),
+        )
+      : child;
+
+  FocusNode _ownerInspectorOrigin() {
+    if (_ownerSelectedRowId.isNotEmpty) {
+      final rowNode = _ownerRowFocusNodes[_ownerSelectedRowId];
+      if (rowNode != null &&
+          rowNode.canRequestFocus &&
+          rowNode.context != null &&
+          rowNode.context!.mounted) {
+        return rowNode;
+      }
+    }
+    return _ownerPrimaryFocus;
   }
 
   bool _isDayCompatibleWithPeriod(String day, String activePeriod) {
@@ -1274,6 +1398,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ++_contextEpoch;
     _cancelExpiryTimer();
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_handleHardwareEscape);
     chat?.dispose();
     postTarget.dispose();
     _shellRootFocus.dispose();
@@ -1281,6 +1406,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     menuToggleFocus.dispose();
     contentFocus.dispose();
     ownerHeadingFocus.dispose();
+    _ownerPrimaryFocus.dispose();
+    _switchConfirmScopeFocus.dispose();
+    _switchStayBtnFocus.dispose();
     panelScopeFocus.dispose();
     menuScopeFocus.dispose();
     ownerSearchController.dispose();
@@ -1400,6 +1528,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _ownerRowFocusNodes.clear();
+    _paymentApprovalController.dispose();
     super.dispose();
   }
 
@@ -2005,6 +2134,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void toggle(String value) {
+    if (_isSwitchConfirmActive) return;
     if (panel == value) {
       _closeTopPanel();
       return;
@@ -2016,6 +2146,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _toggleMenu(bool wide) {
+    if (_isSwitchConfirmActive) return;
     setState(() {
       if (wide) {
         railCollapsed = !railCollapsed;
@@ -2102,8 +2233,77 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   String get _activeLastDraft => _lastDraftForRole(active);
 
+  _RoleCorrectionSlot _snapshotCurrentCorrection() => _RoleCorrectionSlot(
+    entry: _correctionEntry,
+    date: _correctionDate,
+    reason: _correctionReason,
+    attemptKey: _correctionAttemptKey,
+    draftState: _correctionDraftState,
+    dirty: _correctionDirty,
+    transientNotice: _transientNotice,
+    result: _correctionResult,
+    lastAction: _lastAction,
+    submitting: _correctionSubmitting,
+    reconciling: _correctionReconciling,
+  );
+
+  void _applyCorrectionSlot(_RoleCorrectionSlot slot) {
+    _correctionEntry = slot.entry;
+    _correctionDate = slot.date;
+    _correctionReason = slot.reason;
+    _correctionAttemptKey = slot.attemptKey;
+    _correctionDraftState = slot.draftState;
+    _correctionDirty = slot.dirty;
+    _transientNotice = slot.transientNotice;
+    _correctionResult = slot.result;
+    _lastAction = slot.lastAction;
+    _correctionSubmitting = slot.submitting;
+    _correctionReconciling = slot.reconciling;
+  }
+
+  void _resetVisibleCorrectionFields({bool preserveReceipt = false}) {
+    _correctionEntry = '';
+    _correctionDate = '';
+    _correctionReason = '';
+    _correctionDraftState = const CorrectionDraftState();
+    _correctionDirty = false;
+    _transientNotice = '';
+    _correctionResult = '';
+    _correctionSubmitting = false;
+    _correctionReconciling = false;
+    if (!preserveReceipt) {
+      _correctionAttemptKey = '';
+      _lastAction = null;
+    }
+  }
+
+  void _saveCurrentRoleCorrection() {
+    if (active.isEmpty) return;
+    _roleCorrections[active] = _snapshotCurrentCorrection();
+  }
+
+  void _restoreRoleCorrection(String role) {
+    final slot = _roleCorrections[role] ?? const _RoleCorrectionSlot();
+    _applyCorrectionSlot(slot);
+  }
+
+  void _updateRoleCorrectionSlot(
+    String role,
+    _RoleCorrectionSlot Function(_RoleCorrectionSlot current) update,
+  ) {
+    if (active == role) {
+      final next = update(_snapshotCurrentCorrection());
+      _roleCorrections[role] = next;
+      _applyCorrectionSlot(next);
+    } else {
+      final current = _roleCorrections[role] ?? const _RoleCorrectionSlot();
+      _roleCorrections[role] = update(current);
+    }
+  }
+
   void _saveCurrentRoleState() {
     if (active.isEmpty) return;
+    _saveCurrentRoleCorrection();
     if (period.isNotEmpty) _rolePeriods[active] = period;
     if (active == 'owner' && ownerAllowedKeys.isNotEmpty) {
       _roleFilters[active] = ownerFilter;
@@ -2147,6 +2347,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _panelReturnTo = '';
     _panelOriginFocus = null;
     _menuOriginFocus = null;
+    _switchConfirmOriginFocus = null;
     _correctionEntry = '';
     _correctionDate = '';
     _correctionReason = '';
@@ -2157,6 +2358,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _correctionAcceptedReceiptId = '';
       _correctionAcceptedAggId = '';
       _correctionResult = '';
+      ++_orgContextEpoch;
     }
     _correctionBusy = false;
     _correctionReconciling = false;
@@ -2206,6 +2408,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
       expiresAtUtcMs: null,
     );
+    _paymentApprovalAutoLoadKey = null;
+    _paymentApprovalController.clearOnRevocation(preserveAttemptKey: preserveReceipt);
     _warehouseStockController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       directionId: widget.directionId,
@@ -2391,8 +2595,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
     final inTextInput = _isTextInputFocused();
-    if (event.physicalKey == PhysicalKeyboardKey.escape) {
-      if (menuOpen) {
+    if (event.physicalKey == PhysicalKeyboardKey.escape ||
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_isSwitchConfirmActive) {
+        if (!_switchSaving && !_switchReconciling) {
+          _confirmRoleSwitch(discard: false);
+        }
+      } else if (menuOpen) {
         _closeMenu();
       } else if (panel.isNotEmpty) {
         _closeTopPanel();
@@ -2411,6 +2620,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       return KeyEventResult.handled;
     }
+    if (_isSwitchConfirmActive) return KeyEventResult.handled;
     if (inTextInput || _isProtectedViewClosed) return KeyEventResult.ignored;
     if (keys.isShiftPressed &&
         !keys.isControlPressed &&
@@ -2446,6 +2656,25 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     return KeyEventResult.handled;
   }
 
+  bool _handleHardwareEscape(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.escape &&
+        event.physicalKey != PhysicalKeyboardKey.escape) {
+      return false;
+    }
+    if (_isSwitchConfirmActive) {
+      if (!_switchSaving && !_switchReconciling) {
+        _confirmRoleSwitch(discard: false);
+      }
+      return true;
+    }
+    if (panel.isNotEmpty && FocusManager.instance.primaryFocus?.debugLabel == 'SelectableRegion') {
+      _closeTopPanel();
+      return true;
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2455,19 +2684,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
     };
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleHardwareEscape);
     _bankHistoryController.bindContext(
       orgId: widget.orgId ?? '',
       role: active,
       allowHistoryEditing: widget.bankAllowHistoryEditing,
     );
     _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
-    _bulkDecisionController.bindContext(
-      orgId: widget.orgId ?? '',
-      role: active,
-      policyEpoch: _parsePolicyEpoch(),
-      canDecideForRole: widget.bankBulkDecisionCanDecide,
-      canQueueForRole: widget.bankBulkDecisionCanQueue,
-    );
+    _syncBulkDecisionContext();
     _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
     if (_bankHistoryController.attemptKeySearch.isNotEmpty) {
       _bankAttemptSearchController.text = _bankHistoryController.attemptKeySearch;
@@ -2705,13 +2929,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _requestRoleSwitch(PersonaJson destination) {
-    if (busy || _switchSaving || _switchReconciling) return;
+    if (busy || _switchSaving || _switchReconciling || _isSwitchConfirmActive) return;
     final targetRole = destination['role'] as String?;
     if (targetRole == null || targetRole == active) return;
     if (_hasBlockingPendingAction ||
         _hasUnsavedCorrectionDraft ||
         _hasUnsavedWorkbenchDraft) {
+      _switchConfirmOriginFocus = FocusManager.instance.primaryFocus;
       setState(() => _pendingRoleSwitch = destination);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_isSwitchConfirmActive) return;
+        if (_switchStayBtnFocus.canRequestFocus && _switchStayBtnFocus.context != null) {
+          _switchStayBtnFocus.requestFocus();
+        } else {
+          _switchConfirmScopeFocus.requestFocus();
+        }
+      });
       return;
     }
     unawaited(select(destination, true));
@@ -3020,7 +3253,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final current = _lastAction;
     if (target == null ||
         current == null ||
-        current.status != _ActionStatus.uncertain ||
+        (current.status != _ActionStatus.uncertain &&
+            (current.status != _ActionStatus.pending || _correctionSubmitting)) ||
         _switchReconciling ||
         _switchSaving) {
       return;
@@ -3055,11 +3289,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           );
           _clearCorrectionDraftFields();
           _pendingRoleSwitch = null;
+          _switchConfirmOriginFocus = null;
           panel = '';
           _panelReturnTo = '';
           _panelOriginFocus = null;
           _transientNotice = 'Квитанция подтверждена · $receiptRef.';
         });
+        _saveCurrentRoleState();
         await select(target, true);
       } else if (verdict.status == _ActionStatus.rejected) {
         setState(() {
@@ -3584,13 +3820,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final target = _pendingRoleSwitch;
     if (target == null) return;
     if (!discard) {
+      final restoreTarget = _switchConfirmOriginFocus;
+      _switchConfirmOriginFocus = null;
       setState(() => _pendingRoleSwitch = null);
+      if (restoreTarget != null) {
+        _restoreFocusNode(restoreTarget);
+      }
       return;
     }
     if (_hasBlockingPendingAction) return;
     _saveCurrentRoleState();
     setState(() {
       _pendingRoleSwitch = null;
+      _switchConfirmOriginFocus = null;
       _clearCorrectionDraftFields();
       if (_hasUnsavedWorkbenchDraft) {
         _chiefSession.clearUnsavedDraft();
@@ -3599,7 +3841,299 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _panelReturnTo = '';
       _panelOriginFocus = null;
     });
+    _saveCurrentRoleState();
     unawaited(select(target, true));
+  }
+
+  Future<void> _submitCorrectionFromPanel({
+    required String entryId,
+    required String occurredOn,
+    required String reasonText,
+    required String attemptKey,
+    required String goal,
+    required String fallbackPeriod,
+    required String periodLabel,
+  }) async {
+    if (_isSwitchConfirmActive ||
+        _correctionSubmitting ||
+        _correctionReconciling ||
+        _lastAction?.status == _ActionStatus.pending ||
+        _lastAction?.status == _ActionStatus.uncertain) {
+      return;
+    }
+    final org = widget.orgId;
+    if (org == null || org.isEmpty) {
+      setState(() => _correctionResult = 'Компания не выбрана — исправление недоступно.');
+      return;
+    }
+    final originRole = active;
+    final orgEpoch = _orgContextEpoch;
+    setState(() {
+      _correctionEntry = entryId;
+      _correctionDate = occurredOn;
+      _correctionReason = reasonText;
+      _correctionAttemptKey = attemptKey;
+      _correctionDirty = false;
+      _correctionSubmitting = true;
+      _correctionResult = 'Проверяем результат · $attemptKey';
+      _lastAction = _LastActionState(
+        goal: goal,
+        status: _ActionStatus.pending,
+        attemptKey: attemptKey,
+      );
+      _roleCorrections[originRole] = _snapshotCurrentCorrection();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || panel != 'correction') return;
+      final pf = FocusManager.instance.primaryFocus;
+      if (pf == null || pf == FocusManager.instance.rootScope) {
+        panelScopeFocus.requestFocus();
+      }
+    });
+    try {
+      // Strictly match ReverseCommand (deny_unknown_fields on backend).
+      final response = await widget.api.migrationOperation(
+        {'write': true, 'key': 'ledger.red_storno'},
+        {'entryId': entryId, 'occurredOn': occurredOn, 'reason': reasonText},
+        org,
+        attemptKey,
+      );
+      if (!mounted || orgEpoch != _orgContextEpoch) return;
+      final data = response['data'];
+      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
+      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      if (aggId.isEmpty && receiptId.isEmpty) {
+        setState(() {
+          _updateRoleCorrectionSlot(
+            originRole,
+            (s) => s.copyWith(
+              submitting: false,
+              attemptKey: attemptKey,
+              result: 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.',
+              transientNotice: 'Неполная квитанция при отправке. Статус операции проверяется.',
+              draftState: s.draftState.copyWith(
+                restriction: CorrectionRestrictionKind.uncertain,
+                errorMessage: 'Неполная квитанция. Сверьте результат без повтора.',
+              ),
+              lastAction: _LastActionState(
+                goal: goal,
+                status: _ActionStatus.uncertain,
+                attemptKey: attemptKey,
+                note: 'Неполная квитанция. Сверьте результат без повтора.',
+              ),
+            ),
+          );
+        });
+        return;
+      }
+      final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
+      setState(() {
+        _updateRoleCorrectionSlot(
+          originRole,
+          (s) => s.copyWith(
+            submitting: false,
+            entry: '',
+            date: '',
+            reason: '',
+            attemptKey: '',
+            dirty: false,
+            draftState: const CorrectionDraftState(),
+            result: aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef',
+            transientNotice: 'Исправление подтверждено ($receiptRef).',
+            lastAction: _LastActionState(
+              goal: goal,
+              status: _ActionStatus.committed,
+              attemptKey: attemptKey,
+              receiptRef: receiptRef,
+            ),
+          ),
+        );
+      });
+    } catch (e) {
+      if (!mounted || orgEpoch != _orgContextEpoch) return;
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      if (_isNetworkFailure(e)) {
+        setState(() {
+          _updateRoleCorrectionSlot(
+            originRole,
+            (s) => s.copyWith(
+              submitting: false,
+              attemptKey: attemptKey,
+              result:
+                  'Проверяем результат · $attemptKey$refSuffix. '
+                  'Ответ оборван — повторная отправка не выполнялась.',
+              transientNotice: 'Связь оборвана при отправке. Статус операции проверяется.',
+              draftState: s.draftState.copyWith(
+                restriction: CorrectionRestrictionKind.uncertain,
+                errorMessage: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+                supportRef: ref,
+              ),
+              lastAction: _LastActionState(
+                goal: goal,
+                status: _ActionStatus.uncertain,
+                attemptKey: attemptKey,
+                errorCode: code,
+                supportRef: ref,
+                note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+              ),
+            ),
+          );
+        });
+        return;
+      }
+      final status = e is ProblemDetails ? e.status : 0;
+      final lowerCode = code.toLowerCase();
+      CorrectionRestrictionKind nextKind = CorrectionRestrictionKind.validation;
+      String nextMsg = '';
+      String? fallback;
+      if (_isAuthFailure(e)) {
+        nextKind = CorrectionRestrictionKind.forbidden;
+        nextMsg = 'Полномочия на исправление отозваны. Передайте решение руководителю.';
+      } else if (lowerCode.contains('period')) {
+        nextKind = CorrectionRestrictionKind.periodClosed;
+        fallback = fallbackPeriod;
+        nextMsg = periodLabel.isNotEmpty
+            ? 'Период $periodLabel закрыт для исправления.'
+            : 'Период закрыт для исправления.';
+      } else if (status == 409 ||
+          lowerCode.contains('stale') ||
+          lowerCode.contains('version') ||
+          lowerCode.contains('conflict')) {
+        nextKind = CorrectionRestrictionKind.staleVersion;
+        nextMsg = 'Обнаружена более новая версия или конкурирующее сторно. Сравните заново.';
+      }
+      setState(() {
+        _updateRoleCorrectionSlot(
+          originRole,
+          (s) => s.copyWith(
+            submitting: false,
+            attemptKey: '',
+            draftState: s.draftState.copyWith(
+              review: false,
+              restriction: nextMsg.isNotEmpty ? nextKind : s.draftState.restriction,
+              errorMessage: nextMsg.isNotEmpty ? nextMsg : s.draftState.errorMessage,
+              supportRef: ref,
+              fallbackPeriodHint: fallback ?? s.draftState.fallbackPeriodHint,
+            ),
+            result: code.isNotEmpty
+                ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
+                : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix',
+            transientNotice: code.isNotEmpty
+                ? 'Исправление отклонено · $code.'
+                : 'Исправление отклонено.',
+            lastAction: _LastActionState(
+              goal: goal,
+              status: _ActionStatus.rejected,
+              attemptKey: attemptKey,
+              errorCode: code,
+              supportRef: ref,
+            ),
+          ),
+        );
+      });
+    }
+  }
+
+  Future<void> _reconcileCorrectionFromPanel({
+    required String entryId,
+    required String goal,
+  }) async {
+    final current = _lastAction;
+    if (_correctionReconciling ||
+        _correctionSubmitting ||
+        current == null ||
+        (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
+      return;
+    }
+    final originRole = active;
+    final orgEpoch = _orgContextEpoch;
+    setState(() {
+      _correctionReconciling = true;
+      _roleCorrections[originRole] = _snapshotCurrentCorrection();
+    });
+    try {
+      final response = await widget.api.load(
+        'studio.journal',
+        entryId.isNotEmpty ? entryId : current.attemptKey,
+      );
+      if (!mounted || orgEpoch != _orgContextEpoch) return;
+      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
+          response['idempotencyKey'] == current.attemptKey;
+      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
+      final rawReceipt = response['cmdReceiptId'];
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
+          ? _safeRef(rawReceipt)
+          : aggId;
+      if (matchedKey && receiptRef.isNotEmpty) {
+        setState(() {
+          _updateRoleCorrectionSlot(
+            originRole,
+            (s) => s.copyWith(
+              reconciling: false,
+              attemptKey: '',
+              dirty: false,
+              draftState: const CorrectionDraftState(),
+              result: 'Квитанция подтверждена · $receiptRef',
+              transientNotice: 'Исправление подтверждено ($receiptRef).',
+              lastAction: _LastActionState(
+                goal: goal,
+                status: _ActionStatus.committed,
+                attemptKey: current.attemptKey,
+                receiptRef: receiptRef,
+              ),
+            ),
+          );
+        });
+      } else {
+        setState(() {
+          _updateRoleCorrectionSlot(
+            originRole,
+            (s) => s.copyWith(
+              reconciling: false,
+              result:
+                  'Проверяем результат · ${current.attemptKey}. '
+                  'Связь восстановлена, но сверка квитанции по ключу недоступна — повтор не выполнялся.',
+              lastAction: _LastActionState(
+                goal: goal,
+                status: _ActionStatus.uncertain,
+                attemptKey: current.attemptKey,
+                supportRef: current.supportRef,
+                note: 'Связь восстановлена, автоматическая сверка квитанции недоступна; повтор не выполнялся.',
+              ),
+            ),
+          );
+        });
+      }
+    } catch (e) {
+      if (!mounted || orgEpoch != _orgContextEpoch) return;
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      setState(() {
+        _updateRoleCorrectionSlot(
+          originRole,
+          (s) => s.copyWith(
+            reconciling: false,
+            result: code.isNotEmpty
+                ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
+                : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.',
+            lastAction: _LastActionState(
+              goal: goal,
+              status: _ActionStatus.uncertain,
+              attemptKey: current.attemptKey,
+              errorCode: code.isNotEmpty ? code : current.errorCode,
+              supportRef: ref.isNotEmpty ? ref : current.supportRef,
+              note: 'Сверка не завершена; повтор не выполнялся.',
+            ),
+          ),
+        );
+      });
+    }
   }
 
   void _goToOwnerSection(
@@ -3630,11 +4164,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ),
       ];
     }
+    final sectionChanged = ownerActiveKey != nextKey;
     ownerActiveKey = nextKey;
     ownerFilter = filter;
+    if (sectionChanged) {
+      _ownerSelectedRowId = '';
+    }
     if (active.isNotEmpty) {
       _roleFilters[active] = filter;
       _roleSections[active] = nextKey;
+      if (sectionChanged) {
+        _roleSelectedRows[active] = '';
+      }
     }
     section = nextKey.key;
     ownerNavNotice = '';
@@ -3757,7 +4298,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       return;
     }
     setState(() {
-      if (ownerActiveKey != OwnerRouteKey.cash || selectedDay != target.day || _activeDayTarget?.kind != target.kind) {
+      final sectionChanged = ownerActiveKey != OwnerRouteKey.cash;
+      if (sectionChanged || selectedDay != target.day || _activeDayTarget?.kind != target.kind) {
         ownerBackStack = [
           ...ownerBackStack,
           OwnerNavBackEntry(
@@ -3765,6 +4307,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             filter: ownerFilter,
             originSignalId: target.signalId,
             selectedDay: selectedDay,
+            selectedRowId: _ownerSelectedRowId,
             dayTarget: _activeDayTarget,
           ),
         ];
@@ -3778,8 +4321,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (target.horizonDays == 30 || target.horizonDays == 90) _horizonDays = target.horizonDays;
       ownerActiveKey = OwnerRouteKey.cash;
       ownerFilter = target.kind == 'first_gap' ? 'first_gap' : 'forecast_minimum';
+      if (sectionChanged) {
+        _ownerSelectedRowId = '';
+        if (active.isNotEmpty) _roleSelectedRows[active] = '';
+      }
       section = OwnerRouteKey.cash.key;
-      if (openInspector) _setPanel('inspector');
+      if (openInspector) _setPanel('inspector', origin: _ownerInspectorOrigin());
       ownerNavNotice = '';
       chat?.epoch++;
       _daySnapshot = null;
@@ -3944,6 +4491,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
       ownerActiveKey = OwnerRouteKey.cockpit;
       ownerFilter = prevCockpit?.filter ?? '';
+      _ownerSelectedRowId = prevCockpit?.selectedRowId ?? '';
+      if (active.isNotEmpty) {
+        _roleSelectedRows[active] = _ownerSelectedRowId;
+      }
       section = OwnerRouteKey.cockpit.key;
       if (prevCockpit != null && prevCockpit.selectedDay.isNotEmpty) {
         selectedDay = prevCockpit.selectedDay;
@@ -4071,7 +4622,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 ? 'Дата платежей не выбрана в текущем снимке. Выберите дату в прогнозе или вернитесь к разделу «Деньги».'
                 : 'Получатель списка платежей на дату не подключён в текущем профиле. Показаны только данные снимка.';
           }
-          _setPanel('inspector');
+          _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
         if (hasForecastRecipient && hasDay) {
           _refreshActiveDay();
@@ -4081,20 +4632,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _ownerActionUnavailableLabel = item.primary.label;
           _ownerActionUnavailableReason =
               'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
-          _setPanel('inspector');
+          _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
       case OwnerRouteKey.pnl:
         setState(() {
           _ownerActionUnavailableLabel = item.primary.label;
           _ownerActionUnavailableReason =
               'Получатель детализации прибыли по статьям и направлениям не подключён в текущем профиле.';
-          _setPanel('inspector');
+          _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
       case OwnerRouteKey.approvals:
         setState(() {
           _ownerActionUnavailableLabel = '';
           _ownerActionUnavailableReason = '';
-          _setPanel('review');
+          _setPanel('review', origin: _ownerInspectorOrigin());
         });
     }
   }
@@ -4113,6 +4664,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   Future<void> _handleRevocation(int epoch, Object failure) async {
     if (!mounted || epoch != _contextEpoch) return;
     final nextEpoch = ++_contextEpoch;
+    ++_orgContextEpoch;
     _clearSuspendedReconcile();
     final msg = _message(failure);
     final ref = _safeSupportRef(failure);
@@ -4329,6 +4881,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         pages.clear();
         selectedDay = '';
         _clearDayDrilldown(clearOrigin: true);
+        _resetVisibleCorrectionFields(preserveReceipt: false);
         if (hadSnapshot) {
           setState(resetSelection);
         } else {
@@ -4414,6 +4967,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _restoreBaseAlreadyReloaded = false;
       }
       pages[active] = page;
+      if (switchRole) {
+        _restoreRoleCorrection(active);
+      }
       _syncPaletteContext();
       _restoreSuspendedReconcileIfEligible();
       _scheduleExpiryTimer();
@@ -4663,6 +5219,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           ownerFilter = prevOwnerFilter;
           _ownerSelectedRowId = prevOwnerSelectedRow;
           ownerActiveKey = prevOwnerSection;
+          _restoreRoleCorrection(prevActive);
           snapshotOffline = true;
         } else {
           if (hadSnapshot && !activated) {
@@ -5021,47 +5578,62 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final isPending = _lastAction?.status == _ActionStatus.pending;
     final isCorrectionDraft = _hasUnsavedCorrectionDraft;
     final isWorkbenchDraft = !isUncertain && !isPending && !isCorrectionDraft && _hasUnsavedWorkbenchDraft;
-    return AfCard(
-      key: const ValueKey('shell_switch_role_confirm'),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Text(
-            isUncertain || isPending
-                ? 'Исход сохранения проверяется (${_lastAction!.attemptKey}). Переход на роль «$targetTitle» удержан до сверки квитанции.'
-                : isWorkbenchDraft
-                ? 'Есть несохранённый черновик поступления. Переход на роль «$targetTitle» закроет форму. Остаться или перейти без сохранения?'
-                : 'Есть несохранённая правка. Сохранить, остаться или перейти на роль «$targetTitle» без сохранения?',
-            softWrap: true,
+    return FocusScope(
+      node: _switchConfirmScopeFocus,
+      autofocus: true,
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (!_switchSaving && !_switchReconciling) {
+              _confirmRoleSwitch(discard: false);
+            }
+          },
+        },
+        child: AfCard(
+          key: const ValueKey('shell_switch_role_confirm'),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                isUncertain || isPending
+                    ? 'Исход сохранения проверяется (${_lastAction!.attemptKey}). Переход на роль «$targetTitle» удержан до сверки квитанции.'
+                    : isWorkbenchDraft
+                    ? 'Есть несохранённый черновик поступления. Переход на роль «$targetTitle» закроет форму. Остаться или перейти без сохранения?'
+                    : 'Есть несохранённая правка. Сохранить, остаться или перейти на роль «$targetTitle» без сохранения?',
+                softWrap: true,
+              ),
+              AfButton(
+                key: const ValueKey('shell_switch_stay_btn'),
+                autofocus: true,
+                focusNode: _switchStayBtnFocus,
+                onPressed: _switchSaving || _switchReconciling ? null : () => _confirmRoleSwitch(discard: false),
+                child: const Text('Остаться'),
+              ),
+              if (isUncertain)
+                AfButton(
+                  key: const ValueKey('shell_switch_reconcile_btn'),
+                  primary: true,
+                  onPressed: _switchReconciling ? null : () => unawaited(_reconcilePendingSwitch()),
+                  child: Text(_switchReconciling ? 'Сверка…' : 'Сверить результат'),
+                )
+              else if (isCorrectionDraft && !isPending)
+                AfButton(
+                  key: const ValueKey('shell_switch_save_and_continue_btn'),
+                  primary: true,
+                  onPressed: _canSaveCorrectionBeforeSwitch ? () => unawaited(_saveAndSwitchRole()) : null,
+                  child: Text(_switchSaving ? 'Сохранение…' : 'Сохранить и перейти'),
+                ),
+              if (!isUncertain && !isPending)
+                AfButton(
+                  key: const ValueKey('shell_switch_discard_btn'),
+                  onPressed: _switchSaving ? null : () => _confirmRoleSwitch(discard: true),
+                  child: const Text('Перейти без сохранения'),
+                ),
+            ],
           ),
-          AfButton(
-            key: const ValueKey('shell_switch_stay_btn'),
-            onPressed: _switchSaving || _switchReconciling ? null : () => _confirmRoleSwitch(discard: false),
-            child: const Text('Остаться'),
-          ),
-          if (isUncertain)
-            AfButton(
-              key: const ValueKey('shell_switch_reconcile_btn'),
-              primary: true,
-              onPressed: _switchReconciling ? null : () => unawaited(_reconcilePendingSwitch()),
-              child: Text(_switchReconciling ? 'Сверка…' : 'Сверить результат'),
-            )
-          else if (isCorrectionDraft && !isPending)
-            AfButton(
-              key: const ValueKey('shell_switch_save_and_continue_btn'),
-              primary: true,
-              onPressed: _canSaveCorrectionBeforeSwitch ? () => unawaited(_saveAndSwitchRole()) : null,
-              child: Text(_switchSaving ? 'Сохранение…' : 'Сохранить и перейти'),
-            ),
-          if (!isUncertain && !isPending)
-            AfButton(
-              key: const ValueKey('shell_switch_discard_btn'),
-              onPressed: _switchSaving ? null : () => _confirmRoleSwitch(discard: true),
-              child: const Text('Перейти без сохранения'),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -5246,6 +5818,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _correctionEntry = nextState.entry;
         _correctionDate = nextState.date;
         _correctionReason = nextState.reason;
+        _correctionDirty = nextState.entry.trim().isNotEmpty ||
+            nextState.date.trim().isNotEmpty ||
+            nextState.reason.trim().isNotEmpty;
       },
       onAttemptKeyChanged: (nextKey) => _correctionAttemptKey = nextKey,
       onDraftChanged: (entry, date, reason) {
@@ -5253,7 +5828,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _correctionEntry = entry;
         _correctionDate = date;
         _correctionReason = reason;
+        _correctionDirty =
+            entry.trim().isNotEmpty || date.trim().isNotEmpty || reason.trim().isNotEmpty;
       },
+      externalSubmitting: _correctionSubmitting,
+      externalReconciling: _correctionReconciling,
+      externalResult: _correctionResult,
+      onSubmitCorrection: _submitCorrectionFromPanel,
+      onReconcileCorrection: _reconcileCorrectionFromPanel,
       onCancel: _closeTopPanel,
       onActionChanged: (next) {
         if (!mounted) return;
@@ -5756,6 +6338,61 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
+  bool _isPaymentApprovalSection(String sec) =>
+      sec == 'treasury' || sec == 'approvals' || sec == 'bdds';
+
+  PaymentApprovalTransport? _resolvePaymentApprovalSource() =>
+      widget.paymentApprovalSource ?? tryCreateLivePaymentApprovalTransport(widget.api);
+
+  void _schedulePaymentApprovalAutoLoad(PaymentApprovalTransport src, int epoch) {
+    final org = widget.orgId ?? '';
+    final loadKey = '$org|$active|$epoch|$section';
+    if (_paymentApprovalAutoLoadKey == loadKey) return;
+    if (_paymentApprovalController.pendingUnknownOutcome) return;
+    if (_paymentApprovalController.busy) return;
+    _paymentApprovalAutoLoadKey = loadKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_paymentApprovalAutoLoadKey != loadKey) return;
+      if (_paymentApprovalController.pendingUnknownOutcome) return;
+      unawaited(_paymentApprovalController.loadQueue(src));
+    });
+  }
+
+  Widget _paymentApprovalView(PaymentApprovalTransport src) {
+    final epoch = int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    _paymentApprovalController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: epoch,
+      allowConfirm: widget.paymentApprovalAllowConfirm,
+      notify: false,
+    );
+    _schedulePaymentApprovalAutoLoad(src, epoch);
+    return AfPaymentApprovalPanel(
+      controller: _paymentApprovalController,
+      onRefresh: () => unawaited(_paymentApprovalController.loadQueue(src)),
+      onApprove: () => unawaited(_paymentApprovalController.approveSelected(src)),
+      onReject: () => unawaited(_paymentApprovalController.rejectSelected(src)),
+      onReReview: () => unawaited(
+        _paymentApprovalController.reReviewSelected(
+          src,
+          expectedBudgetRevisionNo: _paymentApprovalController.activeBudgetRevisionNo,
+        ),
+      ),
+      onSubmitReplacement: () {
+        if (_paymentApprovalController.selectedRequest == null) return;
+        unawaited(
+          _paymentApprovalController.submitReplacement(
+            src,
+            newRequestId: 'pay_${Ulid().toString().toUpperCase()}',
+          ),
+        );
+      },
+      onRecoverByKey: () => unawaited(_paymentApprovalController.recoverByAttemptKey(src)),
+    );
+  }
+
   void _syncBankHistoryContext() {
     final org = widget.orgId ?? '';
     _bankHistoryController.bindContext(
@@ -5787,13 +6424,36 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _syncBulkDecisionContext();
   }
 
+  bool get _derivedCanDecideBank =>
+      _effectiveAbilities.isNotEmpty
+          ? _effectiveAbilities.contains('bank.statement.post')
+          : (active == 'owner' ||
+              active == 'chief_accountant' ||
+              active == 'primary_accountant' ||
+              active == 'bank_treasury_operator');
+
+  bool get _derivedCanQueueBank =>
+      _effectiveAbilities.isNotEmpty
+          ? _effectiveAbilities.contains('bank.statement.post')
+          : (active == 'owner' ||
+              active == 'chief_accountant' ||
+              active == 'primary_accountant' ||
+              active == 'bank_treasury_operator');
+
+  bool get _derivedCanPostBatch =>
+      _effectiveAbilities.isNotEmpty
+          ? _effectiveAbilities.contains('doc.primary.post')
+          : (active == 'owner' ||
+              active == 'chief_accountant' ||
+              active == 'primary_accountant');
+
   void _syncBulkDecisionContext() {
     _bulkDecisionController.bindContext(
       orgId: widget.orgId ?? '',
       role: active,
       policyEpoch: _parsePolicyEpoch(),
-      canDecideForRole: widget.bankBulkDecisionCanDecide,
-      canQueueForRole: widget.bankBulkDecisionCanQueue,
+      canDecideForRole: widget.bankBulkDecisionCanDecide ?? _derivedCanDecideBank,
+      canQueueForRole: widget.bankBulkDecisionCanQueue ?? _derivedCanQueueBank,
     );
     if (widget.bankBulkDecisionSnapshotStore != null) {
       _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
@@ -5806,7 +6466,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       role: active,
       policyEpoch: _parsePolicyEpoch(),
-      canPostForRole: widget.bankBatchPostingCanPost,
+      canPostForRole: widget.bankBatchPostingCanPost ?? _derivedCanPostBatch,
       postingEnabled: widget.bankBatchPostingEnabled,
     );
   }
@@ -7922,6 +8582,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
             : SingleChildScrollView(child: _budgetPlanFactView(isWide: false))
+      else if ((active == 'cfo' || active == 'owner') &&
+          _isPaymentApprovalSection(section) &&
+          _resolvePaymentApprovalSource() != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _paymentApprovalView(_resolvePaymentApprovalSource()!))
+            : _paymentApprovalView(_resolvePaymentApprovalSource()!)
       else if (section == 'consolidation' && _effectiveHoldingSource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _holdingConsolidationView(isWide: true))
@@ -7980,6 +8646,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     navNotice: ownerNavNotice,
     canGoBack: ownerBackStack.isNotEmpty,
     headingFocus: ownerHeadingFocus,
+    primaryButtonFocus: _ownerPrimaryFocus,
     onSearchChanged: (v) => setState(() => ownerSearchQuery = v),
     onSearchSubmit: _submitOwnerSearch,
     onSelectSearch: _selectOwnerSearch,
@@ -8224,64 +8891,55 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _contextBar(),
-                          _actionBar(true),
+                          _inertWhen(_isSwitchConfirmActive, _contextBar()),
+                          _inertWhen(_isSwitchConfirmActive, _actionBar(true)),
                           if (!account) _pendingRoleSwitchBar(),
-                          if (!account) _pendingAttemptBar(),
-                          if (!account) _transientNoticeBar(),
-                          if (error.isNotEmpty && !account) _errorBanner(),
+                          if (!account) _inertWhen(_isSwitchConfirmActive, _pendingAttemptBar()),
+                          if (!account) _inertWhen(_isSwitchConfirmActive, _transientNoticeBar()),
+                          if (error.isNotEmpty && !account) _inertWhen(_isSwitchConfirmActive, _errorBanner()),
                           if (!account && busy && active.isEmpty)
                             const AfCard(
                               key: ValueKey('shell_loading_state'),
                               child: Text('Загрузка рабочего места…', softWrap: true),
                             ),
-                          _allowedWorkspacesCard(),
+                          _inertWhen(_isSwitchConfirmActive, _allowedWorkspacesCard()),
                           Expanded(
                             child: Row(
                               children: [
                                 if (rail.isNotEmpty && !account && !railCollapsed)
-                                  ExcludeSemantics(
-                                    excluding: _isModalPanel,
-                                    child: ExcludeFocus(
-                                      excluding: _isModalPanel,
-                                      child: IgnorePointer(
-                                        ignoring: _isModalPanel,
-                                        child: SizedBox(
-                                          key: const ValueKey('shell_wide_rail'),
-                                          width: 200,
-                                          child: ListView(children: _navItems(closeOnSelect: false)),
-                                        ),
-                                      ),
+                                  _inertWhen(
+                                    _isSwitchConfirmActive || _isModalPanel,
+                                    SizedBox(
+                                      key: const ValueKey('shell_wide_rail'),
+                                      width: 200,
+                                      child: ListView(children: _navItems(closeOnSelect: false)),
                                     ),
                                   ),
                                 Expanded(
-                                  child: ExcludeSemantics(
-                                    excluding: _isModalPanel,
-                                    child: ExcludeFocus(
-                                      excluding: _isModalPanel,
-                                      child: IgnorePointer(
-                                        ignoring: _isModalPanel,
-                                        child: _contentFocusArea(wrapOwnerScroll: true),
-                                      ),
-                                    ),
+                                  child: _inertWhen(
+                                    _isSwitchConfirmActive || _isModalPanel,
+                                    _contentFocusArea(wrapOwnerScroll: true),
                                   ),
                                 ),
                                 if (panel.isNotEmpty)
-                                  FocusScope(
-                                    node: panelScopeFocus,
-                                    autofocus: true,
-                                    child: SizedBox(
-                                      key: const ValueKey('shell_side_panel'),
-                                      width: panelWidth,
-                                      child: ListView(
-                                        children: [
-                                          AfButton(
-                                            key: const ValueKey('shell_panel_close_btn'),
-                                            onPressed: _closeTopPanel,
-                                            child: Text(_panelReturnTo.isNotEmpty ? 'Назад к панели' : 'Закрыть'),
-                                          ),
-                                          _panelContent(),
-                                        ],
+                                  _inertWhen(
+                                    _isSwitchConfirmActive,
+                                    FocusScope(
+                                      node: panelScopeFocus,
+                                      autofocus: !_isSwitchConfirmActive,
+                                      child: SizedBox(
+                                        key: const ValueKey('shell_side_panel'),
+                                        width: panelWidth,
+                                        child: ListView(
+                                          children: [
+                                            AfButton(
+                                              key: const ValueKey('shell_panel_close_btn'),
+                                              onPressed: _closeTopPanel,
+                                              child: Text(_panelReturnTo.isNotEmpty ? 'Назад к панели' : 'Закрыть'),
+                                            ),
+                                            _panelContent(),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -8295,61 +8953,61 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _contextBar(),
-                            _actionBar(false),
+                            _inertWhen(_isSwitchConfirmActive, _contextBar()),
+                            _inertWhen(_isSwitchConfirmActive, _actionBar(false)),
                             if (!account) _pendingRoleSwitchBar(),
-                            if (!account) _pendingAttemptBar(),
-                            if (!account) _transientNoticeBar(),
-                            if (error.isNotEmpty && !account) _errorBanner(),
+                            if (!account) _inertWhen(_isSwitchConfirmActive, _pendingAttemptBar()),
+                            if (!account) _inertWhen(_isSwitchConfirmActive, _transientNoticeBar()),
+                            if (error.isNotEmpty && !account) _inertWhen(_isSwitchConfirmActive, _errorBanner()),
                           if (!account && busy && active.isEmpty)
                             const AfCard(
                               key: ValueKey('shell_loading_state'),
                               child: Text('Загрузка рабочего места…', softWrap: true),
                             ),
-                          _allowedWorkspacesCard(),
+                          _inertWhen(_isSwitchConfirmActive, _allowedWorkspacesCard()),
                             if (menuOpen && rail.isNotEmpty && !account)
-                              FocusScope(
-                                node: menuScopeFocus,
-                                autofocus: true,
-                                child: AfCard(
-                                  key: const ValueKey('shell_narrow_menu'),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      AfButton(onPressed: _closeMenu, child: const Text('Закрыть меню')),
-                                      ..._navItems(closeOnSelect: true),
-                                    ],
+                              _inertWhen(
+                                _isSwitchConfirmActive,
+                                FocusScope(
+                                  node: menuScopeFocus,
+                                  autofocus: !_isSwitchConfirmActive,
+                                  child: AfCard(
+                                    key: const ValueKey('shell_narrow_menu'),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        AfButton(onPressed: _closeMenu, child: const Text('Закрыть меню')),
+                                        ..._navItems(closeOnSelect: true),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
                             if (panel.isNotEmpty)
-                              FocusScope(
-                                node: panelScopeFocus,
-                                autofocus: true,
-                                child: AfCard(
-                                  key: const ValueKey('shell_side_panel'),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      AfButton(
-                                        key: const ValueKey('shell_panel_close_btn'),
-                                        onPressed: _closeTopPanel,
-                                        child: Text(_panelReturnTo.isNotEmpty ? 'Назад к панели' : 'Закрыть'),
-                                      ),
-                                      _panelContent(),
-                                    ],
+                              _inertWhen(
+                                _isSwitchConfirmActive,
+                                FocusScope(
+                                  node: panelScopeFocus,
+                                  autofocus: !_isSwitchConfirmActive,
+                                  child: AfCard(
+                                    key: const ValueKey('shell_side_panel'),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        AfButton(
+                                          key: const ValueKey('shell_panel_close_btn'),
+                                          onPressed: _closeTopPanel,
+                                          child: Text(_panelReturnTo.isNotEmpty ? 'Назад к панели' : 'Закрыть'),
+                                        ),
+                                        _panelContent(),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ExcludeSemantics(
-                              excluding: menuOpen || panel.isNotEmpty,
-                              child: ExcludeFocus(
-                                excluding: menuOpen || panel.isNotEmpty,
-                                child: IgnorePointer(
-                                  ignoring: menuOpen || panel.isNotEmpty,
-                                  child: _contentFocusArea(wrapOwnerScroll: false),
-                                ),
-                              ),
+                            _inertWhen(
+                              _isSwitchConfirmActive || menuOpen || panel.isNotEmpty,
+                              _contentFocusArea(wrapOwnerScroll: false),
                             ),
                           ],
                         ),
@@ -8711,6 +9369,9 @@ class _Correction extends State<CorrectionPanel> {
       key = prior.attemptKey;
     } else if (widget.initialAttemptKey.isNotEmpty) {
       key = widget.initialAttemptKey;
+    }
+    if (widget.externalResult.isNotEmpty) {
+      result = widget.externalResult;
     }
   }
 
@@ -9242,7 +9903,16 @@ class _Correction extends State<CorrectionPanel> {
       return;
     }
     final current = _currentAction;
-    if (reconciling || busy || current == null || current.status != _ActionStatus.uncertain) return;
+    if (_effectiveReconciling ||
+        _effectiveBusy ||
+        current == null ||
+        (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
+      return;
+    }
+    if (widget.onReconcileCorrection != null) {
+      await widget.onReconcileCorrection!(entryId: entry, goal: _goal);
+      return;
+    }
     setState(() => reconciling = true);
     try {
       final response = await widget.api.load('studio.journal', entry.isNotEmpty ? entry : current.attemptKey);
@@ -9517,7 +10187,9 @@ class _Correction extends State<CorrectionPanel> {
               ),
           ],
         ),
-        if (current != null && current.status == _ActionStatus.uncertain)
+        if (current != null &&
+            (current.status == _ActionStatus.uncertain ||
+                (current.status == _ActionStatus.pending && !_effectiveBusy)))
           AfButton(
             key: const ValueKey('correction_reconcile_btn'),
             onPressed: isReconciling ? null : reconcile,

@@ -5,95 +5,6 @@ import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Legacy pre-Y03b AfButton wrapper kept strictly inside this parity test
-/// (without importing `naked_ui`, obeying `test/import_policy_test.dart`)
-/// to compare old and new AfButton side-by-side on the exact same handler.
-class _LegacyAfButton extends StatefulWidget {
-  const _LegacyAfButton({
-    required this.onPressed,
-    required this.child,
-    this.primary = false,
-    super.key,
-  });
-
-  final VoidCallback? onPressed;
-  final Widget child;
-  final bool primary;
-
-  @override
-  State<_LegacyAfButton> createState() => _LegacyAfButtonState();
-}
-
-class _LegacyAfButtonState extends State<_LegacyAfButton> {
-  bool _focused = false;
-  bool _hovered = false;
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onPressed != null;
-    final solid = widget.primary && enabled;
-    final ink = afColor(context, solid ? 'on.accent' : 'ink');
-    return MergeSemantics(
-      child: Semantics(
-        button: true,
-        enabled: enabled,
-        onTap: widget.onPressed,
-        child: FocusableActionDetector(
-          enabled: enabled,
-          onShowFocusHighlight: (v) => setState(() => _focused = v),
-          onShowHoverHighlight: (v) => setState(() => _hovered = v),
-          shortcuts: const <ShortcutActivator, Intent>{
-            SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-            SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-          },
-          actions: <Type, Action<Intent>>{
-            ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) {
-                widget.onPressed?.call();
-                return null;
-              },
-            ),
-          },
-          child: GestureDetector(
-            onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-            onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
-            onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
-            onTap: widget.onPressed,
-            excludeFromSemantics: true,
-            child: AfFocusRing(
-              focused: _focused,
-              child: Container(
-                constraints: BoxConstraints(minHeight: AfTheme.of(context).rowHeight),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  color: afColor(
-                    context,
-                    solid
-                        ? 'accent'
-                        : _hovered || _pressed
-                            ? 'sidebar'
-                            : 'surface',
-                  ),
-                ),
-                child: Center(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  child: DefaultTextStyle.merge(
-                    style: TextStyle(color: enabled ? ink : ink.withValues(alpha: .48)),
-                    child: widget.child,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 Widget _app(Widget child, {Size size = const Size(1366, 768)}) {
   return MediaQuery(
     data: MediaQueryData(size: size, devicePixelRatio: 1.0),
@@ -110,8 +21,8 @@ Color? _buttonBgColor(WidgetTester tester, Finder buttonFinder) {
 }
 
 void main() {
-  group('Y03b AfButton adapter parity with legacy AfButton and Y03a contract', () {
-    testWidgets('old and new AfButton share handler, child content, visuals, and accessible name', (tester) async {
+  group('Y03b AfButton adapter contract, Z3, and negative transitions', () {
+    testWidgets('AfButton preserves child content, priority colors before hover, disabled semantics, and handler', (tester) async {
       final semantics = tester.ensureSemantics();
       try {
         var calls = 0;
@@ -121,73 +32,73 @@ void main() {
           events.add('invoked-$calls');
         }
 
+        Color? accentColor;
+        Color? surfaceColor;
+
         await tester.pumpWidget(
           _app(
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                _LegacyAfButton(
-                  key: const ValueKey<String>('legacy-btn'),
-                  primary: true,
-                  onPressed: sharedHandler,
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[Text('→ '), Text('Провести')],
-                  ),
-                ),
-                AfButton(
-                  key: const ValueKey<String>('new-btn'),
-                  primary: true,
-                  onPressed: sharedHandler,
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[Text('→ '), Text('Провести')],
-                  ),
-                ),
-                const _LegacyAfButton(
-                  key: ValueKey<String>('legacy-secondary'),
-                  onPressed: _noop,
-                  child: Text('Отмена'),
-                ),
-                const AfButton(
-                  key: ValueKey<String>('new-secondary'),
-                  onPressed: _noop,
-                  child: Text('Отмена'),
-                ),
-              ],
+            Builder(
+              builder: (context) {
+                accentColor = afColor(context, 'accent');
+                surfaceColor = afColor(context, 'surface');
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    AfButton(
+                      key: const ValueKey<String>('new-btn'),
+                      primary: true,
+                      onPressed: sharedHandler,
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[Text('→ '), Text('Провести')],
+                      ),
+                    ),
+                    const AfButton(
+                      key: ValueKey<String>('new-secondary'),
+                      onPressed: _noop,
+                      child: Text('Отмена'),
+                    ),
+                    const AfButton(
+                      key: ValueKey<String>('new-disabled'),
+                      onPressed: null,
+                      reason: 'Ожидается подпись',
+                      child: Text('Недоступно'),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        final legacyPrimary = find.byKey(const ValueKey<String>('legacy-btn'));
         final newPrimary = find.byKey(const ValueKey<String>('new-btn'));
-        final legacySecondary = find.byKey(const ValueKey<String>('legacy-secondary'));
         final newSecondary = find.byKey(const ValueKey<String>('new-secondary'));
+        final newDisabled = find.byKey(const ValueKey<String>('new-disabled'));
 
-        // Visual parity BEFORE hover: primary uses accent, secondary uses surface.
-        final legacyPrimaryBg = _buttonBgColor(tester, legacyPrimary);
-        final newPrimaryBg = _buttonBgColor(tester, newPrimary);
-        final legacySecondaryBg = _buttonBgColor(tester, legacySecondary);
-        final newSecondaryBg = _buttonBgColor(tester, newSecondary);
-        expect(newPrimaryBg, legacyPrimaryBg);
-        expect(newSecondaryBg, legacySecondaryBg);
-        expect(newPrimaryBg, isNot(equals(newSecondaryBg)));
+        expect(_buttonBgColor(tester, newPrimary), accentColor);
+        expect(_buttonBgColor(tester, newSecondary), surfaceColor);
+        expect(accentColor, isNot(equals(surfaceColor)));
 
-        // Accessible name and role match identically.
-        final legacySem = tester.getSemantics(legacyPrimary);
-        final newSem = tester.getSemantics(newPrimary);
-        expect(newSem.label, legacySem.label);
-        expect(newSem.flagsCollection.isButton, isTrue);
-        expect(newSem.flagsCollection.isEnabled, Tristate.isTrue);
+        final primarySem = tester.getSemantics(newPrimary);
+        expect(primarySem.label, contains('Провести'));
+        expect(primarySem.flagsCollection.isButton, isTrue);
+        expect(primarySem.flagsCollection.isEnabled, Tristate.isTrue);
 
-        // Both invoke the exact same handler cleanly.
-        await tester.tap(legacyPrimary);
-        await tester.pumpAndSettle();
+        final disabledSem = tester.getSemantics(newDisabled);
+        expect(disabledSem.flagsCollection.isButton, isTrue);
+        expect(disabledSem.flagsCollection.isEnabled, Tristate.isFalse);
+        expect(disabledSem.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+        expect(disabledSem.hint, contains('Ожидается подпись'));
+
         await tester.tap(newPrimary);
         await tester.pumpAndSettle();
-        expect(calls, 2);
-        expect(events, <String>['invoked-1', 'invoked-2']);
+        expect(calls, 1);
+        expect(events, <String>['invoked-1']);
+
+        await tester.tap(newDisabled);
+        await tester.pumpAndSettle();
+        expect(calls, 1);
       } finally {
         semantics.dispose();
       }
@@ -324,14 +235,18 @@ void main() {
       }
     });
 
-    testWidgets('negative transitions: 403/503/404, unknownOutcome A->B->A, missing role+handler, draft preservation', (tester) async {
+    testWidgets('negative transitions: 403, 404->503 lock, late reconcile isolation, reconcile(422) focus, sanitized exception, draft preservation', (tester) async {
       final semantics = tester.ensureSemantics();
       try {
         final ctrl = AxActionController(orgId: 'org-A', roleId: 'viewer', objectId: 'doc-7');
         final draftCtrl = TextEditingController(text: 'Черновик оплаты');
+        final draftFocus = FocusNode(debugLabel: 'af-draft-fix');
         final navKey = GlobalKey<NavigatorState>();
+        var calls = 0;
+        var mode = 'throw';
         addTearDown(() {
           draftCtrl.dispose();
+          draftFocus.dispose();
           ctrl.dispose();
         });
 
@@ -351,17 +266,39 @@ void main() {
                     builder: (_, _) => Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        AfTextField(label: 'Назначение', controller: draftCtrl),
+                        AfTextField(
+                          label: 'Назначение',
+                          controller: draftCtrl,
+                          focusNode: draftFocus,
+                        ),
                         AfButton(
                           key: const ValueKey<String>('neg-btn'),
                           primary: true,
                           controller: ctrl,
+                          errorFocusNode: draftFocus,
                           showReasonInline: true,
                           onPressed: null,
-                          onExecute: (_) async => AxActionResult.unknownOutcome(
-                            code: 'NET_DROP',
-                            message: 'Связь потеряна после отправки',
-                          ),
+                          onExecute: (_) async {
+                            calls++;
+                            if (mode == 'throw') {
+                              throw StateError('AF_SECRET_DIAG_987:/etc/private');
+                            }
+                            if (mode == 'unknown') {
+                              return AxActionResult.unknownOutcome(
+                                code: 'NET_DROP',
+                                message: 'Связь потеряна после отправки',
+                              );
+                            }
+                            if (mode == '404') {
+                              return AxActionResult.failed(
+                                httpStatus: 404,
+                                code: 'NOT_FOUND',
+                                message: 'Объект не найден (404)',
+                                targetMissing: true,
+                              );
+                            }
+                            return AxActionResult.posted(receiptId: 'rcpt-af-ok');
+                          },
                           child: const Text('Отправить'),
                         ),
                         const AfButton(
@@ -383,6 +320,11 @@ void main() {
         await tester.pumpWidget(buildTree(const Size(1366, 768)));
         await tester.pumpAndSettle();
 
+        final negBtnFinder = find.descendant(
+          of: find.byKey(const ValueKey<String>('neg-btn')),
+          matching: find.byType(MergeSemantics),
+        );
+
         // Missing role and handler renders zero button Semantics.
         final hiddenSem = tester.getSemantics(find.byKey(const ValueKey<String>('no-role-no-handler-af')));
         expect(hiddenSem.flagsCollection.isButton, isFalse);
@@ -399,45 +341,88 @@ void main() {
         expect(draftCtrl.text, 'Черновик оплаты');
         expect(ctrl.canExecute, isFalse);
 
-        // Switch role to owner on org-A -> allowed, execute -> unknownOutcome!
+        // Switch role to owner on org-A -> allowed, transport exception -> sanitized unknownOutcome!
         ctrl.switchContext(orgId: 'org-A', roleId: 'owner', objectId: 'doc-7');
         await tester.pumpAndSettle();
         expect(ctrl.canExecute, isTrue);
 
-        await tester.tap(find.descendant(
-          of: find.byKey(const ValueKey<String>('neg-btn')),
-          matching: find.byType(MergeSemantics),
-        ));
+        await tester.tap(negBtnFinder);
         await tester.pumpAndSettle();
+        expect(calls, 1);
         expect(ctrl.snapshot.status, AxActionStatus.unknownOutcome);
+        expect(ctrl.snapshot.errorCode, 'TRANSPORT_EXCEPTION');
         expect(ctrl.canExecute, isFalse);
-        expect(find.textContaining('Связь потеряна после отправки'), findsOneWidget);
+        final excSem = tester.getSemantics(negBtnFinder);
+        expect(excSem.hint, isNot(contains('AF_SECRET_DIAG_987')));
+        expect(find.textContaining('AF_SECRET_DIAG_987'), findsNothing);
+        expect(find.textContaining('/etc/private'), findsNothing);
 
-        // Switch A -> B -> A: org-B clean, org-A retains unknownOutcome lock!
+        // Start async reconcile for A while switching to B (Y03A-01).
+        final reconA = Completer<AxActionResult>();
+        final reconAFuture = ctrl.reconcileWith((_) => reconA.future);
         ctrl.switchContext(orgId: 'org-B', roleId: 'owner', objectId: 'doc-8');
         await tester.pumpAndSettle();
-        expect(ctrl.snapshot.status, AxActionStatus.idle);
-        expect(ctrl.canExecute, isTrue);
-
-        ctrl.switchContext(orgId: 'org-A', roleId: 'owner', objectId: 'doc-7');
+        mode = 'unknown';
+        await tester.tap(negBtnFinder);
         await tester.pumpAndSettle();
         expect(ctrl.snapshot.status, AxActionStatus.unknownOutcome);
-        expect(ctrl.canExecute, isFalse);
+        expect(calls, 2);
 
-        // Reconcile 503 (known outcome) -> retryable, draft intact.
+        // Late positive reconcile for A must NOT pollute B.
+        reconA.complete(AxActionResult.posted(receiptId: 'rcpt-A-only'));
+        await reconAFuture;
+        await tester.pumpAndSettle();
+        expect(ctrl.activeOrgId, 'org-B');
+        expect(ctrl.snapshot.status, AxActionStatus.unknownOutcome);
+        expect(ctrl.snapshot.receiptId, isNull);
+        expect(ctrl.receiptHistory, isEmpty);
+
+        // Reconcile(422) on B returns focus to AfTextField and keeps draft (Y03A-03).
         expect(
           ctrl.reconcile(
             AxActionResult.failed(
-              httpStatus: 503,
-              code: 'TEMP_503',
-              message: 'Сервис недоступен (503)',
+              httpStatus: 422,
+              code: 'BAD_TARGET_B',
+              message: 'Проверьте назначение платежа',
             ),
           ),
           isTrue,
         );
         await tester.pumpAndSettle();
-        expect(ctrl.canExecute, isTrue);
+        expect(draftFocus.hasFocus, isTrue);
         expect(draftCtrl.text, 'Черновик оплаты');
+        expect(find.textContaining('Проверьте назначение платежа'), findsOneWidget);
+        expect(ctrl.canExecute, isTrue);
+
+        // 404 -> 503 precondition -> retry stays locked with 0 extra sends (Y03A-02).
+        ctrl.switchContext(orgId: 'org-C', roleId: 'owner', objectId: 'doc-404');
+        await tester.pumpAndSettle();
+        mode = '404';
+        await tester.tap(negBtnFinder);
+        await tester.pumpAndSettle();
+        expect(calls, 3);
+        expect(ctrl.snapshot.targetMissing, isTrue);
+        expect(ctrl.canExecute, isFalse);
+
+        ctrl.markPreconditionError(
+          httpStatus: 503,
+          code: 'TEMP_503',
+          message: 'Сервис недоступен (503)',
+        );
+        await tester.pumpAndSettle();
+        expect(ctrl.snapshot.targetMissing, isTrue);
+        expect(ctrl.canExecute, isFalse);
+
+        await tester.tap(negBtnFinder);
+        await tester.pumpAndSettle();
+        expect(calls, 3);
+
+        // Confirm org-A holds its reconciled receipt untouched.
+        ctrl.switchContext(orgId: 'org-A', roleId: 'owner', objectId: 'doc-7');
+        await tester.pumpAndSettle();
+        expect(ctrl.snapshot.status, AxActionStatus.posted);
+        expect(ctrl.snapshot.receiptId, 'rcpt-A-only');
+        expect(ctrl.receiptHistory, <String>['rcpt-A-only']);
 
         // Navigate away and back keeps draft intact.
         navKey.currentState!.push<void>(

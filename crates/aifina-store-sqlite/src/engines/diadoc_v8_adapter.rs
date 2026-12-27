@@ -76,6 +76,7 @@ pub(crate) async fn pull(
                     entity_id: id.into(),
                     state: state.into(),
                     custody_refs: vec![blob],
+                    occurred_at: None,
                 },
             )?);
         }

@@ -54,7 +54,7 @@ fn extract_contract_version(payload: &Value) -> Result<&str, ProblemDetails> {
 /// Pre-write guard executed on the native bridge before opening any SQLite write transaction.
 ///
 /// Rejects unknown versions (`426`), disabled/rolled-back write announcements (`409`),
-/// unimplemented contract commands (`501`), and online sync when no bank connector is bound (`503`).
+/// and online sync when no bank connector is bound (`503`).
 /// Never falls back implicitly to [`LEGACY_IMPORT_COMMAND`].
 pub(crate) fn guard_command(
     command_key: &str,
@@ -67,18 +67,6 @@ pub(crate) fn guard_command(
     }
     let requested = extract_contract_version(payload)?;
     policy.negotiate(ClientChannel::NativeBridge, requested, true)?;
-    if command_key == CANCEL_COMMAND {
-        return Err(ProblemDetails::from_code(
-            "aifina.bank.command_not_supported",
-            format!(
-                "{CANCEL_COMMAND} is not implemented in this core build; fallbackToLegacy=false"
-            ),
-        )
-        .with_status(501)
-        .with_hint(
-            "Check bank.statements.capabilities before dispatching; do not fall back to legacy import.",
-        ));
-    }
     if command_key == REQUEST_SYNC_COMMAND && !has_bank_connector {
         return Err(ProblemDetails::from_code(
             "aifina.bank.channel_unavailable",
@@ -90,6 +78,16 @@ pub(crate) fn guard_command(
         )));
     }
     Ok(())
+}
+
+/// Strips the negotiated `contractVersion` envelope field for downstream write handlers
+/// whose strict `deny_unknown_fields` request DTO does not carry it (`CANCEL_COMMAND`).
+pub(crate) fn normalize_command_payload(command_key: &str, payload: &mut Value) {
+    if command_key == CANCEL_COMMAND
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.remove("contractVersion");
+    }
 }
 
 /// Read-side negotiation preserving historical lookup by key after rollback while rejecting unknown versions.
@@ -171,7 +169,7 @@ pub(crate) fn capabilities_json(
             (STAGE_FILE_COMMAND): cmd_entry(STAGE_FILE_COMMAND, true, false),
             (REQUEST_SYNC_COMMAND): cmd_entry(REQUEST_SYNC_COMMAND, true, true),
             (ACCEPT_COMMAND): cmd_entry(ACCEPT_COMMAND, true, false),
-            (CANCEL_COMMAND): cmd_entry(CANCEL_COMMAND, false, false),
+            (CANCEL_COMMAND): cmd_entry(CANCEL_COMMAND, true, false),
         },
         "queries": {
             (READ_ATTEMPT_QUERY): qry_entry(READ_ATTEMPT_QUERY),

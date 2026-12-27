@@ -50,6 +50,7 @@ struct LimitState {
 
 #[derive(Default)]
 struct LedgerHost {
+    org_id: Option<OrgId>,
     requests: BTreeMap<String, RequestState>,
     orders: BTreeMap<String, OrderState>,
     limits: BTreeMap<String, LimitState>,
@@ -153,18 +154,35 @@ impl DualDbSqlTx for LedgerHost {
         sql: &str,
         args: Vec<SqlParam>,
     ) -> Result<Vec<SqlRow>, ProblemDetails> {
+        let query_org = Self::text_arg(&args, 0)?;
+        if self
+            .org_id
+            .as_ref()
+            .is_some_and(|expected| expected.as_str() != query_org)
+        {
+            return Ok(Vec::new());
+        }
         if sql.starts_with("SELECT limit_id FROM trs_payment_request") {
             let id = Self::text_arg(&args, 1)?;
             return Ok(self
                 .requests
                 .get(&id)
+                .filter(|r| r.draft.org_id.as_str() == query_org)
                 .map(|r| sql_row(vec![("limit_id", r.draft.limit_id.as_str())]))
                 .into_iter()
                 .collect());
         }
         if sql.contains("FROM trs_payment_request p JOIN balances b") {
+            let scope = Self::text_arg(&args, 1)?;
+            if scope != "*" {
+                return Ok(Vec::new());
+            }
             let id = Self::text_arg(&args, 3)?;
-            let Some(req) = self.requests.get(&id) else {
+            let Some(req) = self
+                .requests
+                .get(&id)
+                .filter(|r| r.draft.org_id.as_str() == query_org)
+            else {
                 return Ok(Vec::new());
             };
             let lim = &self.limits[req.draft.limit_id.as_str()];
@@ -288,7 +306,18 @@ impl DualDbSqlTx for LedgerHost {
         Err(err(format!("unexpected execute SQL: {sql}")))
     }
 
-    async fn verify_org(&mut self, _ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+    async fn verify_org(&mut self, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+        if self
+            .org_id
+            .as_ref()
+            .is_some_and(|expected| *expected != ctx.org_id)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.authz.access_denied",
+                "Organization mismatch",
+            )
+            .with_status(403));
+        }
         Ok(())
     }
 }
@@ -413,7 +442,10 @@ async fn run_settle(
 #[tokio::test]
 async fn z123_settle_r_replay_and_block_cross_request_reuse() -> Check {
     let ctx = tenant_ctx();
-    let mut host = LedgerHost::default();
+    let mut host = LedgerHost {
+        org_id: Some(ctx.org_id.clone()),
+        ..Default::default()
+    };
     let rent_req = PaymentId::from_parts(1, 0, 1);
     let other_req = PaymentId::from_parts(1, 0, 2);
     let rent_lim = PrefixedUlid::from_parts("lim", 1, 0, 1)?;
@@ -446,6 +478,23 @@ async fn z123_settle_r_replay_and_block_cross_request_reuse() -> Check {
     )?;
     host.statements.insert(row_r_id.to_string(), row_r);
     host.statements.insert(row_u_id.to_string(), row_u);
+
+    // Foreign organization and restricted scope must be denied with zero mutation.
+    let mut foreign_ctx = ctx.clone();
+    foreign_ctx.org_id = OrgId::from_parts(1, 0, 99);
+    let foreign_err = run_settle(&mut host, &foreign_ctx, &rent_req, &row_r_id)
+        .await
+        .expect_err("foreign org cannot settle R");
+    assert_eq!(foreign_err.status, 403);
+    assert_eq!(host.requests[rent_req.as_str()].paid_minor, 0);
+
+    let mut restricted_ctx = ctx.clone();
+    restricted_ctx.visible_direction_ids = "dir_only_other".into();
+    let scope_err = run_settle(&mut host, &restricted_ctx, &rent_req, &row_r_id)
+        .await
+        .expect_err("restricted direction scope cannot settle R");
+    assert_eq!(scope_err.status, 403);
+    assert_eq!(host.requests[rent_req.as_str()].paid_minor, 0);
 
     // Apply R -> paid 7,000,000; reserve and calendar outflow drop to 11,000,000.
     let raw = run_settle(&mut host, &ctx, &rent_req, &row_r_id).await?;
@@ -516,7 +565,10 @@ async fn z123_settle_r_replay_and_block_cross_request_reuse() -> Check {
 #[tokio::test]
 async fn z124_rejects_same_inn_wrong_basis_hold_mutable_ref_and_overpay() -> Check {
     let ctx = tenant_ctx();
-    let mut host = LedgerHost::default();
+    let mut host = LedgerHost {
+        org_id: Some(ctx.org_id.clone()),
+        ..Default::default()
+    };
     let rent_req = PaymentId::from_parts(1, 0, 10);
     let rent_lim = PrefixedUlid::from_parts("lim", 1, 0, 10)?;
     host.seed_request(rent_req.clone(), &rent_lim, 18_000_000)?;

@@ -33,10 +33,24 @@ pub enum EscalationOutcome {
     RejectedWithReason,
     /// Held for suspicious beneficiary details; cannot be bypassed by raising budget limit.
     HeldBec,
+    /// Approved under `Signal` policy with one reserve held and one draft order created (Z130).
+    ApprovedSignal,
     /// Re-reviewed on an active budget revision and approved with one reserve and one draft order.
     ReReviewApproved,
     /// Previously approved request was cancelled (reserve released once) to allow replacement.
     CancelledForReplacement,
+}
+
+/// Verify that `actor_role` is authorized to decide payment escalations.
+pub fn require_authorized_role(actor_role: &str) -> Result<(), ProblemDetails> {
+    match actor_role.trim() {
+        "cfo" | "owner" | "standalone_owner" | "treasury_approver" => Ok(()),
+        _ => Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "Actor role is not authorized to decide payment escalations",
+        )
+        .with_status(403)),
+    }
 }
 
 /// Immutable history record appended for every stop, re-review, rejection, or replacement link.
@@ -210,6 +224,98 @@ impl EscalationService {
         Ok(entry)
     }
 
+    /// Record a `Signal`-policy approval (Z130) with one active reserve and one draft order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_signal_approval(
+        &mut self,
+        request_id: PaymentId,
+        initiator_id: ActorId,
+        approver_id: ActorId,
+        actor_role: &str,
+        amount: Money,
+        payee_account: impl Into<String>,
+        budget_revision_no: i64,
+        overrun: Money,
+        policy_epoch: u64,
+        attempt_key: impl Into<String>,
+        intent_digest: impl Into<String>,
+    ) -> Result<EscalationEntry, ProblemDetails> {
+        require_authorized_role(actor_role)?;
+        let attempt_key = attempt_key.into();
+        let intent_digest = intent_digest.into();
+        if let Some(ev) = self.check_replay(&attempt_key, &intent_digest)? {
+            let entry = self
+                .entries
+                .get(request_id.as_str())
+                .cloned()
+                .ok_or_else(|| invalid(format!("Replay missing entry for {}", ev.attempt_key)))?;
+            return Ok(entry);
+        }
+        let payee_account = payee_account.into();
+        if amount.minor <= 0 || payee_account.trim().is_empty() {
+            return Err(invalid("Positive amount and beneficiary account required"));
+        }
+        let event = EscalationEvent {
+            attempt_key: attempt_key.clone(),
+            intent_digest: intent_digest.clone(),
+            actor_id: approver_id,
+            actor_role: actor_role.to_owned(),
+            policy_epoch,
+            budget_revision_no,
+            action: "signal_approve".to_owned(),
+            outcome: EscalationOutcome::ApprovedSignal,
+            overrun,
+            reserved_delta: amount,
+            reason: (overrun.minor > 0).then(|| "budget_overrun_signalled".to_owned()),
+        };
+        let entry = EscalationEntry {
+            request_id: request_id.clone(),
+            initiator_id,
+            amount,
+            payee_account,
+            hold_reason: HoldReason::BudgetLimitExceeded,
+            outcome: EscalationOutcome::ApprovedSignal,
+            budget_revision_no,
+            order_created: true,
+            reserve_held: true,
+            linked_previous_request_id: None,
+            next_approver_role: None,
+            history: vec![event.clone()],
+        };
+        self.idempotency.insert(attempt_key, (intent_digest, event));
+        self.entries.insert(request_id.to_string(), entry.clone());
+        Ok(entry)
+    }
+
+    /// Reject changed amount or beneficiary against an escalated or already approved request (Z136).
+    pub fn verify_approval_binding(
+        &self,
+        request_id: &PaymentId,
+        amount: Money,
+        payee_account: &str,
+    ) -> Result<(), ProblemDetails> {
+        let entry = self
+            .entries
+            .get(request_id.as_str())
+            .ok_or_else(|| not_found("Escalation entry not found"))?;
+        if matches!(
+            entry.outcome,
+            EscalationOutcome::CancelledForReplacement | EscalationOutcome::RejectedWithReason
+        ) {
+            return Err(conflict(
+                "aifina.treasury.escalation_state_conflict",
+                "Request is already closed and cannot reuse prior approval",
+            ));
+        }
+        if amount != entry.amount || payee_account.trim() != entry.payee_account.trim() {
+            return Err(conflict(
+                "aifina.treasury.approval_binding_mismatch",
+                "Changed amount or beneficiary invalidates the prior approval; cancel and replace",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reject an escalated or held request with a mandatory reason and zero reserve mutation (Z131).
     #[allow(clippy::too_many_arguments)]
     pub fn reject_with_reason(
@@ -222,6 +328,7 @@ impl EscalationService {
         policy_epoch: u64,
         reason: &str,
     ) -> Result<EscalationEvent, ProblemDetails> {
+        require_authorized_role(actor_role)?;
         if let Some(ev) = self.check_replay(attempt_key, intent_digest)? {
             return Ok(ev);
         }
@@ -271,6 +378,7 @@ impl EscalationService {
         budget: &mut BddsBudgetGuard,
         req: ReReviewRequest,
     ) -> Result<EscalationEvent, ProblemDetails> {
+        require_authorized_role(&req.actor_role)?;
         if let Some(ev) = self.check_replay(&req.attempt_key, &req.intent_digest)? {
             return Ok(ev);
         }
@@ -353,7 +461,7 @@ impl EscalationService {
         Ok(event)
     }
 
-    /// Cancel an approved request (releasing its reserve exactly once) and open a linked replacement (Z136).
+    /// Cancel an approved or waiting request (releasing reserve once) and open a linked replacement (Z136).
     #[allow(clippy::too_many_arguments)]
     pub fn cancel_and_replace(
         &mut self,
@@ -369,6 +477,7 @@ impl EscalationService {
         attempt_key: &str,
         intent_digest: &str,
     ) -> Result<EscalationEntry, ProblemDetails> {
+        require_authorized_role(actor_role)?;
         if let Some(ev) = self.check_replay(attempt_key, intent_digest)? {
             let entry = self
                 .entries
@@ -379,10 +488,31 @@ impl EscalationService {
                 })?;
             return Ok(entry);
         }
+        let new_payee_account = new_payee_account.into();
+        let new_payee_trimmed = new_payee_account.trim();
+        if new_amount.minor <= 0 || new_payee_trimmed.is_empty() {
+            return Err(invalid(
+                "Replacement requires a positive amount and non-empty beneficiary account",
+            ));
+        }
         let old = self
             .entries
             .get_mut(old_request_id.as_str())
             .ok_or_else(|| not_found("Original request not found"))?;
+        if matches!(
+            old.outcome,
+            EscalationOutcome::CancelledForReplacement | EscalationOutcome::RejectedWithReason
+        ) {
+            return Err(conflict(
+                "aifina.treasury.escalation_state_conflict",
+                "Cannot cancel and replace a request that is already closed",
+            ));
+        }
+        if new_amount.currency != old.amount.currency {
+            return Err(invalid(
+                "Replacement currency must match the original request currency",
+            ));
+        }
         let released = if old.reserve_held {
             budget.release(old.amount)?;
             old.reserve_held = false;
@@ -431,7 +561,7 @@ impl EscalationService {
             request_id: new_request_id.clone(),
             initiator_id,
             amount: new_amount,
-            payee_account: new_payee_account.into(),
+            payee_account: new_payee_trimmed.to_owned(),
             hold_reason: new_hold,
             outcome: new_outcome,
             budget_revision_no: budget_rev,

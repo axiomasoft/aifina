@@ -219,7 +219,15 @@ impl CommandBus for AuthzCommandBus {
             use aifina_treasury::adapters::sql::treasury_requests as treasury;
             let treasury_auth = if matches!(
                 cmd.command_key.as_str(),
-                treasury::CREATE | treasury::APPROVE | treasury::BATCH | treasury::PUBLISH
+                treasury::CREATE
+                    | treasury::APPROVE
+                    | treasury::BATCH
+                    | treasury::CANCEL
+                    | treasury::PUBLISH
+                    | treasury::REPLACE
+                    | treasury::ESCALATION_REJECT
+                    | treasury::ESCALATION_REREVIEW
+                    | treasury::ESCALATION_CANCEL_REPLACE
             ) {
                 Some(self.authz.with_lock(|st| {
                     let principal = st.resolve_verified_principal(ctx).parse().map_err(|_| {

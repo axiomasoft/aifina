@@ -7,16 +7,21 @@ mod pg_databases;
 pub mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use aifina_analytics::{
     consolidation_snapshot::{EmptyKind, ExcludedEntity, ExclusionReason, IncompleteReason},
     drilldown::uri_codec::{DrilldownScope, DrilldownToken},
     planner::query_cost_guard::QueryCostGuard,
 };
-use aifina_core::{AccountId, ActorId, BusinessDate, CurrencyCode, DateRange, OrgId, PrefixedUlid};
+use aifina_core::{
+    AccountId, ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, OrgId,
+    PrefixedUlid, SessionId, TenantCtx, TenantId,
+};
 use aifina_ledger::domain::coa::BookScope;
-use aifina_ports::cqrs::QueryRequest;
+use aifina_ports::cqrs::{QueryRequest, SemanticQuery};
 use aifina_store_pg::{
+    PgSemanticQuery, PlacementFreezeState, PlacementRouter, PodRoute, PodTierKind,
     TenantPrologueCtx,
     adapters::{
         holding::query_consolidated_rollup,
@@ -760,25 +765,79 @@ async fn z143_pg_revoked_member_cursor_leak_guard_and_rollback() -> Res {
     );
     let _ = &f.line_b1;
 
-    // Fresh read of A only: restricted, no totals, no pairs, zero leakage of org B or hidden sums.
-    let restricted =
-        query_consolidated_snapshot(&f.runtime, &p_virt, &q_revoked, &req(50, None), &guard())
+    // Fresh read of A only across BOTH limit=50 (every page to None) and limit=200:
+    // restricted, no totals, no pairs, zero MGMT_ELIM / -3000 / org_b leakage anywhere.
+    for page_size in [50u32, 200] {
+        let mut cursor = None;
+        let mut seen_a = 0usize;
+        loop {
+            let restricted = query_consolidated_snapshot(
+                &f.runtime,
+                &p_virt,
+                &q_revoked,
+                &req(page_size, cursor),
+                &guard(),
+            )
             .await?;
-    let r = &restricted.reconciliation;
-    assert!(!r.complete && r.restricted_scope);
-    assert_eq!(
-        r.incomplete_reason,
-        Some(IncompleteReason::PermissionRevoked)
-    );
-    assert!(r.pairs.is_empty());
-    assert!(r.currencies.values().all(|c| c.pre_elim_total.is_none()
-        && c.elim_total.is_none()
-        && c.consolidated_total.is_none()));
-    let wire_s = restricted
+            let r = &restricted.reconciliation;
+            assert!(!r.complete && r.restricted_scope);
+            assert_eq!(
+                r.incomplete_reason,
+                Some(IncompleteReason::PermissionRevoked)
+            );
+            assert!(r.pairs.is_empty());
+            assert_eq!(r.deduplicated_pair_count, 0);
+            assert!(
+                r.page_rows
+                    .iter()
+                    .all(|row| row.book != BookScope::MgmtElim && row.org_id == f.org_a)
+            );
+            for rec in r.currencies.values() {
+                assert!(rec.pre_elim_total.is_none());
+                assert!(rec.elim_total.is_none());
+                assert!(rec.consolidated_total.is_none());
+                assert!(
+                    rec.rollup_rows
+                        .iter()
+                        .chain(rec.cube_rows.iter())
+                        .all(|g| g.elim_total.minor == 0 && g.consolidated_total.is_none())
+                );
+            }
+            let wire_s = restricted
+                .to_wire_envelope(&f.virt, &f.actor, "cfo")?
+                .to_string();
+            assert!(!wire_s.contains(f.org_b.as_str()));
+            assert!(!wire_s.contains(f.pair_id.as_str()));
+            assert!(!wire_s.contains("MGMT_ELIM"));
+            assert!(!wire_s.contains("-3000"));
+            assert!(
+                !wire_s.contains("102000")
+                    && !wire_s.contains("105000")
+                    && !wire_s.contains("45000")
+            );
+            seen_a += r.page_rows.len();
+            cursor = r.next_cursor.clone();
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // 60 detail lines (1000 RUB) + 1 USD line (700 USD) on org_a; line_101 is on org_b.
+        assert_eq!(seen_a, 61);
+    }
+
+    // Virtual-org-only authorization on the populated period also yields Forbidden with zero leak.
+    let mut q_virt_only = q_revoked.clone();
+    q_virt_only.authorized_org_ids = Some(BTreeSet::from([f.virt.clone()]));
+    let virt_forb =
+        query_consolidated_snapshot(&f.runtime, &p_virt, &q_virt_only, &req(50, None), &guard())
+            .await?;
+    assert!(!virt_forb.reconciliation.complete);
+    assert_eq!(virt_forb.reconciliation.empty_kind, EmptyKind::Forbidden);
+    assert!(virt_forb.reconciliation.page_rows.is_empty());
+    let virt_wire = virt_forb
         .to_wire_envelope(&f.virt, &f.actor, "cfo")?
         .to_string();
-    assert!(!wire_s.contains(f.org_b.as_str()));
-    assert!(!wire_s.contains("102000") && !wire_s.contains("105000") && !wire_s.contains("45000"));
+    assert!(!virt_wire.contains("-3000") && !virt_wire.contains(f.org_b.as_str()));
 
     // Forbidden empty vs ConfirmedEmpty.
     let mut q_forb = q_revoked.clone();
@@ -845,5 +904,196 @@ async fn z143_pg_revoked_member_cursor_leak_guard_and_rollback() -> Res {
         .fetch_one(&f.admin)
         .await?;
     assert_eq!(before_entries, after_entries);
+    Ok(())
+}
+
+#[tokio::test]
+async fn z141_z142_z143_pg_semantic_query_routes_holding_consolidated() -> Res {
+    let f = setup("holding_semq").await?;
+    let router = Arc::new(PlacementRouter::new_empty());
+    router.seed_l1_route(PodRoute {
+        org_id: f.virt.to_string(),
+        pod_id: "pod-holding-pg".into(),
+        tier_kind: PodTierKind::SharedPod,
+        db_name: "holding_semq".into(),
+        placement_epoch: 1,
+        freeze_state: PlacementFreezeState::Active,
+        rw_pool: f.runtime.clone(),
+        ro_pool: f.runtime.clone(),
+    });
+    let semq = PgSemanticQuery::new(router).with_holding_hmac_key(f.hmac_key);
+    let tenant_id: TenantId = TENANT_A.parse()?;
+    let make_ctx = |policy_epoch: u64| TenantCtx {
+        org_id: f.virt.clone(),
+        tenant_id: tenant_id.clone(),
+        actor_id: f.actor.clone(),
+        actor_kind: ActorKind::Human,
+        session_id: SessionId::from_parts(26, 0, 9),
+        active_role_id: "builtin.cfo".into(),
+        policy_epoch,
+        staff_epoch: 1,
+        correlation_id: CommandReceiptId::generate(),
+        visible_direction_ids: "*".into(),
+        read_sensitive: true,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
+    };
+    let make_filters = |posting_period: &str, authorized: Option<Vec<String>>| {
+        let mut obj = serde_json::json!({
+            "postingPeriod": posting_period,
+            "excludedEntities": [{
+                "orgId": f.org_c.as_str(),
+                "reason": "outside_consolidation_perimeter",
+                "basis": "policy:perimeter-2026"
+            }],
+            "subtotalEntryIds": [f.subtotal_eid.as_str()],
+            "accountCodes": ["90.01", "90.02"],
+            "snapshotId": "snp_pg_semq_202603",
+            "attemptKey": "att_pg_semq_1",
+            "pairSourceLines": {
+                f.pair_id.as_str(): [f.line_101.as_str()]
+            }
+        });
+        if let Some(orgs) = authorized {
+            obj["authorizedOrgIds"] = serde_json::json!(orgs);
+        }
+        obj
+    };
+
+    // Z141 via PgSemanticQuery::execute (real REPEATABLE READ READ ONLY TenantTx).
+    let ctx7 = make_ctx(7);
+    let mut cursor = None;
+    let mut seen_rows = 0usize;
+    let mut first_cursor = None;
+    loop {
+        let page = semq
+            .execute(
+                &ctx7,
+                QueryRequest {
+                    view_key: "holding.consolidated".into(),
+                    filters: make_filters("2026-03", None),
+                    cursor,
+                    limit: 50,
+                },
+            )
+            .await?;
+        assert_eq!(page.data["envelopeKind"], "read_group_result");
+        assert_eq!(page.data["placement"], "postgres_pg19");
+        assert!(page.data["pgSnapshotTxid"].as_str().is_some());
+        assert_eq!(page.data["scope"]["complete"], true);
+        assert_eq!(page.data["ignoredSubtotalCount"], 1);
+        assert_eq!(
+            page.data["currencies"]["RUB"]["preElimTotal"]["minor"],
+            "105000"
+        );
+        assert_eq!(
+            page.data["currencies"]["RUB"]["elimTotal"]["minor"],
+            "-3000"
+        );
+        assert_eq!(
+            page.data["currencies"]["RUB"]["consolidatedTotal"]["minor"],
+            "102000"
+        );
+        assert_eq!(
+            page.data["currencies"]["USD"]["consolidatedTotal"]["minor"],
+            "700"
+        );
+        seen_rows += page.data["rows"].as_array().map_or(0, Vec::len);
+        if first_cursor.is_none() {
+            first_cursor = page.next_cursor.clone();
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen_rows, 103);
+    let old_cursor = first_cursor.ok_or("expected continuation cursor")?;
+
+    // Z142 via PgSemanticQuery: empty cursor rejected (422), empty period has no RUB fallback.
+    let empty_cur_err = semq
+        .execute(
+            &ctx7,
+            QueryRequest {
+                view_key: "holding.consolidated".into(),
+                filters: make_filters("2026-03", None),
+                cursor: Some(String::new()),
+                limit: 50,
+            },
+        )
+        .await
+        .expect_err("empty cursor must fail");
+    assert_eq!(
+        (empty_cur_err.status, empty_cur_err.code.as_str()),
+        (422, "ERR_CURSOR_EMPTY")
+    );
+    let empty_period = semq
+        .execute(
+            &ctx7,
+            QueryRequest {
+                view_key: "holding.consolidated".into(),
+                filters: make_filters("2026-04", None),
+                cursor: None,
+                limit: 50,
+            },
+        )
+        .await?;
+    assert_eq!(empty_period.data["scope"]["complete"], true);
+    assert_eq!(empty_period.data["scope"]["emptyKind"], "confirmed_empty");
+    assert_eq!(
+        empty_period.data["currencies"]
+            .as_object()
+            .map_or(1, serde_json::Map::len),
+        0
+    );
+
+    // Z143 via PgSemanticQuery: revoked B rejects old cursor (409) and leaks zero -3000 / org_b.
+    let ctx8 = make_ctx(8);
+    let revoked_orgs = Some(vec![f.virt.to_string(), f.org_a.to_string()]);
+    let stale_err = semq
+        .execute(
+            &ctx8,
+            QueryRequest {
+                view_key: "holding.consolidated".into(),
+                filters: make_filters("2026-03", revoked_orgs.clone()),
+                cursor: Some(old_cursor),
+                limit: 50,
+            },
+        )
+        .await
+        .expect_err("stale cursor must fail after epoch bump");
+    assert_eq!(
+        (stale_err.status, stale_err.code.as_str()),
+        (409, "ERR_CURSOR_EPOCH_CHANGED")
+    );
+    let mut r_cursor = None;
+    let mut seen_a = 0usize;
+    loop {
+        let page = semq
+            .execute(
+                &ctx8,
+                QueryRequest {
+                    view_key: "holding.consolidated".into(),
+                    filters: make_filters("2026-03", revoked_orgs.clone()),
+                    cursor: r_cursor,
+                    limit: 50,
+                },
+            )
+            .await?;
+        assert_eq!(page.data["scope"]["complete"], false);
+        assert_eq!(page.data["scope"]["restrictedScope"], true);
+        assert_eq!(page.data["scope"]["reason"], "permission_revoked");
+        let serialized = page.data.to_string();
+        assert!(!serialized.contains(f.org_b.as_str()));
+        assert!(!serialized.contains(f.pair_id.as_str()));
+        assert!(!serialized.contains("-3000"));
+        assert!(!serialized.contains("102000"));
+        seen_a += page.data["rows"].as_array().map_or(0, Vec::len);
+        r_cursor = page.next_cursor;
+        if r_cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen_a, 61);
     Ok(())
 }

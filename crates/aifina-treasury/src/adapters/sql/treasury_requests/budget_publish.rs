@@ -40,6 +40,14 @@ fn require_prefix(id: &PrefixedUlid, prefix: &str, label: &str) -> Result<(), Pr
     Ok(())
 }
 
+fn is_direction_visible(ctx: &TenantCtx, direction_id: &str) -> bool {
+    let raw = ctx.visible_direction_ids.trim();
+    if raw == "*" {
+        return true;
+    }
+    raw.split(',').map(str::trim).any(|d| d == direction_id)
+}
+
 fn validate_money_opt(
     currency: CurrencyCode,
     limit: Option<Money>,
@@ -118,9 +126,23 @@ pub(super) async fn publish(
     if basis_ref.is_empty() {
         return Err(invalid("basisRef must not be empty"));
     }
-    let policy_epoch = input.policy_epoch.unwrap_or(1);
+    let policy_epoch = i64::try_from(ctx.policy_epoch).map_err(invalid)?;
     if policy_epoch < 1 {
         return Err(invalid("policyEpoch must be >= 1"));
+    }
+    if let Some(requested) = input.policy_epoch
+        && requested != policy_epoch
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.policy_epoch_stale",
+            json!({
+                "requestedPolicyEpoch": requested,
+                "currentPolicyEpoch": policy_epoch,
+                "reason": "policyEpoch must match server TenantCtx.policy_epoch"
+            })
+            .to_string(),
+        )
+        .with_status(409));
     }
     require_prefix(&input.revision_id, "brv_", "revisionId")?;
     require_prefix(&input.operation_id, "bop_", "operationId")?;
@@ -167,6 +189,14 @@ pub(super) async fn publish(
     }))
     .map_err(invalid)?;
     let intent_digest = format!("sha256:{digest_hex}");
+
+    if !is_direction_visible(ctx, input.direction_id.as_str()) {
+        return Err(ProblemDetails::from_code(
+            "aifina.authz.access_denied",
+            "Direction is outside caller visibility",
+        )
+        .with_status(403));
+    }
 
     let presence = query_text_rows(
         db,
@@ -224,7 +254,7 @@ pub(super) async fn publish(
             ],
         )
         .await?;
-    if created == 1 {
+    let scope_period_month = if created == 1 {
         db.execute(
             "INSERT INTO trs_budget_scope(org_id,id,direction_id,article_id,period_month) VALUES($1,$2,$3,$4,$5)",
             vec![
@@ -247,6 +277,7 @@ pub(super) async fn publish(
             ],
         )
         .await?;
+        input.period_month.clone()
     } else {
         let existing = budget::locked(db, ctx, id).await?;
         let f = |k| field(&existing, k);
@@ -262,6 +293,7 @@ pub(super) async fn publish(
                 "ERR_BUDGET_CURRENCY_MISMATCH: currency does not match budget line",
             ));
         }
+        let anchored_month = f("period_month")?.to_owned();
         // Ensure a counter row exists for pre-0018 rows created without reserved balances.
         let ctr_exists = optional_row(
             db,
@@ -300,7 +332,8 @@ pub(super) async fn publish(
                 .await?;
             }
         }
-    }
+        anchored_month
+    };
 
     let ctr = optional_row(
         db,
@@ -385,17 +418,20 @@ pub(super) async fn publish(
     )
     .await?;
 
-    // Keep the legacy projection aligned ONLY through versioned publication.
-    db.execute(
-        "UPDATE trs_bdds_limit SET limit_minor=$3, policy=$4 WHERE org_id=$1 AND id=$2",
-        vec![
-            org.into(),
-            id.into(),
-            input.limit.minor.into(),
-            policy.into(),
-        ],
-    )
-    .await?;
+    // Keep the legacy projection aligned ONLY for its anchored period_month so
+    // publishing a subsequent month (e.g. Jan v2) never overwrites Dec v1.
+    if created == 0 && input.period_month == scope_period_month {
+        db.execute(
+            "UPDATE trs_bdds_limit SET limit_minor=$3, policy=$4 WHERE org_id=$1 AND id=$2",
+            vec![
+                org.into(),
+                id.into(),
+                input.limit.minor.into(),
+                policy.into(),
+            ],
+        )
+        .await?;
+    }
 
     let receipt = json!({
         "contractVersion": "1",

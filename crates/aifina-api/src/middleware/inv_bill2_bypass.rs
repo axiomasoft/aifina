@@ -5,7 +5,7 @@ use axum::{
     http::Method,
 };
 
-pub(super) fn exempt(req: &Request) -> bool {
+pub(crate) fn exempt(req: &Request) -> bool {
     let Some(route) = req.extensions().get::<MatchedPath>() else {
         return false;
     };
@@ -29,7 +29,7 @@ pub(super) fn exempt(req: &Request) -> bool {
                 )))
 }
 
-pub(super) fn grant(req: &Request) -> Option<SeatLeaseGrant> {
+pub(crate) fn grant(req: &Request) -> Option<SeatLeaseGrant> {
     let bytes = req.headers().get("x-seat-grant")?.as_bytes();
     aifina_core::scan_json_strict(bytes).ok()?;
     serde_json::from_slice(bytes).ok()

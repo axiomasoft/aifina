@@ -15,3 +15,7 @@ export 'src/cockpit/af_calendar_deferral_panel.dart';
 export 'src/docs/ocr_review_controller.dart';
 export 'src/docs/ocr_review_sources.dart';
 export 'src/docs/af_ocr_match_panel.dart';
+export 'src/treasury/payment_approval_models.dart';
+export 'src/treasury/payment_approval_controller.dart';
+export 'src/treasury/live_payment_approval_transport.dart';
+export 'src/treasury/af_payment_approval_panel.dart';

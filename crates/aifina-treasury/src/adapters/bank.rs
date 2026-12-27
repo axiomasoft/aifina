@@ -57,6 +57,10 @@ pub mod statement {
     pub const POSTING_BATCH_POST: &str = "bank.statements.posting_batch.post";
     /// Read durable status and per-row history of a confirmed posting batch.
     pub const POSTING_BATCH_STATUS: &str = "bank.statements.posting_batch.status";
+    /// Alias retained for callers referencing the `SELECTION_REVIEW_ACCEPT` name.
+    pub const SELECTION_REVIEW_ACCEPT: &str = SELECTION_ACCEPT;
+    /// Alias retained for callers referencing the `SELECTION_REVIEW_ACCEPT_STATUS` name.
+    pub const SELECTION_REVIEW_ACCEPT_STATUS: &str = SELECTION_ACCEPT_STATUS;
 }
 
 /// Human resolution of a statement incident.
@@ -89,6 +93,8 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         statement::IMPORT
         | statement::SYNC
         | statement::DISPUTE_OPEN
+        | statement::SELECTION_REVIEW_CREATE
+        | statement::SELECTION_REVIEW_ACCEPT
         | NOTICE
         | crate::statement_import::STAGE_FILE_COMMAND
         | crate::statement_import::REQUEST_SYNC_COMMAND
@@ -109,6 +115,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | forecast::cockpit::DAY_COMPOSITION_VIEW
             | treasury_requests::CALENDAR
             | treasury_requests::DEFERRAL_LOOKUP
+            | treasury_requests::APPROVAL_QUEUE
             | treasury_requests::LIMITS
             | treasury_requests::HISTORY
             | treasury_requests::PLAN_FACT

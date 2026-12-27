@@ -385,10 +385,16 @@ async fn z119_file_sqlite_mid_tx_abort_lock_isolation_reopen_and_concurrent_devi
         .enumerate()
     {
         let raw_src: String = conn3.query_row(
-            "SELECT request_jcs FROM bnk_sync_job WHERE org_id=?1 AND request_key=?2 AND job_kind='STATEMENT'",
-            params![f.ctx.org_id.as_str(), format!("tx_src:{tx_id}")],
+            "SELECT sources_jcs FROM bnk_statement_tx_source WHERE org_id=?1 AND tx_id=?2",
+            params![f.ctx.org_id.as_str(), tx_id.as_str()],
             |row| row.get(0),
         )?;
+        let leaked_sync_rows: i64 = conn3.query_row(
+            "SELECT COUNT(*) FROM bnk_sync_job WHERE org_id=?1 AND request_key LIKE 'tx_src:%'",
+            params![f.ctx.org_id.as_str()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(leaked_sync_rows, 0);
         let parsed: serde_json::Value = serde_json::from_str(&raw_src)?;
         let src0 = &parsed["sources"][0];
         assert_eq!(src0["lineIndex"].as_u64(), Some(idx as u64));

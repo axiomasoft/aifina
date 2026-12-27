@@ -6,7 +6,7 @@ use aifina_core::{
 use aifina_ports::{DualDbSqlTx, SqlCell, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 use aifina_treasury::{
     adapters::sql::treasury_requests::{
-        HISTORY, MANAGE, PUBLISH, TreasurySqlHost, command, plan_fact_for_period, query,
+        HISTORY, LIMITS, MANAGE, PUBLISH, TreasurySqlHost, command, plan_fact_for_period, query,
     },
     dedup::StatementRow,
 };
@@ -17,7 +17,9 @@ use std::path::Path;
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const ORG_A: &str = "org_01J00000000000000000000001";
+const ORG_B: &str = "org_01J00000000000000000000002";
 const DIR_1: &str = "dir_01J00000000000000000000001";
+const DIR_OTHER: &str = "dir_01J00000000000000000000099";
 const ART_1: &str = "art_01J00000000000000000000001";
 const LIM_1: &str = "lim_01J00000000000000000000001";
 const LIM_LEG: &str = "lim_01J00000000000000000000002";
@@ -217,10 +219,11 @@ impl DualDbSqlTx for InMemoryHost {
         }
         if sql.contains("FROM trs_bdds_limit l JOIN visible v") {
             let org = p_str(&args[0]).unwrap_or_default().to_owned();
-            let id = p_str(&args[3]).unwrap_or_default().to_owned();
+            let id_filter = args.get(3).and_then(p_str).map(str::to_owned);
             return Ok(self
                 .limits
-                .get(&(org, id))
+                .values()
+                .filter(|l| l.org_id == org && id_filter.as_deref().is_none_or(|id| l.id == id))
                 .map(|l| {
                     row_of(vec![
                         ("org_id", cell(l.org_id.clone())),
@@ -235,7 +238,6 @@ impl DualDbSqlTx for InMemoryHost {
                         ("consumed", cell(l.consumed_minor.to_string())),
                     ])
                 })
-                .into_iter()
                 .collect());
         }
         if sql.contains("LEFT JOIN trs_budget_counter c ON c.org_id=l.org_id") {
@@ -592,7 +594,7 @@ async fn z133_z155_versioned_publish_replay_conflict_and_bypass_block() -> Check
     assert!(before["plan"].is_null());
     assert!(before["factMinusPlan"].is_null());
 
-    // Publish December v1: plan 10_000_000, SIGNAL.
+    // Publish December v1: plan 10_000_000, SIGNAL (omit policyEpoch -> server records ctx.policy_epoch=7).
     let v1_body = json!({
         "id": LIM_1,
         "revisionId": BRV_1,
@@ -607,14 +609,63 @@ async fn z133_z155_versioned_publish_replay_conflict_and_bypass_block() -> Check
         "basisRef": "dec-plan-v1",
         "expectedRevisionNo": null,
         "attemptKey": "attempt-dec-v1",
-        "schemaVersion": 1,
-        "policyEpoch": 7
+        "schemaVersion": 1
     })
     .to_string();
     let v1: Value = serde_json::from_str(&command(&mut host, &c, PUBLISH, &v1_body, 1000).await?)?;
     assert_eq!(v1["revisionNo"], 1);
     assert_eq!(v1["effects"], 1);
     assert_eq!(v1["idempotencyReplayed"], false);
+    assert_eq!(v1["policyEpoch"], 7);
+    assert_eq!(host.revisions[0].policy_epoch, 7);
+    assert_eq!(host.ops[0].policy_epoch, 7);
+
+    // B39A-02: Mismatched client policyEpoch must be rejected with 409 and 0 extra effects.
+    let stale_epoch_body = json!({
+        "id": LIM_1,
+        "revisionId": BRV_2,
+        "operationId": BOP_2,
+        "directionId": DIR_1,
+        "articleId": ART_1,
+        "periodMonth": "2027-01",
+        "periodStartDay": "2027-01-01",
+        "periodEndDay": "2027-02-01",
+        "limit": money(12_000_000, CurrencyCode::RUB),
+        "policy": "BLOCKING_ESCALATE",
+        "basisRef": "stale-epoch",
+        "expectedRevisionNo": 1,
+        "attemptKey": "attempt-stale-ep",
+        "schemaVersion": 1,
+        "policyEpoch": 6
+    })
+    .to_string();
+    let err_ep = command(&mut host, &c, PUBLISH, &stale_epoch_body, 1500)
+        .await
+        .expect_err("mismatched policyEpoch must fail");
+    assert_eq!(err_ep.status, 409);
+    assert!(err_ep.code.contains("policy_epoch_stale"));
+    assert_eq!(host.revisions.len(), 1);
+    assert_eq!(host.ops.len(), 1);
+
+    // B39A-03: Narrowed visible_direction_ids blocks BOTH creation and replay of existing attemptKey.
+    let mut narrow_ctx = c.clone();
+    narrow_ctx.visible_direction_ids = DIR_OTHER.into();
+    let err_dir_replay = command(&mut host, &narrow_ctx, PUBLISH, &v1_body, 1600)
+        .await
+        .expect_err("restricted direction cannot replay v1 receipt");
+    assert_eq!(err_dir_replay.status, 403);
+    let err_dir_create = command(
+        &mut host,
+        &narrow_ctx,
+        PUBLISH,
+        &stale_epoch_body.replace("\"policyEpoch\":6", "\"policyEpoch\":7"),
+        1650,
+    )
+    .await
+    .expect_err("restricted direction cannot publish v2");
+    assert_eq!(err_dir_create.status, 403);
+    assert_eq!(host.revisions.len(), 1);
+    assert_eq!(host.ops.len(), 1);
 
     // Publish January v2: plan 12_000_000, BLOCKING_ESCALATE, executionLimit 8_000_000.
     let v2_body = json!({
@@ -641,6 +692,16 @@ async fn z133_z155_versioned_publish_replay_conflict_and_bypass_block() -> Check
     assert_eq!(v2["revisionNo"], 2);
     assert_eq!(v2["previousRevisionNo"], 1);
     assert_eq!(host.revisions.len(), 2);
+
+    // B39A-01: Publishing January v2 must NOT overwrite December's legacy projection row in trs_bdds_limit.
+    let limits_after_v2: Value = serde_json::from_str(&query(&mut host, &c, LIMITS, "{}").await?)?;
+    let dec_row = limits_after_v2
+        .as_array()
+        .and_then(|arr| arr.iter().find(|r| r["id"] == LIM_1))
+        .expect("december row present in LIMITS");
+    assert_eq!(dec_row["periodMonth"], "2026-12");
+    assert_eq!(dec_row["limit"]["minor"], "10000000");
+    assert_eq!(dec_row["policy"], "SIGNAL");
 
     // Replay same attemptKey with same body -> exact same revision, zero extra effects.
     let replayed: Value =
@@ -755,6 +816,40 @@ async fn z133_z155_versioned_publish_replay_conflict_and_bypass_block() -> Check
     assert_eq!(hist["planFact"]["plan"]["minor"], "10000000");
     assert_eq!(hist["planFact"]["factMinusPlan"]["minor"], "-4000000");
     assert_eq!(hist["counters"]["requestReserved"]["minor"], "0");
+
+    // B39A-04 / Z155: Switch ORG_A -> ORG_B -> ORG_A; ORG_B cannot see or mutate ORG_A, return restores read/replay.
+    let mut org_b_ctx = c.clone();
+    org_b_ctx.org_id = ORG_B.parse()?;
+    let err_org_b_read = query(
+        &mut host,
+        &org_b_ctx,
+        HISTORY,
+        &json!({ "limitId": LIM_1, "schemaVersion": 1 }).to_string(),
+    )
+    .await
+    .expect_err("ORG_B must not read ORG_A history");
+    assert_eq!(err_org_b_read.status, 403);
+    let err_org_b_replay = command(&mut host, &org_b_ctx, PUBLISH, &v2_body, 2950)
+        .await
+        .expect_err("ORG_B must not replay ORG_A publish");
+    assert!(matches!(err_org_b_replay.status, 403 | 404));
+    let hist_returned: Value = serde_json::from_str(
+        &query(
+            &mut host,
+            &c,
+            HISTORY,
+            &json!({ "limitId": LIM_1, "schemaVersion": 1 }).to_string(),
+        )
+        .await?,
+    )?;
+    assert_eq!(hist_returned["activeRevisionNo"], 2);
+    assert_eq!(hist_returned["revisions"].as_array().map(Vec::len), Some(2));
+    let replay_returned: Value =
+        serde_json::from_str(&command(&mut host, &c, PUBLISH, &v2_body, 2960).await?)?;
+    assert_eq!(replay_returned["revisionId"], BRV_2);
+    assert_eq!(replay_returned["idempotencyReplayed"], true);
+    assert_eq!(host.revisions.len(), 2);
+    assert_eq!(host.ops.len(), 2);
 
     // Pre-0018 line with open reserved_minor=9_000_000 is blocked as UNSPLIT_LEGACY_HOLD.
     host.limits.insert(

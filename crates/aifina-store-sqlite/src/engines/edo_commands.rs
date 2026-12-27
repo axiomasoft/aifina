@@ -81,11 +81,21 @@ struct ReplyRequest {
     reason_text: Option<String>,
     legacy_receipt: Option<[aifina_ports::CustodyBlobRef; 2]>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryEventTime {
+    pub envelope_id: String,
+    pub entity_id: String,
+    pub state: String,
+    pub occurred_at: String,
+}
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Effect {
     pub mailbox: Mailbox,
     pub legacy_receipt: Option<[aifina_ports::CustodyBlobRef; 2]>,
     pub reply: Option<(EdoEnvelopeRef, UniversalMessageCode, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_events: Option<Vec<HistoryEventTime>>,
 }
 /// Pending command and committed mailbox checkpoint.
 pub struct Work {
@@ -103,6 +113,8 @@ pub struct Envelope {
     pub(crate) entity_id: String,
     pub(crate) state: String,
     pub(crate) custody_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) occurred_at: Option<String>,
 }
 #[derive(Clone)]
 /// Worker transaction boundary.
@@ -173,6 +185,7 @@ pub async fn enqueue(
                 mailbox,
                 legacy_receipt: None,
                 reply: None,
+                history_events: None,
             };
             (
                 effect,
@@ -258,6 +271,7 @@ pub async fn enqueue(
                 mailbox: mailbox.clone(),
                 legacy_receipt: r.legacy_receipt,
                 reply: Some((target.clone(), r.code, r.reason_text)),
+                history_events: None,
             };
             (
                 effect,
@@ -398,8 +412,8 @@ pub async fn transition(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let effect: Effect = serde_json::from_str(&row["effect_jcs"]).map_err(invalid)?;
-    let id = PrefixedUlid::parse_with_prefix("cmd", &row["id"]).map_err(invalid)?;
+    let mut effect: Effect = serde_json::from_str(&row["effect_jcs"]).map_err(invalid)?;
+    let delivery_id = PrefixedUlid::parse_with_prefix("cmd", &row["id"]).map_err(invalid)?;
     let mb = &effect.mailbox;
     let operator = mb.operator_code.code();
     let box_id = mb.box_id.0.as_str();
@@ -413,7 +427,11 @@ pub async fn transition(
         more,
     } = change
     else {
-        return Ok(Some(Work { id, effect, cursor }));
+        return Ok(Some(Work {
+            id: delivery_id,
+            effect,
+            cursor,
+        }));
     };
     if next.is_some() && cursor != expected {
         return Err(ProblemDetails::from_code(
@@ -422,7 +440,14 @@ pub async fn transition(
         )
         .with_status(409));
     }
+    let mut history_batch = effect.history_events.take().unwrap_or_default();
+    let batch_recorded_at = jiff::Timestamp::now().to_string();
     for mut event in events {
+        let occurred_at = event
+            .occurred_at
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| batch_recorded_at.clone());
         if event.state == "IN_RECEIVED_RAW"
             && !event.custody_refs.is_empty()
             && let Some(document) = &event.document_id
@@ -451,7 +476,7 @@ pub async fn transition(
             }
         }
         let env = DocumentId::generate();
-        let saved=db.rows("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,document_id,counterparty_participant_id,message_id,entity_id) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8) ON CONFLICT(org_id,operator_code,box_id,message_id,entity_id) DO UPDATE SET entity_id=excluded.entity_id RETURNING id,document_id",vec![org.into(),env.as_str().into(),operator.into(),box_id.into(),event.document_id.as_ref().map(DocumentId::as_str).unwrap_or_default().into(),event.participant.into(),event.message_id.into(),event.entity_id.into()]).await?;
+        let saved=db.rows("INSERT INTO doc_edo_envelope(org_id,id,operator_code,box_id,document_id,counterparty_participant_id,message_id,entity_id) VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8) ON CONFLICT(org_id,operator_code,box_id,message_id,entity_id) DO UPDATE SET entity_id=excluded.entity_id RETURNING id,document_id",vec![org.into(),env.as_str().into(),operator.into(),box_id.into(),event.document_id.as_ref().map(DocumentId::as_str).unwrap_or_default().into(),event.participant.into(),event.message_id.into(),event.entity_id.clone().into()]).await?;
         let saved = saved.first().ok_or_else(|| invalid("missing envelope"))?;
         let id = saved
             .get("id")
@@ -481,14 +506,46 @@ pub async fn transition(
             }
         }
         db.execute("INSERT INTO doc_edo_artifact(org_id,id,edo_state,custody_refs_jcs) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,id) DO UPDATE SET edo_state=excluded.edo_state,custody_refs_jcs=excluded.custody_refs_jcs",vec![org.into(),id.as_str().into(),next_state.into(),jcs(&refs)?.into()]).await?;
+        history_batch.push(HistoryEventTime {
+            envelope_id: id.clone(),
+            entity_id: event.entity_id,
+            state: event.state,
+            occurred_at,
+        });
     }
     if let Some(token) = next {
         db.execute("INSERT INTO doc_edo_sync_cursor(org_id,id,operator_code,box_id,cursor_token) VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,operator_code,box_id) DO UPDATE SET cursor_token=excluded.cursor_token",vec![org.into(),DocumentId::generate().as_str().into(),operator.into(),box_id.into(),token.into()]).await?;
     }
+    let has_history = !history_batch.is_empty();
+    if has_history {
+        effect.history_events = Some(history_batch);
+    }
     if !more {
+        if has_history {
+            db.execute(
+                "UPDATE doc_edo_delivery SET state='DONE', effect_jcs=$3 WHERE org_id=$1 AND id=$2",
+                vec![
+                    org.into(),
+                    delivery_id.as_str().into(),
+                    jcs(&effect)?.into(),
+                ],
+            )
+            .await?;
+        } else {
+            db.execute(
+                "UPDATE doc_edo_delivery SET state='DONE' WHERE org_id=$1 AND id=$2",
+                vec![org.into(), delivery_id.as_str().into()],
+            )
+            .await?;
+        }
+    } else if has_history {
         db.execute(
-            "UPDATE doc_edo_delivery SET state='DONE' WHERE org_id=$1 AND id=$2",
-            vec![org.into(), id.as_str().into()],
+            "UPDATE doc_edo_delivery SET effect_jcs=$3 WHERE org_id=$1 AND id=$2",
+            vec![
+                org.into(),
+                delivery_id.as_str().into(),
+                jcs(&effect)?.into(),
+            ],
         )
         .await?;
     }

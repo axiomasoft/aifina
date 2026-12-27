@@ -53,3 +53,7 @@ pub(crate) async fn generate<S: StatementStore>(
     )
     .await
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

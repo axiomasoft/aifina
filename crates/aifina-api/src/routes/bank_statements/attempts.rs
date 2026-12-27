@@ -19,7 +19,7 @@ use aifina_treasury::{
 use axum::{
     Router,
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
 };
@@ -179,7 +179,11 @@ fn bind_path_str(
 pub(crate) async fn capabilities(
     State(state): State<Arc<ApiState>>,
     Extension(_ctx): Extension<PipelineRequestContext>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     let policy = active_policy();
     let worker_available = state.bank.is_some();
     let v2_announced = policy
@@ -248,7 +252,11 @@ pub(crate) async fn capabilities(
 pub(crate) async fn stage_file(
     State(state): State<Arc<ApiState>>,
     Extension(ctx): Extension<PipelineRequestContext>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     if let Err(e) = negotiate_body_version(&ctx.parsed_body, true) {
         return jcs_problem_response(&e);
     }
@@ -274,7 +282,11 @@ pub(crate) async fn sync(
     State(state): State<Arc<ApiState>>,
     Extension(mut ctx): Extension<PipelineRequestContext>,
     Path(id): Path<PaymentId>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     if let Err(e) = negotiate_body_version(&ctx.parsed_body, true) {
         return jcs_problem_response(&e);
     }
@@ -296,7 +308,11 @@ pub(crate) async fn accept(
     State(state): State<Arc<ApiState>>,
     Extension(mut ctx): Extension<PipelineRequestContext>,
     Path(intent_key): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     if let Err(e) = negotiate_body_version(&ctx.parsed_body, true) {
         return jcs_problem_response(&e);
     }
@@ -318,7 +334,11 @@ pub(crate) async fn by_intent(
     Extension(ctx): Extension<PipelineRequestContext>,
     Path(intent_key): Path<String>,
     Query(q): Query<VersionQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     if let Err(e) = negotiate_query_version(&q) {
         return jcs_problem_response(&e);
     }
@@ -343,7 +363,11 @@ pub(crate) async fn receipt(
     Extension(ctx): Extension<PipelineRequestContext>,
     Path(intent_key): Path<String>,
     Query(q): Query<VersionQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     let version = match negotiate_query_version(&q) {
         Ok(v) => v,
         Err(e) => return jcs_problem_response(&e),
@@ -369,7 +393,11 @@ pub(crate) async fn attempt(
     Extension(ctx): Extension<PipelineRequestContext>,
     Path(intent_key): Path<String>,
     Query(q): Query<VersionQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     if let Err(e) = negotiate_query_version(&q) {
         return jcs_problem_response(&e);
     }
@@ -394,7 +422,11 @@ pub(crate) async fn unprocessed(
     Extension(ctx): Extension<PipelineRequestContext>,
     Path(intent_key): Path<String>,
     Query(q): Query<VersionQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = super::super::action_results::verify_origin_if_present(&headers) {
+        return jcs_problem_response(&e);
+    }
     if let Err(e) = negotiate_query_version(&q) {
         return jcs_problem_response(&e);
     }

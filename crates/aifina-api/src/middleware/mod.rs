@@ -26,7 +26,7 @@ use admission::execute_barriers_2_to_9;
 use authentication::authenticate_and_verify_persona;
 use replay_response::{build_replayed_response, parse_pg_stored_receipt_outcome};
 pub mod fenced_write_retry;
-mod inv_bill2_bypass;
+pub(crate) mod inv_bill2_bypass;
 pub mod killswitch_guard;
 pub mod pdp_and_rls_prologue;
 pub mod persona_and_entitlement;

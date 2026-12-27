@@ -95,6 +95,10 @@ async fn command(
             | treasury::CANCEL
             | treasury::SETTLE
             | treasury::BATCH
+            | treasury::REPLACE
+            | treasury::ESCALATION_REJECT
+            | treasury::ESCALATION_REREVIEW
+            | treasury::ESCALATION_CANCEL_REPLACE
     ) {
         return crate::routes::treasury::command(s, ctx, &key, StatusCode::CREATED).await;
     }

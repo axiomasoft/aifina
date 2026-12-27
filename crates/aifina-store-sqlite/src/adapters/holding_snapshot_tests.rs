@@ -613,26 +613,68 @@ fn z143_sqlite_revoked_member_cursor_leak_guard_and_rollback() -> Res {
     };
     assert!(DrilldownToken::verify(&b_token, &wrong_scope, &f.hmac_key).is_err());
 
-    let rep_a = query_consolidated_snapshot(&f.db, &q_p8, &req(200, None), &guard())?;
-    assert!(!rep_a.complete);
-    assert!(rep_a.restricted_scope);
-    assert_eq!(
-        rep_a.incomplete_reason,
-        Some(IncompleteReason::PermissionRevoked)
-    );
-    assert!(rep_a.pairs.is_empty());
-    let wire = rep_a.to_wire_envelope(&f.virt, &f.actor, "cfo")?;
-    let serialized = serde_json::to_string(&wire)?;
-    assert!(!serialized.contains(f.org_b.as_str()));
-    assert!(!serialized.contains("\"102000\""));
-    assert!(!serialized.contains("\"105000\""));
+    for page_size in [50u32, 200] {
+        let mut cursor = None;
+        let mut seen_a = 0usize;
+        loop {
+            let rep_a =
+                query_consolidated_snapshot(&f.db, &q_p8, &req(page_size, cursor), &guard())?;
+            assert!(!rep_a.complete);
+            assert!(rep_a.restricted_scope);
+            assert_eq!(
+                rep_a.incomplete_reason,
+                Some(IncompleteReason::PermissionRevoked)
+            );
+            assert!(rep_a.pairs.is_empty());
+            assert_eq!(rep_a.deduplicated_pair_count, 0);
+            assert!(
+                rep_a
+                    .page_rows
+                    .iter()
+                    .all(|r| r.book != BookScope::MgmtElim && r.org_id == f.org_a)
+            );
+            for rec in rep_a.currencies.values() {
+                assert!(rec.pre_elim_total.is_none());
+                assert!(rec.elim_total.is_none());
+                assert!(rec.consolidated_total.is_none());
+                assert!(
+                    rec.rollup_rows
+                        .iter()
+                        .chain(rec.cube_rows.iter())
+                        .all(|g| g.elim_total.minor == 0 && g.consolidated_total.is_none())
+                );
+            }
+            let wire = rep_a.to_wire_envelope(&f.virt, &f.actor, "cfo")?;
+            let serialized = serde_json::to_string(&wire)?;
+            assert!(!serialized.contains(f.org_b.as_str()));
+            assert!(!serialized.contains(f.pair_id.as_str()));
+            assert!(!serialized.contains("MGMT_ELIM"));
+            assert!(!serialized.contains("-3000"));
+            assert!(!serialized.contains("\"102000\""));
+            assert!(!serialized.contains("\"105000\""));
+            seen_a += rep_a.page_rows.len();
+            cursor = rep_a.next_cursor.clone();
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // 60 detail rows (1000) + line 101 (5000) + 1 USD line (700); subtotal and A-B MGMT_ELIM excluded.
+        assert_eq!(seen_a, 62);
+    }
 
-    // Forbidden-only scope is distinct from ConfirmedEmpty.
-    let mut q_none = base_query(&f, 8);
-    q_none.authorized_org_ids = Some(BTreeSet::new());
-    let rep_forb = query_consolidated_snapshot(&f.db, &q_none, &req(50, None), &guard())?;
-    assert!(!rep_forb.complete);
-    assert_eq!(rep_forb.empty_kind, EmptyKind::Forbidden);
+    // Forbidden-only scope (both empty and virtual-org-only) is distinct from ConfirmedEmpty.
+    for allowed in [BTreeSet::new(), BTreeSet::from([f.virt.clone()])] {
+        let mut q_none = base_query(&f, 8);
+        q_none.authorized_org_ids = Some(allowed);
+        let rep_forb = query_consolidated_snapshot(&f.db, &q_none, &req(50, None), &guard())?;
+        assert!(!rep_forb.complete);
+        assert_eq!(rep_forb.empty_kind, EmptyKind::Forbidden);
+        assert!(rep_forb.page_rows.is_empty());
+        let wire_forb =
+            serde_json::to_string(&rep_forb.to_wire_envelope(&f.virt, &f.actor, "cfo")?)?;
+        assert!(!wire_forb.contains("-3000"));
+        assert!(!wire_forb.contains(f.org_b.as_str()));
+    }
 
     // Restoring full access at epoch 9 still rejects epoch-7 cursor, succeeds on fresh request.
     let q_p9 = base_query(&f, 9);

@@ -3189,14 +3189,17 @@ async function checkPersistentApproval(attempt:ApprovalAttempt){
     const code=typeof e==='object' && e!==null && 'code' in e && typeof (e as {code:unknown}).code==='string'
       ? (e as {code:string}).code
       : '';
+    const supportRef=typeof e==='object' && e!==null && 'requestId' in e
+      ? (sanitizeApprovalRef((e as {requestId:unknown}).requestId)||attempt.supportRef)
+      : attempt.supportRef;
     if(status===401||status===403){
       const mapped=describeApprovalHttpFailure(status,code);
-      onApprovalAttemptUpdate({...attempt,status:'auth_denied',reason:mapped.reason});
+      onApprovalAttemptUpdate({...attempt,status:'auth_denied',reason:mapped.reason,supportRef});
     } else {
       const reason=status>0
         ? `Проверка статуса не удалась (HTTP ${status}). Новая отправка остаётся отключённой.`
         : 'Не удалось связаться с сервером для проверки статуса. Новая отправка остаётся отключённой.';
-      onApprovalAttemptUpdate({...attempt,status:'uncertain',reason});
+      onApprovalAttemptUpdate({...attempt,status:'uncertain',reason,supportRef});
     }
   } finally {
     if(approvalCheckingKey.value===attempt.key)approvalCheckingKey.value='';
@@ -8499,10 +8502,17 @@ function onPopState(event?:PopStateEvent){
     }
   }
   if(!route.detail && panel.value){
+    const initiator=panelInitiator.value;
+    panelInitiator.value=null;
     pushedDetailRoute=false;
     panel.value='';
-    focusSelectedDay();
+    focusSelectedDay(initiator);
   } else if(route.detail && route.detail!==panel.value){
+    if(!panel.value){
+      panelInitiator.value=capturePanelInitiator();
+    }
+    helpOpen.value=false;
+    menuOpen.value=false;
     panel.value=route.detail;
     focusActivePanelClose();
   }

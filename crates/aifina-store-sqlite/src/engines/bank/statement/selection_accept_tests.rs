@@ -1,25 +1,28 @@
 //! Real SQLite tests for B54b unchanged-row acceptance (Z144, Z145, Z147, rollback).
+//! Exercises the real `tax::command` / `tax::query` bus and live DB mid-batch revocation.
 use super::{
-    ACCEPT_REVIEW_COMMAND, AcceptSelectionReviewRequest, READ_ACCEPT_QUERY, SelectionAcceptRecord,
-    SelectionRowOutcome, accept_selection_review_with_guard, read_accept_status,
+    ACCEPT_REVIEW_COMMAND, READ_ACCEPT_QUERY, SelectionAcceptRecord, SelectionRowOutcome,
+    accept_command,
 };
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
-use crate::engines::bank::{
-    statement::{
-        Account, merge,
-        selection_review::{
-            CreateSelectionReviewRequest, RowProposalInput, create_selection_review,
-        },
-    },
-    storage,
+use crate::engines::bank::statement::{
+    Account, merge,
+    selection_review::{CREATE_REVIEW_COMMAND, RowProposalInput, SelectionReviewSnapshot},
 };
 use aifina_core::{
     ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, Money, OrgId, PaymentId,
     PrefixedUlid, ProblemDetails, SessionId, TenantCtx,
 };
-use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankStatementEntry};
-use rusqlite::{Connection, TransactionBehavior, params};
+use aifina_ports::{
+    BankStatementEntryStatus, DualDbSqlTx, RawBankStatementBatch, RawBankStatementEntry, SqlParam,
+    SqlRow,
+};
+use aifina_tax::ports::{Param, TaxStorePort};
+use futures_util::FutureExt;
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::future::{Future, ready};
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -41,6 +44,97 @@ fn make_ctx(org: &OrgId, role: &str, actor_n: u64, policy_epoch: u64) -> Result<
         "visibleDirectionIds": "*",
         "readSensitive": true
     }))?)
+}
+
+/// Test adapter wrapping a real SQLite transaction that freezes `core_organization.write_fence_state`
+/// after `revoke_after_checks` per-row authority checks so the production `accept_command` loop
+/// observes a real DB revocation mid-batch without any test hook in production code.
+struct FenceRevokingTx<'a> {
+    inner: &'a Transaction<'a>,
+    org_id: String,
+    fence_checks: usize,
+    revoke_after_checks: usize,
+    revoked: bool,
+}
+
+fn sync_poll<T>(fut: impl Future<Output = T>) -> T {
+    fut.now_or_never().expect("sqlite tx future must be ready")
+}
+
+impl DualDbSqlTx for FenceRevokingTx<'_> {
+    fn lock_entity(
+        &mut self,
+        org_id: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        ready(sync_poll(SqlTx(self.inner).lock_entity(org_id, key)))
+    }
+
+    fn query_rows(
+        &mut self,
+        sql: &str,
+        args: Vec<SqlParam>,
+    ) -> impl Future<Output = Result<Vec<SqlRow>, ProblemDetails>> + Send {
+        ready(sync_poll(SqlTx(self.inner).query_rows(sql, args)))
+    }
+
+    fn execute(
+        &mut self,
+        sql: &str,
+        args: Vec<SqlParam>,
+    ) -> impl Future<Output = Result<u64, ProblemDetails>> + Send {
+        ready(sync_poll(SqlTx(self.inner).execute(sql, args)))
+    }
+
+    fn verify_org(
+        &mut self,
+        ctx: &TenantCtx,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        ready(sync_poll(SqlTx(self.inner).verify_org(ctx)))
+    }
+}
+
+impl TaxStorePort for FenceRevokingTx<'_> {
+    const PERIOD_INPUTS: &'static str = <SqlTx<'_> as TaxStorePort>::PERIOD_INPUTS;
+
+    fn rows(
+        &mut self,
+        sql: &str,
+        args: Vec<Param>,
+    ) -> impl Future<Output = Result<Vec<BTreeMap<String, String>>, ProblemDetails>> + Send {
+        if sql.contains("write_fence_state") {
+            self.fence_checks += 1;
+            // 1 initial load_org_fence + `revoke_after_checks` per-row checks -> freeze before next row.
+            if !self.revoked && self.fence_checks == self.revoke_after_checks + 2 {
+                if let Err(e) = self.inner.execute(
+                    "UPDATE core_organization SET write_fence_state='DRAINING_FREEZE' WHERE id=?1",
+                    params![self.org_id],
+                ) {
+                    return ready(Err(
+                        ProblemDetails::from_code("test.sql", e.to_string()).with_status(500)
+                    ));
+                }
+                self.revoked = true;
+            }
+        }
+        ready(sync_poll(SqlTx(self.inner).rows(sql, args)))
+    }
+
+    fn module(
+        &mut self,
+        org: &str,
+        pack: &str,
+    ) -> impl Future<Output = Result<Vec<u8>, ProblemDetails>> + Send {
+        ready(sync_poll(SqlTx(self.inner).module(org, pack)))
+    }
+
+    fn lock(
+        &mut self,
+        org: &str,
+        key: &str,
+    ) -> impl Future<Output = Result<(), ProblemDetails>> + Send {
+        ready(sync_poll(SqlTx(self.inner).lock(org, key)))
+    }
 }
 
 async fn setup_50() -> Result<
@@ -86,8 +180,8 @@ async fn setup_50() -> Result<
     )?;
     tx.commit()?;
 
-    let ctx_a = make_ctx(&org_a, "approver", 1, 7)?;
-    let ctx_b = make_ctx(&org_b, "approver", 2, 7)?;
+    let ctx_a = make_ctx(&org_a, "primary_accountant", 1, 7)?;
+    let ctx_b = make_ctx(&org_b, "primary_accountant", 2, 7)?;
     let day = BusinessDate::parse(DAY)?;
     let entries: Vec<RawBankStatementEntry> = (0..50)
         .map(|i| RawBankStatementEntry {
@@ -183,29 +277,34 @@ fn side_effects(conn: &Connection) -> Result<(i64, i64, i64), Err> {
 }
 
 #[tokio::test]
-async fn z144_z145_z147_accept_unchanged_replay_attach_block_and_mid_batch_revoke() -> TestResult {
+async fn z144_z145_z147_accept_via_tax_bus_and_live_mid_batch_fence_revoke() -> TestResult {
     let (mut conn, ctx_a, ctx_b, cid, acc_id, tx_ids) = setup_50().await?;
+    let org_a = ctx_a.org_id.clone();
     let day = BusinessDate::parse(DAY)?;
     let period = DateRange::new(day, day)?;
     let props = proposals_47_3(&tx_ids);
 
-    // Take initial review snapshot (47 candidates = 470000, 3 exclusions = 30000).
+    // Take initial review snapshot through real tax::command (B54a).
+    let fresh_a = || make_ctx(&org_a, "primary_accountant", 1, 7);
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let snap = create_selection_review(
-        &mut SqlTx(&tx),
-        &ctx_a,
-        &CreateSelectionReviewRequest {
-            connection_id: cid.clone(),
-            account_id: acc_id.clone(),
-            period,
-            criterion: "unambiguous_rule_suggestion".into(),
-            intent_key: "rev_b54b_1".into(),
-            proposals: props.clone(),
-            created_at_ms: 1_766_300_000_000,
-        },
-    )
-    .await?;
+    let snap_raw = tax::command(
+        &tx,
+        &fresh_a()?,
+        CREATE_REVIEW_COMMAND,
+        &json!({
+            "connectionId": cid,
+            "accountId": acc_id,
+            "period": period,
+            "criterion": "unambiguous_rule_suggestion",
+            "intentKey": "rev_b54b_1",
+            "proposals": props,
+            "createdAtMs": 1_766_300_000_000i64
+        }),
+        "idem-rev-b54b-1",
+        1_766_300_000_000,
+    )?;
     tx.commit()?;
+    let snap: SelectionReviewSnapshot = serde_json::from_str(&snap_raw)?;
 
     // Another session updates article on 1 selected candidate (row 46).
     let mut drifted = props.clone();
@@ -213,66 +312,86 @@ async fn z144_z145_z147_accept_unchanged_replay_attach_block_and_mid_batch_revok
     drifted[46].proposed_article = Some("26.01".into());
     drifted[46].row_version = 2;
 
-    // Negative: attaching an excluded row after confirmation MUST fail with 409.
+    // B54B-01: unauthorized role (cfo lacks bank.statement.import_match) rejected via tax::command.
+    let ctx_cfo = make_ctx(&org_a, "cfo", 3, 7)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let err_attach = accept_selection_review_with_guard(
-        &mut SqlTx(&tx),
-        &ctx_a,
-        &AcceptSelectionReviewRequest {
-            review_id: snap.review_id.clone(),
-            expected_snapshot_digest: snap.snapshot_digest.clone(),
-            intent_key: "acc_bad_attach".into(),
-            selected_tx_ids: Some(vec![tx_ids[47].clone()]),
-            current_proposals: drifted.clone(),
-            batch_enabled: Some(true),
-            decided_at_ms: 1_766_300_001_000,
-        },
-        |_, _| Ok(()),
+    let err_cfo = tax::command(
+        &tx,
+        &ctx_cfo,
+        ACCEPT_REVIEW_COMMAND,
+        &json!({
+            "reviewId": snap.review_id,
+            "expectedSnapshotDigest": snap.snapshot_digest,
+            "intentKey": "acc_cfo_denied",
+            "currentProposals": drifted,
+            "batchEnabled": true,
+            "decidedAtMs": 1_766_300_001_000i64
+        }),
+        "idem-acc-cfo",
+        1_766_300_001_000,
     )
-    .await
+    .expect_err("cfo lacks bank.statement.import_match");
+    assert_eq!(err_cfo.status, 403);
+
+    // Negative: attaching an excluded row after confirmation MUST fail with 409 via tax::command.
+    let err_attach = tax::command(
+        &tx,
+        &fresh_a()?,
+        ACCEPT_REVIEW_COMMAND,
+        &json!({
+            "reviewId": snap.review_id,
+            "expectedSnapshotDigest": snap.snapshot_digest,
+            "intentKey": "acc_bad_attach",
+            "selectedTxIds": [tx_ids[47]],
+            "currentProposals": drifted,
+            "batchEnabled": true,
+            "decidedAtMs": 1_766_300_001_000i64
+        }),
+        "idem-acc-attach",
+        1_766_300_001_000,
+    )
     .expect_err("attaching excluded row must fail");
     assert_eq!(err_attach.status, 409);
     assert_eq!(err_attach.code, "aifina.bank.selection_attach_forbidden");
 
     // Negative (rollback): disabling bulk action refuses batch without deleting anything.
-    let err_disabled = accept_selection_review_with_guard(
-        &mut SqlTx(&tx),
-        &ctx_a,
-        &AcceptSelectionReviewRequest {
-            review_id: snap.review_id.clone(),
-            expected_snapshot_digest: snap.snapshot_digest.clone(),
-            intent_key: "acc_disabled".into(),
-            selected_tx_ids: None,
-            current_proposals: drifted.clone(),
-            batch_enabled: Some(false),
-            decided_at_ms: 1_766_300_001_000,
-        },
-        |_, _| Ok(()),
+    let err_disabled = tax::command(
+        &tx,
+        &fresh_a()?,
+        ACCEPT_REVIEW_COMMAND,
+        &json!({
+            "reviewId": snap.review_id,
+            "expectedSnapshotDigest": snap.snapshot_digest,
+            "intentKey": "acc_disabled",
+            "currentProposals": drifted,
+            "batchEnabled": false,
+            "decidedAtMs": 1_766_300_001_000i64
+        }),
+        "idem-acc-disabled",
+        1_766_300_001_000,
     )
-    .await
     .expect_err("disabled bulk action must refuse");
     assert_eq!(err_disabled.status, 409);
     tx.commit()?;
 
-    // Z144: Accept only unchanged via real bank::storage::command -> 46 accepted (460000), 1 stale (10000), 3 excluded (30000).
-    let acc_payload = serde_json::to_string(&json!({
+    // Z144: Accept only unchanged via real tax::command -> 46 accepted (460000), 1 stale (10000), 3 excluded (30000).
+    let acc_payload = json!({
         "reviewId": snap.review_id,
         "expectedSnapshotDigest": snap.snapshot_digest,
         "intentKey": "acc_z144_1",
         "currentProposals": drifted,
         "batchEnabled": true,
         "decidedAtMs": 1_766_300_002_000i64
-    }))?;
+    });
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let raw_rec = storage::enqueue(
-        &mut SqlTx(&tx),
-        &ctx_a,
+    let raw_rec = tax::command(
+        &tx,
+        &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
         &acc_payload,
-        "acc_z144_1",
+        "idem-acc-z144-1",
         1_766_300_002_000,
-    )
-    .await?;
+    )?;
     tx.commit()?;
     let rec: SelectionAcceptRecord = serde_json::from_str(&raw_rec)?;
     assert!(!rec.replayed);
@@ -288,108 +407,107 @@ async fn z144_z145_z147_accept_unchanged_replay_attach_block_and_mid_batch_revok
         && i.current_article.as_deref() == Some("26.01")));
     assert_eq!(side_effects(&conn)?, (0, 0, 0));
 
-    // Z145: Replay returns exact same 46/1 decision without new effects; tampered body -> 409.
+    // Z145: Replay via tax::command returns same 46/1 without new effects; tampered body -> 409.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let replay_raw = storage::enqueue(
-        &mut SqlTx(&tx),
-        &ctx_a,
+    let replay_raw = tax::command(
+        &tx,
+        &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
         &acc_payload,
-        "acc_z144_1",
+        "idem-acc-z144-1-replay",
         1_766_300_003_000,
-    )
-    .await?;
+    )?;
     let replay: SelectionAcceptRecord = serde_json::from_str(&replay_raw)?;
     assert!(replay.replayed);
     assert_eq!(replay.accepted_count, 46);
     let mut tampered = drifted.clone();
     tampered[0].proposed_article = Some("91.02".into());
-    let err_tamper = storage::enqueue(
-        &mut SqlTx(&tx),
-        &ctx_a,
+    let err_tamper = tax::command(
+        &tx,
+        &fresh_a()?,
         ACCEPT_REVIEW_COMMAND,
-        &serde_json::to_string(&json!({
+        &json!({
             "reviewId": snap.review_id,
             "expectedSnapshotDigest": snap.snapshot_digest,
             "intentKey": "acc_z144_1",
             "currentProposals": tampered,
             "batchEnabled": true,
             "decidedAtMs": 1_766_300_003_000i64
-        }))?,
-        "acc_z144_1",
+        }),
+        "idem-acc-z144-1-tamper",
         1_766_300_003_000,
     )
-    .await
     .expect_err("tampered payload with same intentKey must fail");
     assert_eq!(err_tamper.status, 409);
     assert_eq!(err_tamper.code, "aifina.idempotency.payload_mismatch");
     tx.commit()?;
 
-    // Z145: Re-review updated row separately and accept it -> 46 + 1 = 47 accepted, 3 excluded open.
+    // Z145: Re-review updated row separately and accept via standalone_owner on tax::command.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let snap2 = create_selection_review(
-        &mut SqlTx(&tx),
-        &ctx_a,
-        &CreateSelectionReviewRequest {
-            connection_id: cid,
-            account_id: acc_id,
-            period,
-            criterion: "single_drifted_row_re_review".into(),
-            intent_key: "rev_b54b_2".into(),
-            proposals: drifted.clone(),
-            created_at_ms: 1_766_300_004_000,
-        },
-    )
-    .await?;
-    let rec2 = accept_selection_review_with_guard(
-        &mut SqlTx(&tx),
-        &ctx_a,
-        &AcceptSelectionReviewRequest {
-            review_id: snap2.review_id.clone(),
-            expected_snapshot_digest: snap2.snapshot_digest.clone(),
-            intent_key: "acc_z145_last".into(),
-            selected_tx_ids: Some(vec![drifted_tx]),
-            current_proposals: drifted.clone(),
-            batch_enabled: Some(true),
-            decided_at_ms: 1_766_300_005_000,
-        },
-        |_, _| Ok(()),
-    )
-    .await?;
+    let snap2_raw = tax::command(
+        &tx,
+        &make_ctx(&org_a, "standalone_owner", 1, 7)?,
+        CREATE_REVIEW_COMMAND,
+        &json!({
+            "connectionId": cid,
+            "accountId": acc_id,
+            "period": period,
+            "criterion": "single_drifted_row_re_review",
+            "intentKey": "rev_b54b_2",
+            "proposals": drifted,
+            "createdAtMs": 1_766_300_004_000i64
+        }),
+        "idem-rev-b54b-2",
+        1_766_300_004_000,
+    )?;
+    let snap2: SelectionReviewSnapshot = serde_json::from_str(&snap2_raw)?;
+    let rec2_raw = tax::command(
+        &tx,
+        &make_ctx(&org_a, "standalone_owner", 1, 7)?,
+        ACCEPT_REVIEW_COMMAND,
+        &json!({
+            "reviewId": snap2.review_id,
+            "expectedSnapshotDigest": snap2.snapshot_digest,
+            "intentKey": "acc_z145_last",
+            "selectedTxIds": [drifted_tx],
+            "currentProposals": drifted,
+            "batchEnabled": true,
+            "decidedAtMs": 1_766_300_005_000i64
+        }),
+        "idem-acc-z145-last",
+        1_766_300_005_000,
+    )?;
     tx.commit()?;
+    let rec2: SelectionAcceptRecord = serde_json::from_str(&rec2_raw)?;
     assert_eq!(rec2.accepted_count, 1);
     assert_eq!(rec2.accepted_by_currency["RUB"].outflow_minor, "10000");
     assert_eq!(rec.accepted_count + rec2.accepted_count, 47);
     assert_eq!(side_effects(&conn)?, (0, 0, 0));
 
-    // Z147: Mid-batch role revocation stops processing after 12 accepted rows; remaining stay not_started.
+    // Z147 (B54B-02): Real live DB write_fence_state revocation mid-batch inside production `accept_command`.
+    let mid_raw_req = serde_json::to_string(&json!({
+        "reviewId": snap2.review_id,
+        "expectedSnapshotDigest": snap2.snapshot_digest,
+        "intentKey": "acc_z147_mid",
+        "currentProposals": drifted,
+        "batchEnabled": true,
+        "decidedAtMs": 1_766_300_006_000i64
+    }))?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mid = accept_selection_review_with_guard(
-        &mut SqlTx(&tx),
-        &ctx_a,
-        &AcceptSelectionReviewRequest {
-            review_id: snap2.review_id,
-            expected_snapshot_digest: snap2.snapshot_digest,
-            intent_key: "acc_z147_mid".into(),
-            selected_tx_ids: None,
-            current_proposals: drifted,
-            batch_enabled: Some(true),
-            decided_at_ms: 1_766_300_006_000,
-        },
-        |idx, _| {
-            if idx == 12 {
-                Err(ProblemDetails::from_code(
-                    "aifina.auth.permission_revoked",
-                    "Role revoked mid-batch",
-                )
-                .with_status(403))
-            } else {
-                Ok(())
-            }
-        },
-    )
-    .await?;
+    let mut revoking_tx = FenceRevokingTx {
+        inner: &tx,
+        org_id: org_a.as_str().to_owned(),
+        fence_checks: 0,
+        revoke_after_checks: 12,
+        revoked: false,
+    };
+    let mid_raw = accept_command(&mut revoking_tx, &ctx_a, &mid_raw_req).await?;
+    assert!(
+        revoking_tx.revoked,
+        "mid-batch write_fence_state mutation must have fired"
+    );
     tx.commit()?;
+    let mid: SelectionAcceptRecord = serde_json::from_str(&mid_raw)?;
     assert_eq!(mid.accepted_count, 12);
     assert_eq!(mid.not_started_count, 35);
     assert_eq!(
@@ -397,23 +515,47 @@ async fn z144_z145_z147_accept_unchanged_replay_attach_block_and_mid_batch_revok
         Some("aifina.auth.permission_revoked")
     );
 
-    // Separate read from a fresh transaction: org B denied (403); org A reads durable status.
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let err_xorg = read_accept_status(&mut SqlTx(&tx), &ctx_b, "acc_z147_mid")
-        .await
-        .expect_err("org B must not read org A decision");
-    assert_eq!(err_xorg.status, 403);
-    let status_raw = storage::query(
-        &mut SqlTx(&tx),
-        &ctx_a,
+    // Restore org fence to ACTIVE so subsequent reads test role/org authorization cleanly.
+    conn.execute(
+        "UPDATE core_organization SET write_fence_state='ACTIVE' WHERE id=?1",
+        params![org_a.as_str()],
+    )?;
+
+    // Z147 (B54B-01): Fresh reads through real tax::query:
+    // org B denied (403); p7 -> p8 revoked role (hr_payroll) denied (403); re-admitted primary_accountant reads 12/35.
+    let err_xorg = tax::query(
+        &conn,
+        &ctx_b,
         READ_ACCEPT_QUERY,
-        &serde_json::to_string(&json!({"intentKey": "acc_z147_mid"}))?,
+        &json!({"intentKey": "acc_z147_mid"}),
+        1_766_300_007_000,
     )
-    .await?;
-    let status: SelectionAcceptRecord = serde_json::from_str(&status_raw)?;
+    .expect_err("org B must not read org A decision");
+    assert_eq!(err_xorg.status, 403);
+
+    let ctx_revoked_p8 = make_ctx(&org_a, "hr_payroll", 1, 8)?;
+    let err_p8 = tax::query(
+        &conn,
+        &ctx_revoked_p8,
+        READ_ACCEPT_QUERY,
+        &json!({"intentKey": "acc_z147_mid"}),
+        1_766_300_007_500,
+    )
+    .expect_err("revoked role on p8 must be denied");
+    assert_eq!(err_p8.status, 403);
+
+    let ctx_restored_p8 = make_ctx(&org_a, "primary_accountant", 1, 8)?;
+    let status_val = tax::query(
+        &conn,
+        &ctx_restored_p8,
+        READ_ACCEPT_QUERY,
+        &json!({"intentKey": "acc_z147_mid"}),
+        1_766_300_008_000,
+    )?
+    .data;
+    let status: SelectionAcceptRecord = serde_json::from_value(status_val)?;
     assert_eq!(status.accepted_count, 12);
     assert_eq!(status.not_started_count, 35);
-    tx.commit()?;
     assert_eq!(side_effects(&conn)?, (0, 0, 0));
     Ok(())
 }

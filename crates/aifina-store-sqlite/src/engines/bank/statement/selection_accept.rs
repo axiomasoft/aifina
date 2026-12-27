@@ -18,9 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 const ACCEPT_SEL_PREFIX: &str = "sel_accept:";
 const ACCEPT_SEL_KIND: &str = "STATEMENT_SELECTION_ACCEPT";
 /// Command key for accepting only unchanged rows of a saved selection review.
-pub(crate) const ACCEPT_REVIEW_COMMAND: &str = "bank.statements.selection_review.accept";
+pub(crate) use aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_ACCEPT as ACCEPT_REVIEW_COMMAND;
 /// Query key for reading durable accepted/stale/not-started status of an acceptance intent.
-pub(crate) const READ_ACCEPT_QUERY: &str = "bank.statements.selection_review.accept.status";
+pub(crate) use aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_ACCEPT_STATUS as READ_ACCEPT_QUERY;
 /// Contract version emitted by selection acceptance records.
 pub(crate) const SELECTION_ACCEPT_VERSION: u32 = 1;
 
@@ -242,11 +242,79 @@ async fn persist_accept(
     Ok(())
 }
 
+fn revoked(detail: impl std::fmt::Display) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.auth.permission_revoked", detail.to_string()).with_status(403)
+}
+
+async fn load_org_fence(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+) -> Result<String, ProblemDetails> {
+    let row = optional_row(
+        db,
+        "SELECT write_fence_state, CAST(placement_epoch AS TEXT) AS placement_epoch
+         FROM core_organization
+         WHERE id=$1 AND (tenant_account_id=$2 OR tenant_account_id IS NULL)",
+        vec![ctx.org_id.as_str().into(), ctx.tenant_id.as_str().into()],
+    )
+    .await?
+    .ok_or_else(|| revoked("Organization inaccessible or revoked"))?;
+    let state = row
+        .get("write_fence_state")
+        .ok_or_else(|| revoked("Organization write_fence_state missing"))?;
+    if state != "ACTIVE" {
+        return Err(revoked(format!("Organization write fence is {state}")));
+    }
+    row.get("placement_epoch")
+        .cloned()
+        .ok_or_else(|| revoked("Organization placement_epoch missing"))
+}
+
+async fn verify_live_row_authority(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    connection_id: &PaymentId,
+    account_id: &PrefixedUlid,
+    initial_placement_epoch: &str,
+) -> Result<(), ProblemDetails> {
+    let current_epoch = load_org_fence(db, ctx).await?;
+    if current_epoch != initial_placement_epoch {
+        return Err(revoked("Organization placement epoch changed mid-batch"));
+    }
+    let account_ok = optional_row(
+        db,
+        "SELECT connection_id FROM bnk_account WHERE org_id=$1 AND id=$2 AND connection_id=$3",
+        vec![
+            ctx.org_id.as_str().into(),
+            account_id.as_str().into(),
+            connection_id.as_str().into(),
+        ],
+    )
+    .await?;
+    if account_ok.is_none() {
+        return Err(revoked("Account or connection access revoked mid-batch"));
+    }
+    Ok(())
+}
+
 /// Accept only unchanged candidate rows from a saved review snapshot.
 ///
-/// Optional `check_row_authority` runs before each row so tests can verify mid-batch
-/// revocation/interruption (Z147): previously accepted items remain durably saved and
-/// remaining items are left `not_started` with `stopped_reason`.
+/// Re-checks live organization write fence, placement epoch, and account binding before every row.
+/// Previously accepted items remain durably saved and remaining items are left `not_started`
+/// with `stopped_reason` if authority is revoked mid-batch (Z147).
+pub(crate) async fn accept_selection_review_live(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    req: &AcceptSelectionReviewRequest,
+) -> Result<SelectionAcceptRecord, ProblemDetails> {
+    accept_selection_review_with_guard(db, ctx, req, |_, _| Ok(())).await
+}
+
+/// Accept only unchanged candidate rows from a saved review snapshot with an optional extra check.
+///
+/// Always re-checks live database authority (`core_organization` write fence / placement epoch
+/// and `bnk_account` binding) before every row; `check_row_authority` lets callers add stricter
+/// per-row assertions while preserving already-accepted decisions on stop (Z147).
 pub(crate) async fn accept_selection_review_with_guard<F>(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -268,6 +336,7 @@ where
     }
 
     let snapshot = load_review_checked(db, ctx, &req.review_id).await?;
+    let initial_placement_epoch = load_org_fence(db, ctx).await?;
     if req.expected_snapshot_digest != snapshot.snapshot_digest {
         return Err(conflict(
             "aifina.bank.selection_snapshot_mismatch",
@@ -355,7 +424,15 @@ where
             });
             continue;
         }
-        if let Err(err) = check_row_authority(idx, &cand.tx_id) {
+        let live_auth = verify_live_row_authority(
+            db,
+            ctx,
+            &snapshot.connection_id,
+            &snapshot.account_id,
+            &initial_placement_epoch,
+        )
+        .await;
+        if let Err(err) = live_auth.and_then(|()| check_row_authority(idx, &cand.tx_id)) {
             let reason = err.code.clone();
             items.push(SelectionItemDecision {
                 item_result_key: format!("{intent}:{}", cand.tx_id),
@@ -467,7 +544,7 @@ pub(crate) async fn accept_command(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let req: AcceptSelectionReviewRequest = serde_json::from_str(raw).map_err(invalid)?;
-    let record = accept_selection_review_with_guard(db, ctx, &req, |_, _| Ok(())).await?;
+    let record = accept_selection_review_live(db, ctx, &req).await?;
     encode(&record)
 }
 
