@@ -28,6 +28,11 @@ const MOVEMENTS: &str = "/api/v1/bank/statements/movements";
 const DISPUTES: &str = "/api/v1/bank/statements/disputes";
 const DISPUTE_GET: &str = "/api/v1/bank/statements/disputes/{dispute_id}";
 const DISPUTE_DECIDE: &str = "/api/v1/bank/statements/disputes/{dispute_id}/decide";
+const SELECTION_REVIEWS: &str = "/api/v1/bank/statements/selection-reviews";
+const SELECTION_REVIEW_COMPARE: &str =
+    "/api/v1/bank/statements/selection-reviews/{reviewId}/compare";
+const SELECTION_ACCEPTS: &str = "/api/v1/bank/statements/selection-accepts";
+const SELECTION_ACCEPT_GET: &str = "/api/v1/bank/statements/selection-accepts/{intentKey}";
 const POSTING_QUEUES: &str = "/api/v1/bank/statements/posting-queues";
 const POSTING_QUEUE_GET: &str = "/api/v1/bank/statements/posting-queues/{intentKey}";
 const POSTING_BATCHES: &str = "/api/v1/bank/statements/posting-batches";
@@ -44,14 +49,18 @@ pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
                 CATEGORIZE
                 | ARTICLE_REVISE
                 | DISPUTE_DECIDE
+                | SELECTION_REVIEWS
+                | SELECTION_ACCEPTS
                 | POSTING_QUEUES
                 | super::bank_acquiring::RECONCILE,
             ) => Some("bank.statement.post"),
+            ("POST", SELECTION_REVIEW_COMPARE) => Some("bank.statement.read"),
             (
                 "GET",
                 LIST
                 | MOVEMENTS
                 | DISPUTE_GET
+                | SELECTION_ACCEPT_GET
                 | POSTING_QUEUE_GET
                 | POSTING_BATCH_GET
                 | super::bank_acquiring::BATCH,
@@ -70,6 +79,10 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(DISPUTES, post(open_dispute))
         .route(DISPUTE_GET, get(read_dispute))
         .route(DISPUTE_DECIDE, post(decide_dispute))
+        .route(SELECTION_REVIEWS, post(create_selection_review))
+        .route(SELECTION_REVIEW_COMPARE, post(compare_selection_review))
+        .route(SELECTION_ACCEPTS, post(accept_selection_review))
+        .route(SELECTION_ACCEPT_GET, get(read_selection_accept))
         .route(POSTING_QUEUES, post(enqueue_posting_queue))
         .route(POSTING_QUEUE_GET, get(read_posting_queue))
         .route(POSTING_BATCHES, post(post_batch))
@@ -267,6 +280,72 @@ pub(crate) async fn decide_dispute(
     .await
 }
 
+/// Create an immutable statement selection review snapshot without creating drafts or postings (`bank.statement.post`).
+#[utoipa::path(post,path="/api/v1/bank/statements/selection-reviews",tag="bank",request_body(content=Object,description="connectionId, accountId, period, criterion, intentKey, proposals, createdAtMs"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Immutable selection review snapshot"),(status=403,description="Missing bank.statement.post or scope violation"),(status=409,description="Idempotency payload mismatch")))]
+pub(crate) async fn create_selection_review(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        state,
+        ctx,
+        statement::SELECTION_REVIEW_CREATE,
+        StatusCode::OK,
+        |v| json!({ "aggregateId": v["reviewId"] }),
+    )
+    .await
+}
+
+/// Compare a saved selection review snapshot against current proposals and DB rows (`bank.statement.read`).
+#[utoipa::path(post,path="/api/v1/bank/statements/selection-reviews/{reviewId}/compare",tag="bank",request_body(content=Object,description="currentProposals array"),params(("reviewId"=String,Path)),responses((status=200,description="Selection review drift comparison report"),(status=403,description="Missing bank.statement.read or review outside org scope")))]
+pub(crate) async fn compare_selection_review(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(review_id): Path<PaymentId>,
+) -> Response {
+    let mut filters = if ctx.parsed_body.is_object() {
+        ctx.parsed_body.clone()
+    } else {
+        json!({})
+    };
+    if let Some(obj) = filters.as_object_mut() {
+        obj.insert("reviewId".into(), json!(review_id));
+    }
+    execute_query_view(state, ctx, statement::SELECTION_REVIEW_COMPARE, filters).await
+}
+
+/// Accept only unchanged rows from a saved selection review snapshot (`bank.statement.post`).
+#[utoipa::path(post,path="/api/v1/bank/statements/selection-accepts",tag="bank",request_body(content=Object,description="reviewId, expectedSnapshotDigest, intentKey, optional selectedTxIds, currentProposals, decidedAtMs"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Durable per-row acceptance outcomes without drafts or postings"),(status=403,description="Missing bank.statement.post or revoked authority"),(status=409,description="Snapshot mismatch, attach forbidden, or batch disabled")))]
+pub(crate) async fn accept_selection_review(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        state,
+        ctx,
+        statement::SELECTION_ACCEPT,
+        StatusCode::OK,
+        |v| json!({ "aggregateId": v["intentKey"] }),
+    )
+    .await
+}
+
+/// Read-only durable status of a selection acceptance intent (`bank.statement.read`).
+#[utoipa::path(get,path="/api/v1/bank/statements/selection-accepts/{intentKey}",tag="bank",params(("intentKey"=String,Path)),responses((status=200,description="Durable selection acceptance record"),(status=403,description="Missing bank.statement.read or outside caller scope")))]
+pub(crate) async fn read_selection_accept(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(intent_key): Path<String>,
+) -> Response {
+    execute_query_view(
+        state,
+        ctx,
+        statement::SELECTION_ACCEPT_STATUS,
+        json!({ "intentKey": intent_key }),
+    )
+    .await
+}
+
 /// Hand off accepted bank statement decisions into the accounting draft queue (`bank.statement.post`).
 #[utoipa::path(post,path="/api/v1/bank/statements/posting-queues",tag="bank",request_body(content=Object,description="Queue intentKey, acceptIntentKeys, optional selectedTxIds/expectedDraftIds and queuedAtMs"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Durable posting queue record without creating journal entries"),(status=403,description="Missing bank.statement.post or revoked authority"),(status=409,description="Document link conflict or posting queue disabled")))]
 pub(crate) async fn enqueue_posting_queue(
@@ -338,6 +417,22 @@ mod posting_contract_tests {
 
     #[test]
     fn posting_queue_and_batch_abilities_match_command_registry() {
+        assert_eq!(
+            ability("POST", SELECTION_REVIEWS),
+            Some("bank.statement.post")
+        );
+        assert_eq!(
+            ability("POST", SELECTION_REVIEW_COMPARE),
+            Some("bank.statement.read")
+        );
+        assert_eq!(
+            ability("POST", SELECTION_ACCEPTS),
+            Some("bank.statement.post")
+        );
+        assert_eq!(
+            ability("GET", SELECTION_ACCEPT_GET),
+            Some("bank.statement.read")
+        );
         assert_eq!(ability("POST", POSTING_QUEUES), Some("bank.statement.post"));
         assert_eq!(
             ability("GET", POSTING_QUEUE_GET),

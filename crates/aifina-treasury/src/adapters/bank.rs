@@ -41,6 +41,14 @@ pub mod statement {
     pub const DISPUTE_DECIDE: &str = "bank.statement.dispute.decide";
     /// Read a dispute record within the caller's organization and role.
     pub const DISPUTE_READ: &str = "bank.statement.dispute";
+    /// Create an immutable statement selection review snapshot (no drafts/postings).
+    pub const SELECTION_REVIEW_CREATE: &str = "bank.statements.selection_review.create";
+    /// Compare a saved selection review snapshot against current proposals and DB rows.
+    pub const SELECTION_REVIEW_COMPARE: &str = "bank.statements.selection_review.compare";
+    /// Accept only unchanged rows from a saved selection review snapshot.
+    pub const SELECTION_ACCEPT: &str = "bank.statements.selection_review.accept";
+    /// Read durable status of a selection acceptance intent.
+    pub const SELECTION_ACCEPT_STATUS: &str = "bank.statements.selection_review.accept.status";
     /// Hand off accepted statement decisions into the draft posting queue.
     pub const POSTING_QUEUE_ENQUEUE: &str = "bank.statements.posting_queue.enqueue";
     /// Read durable draft-link status of a posting queue intent.
@@ -74,6 +82,8 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         | statement::CATEGORIZE
         | statement::ARTICLE_REVISE
         | statement::DISPUTE_DECIDE
+        | statement::SELECTION_REVIEW_CREATE
+        | statement::SELECTION_ACCEPT
         | statement::POSTING_QUEUE_ENQUEUE
         | RESOLVE_INCIDENT => Some("bank.statement.post"),
         statement::IMPORT
@@ -115,6 +125,8 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | statement::TRANSACTIONS
             | statement::MOVEMENTS
             | statement::DISPUTE_READ
+            | statement::SELECTION_REVIEW_COMPARE
+            | statement::SELECTION_ACCEPT_STATUS
             | statement::POSTING_QUEUE_STATUS
             | statement::POSTING_BATCH_STATUS
             | acquiring::VIEW

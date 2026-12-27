@@ -435,6 +435,10 @@ where
                 | aifina_treasury::adapters::bank::statement::ARTICLE_REVISE
                 | aifina_treasury::adapters::bank::statement::DISPUTE_OPEN
                 | aifina_treasury::adapters::bank::statement::DISPUTE_DECIDE
+                | aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_CREATE
+                | aifina_treasury::adapters::bank::statement::SELECTION_ACCEPT
+                | aifina_treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE
+                | aifina_treasury::adapters::bank::statement::POSTING_BATCH_POST
                 | aifina_treasury::statement_import::STAGE_FILE_COMMAND
                 | aifina_treasury::statement_import::ACCEPT_COMMAND
         ) {

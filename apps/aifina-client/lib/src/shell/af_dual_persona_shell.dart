@@ -15,9 +15,13 @@ import '../bank/bank_settlement_controller.dart';
 import '../bank/bank_settlement_view.dart';
 import '../bank/bank_statement_import_controller.dart';
 import '../bank/bank_statement_import_view.dart';
+import '../bank/batch_posting_controller.dart';
+import '../bank/batch_posting_view.dart';
 import '../bank/budget_plan_fact_controller.dart';
 import '../bank/budget_plan_fact_http_source.dart';
 import '../bank/budget_plan_fact_view.dart';
+import '../bank/bulk_decision_controller.dart';
+import '../bank/bulk_decision_view.dart';
 import '../bank/payment_order_handoff_controller.dart';
 import '../bank/payment_order_handoff_view.dart';
 import '../docs/af_ocr_match_panel.dart';
@@ -472,6 +476,16 @@ class AfDualPersonaShell extends StatefulWidget {
     this.bankHistorySnapshotStore,
     this.bankAllowHistoryEditing = true,
     this.bankShowHistoryInitially = false,
+    this.bulkDecisionSource,
+    this.bankBulkDecisionSnapshotStore,
+    this.bankBulkDecisionCanDecide = true,
+    this.bankBulkDecisionCanQueue = true,
+    this.bankShowProposalsInitially = false,
+    this.batchPostingSource,
+    this.bankBatchPostingCanPost = true,
+    this.bankBatchPostingEnabled = true,
+    this.bankShowPostingInitially = false,
+    this.onOpenPostingGroup,
     this.onOpenMoneyMovements,
     this.bankDraftSource,
     this.bankAllowDraftCreation = true,
@@ -547,6 +561,16 @@ class AfDualPersonaShell extends StatefulWidget {
   final PrimaryDocHandoffStore? bankHistorySnapshotStore;
   final bool bankAllowHistoryEditing;
   final bool bankShowHistoryInitially;
+  final BulkDecisionDataSource? bulkDecisionSource;
+  final PrimaryDocHandoffStore? bankBulkDecisionSnapshotStore;
+  final bool bankBulkDecisionCanDecide;
+  final bool bankBulkDecisionCanQueue;
+  final bool bankShowProposalsInitially;
+  final BatchPostingDataSource? batchPostingSource;
+  final bool bankBatchPostingCanPost;
+  final bool bankBatchPostingEnabled;
+  final bool bankShowPostingInitially;
+  final ValueChanged<String>? onOpenPostingGroup;
   final VoidCallback? onOpenMoneyMovements;
   final BankDraftActionDataSource? bankDraftSource;
   final bool bankAllowDraftCreation;
@@ -651,18 +675,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final BankHistoryController _bankHistoryController = BankHistoryController();
   final BankDraftActionController _bankDraftController = BankDraftActionController();
   final BankSettlementController _bankSettlementController = BankSettlementController();
+  final BulkDecisionController _bulkDecisionController = BulkDecisionController();
+  final BatchPostingController _batchPostingController = BatchPostingController();
   final TextEditingController _bankAttemptSearchController = TextEditingController();
   final TextEditingController _bankArticleCodeController = TextEditingController();
   final TextEditingController _bankArticleLabelController = TextEditingController();
   final TextEditingController _bankArticleReasonController = TextEditingController();
   final TextEditingController _bankDisputeTargetTxController = TextEditingController();
   final TextEditingController _bankDisputeEvidenceController = TextEditingController();
+  final TextEditingController _bulkAcceptIntentController = TextEditingController();
+  final TextEditingController _bulkQueueIntentController = TextEditingController();
+  final TextEditingController _batchPostingIntentController = TextEditingController();
   final Map<String, FocusNode> _bankHistoryRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _bulkRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _batchRowFocusNodes = <String, FocusNode>{};
   bool _showBankHistory = false;
+  bool _showBankProposals = false;
+  bool _showBankPosting = false;
   bool _bankHistoryInitialized = false;
+  bool _bulkProposalsInitialized = false;
+  bool _batchPostingInitialized = false;
   BankHistoryDataSource? _derivedBankHistorySource;
   BankDraftActionDataSource? _derivedBankDraftSource;
   BankSettlementDataSource? _derivedBankSettlementSource;
+  BulkDecisionDataSource? _derivedBulkDecisionSource;
+  BatchPostingDataSource? _derivedBatchPostingSource;
   PersonaTransport? _derivedBankHistoryApi;
 
   void _ensureDerivedBankHistorySources() {
@@ -673,8 +710,32 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _derivedBankHistorySource = HttpBankHistoryDataSource.fromPersonaTransport(v2);
       _derivedBankDraftSource = HttpBankDraftActionDataSource.fromPersonaTransport(v2);
       _derivedBankSettlementSource = HttpBankSettlementDataSource.fromPersonaTransport(v2);
+      _derivedBulkDecisionSource = HttpBulkDecisionDataSource.fromPersonaTransport(v2);
+      _derivedBatchPostingSource = HttpBatchPostingDataSource.fromPersonaTransport(v2);
     }
   }
+
+  BatchPostingDataSource? get _effectiveBatchPostingSource {
+    if (widget.batchPostingSource != null) return widget.batchPostingSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBatchPostingSource;
+  }
+
+  FocusNode _batchRowFocus(String txId) => _batchRowFocusNodes.putIfAbsent(
+        txId,
+        () => FocusNode(debugLabel: 'batch_posting_row_$txId'),
+      );
+
+  BulkDecisionDataSource? get _effectiveBulkDecisionSource {
+    if (widget.bulkDecisionSource != null) return widget.bulkDecisionSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBulkDecisionSource;
+  }
+
+  FocusNode _bulkRowFocus(String txId) => _bulkRowFocusNodes.putIfAbsent(
+        txId,
+        () => FocusNode(debugLabel: 'bulk_decision_row_$txId'),
+      );
 
   BankHistoryDataSource? get _effectiveBankHistorySource {
     if (widget.bankHistorySource != null) return widget.bankHistorySource;
@@ -1273,10 +1334,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _bankArticleReasonController.dispose();
     _bankDisputeTargetTxController.dispose();
     _bankDisputeEvidenceController.dispose();
+    _bulkAcceptIntentController.dispose();
+    _bulkQueueIntentController.dispose();
+    _batchPostingIntentController.dispose();
     for (final node in _bankHistoryRowFocusNodes.values) {
       node.dispose();
     }
     _bankHistoryRowFocusNodes.clear();
+    for (final node in _bulkRowFocusNodes.values) {
+      node.dispose();
+    }
+    _bulkRowFocusNodes.clear();
+    for (final node in _batchRowFocusNodes.values) {
+      node.dispose();
+    }
+    _batchRowFocusNodes.clear();
     _paymentProofController.dispose();
     for (final node in _paymentHandoffRowFocusNodes.values) {
       node.dispose();
@@ -2384,6 +2456,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       allowHistoryEditing: widget.bankAllowHistoryEditing,
     );
     _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    _bulkDecisionController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canDecideForRole: widget.bankBulkDecisionCanDecide,
+      canQueueForRole: widget.bankBulkDecisionCanQueue,
+    );
+    _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
     if (_bankHistoryController.attemptKeySearch.isNotEmpty) {
       _bankAttemptSearchController.text = _bankHistoryController.attemptKeySearch;
     }
@@ -2406,6 +2486,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     if (widget.bankHistorySnapshotStore != oldWidget.bankHistorySnapshotStore) {
       _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    }
+    if (widget.bankBulkDecisionSnapshotStore != oldWidget.bankBulkDecisionSnapshotStore) {
+      _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
+    }
+    if (widget.bankBulkDecisionCanDecide != oldWidget.bankBulkDecisionCanDecide ||
+        widget.bankBulkDecisionCanQueue != oldWidget.bankBulkDecisionCanQueue) {
+      _syncBulkDecisionContext();
+    }
+    if (widget.bankBatchPostingCanPost != oldWidget.bankBatchPostingCanPost ||
+        widget.bankBatchPostingEnabled != oldWidget.bankBatchPostingEnabled) {
+      _syncBatchPostingContext();
     }
     if (widget.api != oldWidget.api ||
         widget.orgId != oldWidget.orgId ||
@@ -5609,6 +5700,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _bankHistoryInitialized = true;
       _showBankHistory = true;
     }
+    if (!_bulkProposalsInitialized && widget.bankShowProposalsInitially) {
+      _bulkProposalsInitialized = true;
+      _showBankProposals = true;
+    }
+    if (!_batchPostingInitialized && widget.bankShowPostingInitially) {
+      _batchPostingInitialized = true;
+      _showBankPosting = true;
+    }
     final source = _effectiveBankStatementsSource;
     if (_bankImportController.accounts.isEmpty &&
         !_bankImportController.hasPendingOutcome &&
@@ -5680,6 +5779,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       allowNewMatching: widget.bankAllowSettlementMatching,
       canSettleForRole: widget.bankCanSettleDebit && active != 'readonly_auditor',
     );
+    _syncBulkDecisionContext();
+  }
+
+  void _syncBulkDecisionContext() {
+    _bulkDecisionController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canDecideForRole: widget.bankBulkDecisionCanDecide,
+      canQueueForRole: widget.bankBulkDecisionCanQueue,
+    );
+    if (widget.bankBulkDecisionSnapshotStore != null) {
+      _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
+    }
+    _syncBatchPostingContext();
+  }
+
+  void _syncBatchPostingContext() {
+    _batchPostingController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canPostForRole: widget.bankBatchPostingCanPost,
+      postingEnabled: widget.bankBatchPostingEnabled,
+    );
   }
 
   Widget _bankStatementsView({bool isWide = true}) {
@@ -5692,6 +5816,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (!_bankHistoryInitialized && widget.bankShowHistoryInitially) {
       _bankHistoryInitialized = true;
       _showBankHistory = true;
+    }
+    if (!_bulkProposalsInitialized && widget.bankShowProposalsInitially) {
+      _bulkProposalsInitialized = true;
+      _showBankProposals = true;
+    }
+    if (!_batchPostingInitialized && widget.bankShowPostingInitially) {
+      _batchPostingInitialized = true;
+      _showBankPosting = true;
     }
     final source = _effectiveBankStatementsSource;
     final importWidget = BankStatementImportView(
@@ -5999,6 +6131,173 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ],
       ),
     );
+    final bulkSource = _effectiveBulkDecisionSource;
+    final proposalsWidget = bulkSource == null
+        ? const AfCard(
+            key: ValueKey('bulk_decision_no_transport'),
+            child: Text('Подключение к серверу предложений недоступно.'),
+          )
+        : BulkDecisionView(
+            controller: _bulkDecisionController,
+            isWide: isWide,
+            rowFocusFor: _bulkRowFocus,
+            acceptIntentController: _bulkAcceptIntentController,
+            queueIntentController: _bulkQueueIntentController,
+            onToggleRow: (txId) => _bulkDecisionController.toggleCandidate(
+              txId,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onSelectRow: (txId) => _bulkDecisionController.focusRow(
+              txId,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onCloseDetail: () {
+              final prevId = _bulkDecisionController.focusedTxId;
+              _bulkDecisionController.clearFocus(
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              );
+              if (prevId.isNotEmpty) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _restoreFocusNode(_bulkRowFocus(prevId));
+                });
+              }
+            },
+            onSwitchView: (view) => _bulkDecisionController.setSubView(
+              view,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onCompare: () => unawaited(
+              _bulkDecisionController.compareCurrent(
+                bulkSource,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onReselectUnchanged: () => _bulkDecisionController.explicitlyReselectUnchanged(
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onConfirm: () => unawaited(
+              _bulkDecisionController.confirmSelection(
+                bulkSource,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onHandoffQueue: () => unawaited(
+              _bulkDecisionController.handoffToPostingQueue(
+                bulkSource,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onRereadQueue: (key) => unawaited(
+              _bulkDecisionController.rereadPostingQueue(
+                bulkSource,
+                intentKey: key,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onRestoreAccept: (key) => unawaited(
+              _bulkDecisionController.restoreAcceptFromHistory(
+                bulkSource,
+                intentKey: key,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onReviewDriftedRow: (drifted) {
+              setState(() {
+                _showBankProposals = false;
+                _showBankHistory = true;
+              });
+              _bankHistoryController.selectRow(
+                drifted.txId,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              );
+            },
+            onRequestAccess: widget.onBankRequestAccess,
+          );
+    final batchSource = _effectiveBatchPostingSource;
+    final postingWidget = batchSource == null
+        ? const AfCard(
+            key: ValueKey('batch_posting_no_transport'),
+            child: Text('Подключение к серверу проведения недоступно.'),
+          )
+        : BatchPostingView(
+            controller: _batchPostingController,
+            isWide: isWide,
+            rowFocusFor: _batchRowFocus,
+            intentController: _batchPostingIntentController,
+            onReadHistory: (key) => unawaited(
+              _batchPostingController.readHistory(
+                batchSource,
+                intentKey: key,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onPostBatch: () {
+              final rec = _batchPostingController.batchRecord;
+              if (rec == null) return;
+              unawaited(
+                _batchPostingController.postConfirmedBatch(
+                  batchSource,
+                  queueIntentKey: rec.queueIntentKey,
+                  confirmedItems: rec.rows.map((r) => r.toConfirmedItem()).toList(growable: false),
+                  confirmedDigest: rec.confirmedDigest,
+                  onChanged: () {
+                    if (mounted) setState(() {});
+                  },
+                ),
+              );
+            },
+            onFilterChanged: (f) => _batchPostingController.setFilter(
+              f,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onSelectRow: (txId) => _batchPostingController.focusRow(
+              txId,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onCloseDetail: () {
+              final prevId = _batchPostingController.focusedTxId;
+              _batchPostingController.clearFocus(
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              );
+              if (prevId.isNotEmpty) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _restoreFocusNode(_batchRowFocus(prevId));
+                });
+              }
+            },
+            onOpenPostingGroup: widget.onOpenPostingGroup,
+            onRequestAccess: widget.onBankRequestAccess,
+          );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -6008,14 +6307,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           children: [
             AfButton(
               key: const ValueKey('bank_mode_import_btn'),
-              selected: !_showBankHistory,
-              onPressed: () => setState(() => _showBankHistory = false),
+              selected: !_showBankHistory && !_showBankProposals && !_showBankPosting,
+              onPressed: () => setState(() {
+                _showBankHistory = false;
+                _showBankProposals = false;
+                _showBankPosting = false;
+              }),
               child: const Text('Импорт'),
             ),
             AfButton(
               key: const ValueKey('bank_mode_history_btn'),
-              selected: _showBankHistory,
+              selected: _showBankHistory && !_showBankProposals && !_showBankPosting,
               onPressed: () => setState(() {
+                _showBankProposals = false;
+                _showBankPosting = false;
                 _showBankHistory = true;
                 if (_bankHistoryController.items.isEmpty && !_bankHistoryController.loading) {
                   unawaited(
@@ -6030,10 +6335,37 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               }),
               child: const Text('История'),
             ),
+            AfButton(
+              key: const ValueKey('bank_mode_proposals_btn'),
+              selected: _showBankProposals && !_showBankPosting,
+              onPressed: () => setState(() {
+                _showBankPosting = false;
+                _showBankProposals = true;
+                _syncBulkDecisionContext();
+              }),
+              child: const Text('Предложения'),
+            ),
+            AfButton(
+              key: const ValueKey('bank_mode_posting_btn'),
+              selected: _showBankPosting,
+              onPressed: () => setState(() {
+                _showBankProposals = false;
+                _showBankPosting = true;
+                _syncBatchPostingContext();
+              }),
+              child: const Text('Ожидают подтверждения'),
+            ),
           ],
         ),
         const SizedBox(height: 8),
-        if (_showBankHistory) historyWidget else importWidget,
+        if (_showBankPosting)
+          postingWidget
+        else if (_showBankProposals)
+          proposalsWidget
+        else if (_showBankHistory)
+          historyWidget
+        else
+          importWidget,
       ],
     );
   }
