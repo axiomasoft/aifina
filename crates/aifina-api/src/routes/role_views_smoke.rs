@@ -295,11 +295,178 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
     assert_eq!(st_revoked, 403);
 
     // 2. L34a (Z200): chief_accountant reads assets/explain-balance separating confirmed vs pending.
-    let mut chief_session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
-    let chief_actor = chief_session.actor_id.to_string();
-    chief_session.visible_direction_ids = "*".to_owned();
+    // First, verify direction isolation and basis redaction (L34A-B1, L34A-B2).
+    // 2a. Role lacking assets.card.read (warehouse_marketplace) -> 403 on assets/explain-balance.
+    let mut wh_only = treasury::persona_session(&f, PersonaId::WarehouseMarketplace)?;
+    let wh_only_actor = wh_only.actor_id.to_string();
+    wh_only.visible_direction_ids = "*".to_owned();
+    grant_role(&f, &wh_only_actor, PersonaId::WarehouseMarketplace, now)?;
+    f.state.register_bearer_session("operator", wh_only);
+    let (st_no_assets, no_assets_bytes) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_b}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_no_assets, 403);
+    let no_assets_text = String::from_utf8_lossy(&no_assets_bytes);
+    assert!(no_assets_text.contains("aifina.auth.permission_denied"));
+    assert!(!no_assets_text.contains("unknown active persona"));
+    f.state.authz.with_lock(|s| {
+        s.registry.revoke_user_role(
+            &f.org,
+            &wh_only_actor,
+            PersonaId::WarehouseMarketplace.builtin_role_key(),
+        );
+        Ok(())
+    })?;
+
+    // 2b. Role with assets.card.read but lacking inventory.stock.read -> 403 on live HTTP.
+    let no_stock_actor = PrefixedUlid::generate("usr")?;
+    f.state.authz.with_lock(|s| {
+        let cloned = s.registry.clone_role(
+            PersonaId::ChiefAccountant.builtin_role_key(),
+            &f.org,
+            "chief_no_stock",
+            "Chief without stock read",
+        )?;
+        let filtered: Vec<_> = cloned
+            .abilities
+            .into_iter()
+            .filter(|a| a.ability_key != "inventory.stock.read")
+            .collect();
+        s.registry
+            .update_custom_role_abilities(&cloned.id, &f.org, filtered, |_| Ok(()))?;
+        s.registry.grant_role_to_user(
+            UserRoleAssignment {
+                id: "asn_chief_no_stock".to_owned(),
+                org_id: f.org.clone(),
+                user_id: no_stock_actor.to_string(),
+                role_id: cloned.id.clone(),
+                valid_from_secs: now - 60,
+                valid_to_secs: None,
+                granted_by: no_stock_actor.to_string(),
+                grant_reason: "role_views_smoke".to_owned(),
+            },
+            |_| Ok(()),
+        )?;
+        Ok(())
+    })?;
+    let mut no_stock_session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    no_stock_session.actor_id = aifina_core::ActorId::parse(no_stock_actor.as_str())?;
+    no_stock_session.visible_direction_ids = "*".to_owned();
+    f.state
+        .register_bearer_session("operator", no_stock_session);
+    let (st_no_stock, no_stock_bytes) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_b}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_no_stock, 403);
+    let no_stock_text = String::from_utf8_lossy(&no_stock_bytes);
+    assert!(no_stock_text.contains("aifina.auth.permission_denied"));
+    assert!(!no_stock_text.contains("unknown active persona"));
+
+    // 2c. Role lacking doc.primary.read -> HTTP 200 with canReadSourceBasis=false and redacted basisId.
+    let no_basis_actor = PrefixedUlid::generate("usr")?;
+    f.state.authz.with_lock(|s| {
+        let cloned = s.registry.clone_role(
+            PersonaId::ChiefAccountant.builtin_role_key(),
+            &f.org,
+            "chief_no_basis",
+            "Chief without doc.primary.read",
+        )?;
+        let filtered: Vec<_> = cloned
+            .abilities
+            .into_iter()
+            .filter(|a| a.ability_key != "doc.primary.read")
+            .collect();
+        s.registry
+            .update_custom_role_abilities(&cloned.id, &f.org, filtered, |_| Ok(()))?;
+        s.registry.grant_role_to_user(
+            UserRoleAssignment {
+                id: "asn_chief_no_basis".to_owned(),
+                org_id: f.org.clone(),
+                user_id: no_basis_actor.to_string(),
+                role_id: cloned.id.clone(),
+                valid_from_secs: now - 60,
+                valid_to_secs: None,
+                granted_by: no_basis_actor.to_string(),
+                grant_reason: "role_views_smoke".to_owned(),
+            },
+            |_| Ok(()),
+        )?;
+        Ok(())
+    })?;
+    let mut no_basis_session = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    no_basis_session.actor_id = aifina_core::ActorId::parse(no_basis_actor.as_str())?;
+    no_basis_session.visible_direction_ids = "*".to_owned();
+    f.state
+        .register_bearer_session("operator", no_basis_session);
+    let (st_no_basis, nb_bytes) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_b}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_no_basis, 200, "{}", String::from_utf8_lossy(&nb_bytes));
+    let nb: Value = serde_json::from_slice(&nb_bytes)?;
+    assert_eq!(nb["canReadSourceBasis"], false);
+    assert_eq!(nb["pendingOutflows"].as_array().ok_or("pending")?.len(), 1);
+    assert_eq!(nb["pendingOutflows"][0]["basisId"], "");
+
+    // 2d. Chief scoped strictly to dir_A (empty warehouseId): dir_B short position MUST NOT leak.
+    let mut chief_a = treasury::persona_session(&f, PersonaId::ChiefAccountant)?;
+    let chief_actor = chief_a.actor_id.to_string();
+    chief_a.visible_direction_ids = dir_a.to_owned();
     grant_role(&f, &chief_actor, PersonaId::ChiefAccountant, now)?;
+    f.state.register_bearer_session("operator", chief_a.clone());
+    let (st_exp_a, exp_a_bytes) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_a}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_exp_a, 200, "{}", String::from_utf8_lossy(&exp_a_bytes));
+    let exp_a: Value = serde_json::from_slice(&exp_a_bytes)?;
+    assert_eq!(
+        exp_a["pendingOutflows"].as_array().ok_or("pending")?.len(),
+        0,
+        "dir_B pendingOutflow leaked into dir_A scope: {exp_a}"
+    );
+    let (st_exp_b_denied, _) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_b}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_exp_b_denied, 403);
+
+    // 2e. Chief with wildcard scope: directionId=dir_A still excludes dir_B pendingOutflow;
+    // directionId=dir_B returns lot_b (1000000) separated from pendingOutflow with basisId.
+    let mut chief_session = chief_a;
+    chief_session.visible_direction_ids = "*".to_owned();
     f.state.register_bearer_session("operator", chief_session);
+    let (st_exp_wa, exp_wa_bytes) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_a}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_exp_wa, 200, "{}", String::from_utf8_lossy(&exp_wa_bytes));
+    let exp_wa: Value = serde_json::from_slice(&exp_wa_bytes)?;
+    assert_eq!(
+        exp_wa["pendingOutflows"].as_array().ok_or("pending")?.len(),
+        0,
+        "dir_B pendingOutflow leaked into directionId=dir_A filter: {exp_wa}"
+    );
 
     let (st_exp, exp_bytes) = call(
         &f.app,
@@ -310,11 +477,40 @@ async fn warehouse_stock_z216_and_assets_explain_z200_http() -> Result<(), Error
     .await?;
     assert_eq!(st_exp, 200, "{}", String::from_utf8_lossy(&exp_bytes));
     let exp: Value = serde_json::from_slice(&exp_bytes)?;
+    assert_eq!(exp["canReadSourceBasis"], true);
     assert_eq!(exp["confirmedPositions"][0]["lotId"], lot_b);
     assert_eq!(exp["confirmedPositions"][0]["qtyMicro"], "1000000");
     assert_eq!(exp["pendingOutflows"].as_array().ok_or("pending")?.len(), 1);
     assert_eq!(exp["pendingOutflows"][0]["confirmed"], false);
     assert_eq!(exp["pendingOutflows"][0]["status"], "PENDING_UNCONFIRMED");
+    assert!(
+        exp["pendingOutflows"][0]["basisId"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("doc_")),
+        "expected non-empty doc basisId when doc.primary.read granted: {exp}"
+    );
+
+    // 2f. Revoke chief_accountant assignment and replay old link -> 403 without data leakage.
+    f.state.authz.with_lock(|s| {
+        s.registry.revoke_user_role(
+            &f.org,
+            &chief_actor,
+            PersonaId::ChiefAccountant.builtin_role_key(),
+        );
+        Ok(())
+    })?;
+    let (st_chief_revoked, rev_bytes) = call(
+        &f.app,
+        &format!("/api/v1/assets/explain-balance?directionId={dir_b}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_chief_revoked, 403);
+    let rev_text = String::from_utf8_lossy(&rev_bytes);
+    assert!(rev_text.contains("aifina.auth.permission_denied"));
+    assert!(!rev_text.contains(lot_b));
+    assert!(!rev_text.contains("shr_01J00000000000000000000001"));
 
     // Zero writes occurred: still exactly 6 inv_stock_movement rows (2 receipts + 3 issues + 1 short).
     let tx = f.host.begin_immediate_write().await?;

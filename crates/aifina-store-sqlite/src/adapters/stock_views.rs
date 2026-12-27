@@ -211,19 +211,24 @@ pub(super) async fn balances(
 
 async fn load_pending_outflows(
     tx: &mut impl TaxStorePort,
-    org: &str,
+    ctx: &TenantCtx,
     warehouse_id: &str,
     item_variant_id: &str,
+    req_dir: Option<&str>,
+    can_read_basis: bool,
 ) -> Result<Vec<Value>, ProblemDetails> {
-    let sql = "SELECT id, basis_id, currency, \
-               CAST(open_qty_micro AS TEXT) AS open_qty_micro, \
-               CAST(open_provisional_minor AS TEXT) AS open_provisional_minor, \
-               sale_economic_date, status \
-               FROM inv_short_position \
-               WHERE org_id = $1 AND status = 'OPEN' \
-                 AND ($2 = '' OR warehouse_id = $2) \
-                 AND ($3 = '' OR item_variant_id = $3) \
-               ORDER BY id ASC";
+    let org = ctx.org_id.as_str();
+    let sql = "SELECT p.id, p.basis_id, p.currency, \
+               CAST(p.open_qty_micro AS TEXT) AS open_qty_micro, \
+               CAST(p.open_provisional_minor AS TEXT) AS open_provisional_minor, \
+               p.sale_economic_date, p.status, \
+               COALESCE(d.direction_id, '') AS direction_id \
+               FROM inv_short_position p \
+               LEFT JOIN doc_header d ON d.org_id = p.org_id AND d.id = p.basis_id \
+               WHERE p.org_id = $1 AND p.status = 'OPEN' \
+                 AND ($2 = '' OR p.warehouse_id = $2) \
+                 AND ($3 = '' OR p.item_variant_id = $3) \
+               ORDER BY p.id ASC";
     let rows = tx
         .rows(
             sql,
@@ -232,12 +237,27 @@ async fn load_pending_outflows(
         .await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
+        let row_dir = text(&r, "direction_id");
+        let row_dir_opt = (!row_dir.is_empty()).then_some(row_dir);
+        if !dir_allowed(ctx, row_dir_opt) {
+            continue;
+        }
+        if let Some(d) = req_dir
+            && row_dir != d
+        {
+            continue;
+        }
         let qty = parse_i64(&r, "open_qty_micro")?;
         let prov = parse_i64(&r, "open_provisional_minor")?;
         let currency = text(&r, "currency").to_owned();
+        let basis_id = if can_read_basis {
+            text(&r, "basis_id")
+        } else {
+            ""
+        };
         out.push(json!({
             "id": text(&r, "id"),
-            "basisId": text(&r, "basis_id"),
+            "basisId": basis_id,
             "qtyMicro": qty.to_string(),
             "provisionalAmount": money_json(prov, &currency),
             "economicDate": text(&r, "sale_economic_date"),
@@ -379,7 +399,8 @@ pub(super) async fn lot_moves(
         }));
     }
 
-    let pending = load_pending_outflows(tx, org, &lot_wh, &lot_variant).await?;
+    let pending =
+        load_pending_outflows(tx, ctx, &lot_wh, &lot_variant, req_dir, can_read_basis).await?;
     let complete = !has_more;
     let returned_cursor = if has_more { next_cursor } else { None };
     Ok(QueryPage {
@@ -413,8 +434,13 @@ pub(super) async fn assets_explain(
 ) -> Result<QueryPage, ProblemDetails> {
     let bal_page = balances(tx, ctx, filters).await?;
     let org = ctx.org_id.as_str();
+    let req_dir = opt_str(filters, "directionId");
     let req_wh = opt_str(filters, "warehouseId").unwrap_or("");
     let req_asset = opt_str(filters, "assetId");
+    let can_read_basis = filters
+        .get("canReadSourceBasis")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let asset = if let Some(asset_id) = req_asset {
         tx.rows(
             "SELECT id, asset_class, currency_code, disposed_on FROM fa_asset WHERE org_id = $1 AND id = $2 LIMIT 1",
@@ -433,9 +459,10 @@ pub(super) async fn assets_explain(
     } else {
         None
     };
-    let pending = load_pending_outflows(tx, org, req_wh, "").await?;
+    let pending = load_pending_outflows(tx, ctx, req_wh, "", req_dir, can_read_basis).await?;
     let mut data = bal_page.data;
     if let Some(obj) = data.as_object_mut() {
+        obj.insert("canReadSourceBasis".into(), json!(can_read_basis));
         obj.insert("asset".into(), asset.unwrap_or(Value::Null));
         obj.insert(
             "confirmedPositions".into(),
