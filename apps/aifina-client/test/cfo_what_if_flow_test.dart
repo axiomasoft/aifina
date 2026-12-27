@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/shell/cfo_what_if_controller.dart';
+import 'package:aifina_client/src/shell/cfo_what_if_view.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -272,6 +273,12 @@ void main() {
     expect(find.textContaining('+2000000 коп.'), findsWidgets);
     expect(find.textContaining('Записей в журнал: 0'), findsWidgets);
     expect(find.textContaining('Записей в резервы: 0'), findsWidgets);
+
+    // System back closes the scenario result panel without leaving the section.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_scenario_result_scn_1')), findsNothing);
+    expect(find.byKey(const ValueKey('cfo_what_if_view')), findsOneWidget);
   });
 
   test('base lost closes comparison, stale org discarded, and p8 revocation wipes fields', () async {
@@ -355,5 +362,341 @@ void main() {
     expect(controller.boundOrgId, _orgB);
     controller.clearOnRevocation();
     expect(controller.status, CfoWhatIfStatus.forbidden);
+  });
+
+  testWidgets('empty state opens and closes base selector panel only when canReadMgmt is true', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final source = _FakeWhatIfSource(
+      onList: ({required orgId, cursor}) async => CfoWhatIfListResponse(
+        orgId: orgId,
+        canReadMgmt: true,
+        canModel: true,
+        complete: true,
+        permissionsVersion: 'p7',
+        plans: const <CfoWhatIfBasePlan>[],
+      ),
+      onCalc: ({
+        required orgId,
+        required basePlanId,
+        required baseVersionLabel,
+        required deltaExpenseMinor,
+        required attemptKey,
+      }) async => throw Exception('unused'),
+      onReread: ({required orgId, required attemptKey, basePlanId = ''}) async => null,
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _cfoShell(_orgA));
+      }
+      return (statusCode: 200, body: _cfoPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        cfoWhatIfSource: source,
+        initialSection: 'what_if',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('cfo_what_if_empty')), findsOneWidget);
+    final selectBtn = tester.widget<AfButton>(
+      find.byKey(const ValueKey('cfo_what_if_select_base_btn')),
+    );
+    expect(selectBtn.onPressed, isNotNull);
+
+    await tester.tap(find.byKey(const ValueKey('cfo_what_if_select_base_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_what_if_base_selector_panel')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('cfo_what_if_base_selector_close_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_what_if_base_selector_panel')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('cfo_what_if_select_base_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_what_if_base_selector_panel')), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_what_if_base_selector_panel')), findsNothing);
+
+    final deniedController = CfoWhatIfController()
+      ..status = CfoWhatIfStatus.empty
+      ..canReadMgmt = false;
+    final deltaCtrl = TextEditingController();
+    final focusNode = FocusNode();
+    addTearDown(deltaCtrl.dispose);
+    addTearDown(focusNode.dispose);
+
+    await tester.pumpWidget(
+      AfTheme(
+        data: const AfThemeData(),
+        child: WidgetsApp(
+          color: const Color(0xFFFFFFFF),
+          pageRouteBuilder: <T>(settings, builder) => PageRouteBuilder<T>(
+            settings: settings,
+            pageBuilder: (context, _, _) => builder(context),
+          ),
+          home: Directionality(
+            textDirection: TextDirection.ltr,
+            child: CfoWhatIfView(
+              controller: deniedController,
+              deltaController: deltaCtrl,
+              makeScenarioFocus: focusNode,
+              onDeltaChanged: (_) {},
+              onReload: () {},
+              onLoadMore: () {},
+              onOpenBaseSelector: () {},
+              onSelectBasePlan: (_) {},
+              onCalculateVariant: () {},
+              onRereadPending: () {},
+              onClosePanel: () {},
+              onOpenHelp: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final disabledBtn = tester.widget<AfButton>(
+      find.byKey(const ValueKey('cfo_what_if_select_base_btn')),
+    );
+    expect(disabledBtn.onPressed, isNull);
+  });
+
+  testWidgets('incomplete snapshot banner and basisAllowed false block calculation', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final source = _FakeWhatIfSource(
+      onList: ({required orgId, cursor}) async => CfoWhatIfListResponse(
+        orgId: orgId,
+        canReadMgmt: true,
+        canModel: true,
+        complete: false,
+        nextCursor: 'cur_2',
+        permissionsVersion: 'p7',
+        plans: const <CfoWhatIfBasePlan>[
+          CfoWhatIfBasePlan(
+            planId: 'plan_denied',
+            orgId: _orgA,
+            versionLabel: 'v1',
+            period: '2026-12',
+            baseExpenseMinor: '10000000',
+            basisAllowed: false,
+          ),
+        ],
+      ),
+      onCalc: ({
+        required orgId,
+        required basePlanId,
+        required baseVersionLabel,
+        required deltaExpenseMinor,
+        required attemptKey,
+      }) async => const CfoWhatIfScenarioResult(
+        orgId: _orgA,
+        scenarioId: 'scn_denied',
+        basePlanId: 'plan_denied',
+        baseVersionLabel: 'v1',
+        baseExpenseMinor: '10000000',
+        deltaExpenseMinor: '2000000',
+        variantExpenseMinor: '12000000',
+        attemptKey: 'k',
+        basisAllowed: false,
+      ),
+      onReread: ({required orgId, required attemptKey, basePlanId = ''}) async => null,
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _cfoShell(_orgA));
+      }
+      return (statusCode: 200, body: _cfoPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        cfoWhatIfSource: source,
+        initialSection: 'what_if',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('cfo_what_if_incomplete_banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cfo_what_if_delta_field')), findsNothing);
+    expect(find.textContaining('основание скрыто'), findsOneWidget);
+    expect(
+      tester.widget<AfButton>(find.byKey(const ValueKey('cfo_make_scenario_btn'))).onPressed,
+      isNull,
+    );
+
+    // Also verify calculateVariant handles basisAllowed: false returned from source.
+    final ctrl = CfoWhatIfController();
+    final calcSource = _FakeWhatIfSource(
+      onList: ({required orgId, cursor}) async => CfoWhatIfListResponse(
+        orgId: orgId,
+        canReadMgmt: true,
+        canModel: true,
+        complete: true,
+        permissionsVersion: 'p7',
+        plans: const <CfoWhatIfBasePlan>[
+          CfoWhatIfBasePlan(
+            planId: 'plan_v1',
+            orgId: _orgA,
+            versionLabel: 'v1',
+            period: '2026-12',
+            baseExpenseMinor: '10000000',
+          ),
+        ],
+      ),
+      onCalc: ({
+        required orgId,
+        required basePlanId,
+        required baseVersionLabel,
+        required deltaExpenseMinor,
+        required attemptKey,
+      }) async => const CfoWhatIfScenarioResult(
+        orgId: _orgA,
+        scenarioId: 'scn_denied',
+        basePlanId: 'plan_v1',
+        baseVersionLabel: 'v1',
+        baseExpenseMinor: '10000000',
+        deltaExpenseMinor: '2000000',
+        variantExpenseMinor: '12000000',
+        attemptKey: 'k',
+        basisAllowed: false,
+      ),
+      onReread: ({required orgId, required attemptKey, basePlanId = ''}) async => null,
+    );
+    await ctrl.loadPlans(calcSource, orgId: _orgA, permissionsVersion: 'p7', onChanged: () {});
+    await ctrl.calculateVariant(calcSource, orgId: _orgA, permissionsVersion: 'p7', onChanged: () {});
+    expect(ctrl.calcStatus, CfoWhatIfCalcStatus.basisDenied);
+    expect(ctrl.calcMessage, kCfoWhatIfBasisDeniedMsg);
+    expect(ctrl.activeScenario, isNull);
+  });
+
+  testWidgets('revoking only what_if in rail blocks old link and clears route', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final navSections = <String>['treasury', 'bdds', 'consolidation', 'mgmt_pnl', 'what_if'];
+    var listCalls = 0;
+
+    final source = _FakeWhatIfSource(
+      onList: ({required orgId, cursor}) async {
+        listCalls++;
+        return CfoWhatIfListResponse(
+          orgId: orgId,
+          canReadMgmt: true,
+          canModel: true,
+          complete: true,
+          permissionsVersion: 'p7',
+          plans: const <CfoWhatIfBasePlan>[
+            CfoWhatIfBasePlan(
+              planId: 'plan_v1',
+              orgId: _orgA,
+              versionLabel: 'v1',
+              period: '2026-12',
+              baseExpenseMinor: '10000000',
+            ),
+          ],
+        );
+      },
+      onCalc: ({
+        required orgId,
+        required basePlanId,
+        required baseVersionLabel,
+        required deltaExpenseMinor,
+        required attemptKey,
+      }) async => throw Exception('unused'),
+      onReread: ({required orgId, required attemptKey, basePlanId = ''}) async => null,
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _cfoShell(_orgA, navSections: navSections));
+      }
+      return (statusCode: 200, body: _cfoPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        cfoWhatIfSource: source,
+        initialSection: 'what_if',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_base_plan_plan_v1')), findsOneWidget);
+    expect(listCalls, 1);
+
+    // Disable only what_if while keeping neighboring sections (bdds is rail.first).
+    navSections
+      ..clear()
+      ..addAll(<String>['bdds', 'treasury', 'consolidation', 'mgmt_pnl']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('cfo_what_if_view')), findsNothing);
+    expect(find.byKey(const ValueKey('cfo_base_plan_plan_v1')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_what_if')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_mgmt_pnl')), findsOneWidget);
+    expect(listCalls, 1);
+
+    // Cold start with old initialSection='what_if' stays blocked.
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        key: const ValueKey('what_if_revoked_shell'),
+        api: transport,
+        orgId: _orgA,
+        cfoWhatIfSource: source,
+        initialSection: 'what_if',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_what_if_view')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_what_if')), findsNothing);
+    expect(listCalls, 1);
   });
 }

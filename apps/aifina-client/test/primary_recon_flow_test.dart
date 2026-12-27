@@ -282,4 +282,285 @@ void main() {
     controller.clearOnRevocation();
     expect(controller.status, PrimaryReconStatus.forbidden);
   });
+
+  testWidgets('basisAllowed false hides basisRef and keeps total unconfirmed', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const secretRef = 'СЕКРЕТНОЕ_ОСНОВАНИЕ_R_Z207';
+    final source = _FakeReconSource(
+      ({required orgId, required period, counterpartyFilter = '', cursor}) async =>
+          PrimaryReconResponse(
+            orgId: orgId,
+            period: period,
+            contractId: 'cnt_rent',
+            contractDebtMinor: '18000000',
+            canReadParty: true,
+            canReadPrimaryDoc: true,
+            canReadBankStatement: true,
+            complete: true,
+            permissionsVersion: 'p7',
+            lines: <PrimaryReconLine>[
+              PrimaryReconLine(
+                lineId: 'pay_denied',
+                orgId: orgId,
+                contractId: 'cnt_rent',
+                counterpartyLabel: 'Арендодатель',
+                label: 'Платёж R',
+                kind: 'payment',
+                amountMinor: '7000000',
+                basisConfirmed: true,
+                basisAllowed: false,
+                basisRef: secretRef,
+              ),
+            ],
+          ),
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _primaryShell(_orgA));
+      }
+      return (statusCode: 200, body: _primaryPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        primaryReconSource: source,
+        initialSection: 'recon',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('итог не подтверждён'), findsOneWidget);
+    expect(find.textContaining(kPrimaryReconBasisDeniedMsg), findsOneWidget);
+    expect(find.textContaining(secretRef), findsNothing);
+
+    // Open line detail and close via system back.
+    await tester.tap(find.byKey(const ValueKey('primary_recon_open_pay_denied')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('primary_recon_detail_pay_denied')), findsOneWidget);
+    expect(find.textContaining(secretRef), findsNothing);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('primary_recon_detail_pay_denied')), findsNothing);
+    expect(find.byKey(const ValueKey('primary_recon_view')), findsOneWidget);
+  });
+
+  testWidgets('empty state enables filter button by permissions and system back closes filter panel', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final source = _FakeReconSource(
+      ({required orgId, required period, counterpartyFilter = '', cursor}) async =>
+          PrimaryReconResponse(
+            orgId: orgId,
+            period: period,
+            contractId: '',
+            contractDebtMinor: '0',
+            canReadParty: true,
+            canReadPrimaryDoc: true,
+            canReadBankStatement: true,
+            complete: true,
+            permissionsVersion: 'p7',
+            lines: const <PrimaryReconLine>[],
+          ),
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _primaryShell(_orgA));
+      }
+      return (statusCode: 200, body: _primaryPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        primaryReconSource: source,
+        initialSection: 'recon',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('primary_recon_empty')), findsOneWidget);
+    final enabledBtn = tester.widget<AfButton>(
+      find.byKey(const ValueKey('primary_recon_filter_btn')),
+    );
+    expect(enabledBtn.onPressed, isNotNull);
+
+    await tester.tap(find.byKey(const ValueKey('primary_recon_filter_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('primary_recon_filter_panel')), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('primary_recon_filter_panel')), findsNothing);
+    expect(find.byKey(const ValueKey('primary_recon_view')), findsOneWidget);
+
+    final deniedController = PrimaryReconController()
+      ..status = PrimaryReconStatus.empty
+      ..canReadParty = true
+      ..canReadPrimaryDoc = true
+      ..canReadBankStatement = false;
+    final periodCtrl = TextEditingController();
+    final cpCtrl = TextEditingController();
+    addTearDown(periodCtrl.dispose);
+    addTearDown(cpCtrl.dispose);
+
+    await tester.pumpWidget(
+      AfTheme(
+        data: const AfThemeData(),
+        child: WidgetsApp(
+          color: const Color(0xFFFFFFFF),
+          pageRouteBuilder: <T>(settings, builder) => PageRouteBuilder<T>(
+            settings: settings,
+            pageBuilder: (context, _, _) => builder(context),
+          ),
+          home: Directionality(
+            textDirection: TextDirection.ltr,
+            child: PrimaryReconView(
+              controller: deniedController,
+              periodController: periodCtrl,
+              counterpartyController: cpCtrl,
+              onPeriodChanged: (_) {},
+              onCounterpartyChanged: (_) {},
+              onCompare: () {},
+              onLoadMore: () {},
+              onOpenFilter: () {},
+              onOpenLine: (_) {},
+              onClosePanel: () {},
+              onOpenHelp: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final disabledBtn = tester.widget<AfButton>(
+      find.byKey(const ValueKey('primary_recon_filter_btn')),
+    );
+    expect(disabledBtn.onPressed, isNull);
+  });
+
+  testWidgets('revoking only recon in rail blocks old link and clears route', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final navSections = <String>['primary_docs', 'bank_statements', 'parties', 'recon'];
+    var compareCalls = 0;
+
+    final source = _FakeReconSource(
+      ({required orgId, required period, counterpartyFilter = '', cursor}) async {
+        compareCalls++;
+        return PrimaryReconResponse(
+          orgId: orgId,
+          period: period,
+          contractId: 'cnt_rent',
+          contractDebtMinor: '18000000',
+          canReadParty: true,
+          canReadPrimaryDoc: true,
+          canReadBankStatement: true,
+          complete: true,
+          permissionsVersion: 'p7',
+          lines: <PrimaryReconLine>[
+            PrimaryReconLine(
+              lineId: 'pay_live',
+              orgId: orgId,
+              contractId: 'cnt_rent',
+              counterpartyLabel: 'Арендодатель',
+              label: 'Платёж R',
+              kind: 'payment',
+              amountMinor: '7000000',
+              basisConfirmed: true,
+              basisRef: 'req_rent',
+            ),
+          ],
+        );
+      },
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _primaryShell(_orgA, navSections: navSections));
+      }
+      return (statusCode: 200, body: _primaryPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        primaryReconSource: source,
+        initialSection: 'recon',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('primary_recon_row_pay_live')), findsOneWidget);
+    expect(compareCalls, 1);
+
+    // Disable only recon while keeping neighboring sections (bank_statements is rail.first).
+    navSections
+      ..clear()
+      ..addAll(<String>['bank_statements', 'primary_docs', 'parties']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('primary_recon_view')), findsNothing);
+    expect(find.byKey(const ValueKey('primary_recon_row_pay_live')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_recon')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_parties')), findsOneWidget);
+    expect(compareCalls, 1);
+
+    // Cold start with old initialSection='recon' stays blocked.
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        key: const ValueKey('recon_revoked_shell'),
+        api: transport,
+        orgId: _orgA,
+        primaryReconSource: source,
+        initialSection: 'recon',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('primary_recon_view')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_recon')), findsNothing);
+    expect(compareCalls, 1);
+  });
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/shell/cfo_mgmt_pnl_controller.dart';
+import 'package:aifina_client/src/shell/cfo_mgmt_pnl_view.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -342,5 +343,286 @@ void main() {
 
     controller.clearOnRevocation();
     expect(controller.status, CfoMgmtPnlStatus.forbidden);
+  });
+
+  testWidgets('basisAllowed false hides secret basis summary in article detail', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const secretBasis = 'СЕКРЕТНЫЙ_АКТ_Z193_ДОКУМЕНТ';
+    final source = _FakePnlSource(
+      onList: ({required orgId, required period, directionId = '', cursor}) async =>
+          CfoMgmtPnlResponse(
+            orgId: orgId,
+            period: '2026-12',
+            canReadMgmt: true,
+            restrictedScope: true,
+            allowedDirectionIds: const <String>[_dirA],
+            complete: true,
+            permissionsVersion: 'p7',
+            items: const <CfoMgmtPnlArticleRow>[
+              CfoMgmtPnlArticleRow(
+                articleId: 'art_denied_basis',
+                orgId: _orgA,
+                period: '2026-12',
+                directionId: _dirA,
+                directionLabel: 'Направление А',
+                title: 'Логистика А',
+                amountRubMinor: '3000000',
+                shareBps: '1000',
+                basisAllowed: false,
+                basisSummary: secretBasis,
+              ),
+            ],
+          ),
+      onOpen: ({required orgId, required period, required directionId, required articleId}) async =>
+          const CfoMgmtPnlArticleRow(
+            articleId: 'art_denied_basis',
+            orgId: _orgA,
+            period: '2026-12',
+            directionId: _dirA,
+            directionLabel: 'Направление А',
+            title: 'Логистика А',
+            amountRubMinor: '3000000',
+            shareBps: '1000',
+            basisAllowed: false,
+            basisSummary: secretBasis,
+          ),
+      onExport: ({required orgId, required exportRef}) async {},
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _cfoShell(_orgA));
+      }
+      return (statusCode: 200, body: _cfoPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        cfoMgmtPnlSource: source,
+        initialSection: 'mgmt_pnl',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('cfo_open_article_art_denied_basis')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('cfo_pnl_detail_art_denied_basis')), findsOneWidget);
+    expect(find.textContaining(kCfoMgmtPnlBasisDeniedMsg), findsWidgets);
+    expect(find.textContaining(secretBasis), findsNothing);
+  });
+
+  testWidgets('empty state enables change-period button only when canReadMgmt is true', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final source = _FakePnlSource(
+      onList: ({required orgId, required period, directionId = '', cursor}) async =>
+          CfoMgmtPnlResponse(
+            orgId: orgId,
+            period: '2026-12',
+            canReadMgmt: true,
+            restrictedScope: true,
+            allowedDirectionIds: const <String>[_dirA],
+            complete: true,
+            permissionsVersion: 'p7',
+            items: const <CfoMgmtPnlArticleRow>[],
+          ),
+      onOpen: ({required orgId, required period, required directionId, required articleId}) async =>
+          throw Exception('unused'),
+      onExport: ({required orgId, required exportRef}) async {},
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _cfoShell(_orgA));
+      }
+      return (statusCode: 200, body: _cfoPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        cfoMgmtPnlSource: source,
+        initialSection: 'mgmt_pnl',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('cfo_mgmt_pnl_empty')), findsOneWidget);
+    final enabledBtn = tester.widget<AfButton>(
+      find.byKey(const ValueKey('cfo_mgmt_pnl_change_period_btn')),
+    );
+    expect(enabledBtn.onPressed, isNotNull);
+
+    await tester.tap(find.byKey(const ValueKey('cfo_mgmt_pnl_change_period_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_mgmt_pnl_period_panel')), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_mgmt_pnl_period_panel')), findsNothing);
+
+    final deniedController = CfoMgmtPnlController()
+      ..status = CfoMgmtPnlStatus.empty
+      ..canReadMgmt = false;
+    final periodCtrl = TextEditingController();
+    addTearDown(periodCtrl.dispose);
+
+    await tester.pumpWidget(
+      AfTheme(
+        data: const AfThemeData(),
+        child: WidgetsApp(
+          color: const Color(0xFFFFFFFF),
+          pageRouteBuilder: <T>(settings, builder) => PageRouteBuilder<T>(
+            settings: settings,
+            pageBuilder: (context, _, _) => builder(context),
+          ),
+          home: Directionality(
+            textDirection: TextDirection.ltr,
+            child: CfoMgmtPnlView(
+              controller: deniedController,
+              periodController: periodCtrl,
+              rowFocusFor: (_) => FocusNode(),
+              onPeriodChanged: (_) {},
+              onReload: () {},
+              onLoadMore: () {},
+              onOpenPeriodPanel: () {},
+              onOpenArticle: (_) {},
+              onClosePanel: () {},
+              onResetFilter: () {},
+              onOpenHelp: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final disabledBtn = tester.widget<AfButton>(
+      find.byKey(const ValueKey('cfo_mgmt_pnl_change_period_btn')),
+    );
+    expect(disabledBtn.onPressed, isNull);
+  });
+
+  testWidgets('revoking only mgmt_pnl in rail blocks old link and clears route', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final navSections = <String>['treasury', 'bdds', 'consolidation', 'mgmt_pnl', 'what_if'];
+    var listCalls = 0;
+
+    final source = _FakePnlSource(
+      onList: ({required orgId, required period, directionId = '', cursor}) async {
+        listCalls++;
+        return CfoMgmtPnlResponse(
+          orgId: orgId,
+          period: '2026-12',
+          canReadMgmt: true,
+          restrictedScope: true,
+          allowedDirectionIds: const <String>[_dirA],
+          complete: true,
+          permissionsVersion: 'p7',
+          items: const <CfoMgmtPnlArticleRow>[
+            CfoMgmtPnlArticleRow(
+              articleId: 'art_live',
+              orgId: _orgA,
+              period: '2026-12',
+              directionId: _dirA,
+              directionLabel: 'Направление А',
+              title: 'Логистика А',
+              amountRubMinor: '3000000',
+              shareBps: '1000',
+            ),
+          ],
+        );
+      },
+      onOpen: ({required orgId, required period, required directionId, required articleId}) async =>
+          throw Exception('unused'),
+      onExport: ({required orgId, required exportRef}) async {},
+    );
+
+    final transport = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _cfoShell(_orgA, navSections: navSections));
+      }
+      return (statusCode: 200, body: _cfoPage(_orgA));
+    });
+
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        api: transport,
+        orgId: _orgA,
+        cfoMgmtPnlSource: source,
+        initialSection: 'mgmt_pnl',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_pnl_row_art_live')), findsOneWidget);
+    expect(listCalls, 1);
+
+    // Disable only mgmt_pnl while keeping neighboring sections (bdds is rail.first).
+    navSections
+      ..clear()
+      ..addAll(<String>['bdds', 'treasury', 'consolidation', 'what_if']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('cfo_mgmt_pnl_view')), findsNothing);
+    expect(find.byKey(const ValueKey('cfo_pnl_row_art_live')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_mgmt_pnl')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_what_if')), findsOneWidget);
+    expect(listCalls, 1);
+
+    // Cold start with old initialSection='mgmt_pnl' stays blocked.
+    await tester.pumpWidget(
+      AfDualPersonaShell(
+        key: const ValueKey('mgmt_pnl_revoked_shell'),
+        api: transport,
+        orgId: _orgA,
+        cfoMgmtPnlSource: source,
+        initialSection: 'mgmt_pnl',
+        account: const Text('Account Card'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cfo_mgmt_pnl_view')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_mgmt_pnl')), findsNothing);
+    expect(listCalls, 1);
   });
 }

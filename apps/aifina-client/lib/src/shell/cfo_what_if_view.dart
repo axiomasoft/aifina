@@ -111,6 +111,57 @@ final class CfoWhatIfView extends StatelessWidget {
                 ],
               ),
             ),
+          if (controller.showBaseSelector && status != CfoWhatIfStatus.forbidden)
+            AfCard(
+              key: const ValueKey('cfo_what_if_base_selector_panel'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 6,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text('Выбор базового плана', softWrap: true),
+                      ),
+                      AfButton(
+                        key: const ValueKey('cfo_what_if_base_selector_close_btn'),
+                        onPressed: onClosePanel,
+                        child: const Text('Закрыть'),
+                      ),
+                    ],
+                  ),
+                  if (controller.plans.isEmpty)
+                    const Text(
+                      'Доступных версий базового плана пока нет. Обновите список после публикации плана.',
+                      softWrap: true,
+                    )
+                  else
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final p in controller.plans)
+                          AfButton(
+                            key: ValueKey('cfo_what_if_selector_plan_${p.planId}'),
+                            primary: p.planId == controller.selectedPlanId,
+                            onPressed: () => onSelectBasePlan(p.planId),
+                            child: Text(
+                              p.basisAllowed
+                                  ? '${p.versionLabel} (${p.period}) · ${p.baseExpenseMinor} коп.'
+                                  : '${p.versionLabel} — основание скрыто',
+                              softWrap: true,
+                            ),
+                          ),
+                      ],
+                    ),
+                  AfButton(
+                    key: const ValueKey('cfo_what_if_selector_reload_btn'),
+                    onPressed: onReload,
+                    child: const Text('Обновить список планов'),
+                  ),
+                ],
+              ),
+            ),
           if (status != CfoWhatIfStatus.forbidden && controller.plans.isNotEmpty)
             Wrap(
               spacing: 6,

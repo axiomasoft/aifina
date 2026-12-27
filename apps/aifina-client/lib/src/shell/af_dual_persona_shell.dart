@@ -5255,27 +5255,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadPaymentHandoff();
         } else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null) {
           _bindAndLoadBudgetPlanFact();
-        } else if (active == 'cfo' && section == 'mgmt_pnl') {
-          if (!rail.contains('mgmt_pnl')) {
-            section = '';
-            _cfoMgmtPnlController.clearOnRevocation(code: 'aifina.auth.permission_denied');
-          } else {
-            _loadCfoMgmtPnl();
-          }
-        } else if (active == 'cfo' && section == 'what_if') {
-          if (!rail.contains('what_if')) {
-            section = '';
-            _cfoWhatIfController.clearOnRevocation(code: 'aifina.auth.permission_denied');
-          } else {
-            _loadCfoWhatIf();
-          }
-        } else if (active == 'primary_accountant' && section == 'recon') {
-          if (!rail.contains('recon')) {
-            section = '';
-            _primaryReconController.clearOnRevocation(code: 'aifina.auth.permission_denied');
-          } else {
-            _loadPrimaryRecon();
-          }
         } else if (section == 'consolidation' && _effectiveHoldingSource != null) {
           _syncHoldingContext();
         } else if (_isEdoHistorySection(section) && _effectiveEdoHistorySource != null) {
@@ -5318,6 +5297,30 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         } else if (_isTaxReturnSection(section) &&
             _effectiveTaxReturnExportSource != null) {
           _loadTaxReturnSnapshots();
+        }
+        // Check route-level revocations regardless of the normalized current section
+        // (rail.first may shadow the revoked route inside the if/else chain above).
+        if (active == 'cfo') {
+          if (!rail.contains('mgmt_pnl')) {
+            if (section == 'mgmt_pnl') section = '';
+            _cfoMgmtPnlController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else if (section == 'mgmt_pnl') {
+            _loadCfoMgmtPnl();
+          }
+          if (!rail.contains('what_if')) {
+            if (section == 'what_if') section = '';
+            _cfoWhatIfController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else if (section == 'what_if') {
+            _loadCfoWhatIf();
+          }
+        }
+        if (active == 'primary_accountant') {
+          if (!rail.contains('recon')) {
+            if (section == 'recon') section = '';
+            _primaryReconController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else if (section == 'recon') {
+            _loadPrimaryRecon();
+          }
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
