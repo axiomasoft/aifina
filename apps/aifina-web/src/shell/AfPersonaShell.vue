@@ -93,6 +93,26 @@ import {
   safeOpaqueRef,
 } from './accessGuard';
 import {
+  OFFLINE_HELP_VERSION,
+  resolveOfflineHelp,
+  type OfflineHelpResolution,
+  type OfflineHelpState,
+} from './offlineHelpCatalog';
+import {
+  SupportCodeRecoveryController,
+  buildSanitizedSupportReport,
+  formatSupportClipboardText,
+} from './supportCodeRecovery';
+import {
+  SAVED_TARGET_DENIED_MSG,
+  SavedTargetController,
+  resolveDraftTargetViaScreen,
+  type SavedTargetKind,
+  type SavedTargetRef,
+  type SavedTargetScope,
+} from './savedTargetResolver';
+import SavedTargetsBar from './SavedTargetsBar.vue';
+import {
   GlobalPalettePanel,
   SEARCH_SCHEMA_V1,
   canonicalDirectionScope,
@@ -646,6 +666,137 @@ function resetGlobalPalette(clearQuery=true){
   paletteFocusTargetKey.value='';
   paletteScope.value=null;
   if(clearQuery)paletteQuery.value='';
+}
+const savedTargetsCtrl=new SavedTargetController();
+const savedTargetsRev=ref(0);
+function bumpSavedTargets(){
+  savedTargetsRev.value=savedTargetsCtrl.revision;
+}
+function currentSavedTargetScope():SavedTargetScope {
+  return {
+    actorId:page.value?.actorId??chief.value?.actorId??'',
+    orgId:activeOrg.value,
+    role:active.value?.role??'',
+    permissionsVersion:activePermissionsVersion.value,
+  };
+}
+const savedFavorites=computed<readonly SavedTargetRef[]>(()=>{
+  void savedTargetsRev.value;
+  return savedTargetsCtrl.currentFavorites;
+});
+const savedRecents=computed<readonly SavedTargetRef[]>(()=>{
+  void savedTargetsRev.value;
+  return savedTargetsCtrl.currentRecents;
+});
+const savedTargetsStatus=computed(()=>{
+  void savedTargetsRev.value;
+  return savedTargetsCtrl.status;
+});
+const savedTargetsNotice=computed(()=>{
+  void savedTargetsRev.value;
+  return savedTargetsCtrl.notice;
+});
+const savedTargetsSupportRef=computed(()=>{
+  void savedTargetsRev.value;
+  return savedTargetsCtrl.supportRef;
+});
+const isCurrentDocFavorite=computed(()=>{
+  void savedTargetsRev.value;
+  return Boolean(lastDraft.value && savedTargetsCtrl.isFavorite(lastDraft.value));
+});
+function savedTargetLabel(item:SavedTargetRef):string {
+  void savedTargetsRev.value;
+  return savedTargetsCtrl.safeDisplayLabel(item);
+}
+function toggleCurrentFavorite(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!active.value||!lastDraft.value)return;
+  savedTargetsCtrl.syncScope(currentSavedTargetScope(),false);
+  if(savedTargetsCtrl.isFavorite(lastDraft.value)){
+    savedTargetsCtrl.removeFavorite(lastDraft.value);
+  } else {
+    const matched=page.value?.drafts?.find(d=>d.id===lastDraft.value);
+    if(!matched)return;
+    savedTargetsCtrl.addFavorite({
+      targetId:matched.id,
+      routeKey:active.value.screenKey,
+      ...(matched.number?{docNumber:matched.number}:{}),
+      version:matched.revision,
+    });
+    savedTargetsCtrl.markVerifiedFromLivePage({
+      targetId:matched.id,
+      routeKey:active.value.screenKey,
+      ...(matched.number?{number:matched.number}:{}),
+      version:matched.revision,
+    });
+  }
+  bumpSavedTargets();
+}
+function removeSavedFavorite(targetId:string){
+  savedTargetsCtrl.removeFavorite(targetId);
+  bumpSavedTargets();
+}
+async function openSavedTarget(item:SavedTargetRef,via:SavedTargetKind){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!page.value||!active.value)return;
+  if(!savedTargetsCtrl.requestLeaveWithGuard(hasUnsavedRoleEdits())){
+    bumpSavedTargets();
+    return;
+  }
+  const scope=currentSavedTargetScope();
+  savedTargetsCtrl.syncScope(scope,false);
+  const res=await savedTargetsCtrl.openTarget(
+    item.targetId,
+    item.routeKey||active.value.screenKey,
+    via,
+    async params=>resolveDraftTargetViaScreen(
+      props.api,
+      params.routeKey||active!.value!.screenKey,
+      params.scope,
+      params.targetId,
+      params.signal,
+    ),
+    {refScope:item.scope,...(session.value?.signal?{outerSignal:session.value.signal}:{})},
+  );
+  bumpSavedTargets();
+  if(!res||!res.page){
+    lastDraft.value='';
+    bookmarkOrg.value='';
+    writeQueueRoute({docId:''},'replace');
+    return;
+  }
+  if(!matchesExpectedOrg(scope.orgId,res.page,scope.role,activePermissionsVersion.value)){
+    savedTargetsCtrl.clearResolved(false);
+    bumpSavedTargets();
+    rejectOrgMismatch();
+    return;
+  }
+  const matched=res.page.drafts?.find(d=>d.id===res.targetId);
+  if(!matched){
+    savedTargetsCtrl.clearResolved(false);
+    savedTargetsCtrl.status='denied';
+    savedTargetsCtrl.notice=SAVED_TARGET_DENIED_MSG;
+    bumpSavedTargets();
+    return;
+  }
+  lastDraft.value=res.targetId;
+  bookmarkOrg.value=scope.orgId;
+  missingRequestedDoc.value=false;
+  routeNotice.value='';
+  writeQueueRoute({docId:res.targetId},'push');
+  page.value=res.page;
+  if(scope.role==='chief_accountant')chief.value=res.page;
+  savedTargetsCtrl.recordRecent({
+    targetId:matched.id,
+    routeKey:res.routeKey,
+    ...(matched.number?{docNumber:matched.number}:{}),
+    version:matched.revision,
+  });
+  savedTargetsCtrl.markVerifiedFromLivePage({
+    targetId:matched.id,
+    routeKey:res.routeKey,
+    ...(matched.number?{number:matched.number}:{}),
+    version:matched.revision,
+  });
+  bumpSavedTargets();
 }
 const paletteOpen=ref(false);
 const paletteQuery=ref('');
@@ -2777,8 +2928,12 @@ function lockProtectedView(
   protectedViewLocked.value=true;
   resumeVerificationPending.value=Boolean(opts.awaitResume);
   if(opts.preserveReceipt===false){
+    savedTargetsCtrl.clearResolved(true);
+    bumpSavedTargets();
     reset(true);
   } else {
+    savedTargetsCtrl.clearResolved(false);
+    bumpSavedTargets();
     resetGlobalPalette(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
@@ -3053,6 +3208,84 @@ const railCollapsed=ref(false),menuOpen=ref(false);
 const menuVisible=computed(()=>wide.value?!railCollapsed.value:menuOpen.value);
 const errorSupportRef=ref(''),errorIsAuth=ref(false),snapshotOffline=ref(false);
 const helpOpen=ref(false),reconcilingLastAction=ref(false);
+const supportCtrl=new SupportCodeRecoveryController();
+const supportRev=ref(0);
+const helpContextState=computed<OfflineHelpState>(()=>{
+  if(errorIsAuth.value)return 'forbidden';
+  if(lastAction.value?.status==='uncertain' || currentSaveAttempt.value?.status==='uncertain')return 'unknown_outcome';
+  if(!page.value || !active.value)return 'pre_menu';
+  if(active.value.role==='owner' && (ownerActiveKey.value==='cash' || section.value==='statements' || section.value==='bank_statements')){
+    return 'empty';
+  }
+  if(page.value.queueEmptyConfirmed || (Array.isArray(page.value.drafts) && page.value.drafts.length===0 && !page.value.nextCursor)){
+    return 'empty';
+  }
+  if(active.value.role==='chief_accountant' && entry.value){
+    return 'ready';
+  }
+  return 'generic';
+});
+const contextualHelp=computed<OfflineHelpResolution>(()=>{
+  const state=helpContextState.value;
+  const screenId=state==='pre_menu'
+    ? 'app.launch_gate'
+    : (state==='ready' && active.value?.role==='chief_accountant' ? 'studio.journal' : (active.value?.screenKey??'*'));
+  const role=state==='pre_menu'?'*':(active.value?.role??'*');
+  return resolveOfflineHelp({
+    screenId,
+    role,
+    state,
+    confirmedFailure:Boolean(error.value && !errorIsAuth.value && state==='field_error'),
+  });
+});
+const supportDraft=computed(()=>{
+  const phase=!page.value || !active.value
+    ? 'pre_menu'
+    : (lastAction.value?.status==='uncertain' ? 'post_submit_unknown' : 'workspace');
+  const errorClass=errorIsAuth.value
+    ? 'auth_denied'
+    : (lastAction.value?.status==='uncertain' ? 'unknown_outcome' : (error.value ? 'request_failed' : 'none'));
+  return buildSanitizedSupportReport({
+    code:errorSupportRef.value||lastAction.value?.supportRef||'unavailable',
+    phase,
+    version:`help-v${OFFLINE_HELP_VERSION}`,
+    errorClass,
+  });
+});
+const supportClipboardPreview=computed(()=>formatSupportClipboardText(supportDraft.value));
+const supportCopyNotice=computed(()=>{
+  void supportRev.value;
+  return supportCtrl.notice;
+});
+async function copySupportCode(){
+  supportCtrl.prepareReport({
+    code:supportDraft.value.code,
+    phase:supportDraft.value.phase,
+    version:supportDraft.value.version,
+    errorClass:supportDraft.value.errorClass,
+  });
+  await supportCtrl.copyPreparedReport(async text=>{
+    if(typeof navigator!=='undefined' && navigator.clipboard?.writeText){
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    throw new Error('clipboard_unavailable');
+  });
+  supportRev.value=supportCtrl.revision;
+}
+function runHelpCommand(){
+  const cmd=contextualHelp.value.command;
+  if(!cmd || !cmd.readOnly || errorIsAuth.value || protectedViewLocked.value || mismatch.value)return;
+  if(cmd.actionId==='correction.preview' && entry.value){
+    helpOpen.value=false;
+    open('reverse');
+    return;
+  }
+  if(cmd.actionId==='view.refresh'){
+    helpOpen.value=false;
+    reload.value++;
+  }
+}
 const lastActionsByScope=ref<Record<string,LastActionState>>({});
 const currentActionScopeKey=computed(()=>`${activeOrg.value||'default'}::${active.value?.role||attemptedRole.value||'default'}`);
 const lastAction=computed<LastActionState|null>({
@@ -7406,6 +7639,8 @@ function reset(clearOrgState=false) {
   panelInitiator.value=null;
   activePeriod.value=activeFreshness.value=activeDay.value='';
   if(clearOrgState){
+    savedTargetsCtrl.clearResolved(true);
+    bumpSavedTargets();
     resetGlobalPalette(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
@@ -7462,6 +7697,23 @@ function bookmarkDoc(id:string){
   if(id){
     missingRequestedDoc.value=false;
     routeNotice.value='';
+    const matched=page.value?.drafts?.find(d=>d.id===id);
+    if(matched && active.value && !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value){
+      savedTargetsCtrl.syncScope(currentSavedTargetScope(),false);
+      savedTargetsCtrl.recordRecent({
+        targetId:matched.id,
+        routeKey:active.value.screenKey,
+        ...(matched.number?{docNumber:matched.number}:{}),
+        version:matched.revision,
+      });
+      savedTargetsCtrl.markVerifiedFromLivePage({
+        targetId:matched.id,
+        routeKey:active.value.screenKey,
+        ...(matched.number?{number:matched.number}:{}),
+        version:matched.revision,
+      });
+      bumpSavedTargets();
+    }
   }
   if(routeNotice.value)return;
   writeQueueRoute({docId:id});
@@ -7585,6 +7837,10 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
       missingDocOnLoad=true;
       lastDraft.value='';
+      savedTargetsCtrl.clearResolved(false);
+      savedTargetsCtrl.status='denied';
+      savedTargetsCtrl.notice=SAVED_TARGET_DENIED_MSG;
+      bumpSavedTargets();
       // Positional `after='=docId'` slices `d.id >= docId` and cannot confirm global queue emptiness.
       const baseResult=await props.api.screen(d.screenKey,'',signal);
       if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
@@ -7643,6 +7899,24 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       activeDay.value=detailRoute.day;
     }
     page.value=result;
+    savedTargetsCtrl.syncScope({
+      actorId:result.actorId??'',
+      orgId:expectedOrg,
+      role:d.role,
+      permissionsVersion:activePermissionsVersion.value,
+    },true);
+    if(requestedDoc && !missingDocOnLoad){
+      const matchedReq=result.drafts?.find(item=>item.id===requestedDoc);
+      if(matchedReq){
+        savedTargetsCtrl.markVerifiedFromLivePage({
+          targetId:matchedReq.id,
+          routeKey:d.screenKey,
+          ...(matchedReq.number?{number:matchedReq.number}:{}),
+          version:matchedReq.revision,
+        });
+      }
+    }
+    bumpSavedTargets();
     if(d.role==='owner'){
       pruneOwnerHistory(ownerAllowedKeys.value);
     }
@@ -8227,6 +8501,8 @@ watch(()=>props.orgTitle,title=>{
 function onScopeChanged(event:Event){
   const detail=(event as CustomEvent<{orgId?:string}>).detail;
   if(detail?.orgId && activeOrg.value && detail.orgId===activeOrg.value)return;
+  savedTargetsCtrl.clearResolved(true);
+  bumpSavedTargets();
   selectController?.abort();
   selectController=null;
   session.value?.abort();
@@ -9835,6 +10111,23 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       <p v-if="errorSupportRef" data-af-help-support-ref>Код обращения: {{errorSupportRef}}</p>
       <p v-if="lastAction && !mismatch && !errorIsAuth" data-af-help-last-action>{{lastActionSummary}}</p>
       <button v-if="canReconcileLastAction" type="button" :disabled="reconcilingLastAction" data-af-help-reconcile @click="reconcileLastAction">Сверить квитанцию</button>
+      <article class="af-contextual-help" :data-af-contextual-help="contextualHelp.entryId">
+        <h3>{{contextualHelp.title}}</h3>
+        <p data-af-help-purpose>Цель: {{contextualHelp.purpose}}</p>
+        <p data-af-help-consequence>Последствия: {{contextualHelp.consequence}}</p>
+        <p v-if="contextualHelp.requiredRight" data-af-help-right>Право: {{contextualHelp.requiredRight}}</p>
+        <p data-af-help-text>{{contextualHelp.text}}</p>
+        <p v-if="contextualHelp.missingRouteReason" data-af-help-missing-route>{{contextualHelp.missingRouteReason}}</p>
+        <p v-if="contextualHelp.contact" data-af-help-contact>{{contextualHelp.contact.label}}</p>
+        <button v-if="contextualHelp.command && !errorIsAuth && !protectedViewLocked && !mismatch"
+          type="button" data-af-help-command @click="runHelpCommand">{{contextualHelp.command.label}}</button>
+      </article>
+      <section class="af-support-code-panel" data-af-support-code-panel aria-label="Код обращения">
+        <h3>Код обращения (предпросмотр до копирования)</h3>
+        <pre data-af-support-preview>{{supportClipboardPreview}}</pre>
+        <button type="button" data-af-support-copy @click="void copySupportCode()">Скопировать код обращения</button>
+        <p v-if="supportCopyNotice" role="status" data-af-support-copy-status>{{supportCopyNotice}}</p>
+      </section>
       <ul data-af-help-list>
         <li v-for="(line, idx) in LOCAL_HELP_LINES" :key="idx">{{line}}</li>
       </ul>
@@ -9876,6 +10169,22 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         {{wide && !railCollapsed ? 'Свернуть меню' : 'Меню'}}
       </button>
     </div>
+    <SavedTargetsBar
+      v-if="page && !mismatch && !protectedViewLocked && (active?.role==='chief_accountant' || savedFavorites.length || savedRecents.length || savedTargetsNotice)"
+      :current-doc-id="active?.role==='chief_accountant'?lastDraft:''"
+      :is-current-favorite="isCurrentDocFavorite"
+      :favorites="savedFavorites"
+      :recents="savedRecents"
+      :status="savedTargetsStatus"
+      :notice="savedTargetsNotice"
+      :support-ref="savedTargetsSupportRef"
+      :display-label="savedTargetLabel"
+      :on-toggle-favorite="toggleCurrentFavorite"
+      :on-remove-favorite="removeSavedFavorite"
+      :on-open-target="(item,via)=>void openSavedTarget(item,via)"
+      :on-back-to-list="backToQueue"
+      :on-open-help="toggleHelp"
+    />
     <GlobalPalettePanel
       v-if="page && !mismatch && !protectedViewLocked && paletteOpen"
       :query="paletteQuery"
