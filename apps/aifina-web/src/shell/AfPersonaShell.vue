@@ -335,8 +335,11 @@ import {httpEdoHistoryTransport} from '../edo/edoHistoryHttp';
 import {AfBulkDecisionPanel} from '../bank/AfBulkDecisionPanel';
 import {
   createBulkDecisionController,
+  readBulkDecisionRoute,
+  writeBulkDecisionRoute,
   type BulkDecisionScope,
   type BulkDecisionTransportPort,
+  type BulkRowProposal,
 } from '../bank/bulkDecision';
 import {httpBulkDecisionTransport} from '../bank/bulkDecisionHttp';
 import {AfBatchPostingPanel} from '../bank/AfBatchPostingPanel';
@@ -2762,6 +2765,8 @@ function lockProtectedView(
     ukepCtrl.expireSession();
     batchPostingCtrl.expireSession();
     batchPostingOpen.value=false;
+    bulkDecisionCtrl.switchScope({...buildBulkDecisionScope(),sessionExpired:true,canRead:false,canAccept:false,canEnqueue:false});
+    bulkDecisionOpen.value=false;
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -4211,6 +4216,55 @@ const bulkDecisionCtrl=createBulkDecisionController({
   initialScope:buildBulkDecisionScope(),
   ...(props.clock?{clockMs:props.clock}:{}),
 });
+function resolveBulkPeriod():{start:string;end:string} {
+  const raw=(activePeriod.value||'').trim();
+  if(/^\d{4}-\d{2}-\d{2}$/.test(raw)) return {start:raw,end:raw};
+  if(/^\d{4}-\d{2}$/.test(raw)){
+    const [yStr,mStr]=raw.split('-');
+    const y=Number.parseInt(yStr??'2026',10);
+    const m=Number.parseInt(mStr??'12',10);
+    const lastDay=new Date(Date.UTC(y,m,0)).getUTCDate();
+    return {start:`${raw}-01`,end:`${raw}-${String(lastDay).padStart(2,'0')}`};
+  }
+  return {start:'2026-12-01',end:'2026-12-31'};
+}
+async function loadBulkDecisionSnapshot():Promise<void> {
+  bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
+  const nextScope=bulkDecisionCtrl.scope.value;
+  if(!nextScope.canAccept||nextScope.sessionExpired) return;
+  const list=bankImport.accounts.value;
+  const selId=bankImport.selectedAccountId.value;
+  const chosen=selId ? list.find(a=>a.accountId===selId||a.connectionId===selId) : list[0];
+  if(!chosen){
+    bulkDecisionCtrl.errorCode.value='aifina.bank.account_required';
+    bulkDecisionCtrl.errorMessage.value=selId
+      ? `Счёт ${selId} больше не доступен. Выберите счёт вручную перед построением снимка.`
+      : 'Выберите счёт в разделе «Выписки» перед построением снимка предложений.';
+    return;
+  }
+  const period=resolveBulkPeriod();
+  const proposals=props.bulkDecisionProposals ?? bulkDecisionCtrl.currentProposals.value;
+  const ts=props.clock?props.clock():Date.now();
+  await bulkDecisionCtrl.createSnapshot({
+    connectionId:chosen.connectionId,
+    accountId:chosen.accountId,
+    periodStart:period.start,
+    periodEnd:period.end,
+    criterion:'unambiguous_expense',
+    intentKey:`rev_${chosen.accountId}_${period.start}_${ts}`.slice(0,96),
+    proposals,
+  });
+}
+function toggleBulkDecisionPanel():void {
+  const opening=!bulkDecisionOpen.value;
+  bulkDecisionOpen.value=opening;
+  if(opening){
+    bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
+    if(!bulkDecisionCtrl.snapshot.value && buildBulkDecisionScope().canAccept){
+      void loadBulkDecisionSnapshot();
+    }
+  }
+}
 function buildEdoHistoryScope(overrideOrgId?:string):EdoHistoryScope {
   const role=active.value?.role??'';
   const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
@@ -7200,6 +7254,8 @@ function reset(clearOrgState=false) {
     ukepCtrl.switchScope({...buildUkepScope(''),canRead:false,canSign:false});
     batchPostingCtrl.switchScope({...buildBatchPostingScope(''),canRead:false,canPost:false});
     batchPostingOpen.value=false;
+    bulkDecisionCtrl.switchScope({...buildBulkDecisionScope(''),canRead:false,canAccept:false,canEnqueue:false});
+    bulkDecisionOpen.value=false;
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -7581,8 +7637,18 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value='edo';
         void ukepCtrl.restoreFromRoute();
       }
+        section.value='edo';
+      }
     }
     if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
+      const bulkRoute=readBulkDecisionRoute(typeof window==='undefined'?'':window.location.search);
+      bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
+      if(bulkRoute.acceptIntentKey||bulkRoute.reviewIntentKey){
+        section.value=d.navSections?.includes('statements')?'statements':(d.navSections?.includes('bank_statements')?'bank_statements':'approvals');
+        bulkDecisionOpen.value=true;
+        if(bulkRoute.focusKey) bulkDecisionCtrl.setFocusReturnKey(bulkRoute.focusKey);
+        void bulkDecisionCtrl.restoreFromRoute();
+      }
       const bpRoute=readBatchPostingRoute(typeof window==='undefined'?'':window.location.search);
       batchPostingCtrl.switchScope(buildBatchPostingScope());
       if(bpRoute.intentKey){
@@ -9031,6 +9097,12 @@ function navigate(name:string) {
     batchPostingOpen.value=false;
     writeBatchPostingRoute({intentKey:'',groupId:'',focusKey:''},'replace');
   }
+  if(name!=='approvals' && name!=='statements' && name!=='bank_statements' && bulkDecisionOpen.value){
+    bulkDecisionOpen.value=false;
+    if(bulkDecisionCtrl.pendingAttempt.value?.state!=='unknown_outcome'){
+      writeBulkDecisionRoute({reviewIntentKey:'',acceptIntentKey:'',focusKey:''},'replace');
+    }
+  }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
     const target=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(name)+'"]') ?? contentEl.value;
@@ -9824,14 +9896,15 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             v-if="buildBulkDecisionScope().canRead"
             type="button"
             data-af-bulk-open-btn
-            @click="bulkDecisionOpen=!bulkDecisionOpen"
+            @click="toggleBulkDecisionPanel()"
           >
             {{bulkDecisionOpen ? 'Скрыть предложения' : 'Предложения (массовое решение)'}}
           </button>
           <AfBulkDecisionPanel
             v-if="bulkDecisionOpen"
             :controller="bulkDecisionCtrl"
-            :on-open-queue="()=>{bulkDecisionOpen=false;batchPostingOpen=true;}"
+            :on-load-snapshot="loadBulkDecisionSnapshot"
+            :on-open-queue="()=>{if(active?.navSections?.includes('approvals')){section='approvals';bulkDecisionOpen=false;batchPostingOpen=true;}}"
           />
         </template>
         <AfPaymentOrderHandoffPanel
@@ -9889,7 +9962,8 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <AfBulkDecisionPanel
           v-else-if="page && bulkDecisionActive"
           :controller="bulkDecisionCtrl"
-          :on-open-queue="()=>{bulkDecisionOpen=false;batchPostingOpen=true;}"
+          :on-load-snapshot="loadBulkDecisionSnapshot"
+          :on-open-queue="()=>{if(active?.navSections?.includes('approvals')){section='approvals';bulkDecisionOpen=false;batchPostingOpen=true;}}"
         />
         <AfBatchPostingPanel
           v-else-if="page && batchPostingActive"

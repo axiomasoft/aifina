@@ -304,6 +304,62 @@ export interface BulkDecisionControllerOptions {
   readonly clockMs?: () => number;
 }
 
+export interface BulkDecisionRouteState {
+  readonly section: string;
+  readonly reviewIntentKey: string;
+  readonly acceptIntentKey: string;
+  readonly focusKey: string;
+}
+
+const BULK_SAFE_TOKEN_RE = /^[A-Za-z0-9._:-]{1,96}$/;
+
+function sanitizeBulkToken(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  return BULK_SAFE_TOKEN_RE.test(trimmed) ? trimmed : '';
+}
+
+/** Reads direct-link query parameters for B56b safely (no PII/amounts in URL). */
+export function readBulkDecisionRoute(search?: string): BulkDecisionRouteState {
+  const rawSearch = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const params = new URLSearchParams(rawSearch);
+  return {
+    section: sanitizeBulkToken(params.get('section')),
+    reviewIntentKey: sanitizeBulkToken(params.get('bulkReviewKey')),
+    acceptIntentKey: sanitizeBulkToken(params.get('bulkAcceptKey')),
+    focusKey: sanitizeBulkToken(params.get('bulkFocus')),
+  };
+}
+
+/** Writes direct-link query parameters while preserving unrelated params. */
+export function writeBulkDecisionRoute(
+  next: Partial<BulkDecisionRouteState>,
+  mode: 'replace' | 'push' = 'replace',
+): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  const map: readonly [keyof BulkDecisionRouteState, string][] = [
+    ['section', 'section'],
+    ['reviewIntentKey', 'bulkReviewKey'],
+    ['acceptIntentKey', 'bulkAcceptKey'],
+    ['focusKey', 'bulkFocus'],
+  ];
+  let changed = false;
+  for (const [k, param] of map) {
+    if (!(k in next)) continue;
+    const clean = sanitizeBulkToken(next[k]);
+    const prev = url.searchParams.get(param) ?? '';
+    if (clean !== prev) {
+      if (clean) url.searchParams.set(param, clean);
+      else url.searchParams.delete(param);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const target = `${url.pathname}${url.search}${url.hash}`;
+  if (mode === 'push') window.history.pushState({ afBulkKey: next.acceptIntentKey ?? '' }, '', target);
+  else window.history.replaceState(window.history.state, '', target);
+}
+
 export interface BulkDecisionController {
   readonly scope: Ref<BulkDecisionScope>;
   readonly status: Ref<BulkDecisionViewStatus>;
@@ -347,6 +403,7 @@ export interface BulkDecisionController {
     readonly acceptIntentKeys?: readonly string[] | undefined;
     readonly selectedTxIds?: readonly string[] | undefined;
   }): Promise<BulkQueueHandoffResult | null>;
+  restoreFromRoute(search?: string): Promise<boolean>;
   returnToIndividualRows(): void;
   dispose(): void;
 }
@@ -453,6 +510,7 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
         scrubData();
         clearError();
         noticeMessage.value = '';
+        writeBulkDecisionRoute({ reviewIntentKey: '', acceptIntentKey: '', focusKey: '' }, 'replace');
         status.value = next.canRead && !next.sessionExpired ? 'idle' : 'forbidden';
       } else if (sessionLost) {
         // Keep pendingAttempt for same org so focus/recovery returns cleanly after re-auth.
@@ -540,6 +598,7 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
       selectedTxIds.value = new Set(snap.candidates.map((c) => c.txId));
       requiresFreshConfirm.value = false;
       pendingAttempt.value = null;
+      writeBulkDecisionRoute({ reviewIntentKey: snap.intentKey }, 'replace');
       status.value = 'ready';
       return snap;
     } catch (err) {
@@ -621,7 +680,7 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
       errorMessage.value = 'Не выбрана ни одна строка для подтверждения.';
       return null;
     }
-    const focusKey = input.focusKey ?? focusReturnKey.value ?? chosen[0] ?? '';
+    const focusKey = input.focusKey || focusReturnKey.value || chosen[0] || '';
     focusReturnKey.value = focusKey;
     pendingAttempt.value = {
       kind: 'accept',
@@ -634,6 +693,14 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
       state: 'pending',
       recordedAtMs: clockMs(),
     };
+    writeBulkDecisionRoute(
+      {
+        reviewIntentKey: snap.intentKey,
+        acceptIntentKey: input.intentKey,
+        focusKey,
+      },
+      'replace',
+    );
     clearError();
     noticeMessage.value = '';
     const req = beginRequest();
@@ -662,6 +729,14 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
       }
       acceptRecord.value = rec;
       pendingAttempt.value = null;
+      writeBulkDecisionRoute(
+        {
+          reviewIntentKey: snap.intentKey,
+          acceptIntentKey: rec.intentKey,
+          focusKey,
+        },
+        'replace',
+      );
       if (rec.stoppedReason) {
         noticeMessage.value = `Принятие остановлено (${rec.stoppedReason}). Принятые строки сохранены: ${rec.acceptedCount}; не начато: ${rec.notStartedCount}.`;
       } else {
@@ -707,6 +782,13 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
       }
       acceptRecord.value = rec;
       pendingAttempt.value = null;
+      writeBulkDecisionRoute(
+        {
+          acceptIntentKey: rec.intentKey,
+          ...(focusReturnKey.value ? { focusKey: focusReturnKey.value } : {}),
+        },
+        'replace',
+      );
       noticeMessage.value = `Восстановлено решение ${rec.intentKey}: принято ${rec.acceptedCount}, ждут просмотра ${rec.staleCount}, не начато ${rec.notStartedCount}.`;
       status.value = 'ready';
       return rec;
@@ -787,6 +869,24 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
     }
   }
 
+  async function restoreFromRoute(search?: string): Promise<boolean> {
+    const route = readBulkDecisionRoute(search);
+    if (route.focusKey) {
+      focusReturnKey.value = route.focusKey;
+    }
+    const targetKey =
+      route.acceptIntentKey ||
+      (pendingAttempt.value?.orgId === scope.value.orgId && pendingAttempt.value?.kind === 'accept'
+        ? pendingAttempt.value.intentKey
+        : '');
+    if (!targetKey) return false;
+    const rec = await recoverAcceptance(targetKey);
+    if (rec && route.focusKey) {
+      focusReturnKey.value = route.focusKey;
+    }
+    return rec !== null;
+  }
+
   function returnToIndividualRows(): void {
     rollbackMode.value = true;
     requiresFreshConfirm.value = false;
@@ -824,6 +924,7 @@ export function createBulkDecisionController(opts: BulkDecisionControllerOptions
     acceptSelected,
     recoverAcceptance,
     enqueueAccepted,
+    restoreFromRoute,
     returnToIndividualRows,
     dispose,
   };

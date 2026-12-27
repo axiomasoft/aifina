@@ -20,6 +20,10 @@ export const AfBulkDecisionPanel = defineComponent({
       type: Function as PropType<(queueIntentKey: string) => void>,
       default: undefined,
     },
+    onLoadSnapshot: {
+      type: Function as PropType<() => void | Promise<void>>,
+      default: undefined,
+    },
   },
   setup(props) {
     const totals = computed(() => {
@@ -94,6 +98,30 @@ export const AfBulkDecisionPanel = defineComponent({
                   onClick={() => void ctrl.recoverAcceptance(pending.intentKey)}
                 >
                   Восстановить из истории ({pending.intentKey})
+                </button>
+              )}
+            </div>
+          )}
+
+          {st !== 'forbidden' && !snap && (
+            <div data-af-bulk-empty>
+              <p>Снимок предложений ещё не построен.</p>
+              {props.onLoadSnapshot && ctrl.scope.value.canAccept && (
+                <button
+                  type="button"
+                  data-af-bulk-load-btn
+                  onClick={() => void props.onLoadSnapshot?.()}
+                >
+                  Загрузить предложения
+                </button>
+              )}
+              {pending && pending.kind === 'accept' && !ctrl.errorMessage.value && (
+                <button
+                  type="button"
+                  data-af-bulk-recover-pending
+                  onClick={() => void ctrl.recoverAcceptance(pending.intentKey)}
+                >
+                  Восстановить попытку ({pending.intentKey})
                 </button>
               )}
             </div>
@@ -209,6 +237,13 @@ export const AfBulkDecisionPanel = defineComponent({
                 Принято: {acc.acceptedCount} · На повторный просмотр: {acc.staleCount} · Не начато:{' '}
                 {acc.notStartedCount}
               </p>
+              {ctrl.queueHandoff.value && (
+                <p data-af-bulk-queue-handoff>
+                  Очередь {ctrl.queueHandoff.value.intentKey}: черновиков{' '}
+                  {ctrl.queueHandoff.value.linkedCount} · исключений открыто{' '}
+                  {ctrl.queueHandoff.value.exceptionCount}
+                </p>
+              )}
               {ctrl.scope.value.canEnqueue && acc.acceptedCount > 0 && (
                 <button
                   type="button"

@@ -43,7 +43,7 @@ function readString(obj: Record<string, unknown>, ...keys: readonly string[]): s
   return '';
 }
 
-function readInt(obj: Record<string, unknown>, ...keys: readonly string[]): number {
+function readOptionalInt(obj: Record<string, unknown>, ...keys: readonly string[]): number | null {
   for (const key of keys) {
     const val = obj[key];
     if (typeof val === 'number' && Number.isFinite(val)) return Math.trunc(val);
@@ -52,7 +52,11 @@ function readInt(obj: Record<string, unknown>, ...keys: readonly string[]): numb
       if (Number.isFinite(parsed)) return parsed;
     }
   }
-  return 0;
+  return null;
+}
+
+function readInt(obj: Record<string, unknown>, ...keys: readonly string[]): number {
+  return readOptionalInt(obj, ...keys) ?? 0;
 }
 
 function readNullableInt(obj: Record<string, unknown>, key: string): number | null {
@@ -248,11 +252,17 @@ function parseAcceptRecord(raw: unknown): SelectionAcceptRecord {
 function parseQueueHandoff(raw: unknown, fallbackKey: string): BulkQueueHandoffResult {
   const rec = unwrapData(raw);
   const items = Array.isArray(rec['items']) ? rec['items'] : [];
+  const openExclusions = Array.isArray(rec['openExclusions']) ? rec['openExclusions'] : null;
   const exceptions = Array.isArray(rec['exceptions']) ? rec['exceptions'] : [];
+  const parsedLinked = readOptionalInt(rec, 'linkedCount');
+  const exceptionCount =
+    openExclusions !== null
+      ? openExclusions.length
+      : (readOptionalInt(rec, 'exceptionCount') ?? exceptions.length);
   return {
     intentKey: readString(rec, 'intentKey') || fallbackKey,
-    linkedCount: readInt(rec, 'linkedCount') || items.length,
-    exceptionCount: readInt(rec, 'exceptionCount') || exceptions.length,
+    linkedCount: parsedLinked !== null ? parsedLinked : items.length,
+    exceptionCount,
     postingEnabled: rec['postingEnabled'] !== false,
   };
 }

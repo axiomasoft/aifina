@@ -403,4 +403,136 @@ describe('B56b bulk decision review, acceptance, and queue handoff (Z144, Z145, 
       http.readAcceptStatus({ orgId: snap.orgId, intentKey: 'sel_missing' }),
     ).rejects.toMatchObject({ status: 403, code: 'aifina.auth.permission_revoked' });
   });
+
+  it('Z145 HTTP contract: parseQueueHandoff reads openExclusions and exact linkedCount from live PostingQueueRecord', async () => {
+    const snap = mkSnapshot();
+    let mode: 'full' | 'partial_zero' | 'priority' = 'full';
+    const fetchImpl: typeof globalThis.fetch = async (url, init) => {
+      expect(String(url)).toBe('https://api.test/api/v1/bank/statements/posting-queues');
+      expect(init?.method).toBe('POST');
+      if (mode === 'full') {
+        // Exact camelCase shape of crates/aifina-store-sqlite/src/engines/bank/statement/posting_queue.rs::PostingQueueRecord
+        return new Response(
+          JSON.stringify({
+            data: {
+              recordKind: 'STATEMENT_POSTING_QUEUE',
+              version: 1,
+              orgId: snap.orgId,
+              connectionId: snap.connectionId,
+              intentKey: 'q_live_z145',
+              intentDigest: 'dig_q_1',
+              acceptIntentKeys: ['sel_z145'],
+              actorId: snap.actorId,
+              roleId: 'bank_treasury_operator',
+              policyEpoch: 1,
+              lastConfirmedVersion: 2,
+              queuedAtMs: 1700000003000,
+              stoppedReason: null,
+              items: snap.candidates.map((c) => ({
+                itemLinkKey: `q_live_z145:${c.txId}`,
+                txId: c.txId,
+                sourceAcceptIntentKey: 'sel_z145',
+                sourceReviewId: snap.reviewId,
+                status: 'linked',
+                reason: null,
+                draftId: `doc_${c.txId}`,
+                documentRevision: 1,
+                documentStatus: 'DRAFT',
+                journalEntryId: null,
+                acceptedArticle: 'rent',
+                draftAccountCode: '60.01',
+                amountMinor: c.amount.minor,
+                currency: 'RUB',
+                isCredit: false,
+              })),
+              linkedCount: 47,
+              openCount: 0,
+              linkedByCurrency: {},
+              openByCurrency: {},
+              openExclusions: snap.exclusions.map((e) => ({
+                txId: e.txId,
+                bookingDate: e.bookingDate,
+                rowVersion: e.rowVersion,
+                reason: e.reason,
+                amountMinor: e.amount.minor,
+                currency: 'RUB',
+                isCredit: false,
+              })),
+              exclusionsByCurrency: {},
+              journalGroupsCreated: 0,
+              replayed: false,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (mode === 'partial_zero') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              intentKey: 'q_live_zero',
+              linkedCount: 0,
+              openCount: 2,
+              openExclusions: [],
+              items: [
+                { txId: 'btx_01', status: 'not_started' },
+                { txId: 'btx_02', status: 'not_started' },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            intentKey: 'q_priority',
+            linkedCount: 5,
+            openExclusions: [
+              { txId: 'bex_01', reason: 'ambiguous' },
+              { txId: 'bex_02', reason: 'missing' },
+              { txId: 'bex_03', reason: 'conflict' },
+            ],
+            exceptionCount: 99,
+            exceptions: [{ txId: 'legacy_only' }],
+            items: [],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const http = httpBulkDecisionTransport({ baseUrl: 'https://api.test', fetchImpl });
+    const full = await http.enqueueToPostingQueue!({
+      orgId: snap.orgId,
+      queueIntentKey: 'q_live_z145',
+      acceptIntentKeys: ['sel_z145'],
+      selectedTxIds: snap.candidates.map((c) => c.txId),
+      queuedAtMs: 1700000003000,
+    });
+    expect(full.intentKey).toBe('q_live_z145');
+    expect(full.linkedCount).toBe(47);
+    expect(full.exceptionCount).toBe(3);
+
+    mode = 'partial_zero';
+    const zero = await http.enqueueToPostingQueue!({
+      orgId: snap.orgId,
+      queueIntentKey: 'q_live_zero',
+      acceptIntentKeys: ['sel_z145'],
+      selectedTxIds: ['btx_01', 'btx_02'],
+      queuedAtMs: 1700000004000,
+    });
+    expect(zero.linkedCount).toBe(0);
+    expect(zero.exceptionCount).toBe(0);
+
+    mode = 'priority';
+    const prio = await http.enqueueToPostingQueue!({
+      orgId: snap.orgId,
+      queueIntentKey: 'q_priority',
+      acceptIntentKeys: ['sel_z145'],
+      selectedTxIds: [],
+      queuedAtMs: 1700000005000,
+    });
+    expect(prio.exceptionCount).toBe(3);
+  });
 });
