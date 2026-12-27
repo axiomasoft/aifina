@@ -386,6 +386,10 @@ pub async fn query(
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct Target {
                 return_id: TaxId,
+                #[serde(default)]
+                expected_content_sha256: Option<String>,
+                #[serde(default)]
+                authority_code: Option<String>,
             }
             let target: Target = serde_json::from_str(filters).map_err(malformed)?;
             if key == "ru.tks.prepare"
@@ -396,9 +400,35 @@ pub async fn query(
                 return p.for_signing(&target.return_id);
             }
             let (s, xml) = load(db, ctx, &target.return_id, xml_hex).await?;
+            if let Some(expected) = target.expected_content_sha256.as_deref()
+                && expected != s.content_sha256
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.tax.return_binding_mismatch",
+                    "return file digest does not match expected version",
+                )
+                .with_status(409));
+            }
+            if key == "ru.tks.prepare"
+                && s.form_code == "KND1151001"
+                && let Some(office) = target.authority_code.as_deref()
+            {
+                super::authority::validate_vat_recipient(&xml, office)?;
+            }
             let (name, xsd, version) = s.schema()?;
             aifina_tax_host::atcp_archive::validate_schema(&name, &xsd, &xml)?;
-            let mut result = json!({"aggregateId":target.return_id,"formVersion":version,"xmlB64":STANDARD.encode(&xml),"formKnd":s.form_code.trim_start_matches("KND"),"digestToSign":hex::encode(aifina_crypto_gost::streebog_256(&xml))});
+            let mut result = json!({
+                "aggregateId": target.return_id,
+                "status": s.status,
+                "contentSha256": s.content_sha256,
+                "formVersion": version,
+                "xmlB64": STANDARD.encode(&xml),
+                "formKnd": s.form_code.trim_start_matches("KND"),
+                "digestToSign": hex::encode(aifina_crypto_gost::streebog_256(&xml))
+            });
+            if let Some(office) = target.authority_code {
+                result["authorityCode"] = json!(office);
+            }
             if key == "ru.tks.export" {
                 result["pdfB64"] = json!(
                     STANDARD.encode(

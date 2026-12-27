@@ -291,3 +291,292 @@ async fn delegation_requires_exact_current_signing_record() -> TestResult {
     denied(require_authority(&mut store, &ctx, &digest, sig, Some(&m), 1200).await);
     Ok(())
 }
+
+#[tokio::test]
+async fn prepare_checks_ready_status_digest_binding_and_recipient() -> TestResult {
+    use crate::adapters::tax::transaction::Transaction;
+    use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+    use zeroize::Zeroizing;
+
+    let folder = tempfile::tempdir()?;
+    let host = SqliteLifecycleHost::open(
+        folder.path().join("prepare.db"),
+        &Zeroizing::new([46; 32]),
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+        0,
+    )?;
+    let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    crate::adapters::apply_data_plane_migrations(db)?;
+
+    let ctx = owner();
+    let org = ctx.org_id.as_str();
+    let tenant = ctx.tenant_id.as_str();
+    let jur = "jur_01J00000000000000000000001";
+    let reg = "reg_01J00000000000000000000001";
+    let pkg = "pkg_01J00000000000000000000001";
+    let pack = "tpi_01J00000000000000000000001";
+    let unit = "tfu_01J00000000000000000000001";
+    let r2_ok = "tax_01J00000000000000000000010";
+    let r2_refused = "tax_01J00000000000000000000011";
+    let r2_tampered = "tax_01J00000000000000000000012";
+    let r3_ok = "tax_01J00000000000000000000013";
+    let r1_locked = "tax_01J00000000000000000000014";
+
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Файл" type="xs:anyType"/></xs:schema>"#;
+    let xsd_sha = hex::encode(Sha256::digest(xsd.as_bytes()));
+    let pack_data = json!({
+        "rules": [],
+        "accounts": {},
+        "presets": [],
+        "coverage": {},
+        "forms": {
+            "KND1151001": {
+                "schema": "knd1151001_5_12.xsd",
+                "version": "5.12",
+                "procedure": "vat",
+                "controls": {}
+            }
+        },
+        "schemas": { "knd1151001_5_12.xsd": xsd }
+    })
+    .to_string();
+    let pack_sha = "a".repeat(64);
+    let rule_sha = "b".repeat(64);
+
+    let make_xml = |office: &str, id_suffix: &str| -> Vec<u8> {
+        let utf8 = format!(
+            "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\
+             <Файл ИдФайл=\"NO_NDS_{office}_{office}_7707083893770701001_20261231_{id_suffix}\" ВерсФорм=\"5.12\">\
+               <Документ КНД=\"1151001\" КодНО=\"{office}\">\
+                 <СвНП><НПЮЛ ИННЮЛ=\"7707083893\"/></СвНП>\
+                 <Подписант ПрПодп=\"1\"/>\
+               </Документ>\
+             </Файл>"
+        );
+        let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode(&utf8);
+        bytes.into_owned()
+    };
+    let xml_r2 = make_xml("7701", "R2");
+    let xml_r3 = make_xml("7701", "R3");
+    let sha_r2 = hex::encode(Sha256::digest(&xml_r2));
+    let sha_r3 = hex::encode(Sha256::digest(&xml_r3));
+
+    // Seed real parent catalog rows with full foreign-key enforcement.
+    db.execute(
+        "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
+         VALUES(?1,?2,0,'Books','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
+        (org, tenant),
+    )?;
+    db.execute(
+        "INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind)
+         VALUES(?1,1,'1.0.0','stable','ru',1,'{}',?2,'TAX')",
+        (pkg, &pack_sha),
+    )?;
+    db.execute(
+        "INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from)
+         VALUES(?1,'RU','COUNTRY','RU','RUB','2020-01-01')",
+        [jur],
+    )?;
+    db.execute(
+        "INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs)
+         VALUES(?1,?2,?3,'ru-base',?4,'1.0.0',?5,'sig','ACTIVE',1,?6,'{}',?7,X'01','{}')",
+        (pack, tenant, org, jur, &pack_sha, pkg, &pack_data),
+    )?;
+    db.execute(
+        "INSERT INTO tax_regime(id,created_at,code,name_i18n,payer_kinds,compatible_with,org_id,pack_install_id,jurisdiction_id,name,tax_family,accounting_basis,deduction_mode,filing_cadence,valid_from,recorded_at_ms,config_json)
+         VALUES(?1,1,'VAT','{}','[]','[]',?2,?3,?4,'VAT','INDIRECT_VAT_GST','ACCRUAL','FULL_CREDIT','QUARTERLY','2020-01-01',1,'{}')",
+        (reg, org, pack, jur),
+    )?;
+    db.execute(
+        "INSERT INTO tax_filing_unit(id,tenant_id,org_id,jurisdiction_id,regime_id,reporting_currency,reporting_exponent,effective_from,recorded_at_ms,coa_profile_ref)
+         VALUES(?1,?2,?3,?4,?5,'RUB',2,'2026-01-01',1,'rsbu')",
+        (unit, tenant, org, jur, reg),
+    )?;
+    let insert_snap = |id: &str,
+                       file_id: &str,
+                       status: &str,
+                       refusals: i64,
+                       recorded_sha: &str,
+                       payload: &[u8]|
+     -> TestResult {
+        db.execute(
+            "INSERT INTO tax_return_snapshot(id,org_id,filing_unit_id,form_code,reporting_period,status,cel_critical_refusal_count,pack_id,pack_sha256,rule_snapshot_hash,regional_overlays_jcs,engine_version,xsd_sha256,cel_rules_sha256,knowledge_cutoff_at,input_snapshot_jcs,input_snapshot_sha256,exported_stale_pack)
+             VALUES(?1,?2,?3,'KND1151001','2026-12',?4,?5,?6,?7,?8,'[]','0.1.0',?9,?10,100,'{}',?11,0)",
+            (id, org, unit, status, refusals, pack, &pack_sha, &rule_sha, &xsd_sha, &rule_sha, &rule_sha),
+        )?;
+        db.execute(
+            "INSERT INTO tax_return_file(id,org_id,snapshot_id,encoding,content_sha256,payload)
+             VALUES(?1,?2,?3,'windows-1251',?4,?5)",
+            (file_id, org, id, recorded_sha, payload),
+        )?;
+        Ok(())
+    };
+    insert_snap(
+        r2_ok,
+        "txf_01J00000000000000000000010",
+        "READY_FOR_SIGN",
+        0,
+        &sha_r2,
+        &xml_r2,
+    )?;
+    insert_snap(
+        r2_refused,
+        "txf_01J00000000000000000000011",
+        "REJECTED",
+        1,
+        &sha_r2,
+        &xml_r2,
+    )?;
+    insert_snap(
+        r2_tampered,
+        "txf_01J00000000000000000000012",
+        "READY_FOR_SIGN",
+        0,
+        &sha_r3,
+        &xml_r2,
+    )?;
+    insert_snap(
+        r3_ok,
+        "txf_01J00000000000000000000013",
+        "READY_FOR_SIGN",
+        0,
+        &sha_r3,
+        &xml_r3,
+    )?;
+    insert_snap(
+        r1_locked,
+        "txf_01J00000000000000000000014",
+        "FILED_LOCKED",
+        0,
+        &sha_r2,
+        &xml_r2,
+    )?;
+
+    let mut store = Transaction(db);
+
+    // 1. REJECTED and FILED_LOCKED snapshots cannot enter signing preparation.
+    for blocked in [r2_refused, r1_locked] {
+        let err = query(
+            &mut store,
+            &ctx,
+            "ru.tks.prepare",
+            &json!({"returnId": blocked}).to_string(),
+            1000,
+            "lower(hex(f.payload))",
+        )
+        .await
+        .expect_err("non-ready snapshot must be blocked");
+        assert_eq!(err.code, "aifina.tax.ks_critical_refusal");
+        assert_eq!(err.status, 422);
+    }
+
+    // 2. Tampered file payload fails digest verification.
+    let err_tamper = query(
+        &mut store,
+        &ctx,
+        "ru.tks.prepare",
+        &json!({"returnId": r2_tampered}).to_string(),
+        1000,
+        "lower(hex(f.payload))",
+    )
+    .await
+    .expect_err("tampered payload must fail");
+    assert_eq!(err_tamper.code, "aifina.tax.invalid_input");
+
+    // 3. Valid R2 succeeds and returns version, status, contentSha256, digestToSign, recipient.
+    let raw_r2 = query(
+        &mut store,
+        &ctx,
+        "ru.tks.prepare",
+        &json!({"returnId": r2_ok, "expectedContentSha256": sha_r2, "authorityCode": "7701"})
+            .to_string(),
+        1000,
+        "lower(hex(f.payload))",
+    )
+    .await?;
+    let v_r2: Value = serde_json::from_str(&raw_r2)?;
+    assert_eq!(v_r2["aggregateId"], r2_ok);
+    assert_eq!(v_r2["status"], "READY_FOR_SIGN");
+    assert_eq!(v_r2["formVersion"], "5.12");
+    assert_eq!(v_r2["formKnd"], "1151001");
+    assert_eq!(v_r2["contentSha256"], sha_r2);
+    assert_eq!(v_r2["authorityCode"], "7701");
+    assert_eq!(
+        v_r2["digestToSign"],
+        hex::encode(aifina_crypto_gost::streebog_256(&xml_r2))
+    );
+
+    // 4. Substituting R3's digest for R2 or wrong recipient authority is blocked before signing.
+    let err_sub = query(
+        &mut store,
+        &ctx,
+        "ru.tks.prepare",
+        &json!({"returnId": r2_ok, "expectedContentSha256": sha_r3}).to_string(),
+        1000,
+        "lower(hex(f.payload))",
+    )
+    .await
+    .expect_err("digest substitution must fail");
+    assert_eq!(err_sub.code, "aifina.tax.return_binding_mismatch");
+    assert_eq!(err_sub.status, 409);
+
+    let err_office = query(
+        &mut store,
+        &ctx,
+        "ru.tks.prepare",
+        &json!({"returnId": r2_ok, "authorityCode": "7702"}).to_string(),
+        1000,
+        "lower(hex(f.payload))",
+    )
+    .await
+    .expect_err("wrong recipient office must fail");
+    assert_eq!(err_office.code, "aifina.tax.invalid_input");
+
+    // 5. Foreign org cannot prepare R2.
+    let foreign = TenantCtx {
+        org_id: OrgId::from_parts(0, 0, 9),
+        ..owner()
+    };
+    let err_for = query(
+        &mut store,
+        &foreign,
+        "ru.tks.prepare",
+        &json!({"returnId": r2_ok}).to_string(),
+        1000,
+        "lower(hex(f.payload))",
+    )
+    .await
+    .expect_err("foreign org must be denied");
+    assert_eq!(err_for.status, 403);
+
+    // 6. R3 prepares separately with its own digest; R2 remains untouched and queue is empty.
+    let raw_r3 = query(
+        &mut store,
+        &ctx,
+        "ru.tks.prepare",
+        &json!({"returnId": r3_ok, "expectedContentSha256": sha_r3, "authorityCode": "7701"})
+            .to_string(),
+        1000,
+        "lower(hex(f.payload))",
+    )
+    .await?;
+    let v_r3: Value = serde_json::from_str(&raw_r3)?;
+    assert_eq!(v_r3["aggregateId"], r3_ok);
+    assert_eq!(v_r3["contentSha256"], sha_r3);
+    assert_ne!(v_r3["digestToSign"], v_r2["digestToSign"]);
+
+    let queued_rows = store
+        .rows(
+            "SELECT CAST(COUNT(*) AS TEXT) AS cnt FROM ru_tax_submission_outbox WHERE org_id=$1",
+            vec![org.into()],
+        )
+        .await?;
+    assert_eq!(
+        queued_rows[0]["cnt"], "0",
+        "prepare must never enqueue submissions"
+    );
+
+    Ok(())
+}
