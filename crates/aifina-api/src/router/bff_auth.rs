@@ -164,6 +164,43 @@ fn same_origin(h: &H) -> bool {
         && sessions::origin(h).is_ok_and(|o| hdr(h, "Origin") == Some(o.as_str()))
 }
 
+pub(crate) fn verify_expected_scope_headers(h: &H, sess: &BearerSession) -> Res<()> {
+    if let Some(expected_org) = hdr(h, "X-Aifina-Org-Id").filter(|v| !v.is_empty())
+        && !eq_ct(expected_org, sess.org_id.as_str())
+    {
+        return Err(pr(
+            "aifina.auth.scope_mismatch",
+            "session organization does not match expected scope",
+            403,
+        ));
+    }
+    if let Some(expected_actor) = hdr(h, "X-Aifina-Actor-Id").filter(|v| !v.is_empty())
+        && !eq_ct(expected_actor, sess.actor_id.as_str())
+    {
+        return Err(pr(
+            "aifina.auth.scope_mismatch",
+            "session actor does not match expected scope",
+            403,
+        ));
+    }
+    Ok(())
+}
+
+fn clear_persona_override(st: &ApiState, session_id: &str) {
+    if let Ok(mut g) = st.active_session_personas.lock() {
+        g.remove(session_id);
+    }
+}
+
+fn set_bff_response_headers(r: &mut Response<Body>, org_id: &str) {
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(hv) = HeaderValue::from_str(org_id) {
+        r.headers_mut()
+            .insert(header::HeaderName::from_static("x-aifina-org-id"), hv);
+    }
+}
+
 pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -> Res<AuthRes<'a>> {
     let cookie = parse_host_session_cookie(h)?;
     let u = |msg: &str| pr("aifina.auth.unauthenticated", msg, 401);
@@ -172,10 +209,12 @@ pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -
         #[cfg(test)]
         if tok.matches('.').count() != 2 {
             let s = st.lookup_bearer_session(tok).ok_or_else(|| u("unknown"))?;
+            verify_expected_scope_headers(h, &s)?;
             return Ok((s, None, Some(tok)));
         }
         let (mut s, p, f, _) = st.oidc_jwks.verify_access_token(tok, now).await?;
         st.apply_session_persona_override(&mut s);
+        verify_expected_scope_headers(h, &s)?;
         return Ok((s, Some((p, f)), Some(tok)));
     }
     let cid = cookie.ok_or_else(|| u("missing auth"))?;
@@ -190,6 +229,7 @@ pub(crate) async fn resolve_auth<'a>(st: &ApiState, h: &'a H, m: &M, now: i64) -
             return Err(pr("aifina.auth.csrf_rejected", "CSRF_REJECTED", 403));
         }
     }
+    verify_expected_scope_headers(h, &sess)?;
     Ok((sess, Some((pol, stf)), None))
 }
 /// Computes SHA-256 hex over RFC 8785 JCS of Step-Up binding fields.
@@ -281,42 +321,91 @@ pub(crate) async fn handle_bff_create_session(State(st): AppSt, h: H) -> Respons
         if !h.contains_key(header::AUTHORIZATION) && hdr(&h, "X-Aifina-Restore") == Some("1") {
             let cid =
                 cookie.ok_or_else(|| pr("aifina.auth.unauthenticated", "missing cookie", 401))?;
-            let (s, _, _, csrf, exp) = sessions::read(&st, &h, &cid, now).await?;
+            let (mut s, _, _, csrf, exp) = sessions::read(&st, &h, &cid, now).await?;
+            st.apply_session_persona_override(&mut s);
+            verify_expected_scope_headers(&h, &s)?;
+            crate::middleware::persona_and_entitlement::resolve_persona_and_sensitivity(
+                &st, &s, now,
+            )?;
             let mut r = jcs_json_response(
                 Sc::OK,
                 &json!({"sessionId":s.session_id.as_str(),"csrfToken":csrf,"expiresAtEpochSeconds":exp}),
                 &[],
             );
-            r.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            set_bff_response_headers(&mut r, s.org_id.as_str());
             return Ok(r);
         }
         let raw = hdr(&h, header::AUTHORIZATION.as_str()).and_then(strip_bearer_scheme);
         let tok = raw.ok_or_else(|| pr("aifina.auth.unauthenticated", "missing Bearer", 401))?;
         let (sess, pol, stf, t_exp) = st.oidc_jwks.verify_access_token(tok, now).await?;
+        verify_expected_scope_headers(&h, &sess)?;
         let (oid, aid) = (sess.org_id.as_str(), sess.actor_id.as_str());
         st.auth_epochs.verify_epoch("policy", oid, pol).await?;
         st.auth_epochs.verify_epoch("staff", aid, stf).await?;
+        crate::middleware::persona_and_entitlement::resolve_persona_and_sensitivity(
+            &st, &sess, now,
+        )?;
         let (exp, mut rnd) = (t_exp.min(now.saturating_add(8 * 3600)), [0u8; 64]);
         getrandom::fill(&mut rnd).map_err(u503)?;
         let (cid, csrf) = (B64.encode(&rnd[..32]), B64.encode(&rnd[32..]));
         let rec = (sess.clone(), pol, stf, csrf.clone(), exp);
-        sessions::insert(&st, &h, &cid, &rec).await?;
+        let replaced_sid = sessions::replace(&st, &h, cookie.as_deref(), &cid, &rec, now).await?;
+        if let Some(old_sid) = replaced_sid {
+            clear_persona_override(&st, &old_sid);
+        }
         let b = json!({"sessionId":sess.session_id.as_str(),"csrfToken":csrf,"expiresAtEpochSeconds":exp});
-        Ok::<_, P>(cookie_resp(Sc::CREATED, &b, &cid))
+        let mut r = cookie_resp(Sc::CREATED, &b, &cid);
+        set_bff_response_headers(&mut r, sess.org_id.as_str());
+        Ok::<_, P>(r)
     };
-    f.await.unwrap_or_else(|p| jcs_problem_response(&p))
+    f.await.unwrap_or_else(|p| {
+        let mut r = jcs_problem_response(&p);
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
+    })
 }
 pub(crate) async fn handle_bff_logout(State(st): AppSt, h: H) -> Response<Body> {
-    if let Err(p) = sessions::revoke(&st, &h).await {
-        return jcs_problem_response(&p);
+    let revoked_sid = match sessions::revoke(&st, &h).await {
+        Ok(sid) => sid,
+        Err(p) => {
+            let mut r = jcs_problem_response(&p);
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return r;
+        }
+    };
+    if let Some(sid) = revoked_sid {
+        clear_persona_override(&st, &sid);
     }
     cookie_resp(Sc::OK, &json!({"loggedOut": true}), "; Max-Age=0")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::bff_origin_allowed_with_list;
+    use super::{
+        bff_origin_allowed_with_list, clear_persona_override, resolve_auth,
+        verify_expected_scope_headers,
+    };
+    use crate::router::{ApiConfig, ApiState, BearerSession};
+    use aifina_core::{ActorId, ActorKind, OrgId, SessionId, TenantId};
+    use axum::http::{HeaderMap, HeaderValue, Method, header};
+    use tokio_util::sync::CancellationToken;
+
+    fn sample_session(org: OrgId, actor: ActorId) -> BearerSession {
+        BearerSession {
+            tenant_id: TenantId::generate(),
+            org_id: org,
+            actor_id: actor,
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::generate(),
+            active_role_id: "builtin.owner".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: true,
+        }
+    }
 
     #[test]
     fn bff_origin_allowlist_defaults_strict_and_rejects_wildcards_or_null() {
@@ -352,5 +441,93 @@ mod tests {
             custom
         ));
         assert!(!bff_origin_allowed_with_list(None, custom));
+    }
+
+    #[test]
+    fn expected_scope_headers_reject_mismatched_org_or_actor() {
+        let org_a = OrgId::generate();
+        let org_b = OrgId::generate();
+        let actor_a = ActorId::generate();
+        let actor_b = ActorId::generate();
+        let sess = sample_session(org_a.clone(), actor_a.clone());
+
+        let empty = HeaderMap::new();
+        assert!(verify_expected_scope_headers(&empty, &sess).is_ok());
+
+        let mut ok = HeaderMap::new();
+        ok.insert(
+            "X-Aifina-Org-Id",
+            HeaderValue::from_str(org_a.as_str()).unwrap(),
+        );
+        ok.insert(
+            "X-Aifina-Actor-Id",
+            HeaderValue::from_str(actor_a.as_str()).unwrap(),
+        );
+        assert!(verify_expected_scope_headers(&ok, &sess).is_ok());
+
+        let mut bad_org = HeaderMap::new();
+        bad_org.insert(
+            "X-Aifina-Org-Id",
+            HeaderValue::from_str(org_b.as_str()).unwrap(),
+        );
+        let err = verify_expected_scope_headers(&bad_org, &sess).unwrap_err();
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "aifina.auth.scope_mismatch");
+
+        let mut bad_actor = HeaderMap::new();
+        bad_actor.insert(
+            "X-Aifina-Actor-Id",
+            HeaderValue::from_str(actor_b.as_str()).unwrap(),
+        );
+        let err = verify_expected_scope_headers(&bad_actor, &sess).unwrap_err();
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "aifina.auth.scope_mismatch");
+    }
+
+    #[tokio::test]
+    async fn resolve_auth_and_persona_override_cleanup_enforce_scope_binding() {
+        let state = ApiState::new(ApiConfig::default(), CancellationToken::new());
+        let org_a = OrgId::generate();
+        let org_b = OrgId::generate();
+        let actor_a = ActorId::generate();
+        let sess = sample_session(org_a.clone(), actor_a.clone());
+        let sid = sess.session_id.clone();
+        state.register_bearer_session("tok_scope", sess);
+        state.update_session_active_persona(&sid, "builtin.chief_accountant", false);
+        assert_eq!(
+            state.session_active_persona(&sid),
+            Some(("builtin.chief_accountant".to_owned(), false))
+        );
+        clear_persona_override(&state, sid.as_str());
+        assert!(state.session_active_persona(&sid).is_none());
+
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer tok_scope"),
+        );
+        h.insert(
+            "X-Aifina-Org-Id",
+            HeaderValue::from_str(org_b.as_str()).unwrap(),
+        );
+        let err = resolve_auth(&state, &h, &Method::GET, 1_780_000_000)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "aifina.auth.scope_mismatch");
+
+        h.insert(
+            "X-Aifina-Org-Id",
+            HeaderValue::from_str(org_a.as_str()).unwrap(),
+        );
+        h.insert(
+            "X-Aifina-Actor-Id",
+            HeaderValue::from_str(actor_a.as_str()).unwrap(),
+        );
+        let (resolved, _, _) = resolve_auth(&state, &h, &Method::POST, 1_780_000_000)
+            .await
+            .expect("matching expected scope succeeds");
+        assert_eq!(resolved.org_id, org_a);
+        assert_eq!(resolved.actor_id, actor_a);
     }
 }

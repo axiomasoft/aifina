@@ -25,23 +25,55 @@ pub(super) fn origin(h: &H) -> Res<String> {
         .ok_or_else(denied)
 }
 
-async fn live(cp: &PgPool, (s, pol, staff, _, _): &BffRec) -> Res<()> {
-    for (kind, id, epoch) in [
-        ("policy", s.org_id.as_str(), pol),
-        ("staff", s.actor_id.as_str(), staff),
-    ] {
-        if cp_get_auth_epoch(cp, kind, id).await.map_err(unavailable)? != *epoch {
-            return Err(denied());
-        }
+async fn live_epoch<'e, E>(exec: E, kind: &str, id: &str, expected: Ep) -> Res<()>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    const Q: &str = "SELECT generation,counter FROM aifina_cp.auth_policy_epochs WHERE scope_kind=$1 AND scope_id=$2";
+    let row: Option<(i64, i64)> = sqlx::query_as(Q)
+        .bind(kind)
+        .bind(id)
+        .fetch_optional(exec)
+        .await
+        .map_err(unavailable)?;
+    let actual = row.map_or_else(Ep::default, |(g, c)| {
+        Ep::new(g.try_into().unwrap_or(1), c.try_into().unwrap_or(1))
+    });
+    if actual != expected {
+        return Err(denied());
     }
     Ok(())
 }
 
-pub(super) async fn insert(st: &ApiState, h: &H, cid: &str, rec: &BffRec) -> Res<()> {
+async fn live(cp: &PgPool, (s, pol, staff, _, _): &BffRec) -> Res<()> {
+    live_epoch(cp, "policy", s.org_id.as_str(), *pol).await?;
+    live_epoch(cp, "staff", s.actor_id.as_str(), *staff).await?;
+    Ok(())
+}
+
+async fn live_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    (s, pol, staff, _, _): &BffRec,
+) -> Res<()> {
+    live_epoch(&mut **tx, "policy", s.org_id.as_str(), *pol).await?;
+    live_epoch(&mut **tx, "staff", s.actor_id.as_str(), *staff).await?;
+    Ok(())
+}
+
+pub(super) async fn replace(
+    st: &ApiState,
+    h: &H,
+    prev_cookie: Option<&str>,
+    cid: &str,
+    rec: &BffRec,
+    now: i64,
+) -> Res<Option<String>> {
     let cp = pool(st)?;
-    live(cp, rec).await?;
+    let origin = origin(h)?;
     let (s, _, _, _, exp) = rec;
     let claims = aifina_core::canonicalize_jcs_string(rec).map_err(unavailable)?;
+    let mut tx = cp.begin().await.map_err(unavailable)?;
+    live_tx(&mut tx, rec).await?;
     // A verified OIDC sid can be exchanged only once, including after logout.
     let result = sqlx::query(
         "INSERT INTO aifina_cp.bff_session
@@ -53,17 +85,34 @@ pub(super) async fn insert(st: &ApiState, h: &H, cid: &str, rec: &BffRec) -> Res
     )
     .bind(s.session_id.as_str())
     .bind(Sha256::digest(cid).to_vec())
-    .bind(origin(h)?)
+    .bind(&origin)
     .bind(claims)
     .bind(*exp)
     .bind(s.org_id.as_str())
     .bind(s.tenant_id.as_str())
-    .execute(cp)
+    .execute(&mut *tx)
     .await
     .map_err(unavailable)?;
-    (result.rows_affected() == 1)
-        .then_some(())
-        .ok_or_else(denied)
+    if result.rows_affected() != 1 {
+        return Err(denied());
+    }
+    let replaced_sid = if let Some(old_cid) = prev_cookie {
+        sqlx::query_scalar(
+            "UPDATE aifina_cp.bff_session SET revoked_at=$1
+          WHERE cookie_digest=$2 AND origin=$3 AND revoked_at IS NULL
+          RETURNING session_id",
+        )
+        .bind(now)
+        .bind(Sha256::digest(old_cid).to_vec())
+        .bind(&origin)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?
+    } else {
+        None
+    };
+    tx.commit().await.map_err(unavailable)?;
+    Ok(replaced_sid)
 }
 
 pub(super) async fn read(st: &ApiState, h: &H, cid: &str, now: i64) -> Res<BffRec> {
@@ -87,7 +136,7 @@ pub(super) async fn read(st: &ApiState, h: &H, cid: &str, now: i64) -> Res<BffRe
     Ok(rec)
 }
 
-pub(super) async fn revoke(st: &ApiState, h: &H) -> Res<()> {
+pub(super) async fn revoke(st: &ApiState, h: &H) -> Res<Option<String>> {
     // Bearer authentication bypasses the cookie CSRF check in the general pipeline.
     if h.contains_key(header::AUTHORIZATION)
         || h.contains_key("X-Axioma-Sibling-Token")
@@ -96,15 +145,16 @@ pub(super) async fn revoke(st: &ApiState, h: &H) -> Res<()> {
         return Err(denied());
     }
     let cid = parse_host_session_cookie(h)?.ok_or_else(denied)?;
-    sqlx::query(
+    let revoked_sid = sqlx::query_scalar(
         "UPDATE aifina_cp.bff_session SET revoked_at=$1
-      WHERE cookie_digest=$2 AND origin=$3 AND revoked_at IS NULL",
+      WHERE cookie_digest=$2 AND origin=$3 AND revoked_at IS NULL
+      RETURNING session_id",
     )
     .bind(current_epoch_secs(st))
     .bind(Sha256::digest(cid).to_vec())
     .bind(origin(h)?)
-    .execute(pool(st)?)
+    .fetch_optional(pool(st)?)
     .await
     .map_err(unavailable)?;
-    Ok(())
+    Ok(revoked_sid)
 }
