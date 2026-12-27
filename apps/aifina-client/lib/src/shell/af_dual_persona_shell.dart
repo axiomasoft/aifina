@@ -59,6 +59,7 @@ import 'global_palette_search.dart';
 import 'instance_admin_plugins_view.dart';
 import 'instance_admin_roles_view.dart';
 import 'org_admin_plugins_view.dart';
+import 'org_admin_roles_view.dart';
 import 'org_admin_settings_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
@@ -135,6 +136,7 @@ const _kSectionLabels = <String, String>{
 };
 
 String _sectionLabel(String key, {String role = ''}) {
+  if (role == 'org_admin' && key == 'roles') return 'Сотрудники и доступ';
   if (role == 'instance_admin') {
     if (key == 'plugins') return 'Пакеты установки';
     if (key == 'roles') return 'Назначения установки';
@@ -560,6 +562,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.extensionSlotController,
     this.linuxBwrapSandboxAvailable = false,
     this.orgPluginsSource,
+    this.orgRolesSource,
     this.orgStudioSource,
     this.orgSettingsSource,
     this.instanceId,
@@ -673,6 +676,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final AfWebViewSlotController? extensionSlotController;
   final bool linuxBwrapSandboxAvailable;
   final OrgAdminPluginsDataSource? orgPluginsSource;
+  final OrgAdminRolesDataSource? orgRolesSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final OrgAdminSettingsDataSource? orgSettingsSource;
   final String? instanceId;
@@ -799,6 +803,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final _globalSearchToggleFocus = FocusNode(debugLabel: 'global_search_toggle');
   final Map<String, FocusNode> _paletteRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgPluginRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _orgRoleRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgStudioRowFocusNodes = <String, FocusNode>{};
   final FocusNode _orgSettingsActionFocus = FocusNode(debugLabel: 'org_settings_action');
   final FocusNode _orgSettingsLoadMoreFocus = FocusNode(debugLabel: 'org_settings_load_more');
@@ -875,6 +880,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _helpTargetLineId = '';
   int _helpTargetLineNo = 0;
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
+  final OrgAdminRolesController _orgRolesController = OrgAdminRolesController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   final OrgAdminSettingsController _orgSettingsController = OrgAdminSettingsController();
   final InstanceAdminPluginsController _instancePluginsController =
@@ -1679,6 +1685,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _orgPluginRowFocusNodes.clear();
+    for (final node in _orgRoleRowFocusNodes.values) {
+      node.dispose();
+    }
+    _orgRoleRowFocusNodes.clear();
     for (final node in _orgStudioRowFocusNodes.values) {
       node.dispose();
     }
@@ -2679,6 +2689,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _palettePreferredDocId = '';
     _clearExtensionState();
     _orgPluginsController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
+    _orgRolesController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
@@ -5342,6 +5356,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           } else {
             _bindAndLoadUkepSigning();
           }
+        } else if (active == 'org_admin') {
+          if (section == 'roles' || (section.isEmpty && rail.contains('roles'))) {
+            _loadOrgRoles();
+          }
         } else if (active == 'hr_payroll') {
           if (!rail.contains('hr_orders')) {
             if (section == 'hr_orders') section = '';
@@ -5628,6 +5646,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             });
             if (active == 'org_admin' && name == 'plugins') {
               _loadOrgPlugins();
+            } else if (active == 'org_admin' && name == 'roles') {
+              _loadOrgRoles();
             } else if (active == 'org_admin' && name == 'studio') {
               _loadOrgStudio();
             } else if (active == 'org_admin' && name == 'org_settings') {
@@ -8969,9 +8989,74 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     },
   );
 
+  FocusNode _orgRoleRowFocus(String key) =>
+      _orgRoleRowFocusNodes.putIfAbsent(key, () => FocusNode(debugLabel: 'org_role_$key'));
+
+  OrgAdminRolesDataSource? _effectiveOrgRolesSource() {
+    if (widget.orgRolesSource != null) return widget.orgRolesSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      return HttpOrgAdminRolesDataSource(api);
+    }
+    return null;
+  }
+
+  void _loadOrgRoles({bool loadMore = false}) {
+    if (active != 'org_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _orgRolesController
+          .load(
+            _effectiveOrgRolesSource(),
+            orgId: widget.orgId ?? '',
+            permissionsVersion: _permissionsVersion,
+            loadMore: loadMore,
+            nowSecs: _serverNowUtcMs() ~/ 1000,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          )
+          .then((_) {
+            if (mounted &&
+                (_orgRolesController.status == OrgRolesStatus.error ||
+                    _orgRolesController.status == OrgRolesStatus.forbidden)) {
+              _restoreFocusNode(contentFocus);
+            }
+          }),
+    );
+  }
+
+  Widget _orgAdminRolesView() => OrgAdminRolesView(
+    controller: _orgRolesController,
+    orgId: widget.orgId ?? '',
+    rowFocusFor: _orgRoleRowFocus,
+    onReload: () => _loadOrgRoles(),
+    onLoadMore: () => _loadOrgRoles(loadMore: true),
+    onReviewGrant: (item) {
+      final rowNode = _orgRoleRowFocusNodes[item.id];
+      setState(() {
+        _orgRolesController.reviewGrant(
+          item,
+          orgId: widget.orgId ?? '',
+          nowSecs: _serverNowUtcMs() ~/ 1000,
+        );
+      });
+      _restoreFocusNode(rowNode, fallback: contentFocus);
+    },
+    onInviteStep: () => setState(() => _orgRolesController.noteInviteStep()),
+    onOpenPluginsSection: () {
+      setState(() {
+        section = 'plugins';
+        chat?.epoch++;
+      });
+      _loadOrgPlugins();
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _orgAdminView() => OrgAdminPluginsView(
     controller: _orgPluginsController,
     section: section.isEmpty ? 'roles' : section,
+    rolesView: _orgAdminRolesView(),
     studioView: _orgAdminStudioView(),
     settingsView: _orgAdminSettingsView(),
     rowFocusFor: _orgPluginRowFocus,

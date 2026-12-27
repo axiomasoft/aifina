@@ -394,6 +394,7 @@ final class OrgAdminPluginsView extends StatelessWidget {
     required this.onOpenHelp,
     required this.onOpenPluginsSection,
     this.section = 'plugins',
+    this.rolesView,
     this.studioView,
     this.settingsView,
   });
@@ -407,12 +408,16 @@ final class OrgAdminPluginsView extends StatelessWidget {
   final VoidCallback onOpenHelp;
   final VoidCallback onOpenPluginsSection;
   final String section;
+  final Widget? rolesView;
   final Widget? studioView;
   final Widget? settingsView;
 
   @override
   Widget build(BuildContext context) {
     if (section == 'roles') {
+      if (rolesView != null) {
+        return rolesView!;
+      }
       return AfCard(
         key: const ValueKey('org_admin_roles_view'),
         child: Column(
