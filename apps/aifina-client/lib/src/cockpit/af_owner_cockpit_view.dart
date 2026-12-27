@@ -134,6 +134,7 @@ final class OwnerBankReconciliationBasis {
     this.bookVariance,
     this.continuityGapMessage = '',
     this.lastConfirmedVersion = '',
+    this.snapshotId = '',
   });
 
   final MoneyDto? bankClosing;
@@ -145,6 +146,7 @@ final class OwnerBankReconciliationBasis {
   final MoneyDto? bookVariance;
   final String continuityGapMessage;
   final String lastConfirmedVersion;
+  final String snapshotId;
 
   bool get hasMovementVariance =>
       movementVariance != null && movementVariance!.minorString != '0';
@@ -154,6 +156,60 @@ final class OwnerBankReconciliationBasis {
 
   bool get needsReconciliation =>
       hasMovementVariance || hasBookVariance || continuityGapMessage.isNotEmpty;
+
+  /// Parses an optional `reconciliationBasis` object from a forecast response payload.
+  /// Enforces `MoneyDto` string amounts, currency match, and optional `snapshotId` match.
+  static OwnerBankReconciliationBasis? fromForecastJson(
+    PersonaJson raw, {
+    required String expectedCurrency,
+    required String expectedSnapshotId,
+  }) {
+    final data = raw['data'] is PersonaJson ? raw['data'] as PersonaJson : raw;
+    final basisRaw = data['reconciliationBasis'];
+    if (basisRaw == null) return null;
+    if (basisRaw is! PersonaJson) {
+      throw const FormatException('aifina.treasury.invalid_reconciliation_basis');
+    }
+    final basisSnap = basisRaw['snapshotId'] is String
+        ? (basisRaw['snapshotId'] as String).trim()
+        : '';
+    if (basisSnap.isNotEmpty && basisSnap != expectedSnapshotId) {
+      throw FormatException(
+        'aifina.treasury.reconciliation_snapshot_mismatch:$basisSnap!=$expectedSnapshotId',
+      );
+    }
+    MoneyDto? optMoney(String field) {
+      final value = basisRaw[field];
+      if (value == null) return null;
+      if (value is! PersonaJson) {
+        throw FormatException('aifina.treasury.invalid_money:reconciliationBasis.$field');
+      }
+      final parsed = MoneyDto.fromJson(value);
+      if (parsed.currency != expectedCurrency) {
+        throw FormatException('aifina.treasury.currency_mismatch:reconciliationBasis.$field');
+      }
+      return parsed;
+    }
+
+    final gapMsg = basisRaw['continuityGapMessage'] is String
+        ? (basisRaw['continuityGapMessage'] as String).trim()
+        : '';
+    final confirmed = basisRaw['lastConfirmedVersion'] is String
+        ? (basisRaw['lastConfirmedVersion'] as String).trim()
+        : '';
+    return OwnerBankReconciliationBasis(
+      bankClosing: optMoney('bankClosing'),
+      bookClosing: optMoney('bookClosing'),
+      restrictedAmount: optMoney('restrictedAmount'),
+      remainingRent: optMoney('remainingRent'),
+      futureOutflowsTotal: optMoney('futureOutflowsTotal'),
+      movementVariance: optMoney('movementVariance'),
+      bookVariance: optMoney('bookVariance'),
+      continuityGapMessage: gapMsg,
+      lastConfirmedVersion: confirmed,
+      snapshotId: basisSnap,
+    );
+  }
 }
 
 /// Read-only day breakdown card rendering one exact snapshot day without mixing versions or days.

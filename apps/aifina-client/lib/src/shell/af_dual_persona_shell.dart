@@ -1552,6 +1552,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _originSignalId = '', _dayError = '', _dayErrorSupportRef = '';
   OwnerDayDrilldownTarget? _activeDayTarget;
   OwnerCashDaySnapshot? _daySnapshot;
+  OwnerBankReconciliationBasis? _dayReconciliationBasis;
+  String _dayLastConfirmedVersion = '';
   bool _dayLoading = false,
       _daySnapshotMismatch = false,
       _daySnapshotMissing = false,
@@ -2361,6 +2363,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     freshness = '';
     selectedDay = '';
     _snapshotId = '';
+    _dayLastConfirmedVersion = '';
     _asOfDay = '';
     _currency = '';
     _permissionsVersion = '';
@@ -2497,6 +2500,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (clearOrigin) _originSignalId = '';
     _activeDayTarget = null;
     _daySnapshot = null;
+    _dayReconciliationBasis = null;
     _dayLoading = false;
     _daySnapshotMismatch = false;
     _daySnapshotMissing = false;
@@ -3932,6 +3936,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
       _daySnapshot = null;
+      _dayReconciliationBasis = null;
       if (prev.section == OwnerRouteKey.cash && ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
         final restored = prev.dayTarget;
         if (restored != null && _isDayTargetCompatible(restored)) {
@@ -4046,6 +4051,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ownerNavNotice = '';
       chat?.epoch++;
       _daySnapshot = null;
+      _dayReconciliationBasis = null;
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
@@ -4075,6 +4081,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() {
         _dayLoading = false;
         _daySnapshot = null;
+        _dayReconciliationBasis = null;
         _daySnapshotMismatch = true;
         _daySnapshotMissing = false;
         _dayMissingInSnapshot = false;
@@ -4091,6 +4098,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() {
         _dayLoading = false;
         _daySnapshot = null;
+        _dayReconciliationBasis = null;
         _daySnapshotMismatch = false;
         _daySnapshotMissing = false;
         _dayMissingInSnapshot = false;
@@ -4102,6 +4110,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     setState(() {
       _dayLoading = true;
       _daySnapshot = null;
+      _dayReconciliationBasis = null;
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
@@ -4133,15 +4142,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (mismatch != null) {
         setState(() {
           _daySnapshot = null;
+          _dayReconciliationBasis = null;
           _daySnapshotMismatch = true;
           _daySnapshotMissing = false;
           _dayError = mismatch;
         });
         return;
       }
+      final basis = OwnerBankReconciliationBasis.fromForecastJson(
+        raw,
+        expectedCurrency: snap.currency,
+        expectedSnapshotId: snap.id,
+      );
       if (snap.findDay(target.day) == null) {
         setState(() {
           _daySnapshot = null;
+          _dayReconciliationBasis = null;
           _daySnapshotMissing = false;
           _dayMissingInSnapshot = true;
           _dayError =
@@ -4152,6 +4168,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       setState(() {
         _daySnapshot = snap;
+        _dayReconciliationBasis = basis;
+        _dayLastConfirmedVersion = snap.id;
         _daySnapshotMismatch = false;
         _daySnapshotMissing = false;
         _dayMissingInSnapshot = false;
@@ -4165,16 +4183,23 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       final snapshotMissing = !authDenied &&
           e is ProblemDetails &&
           (e.status == 404 || e.code == 'aifina.treasury.forecast_missing');
+      final basisMismatch = !authDenied &&
+          !snapshotMissing &&
+          e is FormatException &&
+          e.message.startsWith('aifina.treasury.reconciliation_snapshot_mismatch');
       setState(() {
         _daySnapshot = null;
+        _dayReconciliationBasis = null;
         _dayAuthDenied = authDenied;
         _daySnapshotMissing = snapshotMissing;
-        _daySnapshotMismatch = false;
+        _daySnapshotMismatch = basisMismatch;
         _dayMissingInSnapshot = false;
         _dayError = snapshotMissing
             ? 'Снимок ${target.snapshotId} недоступен (${_message(e)}). '
                 'Раскрытие остановлено до полного обновления.'
-            : (e is FormatException ? e.message : _message(e));
+            : (basisMismatch
+                ? 'Несогласованная версия сверки банка (${e.message}). Раскрытие остановлено до полного обновления.'
+                : (e is FormatException ? e.message : _message(e)));
         _dayErrorSupportRef = _safeSupportRef(e);
       });
     } finally {
@@ -4224,6 +4249,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
       _daySnapshot = null;
+      _dayReconciliationBasis = null;
       ownerNavNotice = '';
       chat?.epoch++;
     });
@@ -5635,6 +5661,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             snapshotMissing: _daySnapshotMissing,
             dayMissing: _dayMissingInSnapshot,
             authDenied: _dayAuthDenied,
+            reconciliationBasis: _dayReconciliationBasis,
+            showBreakdown: widget.ownerShowBreakdown,
+            lastConfirmedVersion: _dayLastConfirmedVersion,
+            onOpenBasis: widget.onOwnerOpenBasis,
+            onRequestAccess: widget.onOwnerRequestAccess,
             originPeriod: period,
             reconciliationBasis: widget.reconciliationBasis,
             lastConfirmedVersion: _deferralController.lastConfirmedVersion,
@@ -8391,6 +8422,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     daySnapshotMissing: _daySnapshotMissing,
     dayMissingInSnapshot: _dayMissingInSnapshot,
     dayAuthDenied: _dayAuthDenied,
+    dayReconciliationBasis: _dayReconciliationBasis,
+    dayShowBreakdown: widget.ownerShowBreakdown,
+    dayLastConfirmedVersion: _dayLastConfirmedVersion,
+    onOpenDayBasis: widget.onOwnerOpenBasis,
+    onRequestDayAccess: widget.onOwnerRequestAccess,
     originPeriod: period,
     signalFocusNodes: _currentSignalFocusNodes(),
     highlightedSignalId: _originSignalId,
