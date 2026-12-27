@@ -724,6 +724,7 @@ class _Launch extends State<AppLaunchGate> {
   Map<String, String> _companyFieldErrors = const <String, String>{};
   _CompanySnapshot? _createdCompany;
   bool _resumeRequiresSetup = false;
+  bool _migrationWorkspaceAllowed = false;
   int _teamEpoch = 0;
   int _activeRunId = 0;
   bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false;
@@ -1977,9 +1978,34 @@ class _Launch extends State<AppLaunchGate> {
       if (branch == 'migration')
         return Column(
           children: [
-            action('Перейти в рабочее пространство', () async => branch = 'workspace'),
+            AfButton(
+              key: const ValueKey('migration_enter_workspace_btn'),
+              onPressed: _migrationWorkspaceAllowed
+                  ? () => setState(() => branch = 'workspace')
+                  : null,
+              child: const Text('Перейти в рабочее пространство'),
+            ),
+            if (!_migrationWorkspaceAllowed)
+              const Text(
+                'Рабочий переход закрыт до сверки F42 и отдельного решения по профилю.',
+                key: ValueKey('migration_gate_blocked_notice'),
+              ),
             Expanded(
-              child: MigrationWizardSlot(api: api, orgId: org),
+              child: MigrationWizardSlot(
+                api: api,
+                orgId: org,
+                storageDir: _activeDataDir,
+                onWorkspaceGateChanged: (allowed) {
+                  if (mounted && _migrationWorkspaceAllowed != allowed) {
+                    setState(() => _migrationWorkspaceAllowed = allowed);
+                  }
+                },
+                onExitToMenu: () => setState(() {
+                  ready = false;
+                  branch = '';
+                  _migrationWorkspaceAllowed = false;
+                }),
+              ),
             ),
           ],
         );
