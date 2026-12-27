@@ -188,6 +188,7 @@ import {
   type McWarningAck,
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
+import {SeatSessionsPanel} from './SeatSessionsPanel';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -6240,6 +6241,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-reload="()=>void loadOrgSandboxes({resetOpened:false})"
           :on-close-opened="closeOrgSandbox"
           :on-open-help="()=>{helpOpen=true;}"
+        />
+        <SeatSessionsPanel
+          v-else-if="page && active?.role==='instance_admin' && section==='licensing'"
+          :seats="props.api.seats"
         />
         <InstanceAdminPluginsPanel
           v-else-if="page && active?.role==='instance_admin' && section==='plugins'"

@@ -4,6 +4,12 @@ import {bff} from './bffClient';
 import {canonicalBody} from './canonicalBody';
 import {HttpProblem, isJsonContentType, readRequestId} from './http';
 import {parseWireJson} from '../money/wireMoney';
+import {
+  createSeatTabCoordinator,
+  isFresherGrant,
+  type SeatSyncMessage,
+  type SeatTabCoordinator,
+} from './seatTabCoordinator';
 
 export const SEAT_PRODUCT_CODE = 'aifina';
 export const SEAT_CLIENT_KIND = 'web_browser';
@@ -24,11 +30,17 @@ export interface SeatSummary {
   readonly expiresAtSecs: number;
 }
 
+export interface SeatEvictResult {
+  readonly status: string;
+  readonly clientGraceWindow: number;
+}
+
 export interface SeatLeaseApi {
   active(signal?: AbortSignal): Promise<SeatSummary[]>;
   acquire(executionContextId: string, signal?: AbortSignal): Promise<SeatLeaseGrant>;
   heartbeat(grant: SeatLeaseGrant, signal?: AbortSignal): Promise<SeatLeaseGrant>;
   release(grant: SeatLeaseGrant): Promise<void>;
+  evict?(leaseId: string, signal?: AbortSignal): Promise<SeatEvictResult>;
 }
 
 export type SeatLeaseStatus =
@@ -55,6 +67,8 @@ export interface SeatSnapshot {
   readonly earliestExpirySecs: number | null;
   readonly errorCode: string;
   readonly requestId: string;
+  readonly acquireUnknown?: boolean;
+  readonly activeCheckedBeforeRetry?: boolean;
 }
 
 const LEASE_ID_RE = /^lse_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -108,6 +122,41 @@ function parseSeatSummaries(raw: unknown): SeatSummary[] {
 
 export function seatGrantHeader(grant: SeatLeaseGrant): string {
   return canonicalBody(grant);
+}
+
+export function parseSeatEvictResult(raw: unknown): SeatEvictResult {
+  if (!raw || typeof raw !== 'object') throw new TypeError('Invalid seat evict result');
+  const r = raw as Record<string, unknown>;
+  if (typeof r['status'] !== 'string' || r['status'].length === 0) {
+    throw new TypeError('Invalid seat evict result');
+  }
+  const grace = r['clientGraceWindow'];
+  const clientGraceWindow = typeof grace === 'number' && Number.isSafeInteger(grace) && grace >= 0 ? grace : 0;
+  return {status: r['status'], clientGraceWindow};
+}
+
+/** `soft_evict_pending` only revokes write admission; it does NOT count as a freed pool slot. */
+export function isSeatEvictFreed(result: SeatEvictResult): boolean {
+  return result.status === 'released';
+}
+
+export function isUnknownAcquireOutcome(error: unknown): boolean {
+  if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+    return false;
+  }
+  if (error instanceof TypeError) return true;
+  if (error instanceof HttpProblem) {
+    if (error.status === 429 || error.status === 409 || error.status === 403 || error.status === 400 || error.status === 422) {
+      return false;
+    }
+    return (
+      error.status === 0
+      || error.status === 408
+      || error.status >= 500
+      || error.code === 'aifina.transport.unexpected_content_type'
+    );
+  }
+  return true;
 }
 
 export function isSeatError(error: unknown): boolean {
@@ -187,6 +236,16 @@ export function createSeatLeaseApi(): SeatLeaseApi {
         body: '{}',
       });
     },
+    async evict(leaseId, signal) {
+      if (!LEASE_ID_RE.test(leaseId)) throw new TypeError('Invalid leaseId');
+      const init: RequestInit = {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+        body: canonicalBody({leaseId}),
+      };
+      if (signal) init.signal = signal;
+      return parseSeatEvictResult(await sendJson('/api/v1/licensing/seats/evict', init));
+    },
   };
 }
 
@@ -199,19 +258,26 @@ function initialSnapshot(): SeatSnapshot {
     earliestExpirySecs: null,
     errorCode: '',
     requestId: '',
+    acquireUnknown: false,
+    activeCheckedBeforeRetry: false,
   };
 }
 
 export function createSeatLeaseManager(options: {
   readonly api: SeatLeaseApi;
   readonly executionContextId?: string;
+  readonly scopeKey?: string;
+  readonly coordinator?: SeatTabCoordinator | null;
   readonly onChange?: (snapshot: SeatSnapshot) => void;
   readonly nowSecs?: () => number;
 }) {
-  const executionContextId = options.executionContextId ?? crypto.randomUUID();
   const nowSecs = options.nowSecs ?? (() => Math.floor(Date.now() / 1000));
   let current: SeatLeaseGrant | null = null;
+  let lastKnownExpirySecs: number | null = null;
+  let isOwner = false;
+  let acquireUnknown = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let expiryTimer: ReturnType<typeof setTimeout> | null = null;
   let generation = 0;
   let inFlightRenew: {version: number; promise: Promise<SeatLeaseGrant>} | null = null;
   let snapshot: SeatSnapshot = initialSnapshot();
@@ -221,66 +287,220 @@ export function createSeatLeaseManager(options: {
     options.onChange?.(next);
   }
 
-  function stopTimer() {
+  function stopTimers() {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
+    if (expiryTimer !== null) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+  }
+
+  function armExpiryTransition(grant: SeatLeaseGrant, version: number) {
+    if (expiryTimer !== null) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+    const remainingMs = Math.max(0, (grant.expiresAtSecs - nowSecs()) * 1000);
+    expiryTimer = setTimeout(() => {
+      if (version !== generation) return;
+      const expiredLeaseId = grant.leaseId;
+      const expiredSeq = grant.fencingSeq;
+      generation++;
+      current = null;
+      lastKnownExpirySecs = null;
+      isOwner = false;
+      inFlightRenew = null;
+      stopTimers();
+      coordinator?.broadcastRevoked({
+        leaseId: expiredLeaseId,
+        fencingSeq: expiredSeq,
+        errorCode: 'SEAT_LEASE_EXPIRED',
+        requestId: '',
+      });
+      emit({
+        status: 'revoked',
+        expiresAtSecs: null,
+        heartbeatAfterSec: null,
+        occupiedCount: 0,
+        earliestExpirySecs: null,
+        errorCode: 'SEAT_LEASE_EXPIRED',
+        requestId: '',
+        acquireUnknown: false,
+        activeCheckedBeforeRetry: false,
+      });
+    }, remainingMs);
   }
 
   function scheduleHeartbeat(grant: SeatLeaseGrant, version: number) {
-    stopTimer();
+    stopTimers();
+    if (!isOwner) return;
     timer = setTimeout(() => {
-      if (version !== generation || current !== grant) return;
+      if (version !== generation || current !== grant || !isOwner) return;
       void renew(grant, version).catch(() => {
         // State transition already emitted inside renew().
       });
     }, grant.heartbeatAfterSec * 1000);
   }
 
-  async function loadOccupancy(version: number): Promise<{count: number; earliest: number | null}> {
+  function adoptRemoteGrant(grant: SeatLeaseGrant, becomeOwner: boolean) {
+    if (grant.expiresAtSecs <= nowSecs()) return;
+    if (!isFresherGrant(current, grant)) return;
+    const version = ++generation;
+    current = grant;
+    lastKnownExpirySecs = grant.expiresAtSecs;
+    acquireUnknown = false;
+    inFlightRenew = null;
+    if (becomeOwner) isOwner = true;
+    emit({
+      status: 'active',
+      expiresAtSecs: grant.expiresAtSecs,
+      heartbeatAfterSec: grant.heartbeatAfterSec,
+      occupiedCount: 0,
+      earliestExpirySecs: null,
+      errorCode: '',
+      requestId: '',
+      acquireUnknown: false,
+      activeCheckedBeforeRetry: false,
+    });
+    if (isOwner) {
+      scheduleHeartbeat(grant, version);
+    } else {
+      stopTimers();
+    }
+  }
+
+  function onSyncMessage(msg: SeatSyncMessage) {
+    if (msg.type === 'sync_request') {
+      if (isOwner && current && current.expiresAtSecs > nowSecs()) {
+        coordinator?.broadcastGrant(current);
+      }
+      return;
+    }
+    if (msg.type === 'grant') {
+      adoptRemoteGrant(msg.grant, false);
+      return;
+    }
+    if (msg.type === 'owner_handoff') {
+      const becomeOwner = coordinator?.tabId === msg.nextOwnerTabId;
+      adoptRemoteGrant(msg.grant, becomeOwner);
+      return;
+    }
+    if (msg.type === 'revoked') {
+      if (
+        msg.leaseId !== null
+        && current !== null
+        && current.leaseId === msg.leaseId
+        && msg.fencingSeq !== null
+        && current.fencingSeq > msg.fencingSeq
+      ) {
+        return;
+      }
+      generation++;
+      current = null;
+      lastKnownExpirySecs = null;
+      isOwner = false;
+      acquireUnknown = false;
+      inFlightRenew = null;
+      stopTimers();
+      emit({
+        status: 'revoked',
+        expiresAtSecs: null,
+        heartbeatAfterSec: null,
+        occupiedCount: 0,
+        earliestExpirySecs: null,
+        errorCode: msg.errorCode || 'SEAT_LEASE_INVALID',
+        requestId: msg.requestId,
+        acquireUnknown: false,
+        activeCheckedBeforeRetry: false,
+      });
+    }
+  }
+
+  const coordinator: SeatTabCoordinator | null = options.coordinator !== undefined
+    ? options.coordinator
+    : options.scopeKey !== undefined
+      ? createSeatTabCoordinator({
+        scopeKey: options.scopeKey,
+        parseGrant: raw => parseSeatLeaseGrant(raw, nowSecs()),
+        onMessage: onSyncMessage,
+      })
+      : null;
+  const executionContextId = options.executionContextId ?? coordinator?.executionContextId ?? crypto.randomUUID();
+
+  async function loadOccupancy(version: number): Promise<{count: number; earliest: number | null; ok: boolean}> {
     try {
       const list = await options.api.active();
-      if (version !== generation) return {count: 0, earliest: null};
+      if (version !== generation) return {count: 0, earliest: null, ok: false};
       const future = list.map(s => s.expiresAtSecs).filter(t => t > nowSecs());
       return {
         count: list.length,
         earliest: future.length > 0 ? Math.min(...future) : null,
+        ok: true,
       };
     } catch {
-      return {count: 0, earliest: null};
+      return {count: 0, earliest: null, ok: false};
     }
   }
 
-  function statusForError(kind: SeatErrorKind, isRenewal: boolean): SeatLeaseStatus {
+  function statusForError(kind: SeatErrorKind, isRenewal: boolean, beforeExpiry: boolean): SeatLeaseStatus {
     if (kind === 'pool_exhausted') return 'exhausted';
     if (kind === 'slot_contested') return 'contested';
-    if (kind === 'lease_invalid' || kind === 'license_invalid' || isRenewal) return 'revoked';
+    if (kind === 'lease_invalid' || kind === 'license_invalid') return 'revoked';
+    if (isRenewal) return beforeExpiry ? 'error' : 'revoked';
     return 'error';
   }
 
   async function applyFailure(error: unknown, version: number, isRenewal: boolean) {
     if (version !== generation) return;
+    const prevGrant = current;
+    const kind = classifySeatError(error);
+    const unknownAcquire = !isRenewal && isUnknownAcquireOutcome(error);
+    const beforeExpiry = Boolean(
+      isRenewal
+      && kind === 'unavailable'
+      && prevGrant
+      && prevGrant.expiresAtSecs > nowSecs(),
+    );
     // Immediately invalidate the generation BEFORE any await so concurrent/late responses cannot revive the lease.
     const failVersion = ++generation;
-    current = null;
+    current = beforeExpiry ? prevGrant : null;
     inFlightRenew = null;
-    stopTimer();
-    const kind = classifySeatError(error);
+    stopTimers();
+    if (unknownAcquire) acquireUnknown = true;
+    const nextStatus = statusForError(kind, isRenewal, beforeExpiry);
+    if (nextStatus === 'revoked') {
+      isOwner = false;
+      lastKnownExpirySecs = null;
+      acquireUnknown = false;
+      coordinator?.broadcastRevoked({
+        leaseId: prevGrant?.leaseId ?? null,
+        fencingSeq: prevGrant?.fencingSeq ?? null,
+        errorCode: error instanceof HttpProblem ? error.code : 'SEAT_LEASE_INVALID',
+        requestId: error instanceof HttpProblem ? error.requestId : '',
+      });
+    } else if (beforeExpiry && prevGrant) {
+      lastKnownExpirySecs = prevGrant.expiresAtSecs;
+      armExpiryTransition(prevGrant, failVersion);
+    }
     const errorCode = error instanceof HttpProblem ? error.code : 'SEAT_UNAVAILABLE';
     const requestId = error instanceof HttpProblem ? error.requestId : '';
-    const occupancy = kind === 'pool_exhausted'
+    const occupancy = (kind === 'pool_exhausted' || unknownAcquire)
       ? await loadOccupancy(failVersion)
-      : {count: 0, earliest: null};
+      : {count: 0, earliest: null, ok: false};
     if (failVersion !== generation) return;
     emit({
-      status: statusForError(kind, isRenewal),
-      expiresAtSecs: null,
+      status: nextStatus,
+      expiresAtSecs: beforeExpiry && prevGrant ? prevGrant.expiresAtSecs : null,
       heartbeatAfterSec: null,
       occupiedCount: occupancy.count,
       earliestExpirySecs: occupancy.earliest,
       errorCode,
       requestId,
+      acquireUnknown,
+      activeCheckedBeforeRetry: unknownAcquire && occupancy.ok,
     });
   }
 
@@ -291,12 +511,14 @@ export function createSeatLeaseManager(options: {
     if (inFlightRenew && inFlightRenew.version === version) {
       return inFlightRenew.promise;
     }
-    stopTimer();
+    stopTimers();
     const task = (async () => {
       try {
         const next = await options.api.heartbeat(grant, signal);
         if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
         current = next;
+        lastKnownExpirySecs = next.expiresAtSecs;
+        acquireUnknown = false;
         emit({
           status: 'active',
           expiresAtSecs: next.expiresAtSecs,
@@ -305,8 +527,12 @@ export function createSeatLeaseManager(options: {
           earliestExpirySecs: null,
           errorCode: '',
           requestId: '',
+          acquireUnknown: false,
+          activeCheckedBeforeRetry: false,
         });
-        scheduleHeartbeat(next, version);
+        coordinator?.touch();
+        coordinator?.broadcastGrant(next);
+        if (isOwner) scheduleHeartbeat(next, version);
         return next;
       } catch (error) {
         if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
@@ -328,34 +554,107 @@ export function createSeatLeaseManager(options: {
   }
 
   async function acquire(signal?: AbortSignal): Promise<SeatLeaseGrant> {
-    const version = ++generation;
-    inFlightRenew = null;
-    stopTimer();
-    emit({...snapshot, status: 'acquiring', errorCode: '', requestId: ''});
-    try {
-      const grant = await options.api.acquire(executionContextId, signal);
-      if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
-      current = grant;
+    const run = async (): Promise<SeatLeaseGrant> => {
+      const mustCheckActiveFirst = acquireUnknown;
+      if (!mustCheckActiveFirst && coordinator && current && current.expiresAtSecs > nowSecs() && snapshot.status === 'active') {
+        return current;
+      }
+      const version = ++generation;
+      inFlightRenew = null;
+      stopTimers();
       emit({
-        status: 'active',
-        expiresAtSecs: grant.expiresAtSecs,
-        heartbeatAfterSec: grant.heartbeatAfterSec,
-        occupiedCount: 0,
-        earliestExpirySecs: null,
+        ...snapshot,
+        status: 'acquiring',
         errorCode: '',
         requestId: '',
       });
-      scheduleHeartbeat(grant, version);
-      return grant;
-    } catch (error) {
-      if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+
+      // Ask sibling tabs for an existing active grant before issuing POST /acquire.
+      if (!mustCheckActiveFirst && coordinator) {
+        coordinator.touch();
+        await coordinator.requestSync();
+        if (current && current.expiresAtSecs > nowSecs() && snapshot.status === 'active') {
+          return current;
+        }
+        if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
+      }
+
+      // Unknown prior acquire outcome: MUST check active() BEFORE retrying acquire().
+      let checkedOccupancy: {count: number; earliest: number | null; ok: boolean} | null = null;
+      if (mustCheckActiveFirst) {
+        try {
+          const list = await options.api.active(signal);
+          if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
+          const future = list.map(s => s.expiresAtSecs).filter(t => t > nowSecs());
+          checkedOccupancy = {
+            count: list.length,
+            earliest: future.length > 0 ? Math.min(...future) : null,
+            ok: true,
+          };
+          acquireUnknown = false;
+        } catch (activeError) {
+          if ((activeError instanceof DOMException || activeError instanceof Error) && activeError.name === 'AbortError') {
+            throw activeError;
+          }
+          if (version === generation) {
+            const failVersion = ++generation;
+            current = null;
+            isOwner = false;
+            inFlightRenew = null;
+            stopTimers();
+            const kind = classifySeatError(activeError);
+            const errorCode = activeError instanceof HttpProblem ? activeError.code : 'SEAT_UNAVAILABLE';
+            const requestId = activeError instanceof HttpProblem ? activeError.requestId : '';
+            emit({
+              status: kind === 'license_invalid' || kind === 'lease_invalid' ? 'revoked' : 'error',
+              expiresAtSecs: null,
+              heartbeatAfterSec: null,
+              occupiedCount: 0,
+              earliestExpirySecs: null,
+              errorCode,
+              requestId,
+              acquireUnknown: kind !== 'license_invalid' && kind !== 'lease_invalid',
+              activeCheckedBeforeRetry: false,
+            });
+            if (failVersion !== generation) throw new DOMException('Seat session changed', 'AbortError');
+          }
+          throw activeError;
+        }
+      }
+
+      try {
+        const grant = await options.api.acquire(executionContextId, signal);
+        if (version !== generation) throw new DOMException('Seat session changed', 'AbortError');
+        current = grant;
+        lastKnownExpirySecs = grant.expiresAtSecs;
+        isOwner = true;
+        acquireUnknown = false;
+        emit({
+          status: 'active',
+          expiresAtSecs: grant.expiresAtSecs,
+          heartbeatAfterSec: grant.heartbeatAfterSec,
+          occupiedCount: checkedOccupancy?.count ?? 0,
+          earliestExpirySecs: checkedOccupancy?.earliest ?? null,
+          errorCode: '',
+          requestId: '',
+          acquireUnknown: false,
+          activeCheckedBeforeRetry: Boolean(checkedOccupancy?.ok),
+        });
+        coordinator?.touch();
+        coordinator?.broadcastGrant(grant);
+        scheduleHeartbeat(grant, version);
+        return grant;
+      } catch (error) {
+        if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+          throw error;
+        }
+        if (version === generation) {
+          await applyFailure(error, version, false);
+        }
         throw error;
       }
-      if (version === generation) {
-        await applyFailure(error, version, false);
-      }
-      throw error;
-    }
+    };
+    return coordinator ? coordinator.withAcquireLock(run) : run();
   }
 
   async function ensureForWrite(signal?: AbortSignal): Promise<SeatLeaseGrant> {
@@ -369,13 +668,41 @@ export function createSeatLeaseManager(options: {
     await applyFailure(error, generation, true);
   }
 
-  function release(): Promise<void> {
+  function release(releaseOptions?: {readonly force?: boolean}): Promise<void> {
     const grant = current;
+    const wasOwner = isOwner;
+    const force = releaseOptions?.force === true;
     generation++;
     inFlightRenew = null;
     current = null;
-    stopTimer();
+    lastKnownExpirySecs = null;
+    isOwner = false;
+    acquireUnknown = false;
+    stopTimers();
     emit(initialSnapshot());
+    if (coordinator) {
+      if (force) {
+        coordinator.broadcastRevoked({
+          leaseId: grant?.leaseId ?? null,
+          fencingSeq: grant?.fencingSeq ?? null,
+          errorCode: 'SEAT_LEASE_INVALID',
+          requestId: '',
+        });
+        coordinator.dispose();
+        if (!grant) return Promise.resolve();
+        return options.api.release(grant).catch(() => {
+          // Best effort: server already fences expired or revoked leases.
+        });
+      }
+      const remaining = wasOwner && grant
+        ? coordinator.handoffOwner(grant)
+        : coordinator.unregisterRemaining();
+      coordinator.dispose();
+      if (!grant || remaining.length > 0) return Promise.resolve();
+      return options.api.release(grant).catch(() => {
+        // Best effort: server already fences expired or revoked leases.
+      });
+    }
     if (!grant) return Promise.resolve();
     return options.api.release(grant).catch(() => {
       // Best effort: server already fences expired or revoked leases.
@@ -386,13 +713,19 @@ export function createSeatLeaseManager(options: {
     generation++;
     inFlightRenew = null;
     current = null;
-    stopTimer();
+    lastKnownExpirySecs = null;
+    isOwner = false;
+    acquireUnknown = false;
+    stopTimers();
     emit(initialSnapshot());
   }
 
   return {
+    executionContextId,
     getSnapshot: (): SeatSnapshot => snapshot,
     hasActiveGrant: (): boolean => current !== null && current.expiresAtSecs > nowSecs(),
+    isOwner: (): boolean => isOwner,
+    getLastKnownExpirySecs: (): number | null => lastKnownExpirySecs,
     acquire,
     ensureForWrite,
     handleWriteProblem,
