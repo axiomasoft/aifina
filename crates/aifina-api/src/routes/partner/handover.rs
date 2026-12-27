@@ -138,13 +138,15 @@ impl EngagementEpochLookup for aifina_store_pg::PgPartnerEpochRepository {
 }
 
 pub(super) fn handover_router() -> Router<Arc<ApiState>> {
-    Router::new().route(
-        "/api/v1/partner/clients/{clientOrgId}/handover",
-        post(handle_client_handover),
-    )
+    Router::new()
+        .route(
+            "/api/v1/partner/clients/{clientOrgId}/handover",
+            post(handle_client_handover),
+        )
+        .merge(super::handover_status::handover_status_router())
 }
 
-fn json_problem(status: StatusCode, body: &Value) -> Response<Body> {
+pub(crate) fn json_problem(status: StatusCode, body: &Value) -> Response<Body> {
     let bytes = aifina_core::canonicalize_jcs_bytes(body)
         .unwrap_or_else(|_| serde_json::to_vec(body).unwrap_or_default());
     Response::builder()

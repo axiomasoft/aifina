@@ -118,8 +118,9 @@ pub use outbox::{
 };
 pub use partners::{
     ActiveCpDelegation, ActivePartnerEngagement, DirectAxlicCommitOutcome, DirectAxlicWorkerClaim,
-    GRACE_BASIS_GRANTED, GRACE_BASIS_SUSPENDED_NO_BASIS, HandoverInitiationOutcome,
-    HandoverIntentBinding, HandoverOutboxStep, LiveActorPartnerStatus, PgHandoverGraceEvidence,
+    GRACE_BASIS_GRANTED, GRACE_BASIS_SUSPENDED_NO_BASIS, HandoverCommandReceiptSummary,
+    HandoverInitiationOutcome, HandoverIntentBinding, HandoverOutboxStep, HandoverOutboxStepDetail,
+    HandoverStatusSnapshot, LiveActorPartnerStatus, PgHandoverGraceEvidence,
     PgHandoverTarifflerSnapshotProvider, PgPartnerBrandRepository, PgPartnerEpochRepository,
     PgPartnerHandoverRepository, PgPartnerRadarRepository, PodRevokeOutcome,
     acquire_cp_partner_shared_lock, verify_and_consume_confirmation_token_in_tx,

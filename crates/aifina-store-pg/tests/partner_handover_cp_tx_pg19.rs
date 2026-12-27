@@ -882,6 +882,41 @@ async fn handover_survives_pg19_restart_and_preserves_idempotency() -> Result<()
         .map_err(|e| e.to_string())?;
     assert_eq!(steps.len(), 3);
 
+    // I43a read-only status snapshot SQL checks on live PG19 (exact key, id, latest, Org B isolation).
+    let by_key = repo_after
+        .read_handover_status_snapshot(ORG_O, Some("h4"), None)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "expected handover status snapshot by key".to_owned())?;
+    assert_eq!(by_key.handover_id, committed.record.handover_id);
+    assert_eq!(by_key.idempotency_key, "h4");
+    assert_eq!(by_key.mchd_task_status, "MCHD_REVOKE_PENDING");
+    assert_eq!(by_key.outbox_steps.len(), 3);
+    assert!(!by_key.is_latest_history_lookup);
+    assert!(by_key.grace_until_secs.is_some());
+    assert_eq!(by_key.grace_until_secs, by_key.grant_grace_secs);
+
+    let by_id = repo_after
+        .read_handover_status_snapshot(ORG_O, None, Some(&committed.record.handover_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "expected handover status snapshot by id".to_owned())?;
+    assert_eq!(by_id.handover_id, committed.record.handover_id);
+    assert!(!by_id.is_latest_history_lookup);
+
+    let latest = repo_after
+        .read_handover_status_snapshot(ORG_O, None, None)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "expected latest handover status snapshot".to_owned())?;
+    assert!(latest.is_latest_history_lookup);
+
+    let cross_org = repo_after
+        .read_handover_status_snapshot(ORG_B, None, Some(&committed.record.handover_id))
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(cross_org.is_none());
+
     // New key after restart without active grant -> rejected 409 (no historical leak).
     let new_key_err = repo_after
         .initiate_cp_handover_bound(&req_o("h4_after_restart_new_key"), &binding_c_v4())

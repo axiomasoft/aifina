@@ -179,7 +179,7 @@ pub struct ActivePartnerEngagement {
 #[derive(Clone)]
 pub struct PgPartnerHandoverRepository {
     pub(crate) cp_pool: PgPool,
-    placement_router: Arc<PlacementRouter>,
+    pub(crate) placement_router: Arc<PlacementRouter>,
 }
 
 impl PgPartnerHandoverRepository {

@@ -9,6 +9,7 @@
 //! - `theme`: `DTCG 2025.10 oklch` white-label theme (`GET`/`PUT /api/v1/partner/whitelabel/theme`).
 
 pub mod handover;
+pub mod handover_status;
 pub mod radar;
 pub mod staff;
 pub mod theme;
