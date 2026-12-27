@@ -23,6 +23,8 @@ pub use journal::{JournalEvent, JournalTx};
 mod apply;
 mod delivery;
 pub use delivery::{AwaitingStorage, DeliveryPrefix};
+mod owner;
+pub use owner::{LateAckRecord, OwnerLease, OwnerState, verify_local_owner};
 mod receipts;
 mod retained;
 pub use apply::write_local;

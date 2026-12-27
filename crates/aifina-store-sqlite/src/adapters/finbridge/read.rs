@@ -18,6 +18,8 @@ struct Cutoff {
     #[serde(default)]
     progress_only: bool,
     #[serde(default)]
+    owner_only: bool,
+    #[serde(default)]
     retained: bool,
     cursor: Option<Cursor>,
     effect_version: Option<Cursor>,
@@ -117,6 +119,22 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                     next_cursor: None,
                 });
             }
+            let owner_lease = self.owner_lease(stream).await?;
+            if q.owner_only {
+                let history = self.owner_history(stream).await?;
+                return Ok(QueryPage {
+                    data: json!({
+                        "streamId": stream,
+                        "processed": p.processed.to_string(),
+                        "pending": p.pending.to_string(),
+                        "confirmed": p.confirmed.to_string(),
+                        "effectVersion": p.version.to_string(),
+                        "ownerLease": owner_lease,
+                        "history": history,
+                    }),
+                    next_cursor: None,
+                });
+            }
             let cursor = q.cursor.map_or(p.processed, |n| n.0);
             let version = q.effect_version.map_or(p.version, |n| n.0);
             if !(0..=p.processed).contains(&cursor) || !(0..=p.version).contains(&version) {
@@ -210,7 +228,7 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
                     row.insert("responsible_role".into(), role.into());
                 }
             }
-            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"threeWay":three_way,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
+            json!({"due":due,"syncStatus":status,"lag":lag.to_string(),"knownTail":tail.to_string(),"checkpoint":evidence,"threeWay":three_way,"ownerLease":owner_lease,"cutoff":{"cursor":cursor.to_string(),"effectVersion":version.to_string()},"streamId":stream,"processed":p.processed.to_string(),"pending":p.pending.to_string(),
                    "confirmed":p.confirmed.to_string(),"effectVersion":p.version.to_string(),
                    "openings":openings,"lines":lines})
         } else {

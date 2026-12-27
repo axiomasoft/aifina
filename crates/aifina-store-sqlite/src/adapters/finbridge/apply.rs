@@ -55,6 +55,9 @@ impl<D: JournalTx> FinBridgeStore<D> {
         if key == service::CONFIGURE {
             return self.configure(&source, ctx, raw, now).await;
         }
+        if key == service::OWNER_CONTROL {
+            return self.owner_control(&source, raw, now).await;
+        }
         if key == service::RECONCILE {
             return self.reconcile_checkpoint(&source, raw, now).await;
         }
@@ -71,6 +74,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                     &serde_json::from_str(raw).map_err(invalid)?,
                 )?;
                 let stream = self.lock_stream(&source).await?;
+                self.verify_active_owner(Some(&stream), &source).await?;
                 let pending = self
                     .progress(&stream)
                     .await?
@@ -84,6 +88,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             }
             service::RECOGNIZE => {
                 let stream = self.lock_stream(&source).await?;
+                self.verify_active_owner(Some(&stream), &source).await?;
                 return self
                     .recognize(
                         ctx,
@@ -95,6 +100,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             }
             service::REPLAY => {
                 let stream = self.lock_stream(&source).await?;
+                self.verify_active_owner(Some(&stream), &source).await?;
                 let Replay { opening, .. } = serde_json::from_str(raw).map_err(invalid)?;
                 self.db.lock(self.scope.org_id.as_str(), &opening).await?;
                 let rows = self.opening_deliveries(&stream, &opening).await?;
@@ -127,6 +133,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
                 self.db.lock(self.scope.org_id.as_str(), id).await?;
                 slot = self.slot(id, ctx).await?;
             }
+            self.verify_active_owner(stream.as_deref(), &source).await?;
             if let Some(slot) = &slot {
                 slot.check(&mut proof)?;
             } else {
@@ -172,6 +179,7 @@ impl<D: JournalTx> FinBridgeStore<D> {
             Some((stream, opening)) => (stream, Some(opening)),
             None => (self.lock_stream(&source).await?, None),
         };
+        self.verify_active_owner(Some(&stream), &source).await?;
         let mut refs = Vec::new();
         if let Some(f) = fact {
             let d = f.details();
