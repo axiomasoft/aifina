@@ -12,6 +12,7 @@ use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Posted {
+    #[serde(alias = "stornoEntryId")]
     entry_id: JournalEntryId,
 }
 

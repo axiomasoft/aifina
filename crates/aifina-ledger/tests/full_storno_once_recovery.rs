@@ -1,7 +1,8 @@
-//! K16/K17/K18 single-shot full red storno, admission guards, and pre/post-commit drop recovery.
+//! K16/K17/K18 single-shot full red storno, admission guards, tenant isolation, and recovery.
 use aifina_core::{
     AccountId, ActorId, BusinessDate, CurrencyCode, DocumentId, JournalEntryId, Money, OrgId,
-    PrefixedUlid, ProblemDetails, QtyMicro, domain::temporal::ValidInterval,
+    PrefixedUlid, ProblemDetails, QtyMicro, canonicalize_jcs_string,
+    domain::temporal::ValidInterval,
 };
 use aifina_ledger::{
     application::{
@@ -40,12 +41,17 @@ const LINE1_MINOR: i64 = 10_000; // 100,00 RUB
 const LINE2_MINOR: i64 = 24_050; // 240,50 RUB
 const TOTAL_MINOR: i64 = 34_050; // 340,50 RUB
 
-fn block_on<F: Future>(future: F) -> F::Output {
+fn block_on<T, F: Future<Output = Result<T, ProblemDetails>>>(
+    future: F,
+) -> Result<T, ProblemDetails> {
     let mut fut = Box::pin(future);
     let mut cx = Context::from_waker(Waker::noop());
     match Pin::as_mut(&mut fut).poll(&mut cx) {
         Poll::Ready(out) => out,
-        Poll::Pending => panic!("in-memory journal repository future yielded unexpectedly"),
+        Poll::Pending => Err(ProblemDetails::from_code(
+            "aifina.test.future_pending",
+            "in-memory journal repository future yielded unexpectedly",
+        )),
     }
 }
 
@@ -55,7 +61,7 @@ struct TxLedgerState {
     groups_by_entry: BTreeMap<JournalEntryId, SealedGroup>,
     groups_by_id: BTreeMap<JournalEntryId, SealedGroup>,
     receipts_by_key: BTreeMap<(OrgId, String), FullStornoReceipt>,
-    receipts_by_original: BTreeMap<(OrgId, JournalEntryId), FullStornoReceipt>,
+    receipts_by_original_group: BTreeMap<(OrgId, JournalEntryId), FullStornoReceipt>,
 }
 
 #[derive(Clone)]
@@ -189,15 +195,15 @@ impl FullStornoRepository for TransactionalStornoRepo {
         Ok(Some((receipt, group)))
     }
 
-    async fn find_full_storno_for_original(
+    async fn find_full_storno_for_original_group(
         &mut self,
         org_id: &OrgId,
-        original_entry_id: &JournalEntryId,
+        original_posting_group_id: &JournalEntryId,
     ) -> Result<Option<FullStornoReceipt>, ProblemDetails> {
         Ok(self
             .working
-            .receipts_by_original
-            .get(&(org_id.clone(), original_entry_id.clone()))
+            .receipts_by_original_group
+            .get(&(org_id.clone(), original_posting_group_id.clone()))
             .cloned())
     }
 
@@ -209,8 +215,11 @@ impl FullStornoRepository for TransactionalStornoRepo {
             (self.org_id.clone(), receipt.idempotency_key.clone()),
             receipt.clone(),
         );
-        self.working.receipts_by_original.insert(
-            (self.org_id.clone(), receipt.original_entry_id.clone()),
+        self.working.receipts_by_original_group.insert(
+            (
+                self.org_id.clone(),
+                receipt.original_posting_group_id.clone(),
+            ),
             receipt.clone(),
         );
         Ok(())
@@ -358,8 +367,8 @@ fn receipt_34050_fixture()
     Ok((org_id, doc_id, repo, original))
 }
 
-fn approved_stock_fixture() -> StockCompensationCheck {
-    StockCompensationCheck::Approved {
+fn approved_stock_fixture() -> Result<StockCompensationCheck, Box<dyn std::error::Error>> {
+    Ok(StockCompensationCheck::Approved {
         compensation_method: "full_red_storno_and_lot_return".to_owned(),
         lot_check_passed: true,
         verified_positions: vec![
@@ -367,24 +376,24 @@ fn approved_stock_fixture() -> StockCompensationCheck {
                 line_key: "line-1".to_owned(),
                 warehouse_id: "wh-main".to_owned(),
                 lot_id: "lot-01".to_owned(),
-                qty_micro: 1_000_000,
-                amount_minor: LINE1_MINOR,
+                qty_micro: QtyMicro(1_000_000),
+                amount: Money::new(LINE1_MINOR, CurrencyCode::RUB)?,
                 lot_available: true,
             },
             StockPositionCheck {
                 line_key: "line-2".to_owned(),
                 warehouse_id: "wh-second".to_owned(),
                 lot_id: "lot-02".to_owned(),
-                qty_micro: 1_000_000,
-                amount_minor: LINE2_MINOR,
+                qty_micro: QtyMicro(1_000_000),
+                amount: Money::new(LINE2_MINOR, CurrencyCode::RUB)?,
                 lot_available: true,
             },
         ],
-    }
+    })
 }
 
-fn open_admission(org_id: &OrgId) -> StornoAdmissionContext {
-    StornoAdmissionContext {
+fn open_admission(org_id: &OrgId) -> Result<StornoAdmissionContext, Box<dyn std::error::Error>> {
+    Ok(StornoAdmissionContext {
         actor_id: ActorId::generate(),
         org_id: org_id.clone(),
         has_reverse_permission: true,
@@ -393,21 +402,22 @@ fn open_admission(org_id: &OrgId) -> StornoAdmissionContext {
         allowed_fallback_period: None,
         current_source_version: 1,
         source_org_id: org_id.clone(),
-        stock_compensation: approved_stock_fixture(),
-    }
+        stock_compensation: approved_stock_fixture()?,
+    })
 }
 
-fn full_storno_request(
+fn full_storno_request_for_entry(
     org_id: &OrgId,
     doc_id: &DocumentId,
     original: &SealedGroup,
+    entry_index: usize,
     key: &str,
 ) -> Result<FullStornoRequest, Box<dyn std::error::Error>> {
     Ok(FullStornoRequest {
         idempotency_key: key.to_owned(),
         source: StornoSourceExpectation {
             org_id: org_id.clone(),
-            entry_id: original.identities[0].id.clone(),
+            entry_id: original.identities[entry_index].id.clone(),
             posting_group_id: original.id.clone(),
             source_document_id: Some(doc_id.clone()),
             expected_version: 1,
@@ -422,18 +432,17 @@ fn full_storno_request(
 }
 
 #[test]
-fn k16_full_red_storno_writes_single_negative_34050_group_and_zeroes_intermediate_osv() -> TestResult
-{
+fn k16_full_red_storno_writes_single_negative_34050_group_and_jcs_money_qty_wire() -> TestResult {
     let (org_id, doc_id, mut repo, original) = receipt_34050_fixture()?;
-    let admission = open_admission(&org_id);
-    let req = full_storno_request(&org_id, &doc_id, &original, "k16-storno-key-1")?;
+    let admission = open_admission(&org_id)?;
+    let req = full_storno_request_for_entry(&org_id, &doc_id, &original, 0, "k16-storno-key-1")?;
 
     // Before confirm (cancel path): 0 storno groups, OSV equals original 34050.
     assert_eq!(repo.committed_storno_count(), 0);
     let before_cube = RollupProjectionBuilder::rebuild_from_genesis(&repo.committed_postings())?;
     assert!(!before_cube.totals.is_empty());
 
-    // Confirm full storno -> single reverse group of -34050 / -34050.
+    // Confirm full storno -> single reverse group of -34050 / -34050 RUB.
     let receipt = repo.run_tx(|r| {
         block_on(RedStornoService::reverse_full_once(
             r,
@@ -444,12 +453,38 @@ fn k16_full_red_storno_writes_single_negative_34050_group_and_zeroes_intermediat
     })?;
 
     assert!(!receipt.replayed);
-    assert_eq!(receipt.total_debit_minor, -TOTAL_MINOR);
-    assert_eq!(receipt.total_credit_minor, -TOTAL_MINOR);
+    assert_eq!(
+        receipt.total_debit,
+        Money::new(-TOTAL_MINOR, CurrencyCode::RUB)?
+    );
+    assert_eq!(
+        receipt.total_credit,
+        Money::new(-TOTAL_MINOR, CurrencyCode::RUB)?
+    );
     assert_eq!(receipt.original_entry_id, original.identities[0].id);
     assert_eq!(receipt.original_posting_group_id, original.id);
     assert_eq!(receipt.source_document_id, Some(doc_id));
     assert_eq!(repo.committed_storno_count(), 1);
+
+    // F16-B4: JCS wire format strictly uses decimal strings + explicit ISO currency.
+    let receipt_jcs = canonicalize_jcs_string(&receipt)?;
+    assert!(
+        receipt_jcs.contains(r#""totalDebit":{"currency":"RUB","minor":"-34050"}"#),
+        "unexpected receipt JCS: {receipt_jcs}"
+    );
+    assert!(
+        receipt_jcs.contains(r#""totalCredit":{"currency":"RUB","minor":"-34050"}"#),
+        "unexpected receipt JCS: {receipt_jcs}"
+    );
+    let stock_jcs = canonicalize_jcs_string(&approved_stock_fixture()?)?;
+    assert!(
+        stock_jcs.contains(r#""qtyMicro":"1000000""#),
+        "unexpected stock JCS: {stock_jcs}"
+    );
+    assert!(
+        stock_jcs.contains(r#""amount":{"currency":"RUB","minor":"24050"}"#),
+        "unexpected stock JCS: {stock_jcs}"
+    );
 
     // Intermediate OSV across both books must net strictly to zero before replacement (33550).
     let after_cube = RollupProjectionBuilder::rebuild_from_genesis(&repo.committed_postings())?;
@@ -459,12 +494,30 @@ fn k16_full_red_storno_writes_single_negative_34050_group_and_zeroes_intermediat
 }
 
 #[test]
-fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> TestResult {
+fn k17_restrictions_counter_entry_multibook_duplicate_and_cross_tenant_isolation() -> TestResult {
     let (org_id, doc_id, mut repo, original) = receipt_34050_fixture()?;
-    let base_req = full_storno_request(&org_id, &doc_id, &original, "k17-author-a")?;
+    let base_req = full_storno_request_for_entry(&org_id, &doc_id, &original, 0, "k17-author-a")?;
+
+    // 0. F16-B3: CounterEntry is rejected (422) and never interchangeable with RedNegative.
+    let mut counter_req = base_req.clone();
+    counter_req.mode = StornoMode::CounterEntry;
+    let open = open_admission(&org_id)?;
+    let err = repo
+        .run_tx(|r| {
+            block_on(RedStornoService::reverse_full_once(
+                r,
+                counter_req,
+                &open,
+                NOW_MS,
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(err.code, "aifina.ledger.invalid_storno_mode");
+    assert_eq!(err.status, 422);
+    assert_eq!(repo.committed_storno_count(), 0);
 
     // 1. Closed period -> 409 period_closed with fallback hint, zero writes.
-    let mut closed = open_admission(&org_id);
+    let mut closed = open_admission(&org_id)?;
     closed.period_open = false;
     closed.allowed_fallback_period = Some("2026-04".to_owned());
     let err = repo
@@ -483,7 +536,7 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     assert_eq!(repo.committed_storno_count(), 0);
 
     // 2. Revoked reverse permission -> 403 forbidden, zero writes.
-    let mut no_reverse = open_admission(&org_id);
+    let mut no_reverse = open_admission(&org_id)?;
     no_reverse.has_reverse_permission = false;
     let err = repo
         .run_tx(|r| {
@@ -500,7 +553,7 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     assert_eq!(repo.committed_storno_count(), 0);
 
     // 3. Foreign organization -> 403 tenant_mismatch, zero writes.
-    let mut wrong_org = open_admission(&org_id);
+    let mut wrong_org = open_admission(&org_id)?;
     wrong_org.source_org_id = OrgId::generate();
     let err = repo
         .run_tx(|r| {
@@ -516,7 +569,7 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     assert_eq!(err.status, 403);
 
     // 4. Stale source version -> 409 stale_source_version, zero writes.
-    let mut stale = open_admission(&org_id);
+    let mut stale = open_admission(&org_id)?;
     stale.current_source_version = 2;
     let err = repo
         .run_tx(|r| {
@@ -532,7 +585,7 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     assert_eq!(err.status, 409);
 
     // 5. F17c stock lot consumed / blocked -> 409 storno_stock_compensation_blocked, zero writes.
-    let mut stock_blocked = open_admission(&org_id);
+    let mut stock_blocked = open_admission(&org_id)?;
     stock_blocked.stock_compensation = StockCompensationCheck::Blocked {
         reason: "lot-02 already consumed".to_owned(),
         escalate_to: "methodologist".to_owned(),
@@ -551,8 +604,7 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     assert_eq!(err.status, 409);
     assert_eq!(repo.committed_storno_count(), 0);
 
-    // 6. Author A commits once; competing Author B with a different key is rejected with storno_overflow.
-    let open = open_admission(&org_id);
+    // 6. Author A commits once on RSBU entry (identities[0]).
     let first = repo.run_tx(|r| {
         block_on(RedStornoService::reverse_full_once(
             r,
@@ -563,12 +615,15 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     })?;
     assert!(!first.replayed);
 
-    let competing_req = full_storno_request(&org_id, &doc_id, &original, "k17-author-b-competing")?;
+    // 7. F16-B3: Competing Author B targeting the SECOND book's entry_id (MGMT, identities[1])
+    //    is still blocked with 409 storno_overflow (group-level uniqueness).
+    let competing_mgmt_req =
+        full_storno_request_for_entry(&org_id, &doc_id, &original, 1, "k17-author-b-mgmt")?;
     let err = repo
         .run_tx(|r| {
             block_on(RedStornoService::reverse_full_once(
                 r,
-                competing_req,
+                competing_mgmt_req,
                 &open,
                 NOW_MS + 7,
             ))
@@ -577,16 +632,73 @@ fn k17_each_restriction_blocks_independently_and_prevents_competing_storno() -> 
     assert_eq!(err.code, "aifina.ledger.storno_overflow");
     assert_eq!(err.status, 409);
     assert_eq!(repo.committed_storno_count(), 1);
+
+    // 8. F16-B2: Cross-tenant actor attempting replay OR recovery on committed key gets 403.
+    let mut foreign_actor = open_admission(&org_id)?;
+    foreign_actor.org_id = OrgId::generate();
+    let replay_leak_err = repo
+        .run_tx(|r| {
+            block_on(RedStornoService::reverse_full_once(
+                r,
+                base_req.clone(),
+                &foreign_actor,
+                NOW_MS + 8,
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(replay_leak_err.code, "aifina.authz.tenant_mismatch");
+    assert_eq!(replay_leak_err.status, 403);
+
+    let recover_leak_err = repo
+        .run_tx(|r| {
+            block_on(RedStornoService::recover_full_storno_by_key(
+                r,
+                &org_id,
+                "k17-author-a",
+                &foreign_actor,
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(recover_leak_err.code, "aifina.authz.tenant_mismatch");
+    assert_eq!(recover_leak_err.status, 403);
+
+    // 9. F16-B2: Revoked permission actor attempting replay OR recovery gets 403 forbidden.
+    let mut revoked_actor = open_admission(&org_id)?;
+    revoked_actor.has_source_permission = false;
+    let replay_forbidden = repo
+        .run_tx(|r| {
+            block_on(RedStornoService::reverse_full_once(
+                r,
+                base_req,
+                &revoked_actor,
+                NOW_MS + 9,
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(replay_forbidden.code, "aifina.authz.forbidden");
+    assert_eq!(replay_forbidden.status, 403);
+
+    let recover_forbidden = repo
+        .run_tx(|r| {
+            block_on(RedStornoService::recover_full_storno_by_key(
+                r,
+                &org_id,
+                "k17-author-a",
+                &revoked_actor,
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(recover_forbidden.code, "aifina.authz.forbidden");
+    assert_eq!(recover_forbidden.status, 403);
     Ok(())
 }
 
 #[test]
-fn k18_drop_before_and_after_commit_recovers_single_storno_and_blocks_replacement_if_period_closed()
--> TestResult {
+fn k18_drop_recovery_full_payload_mismatch_qty_reconciliation_and_closed_period() -> TestResult {
     let (org_id, doc_id, mut repo, original) = receipt_34050_fixture()?;
-    let admission = open_admission(&org_id);
+    let admission = open_admission(&org_id)?;
     let key = "k18-full-storno-key";
-    let req = full_storno_request(&org_id, &doc_id, &original, key)?;
+    let req = full_storno_request_for_entry(&org_id, &doc_id, &original, 0, key)?;
 
     // Part A: Drop BEFORE commit -> rollback leaves 0 storno groups, recovery returns NotFound.
     repo.fail_before_commit = true;
@@ -630,41 +742,106 @@ fn k18_drop_before_and_after_commit_recovers_single_storno_and_blocks_replacemen
     assert_eq!(repo.committed_storno_count(), 1);
     repo.drop_response_after_commit = false;
 
-    // Client restarts and recovers by key: original + 1 storno, net 0 on both sides, replacement allowed.
+    // Client restarts and recovers by key: original + 1 storno, net 0 on both sides & units.
     let recovered = repo.run_tx(|r| {
         block_on(RedStornoService::recover_full_storno_by_key(
             r, &org_id, key, &admission,
         ))
     })?;
-    let committed_storno_id = match recovered {
+    let (committed_storno_id, committed_storno_group_id) = match recovered {
         FullStornoRecoveryStatus::Committed(rec) => {
             assert!(rec.receipt.replayed);
-            assert_eq!(rec.receipt.total_debit_minor, -TOTAL_MINOR);
-            assert_eq!(rec.receipt.total_credit_minor, -TOTAL_MINOR);
-            assert_eq!(rec.net_debit_minor, 0);
-            assert_eq!(rec.net_credit_minor, 0);
+            assert_eq!(
+                rec.receipt.total_debit,
+                Money::new(-TOTAL_MINOR, CurrencyCode::RUB)?
+            );
+            assert_eq!(
+                rec.receipt.total_credit,
+                Money::new(-TOTAL_MINOR, CurrencyCode::RUB)?
+            );
+            assert_eq!(rec.net_debit, Money::zero(CurrencyCode::RUB));
+            assert_eq!(rec.net_credit, Money::zero(CurrencyCode::RUB));
             assert!(rec.replacement_allowed);
             assert!(rec.replacement_block_reason.is_none());
-            rec.receipt.storno_entry_id
+            (
+                rec.receipt.storno_entry_id,
+                rec.receipt.storno_posting_group_id,
+            )
         }
-        FullStornoRecoveryStatus::NotFound => panic!("expected committed storno on recovery"),
+        FullStornoRecoveryStatus::NotFound => {
+            return Err("expected committed storno on recovery".into());
+        }
     };
 
-    // Mutated payload under the same key -> 409 payload_mismatch.
-    let mut mutated = req.clone();
-    mutated.reason = "Другая причина на том же ключе".to_owned();
-    let mismatch = repo
-        .run_tx(|r| {
-            block_on(RedStornoService::reverse_full_once(
-                r,
-                mutated,
-                &admission,
-                NOW_MS + 12,
-            ))
-        })
-        .unwrap_err();
-    assert_eq!(mismatch.code, "aifina.idempotency.payload_mismatch");
-    assert_eq!(mismatch.status, 409);
+    // F16-B3: Mutating ANY field on the same key -> 409 payload_mismatch.
+    let mut mutated_cases = Vec::new();
+    let mut m_reason = req.clone();
+    m_reason.reason = "Другая причина".to_owned();
+    mutated_cases.push(m_reason);
+
+    let mut m_doc = req.clone();
+    m_doc.source.source_document_id = Some(DocumentId::generate());
+    mutated_cases.push(m_doc);
+
+    let mut m_ver = req.clone();
+    m_ver.source.expected_version = 2;
+    mutated_cases.push(m_ver);
+
+    let mut m_nu = req.clone();
+    m_nu.tax_period_nu = Some("2026-Q2".to_owned());
+    mutated_cases.push(m_nu);
+
+    let mut m_vat = req.clone();
+    m_vat.vat_period = Some("2026-Q2".to_owned());
+    mutated_cases.push(m_vat);
+
+    let mut m_sheet = req.clone();
+    m_sheet.vat_sheet_kind = Some("additional_sheet".to_owned());
+    mutated_cases.push(m_sheet);
+
+    for mutated in mutated_cases {
+        let mismatch = repo
+            .run_tx(|r| {
+                block_on(RedStornoService::reverse_full_once(
+                    r,
+                    mutated,
+                    &admission,
+                    NOW_MS + 12,
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(mismatch.code, "aifina.idempotency.payload_mismatch");
+        assert_eq!(mismatch.status, 409);
+    }
+
+    // F16-B3: Corrupted qty_micro in stored storno fails line-level unit cancellation check.
+    let mut qty_drift_copy = repo.clone();
+    if let Some(storno) = qty_drift_copy
+        .committed
+        .groups_by_id
+        .get_mut(&committed_storno_group_id)
+    {
+        storno.posting.entries[0].lines[1].qty_micro = QtyMicro(-500_000);
+    }
+    let drift_recovery = qty_drift_copy.run_tx(|r| {
+        block_on(RedStornoService::recover_full_storno_by_key(
+            r, &org_id, key, &admission,
+        ))
+    })?;
+    match drift_recovery {
+        FullStornoRecoveryStatus::Committed(rec) => {
+            assert!(!rec.replacement_allowed);
+            assert!(
+                rec.replacement_block_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("quantity")
+            );
+        }
+        FullStornoRecoveryStatus::NotFound => {
+            return Err("expected committed storno on qty drift copy".into());
+        }
+    }
 
     // Part C: On a copy, close period between storno and replacement.
     let mut closed_copy = repo.clone();
@@ -672,11 +849,11 @@ fn k18_drop_before_and_after_commit_recovers_single_storno_and_blocks_replacemen
     closed_admission.period_open = false;
     closed_admission.allowed_fallback_period = Some("2026-04".to_owned());
 
-    // Replaying the same key STILL shows the already-accepted receipt (no new storno, no hidden error).
+    // Replaying the same key STILL shows the already-accepted receipt (no new storno).
     let replayed = closed_copy.run_tx(|r| {
         block_on(RedStornoService::reverse_full_once(
             r,
-            req.clone(),
+            req,
             &closed_admission,
             NOW_MS + 13,
         ))
@@ -697,8 +874,8 @@ fn k18_drop_before_and_after_commit_recovers_single_storno_and_blocks_replacemen
     match closed_recovery {
         FullStornoRecoveryStatus::Committed(rec) => {
             assert_eq!(rec.receipt.storno_entry_id, committed_storno_id);
-            assert_eq!(rec.net_debit_minor, 0);
-            assert_eq!(rec.net_credit_minor, 0);
+            assert_eq!(rec.net_debit, Money::zero(CurrencyCode::RUB));
+            assert_eq!(rec.net_credit, Money::zero(CurrencyCode::RUB));
             assert!(!rec.replacement_allowed);
             assert!(
                 rec.replacement_block_reason
@@ -707,7 +884,9 @@ fn k18_drop_before_and_after_commit_recovers_single_storno_and_blocks_replacemen
                     .contains("2026-04")
             );
         }
-        FullStornoRecoveryStatus::NotFound => panic!("expected committed storno on closed copy"),
+        FullStornoRecoveryStatus::NotFound => {
+            return Err("expected committed storno on closed copy".into());
+        }
     }
     assert_eq!(closed_copy.committed_storno_count(), 1);
     Ok(())
