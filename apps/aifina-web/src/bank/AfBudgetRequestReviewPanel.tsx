@@ -67,6 +67,7 @@ export const AfBudgetRequestReviewPanel = defineComponent({
           ref={rootRef}
           class="af-budget-review-panel"
           data-af-budget-review-panel
+          data-af-screen-id={props.scope.roleId === 'cfo' ? 'aifina.cfo.approvals' : undefined}
           data-af-review-phase={c.phase.value}
           aria-label="Проверка лимита и согласование заявки"
         >
@@ -106,13 +107,24 @@ export const AfBudgetRequestReviewPanel = defineComponent({
           )}
 
           {c.showHistoryFallback.value && c.queue.value.length === 0 && props.scope.canRead && (
-            <p role="status" data-af-review-empty-queue>
-              Очередь пуста — открыта история решений.
-            </p>
+            <div role="status" data-af-review-empty-queue>
+              <p>Очередь пуста — открыта история решений.</p>
+              <button
+                type="button"
+                data-af-review-open-history
+                data-af-action-id="review_limit"
+                onClick={() => {
+                  const histEl = rootRef.value?.querySelector<HTMLElement>('[data-af-review-history]');
+                  histEl?.focus();
+                }}
+              >
+                Открыть историю
+              </button>
+            </div>
           )}
 
           {item && props.scope.canRead && (
-            <section data-af-review-active-item={item.requestId}>
+            <section data-af-review-active-item={item.requestId} data-af-action-id="review_limit">
               <dl>
                 <div>
                   <dt>Получатель</dt>
@@ -349,7 +361,7 @@ export const AfBudgetRequestReviewPanel = defineComponent({
           )}
 
           {c.history.value.length > 0 && props.scope.canRead && (
-            <section data-af-review-history>
+            <section data-af-review-history tabindex="-1">
               <h4>История решений</h4>
               <ul>
                 {c.history.value.map((entry, idx) => (
