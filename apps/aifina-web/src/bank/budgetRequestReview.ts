@@ -547,6 +547,11 @@ export function createBudgetRequestReviewController(
       phase.value = 'denied';
       return null;
     }
+    if (!scope.actorId) {
+      errorMessage.value = 'Не определена учётная запись сотрудника для проверки запрета самоодобрения.';
+      phase.value = 'denied';
+      return null;
+    }
     if (item.initiatorId === scope.actorId) {
       errorMessage.value = 'Самоодобрение автором заявки запрещено даже под второй ролью.';
       phase.value = 'denied';

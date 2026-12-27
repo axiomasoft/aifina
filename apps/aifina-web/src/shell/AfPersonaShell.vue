@@ -490,7 +490,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,showBudgetReviewApprovalActions:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -5289,7 +5289,7 @@ const bankImport=useBankStatementImportShell({
   getPeriod:()=>activePeriod.value,
 });
 const paymentHandoffActive=computed(()=>
-  (section.value==='treasury' || section.value==='payment_drafts')
+  ((section.value==='treasury' && active.value?.role!=='cfo') || section.value==='payment_drafts')
   && Boolean(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')));
 const paymentHandoff=usePaymentOrderHandoffShell({
   getClient:()=>props.paymentOrderHandoffClient??httpPaymentOrderHandoffClient,
@@ -7012,7 +7012,7 @@ const epoch=ref(0),lastDraft=ref('');
 const budgetReviewActive=computed(()=>Boolean(
   active.value
   && active.value.role!=='owner'
-  && (section.value==='approvals' || section.value==='treasury' || section.value==='requests')
+  && (section.value==='approvals' || section.value==='requests' || (section.value==='treasury' && active.value.role!=='cfo'))
   && active.value.navSections?.includes(section.value),
 ));
 const budgetReviewScope=computed<ReviewScope>(()=>{
@@ -7028,7 +7028,7 @@ const budgetReviewScope=computed<ReviewScope>(()=>{
   const canApprove=Boolean(canRead && role==='cfo');
   return {
     orgId:activeOrg.value||'',
-    actorId:role||'anonymous',
+    actorId:page.value?.actorId??'',
     roleId:role,
     canRead,
     canApprove,
@@ -7043,7 +7043,7 @@ const budgetReviewController=createBudgetRequestReviewController(
 watch(budgetReviewScope,next=>{
   budgetReviewController.setScope(next);
 });
-watch([budgetReviewActive,activeOrg],([isActive])=>{
+watch([()=>Boolean(page.value && budgetReviewActive.value),activeOrg,()=>page.value?.actorId??''],([isActive])=>{
   if(!isActive)return;
   const route=readReviewRoute();
   void (async()=>{
@@ -9366,7 +9366,9 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     }
     if(d.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
       const handoffRoute=readPaymentOrderHandoffRoute();
-      if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
+      if(d.role==='cfo' && handoffRoute.section==='treasury'){
+        section.value='treasury';
+      } else if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
         section.value=handoffRoute.section;
         void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
       }
@@ -10551,6 +10553,32 @@ function onPopState(event?:PopStateEvent){
       }
     }
   }
+  if(active.value?.role==='cfo'){
+    const pRoute=readCfoMgmtPnlRoute();
+    const allowed=active.value.navSections??[];
+    if(pRoute.section==='mgmt_pnl' && !allowed.includes('mgmt_pnl')){
+      resetCfoMgmtPnlState(false);
+      const fallback=allowed.includes('treasury')?'treasury':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=CFO_MGMT_PNL_ROUTE_REVOKED_MESSAGE;
+      writeCfoMgmtPnlRoute({section:fallback,period:'',directionId:'',articleId:''},'replace');
+    } else if(pRoute.section==='mgmt_pnl' && allowed.includes('mgmt_pnl')){
+      section.value='mgmt_pnl';
+      if(pRoute.period)cfoPnlPeriod.value=pRoute.period;
+      cfoPnlSelectedDir.value=pRoute.directionId;
+      if(!pRoute.articleId){
+        cfoPnlSelectedArticle.value=null;
+        cfoPnlPanelMode.value='none';
+      }
+      setCfoPnlFocusTarget(pRoute.articleId?'detail_close':'heading');
+      void loadCfoMgmtPnl({requestedArticleId:pRoute.articleId});
+    } else if(section.value==='mgmt_pnl'){
+      resetCfoMgmtPnlState(false);
+      section.value=pRoute.section && allowed.includes(pRoute.section)
+        ? pRoute.section
+        : (allowed.includes('treasury')?'treasury':(allowed[0]??''));
+    }
+  }
   if(active.value?.navSections?.includes('close')){
     const mcRoute=readMonthCloseRoute();
     if(mcRoute.section==='close'){
@@ -10608,7 +10636,9 @@ function onPopState(event?:PopStateEvent){
   }
   if(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
     const handoffRoute=readPaymentOrderHandoffRoute();
-    if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
+    if(active.value?.role==='cfo' && handoffRoute.section==='treasury'){
+      section.value='treasury';
+    } else if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
       section.value=handoffRoute.section;
       void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
     } else if(section.value==='treasury'||section.value==='payment_drafts'){
@@ -11033,6 +11063,11 @@ function navigate(name:string) {
   if(name!=='statements' && name!=='bank_statements' && (bankImport.attempt.value||bankImport.receipt.value||bankImport.authDenied.value)){
     bankImport.reset(false);
     writeBankImportRoute({section:'',accountId:'',intentKey:'',view:''},'replace');
+  }
+  if(name==='treasury' && active.value?.role==='cfo' && active.value?.navSections?.includes('treasury')){
+    if(cfoPnlStatus.value!=='idle')resetCfoMgmtPnlState(false);
+    writeCfoMgmtPnlRoute({section:'treasury',period:'',directionId:'',articleId:''},'push');
+    return;
   }
   if((name==='treasury'||name==='payment_drafts') && active.value?.navSections?.includes(name)){
     void paymentHandoff.openSection(name,{pushRoute:true});
@@ -12601,7 +12636,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :suppress-auto-open="missingRequestedDoc"
           :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
-        <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar')))" data-af-calendar-section>
+        <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar' || section==='treasury')))" data-af-calendar-section>
           <div v-if="section==='calendar' && !deferralCtrl.baselineSeries.value" role="status" data-af-calendar-empty>
             <p>За выбранный диапазон нет строк календаря.</p>
             <button type="button" data-af-calendar-change-range @click="deferralPanelOpen=true">Изменить диапазон</button>

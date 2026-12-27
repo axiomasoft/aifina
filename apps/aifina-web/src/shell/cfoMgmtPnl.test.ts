@@ -401,4 +401,100 @@ describe('cfoMgmtPnl (L27b / Z193)', () => {
     expect(staleShell.host.querySelector('[data-af-pnl-row="art_fresh"]')).not.toBeNull();
     expect(staleShell.host.querySelector('[data-af-pnl-row="art_stale"]')).toBeNull();
   });
+
+  it('syncs detail, section, and stale responses on browser Back (popstate) for cfo/mgmt_pnl (L27b-01)', async () => {
+    window.history.replaceState({}, '', '/?section=treasury');
+    let resolveDelayedPreBackLoad: ((val: CfoMgmtPnlResponse) => void) | null = null;
+    let loadCount = 0;
+
+    const api = makeTransport({
+      listCfoMgmtPnl: async (req): Promise<CfoMgmtPnlResponse> => {
+        loadCount++;
+        if (loadCount === 1) {
+          return await new Promise<CfoMgmtPnlResponse>(res => {
+            resolveDelayedPreBackLoad = res;
+          });
+        }
+        return {
+          orgId: ORG_A,
+          period: req.period,
+          canReadMgmt: true,
+          restrictedScope: true,
+          allowedDirectionIds: ['dir_a'],
+          complete: true,
+          items: [articleA()],
+          permissionsVersion: 'p7',
+        };
+      },
+    });
+
+    const {host} = mountShell(api);
+    await flush();
+    expect(host.querySelector('[data-af-screen-id="aifina.cfo.treasury"]')).not.toBeNull();
+    expect(host.querySelector(`[data-af-screen-id="${CFO_MGMT_PNL_SCREEN_ID}"]`)).toBeNull();
+
+    // Navigate treasury -> mgmt_pnl (first load stays pending in flight).
+    host.querySelector<HTMLButtonElement>('[data-af-section="mgmt_pnl"]')!.click();
+    await flush();
+    expect(host.querySelector(`[data-af-screen-id="${CFO_MGMT_PNL_SCREEN_ID}"]`)).not.toBeNull();
+    expect(loadCount).toBe(1);
+
+    // Browser Back triggers a fresh load (loadCount === 2) while loadCount === 1 is still pending.
+    window.history.replaceState({}, '', '/?section=mgmt_pnl&pnlPeriod=2026-12');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush();
+    expect(loadCount).toBe(2);
+    expect(host.querySelector(`[data-af-pnl-row="${ART_LOG_A}"]`)).not.toBeNull();
+    expect(host.querySelector(`[data-af-pnl-detail="${ART_LOG_A}"]`)).toBeNull();
+
+    // Pre-Back delayed response resolves after popstate: must NOT overwrite fresh rows.
+    if (resolveDelayedPreBackLoad) {
+      (resolveDelayedPreBackLoad as (val: CfoMgmtPnlResponse) => void)({
+        orgId: ORG_A,
+        period: '2026-12',
+        canReadMgmt: true,
+        restrictedScope: true,
+        allowedDirectionIds: ['dir_a'],
+        complete: true,
+        items: [articleA({articleId: 'art_late', title: 'Поздний ответ'})],
+        permissionsVersion: 'p7',
+      });
+      await flush();
+    }
+    expect(host.querySelector('[data-af-pnl-row="art_late"]')).toBeNull();
+    expect(host.querySelector(`[data-af-pnl-row="${ART_LOG_A}"]`)).not.toBeNull();
+
+    // Open article A -> URL has pnlArticle -> browser Back closes detail and keeps mgmt_pnl.
+    host.querySelector<HTMLButtonElement>(`[data-af-pnl-open-row="${ART_LOG_A}"]`)!.click();
+    await flush();
+    expect(host.querySelector(`[data-af-pnl-detail="${ART_LOG_A}"]`)).not.toBeNull();
+    expect(window.location.search).toContain(`pnlArticle=${ART_LOG_A}`);
+
+    window.history.replaceState({}, '', '/?section=mgmt_pnl&pnlPeriod=2026-12');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush();
+    expect(host.querySelector(`[data-af-screen-id="${CFO_MGMT_PNL_SCREEN_ID}"]`)).not.toBeNull();
+    expect(host.querySelector(`[data-af-pnl-detail="${ART_LOG_A}"]`)).toBeNull();
+
+    // Browser Back to treasury unmounts mgmt_pnl and restores cfo/treasury.
+    window.history.replaceState({}, '', '/?section=treasury');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush();
+    expect(host.querySelector(`[data-af-screen-id="${CFO_MGMT_PNL_SCREEN_ID}"]`)).toBeNull();
+    expect(host.querySelector('[data-af-screen-id="aifina.cfo.treasury"]')).not.toBeNull();
+
+    // Revoked mgmt_pnl on popstate falls back cleanly to treasury and clears URL articleId.
+    const revokedShell = mountShell(
+      makeTransport({
+        shell: async () => makeNav({dest: CFO_DEST_NO_PNL}),
+      }),
+    );
+    await flush();
+    window.history.replaceState({}, '', `/?section=mgmt_pnl&pnlPeriod=2026-12&pnlArticle=${ART_LOG_A}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush();
+    expect(revokedShell.host.querySelector(`[data-af-screen-id="${CFO_MGMT_PNL_SCREEN_ID}"]`)).toBeNull();
+    expect(revokedShell.host.textContent).toContain(CFO_MGMT_PNL_ROUTE_REVOKED_MESSAGE);
+    expect(window.location.search).not.toContain('pnlArticle=');
+  });
 });

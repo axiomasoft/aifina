@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import {createApp, nextTick, type App} from 'vue';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
+import AfPersonaShell from './AfPersonaShell.vue';
 import {AfBudgetRequestReviewPanel} from '../bank/AfBudgetRequestReviewPanel';
 import {
   createBudgetRequestReviewController,
@@ -10,8 +11,8 @@ import {
   type ReviewHistoryEntry,
   type ReviewScope,
 } from '../bank/budgetRequestReview';
-
-import type {CurrencyCode, MoneyDto} from '../transport/apiClient';
+import {parsePrefixedUlid, type CurrencyCode, type MoneyDto} from '../transport/apiClient';
+import type {Destination, Navigation, Page, PersonaTransport} from './personaTransport';
 
 const ORG_A = 'org_01J000000000000000000000A1';
 const RUB = 'RUB' as CurrencyCode;
@@ -301,5 +302,133 @@ describe('cfo approvals (L28b / Z194)', () => {
     await flush();
     expect(host.querySelector('[data-af-review-open-history]')?.textContent).toBe('Открыть историю');
     expect(host.querySelector('[data-af-review-open-history]')?.getAttribute('data-af-action-id')).toBe('review_limit');
+  });
+
+  it('uses page.actorId (not role) for Z194 self-approval SoD check on real AfPersonaShell (L28b-01)', async () => {
+    const makeShellApi = (actorId?: string): PersonaTransport => {
+      const dest: Destination = {
+        role: 'cfo',
+        title: 'Финансовый директор',
+        screenKey: 'cfo',
+        navSections: ['treasury', 'approvals'],
+        rowHeightPx: 40,
+      };
+      return {
+        shell: async (): Promise<Navigation> => ({
+          active: dest,
+          destinations: [dest],
+          orgId: ORG_A,
+          orgTitle: 'ООО «Альфа»',
+          permissionsVersion: 'p7',
+        }),
+        activate: async () => {},
+        screen: async (): Promise<Page> =>
+          ({
+            orgId: ORG_A,
+            orgTitle: 'ООО «Альфа»',
+            ...(actorId !== undefined ? {actorId} : {}),
+            role: 'cfo',
+            permissionsVersion: 'p7',
+            period: '2026-12-01 — 2026-12-31',
+            freshness: '2026-12-20T12:00:00Z',
+            screen: {
+              bindings: {},
+              document: {
+                schemaJson: {
+                  schemaVersion: 'aifina.ui/v2',
+                  schemaId: 'cfo',
+                  entityRef: 'cfo',
+                  revisionId: parsePrefixedUlid('cst_00000000000000000000000001'),
+                  title: 'Финансовый директор',
+                  brandOklch: ['0', '0', '0'],
+                  root: {
+                    id: 'page_root',
+                    component: 'AfPage',
+                    children: [
+                      {id: 'treasury', component: 'AfSection', label: 'Казначейство'},
+                      {id: 'approvals', component: 'AfSection', label: 'Согласования'},
+                    ],
+                  },
+                },
+              },
+            },
+          }) as Page,
+        search: async () => [],
+        post: async () => {
+          throw new Error('Unexpected post');
+        },
+      };
+    };
+
+    const runApprove = async (actorId?: string) => {
+      let budget = makeBudget('BLOCKING_ESCALATE', '9000000');
+      let item = makeRequestQ('BLOCKING_ESCALATE');
+      let approveCalls = 0;
+      const transport: BudgetReviewTransportPort = {
+        listQueue: async () => ({queue: [item], history: [], budget, replacements: []}),
+        approveRequest: async scope => {
+          approveCalls++;
+          budget = makeBudget('BLOCKING_ESCALATE', '11000000');
+          item = {...item, state: 'RE_REVIEW_APPROVED', localOrderId: 'po_shell_1'};
+          const entry: ReviewHistoryEntry = {
+            attemptKey: 'apr_shell_1',
+            requestId: item.requestId,
+            action: 'approve',
+            state: item.state,
+            holdReason: 'NONE',
+            actorId: scope.actorId,
+            actorRole: 'cfo',
+            budgetRevisionNo: 1,
+            reason: null,
+            policyEpoch: 7,
+          };
+          return {budget, item, historyEntry: entry};
+        },
+        rejectRequest: async () => {
+          throw new Error('unused');
+        },
+        recoverByAttemptKey: async () => ({item, budget, history: []}),
+        replaceRequest: async () => {
+          throw new Error('unused');
+        },
+      };
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const app = createApp(AfPersonaShell, {
+        api: makeShellApi(actorId),
+        orgId: ORG_A,
+        budgetReviewTransport: transport,
+      });
+      app.mount(host);
+      mountedApps.push({app, host});
+      await flush(10);
+      host.querySelector<HTMLButtonElement>('[data-af-section="approvals"]')!.click();
+      await flush(10);
+      expect(host.querySelector('[data-af-screen-id="aifina.cfo.approvals"]')).not.toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-af-review-approve-btn]')!.click();
+      await flush(10);
+      return {
+        approveCalls,
+        reserved: budget.reserved.minor,
+        errorText: host.querySelector('[data-af-review-error]')?.textContent ?? '',
+      };
+    };
+
+    // 1. Author switching to second role (cfo) MUST be blocked by SoD.
+    const authorRes = await runApprove('actor_author');
+    expect(authorRes.approveCalls).toBe(0);
+    expect(authorRes.reserved).toBe('9000000');
+    expect(authorRes.errorText).toContain('Самоодобрение автором');
+
+    // 2. Missing actorId MUST fail closed without calling approveRequest.
+    const missingRes = await runApprove(undefined);
+    expect(missingRes.approveCalls).toBe(0);
+    expect(missingRes.reserved).toBe('9000000');
+    expect(missingRes.errorText).toContain('Не определена учётная запись');
+
+    // 3. Independent CFO MUST succeed and move reserved to 11000000.
+    const cfoRes = await runApprove('actor_cfo_2');
+    expect(cfoRes.approveCalls).toBe(1);
+    expect(cfoRes.reserved).toBe('11000000');
   });
 });
