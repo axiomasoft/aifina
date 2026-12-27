@@ -193,6 +193,42 @@ abstract interface class CalendarDeferralApi {
   });
 }
 
+/// Budget plan-fact, revision history, and versioned publish transport port (B47a).
+///
+/// Bound strictly to the live backend routes in `crates/aifina-api/src/routes/treasury.rs`:
+/// - `GET /api/v1/treasury/bdds-limits` (`LIMITS`)
+/// - `GET /api/v1/treasury/bdds-limits/{limitId}/plan-fact` (`LIMITS_PLAN_FACT`)
+/// - `GET /api/v1/treasury/bdds-limits/{limitId}/history` (`LIMITS_HISTORY`)
+/// - `POST /api/v1/treasury/bdds-limits/publish` (`LIMITS_PUBLISH`)
+abstract interface class BudgetPlanFactApi {
+  Future<PersonaJson> loadBddsLimits();
+
+  Future<PersonaJson> loadBudgetPlanFact(
+    String limitId, {
+    int schemaVersion = 1,
+    String? periodMonth,
+    int? revisionNo,
+    int? asOfEpochMs,
+    int? orgTzOffsetMinutes,
+    bool? reconciliationComplete,
+    String? factSnapshotId,
+    String? clientVersion,
+  });
+
+  Future<PersonaJson> loadBudgetHistory(
+    String limitId, {
+    int schemaVersion = 1,
+    String? periodMonth,
+    String? clientVersion,
+  });
+
+  Future<PersonaJson> publishBudgetLimit(
+    PersonaJson body, {
+    required String idempotencyKey,
+    String? clientVersion,
+  });
+}
+
 class HttpPersonaTransport
     implements
         PersonaTransport,
@@ -204,7 +240,8 @@ class HttpPersonaTransport
         BankStatementsV2Api,
         BankPaymentOrderHandoffApi,
         HoldingConsolidatedApi,
-        CalendarDeferralApi {
+        CalendarDeferralApi,
+        BudgetPlanFactApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(
@@ -382,6 +419,77 @@ class HttpPersonaTransport
 
   @override
   Future<PersonaJson> loadBddsLimits() => request('treasury/bdds-limits');
+
+  @override
+  Future<PersonaJson> loadBudgetPlanFact(
+    String limitId, {
+    int schemaVersion = 1,
+    String? periodMonth,
+    int? revisionNo,
+    int? asOfEpochMs,
+    int? orgTzOffsetMinutes,
+    bool? reconciliationComplete,
+    String? factSnapshotId,
+    String? clientVersion,
+  }) {
+    final params = <String>[
+      'schemaVersion=$schemaVersion',
+      if (periodMonth != null && periodMonth.trim().isNotEmpty)
+        'periodMonth=${Uri.encodeQueryComponent(periodMonth.trim())}',
+      if (revisionNo != null) 'revisionNo=$revisionNo',
+      if (asOfEpochMs != null) 'asOfEpochMs=$asOfEpochMs',
+      if (orgTzOffsetMinutes != null) 'orgTzOffsetMinutes=$orgTzOffsetMinutes',
+      if (reconciliationComplete != null)
+        'reconciliationComplete=$reconciliationComplete',
+      if (factSnapshotId != null && factSnapshotId.trim().isNotEmpty)
+        'factSnapshotId=${Uri.encodeQueryComponent(factSnapshotId.trim())}',
+    ];
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/bdds-limits/${Uri.encodeComponent(limitId)}/plan-fact?${params.join('&')}',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadBudgetHistory(
+    String limitId, {
+    int schemaVersion = 1,
+    String? periodMonth,
+    String? clientVersion,
+  }) {
+    final params = <String>[
+      'schemaVersion=$schemaVersion',
+      if (periodMonth != null && periodMonth.trim().isNotEmpty)
+        'periodMonth=${Uri.encodeQueryComponent(periodMonth.trim())}',
+    ];
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/bdds-limits/${Uri.encodeComponent(limitId)}/history?${params.join('&')}',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> publishBudgetLimit(
+    PersonaJson body, {
+    required String idempotencyKey,
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'treasury/bdds-limits/publish',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
 
   @override
   Future<PersonaJson> requestCalendarDeferral(

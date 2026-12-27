@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:aifina_client/main.dart';
 import 'package:aifina_client/src/bank/budget_plan_fact_controller.dart';
+import 'package:aifina_client/src/bank/budget_plan_fact_http_source.dart';
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
@@ -631,5 +634,566 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('budget_tab_history')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('budget_publish_form')), findsNothing);
+    expect(find.byKey(const ValueKey('budget_open_publish_form_btn')), findsNothing);
+  });
+
+  test('B47A-01: HttpBudgetPlanFactDataSource hits live treasury & action_results routes', () async {
+    final recorded = <({String method, Uri uri, Map<String, String> headers, String? body})>[];
+    String actionResultMode = 'accepted';
+    int actionResultStatus = 200;
+    String actionResultOrg = _kOrgA;
+    int publishStatus = 201;
+
+    final ws = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:8080'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        recorded.add((method: method, uri: uri, headers: headers, body: bodyJson));
+        final path = uri.path;
+        if (method == 'GET' && path == '/api/v1/treasury/bdds-limits') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <Object?>[
+                <String, Object?>{
+                  'id': _kLimitQ,
+                  'directionId': _kDir,
+                  'articleId': _kArt,
+                  'periodMonth': '2026-12',
+                  'policy': 'SIGNAL',
+                  'limit': <String, Object?>{'minor': '10000000', 'currency': 'RUB'},
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'GET' && path == '/api/v1/treasury/bdds-limits/$_kLimitQ/plan-fact') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'schemaVersion': 1,
+                'limitId': _kLimitQ,
+                'periodMonth': uri.queryParameters['periodMonth'] ?? '2026-12',
+                'currency': 'RUB',
+                'planStatus': 'published',
+                'reconciliationComplete': true,
+                'factStatus': 'confirmed',
+                'factBasis': 'confirmed_bank_debit',
+                'plan': <String, Object?>{'minor': '10000000', 'currency': 'RUB'},
+                'fact': <String, Object?>{'minor': '6000000', 'currency': 'RUB'},
+                'factMinusPlan': <String, Object?>{'minor': '-4000000', 'currency': 'RUB'},
+                'varianceSign': 'under_plan',
+                'activeRevisionId': _kRevV1,
+                'activeRevisionNo': 1,
+                'selectedRevision': <String, Object?>{
+                  'revisionId': _kRevV1,
+                  'revisionNo': 1,
+                  'periodMonth': '2026-12',
+                  'periodStartDay': '2026-12-01',
+                  'periodEndDay': '2026-12-31',
+                  'planLimit': <String, Object?>{'minor': '10000000', 'currency': 'RUB'},
+                  'policy': 'SIGNAL',
+                  'executionPolicy': 'BLOCKING_ESCALATE',
+                  'authorPrincipalId': 'usr_cfo_01',
+                  'basisRef': 'Декабрь v1',
+                  'policyEpoch': 7,
+                },
+                'reserves': <String, Object?>{
+                  'splitStatus': 'VERIFIED',
+                  'requestReserved': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+                  'executionReserved': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+                  'executed': <String, Object?>{'minor': '6000000', 'currency': 'RUB'},
+                },
+              },
+            },
+          );
+        }
+        if (method == 'GET' && path == '/api/v1/treasury/bdds-limits/$_kLimitQ/history') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'schemaVersion': 1,
+                'limitId': _kLimitQ,
+                'currency': 'RUB',
+                'activeRevisionId': _kRevV2,
+                'activeRevisionNo': 2,
+                'revisions': <Object?>[
+                  <String, Object?>{
+                    'revisionId': _kRevV2,
+                    'revisionNo': 2,
+                    'periodMonth': '2027-01',
+                    'periodStartDay': '2027-01-01',
+                    'periodEndDay': '2027-01-31',
+                    'planLimit': <String, Object?>{'minor': '12000000', 'currency': 'RUB'},
+                    'policy': 'BLOCKING_ESCALATE',
+                    'executionPolicy': 'BLOCKING_ESCALATE',
+                    'authorPrincipalId': 'usr_cfo_02',
+                    'basisRef': 'Январь v2',
+                    'policyEpoch': 7,
+                    'attemptKey': 'att_http_v2',
+                    'publishedAtMs': 1767225600000,
+                  },
+                ],
+                'operations': const <Object?>[],
+              },
+            },
+          );
+        }
+        if (method == 'POST' && path == '/api/v1/treasury/bdds-limits/publish') {
+          if (publishStatus != 201) {
+            return (
+              statusCode: publishStatus,
+              body: <String, Object?>{
+                'code': 'aifina.treasury.budget_revision_conflict',
+                'detail': 'Conflict',
+              },
+            );
+          }
+          return (
+            statusCode: 201,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'revisionId': _kRevV2,
+                'revisionNo': 2,
+                'periodMonth': '2027-01',
+                'periodStartDay': '2027-01-01',
+                'periodEndDay': '2027-01-31',
+                'planLimit': <String, Object?>{'minor': '12000000', 'currency': 'RUB'},
+                'policy': 'BLOCKING_ESCALATE',
+                'executionPolicy': 'BLOCKING_ESCALATE',
+                'authorPrincipalId': 'usr_cfo_02',
+                'basisRef': 'Январь v2',
+                'policyEpoch': 7,
+                'attemptKey': 'att_http_v2',
+              },
+            },
+          );
+        }
+        if (method == 'GET' && path.startsWith('/api/v1/actions/')) {
+          if (actionResultStatus != 200) {
+            return (
+              statusCode: actionResultStatus,
+              body: <String, Object?>{
+                'code': 'aifina.action.error',
+                'detail': 'status=$actionResultStatus',
+              },
+            );
+          }
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': actionResultOrg,
+              'result': actionResultMode,
+              'effects': 1,
+            },
+          );
+        }
+        throw StateError('Unexpected request: $method $uri');
+      },
+    );
+
+    final persona = HttpPersonaTransport(ws);
+    String currentClientVersion = '1.0';
+    final src = HttpBudgetPlanFactDataSource(
+      persona,
+      clientVersionProvider: () => currentClientVersion,
+    );
+
+    final limits = await src.listLimits(orgId: _kOrgA);
+    expect(limits.single.limitId, _kLimitQ);
+    expect(limits.single.currency, 'RUB');
+
+    final snap = await src.loadPlanFact(
+      orgId: _kOrgA,
+      limitId: _kLimitQ,
+      periodMonth: '2026-12',
+    );
+    expect(snap.factMinusPlan!.minorString, '-4000000');
+
+    final published = await src.publishRevision(
+      orgId: _kOrgA,
+      request: BudgetPublishRequest(
+        limitId: _kLimitQ,
+        revisionId: 'brv_01J00000000000000000000002',
+        operationId: 'bop_01J00000000000000000000002',
+        directionId: _kDir,
+        articleId: _kArt,
+        periodMonth: '2027-01',
+        periodStartDay: '2027-01-01',
+        periodEndDay: '2027-01-31',
+        limit: _rub('12000000'),
+        policy: BudgetLimitPolicy.blockingEscalate,
+        executionLimit: _rub('9000000'),
+        executionPolicy: BudgetLimitPolicy.blockingEscalate,
+        basisRef: 'Январь v2',
+        expectedRevisionNo: 1,
+        attemptKey: 'att_http_v2',
+        policyEpoch: 7,
+      ),
+    );
+    expect(published.revisionNo, 2);
+    final pubReq = recorded.last;
+    expect(pubReq.headers['Idempotency-Key'], 'att_http_v2');
+    expect(pubReq.headers['X-Aifina-Client-Version'], '1.0');
+    expect(pubReq.headers['AiFina-Version'], isNotEmpty);
+    expect((jsonDecode(pubReq.body!) as Map<String, Object?>).containsKey('policyEpoch'), isFalse);
+
+    // 200 accepted -> resolves revision from durable history.
+    final found = await src.lookupByAttemptKey(
+      orgId: _kOrgA,
+      limitId: _kLimitQ,
+      attemptKey: 'att_http_v2',
+    );
+    expect(found!.revisionNo, 2);
+    expect(
+      recorded.any(
+        (r) =>
+            r.uri.path == '/api/v1/actions/att_http_v2/result' &&
+            r.uri.queryParameters['commandKey'] == kBudgetPublishCommandKey,
+      ),
+      isTrue,
+    );
+
+    // 200 unknown_outcome -> surfaces 503 pending (does not falsely report vanished).
+    actionResultMode = 'unknown_outcome';
+    await expectLater(
+      src.lookupByAttemptKey(orgId: _kOrgA, limitId: _kLimitQ, attemptKey: 'att_http_v2'),
+      throwsA(isA<BudgetPlanFactProblem>().having((p) => p.status, 'status', 503)),
+    );
+
+    // Cross-org action result -> 403 fail closed.
+    actionResultMode = 'accepted';
+    actionResultOrg = _kOrgB;
+    await expectLater(
+      src.lookupByAttemptKey(orgId: _kOrgA, limitId: _kLimitQ, attemptKey: 'att_http_v2'),
+      throwsA(isA<BudgetPlanFactProblem>().having((p) => p.status, 'status', 403)),
+    );
+
+    // 403 & 426 from action_results fail closed without falling back to history.
+    actionResultOrg = _kOrgA;
+    for (final st in <int>[403, 426]) {
+      actionResultStatus = st;
+      final before = recorded.length;
+      await expectLater(
+        src.lookupByAttemptKey(orgId: _kOrgA, limitId: _kLimitQ, attemptKey: 'att_http_v2'),
+        throwsA(isA<BudgetPlanFactProblem>().having((p) => p.status, 'status', st)),
+      );
+      expect(recorded.length, before + 1);
+    }
+
+    // 404 from action_results falls back to durable history (cross-device recovery).
+    actionResultStatus = 404;
+    final fromHistory = await src.lookupByAttemptKey(
+      orgId: _kOrgA,
+      limitId: _kLimitQ,
+      attemptKey: 'att_http_v2',
+    );
+    expect(fromHistory!.revisionNo, 2);
+
+    // 409 conflict on publish is mapped to BudgetPlanFactProblem(status: 409).
+    publishStatus = 409;
+    currentClientVersion = '0.9';
+    await expectLater(
+      src.publishRevision(
+        orgId: _kOrgA,
+        request: BudgetPublishRequest(
+          limitId: _kLimitQ,
+          revisionId: 'brv_01J00000000000000000000003',
+          operationId: 'bop_01J00000000000000000000003',
+          directionId: _kDir,
+          articleId: _kArt,
+          periodMonth: '2027-01',
+          periodStartDay: '2027-01-01',
+          periodEndDay: '2027-01-31',
+          limit: _rub('13000000'),
+          policy: BudgetLimitPolicy.signal,
+          basisRef: 'Конфликт',
+          expectedRevisionNo: 1,
+          attemptKey: 'att_http_conflict',
+        ),
+      ),
+      throwsA(isA<BudgetPlanFactProblem>().having((p) => p.status, 'status', 409)),
+    );
+    expect(recorded.last.headers['X-Aifina-Client-Version'], '0.9');
+  });
+
+  testWidgets('B47A-01 + B47A-02: AifinaApp wires HttpPersonaTransport and republishes v2 without allowedBudgetPeriods', (tester) async {
+    final revisions = <Map<String, Object?>>[
+      <String, Object?>{
+        'revisionId': _kRevV1,
+        'revisionNo': 1,
+        'periodMonth': '2026-12',
+        'periodStartDay': '2026-12-01',
+        'periodEndDay': '2026-12-31',
+        'planLimit': <String, Object?>{'minor': '10000000', 'currency': 'RUB'},
+        'executionLimit': <String, Object?>{'minor': '8000000', 'currency': 'RUB'},
+        'policy': 'SIGNAL',
+        'executionPolicy': 'BLOCKING_ESCALATE',
+        'authorPrincipalId': 'usr_cfo_01',
+        'basisRef': 'Декабрь v1',
+        'policyEpoch': 7,
+        'attemptKey': 'att_dec_v1',
+        'publishedAtMs': 1764547200000,
+      },
+    ];
+    Map<String, Object?>? lastPublishBody;
+
+    final ws = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:8080'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        final path = uri.path;
+        if (path == '/api/v1/ui/shell') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Организация А',
+              'period': '2026-12',
+              'permissionsVersion': 'p7',
+              'destinations': <Object?>[
+                <String, Object?>{
+                  'role': 'cfo',
+                  'title': 'Финдиректор',
+                  'screenKey': 'studio.cfo_treasury',
+                  'permissionsVersion': 'p7',
+                  'navSections': <String>['treasury', 'bdds', 'approvals'],
+                },
+              ],
+              'active': <String, Object?>{
+                'role': 'cfo',
+                'title': 'Финдиректор',
+                'screenKey': 'studio.cfo_treasury',
+                'permissionsVersion': 'p7',
+                'navSections': <String>['treasury', 'bdds', 'approvals'],
+              },
+            },
+          );
+        }
+        if (path.startsWith('/api/v1/ui/screens/')) {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Организация А',
+              'role': 'cfo',
+              'permissionsVersion': 'p7',
+              'screen': <String, Object?>{
+                'document': <String, Object?>{
+                  'formKey': 'cfo_bdds',
+                  'version': 1,
+                  'schemaSha256': '0' * 64,
+                  'schemaJson': <String, Object?>{
+                    'schemaVersion': 'aifina.ui/v2',
+                    'schemaId': 'studio.cfo_bdds',
+                    'title': 'Бюджет денег',
+                    'root': <String, Object?>{
+                      'component': 'AfPage',
+                      'id': 'page_root',
+                      'children': const <Object?>[],
+                    },
+                  },
+                },
+              },
+            },
+          );
+        }
+        if (method == 'GET' && path == '/api/v1/treasury/bdds-limits') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <Object?>[
+                <String, Object?>{
+                  'id': _kLimitQ,
+                  'directionId': _kDir,
+                  'articleId': _kArt,
+                  'periodMonth': '2026-12',
+                  'policy': 'SIGNAL',
+                  'limit': <String, Object?>{'minor': '10000000', 'currency': 'RUB'},
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'GET' && path == '/api/v1/treasury/bdds-limits/$_kLimitQ/history') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'schemaVersion': 1,
+                'limitId': _kLimitQ,
+                'currency': 'RUB',
+                'activeRevisionId': revisions.last['revisionId'],
+                'activeRevisionNo': revisions.last['revisionNo'],
+                'revisions': List<Object?>.from(revisions),
+                'operations': const <Object?>[],
+              },
+            },
+          );
+        }
+        if (method == 'GET' && path == '/api/v1/treasury/bdds-limits/$_kLimitQ/plan-fact') {
+          final month = uri.queryParameters['periodMonth'] ?? '2026-12';
+          final match = revisions.where((r) => r['periodMonth'] == month).toList();
+          final sel = match.isNotEmpty ? match.last : null;
+          final plan = sel == null ? null : sel['planLimit'] as Map<String, Object?>;
+          final isDec = month == '2026-12';
+          final factMinor = isDec ? '6000000' : '0';
+          final diffMinor = plan == null
+              ? null
+              : (BigInt.parse(factMinor) - BigInt.parse(plan['minor'] as String)).toString();
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'schemaVersion': 1,
+                'limitId': _kLimitQ,
+                'periodMonth': month,
+                'currency': 'RUB',
+                'planStatus': sel == null ? 'no_plan' : 'published',
+                'selectedRevision': sel,
+                'activeRevisionId': revisions.last['revisionId'],
+                'activeRevisionNo': revisions.last['revisionNo'],
+                'reconciliationComplete': true,
+                'factStatus': isDec ? 'confirmed' : 'confirmed_zero',
+                'factBasis': isDec ? 'confirmed_bank_debit' : 'zero_confirmed_expense',
+                'plan': plan,
+                'fact': <String, Object?>{'minor': factMinor, 'currency': 'RUB'},
+                'factMinusPlan': diffMinor == null
+                    ? null
+                    : <String, Object?>{'minor': diffMinor, 'currency': 'RUB'},
+                'varianceSign': diffMinor == null
+                    ? null
+                    : (BigInt.parse(diffMinor) < BigInt.zero ? 'under_plan' : 'on_plan'),
+                'reserves': <String, Object?>{
+                  'splitStatus': 'VERIFIED',
+                  'requestReserved': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+                  'executionReserved': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+                  'executed': <String, Object?>{'minor': factMinor, 'currency': 'RUB'},
+                },
+              },
+            },
+          );
+        }
+        if (method == 'POST' && path == '/api/v1/treasury/bdds-limits/publish') {
+          lastPublishBody = (jsonDecode(bodyJson!) as Map<String, Object?>);
+          final nextNo = revisions.length + 1;
+          final created = <String, Object?>{
+            'revisionId': lastPublishBody!['revisionId'],
+            'revisionNo': nextNo,
+            'periodMonth': lastPublishBody!['periodMonth'],
+            'periodStartDay': lastPublishBody!['periodStartDay'],
+            'periodEndDay': lastPublishBody!['periodEndDay'],
+            'planLimit': lastPublishBody!['limit'],
+            'executionLimit': lastPublishBody!['executionLimit'],
+            'policy': lastPublishBody!['policy'],
+            'executionPolicy': lastPublishBody!['executionPolicy'],
+            'authorPrincipalId': 'usr_cfo_02',
+            'basisRef': lastPublishBody!['basisRef'],
+            'policyEpoch': 7,
+            'attemptKey': lastPublishBody!['attemptKey'],
+            'publishedAtMs': 1767225600000,
+          };
+          revisions.add(created);
+          return (statusCode: 201, body: <String, Object?>{'data': created});
+        }
+        throw StateError('Unexpected request: $method $uri');
+      },
+    );
+
+    final initialSchema = UiSchemaV2.fromValidatedJson(<String, Object?>{
+      'schemaVersion': 'aifina.ui/v2',
+      'schemaId': 'ledger.manual_memo',
+      'title': 'Мемо',
+      'root': <String, Object?>{
+        'component': 'AfPage',
+        'id': 'root',
+        'children': const <Object?>[],
+      },
+    });
+    final session = BootstrappedAifinaClient(
+      orgId: _kOrgA,
+      transport: ws,
+      initialSchema: initialSchema,
+      personaTransport: HttpPersonaTransport(ws),
+      writeMode: 'CLOUD',
+    );
+
+    await tester.binding.setSurfaceSize(const Size(1366, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    // Notice: NO budgetPlanFactSource injection and NO allowedBudgetPeriods prefill!
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AifinaApp(
+          session: session,
+          initialSection: 'bdds',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Derived live HTTP adapter loaded December v1 variance (-40 000,00 ₽).
+    expect(find.byKey(const ValueKey('budget_plan_fact_root')), findsOneWidget);
+    expect(find.textContaining('−40 000,00 ₽'), findsOneWidget);
+
+    // Open History tab: form is hidden by default on published December, explicit button is visible.
+    await tester.tap(find.byKey(const ValueKey('budget_tab_history')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('budget_publish_form')), findsNothing);
+    expect(find.byKey(const ValueKey('budget_open_publish_form_btn')), findsOneWidget);
+
+    // Open publish form explicitly, enter target period 2027-01, plan, basis, and both policies.
+    await tester.tap(find.byKey(const ValueKey('budget_open_publish_form_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('budget_publish_form')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('budget_publish_period_field')), '2027-01');
+    await tester.enterText(find.byKey(const ValueKey('budget_publish_plan_field')), '12000000');
+    await tester.enterText(find.byKey(const ValueKey('budget_publish_basis_field')), 'Январь v2');
+    await tester.tap(find.byKey(const ValueKey('budget_policy_blocking_btn')));
+    await tester.enterText(find.byKey(const ValueKey('budget_publish_exec_minor_field')), '9000000');
+    await tester.tap(find.byKey(const ValueKey('budget_exec_policy_blocking_btn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('budget_publish_submit_btn')));
+    await tester.pumpAndSettle();
+
+    // Verify exact live wire payload (brv_/bop_ ULIDs, period boundaries, both policies).
+    expect(lastPublishBody, isNotNull);
+    final revId = lastPublishBody!['revisionId'] as String;
+    final opId = lastPublishBody!['operationId'] as String;
+    expect(revId, matches(RegExp(r'^brv_[0-9A-HJKMNP-TV-Z]{26}$')));
+    expect(opId, matches(RegExp(r'^bop_[0-9A-HJKMNP-TV-Z]{26}$')));
+    expect(lastPublishBody!['periodMonth'], '2027-01');
+    expect(lastPublishBody!['periodStartDay'], '2027-01-01');
+    expect(lastPublishBody!['periodEndDay'], '2027-01-31');
+    expect(lastPublishBody!['policy'], 'BLOCKING_ESCALATE');
+    expect(lastPublishBody!['executionPolicy'], 'BLOCKING_ESCALATE');
+    expect(lastPublishBody!['executionLimit'], <String, Object?>{'minor': '9000000', 'currency': 'RUB'});
+    expect(lastPublishBody!['expectedRevisionNo'], 1);
+    expect(lastPublishBody!.containsKey('policyEpoch'), isFalse);
+
+    // Form closes after successful publish.
+    expect(find.byKey(const ValueKey('budget_publish_form')), findsNothing);
+
+    // Returning to December v1 does NOT reopen the publish form and preserves -40 000,00 ₽.
+    await tester.tap(find.byKey(const ValueKey('budget_period_2026-12')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('budget_publish_form')), findsNothing);
+    expect(find.byKey(const ValueKey('budget_open_publish_form_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('budget_tab_plan_fact')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('−40 000,00 ₽'), findsOneWidget);
   });
 }

@@ -69,6 +69,7 @@ final class BudgetPlanFactController extends ChangeNotifier {
   double? lastRecoverySeconds;
   String returnRowId = '';
 
+  String draftTargetPeriod = '';
   String draftPlanMinorText = '';
   String draftBasisRef = '';
   BudgetLimitPolicy draftPolicy = BudgetLimitPolicy.signal;
@@ -81,6 +82,7 @@ final class BudgetPlanFactController extends ChangeNotifier {
   String supportRef = '';
   String lastNotice = '';
   bool offerRepublishForPeriod = false;
+  bool publishFormOpen = false;
 
   int _seq = 0;
   int _contextEpoch = 0;
@@ -111,9 +113,11 @@ final class BudgetPlanFactController extends ChangeNotifier {
     returnRowId = '';
     lastNotice = '';
     offerRepublishForPeriod = false;
+    publishFormOpen = false;
   }
 
   void _clearDrafts() {
+    draftTargetPeriod = '';
     draftPlanMinorText = '';
     draftBasisRef = '';
     draftExecutionMinorText = '';
@@ -342,6 +346,7 @@ final class BudgetPlanFactController extends ChangeNotifier {
     }
     lastConfirmedPeriod = snap.selectedRevision?.periodMonth ?? lastConfirmedPeriod;
     offerRepublishForPeriod = !snap.hasPublishedPlan;
+    publishFormOpen = false;
     if (!hasUnknownOutcome) {
       phase = snap.hasPublishedPlan
           ? BudgetPlanFactPhase.ready
@@ -376,6 +381,7 @@ final class BudgetPlanFactController extends ChangeNotifier {
     }
     selectedPeriod = periodMonth;
     selectedRevisionNo = revisionNo;
+    publishFormOpen = false;
     if (source == null || selectedLimitId.isEmpty) {
       notifyListeners();
       return;
@@ -434,7 +440,25 @@ final class BudgetPlanFactController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void openPublishForm({String? targetPeriod}) {
+    if (!canShowPublishForm) return;
+    final nextPeriod = (targetPeriod ?? '').trim();
+    draftTargetPeriod = nextPeriod.isNotEmpty
+        ? nextPeriod
+        : (draftTargetPeriod.trim().isNotEmpty ? draftTargetPeriod.trim() : selectedPeriod);
+    publishFormOpen = true;
+    errorCode = '';
+    errorMessage = '';
+    notifyListeners();
+  }
+
+  void closePublishForm() {
+    publishFormOpen = false;
+    notifyListeners();
+  }
+
   void setDraftFields({
+    String? targetPeriod,
     String? planMinorText,
     String? basisRef,
     BudgetLimitPolicy? policy,
@@ -442,6 +466,7 @@ final class BudgetPlanFactController extends ChangeNotifier {
     String? executionMinorText,
     String? previewAmountText,
   }) {
+    if (targetPeriod != null) draftTargetPeriod = targetPeriod;
     if (planMinorText != null) draftPlanMinorText = planMinorText;
     if (basisRef != null) draftBasisRef = basisRef;
     if (policy != null) draftPolicy = policy;
@@ -498,6 +523,17 @@ final class BudgetPlanFactController extends ChangeNotifier {
     }
     if (source == null || selectedLimitId.isEmpty) return false;
 
+    if (!RegExp(r'^\d{4}-(0[1-9]|1[0-2])$').hasMatch(periodMonth)) {
+      errorMessage = 'Укажите целевой период в формате YYYY-MM (например, 2027-01).';
+      notifyListeners();
+      return false;
+    }
+    if (allowedPeriods.isNotEmpty && !allowedPeriods.contains(periodMonth)) {
+      errorMessage = 'Период $periodMonth недоступен в текущей области.';
+      notifyListeners();
+      return false;
+    }
+
     final planMinor = BigInt.tryParse(draftPlanMinorText.trim());
     if (planMinor == null || planMinor < BigInt.zero) {
       errorMessage = 'Укажите сумму плана целым числом в минимальных единицах.';
@@ -528,10 +564,16 @@ final class BudgetPlanFactController extends ChangeNotifier {
       ),
     );
     MoneyDto? execMoney;
-    if (draftExecutionMinorText.trim().isNotEmpty && draftExecutionPolicy != null) {
-      final em = BigInt.tryParse(draftExecutionMinorText.trim());
+    final trimmedExec = draftExecutionMinorText.trim();
+    if (trimmedExec.isNotEmpty) {
+      final em = BigInt.tryParse(trimmedExec);
       if (em == null || em < BigInt.zero) {
         errorMessage = 'Лимит исполнения должен быть целым неотрицательным числом.';
+        notifyListeners();
+        return false;
+      }
+      if (draftExecutionPolicy == null) {
+        errorMessage = 'Выберите политику исполнения для указанного лимита исполнения.';
         notifyListeners();
         return false;
       }
@@ -582,6 +624,7 @@ final class BudgetPlanFactController extends ChangeNotifier {
       lastConfirmedRevisionNo = created.revisionNo;
       lastConfirmedPeriod = created.periodMonth;
       offerRepublishForPeriod = false;
+      publishFormOpen = false;
       if (!publishedPeriods.contains(created.periodMonth)) {
         publishedPeriods = <String>[...publishedPeriods, created.periodMonth]..sort();
       }

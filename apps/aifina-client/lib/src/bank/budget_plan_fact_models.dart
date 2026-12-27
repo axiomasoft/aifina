@@ -466,7 +466,8 @@ final class BudgetPublishRequest {
     'expectedRevisionNo': expectedRevisionNo,
     'attemptKey': attemptKey,
     'schemaVersion': schemaVersion,
-    if (policyEpoch != null) 'policyEpoch': policyEpoch,
+    // `policyEpoch` is intentionally omitted from wire JSON: `aifina-api` enforces
+    // `boundary_arg_forbidden` (HTTP 400) and derives tenant/epoch context from the auth session.
   };
 }
 

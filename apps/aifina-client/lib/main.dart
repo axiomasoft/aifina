@@ -14,6 +14,8 @@ import 'dart:io';
 
 import 'src/bank/bank_file_picker.dart';
 import 'src/bank/bank_statement_import_controller.dart';
+import 'src/bank/budget_plan_fact_controller.dart';
+import 'src/bank/budget_plan_fact_http_source.dart';
 import 'src/bank/payment_order_handoff_controller.dart';
 import 'src/extensions/af_webview_sep1865_slot.dart';
 import 'src/shell/af_dual_persona_shell.dart';
@@ -150,6 +152,7 @@ final class BootstrappedAifinaClient {
     this.personaTransport,
     this.bankStatementsSource,
     this.bankFilePicker,
+    this.budgetPlanFactSource,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
@@ -172,6 +175,7 @@ final class BootstrappedAifinaClient {
   final PersonaTransport? personaTransport;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
+  final BudgetPlanFactDataSource? budgetPlanFactSource;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
@@ -199,6 +203,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     final HttpPersonaTransport persona = HttpPersonaTransport(transport);
     final BankStatementImportDataSource bankSource =
         HttpBankStatementImportDataSource.fromPersonaTransport(persona);
+    final BudgetPlanFactDataSource budgetPlanFactSource =
+        HttpBudgetPlanFactDataSource(persona);
     final OrgAdminPluginsDataSource orgPluginsSource =
         HttpOrgAdminPluginsDataSource(persona);
     final OrgAdminStudioDataSource orgStudioSource =
@@ -227,6 +233,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         personaTransport: persona,
         bankStatementsSource: bankSource,
         bankFilePicker: defaultSystemBankFilePicker,
+        budgetPlanFactSource: budgetPlanFactSource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
@@ -245,6 +252,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         personaTransport: persona,
         bankStatementsSource: bankSource,
         bankFilePicker: defaultSystemBankFilePicker,
+        budgetPlanFactSource: budgetPlanFactSource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
@@ -304,6 +312,11 @@ final class AifinaApp extends StatefulWidget {
     this.bankFilePicker,
     this.onBankRequestAccess,
     this.paymentOrderHandoffSource,
+    this.budgetPlanFactSource,
+    this.allowBudgetPublish = true,
+    this.budgetClientVersion = '1.0',
+    this.allowedBudgetPeriods = const <String>[],
+    this.canPublishBudget = true,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
@@ -334,6 +347,11 @@ final class AifinaApp extends StatefulWidget {
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
   final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
+  final BudgetPlanFactDataSource? budgetPlanFactSource;
+  final bool allowBudgetPublish;
+  final String budgetClientVersion;
+  final List<String> allowedBudgetPeriods;
+  final bool canPublishBudget;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
@@ -496,6 +514,14 @@ final class _AifinaAppState extends State<AifinaApp> {
       final BankFilePicker? bankPicker = widget.bankFilePicker ??
           activeSession.bankFilePicker ??
           (bankSource != null ? defaultSystemBankFilePicker : null);
+      final BudgetPlanFactDataSource? budgetPlanFactSource =
+          widget.budgetPlanFactSource ??
+              (api is BudgetPlanFactApi
+                  ? HttpBudgetPlanFactDataSource(
+                      api as BudgetPlanFactApi,
+                      clientVersionProvider: () => widget.budgetClientVersion,
+                    )
+                  : activeSession.budgetPlanFactSource);
       final OrgAdminPluginsDataSource? orgPluginsSource =
           widget.orgPluginsSource ??
               activeSession.orgPluginsSource ??
@@ -541,6 +567,11 @@ final class _AifinaAppState extends State<AifinaApp> {
                 bankFilePicker: bankPicker,
                 onBankRequestAccess: widget.onBankRequestAccess,
                 paymentOrderHandoffSource: widget.paymentOrderHandoffSource,
+                budgetPlanFactSource: budgetPlanFactSource,
+                allowBudgetPublish: widget.allowBudgetPublish,
+                budgetClientVersion: widget.budgetClientVersion,
+                allowedBudgetPeriods: widget.allowedBudgetPeriods,
+                canPublishBudget: widget.canPublishBudget,
                 orgPluginsSource: orgPluginsSource,
                 orgStudioSource: orgStudioSource,
                 warehouseStockSource: warehouseStockSource,

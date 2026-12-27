@@ -3,11 +3,13 @@ import 'dart:io' show IOException;
 
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:ulid/ulid.dart';
 
 import '../ai_chat/chat_drawer.dart';
 import '../bank/bank_statement_import_controller.dart';
 import '../bank/bank_statement_import_view.dart';
 import '../bank/budget_plan_fact_controller.dart';
+import '../bank/budget_plan_fact_http_source.dart';
 import '../bank/budget_plan_fact_view.dart';
 import '../bank/payment_order_handoff_controller.dart';
 import '../bank/payment_order_handoff_view.dart';
@@ -656,6 +658,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   );
   late final BudgetPlanFactController _budgetPlanFactController =
       BudgetPlanFactController(clock: widget.clock);
+  BudgetPlanFactDataSource? _derivedBudgetPlanFactSource;
+  PersonaTransport? _derivedBudgetPlanFactApi;
+
+  BudgetPlanFactDataSource? get _effectiveBudgetPlanFactSource {
+    if (widget.budgetPlanFactSource != null) return widget.budgetPlanFactSource;
+    final api = widget.api;
+    if (api is BudgetPlanFactApi) {
+      if (!identical(_derivedBudgetPlanFactApi, api)) {
+        _derivedBudgetPlanFactApi = api;
+        _derivedBudgetPlanFactSource = HttpBudgetPlanFactDataSource(
+          api as BudgetPlanFactApi,
+          clientVersionProvider: () => widget.budgetClientVersion,
+        );
+      }
+      return _derivedBudgetPlanFactSource;
+    }
+    return null;
+  }
   late final HoldingConsolidationController _holdingConsolidationController =
       HoldingConsolidationController(clock: widget.clock);
   final Map<String, FocusNode> _holdingRowFocusNodes = <String, FocusNode>{};
@@ -720,8 +740,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     obligationId,
     () => FocusNode(debugLabel: 'deferral_row_$obligationId'),
   );
+  final TextEditingController _budgetPeriodController = TextEditingController();
   final TextEditingController _budgetPlanMinorController = TextEditingController();
   final TextEditingController _budgetBasisController = TextEditingController();
+  final TextEditingController _budgetExecutionMinorController = TextEditingController();
   final Map<String, FocusNode> _budgetRowFocusNodes = <String, FocusNode>{};
 
   FocusNode _budgetRowFocus(String key) => _budgetRowFocusNodes.putIfAbsent(
@@ -1126,8 +1148,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _deferralRowFocusNodes.clear();
+    _budgetPeriodController.dispose();
     _budgetPlanMinorController.dispose();
     _budgetBasisController.dispose();
+    _budgetExecutionMinorController.dispose();
     for (final node in _budgetRowFocusNodes.values) {
       node.dispose();
     }
@@ -4327,7 +4351,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadBankStatements();
         } else if (_isPaymentHandoffSection(section) && _effectivePaymentHandoffSource != null) {
           _bindAndLoadPaymentHandoff();
-        } else if (section == 'bdds' && active == 'cfo' && widget.budgetPlanFactSource != null) {
+        } else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null) {
           _bindAndLoadBudgetPlanFact();
         } else if (section == 'consolidation' && _effectiveHoldingSource != null) {
           _syncHoldingContext();
@@ -4576,7 +4600,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadBankStatements();
             } else if (_isPaymentHandoffSection(name)) {
               _bindAndLoadPaymentHandoff();
-            } else if (active == 'cfo' && name == 'bdds' && widget.budgetPlanFactSource != null) {
+            } else if (active == 'cfo' && name == 'bdds' && _effectiveBudgetPlanFactSource != null) {
               _bindAndLoadBudgetPlanFact();
             } else if (name == 'consolidation' && _effectiveHoldingSource != null) {
               _syncHoldingContext();
@@ -5688,7 +5712,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _bindAndLoadBudgetPlanFact() {
     _syncBudgetPlanFactContext();
-    final source = widget.budgetPlanFactSource;
+    final source = _effectiveBudgetPlanFactSource;
     if (source != null &&
         _budgetPlanFactController.limits.isEmpty &&
         !_budgetPlanFactController.hasUnknownOutcome) {
@@ -5698,7 +5722,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   Widget _budgetPlanFactView({required bool isWide}) {
     _syncBudgetPlanFactContext();
-    final source = widget.budgetPlanFactSource;
+    final source = _effectiveBudgetPlanFactSource;
     for (final item in _budgetPlanFactController.limits) {
       _budgetRowFocus(item.limitId);
     }
@@ -5713,6 +5737,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         rowFocusNodes: _budgetRowFocusNodes,
         planMinorController: _budgetPlanMinorController,
         basisController: _budgetBasisController,
+        periodController: _budgetPeriodController,
+        executionMinorController: _budgetExecutionMinorController,
         onReload: () => unawaited(_budgetPlanFactController.loadWorkspace(source)),
         onSelectLimit: (limitId) => unawaited(
           _budgetPlanFactController.selectLimit(source, limitId, openDetailPane: !isWide),
@@ -5736,24 +5762,56 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             });
           }
         },
+        onOpenPublishForm: () {
+          final c = _budgetPlanFactController;
+          c.openPublishForm();
+          if (_budgetPeriodController.text.trim().isEmpty) {
+            _budgetPeriodController.text = c.draftTargetPeriod;
+          }
+        },
+        onClosePublishForm: () => _budgetPlanFactController.closePublishForm(),
         onPublish: () {
           final c = _budgetPlanFactController;
+          c.setDraftFields(
+            targetPeriod: _budgetPeriodController.text.trim(),
+            planMinorText: _budgetPlanMinorController.text,
+            basisRef: _budgetBasisController.text,
+            executionMinorText: _budgetExecutionMinorController.text,
+          );
           final nextRev = (c.history?.activeRevisionNo ?? 0) + 1;
-          final month = c.selectedPeriod.isNotEmpty ? c.selectedPeriod : '2026-12';
+          final rawPeriod = _budgetPeriodController.text.trim();
+          final month = rawPeriod.isNotEmpty
+              ? rawPeriod
+              : (c.draftTargetPeriod.trim().isNotEmpty
+                  ? c.draftTargetPeriod.trim()
+                  : (c.selectedPeriod.isNotEmpty ? c.selectedPeriod : '2026-12'));
           final parts = month.split('-');
           final yr = int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 2026;
           final mo = int.tryParse(parts.length > 1 ? parts[1] : '') ?? 12;
-          final lastDay = DateTime.utc(yr, mo + 1, 0).day.toString().padLeft(2, '0');
+          final safeMo = mo.clamp(1, 12);
+          final lastDay = DateTime.utc(yr, safeMo + 1, 0).day.toString().padLeft(2, '0');
+          final revId = 'brv_${Ulid().toString().toUpperCase()}';
+          final opId = 'bop_${Ulid().toString().toUpperCase()}';
+          final attemptKey = 'bud_${c.selectedLimitId}_${month}_v$nextRev';
           unawaited(
-            c.publishRevision(
-              source,
-              revisionId: 'rev_${DateTime.now().millisecondsSinceEpoch}_$nextRev',
-              operationId: 'op_${DateTime.now().millisecondsSinceEpoch}_$nextRev',
-              periodMonth: month,
-              periodStartDay: '$month-01',
-              periodEndDay: '$month-$lastDay',
-              attemptKey: 'bud_${c.selectedLimitId}_${month}_v$nextRev',
-            ),
+            c
+                .publishRevision(
+                  source,
+                  revisionId: revId,
+                  operationId: opId,
+                  periodMonth: month,
+                  periodStartDay: '$month-01',
+                  periodEndDay: '$month-$lastDay',
+                  attemptKey: attemptKey,
+                )
+                .then((ok) {
+              if (ok && mounted) {
+                _budgetPeriodController.clear();
+                _budgetPlanMinorController.clear();
+                _budgetBasisController.clear();
+                _budgetExecutionMinorController.clear();
+              }
+            }),
           );
         },
         onRecoverByKey: () => unawaited(_budgetPlanFactController.recoverByAttemptKey(source)),
@@ -5761,9 +5819,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _budgetPlanFactController.setDraftFields(policy: p);
           if (mounted) setState(() {});
         },
+        onExecutionPolicyChanged: (p) {
+          _budgetPlanFactController.setDraftFields(executionPolicy: p);
+          if (mounted) setState(() {});
+        },
         onDraftChanged: () => _budgetPlanFactController.setDraftFields(
+          targetPeriod: _budgetPeriodController.text.trim(),
           planMinorText: _budgetPlanMinorController.text,
           basisRef: _budgetBasisController.text,
+          executionMinorText: _budgetExecutionMinorController.text,
         ),
       ),
     );
@@ -6806,7 +6870,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
       else if (section == 'close' && active == 'cfo')
         SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
-      else if (section == 'bdds' && active == 'cfo' && widget.budgetPlanFactSource != null)
+      else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
             : SingleChildScrollView(child: _budgetPlanFactView(isWide: false))

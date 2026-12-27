@@ -20,6 +20,8 @@ class BudgetPlanFactView extends StatelessWidget {
     required this.rowFocusNodes,
     required this.planMinorController,
     required this.basisController,
+    this.periodController,
+    this.executionMinorController,
     required this.onReload,
     required this.onSelectLimit,
     required this.onSelectPeriod,
@@ -29,6 +31,9 @@ class BudgetPlanFactView extends StatelessWidget {
     required this.onPublish,
     required this.onRecoverByKey,
     required this.onPolicyChanged,
+    this.onExecutionPolicyChanged,
+    this.onOpenPublishForm,
+    this.onClosePublishForm,
     required this.onDraftChanged,
   });
 
@@ -37,6 +42,8 @@ class BudgetPlanFactView extends StatelessWidget {
   final Map<String, FocusNode> rowFocusNodes;
   final TextEditingController planMinorController;
   final TextEditingController basisController;
+  final TextEditingController? periodController;
+  final TextEditingController? executionMinorController;
   final VoidCallback onReload;
   final ValueChanged<String> onSelectLimit;
   final ValueChanged<String> onSelectPeriod;
@@ -46,6 +53,9 @@ class BudgetPlanFactView extends StatelessWidget {
   final VoidCallback onPublish;
   final VoidCallback onRecoverByKey;
   final ValueChanged<BudgetLimitPolicy> onPolicyChanged;
+  final ValueChanged<BudgetLimitPolicy>? onExecutionPolicyChanged;
+  final VoidCallback? onOpenPublishForm;
+  final VoidCallback? onClosePublishForm;
   final VoidCallback onDraftChanged;
 
   @override
@@ -515,7 +525,16 @@ class BudgetPlanFactView extends StatelessWidget {
               softWrap: true,
             ),
         ],
-        if (c.canShowPublishForm && c.offerRepublishForPeriod) ...[
+        if (c.canShowPublishForm && !(c.publishFormOpen || c.offerRepublishForPeriod)) ...[
+          const SizedBox(height: 12),
+          AfButton(
+            key: const ValueKey('budget_open_publish_form_btn'),
+            primary: false,
+            onPressed: c.busy ? null : onOpenPublishForm,
+            child: const Text('Новая публикация / редакция'),
+          ),
+        ],
+        if (c.canShowPublishForm && (c.publishFormOpen || c.offerRepublishForPeriod)) ...[
           const SizedBox(height: 12),
           AfCard(
             key: const ValueKey('budget_publish_form'),
@@ -523,6 +542,16 @@ class BudgetPlanFactView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text('Опубликовать новую редакцию', softWrap: true),
+                if (periodController != null) ...[
+                  const SizedBox(height: 6),
+                  AfTextField(
+                    key: const ValueKey('budget_publish_period_field'),
+                    controller: periodController,
+                    enabled: !c.busy,
+                    label: 'Целевой период (YYYY-MM)',
+                    onChanged: (_) => onDraftChanged(),
+                  ),
+                ],
                 const SizedBox(height: 6),
                 AfTextField(
                   key: const ValueKey('budget_publish_plan_field'),
@@ -540,6 +569,8 @@ class BudgetPlanFactView extends StatelessWidget {
                   onChanged: (_) => onDraftChanged(),
                 ),
                 const SizedBox(height: 6),
+                const Text('Политика заявки:', softWrap: true),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -558,12 +589,58 @@ class BudgetPlanFactView extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (executionMinorController != null) ...[
+                  const SizedBox(height: 6),
+                  AfTextField(
+                    key: const ValueKey('budget_publish_exec_minor_field'),
+                    controller: executionMinorController,
+                    enabled: !c.busy,
+                    label: 'Лимит исполнения (необязательно, мин. ед.)',
+                    onChanged: (_) => onDraftChanged(),
+                  ),
+                ],
+                if (onExecutionPolicyChanged != null) ...[
+                  const SizedBox(height: 6),
+                  const Text('Политика исполнения:', softWrap: true),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      AfButton(
+                        key: const ValueKey('budget_exec_policy_signal_btn'),
+                        primary: c.draftExecutionPolicy == BudgetLimitPolicy.signal,
+                        onPressed: () => onExecutionPolicyChanged!(BudgetLimitPolicy.signal),
+                        child: const Text('Исп.: сигнальный'),
+                      ),
+                      AfButton(
+                        key: const ValueKey('budget_exec_policy_blocking_btn'),
+                        primary: c.draftExecutionPolicy == BudgetLimitPolicy.blockingEscalate,
+                        onPressed: () => onExecutionPolicyChanged!(BudgetLimitPolicy.blockingEscalate),
+                        child: const Text('Исп.: блокирующий'),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 8),
-                AfButton(
-                  key: const ValueKey('budget_publish_submit_btn'),
-                  primary: true,
-                  onPressed: c.busy ? null : onPublish,
-                  child: const Text('Подтвердить публикацию'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    AfButton(
+                      key: const ValueKey('budget_publish_submit_btn'),
+                      primary: true,
+                      onPressed: c.busy ? null : onPublish,
+                      child: const Text('Подтвердить публикацию'),
+                    ),
+                    if (c.publishFormOpen && !c.offerRepublishForPeriod && onClosePublishForm != null)
+                      AfButton(
+                        key: const ValueKey('budget_publish_cancel_btn'),
+                        primary: false,
+                        onPressed: c.busy ? null : onClosePublishForm,
+                        child: const Text('Скрыть'),
+                      ),
+                  ],
                 ),
               ],
             ),
