@@ -645,10 +645,107 @@ async fn seller_reports_list_and_get_z219_http() -> Result<(), Error> {
     let contract_id = PrefixedUlid::generate("ctr")?;
     let doc_id = PrefixedUlid::generate("doc")?;
     let bsr_id = PrefixedUlid::generate("bsr")?;
+    let imp_id = PaymentId::generate();
     let jrn_id = PrefixedUlid::generate("jrn")?;
+    let pg_id = PrefixedUlid::generate("jrn")?;
+    let line_1 = PrefixedUlid::generate("jln")?;
+    let line_2 = PrefixedUlid::generate("jln")?;
+    let pair_id = PrefixedUlid::generate("jcp")?;
+    let acc_d = PrefixedUlid::generate("acc")?;
+    let acc_c = PrefixedUlid::generate("acc")?;
+    let av_d = PrefixedUlid::generate("acv")?;
+    let av_c = PrefixedUlid::generate("acv")?;
+    let zero_slice = "0".repeat(64);
+    let sale_line_id = "lin_01J00000000000000000000001";
     {
         let tx = f.host.begin_immediate_write().await?;
         let db = tx.conn()?;
+        for (aid, avid, code) in [
+            (acc_d.as_str(), av_d.as_str(), "51.Z219"),
+            (acc_c.as_str(), av_c.as_str(), "76.Z219"),
+        ] {
+            db.execute(
+                "INSERT INTO fin_account(org_id,id,created_at,code,book_scope,kind,currency,opened_on)
+                 VALUES(?1,?2,1,?3,'MGMT','active','RUB','2026-01-01')",
+                params![f.org.as_str(), aid, code],
+            )?;
+            db.execute(
+                "INSERT INTO fin_account_version(org_id,id,created_at,account_id,code,account_class,account_kind,is_postable,name_i18n,parent_path,valid_from,recorded_at)
+                 VALUES(?1,?2,1,?3,?4,'balance','active',1,'{}','/','2026-01-01',1)",
+                params![f.org.as_str(), avid, aid, code],
+            )?;
+        }
+        let snapshot_json = json!({
+            "id": pg_id.as_str(),
+            "identities": [{
+                "id": jrn_id.as_str(),
+                "lineIds": [line_1.as_str(), line_2.as_str()],
+                "pairIds": [pair_id.as_str()],
+                "analyticSlices": [&zero_slice, &zero_slice],
+                "reversal": null
+            }],
+            "posting": {
+                "documentId": null,
+                "functionalCurrency": "RUB",
+                "reconBridgeCode": "SCOPE_MGMT_ONLY",
+                "economicDate": "2026-12-20",
+                "docSignedOn": "2026-12-20",
+                "edoReceivedOn": null,
+                "taxPeriodNu": null,
+                "vatPeriod": null,
+                "vatSheetKind": null,
+                "entries": [{
+                    "bookCode": "MGMT",
+                    "occurredOn": "2026-12-20",
+                    "lines": [
+                        {"leg":{"accountVersionId":av_d.as_str(),"side":"debit","amount":{"currency":"RUB","minor":"60000"},"baseAmount":{"currency":"RUB","minor":"60000"},"hotSlots":{}},"nuAmount":{"currency":"RUB","minor":"0"},"qtyMicro":"0"},
+                        {"leg":{"accountVersionId":av_c.as_str(),"side":"credit","amount":{"currency":"RUB","minor":"60000"},"baseAmount":{"currency":"RUB","minor":"60000"},"hotSlots":{}},"nuAmount":{"currency":"RUB","minor":"0"},"qtyMicro":"0"}
+                    ],
+                    "pairs": [{"debitLineNo":1,"creditLineNo":2,"baseAmount":{"currency":"RUB","minor":"60000"},"nuAmount":{"currency":"RUB","minor":"0"}}]
+                }]
+            }
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO fin_posting_group(id,org_id,created_at,entry_id,sequence,effective_date,payload,recon_bridge_code,is_sensitive_entry)
+             VALUES(?1,?2,1,?3,1,'2026-12-20',?4,'SCOPE_MGMT_ONLY',0)",
+            params![pg_id.as_str(), f.org.as_str(), jrn_id.as_str(), snapshot_json],
+        )?;
+        db.execute(
+            "INSERT INTO fin_journal_entry(id,org_id,created_at,seal_entry_id,posting_group_id,book_code,sequence,occurred_on,economic_date,doc_signed_on,posting_period,posted_at,description,entry_kind,is_red_storno,is_sensitive_entry,posted_by,functional_currency,recon_bridge_code,request_hash,group_count,exact_emissions)
+             VALUES(?1,?2,1,?1,?3,'MGMT',1,'2026-12-20','2026-12-20','2026-12-20','2026-12',1,'seed z219','regular',0,0,'operator','RUB','SCOPE_MGMT_ONLY',?4,1,'[\"MGMT\"]')",
+            params![jrn_id.as_str(), f.org.as_str(), pg_id.as_str(), &zero_slice],
+        )?;
+        for (no, lid, side, av) in [
+            (1i64, line_1.as_str(), "debit", av_d.as_str()),
+            (2i64, line_2.as_str(), "credit", av_c.as_str()),
+        ] {
+            db.execute(
+                "INSERT INTO fin_journal_line(id,org_id,created_at,entry_id,book_code,line_no,side,account_version_id,amount_minor,currency,base_amount_minor,qty_micro,is_red_storno,is_sensitive_entry,nu_amount_minor,recon_bridge_code,analytic_slice_blake3)
+                 VALUES(?1,?2,1,?3,'MGMT',?4,?5,?6,60000,'RUB',60000,0,0,0,0,'SCOPE_MGMT_ONLY',?7)",
+                params![lid, f.org.as_str(), jrn_id.as_str(), no, side, av, &zero_slice],
+            )?;
+        }
+        db.execute(
+            "INSERT INTO fin_journal_corr_pair(id,org_id,entry_id,book_code,debit_line_no,credit_line_no,debit_account_ver_id,credit_account_ver_id,base_amount_minor,nu_amount_minor,is_sensitive_entry)
+             VALUES(?1,?2,?3,'MGMT',1,2,?4,?5,60000,0,0)",
+            params![pair_id.as_str(), f.org.as_str(), jrn_id.as_str(), av_d.as_str(), av_c.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO fin_entry_seal(org_id,entry_id,sealed_at,sealed_by)
+             VALUES(?1,?2,1,'operator')",
+            params![f.org.as_str(), jrn_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO bnk_statement_import(org_id,id,account_id,source_sha256,period_start,period_end)
+             VALUES(?1,?2,?3,?4,'2026-12-01','2026-12-31')",
+            params![f.org.as_str(), imp_id.as_str(), f.account.as_str(), &"a".repeat(64)],
+        )?;
+        db.execute(
+            "INSERT INTO bnk_statement_tx(org_id,id,account_id,import_id,booking_date,amount_minor,currency_code,is_credit,provider_tx_id_mutable,econ_fp_sha256,occurrence_seq,dedup_slot_key,status,counterparty_name,counterparty_inn,purpose)
+             VALUES(?1,?2,?3,?4,'2026-12-28',60000,'RUB',1,0,?5,0,'z219-payout','POSTED_SETTLED','Marketplace M','','Payout Z219')",
+            params![f.org.as_str(), bsr_id.as_str(), f.account.as_str(), imp_id.as_str(), &"b".repeat(64)],
+        )?;
         db.execute(
             "INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path)
              VALUES(?1,?2,1,'org','Marketplace M','marketplace m','{}',1,0,'/')",
@@ -681,6 +778,7 @@ async fn seller_reports_list_and_get_z219_http() -> Result<(), Error> {
             (4, "LOGISTICS", 0, -5_000),
         ] {
             let line_id = format!("lin_01J0000000000000000000000{idx}");
+            let origin_line = (op == "RETURN").then_some(sale_line_id);
             let fp = format!("{idx}").repeat(64);
             let facts = json!({
                 "fingerprint": fp,
@@ -691,9 +789,9 @@ async fn seller_reports_list_and_get_z219_http() -> Result<(), Error> {
             })
             .to_string();
             db.execute(
-                "INSERT INTO mkt_seller_report_line(org_id,id,seller_cabinet_id,report_id,line_fingerprint_blake3,op_kind,qty_micro,net_for_pay_minor,economic_facts_jcs)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![f.org.as_str(), line_id, cab_m, rpt_id, fp, op, qty, minor, facts],
+                "INSERT INTO mkt_seller_report_line(org_id,id,seller_cabinet_id,report_id,line_fingerprint_blake3,op_kind,qty_micro,net_for_pay_minor,origin_line_id,economic_facts_jcs)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![f.org.as_str(), line_id, cab_m, rpt_id, fp, op, qty, minor, origin_line, facts],
             )?;
         }
         db.execute(
