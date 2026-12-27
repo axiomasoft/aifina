@@ -246,6 +246,309 @@ final class DefaultHttpTeamInviteGateway implements TeamInviteGateway {
       transport.readPrimaryDoc(targetDocId);
 }
 
+final RegExp _kOrgUlidRe = RegExp(r'^org_[0-9A-HJKMNP-TV-Z]{26}$');
+
+bool _isValidOrgId(String raw) => _kOrgUlidRe.hasMatch(raw.trim());
+
+/// Integrity classification for the local database directory on startup.
+enum LocalStoreStatus {
+  empty,
+  readyToUnlock,
+  missingPointer,
+  corruptPointer,
+  missingStoreFiles,
+}
+
+/// Snapshot of local pointer and encrypted store files before any unlock or init.
+final class LocalStoreInspection {
+  const LocalStoreInspection({
+    required this.dataDir,
+    required this.status,
+    this.pointerOrgId = '',
+    this.hasDbFile = false,
+    this.hasKeystoreFile = false,
+    this.draft,
+    this.reason = '',
+  });
+
+  final String dataDir;
+  final LocalStoreStatus status;
+  final String pointerOrgId;
+  final bool hasDbFile;
+  final bool hasKeystoreFile;
+  final LocalOnboardingDraft? draft;
+  final String reason;
+
+  bool get hasExistingStore => hasDbFile || hasKeystoreFile;
+
+  static LocalStoreInspection inspect(String dataDir) {
+    final pointerFile = File('$dataDir/active-org');
+    final hasDb = File('$dataDir/standalone.aifina').existsSync();
+    final hasKs = File('$dataDir/standalone.aifina.keystore').existsSync();
+    final draftFile = File('$dataDir/onboarding-draft.json');
+    LocalOnboardingDraft? draft;
+    if (draftFile.existsSync()) {
+      try {
+        draft = LocalOnboardingDraft.tryParse(draftFile.readAsStringSync());
+      } on FileSystemException {
+        draft = null;
+      }
+    }
+    if (pointerFile.existsSync()) {
+      String raw = '';
+      try {
+        raw = pointerFile.readAsStringSync().trim();
+      } on FileSystemException {
+        return LocalStoreInspection(
+          dataDir: dataDir,
+          status: LocalStoreStatus.corruptPointer,
+          hasDbFile: hasDb,
+          hasKeystoreFile: hasKs,
+          draft: draft,
+          reason: 'Не удалось прочитать указатель active-org.',
+        );
+      }
+      if (!_isValidOrgId(raw)) {
+        return LocalStoreInspection(
+          dataDir: dataDir,
+          status: LocalStoreStatus.corruptPointer,
+          hasDbFile: hasDb,
+          hasKeystoreFile: hasKs,
+          draft: draft,
+          reason: 'Указатель active-org повреждён или имеет неверный формат.',
+        );
+      }
+      if (!hasDb || !hasKs) {
+        return LocalStoreInspection(
+          dataDir: dataDir,
+          status: LocalStoreStatus.missingStoreFiles,
+          pointerOrgId: raw,
+          hasDbFile: hasDb,
+          hasKeystoreFile: hasKs,
+          draft: draft,
+          reason: 'Отсутствуют файлы базы или хранилища ключей для указанной организации.',
+        );
+      }
+      return LocalStoreInspection(
+        dataDir: dataDir,
+        status: LocalStoreStatus.readyToUnlock,
+        pointerOrgId: raw,
+        hasDbFile: true,
+        hasKeystoreFile: true,
+        draft: draft,
+      );
+    }
+    if (hasDb || hasKs) {
+      return LocalStoreInspection(
+        dataDir: dataDir,
+        status: LocalStoreStatus.missingPointer,
+        pointerOrgId: draft != null && _isValidOrgId(draft.orgId) ? draft.orgId : '',
+        hasDbFile: hasDb,
+        hasKeystoreFile: hasKs,
+        draft: draft,
+        reason: 'Обнаружены файлы локальной базы без указателя active-org.',
+      );
+    }
+    return LocalStoreInspection(
+      dataDir: dataDir,
+      status: LocalStoreStatus.empty,
+      draft: draft,
+    );
+  }
+}
+
+/// Non-secret setup draft persisted separately from passwords and recovery words.
+final class LocalOnboardingDraft {
+  const LocalOnboardingDraft({
+    required this.orgId,
+    required this.branch,
+    this.persona = 'owner',
+    this.taxId = '',
+    this.name = '',
+    this.regime = '',
+    this.enriched = false,
+    this.pendingCmdId = '',
+  });
+
+  static const int currentSchemaVersion = 1;
+  static const Set<String> _forbiddenKeys = <String>{
+    'password',
+    'masterpassword',
+    'recovery',
+    'recoverymnemonic',
+    'recoverymnemonic24words',
+    'token',
+    'bearertoken',
+    'secret',
+    'invitecode',
+  };
+
+  final String orgId;
+  final String branch;
+  final String persona;
+  final String taxId;
+  final String name;
+  final String regime;
+  final bool enriched;
+  final String pendingCmdId;
+
+  List<String> get missingCompanyFields => <String>[
+        if (taxId.trim().isEmpty) 'ИНН',
+        if (name.trim().isEmpty) 'Название',
+        if (regime.trim().isEmpty) 'Налоговый режим',
+      ];
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'schemaVersion': currentSchemaVersion,
+        'orgId': orgId,
+        'branch': branch,
+        'persona': persona,
+        'taxId': taxId,
+        'name': name,
+        'regime': regime,
+        'enriched': enriched,
+        'pendingCmdId': pendingCmdId,
+      };
+
+  static LocalOnboardingDraft? tryParse(String raw) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<String, Object?>) return null;
+    if (decoded['schemaVersion'] != currentSchemaVersion) return null;
+    for (final key in decoded.keys) {
+      if (_forbiddenKeys.contains(key.toLowerCase())) return null;
+    }
+    final orgId = decoded['orgId'];
+    final branch = decoded['branch'];
+    if (orgId is! String || !_isValidOrgId(orgId) || branch is! String || branch.trim().isEmpty) {
+      return null;
+    }
+    return LocalOnboardingDraft(
+      orgId: orgId.trim(),
+      branch: branch.trim(),
+      persona: decoded['persona'] is String && (decoded['persona']! as String).isNotEmpty
+          ? decoded['persona']! as String
+          : 'owner',
+      taxId: decoded['taxId'] is String ? decoded['taxId']! as String : '',
+      name: decoded['name'] is String ? decoded['name']! as String : '',
+      regime: decoded['regime'] is String ? decoded['regime']! as String : '',
+      enriched: decoded['enriched'] == true,
+      pendingCmdId: decoded['pendingCmdId'] is String ? decoded['pendingCmdId']! as String : '',
+    );
+  }
+}
+
+/// Adapter seam for local store lifecycle and onboarding state queries.
+abstract interface class LocalStoreAdapter {
+  Future<BootstrappedAifinaClient> openExisting({
+    required AifinaLaunchConfig config,
+    required String orgId,
+    required KeystoreUnlockCredential credential,
+  });
+
+  Future<({BootstrappedAifinaClient session, String recoveryMnemonic24Words, Json profile})> createNew({
+    required AifinaLaunchConfig config,
+    required String orgId,
+    required String branch,
+    required String masterPassword,
+  });
+
+  Future<Json> readOnboardingState(BootstrappedAifinaClient session, String orgId);
+  Future<Json> loadOnboardingProfile(BootstrappedAifinaClient session);
+  Future<void> submitOnboardingStart(
+    BootstrappedAifinaClient session,
+    String orgId,
+    Json payload,
+    String cmdId,
+  );
+}
+
+final class _DefaultLocalStoreAdapter implements LocalStoreAdapter {
+  const _DefaultLocalStoreAdapter();
+
+  @override
+  Future<BootstrappedAifinaClient> openExisting({
+    required AifinaLaunchConfig config,
+    required String orgId,
+    required KeystoreUnlockCredential credential,
+  }) =>
+      bootstrapAifinaClient(
+        AifinaLaunchConfig(
+          orgId: orgId,
+          appDataDir: config.appDataDir,
+          authoritySealDir: config.authoritySealDir,
+          nativeLibraryPath: config.nativeLibraryPath,
+          osVaultMode: config.osVaultMode,
+          initialSchemaId: config.initialSchemaId,
+        ),
+        credential: credential,
+      );
+
+  @override
+  Future<({BootstrappedAifinaClient session, String recoveryMnemonic24Words, Json profile})> createNew({
+    required AifinaLaunchConfig config,
+    required String orgId,
+    required String branch,
+    required String masterPassword,
+  }) async {
+    await initAifinaRustLib(libraryPath: config.nativeLibraryPath);
+    final demo = branch == 'demo';
+    final suffix = demo ? '/sandbox/demo_gorizont/$orgId' : '';
+    final init = await FrbNativeRustBridgeInvoker.initializeLocalCore(
+      appDataDir: '${config.resolveAppDataDir()}$suffix',
+      orgId: orgId,
+      masterPassword: masterPassword,
+      authoritySealDir: '${config.resolveAuthoritySealDir()}$suffix',
+      osVaultMode: config.osVaultMode,
+    );
+    final host = FrbNativeTransport(init.invoker);
+    final lifecycle = AifinaLifecycleCoordinator(host);
+    await lifecycle.attach();
+    final persona = NativePersonaTransport(host);
+    final opened = BootstrappedAifinaClient(
+      orgId: orgId,
+      transport: host,
+      lifecycle: lifecycle,
+      formTransport: host,
+      initialSchema: await host.fetchUiSchemaV2(config.initialSchemaId),
+      personaTransport: persona,
+    );
+    final profile = await persona.load('onboarding.profile');
+    return (
+      session: opened,
+      recoveryMnemonic24Words: demo ? '' : init.recoveryMnemonic24Words,
+      profile: profile,
+    );
+  }
+
+  @override
+  Future<Json> readOnboardingState(BootstrappedAifinaClient session, String orgId) =>
+      (session.personaTransport! as NativePersonaTransport)
+          .migrationOperation(<String, Object?>{'key': 'onboarding.state'}, const <String, Object?>{}, orgId, '');
+
+  @override
+  Future<Json> loadOnboardingProfile(BootstrappedAifinaClient session) =>
+      (session.personaTransport! as NativePersonaTransport).load('onboarding.profile');
+
+  @override
+  Future<void> submitOnboardingStart(
+    BootstrappedAifinaClient session,
+    String orgId,
+    Json payload,
+    String cmdId,
+  ) =>
+      (session.personaTransport! as NativePersonaTransport).migrationOperation(
+        const <String, Object?>{'write': true, 'key': 'onboarding.start'},
+        payload,
+        orgId,
+        cmdId,
+      );
+}
+
 class AppLaunchGate extends StatefulWidget {
   const AppLaunchGate({
     super.key,
@@ -253,12 +556,14 @@ class AppLaunchGate extends StatefulWidget {
     this.lookup,
     this.teamGateway,
     this.httpExecutor,
+    this.localStore,
   });
 
   final AifinaLaunchConfig config;
   final Future<String?> Function(String)? lookup;
   final TeamInviteGateway? teamGateway;
   final HttpJsonExecutor? httpExecutor;
+  final LocalStoreAdapter? localStore;
 
   @override
   State<AppLaunchGate> createState() => _Launch();
@@ -275,6 +580,12 @@ class _Launch extends State<AppLaunchGate> {
   bool _teamRequestSent = false;
   bool _teamInviteExpired = false;
   bool _teamNoMembership = false;
+  String _activeDataDir = '';
+  String _activeSealDir = '';
+  String _recoveryOrgId = '';
+  String _pendingCmdId = '';
+  String _draftNotice = '';
+  bool _resumeRequiresSetup = false;
   int _teamEpoch = 0;
   int _activeRunId = 0;
   bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false;
@@ -282,22 +593,95 @@ class _Launch extends State<AppLaunchGate> {
   final _serverController = TextEditingController();
   final _inviteCodeController = TextEditingController();
   final _targetDocController = TextEditingController();
+  final _altDataDirController = TextEditingController();
+  final _recoveryOrgController = TextEditingController();
   BootstrappedAifinaClient? session;
   Json? profile;
   TeamInvitationInfo? _pendingInvite;
   List<TeamMembershipOption> _memberships = const <TeamMembershipOption>[];
   TeamTargetRef? _savedTeamBinding;
+  LocalStoreInspection? _localInspection;
 
   String get org => session!.orgId!;
   NativePersonaTransport get api => session!.personaTransport! as NativePersonaTransport;
   AifinaLaunchConfig get config => widget.config;
   TeamInviteGateway get _gateway => widget.teamGateway ?? const DefaultHttpTeamInviteGateway();
-  File get pointer => File('${config.resolveAppDataDir()}/active-org');
+  LocalStoreAdapter get _localStore => widget.localStore ?? const _DefaultLocalStoreAdapter();
+  AifinaLaunchConfig get _effectiveLocalConfig => AifinaLaunchConfig(
+        appDataDir: _activeDataDir,
+        authoritySealDir: _activeSealDir,
+        nativeLibraryPath: config.nativeLibraryPath,
+        osVaultMode: config.osVaultMode,
+        initialSchemaId: config.initialSchemaId,
+      );
+  File get pointer => File('$_activeDataDir/active-org');
+  File get _draftFile => File('$_activeDataDir/onboarding-draft.json');
   File get _teamBindingFile => File('${config.resolveAppDataDir()}/team-binding.json');
+
+  void _refreshLocalInspection() {
+    _localInspection = LocalStoreInspection.inspect(_activeDataDir);
+    if (_localInspection!.pointerOrgId.isNotEmpty) {
+      _recoveryOrgId = _localInspection!.pointerOrgId;
+      _recoveryOrgController.text = _recoveryOrgId;
+    }
+    _resumeRequiresSetup = _localInspection!.draft != null;
+  }
+
+  void _writeFileAtomic(File target, String content) {
+    if (!target.parent.existsSync()) target.parent.createSync(recursive: true);
+    final tmp = File('${target.path}.tmp');
+    tmp.writeAsStringSync(content, flush: true);
+    tmp.renameSync(target.path);
+  }
+
+  void _saveLocalDraft(String orgId, {String? activeBranch}) {
+    if (!_isValidOrgId(orgId)) return;
+    final draft = LocalOnboardingDraft(
+      orgId: orgId,
+      branch: activeBranch ?? (branch == 'unlock' ? 'company' : branch),
+      persona: role,
+      taxId: taxId,
+      name: name,
+      regime: regime,
+      enriched: enriched,
+      pendingCmdId: _pendingCmdId,
+    );
+    _writeFileAtomic(_draftFile, jsonEncode(draft.toJson()));
+  }
+
+  void _deleteLocalDraft() {
+    if (_draftFile.existsSync()) _draftFile.deleteSync();
+    _draftNotice = '';
+    _pendingCmdId = '';
+    _resumeRequiresSetup = false;
+  }
+
+  void _applyDraft(LocalOnboardingDraft? draft) {
+    if (draft == null) {
+      _draftNotice = 'Черновик настройки не найден. Несохранённые поля нужно заполнить заново: ИНН, название, налоговый режим.';
+      confirmed = false;
+      return;
+    }
+    role = draft.persona;
+    taxId = draft.taxId;
+    name = draft.name;
+    regime = draft.regime;
+    enriched = draft.enriched;
+    _pendingCmdId = draft.pendingCmdId;
+    confirmed = false;
+    final missing = draft.missingCompanyFields;
+    _draftNotice = missing.isEmpty
+        ? 'Черновик восстановлен. Подтвердите налоговый режим перед сохранением.'
+        : 'Черновик восстановлен. Несохранённые поля: ${missing.join(', ')}.';
+  }
 
   @override
   void initState() {
     super.initState();
+    _activeDataDir = config.resolveAppDataDir();
+    _activeSealDir = config.resolveAuthoritySealDir();
+    _altDataDirController.text = _activeDataDir;
+    _refreshLocalInspection();
     final initialServer = config.cloudServerUri;
     server = initialServer != null &&
             initialServer.scheme == 'https' &&
@@ -315,17 +699,24 @@ class _Launch extends State<AppLaunchGate> {
         _savedTeamBinding = null;
       }
     }
-    if (pointer.existsSync()) {
-      branch = 'unlock';
-    } else if (_savedTeamBinding != null) {
-      branch = 'team';
-      _teamStep = 'team_resume';
-      server = _savedTeamBinding!.serverOrigin;
-      _serverController.text = server;
-      _selectedOrgId = _savedTeamBinding!.orgId;
-      _selectedTeamRole = _savedTeamBinding!.role;
-      _targetDocController.text = _savedTeamBinding!.targetDocId;
-      _targetDocLabel = _savedTeamBinding!.targetDocLabel;
+    switch (_localInspection!.status) {
+      case LocalStoreStatus.readyToUnlock:
+        branch = 'unlock';
+      case LocalStoreStatus.corruptPointer:
+      case LocalStoreStatus.missingPointer:
+      case LocalStoreStatus.missingStoreFiles:
+        branch = 'local_recovery';
+      case LocalStoreStatus.empty:
+        if (_savedTeamBinding != null) {
+          branch = 'team';
+          _teamStep = 'team_resume';
+          server = _savedTeamBinding!.serverOrigin;
+          _serverController.text = server;
+          _selectedOrgId = _savedTeamBinding!.orgId;
+          _selectedTeamRole = _savedTeamBinding!.role;
+          _targetDocController.text = _savedTeamBinding!.targetDocId;
+          _targetDocLabel = _savedTeamBinding!.targetDocLabel;
+        }
     }
   }
 
@@ -336,6 +727,8 @@ class _Launch extends State<AppLaunchGate> {
     _serverController.dispose();
     _inviteCodeController.dispose();
     _targetDocController.dispose();
+    _altDataDirController.dispose();
+    _recoveryOrgController.dispose();
     super.dispose();
   }
 
@@ -646,17 +1039,100 @@ class _Launch extends State<AppLaunchGate> {
     message = 'Запрос приглашения отправлен администратору сервера.';
   }
 
+  Future<void> _selectAndInspectLocalDir() async {
+    final nextDir = _altDataDirController.text.trim();
+    if (nextDir.isEmpty) {
+      message = 'Укажите путь к каталогу локальной базы.';
+      return;
+    }
+    _disposeSession();
+    _activeDataDir = nextDir;
+    _activeSealDir = nextDir == config.resolveAppDataDir() ? config.resolveAuthoritySealDir() : '$nextDir/authority_anchor';
+    _recoveryOrgId = '';
+    _recoveryOrgController.clear();
+    _refreshLocalInspection();
+    if (_localInspection!.status == LocalStoreStatus.readyToUnlock) {
+      branch = 'unlock';
+      message = 'Выбрана база: $_activeDataDir (${_localInspection!.pointerOrgId}).';
+    } else if (_localInspection!.status == LocalStoreStatus.empty) {
+      message = 'В указанной папке нет локальной базы.';
+    } else {
+      message = _localInspection!.reason;
+    }
+  }
+
+  Future<void> _recoverAndOpenLocal({bool repairPointer = false}) async {
+    final targetOrg = _recoveryOrgController.text.trim();
+    if (!_isValidOrgId(targetOrg)) {
+      message = 'Укажите корректный идентификатор организации (org_...).';
+      return;
+    }
+    _refreshLocalInspection();
+    if (!_localInspection!.hasDbFile || !_localInspection!.hasKeystoreFile) {
+      message = 'Файлы локальной базы не найдены. Выберите проверенное хранилище.';
+      return;
+    }
+    final opened = await _localStore.openExisting(
+      config: _effectiveLocalConfig,
+      orgId: targetOrg,
+      credential: password.text.isEmpty
+          ? const OsVaultUnlockCredential()
+          : MasterPasswordUnlockCredential(password: password.text),
+    );
+    if (opened.unlockProblem case final ProblemDetails p) {
+      opened.lifecycle?.dispose();
+      throw p;
+    }
+    password.clear();
+    session = opened;
+    if (repairPointer) {
+      _writeFileAtomic(pointer, targetOrg);
+      _refreshLocalInspection();
+    }
+    await _resumeAfterLocalOpen(opened, targetOrg);
+  }
+
+  Future<void> _resumeAfterLocalOpen(BootstrappedAifinaClient opened, String targetOrg) async {
+    final state = await _localStore.readOnboardingState(opened, targetOrg);
+    final rawPersona = state['persona'];
+    final rawBranch = state['branch'];
+    if (state.isEmpty || rawPersona is! String || rawPersona.isEmpty) {
+      profile = await _localStore.loadOnboardingProfile(opened);
+      final draft = _localInspection?.draft;
+      final sameOrgDraft = draft != null && draft.orgId == targetOrg ? draft : null;
+      _applyDraft(sameOrgDraft);
+      branch = sameOrgDraft?.branch == 'migration' || rawBranch == 'migration' ? 'migration' : 'company';
+      return;
+    }
+    _deleteLocalDraft();
+    if (opened.personaTransport case final NativePersonaTransport nativeApi) {
+      nativeApi.activeRole = rawPersona;
+    }
+    role = rawPersona;
+    if (rawBranch == 'migration') {
+      branch = 'migration';
+    }
+    ready = true;
+  }
+
   Future<void> start() async {
     if (branch == 'unlock') {
-      final opened = await bootstrapAifinaClient(
-        AifinaLaunchConfig(
-          orgId: await pointer.readAsString(),
-          appDataDir: config.appDataDir,
-          authoritySealDir: config.authoritySealDir,
-          nativeLibraryPath: config.nativeLibraryPath,
-          osVaultMode: config.osVaultMode,
-        ),
-        credential: password.text.isEmpty ? const OsVaultUnlockCredential() : MasterPasswordUnlockCredential(password: password.text),
+      _refreshLocalInspection();
+      final status = _localInspection!.status;
+      if (status != LocalStoreStatus.readyToUnlock) {
+        branch = 'local_recovery';
+        message = _localInspection!.reason.isNotEmpty
+            ? _localInspection!.reason
+            : 'Указатель локальной базы повреждён или файлы отсутствуют.';
+        return;
+      }
+      final targetOrg = _localInspection!.pointerOrgId;
+      final opened = await _localStore.openExisting(
+        config: _effectiveLocalConfig,
+        orgId: targetOrg,
+        credential: password.text.isEmpty
+            ? const OsVaultUnlockCredential()
+            : MasterPasswordUnlockCredential(password: password.text),
       );
       if (opened.unlockProblem case final ProblemDetails p) {
         opened.lifecycle?.dispose();
@@ -664,54 +1140,62 @@ class _Launch extends State<AppLaunchGate> {
       }
       password.clear();
       session = opened;
-      final state = await api.migrationOperation({'key': 'onboarding.state'}, {}, org, '');
-      if (state.isEmpty) {
-        profile = await api.load('onboarding.profile');
-        branch = 'company';
-        return;
-      }
-      api.activeRole = state['persona'] as String;
-      ready = true;
+      await _resumeAfterLocalOpen(opened, targetOrg);
       return;
     }
-    await initAifinaRustLib(libraryPath: config.nativeLibraryPath);
-    final demo = branch == 'demo', id = 'org_${Ulid().toString().toUpperCase()}';
-    final suffix = demo ? '/sandbox/demo_gorizont/$id' : '';
-    final init = await FrbNativeRustBridgeInvoker.initializeLocalCore(
-      appDataDir: '${config.resolveAppDataDir()}$suffix',
+    final demo = branch == 'demo';
+    if (!demo) {
+      _refreshLocalInspection();
+      if (_localInspection!.status != LocalStoreStatus.empty) {
+        branch = _localInspection!.status == LocalStoreStatus.readyToUnlock ? 'unlock' : 'local_recovery';
+        message = 'В этой папке уже есть локальная база. Пересоздание поверх неё запрещено.';
+        return;
+      }
+    }
+    final id = 'org_${Ulid().toString().toUpperCase()}';
+    final created = await _localStore.createNew(
+      config: _effectiveLocalConfig,
       orgId: id,
+      branch: branch,
       masterPassword: demo ? '${Ulid()}${Ulid()}' : password.text,
-      authoritySealDir: '${config.resolveAuthoritySealDir()}$suffix',
-      osVaultMode: config.osVaultMode,
     );
     password.clear();
-    final host = FrbNativeTransport(init.invoker);
-    final lifecycle = AifinaLifecycleCoordinator(host);
-    await lifecycle.attach();
-    session = BootstrappedAifinaClient(
-      orgId: id,
-      transport: host,
-      lifecycle: lifecycle,
-      formTransport: host,
-      initialSchema: await host.fetchUiSchemaV2(config.initialSchemaId),
-      personaTransport: NativePersonaTransport(host),
-    );
-    profile = await api.load('onboarding.profile');
+    session = created.session;
+    profile = created.profile;
     if (!demo) {
-      recovery = init.recoveryMnemonic24Words;
-      await pointer.writeAsString(id, flush: true);
+      recovery = created.recoveryMnemonic24Words;
+      _pendingCmdId = '';
+      // Save non-secret draft BEFORE writing active-org so crash before pointer keeps orgId/branch.
+      _saveLocalDraft(id, activeBranch: branch);
+      _writeFileAtomic(pointer, id);
+      _refreshLocalInspection();
     }
     if (branch != 'company') await finish();
   }
 
   Future<void> finish() async {
-    await api.migrationOperation(
-      {'write': true, 'key': 'onboarding.start'},
-      {'branch': branch, 'persona': role, 'taxId': taxId, 'name': name, 'regime': regime, 'confirmed': confirmed, 'enriched': enriched},
+    if (_pendingCmdId.isEmpty) {
+      _pendingCmdId = 'cmd_${Ulid().toString().toUpperCase()}';
+      if (branch != 'demo') _saveLocalDraft(org, activeBranch: branch);
+    }
+    await _localStore.submitOnboardingStart(
+      session!,
       org,
-      'cmd_${Ulid().toString().toUpperCase()}',
+      <String, Object?>{
+        'branch': branch,
+        'persona': role,
+        'taxId': taxId,
+        'name': name,
+        'regime': regime,
+        'confirmed': confirmed,
+        'enriched': enriched,
+      },
+      _pendingCmdId,
     );
-    api.activeRole = role;
+    if (session!.personaTransport case final NativePersonaTransport nativeApi) {
+      nativeApi.activeRole = role;
+    }
+    if (branch != 'demo') _deleteLocalDraft();
     accepted = true;
     ready = branch != 'company';
   }
@@ -947,11 +1431,71 @@ class _Launch extends State<AppLaunchGate> {
                   )
               else if (branch == 'team')
                 ..._buildTeamBody()
+              else if (branch == 'local_recovery') ...[
+                Text(
+                  _localInspection?.status == LocalStoreStatus.missingPointer
+                      ? 'Обнаружено хранилище без указателя'
+                      : _localInspection?.status == LocalStoreStatus.missingStoreFiles
+                          ? 'Файлы локальной базы не найдены'
+                          : 'Повреждён указатель локальной базы',
+                ),
+                Text('Каталог базы: $_activeDataDir'),
+                if ((_localInspection?.reason ?? '').isNotEmpty) Text(_localInspection!.reason),
+                if (_localInspection?.hasExistingStore == true)
+                  const Text('Пересоздание поверх существующей базы запрещено.'),
+                AfTextField(
+                  key: const ValueKey('local_alt_dir_field'),
+                  label: 'Путь к проверенному хранилищу',
+                  controller: _altDataDirController,
+                ),
+                action('Проверить каталог', _selectAndInspectLocalDir, key: const ValueKey('local_check_dir_btn')),
+                if (_localInspection?.hasDbFile == true && _localInspection?.hasKeystoreFile == true) ...[
+                  AfTextField(
+                    key: const ValueKey('local_recovery_org_field'),
+                    label: 'Идентификатор организации (org_...)',
+                    controller: _recoveryOrgController,
+                  ),
+                  AfTextField(
+                    key: const ValueKey('local_password_field'),
+                    label: 'Пароль хранилища (от 12 символов)',
+                    controller: password,
+                    obscureText: true,
+                  ),
+                  action(
+                    'Восстановить указатель и открыть',
+                    () => _recoverAndOpenLocal(repairPointer: true),
+                    key: const ValueKey('local_recovery_open_btn'),
+                  ),
+                ],
+                action('Подключиться к команде', () async {
+                  branch = 'team';
+                  _teamStep = _savedTeamBinding != null ? 'team_resume' : 'server';
+                }),
+              ]
               else if (session == null) ...[
+                if (branch == 'unlock') ...[
+                  Text(
+                    _resumeRequiresSetup
+                        ? 'Продолжить настройку локальной базы'
+                        : 'Разблокировка локальной базы',
+                  ),
+                  Text('Каталог базы: $_activeDataDir'),
+                  Text('Организация: ${_localInspection?.pointerOrgId ?? ''}'),
+                ],
                 if (branch != 'demo')
-                  AfTextField(label: 'Пароль хранилища (от 12 символов)', controller: password, obscureText: true),
-                action('Продолжить', start),
-                action('Назад', () async {
+                  AfTextField(
+                    key: const ValueKey('local_password_field'),
+                    label: 'Пароль хранилища (от 12 символов)',
+                    controller: password,
+                    obscureText: true,
+                  ),
+                action('Продолжить', start, key: const ValueKey('local_continue_btn')),
+                if (branch == 'unlock')
+                  cancelAction('Выбрать другую базу', () {
+                    branch = 'local_recovery';
+                    password.clear();
+                  }, key: const ValueKey('local_switch_db_btn')),
+                cancelAction('Назад', () {
                   branch = '';
                   password.clear();
                 }),
@@ -972,12 +1516,16 @@ class _Launch extends State<AppLaunchGate> {
                   ready = true;
                 }),
               ] else if (branch == 'company') ...[
+                if (_draftNotice.isNotEmpty) Text(_draftNotice, key: const ValueKey('local_draft_notice')),
                 AfTextField(
+                  key: const ValueKey('company_tax_id_field'),
                   label: 'ИНН',
+                  initialValue: taxId,
                   onChanged: (v) => setState(() {
                     taxId = v;
                     confirmed = false;
                     enriched = false;
+                    _saveLocalDraft(org, activeBranch: branch);
                   }),
                 ),
                 action('Найти компанию', () async {
@@ -992,10 +1540,19 @@ class _Launch extends State<AppLaunchGate> {
                   if (value != null && name.isEmpty) {
                     name = value;
                     enriched = true;
+                    _saveLocalDraft(org, activeBranch: branch);
                   }
                   if (value == null) message = 'Нет связи. Введите название вручную.';
                 }),
-                AfTextField(key: ValueKey(enriched), label: 'Название', initialValue: name, onChanged: (v) => name = v),
+                AfTextField(
+                  key: ValueKey('company_name_$enriched'),
+                  label: 'Название',
+                  initialValue: name,
+                  onChanged: (v) {
+                    name = v;
+                    _saveLocalDraft(org, activeBranch: branch);
+                  },
+                ),
                 const Text('Налоговый режим'),
                 Wrap(
                   children: [
@@ -1006,12 +1563,20 @@ class _Launch extends State<AppLaunchGate> {
                         onSelected: (_) => setState(() {
                           regime = v;
                           confirmed = false;
+                          _saveLocalDraft(org, activeBranch: branch);
                         }),
                       ),
                   ],
                 ),
                 for (final r in const {'owner': 'Руководитель', 'chief_accountant': 'Главный бухгалтер'}.entries)
-                  AfFilterChip(label: Text(r.value), selected: role == r.key, onSelected: (_) => setState(() => role = r.key)),
+                  AfFilterChip(
+                    label: Text(r.value),
+                    selected: role == r.key,
+                    onSelected: (_) => setState(() {
+                      role = r.key;
+                      _saveLocalDraft(org, activeBranch: branch);
+                    }),
+                  ),
                 AfFilterChip(
                   label: const Text('Подтверждаю налоговый режим'),
                   selected: confirmed,

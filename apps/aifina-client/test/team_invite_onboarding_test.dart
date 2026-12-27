@@ -404,8 +404,11 @@ void main() {
       addTearDown(() => root.deleteSync(recursive: true));
       final appDir = '${root.path}/data';
       Directory(appDir).createSync(recursive: true);
+      const localSentinelOrg = 'org_01J00000000000000000000999';
       final localPointer = File('$appDir/active-org');
-      localPointer.writeAsStringSync('org_LOCAL_KEEP_INTACT', flush: true);
+      localPointer.writeAsStringSync(localSentinelOrg, flush: true);
+      File('$appDir/standalone.aifina').writeAsStringSync('stub-db', flush: true);
+      File('$appDir/standalone.aifina.keystore').writeAsStringSync('stub-ks', flush: true);
 
       final gateway = _FakeTeamGateway(
         inviteInfo: const TeamInvitationInfo(
@@ -482,7 +485,7 @@ void main() {
       expect(find.textContaining('отправлен'), findsOneWidget);
 
       // Local DB pointer MUST remain completely unchanged, no team binding written.
-      expect(localPointer.readAsStringSync(), 'org_LOCAL_KEEP_INTACT');
+      expect(localPointer.readAsStringSync(), localSentinelOrg);
       expect(File('$appDir/team-binding.json').existsSync(), isFalse);
       expect(t.takeException(), isNull);
     },
