@@ -81,6 +81,16 @@ pub trait StatementStore:
     ) -> impl std::future::Future<
         Output = Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails>,
     > + Send;
+    /// Commit a document-linked posting group inside this active transaction.
+    fn commit_posting_group_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        group: aifina_ledger::domain::journal::PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> impl std::future::Future<
+        Output = Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails>,
+    > + Send;
 }
 
 pub use aifina_treasury::adapters::bank::statement::{CATEGORIZE, IMPORT, SYNC, TRANSACTIONS};

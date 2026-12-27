@@ -41,6 +41,10 @@ pub mod statement {
     pub const POSTING_QUEUE_ENQUEUE: &str = "bank.statements.posting_queue.enqueue";
     /// Read durable draft-link status of a posting queue intent.
     pub const POSTING_QUEUE_STATUS: &str = "bank.statements.posting_queue.status";
+    /// Post an explicitly confirmed list of queued statement drafts.
+    pub const POSTING_BATCH_POST: &str = "bank.statements.posting_batch.post";
+    /// Read durable status and per-row history of a confirmed posting batch.
+    pub const POSTING_BATCH_STATUS: &str = "bank.statements.posting_batch.status";
 }
 
 /// Human resolution of a statement incident.
@@ -61,6 +65,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         forecast::GENERATE => Some(treasury_requests::CREATE),
         DRAFT => Some("bank.draft.push_unsigned"),
         QR | payment_orders::CREATE => Some("bank.draft.create"),
+        statement::POSTING_BATCH_POST => Some("doc.primary.post"),
         acquiring::RECONCILE
         | statement::CATEGORIZE
         | statement::DISPUTE_DECIDE
@@ -105,6 +110,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | statement::TRANSACTIONS
             | statement::DISPUTE_READ
             | statement::POSTING_QUEUE_STATUS
+            | statement::POSTING_BATCH_STATUS
             | acquiring::VIEW
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY

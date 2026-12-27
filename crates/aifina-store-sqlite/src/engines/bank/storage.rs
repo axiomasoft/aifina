@@ -235,6 +235,9 @@ pub async fn enqueue(
         statement::posting_queue::POSTING_QUEUE_COMMAND => {
             return statement::posting_queue::enqueue_command(db, ctx, raw).await;
         }
+        statement::posting_batch::POSTING_BATCH_COMMAND => {
+            return statement::posting_batch::post_command(db, ctx, raw).await;
+        }
         aifina_treasury::statement_import::ACCEPT_COMMAND => {
             return statement::accept::accept_command(db, ctx, raw).await;
         }
@@ -519,6 +522,10 @@ pub async fn query(
         statement::posting_queue::READ_POSTING_QUEUE_QUERY => {
             scope(db, ctx).await?;
             statement::posting_queue::status_query(db, ctx, filters).await
+        }
+        statement::posting_batch::READ_POSTING_BATCH_QUERY => {
+            scope(db, ctx).await?;
+            statement::posting_batch::status_query(db, ctx, filters).await
         }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;

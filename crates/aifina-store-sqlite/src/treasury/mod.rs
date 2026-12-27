@@ -215,6 +215,20 @@ impl crate::engines::bank::statement::StatementStore for Transaction<'_> {
         .and_then(|r| r.map(|mut rows| rows.pop()));
         std::future::ready(res)
     }
+    fn commit_posting_group_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        group: aifina_ledger::domain::journal::PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> impl Future<
+        Output = Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails>,
+    > + Send {
+        let res = crate::adapters::journal::commit_document(self.0, ctx, group, key, now)
+            .now_or_never()
+            .unwrap_or_else(|| Err(failure("SQLite journal yielded")));
+        std::future::ready(res)
+    }
 }
 
 #[test]

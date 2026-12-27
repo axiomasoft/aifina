@@ -1,18 +1,18 @@
 //! Confirmed atomic batch posting for queued bank statement drafts (B55b: Z146, Z147).
 //!
-//! Requires the distinct `doc.primary.post` permission (separate from `bank.statement.post`
-//! and approval roles), binds the exact list of `(txId, draftId, expectedRevision, accountCode)`
-//! via canonical RFC 8785 JCS digest, wraps each document's journal group, seal, draft status,
-//! and batch row outcome inside a SQLite `SAVEPOINT`, stops cleanly on permission revocation or
-//! closed periods without leaving partial effects, and reconciles already-committed rows when
-//! resumed after a disconnect. Never creates bank payment orders.
+//! Dispatched via `CommandBus` (`bank.statements.posting_batch.post`, requiring `doc.primary.post`)
+//! and `SemanticQuery` (`bank.statements.posting_batch.status`, requiring `bank.statement.read`).
+//! Binds the exact list of `(txId, draftId, expectedRevision, accountCode)` via canonical RFC 8785
+//! JCS digest, wraps each document's journal group, seal verification, draft status, and batch row
+//! outcome inside a `SAVEPOINT`, enforces live database authority and `policy_epoch` checks before
+//! every row (stopping cleanly on revocation or closed periods without partial effects), and
+//! reconciles already-committed rows on resume. Never creates bank payment orders.
 use super::{
-    draft,
+    StatementStore, draft,
     posting_queue::{self, QueueItemStatus},
     selection_review::{CurrencyBucketTotals, bucket_totals, conflict, forbidden},
 };
-use crate::adapters::{journal, tax::transaction::Transaction as SqlTx};
-use crate::engines::bank::storage::{encode, invalid};
+use crate::engines::bank::storage::{encode, invalid, optional_row};
 use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
 use aifina_core::{
     BusinessDate, CurrencyCode, DocumentId, Money, PaymentId, PrefixedUlid, ProblemDetails,
@@ -29,16 +29,16 @@ use aifina_ledger::domain::{
     coa::{BookScope, LegInput, LegSide},
     journal::{JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use aifina_tax::ports::TaxStorePort;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const BATCH_PREFIX: &str = "post_batch:";
 const BATCH_RECORD_KIND: &str = "STATEMENT_POSTING_BATCH";
 /// Command key for posting an explicitly confirmed list of queued statement drafts.
-pub const POSTING_BATCH_COMMAND: &str = "bank.statements.posting_batch.post";
+pub use aifina_treasury::adapters::bank::statement::POSTING_BATCH_POST as POSTING_BATCH_COMMAND;
 /// Query key for reading confirmed batch posting status and per-row history.
-pub const READ_POSTING_BATCH_QUERY: &str = "bank.statements.posting_batch.status";
+pub use aifina_treasury::adapters::bank::statement::POSTING_BATCH_STATUS as READ_POSTING_BATCH_QUERY;
 /// Contract version emitted by confirmed batch posting records.
 pub const POSTING_BATCH_VERSION: u32 = 1;
 
@@ -59,7 +59,7 @@ pub struct ConfirmedQueueItem {
 }
 
 /// Request to execute or resume a confirmed batch posting run.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostConfirmedBatchRequest {
     /// Batch-level idempotency intent key.
@@ -78,6 +78,12 @@ pub struct PostConfirmedBatchRequest {
     pub posting_enabled: Option<bool>,
     /// Deterministic timestamp in Unix milliseconds.
     pub posted_at_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadBatchStatusRequest {
+    intent_key: String,
 }
 
 /// Durable per-row state inside a confirmed posting batch record.
@@ -160,8 +166,8 @@ fn batch_key(intent_key: &str) -> String {
     format!("{BATCH_PREFIX}{intent_key}")
 }
 
-fn db_err(e: impl ToString) -> ProblemDetails {
-    ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string()).with_status(500)
+fn revoked(detail: impl std::fmt::Display) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.auth.permission_revoked", detail.to_string()).with_status(403)
 }
 
 fn check_posting_enabled(enabled: Option<bool>) -> Result<(), ProblemDetails> {
@@ -188,17 +194,85 @@ fn require_read_ability(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
     Ok(())
 }
 
-fn verify_org_active(conn: &Connection, ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    let found: Option<String> = conn
-        .query_row(
-            "SELECT id FROM core_organization WHERE id=?1 AND (tenant_account_id=?2 OR tenant_account_id IS NULL)",
-            params![ctx.org_id.as_str(), ctx.tenant_id.as_str()],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_err)?;
-    if found.is_none() {
+async fn load_org_fence(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+) -> Result<String, ProblemDetails> {
+    let row = optional_row(
+        db,
+        "SELECT write_fence_state, CAST(placement_epoch AS TEXT) AS placement_epoch
+         FROM core_organization
+         WHERE id=$1 AND (tenant_account_id=$2 OR tenant_account_id IS NULL)",
+        vec![ctx.org_id.as_str().into(), ctx.tenant_id.as_str().into()],
+    )
+    .await?
+    .ok_or_else(|| revoked("Organization inaccessible or revoked"))?;
+    let state = row
+        .get("write_fence_state")
+        .ok_or_else(|| revoked("Organization write_fence_state missing"))?;
+    if state != "ACTIVE" {
+        return Err(revoked(format!("Organization write fence is {state}")));
+    }
+    row.get("placement_epoch")
+        .cloned()
+        .ok_or_else(|| revoked("Organization placement_epoch missing"))
+}
+
+async fn verify_org_accessible(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+) -> Result<(), ProblemDetails> {
+    let row = optional_row(
+        db,
+        "SELECT id FROM core_organization
+         WHERE id=$1 AND (tenant_account_id=$2 OR tenant_account_id IS NULL)",
+        vec![ctx.org_id.as_str().into(), ctx.tenant_id.as_str().into()],
+    )
+    .await?;
+    if row.is_none() {
         return Err(forbidden("Organization is outside caller tenant scope"));
+    }
+    Ok(())
+}
+
+async fn verify_live_row_authority(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    connection_id: &PaymentId,
+    tx_id: &PrefixedUlid,
+    initial_placement_epoch: &str,
+    intent_key: &str,
+) -> Result<(), ProblemDetails> {
+    require_document_post_ability(ctx, true)?;
+    let current_epoch = load_org_fence(db, ctx).await?;
+    if current_epoch != initial_placement_epoch {
+        return Err(revoked("Organization placement epoch changed mid-batch"));
+    }
+    let tx_ok = optional_row(
+        db,
+        "SELECT t.id
+         FROM bnk_statement_tx t
+         JOIN bnk_account a ON a.org_id=t.org_id AND a.id=t.account_id
+         JOIN bnk_connection c ON c.org_id=a.org_id AND c.id=a.connection_id
+         WHERE t.org_id=$1 AND t.id=$2 AND a.connection_id=$3",
+        vec![
+            ctx.org_id.as_str().into(),
+            tx_id.as_str().into(),
+            connection_id.as_str().into(),
+        ],
+    )
+    .await?;
+    if tx_ok.is_none() {
+        return Err(revoked(
+            "Statement account or bank connection access revoked mid-batch",
+        ));
+    }
+    if let Some(latest) = load_batch_raw(db, ctx.org_id.as_str(), intent_key).await?
+        && ctx.policy_epoch < latest.policy_epoch
+    {
+        return Err(revoked(
+            "Posting batch was resumed under a newer policy epoch",
+        ));
     }
     Ok(())
 }
@@ -231,20 +305,19 @@ pub fn compute_queue_batch_digest(
     .map_err(invalid)
 }
 
-fn load_batch_raw(
-    conn: &Connection,
+async fn load_batch_raw(
+    db: &mut impl TaxStorePort,
     org_id: &str,
     intent_key: &str,
 ) -> Result<Option<PostingBatchRecord>, ProblemDetails> {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT request_jcs FROM bnk_sync_job WHERE org_id=?1 AND request_key=?2 AND job_kind='STATEMENT'",
-            params![org_id, batch_key(intent_key)],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_err)?;
-    let Some(raw) = raw else {
+    let row = optional_row(
+        db,
+        "SELECT request_jcs FROM bnk_sync_job
+         WHERE org_id=$1 AND request_key=$2 AND job_kind='STATEMENT'",
+        vec![org_id.into(), batch_key(intent_key).into()],
+    )
+    .await?;
+    let Some(raw) = row.and_then(|mut r| r.remove("request_jcs")) else {
         return Ok(None);
     };
     let rec: PostingBatchRecord = serde_json::from_str(&raw).map_err(invalid)?;
@@ -254,31 +327,36 @@ fn load_batch_raw(
     Ok(Some(rec))
 }
 
-fn persist_batch(
-    conn: &Connection,
+async fn persist_batch(
+    db: &mut impl TaxStorePort,
     rec: &PostingBatchRecord,
     insert: bool,
 ) -> Result<(), ProblemDetails> {
     let raw = encode(rec)?;
     if insert {
-        conn.execute(
+        db.execute(
             "INSERT INTO bnk_sync_job (org_id,id,connection_id,request_key,job_kind,request_jcs,state)
-             VALUES (?1,?2,?3,?4,'STATEMENT',?5,'DONE')",
-            params![
-                rec.org_id,
-                PaymentId::generate().as_str(),
-                rec.connection_id.as_str(),
-                batch_key(&rec.intent_key),
-                raw,
+             VALUES ($1,$2,$3,$4,'STATEMENT',$5,'DONE')",
+            vec![
+                rec.org_id.as_str().into(),
+                PaymentId::generate().as_str().into(),
+                rec.connection_id.as_str().into(),
+                batch_key(&rec.intent_key).into(),
+                raw.into(),
             ],
         )
-        .map_err(db_err)?;
+        .await?;
     } else {
-        conn.execute(
-            "UPDATE bnk_sync_job SET request_jcs=?1 WHERE org_id=?2 AND request_key=?3 AND job_kind='STATEMENT'",
-            params![raw, rec.org_id, batch_key(&rec.intent_key)],
+        db.execute(
+            "UPDATE bnk_sync_job SET request_jcs=$1
+             WHERE org_id=$2 AND request_key=$3 AND job_kind='STATEMENT'",
+            vec![
+                raw.into(),
+                rec.org_id.as_str().into(),
+                batch_key(&rec.intent_key).into(),
+            ],
         )
-        .map_err(db_err)?;
+        .await?;
     }
     Ok(())
 }
@@ -312,30 +390,28 @@ fn recompute_summary(rec: &mut PostingBatchRecord) -> Result<(), ProblemDetails>
     Ok(())
 }
 
-fn resolve_account_version(
-    conn: &Connection,
+async fn resolve_account_version(
+    db: &mut impl TaxStorePort,
     org_id: &str,
     code: &str,
     currency: &str,
     day: BusinessDate,
 ) -> Result<PrefixedUlid, ProblemDetails> {
     let day_str = day.to_string();
-    let id: Option<String> = conn
-        .query_row(
-            "SELECT v.id FROM fin_account a
-             JOIN fin_account_version v ON v.org_id=a.org_id AND v.account_id=a.id
-             WHERE a.org_id=?1 AND a.code=?2 AND a.currency=?3
-               AND a.book_scope IN ('RSBU','SHARED')
-               AND v.valid_from<=?4 AND (v.valid_to IS NULL OR v.valid_to>?4)
-               AND v.superseded_by_id IS NULL AND v.is_postable
-               AND a.opened_on<=?4 AND (a.closed_on IS NULL OR a.closed_on>?4)
-             ORDER BY v.recorded_at DESC, v.id DESC LIMIT 1",
-            params![org_id, code, currency, day_str],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_err)?;
-    let id = id.ok_or_else(|| {
+    let row = optional_row(
+        db,
+        "SELECT v.id FROM fin_account a
+         JOIN fin_account_version v ON v.org_id=a.org_id AND v.account_id=a.id
+         WHERE a.org_id=$1 AND a.code=$2 AND a.currency=$3
+           AND a.book_scope IN ('RSBU','SHARED')
+           AND v.valid_from<=$4 AND (v.valid_to IS NULL OR v.valid_to>$4)
+           AND v.superseded_by_id IS NULL AND v.is_postable
+           AND a.opened_on<=$4 AND (a.closed_on IS NULL OR a.closed_on>$4)
+         ORDER BY v.recorded_at DESC, v.id DESC LIMIT 1",
+        vec![org_id.into(), code.into(), currency.into(), day_str.into()],
+    )
+    .await?;
+    let id = row.and_then(|mut r| r.remove("id")).ok_or_else(|| {
         ProblemDetails::from_code(
             "aifina.ledger.account_not_found",
             format!("Postable account version not found for code {code}"),
@@ -345,78 +421,93 @@ fn resolve_account_version(
     PrefixedUlid::parse(&id).map_err(invalid)
 }
 
-fn resolve_bank_ledger_code(
-    conn: &Connection,
+async fn resolve_bank_ledger_code(
+    db: &mut impl TaxStorePort,
     org_id: &str,
     bank_account_id: &str,
 ) -> Result<String, ProblemDetails> {
-    let settings: String = conn
-        .query_row(
-            "SELECT settings FROM core_organization WHERE id=?1",
-            params![org_id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    let parsed: serde_json::Value = serde_json::from_str(&settings).map_err(invalid)?;
+    let row = optional_row(
+        db,
+        "SELECT CAST(settings AS TEXT) AS settings FROM core_organization WHERE id=$1",
+        vec![org_id.into()],
+    )
+    .await?
+    .ok_or_else(|| invalid("organization settings missing"))?;
+    let settings = row
+        .get("settings")
+        .ok_or_else(|| invalid("organization settings missing"))?;
+    let parsed: serde_json::Value = serde_json::from_str(settings).map_err(invalid)?;
     let gl_id = parsed
         .pointer(&format!("/bankLedgerAccounts/{bank_account_id}"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| invalid("missing bankLedgerAccounts mapping"))?;
-    conn.query_row(
-        "SELECT code FROM fin_account WHERE org_id=?1 AND id=?2",
-        params![org_id, gl_id],
-        |r| r.get(0),
+    let code_row = optional_row(
+        db,
+        "SELECT code FROM fin_account WHERE org_id=$1 AND id=$2",
+        vec![org_id.into(), gl_id.into()],
     )
-    .map_err(db_err)
+    .await?
+    .ok_or_else(|| invalid("mapped bank ledger account missing"))?;
+    code_row
+        .get("code")
+        .cloned()
+        .ok_or_else(|| invalid("mapped bank ledger account code missing"))
 }
 
-fn verify_sealed_group(
-    conn: &Connection,
+async fn verify_sealed_group(
+    db: &mut impl TaxStorePort,
     org_id: &str,
     posting_group_id: &str,
     journal_entry_id: &str,
 ) -> Result<usize, ProblemDetails> {
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM fin_journal_entry e
-             JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
-             WHERE e.org_id=?1 AND e.posting_group_id=?2",
-            params![org_id, posting_group_id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
-    let entry_ok: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM fin_entry_seal WHERE org_id=?1 AND entry_id=?2)",
-            params![org_id, journal_entry_id],
-            |r| r.get(0),
-        )
-        .map_err(db_err)?;
+    let count_row = optional_row(
+        db,
+        "SELECT CAST(COUNT(*) AS TEXT) AS cnt
+         FROM fin_journal_entry e
+         JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
+         WHERE e.org_id=$1 AND e.posting_group_id=$2",
+        vec![org_id.into(), posting_group_id.into()],
+    )
+    .await?;
+    let count: usize = count_row
+        .and_then(|r| r.get("cnt").cloned())
+        .unwrap_or_else(|| "0".to_owned())
+        .parse()
+        .map_err(invalid)?;
+    let entry_row = optional_row(
+        db,
+        "SELECT CASE WHEN EXISTS(
+            SELECT 1 FROM fin_entry_seal WHERE org_id=$1 AND entry_id=$2
+         ) THEN '1' ELSE '0' END AS entry_ok",
+        vec![org_id.into(), journal_entry_id.into()],
+    )
+    .await?;
+    let entry_ok = entry_row
+        .and_then(|r| r.get("entry_ok").cloned())
+        .is_some_and(|v| v == "1");
     if !entry_ok {
         return Err(conflict(
             "aifina.ledger.missing_posting_group",
             "Committed journal entry seal is missing during reconciliation",
         ));
     }
-    let count = usize::try_from(count).map_err(invalid)?;
     require_sealed_group(count)?;
     Ok(count)
 }
 
-fn check_rsbu_period_open(
-    conn: &Connection,
+async fn check_rsbu_period_open(
+    db: &mut impl TaxStorePort,
     org_id: &str,
     period: &str,
 ) -> Result<(), ProblemDetails> {
-    let state: Option<String> = conn
-        .query_row(
-            "SELECT lock_status FROM fin_period_lock WHERE org_id=?1 AND book_code='RSBU' AND period_id=?2",
-            params![org_id, period],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_err)?;
-    if let Some(status) = state
+    let row = optional_row(
+        db,
+        "SELECT lock_status FROM fin_period_lock
+         WHERE org_id=$1 AND book_code='RSBU' AND period_id=$2",
+        vec![org_id.into(), period.into()],
+    )
+    .await?;
+    if let Some(status) = row.and_then(|mut r| r.remove("lock_status"))
         && status != "OPEN"
     {
         return Err(ProblemDetails::from_code(
@@ -504,7 +595,7 @@ fn build_posting_group(
 }
 
 async fn post_single_row(
-    conn: &Connection,
+    db: &mut impl StatementStore,
     ctx: &TenantCtx,
     row: &PostingBatchRow,
     posted_at_ms: i64,
@@ -515,8 +606,7 @@ async fn post_single_row(
     let currency = CurrencyCode::parse(&row.currency).map_err(invalid)?;
     let minor: i64 = row.amount_minor.parse().map_err(invalid)?;
 
-    let mut sql_tx = SqlTx(conn);
-    let live = draft::read_draft_link(&mut sql_tx, org, row.tx_id.as_str())
+    let live = draft::read_draft_link(db, org, row.tx_id.as_str())
         .await?
         .ok_or_else(|| {
             conflict(
@@ -542,7 +632,7 @@ async fn post_single_row(
             actual_revision: Some(live.revision),
         });
     }
-    if let Err(err) = check_rsbu_period_open(conn, org, &period) {
+    if let Err(err) = check_rsbu_period_open(db, org, &period).await {
         return Ok(BatchRowOutcome::PeriodClosed {
             period,
             code: err.code,
@@ -554,9 +644,10 @@ async fn post_single_row(
         .get("bankAccountId")
         .and_then(|v| v.as_str())
         .ok_or_else(|| invalid("draft missing bankAccountId"))?;
-    let bank_code = resolve_bank_ledger_code(conn, org, bank_acc_id)?;
-    let bank_ver = resolve_account_version(conn, org, &bank_code, &row.currency, date)?;
-    let target_ver = resolve_account_version(conn, org, &row.account_code, &row.currency, date)?;
+    let bank_code = resolve_bank_ledger_code(db, org, bank_acc_id).await?;
+    let bank_ver = resolve_account_version(db, org, &bank_code, &row.currency, date).await?;
+    let target_ver =
+        resolve_account_version(db, org, &row.account_code, &row.currency, date).await?;
     let group = build_posting_group(
         &row.draft_id,
         date,
@@ -566,48 +657,55 @@ async fn post_single_row(
         bank_ver,
         target_ver,
     )?;
-    let sealed =
-        match journal::commit_document(conn, ctx, group, &row.attempt_key, posted_at_ms).await {
-            Ok(s) => s,
-            Err(err) if is_period_lock_error(&err) => {
-                return Ok(BatchRowOutcome::PeriodClosed {
-                    period,
-                    code: err.code,
-                    detail: err.detail,
-                });
-            }
-            Err(err) => return Err(err),
-        };
+    let sealed = match db
+        .commit_posting_group_tx(ctx, group, &row.attempt_key, posted_at_ms)
+        .await
+    {
+        Ok(s) => s,
+        Err(err) if is_period_lock_error(&err) => {
+            return Ok(BatchRowOutcome::PeriodClosed {
+                period,
+                code: err.code,
+                detail: err.detail,
+            });
+        }
+        Err(err) => return Err(err),
+    };
     let primary_entry = sealed
         .identities
         .first()
         .ok_or_else(|| invalid("sealed group has no entry identities"))?
         .id
         .to_string();
-    let sealed_count = verify_sealed_group(conn, org, sealed.id.as_str(), &primary_entry)?;
-    let changed = conn
+    let sealed_count = verify_sealed_group(db, org, sealed.id.as_str(), &primary_entry).await?;
+    let changed = db
         .execute(
-            "UPDATE doc_draft_entry SET status='POSTED', journal_entry_id=?1, revision=revision+1
-             WHERE org_id=?2 AND id=?3 AND status='DRAFT' AND revision=?4",
-            params![
-                &primary_entry,
-                org,
-                row.draft_id.as_str(),
-                row.expected_revision
+            "UPDATE doc_draft_entry SET status='POSTED', journal_entry_id=$1, revision=revision+1
+             WHERE org_id=$2 AND id=$3 AND status='DRAFT' AND revision=$4",
+            vec![
+                primary_entry.as_str().into(),
+                org.into(),
+                row.draft_id.as_str().into(),
+                row.expected_revision.into(),
             ],
         )
-        .map_err(db_err)?;
+        .await?;
     if changed != 1 {
         return Err(conflict(
             "aifina.ledger.draft_revision_conflict",
             "Draft revision changed while posting",
         ));
     }
-    conn.execute(
-        "UPDATE bnk_statement_tx SET journal_entry_id=?1 WHERE org_id=?2 AND id=?3 AND journal_entry_id IS NULL",
-        params![&primary_entry, org, row.tx_id.as_str()],
+    db.execute(
+        "UPDATE bnk_statement_tx SET journal_entry_id=$1
+         WHERE org_id=$2 AND id=$3 AND journal_entry_id IS NULL",
+        vec![
+            primary_entry.as_str().into(),
+            org.into(),
+            row.tx_id.as_str().into(),
+        ],
     )
-    .map_err(db_err)?;
+    .await?;
     Ok(BatchRowOutcome::Posted {
         posting_group_id: sealed.id.to_string(),
         journal_entry_id: primary_entry,
@@ -616,14 +714,24 @@ async fn post_single_row(
     })
 }
 
+async fn rollback_row_savepoint(db: &mut impl TaxStorePort) {
+    let _ = db
+        .execute("ROLLBACK TO SAVEPOINT sp_posting_batch_row", vec![])
+        .await;
+    let _ = db
+        .execute("RELEASE SAVEPOINT sp_posting_batch_row", vec![])
+        .await;
+}
+
 /// Execute or resume a confirmed batch posting run inside an active writer transaction.
 ///
-/// Each document is committed atomically inside its own SQLite `SAVEPOINT` (journal group,
-/// seal verification, `doc_draft_entry`, `bnk_statement_tx.journal_entry_id`, and durable batch
-/// history). On revocation or mid-batch disconnect, already-posted rows stay committed and
-/// retrying with the same `intent_key` reconciles them before continuing open rows.
-pub async fn post_confirmed_batch_with_guard<F>(
-    conn: &Connection,
+/// Each document is committed atomically inside its own `SAVEPOINT` (journal group, seal
+/// verification, `doc_draft_entry`, `bnk_statement_tx.journal_entry_id`, and durable batch
+/// history). Before every row, live database authority, org write fence, placement epoch, and
+/// `policy_epoch` are re-verified; on revocation or mid-batch disconnect, already-posted rows
+/// stay committed and retrying with the same `intent_key` reconciles them before continuing.
+pub(crate) async fn post_confirmed_batch_with_guard<F>(
+    db: &mut impl StatementStore,
     ctx: &TenantCtx,
     req: &PostConfirmedBatchRequest,
     mut check_row_authority: F,
@@ -631,14 +739,9 @@ pub async fn post_confirmed_batch_with_guard<F>(
 where
     F: FnMut(usize, &PrefixedUlid, &DocumentId) -> Result<(), ProblemDetails>,
 {
-    if conn.is_autocommit() {
-        return Err(db_err(
-            "posting batch requires active immediate transaction",
-        ));
-    }
-    verify_org_active(conn, ctx)?;
     require_document_post_ability(ctx, true)?;
     check_posting_enabled(req.posting_enabled)?;
+    let initial_placement_epoch = load_org_fence(db, ctx).await?;
 
     let org = ctx.org_id.as_str();
     let doc_entries: Vec<ConfirmedDocEntry> = req
@@ -667,9 +770,7 @@ where
         ));
     }
 
-    let mut sql_tx = SqlTx(conn);
-    let queue =
-        posting_queue::read_posting_queue_status(&mut sql_tx, ctx, &req.queue_intent_key).await?;
+    let queue = posting_queue::read_posting_queue_status(db, ctx, &req.queue_intent_key).await?;
     let queue_by_tx: BTreeMap<&str, _> = queue
         .items
         .iter()
@@ -678,11 +779,14 @@ where
         .collect();
 
     let intent = req.intent_key.trim();
-    let existing = load_batch_raw(conn, org, intent)?;
+    let existing = load_batch_raw(db, org, intent).await?;
+    let mut epoch_bumped = false;
     let (mut record, mut inserted) = match existing {
         Some(mut rec) => {
             if rec.org_id != org || ctx.policy_epoch < rec.policy_epoch {
-                return Err(forbidden("Posting batch record is outside caller scope"));
+                return Err(revoked(
+                    "Posting batch record is outside caller scope or superseded by a newer policy epoch",
+                ));
             }
             if rec.request_digest != expected_digest {
                 return Err(conflict(
@@ -697,12 +801,18 @@ where
                     ..
                 } = row.outcome
                 {
-                    verify_sealed_group(conn, org, posting_group_id, journal_entry_id)?;
+                    verify_sealed_group(db, org, posting_group_id, journal_entry_id).await?;
                 }
             }
             if rec.open_count == 0 && rec.stopped_reason.is_none() {
                 rec.replayed = true;
                 return Ok(rec);
+            }
+            if ctx.policy_epoch > rec.policy_epoch {
+                rec.policy_epoch = ctx.policy_epoch;
+                rec.actor_id = ctx.actor_id.as_str().to_owned();
+                rec.role_id = ctx.active_role_id.clone();
+                epoch_bumped = true;
             }
             rec.replayed = false;
             rec.stopped_reason = None;
@@ -730,7 +840,7 @@ where
                         "Requested draftId disagrees with queued statement link",
                     ));
                 }
-                let live = draft::read_draft_link(&mut sql_tx, org, item.tx_id.as_str())
+                let live = draft::read_draft_link(db, org, item.tx_id.as_str())
                     .await?
                     .ok_or_else(|| {
                         conflict(
@@ -788,11 +898,12 @@ where
                 replayed: false,
             };
             recompute_summary(&mut rec)?;
-            persist_batch(conn, &rec, true)?;
+            persist_batch(db, &rec, true).await?;
             (rec, true)
         }
     };
 
+    let connection_id = record.connection_id.clone();
     let mut attempted = 0usize;
     let total_rows = record.rows.len();
     for idx in 0..total_rows {
@@ -804,7 +915,17 @@ where
         }
         let tx_id = record.rows[idx].tx_id.clone();
         let draft_id = record.rows[idx].draft_id.clone();
-        if let Err(err) = check_row_authority(attempted, &tx_id, &draft_id) {
+        let live_auth = verify_live_row_authority(
+            db,
+            ctx,
+            &connection_id,
+            &tx_id,
+            &initial_placement_epoch,
+            intent,
+        )
+        .await;
+        if let Err(err) = live_auth.and_then(|()| check_row_authority(attempted, &tx_id, &draft_id))
+        {
             let reason = err.code.clone();
             record.rows[idx].outcome = BatchRowOutcome::StoppedRevoked {
                 code: reason.clone(),
@@ -819,49 +940,58 @@ where
             record.stopped_reason = Some(reason);
             record.last_confirmed_version += 1;
             recompute_summary(&mut record)?;
-            persist_batch(conn, &record, !inserted)?;
+            persist_batch(db, &record, !inserted).await?;
             return Ok(record);
         }
         attempted += 1;
 
-        conn.execute_batch("SAVEPOINT sp_posting_batch_row")
-            .map_err(db_err)?;
-        let row_result = post_single_row(conn, ctx, &record.rows[idx], req.posted_at_ms).await;
+        db.execute("SAVEPOINT sp_posting_batch_row", vec![]).await?;
+        let row_result = post_single_row(db, ctx, &record.rows[idx], req.posted_at_ms).await;
         match row_result {
             Ok(outcome) => {
                 record.rows[idx].outcome = outcome;
                 record.last_confirmed_version += 1;
                 recompute_summary(&mut record)?;
-                if let Err(e) = persist_batch(conn, &record, !inserted) {
-                    let _ = conn.execute_batch(
-                        "ROLLBACK TO SAVEPOINT sp_posting_batch_row; RELEASE SAVEPOINT sp_posting_batch_row",
-                    );
+                if let Err(e) = persist_batch(db, &record, !inserted).await {
+                    rollback_row_savepoint(db).await;
                     return Err(e);
                 }
-                conn.execute_batch("RELEASE SAVEPOINT sp_posting_batch_row")
-                    .map_err(db_err)?;
+                db.execute("RELEASE SAVEPOINT sp_posting_batch_row", vec![])
+                    .await?;
                 inserted = true;
+                epoch_bumped = false;
             }
             Err(err) => {
-                conn.execute_batch(
-                    "ROLLBACK TO SAVEPOINT sp_posting_batch_row; RELEASE SAVEPOINT sp_posting_batch_row",
-                )
-                .map_err(db_err)?;
+                rollback_row_savepoint(db).await;
                 return Err(err);
             }
         }
     }
 
+    if !inserted || epoch_bumped {
+        record.last_confirmed_version += 1;
+        recompute_summary(&mut record)?;
+        persist_batch(db, &record, !inserted).await?;
+    }
     Ok(record)
 }
 
+/// Execute confirmed batch posting using live database authority checks before every row.
+pub(crate) async fn post_confirmed_batch_live(
+    db: &mut impl StatementStore,
+    ctx: &TenantCtx,
+    req: &PostConfirmedBatchRequest,
+) -> Result<PostingBatchRecord, ProblemDetails> {
+    post_confirmed_batch_with_guard(db, ctx, req, |_, _, _| Ok(())).await
+}
+
 /// Read durable posting batch status and per-row history within caller scope.
-pub fn read_posting_batch_status(
-    conn: &Connection,
+pub(crate) async fn read_posting_batch_status(
+    db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     intent_key: &str,
 ) -> Result<PostingBatchRecord, ProblemDetails> {
-    verify_org_active(conn, ctx)?;
+    verify_org_accessible(db, ctx).await?;
     require_read_ability(ctx)?;
     let intent = intent_key.trim();
     if intent.is_empty() {
@@ -871,12 +1001,37 @@ pub fn read_posting_batch_status(
         )
         .with_status(400));
     }
-    let rec = load_batch_raw(conn, ctx.org_id.as_str(), intent)?
+    let rec = load_batch_raw(db, ctx.org_id.as_str(), intent)
+        .await?
         .ok_or_else(|| forbidden("Posting batch record not found in caller organization"))?;
     if rec.org_id != ctx.org_id.as_str() || ctx.policy_epoch < rec.policy_epoch {
-        return Err(forbidden("Posting batch record is outside caller scope"));
+        return Err(revoked(
+            "Posting batch record is outside caller scope or superseded by a newer policy epoch",
+        ));
     }
     Ok(rec)
+}
+
+/// Dispatch `bank.statements.posting_batch.post` from raw JSON.
+pub(crate) async fn post_command(
+    db: &mut impl StatementStore,
+    ctx: &TenantCtx,
+    raw: &str,
+) -> Result<String, ProblemDetails> {
+    let req: PostConfirmedBatchRequest = serde_json::from_str(raw).map_err(invalid)?;
+    let record = post_confirmed_batch_live(db, ctx, &req).await?;
+    encode(&record)
+}
+
+/// Dispatch `bank.statements.posting_batch.status` from raw JSON.
+pub(crate) async fn status_query(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &str,
+) -> Result<String, ProblemDetails> {
+    let req: ReadBatchStatusRequest = serde_json::from_str(filters).map_err(invalid)?;
+    let record = read_posting_batch_status(db, ctx, &req.intent_key).await?;
+    encode(&record)
 }
 
 #[cfg(test)]

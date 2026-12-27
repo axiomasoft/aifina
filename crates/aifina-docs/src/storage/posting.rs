@@ -199,8 +199,9 @@ pub struct SealedPostTarget<'a> {
 }
 /// Adjust register balances and seal the header only after verifying a sealed journal group.
 ///
-/// Unlike [`post`], which preserves operational hookless profiles pending CP-140, callers
-/// operating against a mandatory book must pass the verified count of sealed journal entries.
+/// Production callers on mandatory books (see `crate::transaction::command`) must obtain
+/// `sealed_entry_count` from `verify_mandatory_sealed_group` inside the same active write
+/// transaction after `post_with_hooks`. Operational-only profiles continue to use [`post`].
 pub async fn post_requiring_sealed_group(
     repo: &mut impl DocumentRepository,
     target: SealedPostTarget<'_>,

@@ -1,19 +1,14 @@
 //! Real SQLite end-to-end tests for B55b confirmed batch posting (Z146, Z147, rollback).
 use super::{
-    ConfirmedQueueItem, PostConfirmedBatchRequest, PostingBatchRecord, compute_queue_batch_digest,
-    post_confirmed_batch_with_guard, read_posting_batch_status,
+    ConfirmedQueueItem, POSTING_BATCH_COMMAND, PostConfirmedBatchRequest, PostingBatchRecord,
+    READ_POSTING_BATCH_QUERY, compute_queue_batch_digest, post_confirmed_batch_with_guard,
 };
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
-use crate::engines::bank::{
-    statement::{
-        Account, merge,
-        posting_queue::{EnqueuePostingQueueRequest, handoff_accepted_to_queue_with_guard},
-        selection_accept::{AcceptSelectionReviewRequest, accept_selection_review_with_guard},
-        selection_review::{
-            CreateSelectionReviewRequest, RowProposalInput, create_selection_review,
-        },
-    },
-    storage,
+use crate::engines::bank::statement::{
+    Account, merge,
+    posting_queue::{EnqueuePostingQueueRequest, handoff_accepted_to_queue_with_guard},
+    selection_accept::{AcceptSelectionReviewRequest, accept_selection_review_with_guard},
+    selection_review::{CreateSelectionReviewRequest, RowProposalInput, create_selection_review},
 };
 use aifina_core::{
     AccountId, ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, DocumentId, Money,
@@ -335,8 +330,69 @@ fn ledger_counts(conn: &Connection, org_id: &str) -> Result<(i64, i64, i64, i64)
     Ok((groups, seals, posted_drafts, payment_orders))
 }
 
+fn next_ctx(base: &TenantCtx) -> TenantCtx {
+    let mut ctx = base.clone();
+    ctx.correlation_id = CommandReceiptId::generate();
+    ctx
+}
+
+fn dispatch_batch_cmd(
+    conn: &mut Connection,
+    ctx: &TenantCtx,
+    req: &PostConfirmedBatchRequest,
+    idem: &str,
+    now_ms: i64,
+) -> Result<PostingBatchRecord, ProblemDetails> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| {
+            ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
+        })?;
+    let payload = serde_json::to_value(req)
+        .map_err(|e| ProblemDetails::from_code("aifina.infra.encode_failed", e.to_string()))?;
+    let raw = tax::command(
+        &tx,
+        &next_ctx(ctx),
+        POSTING_BATCH_COMMAND,
+        &payload,
+        idem,
+        now_ms,
+    )?;
+    tx.commit().map_err(|e| {
+        ProblemDetails::from_code("aifina.infra.sqlite_write_failed", e.to_string())
+    })?;
+    serde_json::from_str(&raw)
+        .map_err(|e| ProblemDetails::from_code("aifina.infra.decode_failed", e.to_string()))
+}
+
+fn query_batch_status(
+    conn: &Connection,
+    ctx: &TenantCtx,
+    intent_key: &str,
+    now_ms: i64,
+) -> Result<PostingBatchRecord, ProblemDetails> {
+    let page = tax::query(
+        conn,
+        ctx,
+        READ_POSTING_BATCH_QUERY,
+        &json!({ "intentKey": intent_key }),
+        now_ms,
+    )?;
+    serde_json::from_value(page.data)
+        .map_err(|e| ProblemDetails::from_code("aifina.infra.decode_failed", e.to_string()))
+}
+
 #[tokio::test]
 async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() -> TestResult {
+    assert_eq!(
+        aifina_treasury::adapters::bank::command_ability(POSTING_BATCH_COMMAND),
+        Some("doc.primary.post")
+    );
+    assert_eq!(
+        aifina_treasury::adapters::bank::query_ability(READ_POSTING_BATCH_QUERY),
+        Some("bank.statement.read")
+    );
+
     let mut s = setup_queued_47(10_000).await?;
     let accountant = make_ctx(&s.org_a, "chief_accountant", 1, 7)?;
     let digest = compute_queue_batch_digest(s.org_a.as_str(), &s.queue_intent_key, &s.items)?;
@@ -350,16 +406,11 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
         posted_at_ms: 400,
     };
 
-    // 1. Revoked / approver / read-only roles lack doc.primary.post: 0 writes.
+    // 1. Revoked / approver / read-only roles lack doc.primary.post via real tax::command: 0 writes.
     for role in ["bank_treasury_operator", "cfo", "external_auditor"] {
         let ctx = make_ctx(&s.org_a, role, 2, 7)?;
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = post_confirmed_batch_with_guard(&tx, &ctx, &req, |_, _, _| Ok(()))
-            .await
+        let err = dispatch_batch_cmd(&mut s.conn, &ctx, &req, &format!("z146-deny-{role}"), 400)
             .expect_err("must deny without doc.primary.post");
-        tx.rollback()?;
         assert_eq!(err.status, 403, "expected 403 for {role}");
     }
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (0, 0, 0, 0));
@@ -369,18 +420,21 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
         let tx = s
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec = post_confirmed_batch_with_guard(&tx, &accountant, &req, |idx, _, _| {
-            if idx == 12 {
-                Err(ProblemDetails::from_code(
-                    "aifina.infra.reply_lost",
-                    "simulated disconnect after 12 rows",
-                )
-                .with_status(503))
-            } else {
-                Ok(())
-            }
-        })
-        .await?;
+        let rec = {
+            let mut db = SqlTx(&tx);
+            post_confirmed_batch_with_guard(&mut db, &accountant, &req, |idx, _, _| {
+                if idx == 12 {
+                    Err(ProblemDetails::from_code(
+                        "aifina.infra.reply_lost",
+                        "simulated disconnect after 12 rows",
+                    )
+                    .with_status(503))
+                } else {
+                    Ok(())
+                }
+            })
+            .await?
+        };
         tx.commit()?;
         rec
     };
@@ -390,9 +444,9 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
     assert_eq!(partial.last_confirmed_version, 13);
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (12, 24, 12, 0));
 
-    // History read from a fresh session sees the exact first 12 posted rows.
+    // History read via real tax::query from a fresh session sees the exact first 12 posted rows.
     let auditor = make_ctx(&s.org_a, "external_auditor", 3, 7)?;
-    let seen = read_posting_batch_status(&s.conn, &auditor, "batch-z146")?;
+    let seen = query_batch_status(&s.conn, &auditor, "batch-z146", 450)?;
     assert_eq!(seen.posted_group_count, 12);
     assert_eq!(seen.open_count, 35);
 
@@ -408,16 +462,9 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
         [s.org_a.as_str()],
     )?;
 
-    // 4. Resume open part of the same batch; measure recovery time.
+    // 4. Resume open part of the same batch via real tax::command; measure recovery time.
     let t0 = Instant::now();
-    let resumed = {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec = post_confirmed_batch_with_guard(&tx, &accountant, &req, |_, _, _| Ok(())).await?;
-        tx.commit()?;
-        rec
-    };
+    let resumed = dispatch_batch_cmd(&mut s.conn, &accountant, &req, "z146-resume", 510)?;
     let recovery_secs = t0.elapsed().as_secs_f64();
     println!("Z146_RECOVERY_SECS={recovery_secs:.6}");
     assert!(recovery_secs >= 0.0);
@@ -438,15 +485,8 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
             if period == "2026-11" && code == "aifina.ledger.period_locked"
     ));
 
-    // Replaying the original batch produces no duplicate effects and never posts the refused row.
-    let replayed = {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec = post_confirmed_batch_with_guard(&tx, &accountant, &req, |_, _, _| Ok(())).await?;
-        tx.commit()?;
-        rec
-    };
+    // Replaying the original batch via tax::command produces no duplicate effects.
+    let replayed = dispatch_batch_cmd(&mut s.conn, &accountant, &req, "z146-replay", 520)?;
     assert!(replayed.replayed);
     assert_eq!(replayed.posted_group_count, 46);
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (46, 92, 46, 0));
@@ -489,15 +529,8 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
         posting_enabled: None,
         posted_at_ms: 600,
     };
-    let drift_rec = {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec =
-            post_confirmed_batch_with_guard(&tx, &accountant, &stale_req, |_, _, _| Ok(())).await?;
-        tx.commit()?;
-        rec
-    };
+    let drift_rec =
+        dispatch_batch_cmd(&mut s.conn, &accountant, &stale_req, "z146-fix-stale", 600)?;
     assert_eq!(drift_rec.posted_group_count, 0);
     assert_eq!(drift_rec.refused_count, 1);
     assert!(matches!(
@@ -530,15 +563,7 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
         posting_enabled: None,
         posted_at_ms: 700,
     };
-    let fixed = {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec =
-            post_confirmed_batch_with_guard(&tx, &accountant, &fix_req, |_, _, _| Ok(())).await?;
-        tx.commit()?;
-        rec
-    };
+    let fixed = dispatch_batch_cmd(&mut s.conn, &accountant, &fix_req, "z146-fix-2", 700)?;
     assert_eq!(fixed.posted_group_count, 1);
     assert_eq!(fixed.refused_count, 0);
     assert_eq!(fixed.prior_batch_intent_key.as_deref(), Some("batch-z146"));
@@ -550,14 +575,12 @@ async fn z146_role_gate_mid_batch_disconnect_closed_period_and_explicit_fix() ->
     )?;
     assert_eq!(nov_status, "HARD_CLOSED");
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (47, 94, 47, 0));
-
-    // Also verify storage helper import isn't unused (smoke read via storage::scope).
-    let _ = storage::command_ability;
     Ok(())
 }
 
 #[tokio::test]
-async fn z147_revoke_cross_org_key_swap_old_tab_new_device_and_rollback() -> TestResult {
+async fn z147_live_trigger_revoke_cross_org_key_swap_old_tab_p7_new_device_p8_and_rollback()
+-> TestResult {
     let mut s = setup_queued_47(10_000).await?;
     let accountant_p7 = make_ctx(&s.org_a, "chief_accountant", 1, 7)?;
     let digest = compute_queue_batch_digest(s.org_a.as_str(), &s.queue_intent_key, &s.items)?;
@@ -571,77 +594,55 @@ async fn z147_revoke_cross_org_key_swap_old_tab_new_device_and_rollback() -> Tes
         posted_at_ms: 800,
     };
 
-    // 1. Revoke role between rows after 12 committed groups.
-    let stopped = {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec = post_confirmed_batch_with_guard(&tx, &accountant_p7, &req, |idx, _, _| {
-            if idx == 12 {
-                Err(ProblemDetails::from_code(
-                    "aifina.auth.permission_revoked",
-                    "role revoked mid-batch",
-                )
-                .with_status(403))
-            } else {
-                Ok(())
-            }
-        })
-        .await?;
-        tx.commit()?;
-        rec
-    };
+    // 1. Live production mid-batch revocation via SQLite trigger (NO test closure):
+    // freeze org write fence right after the 12th posting group commits.
+    s.conn.execute_batch(
+        "CREATE TRIGGER trg_z147_freeze_at_12
+         AFTER INSERT ON fin_posting_group
+         WHEN (SELECT COUNT(*) FROM fin_posting_group) = 12
+         BEGIN
+             UPDATE core_organization SET write_fence_state = 'DRAINING_FREEZE' WHERE id = NEW.org_id;
+         END;",
+    )?;
+    let stopped = dispatch_batch_cmd(&mut s.conn, &accountant_p7, &req, "z147-stop", 800)?;
+    s.conn
+        .execute_batch("DROP TRIGGER trg_z147_freeze_at_12;")?;
     assert_eq!(stopped.posted_group_count, 12);
     assert_eq!(stopped.open_count, 35);
+    assert_eq!(stopped.policy_epoch, 7);
     assert_eq!(
         stopped.stopped_reason.as_deref(),
         Some("aifina.auth.permission_revoked")
     );
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (12, 24, 12, 0));
 
-    // 2. Cross-org caller sees 403 and zero composition leakage.
+    // Re-admit org write fence to ACTIVE so negative checks test role/org/key isolation cleanly.
+    s.conn.execute(
+        "UPDATE core_organization SET write_fence_state = 'ACTIVE' WHERE id = ?1",
+        [s.org_a.as_str()],
+    )?;
+
+    // 2. Cross-org caller sees 403/409 and zero composition leakage.
     let org_b_ctx = make_ctx(&s.org_b, "chief_accountant", 9, 8)?;
     assert_eq!(
-        read_posting_batch_status(&s.conn, &org_b_ctx, "batch-z147")
+        query_batch_status(&s.conn, &org_b_ctx, "batch-z147", 810)
             .unwrap_err()
             .status,
         403
     );
-    {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = post_confirmed_batch_with_guard(&tx, &org_b_ctx, &req, |_, _, _| Ok(()))
-            .await
-            .expect_err("cross-org write with org_a digest denied");
-        tx.rollback()?;
-        assert_eq!(err.status, 409);
-        assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
-    }
+    let err = dispatch_batch_cmd(&mut s.conn, &org_b_ctx, &req, "z147-orgb-a", 810)
+        .expect_err("cross-org write with org_a digest denied");
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
+
     let mut org_b_req = req.clone();
     org_b_req.confirmed_digest =
         compute_queue_batch_digest(s.org_b.as_str(), &s.queue_intent_key, &s.items)?;
-    {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = post_confirmed_batch_with_guard(&tx, &org_b_ctx, &org_b_req, |_, _, _| Ok(()))
-            .await
-            .expect_err("cross-org write with org_b digest denied");
-        tx.rollback()?;
-        assert_eq!(err.status, 403);
-    }
+    let err = dispatch_batch_cmd(&mut s.conn, &org_b_ctx, &org_b_req, "z147-orgb-b", 820)
+        .expect_err("cross-org write with org_b digest denied");
+    assert_eq!(err.status, 403);
 
-    // 3. Stale policy epoch (old tab with policy_epoch=6 < 7) is rejected.
-    let stale_tab = make_ctx(&s.org_a, "chief_accountant", 1, 6)?;
-    assert_eq!(
-        read_posting_batch_status(&s.conn, &stale_tab, "batch-z147")
-            .unwrap_err()
-            .status,
-        403
-    );
-
-    // 4. Swapping one document key under same intentKey fails closed (409 payload_mismatch).
+    // 3. Swapping one document key under same intentKey fails closed (409 payload_mismatch).
     let mut swapped_items = s.items.clone();
     swapped_items[20].draft_id = DocumentId::from_parts(9, 9, 999);
     let swapped_same = PostConfirmedBatchRequest {
@@ -657,20 +658,18 @@ async fn z147_revoke_cross_org_key_swap_old_tab_new_device_and_rollback() -> Tes
         posting_enabled: None,
         posted_at_ms: 850,
     };
-    {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err =
-            post_confirmed_batch_with_guard(&tx, &accountant_p7, &swapped_same, |_, _, _| Ok(()))
-                .await
-                .expect_err("key swap same intent must fail");
-        tx.rollback()?;
-        assert_eq!(err.status, 409);
-        assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
-    }
+    let err = dispatch_batch_cmd(
+        &mut s.conn,
+        &accountant_p7,
+        &swapped_same,
+        "z147-swap-same",
+        850,
+    )
+    .expect_err("key swap same intent must fail");
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
 
-    // 5. Swapping one document key under a NEW intentKey fails closed (409 document_link_conflict).
+    // 4. Swapping one document key under a NEW intentKey fails closed (409 document_link_conflict).
     let swapped_new = PostConfirmedBatchRequest {
         intent_key: "batch-z147-swap-new".into(),
         queue_intent_key: s.queue_intent_key.clone(),
@@ -684,55 +683,81 @@ async fn z147_revoke_cross_org_key_swap_old_tab_new_device_and_rollback() -> Tes
         posting_enabled: None,
         posted_at_ms: 860,
     };
-    {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err =
-            post_confirmed_batch_with_guard(&tx, &accountant_p7, &swapped_new, |_, _, _| Ok(()))
-                .await
-                .expect_err("key swap new intent must fail");
-        tx.rollback()?;
-        assert_eq!(err.status, 409);
-        assert_eq!(err.code, "aifina.bank.document_link_conflict");
-    }
+    let err = dispatch_batch_cmd(
+        &mut s.conn,
+        &accountant_p7,
+        &swapped_new,
+        "z147-swap-new",
+        860,
+    )
+    .expect_err("key swap new intent must fail");
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "aifina.bank.document_link_conflict");
 
-    // 6. Re-admitted accountant on a new device (policy_epoch=8) finishes all remaining 35 rows.
+    // 5. Re-admitted accountant on a new device (policy_epoch=8) finishes all remaining 35 rows
+    // and bumps record policy_epoch from 7 to 8.
     let new_device = make_ctx(&s.org_a, "chief_accountant", 1, 8)?;
-    let finished = {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec = post_confirmed_batch_with_guard(&tx, &new_device, &req, |_, _, _| Ok(())).await?;
-        tx.commit()?;
-        rec
-    };
+    let finished = dispatch_batch_cmd(&mut s.conn, &new_device, &req, "z147-resume-p8", 870)?;
+    assert_eq!(finished.policy_epoch, 8);
     assert_eq!(finished.posted_group_count, 47);
     assert_eq!(finished.open_count, 0);
     assert_eq!(finished.refused_count, 0);
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (47, 94, 47, 0));
 
-    // 7. After re-admission, read-only role can inspect batch history and sealed groups separately.
+    // 6. Old tab holding original p7=7 is REJECTED on BOTH command and query after resume to p8.
+    let err_cmd = dispatch_batch_cmd(&mut s.conn, &accountant_p7, &req, "z147-stale-p7-cmd", 880)
+        .expect_err("old tab p7 command must be rejected after p8 resume");
+    assert_eq!(err_cmd.status, 403);
+    assert_eq!(err_cmd.code, "aifina.auth.permission_revoked");
+    let err_qry = query_batch_status(&s.conn, &accountant_p7, "batch-z147", 885)
+        .expect_err("old tab p7 query must be rejected after p8 resume");
+    assert_eq!(err_qry.status, 403);
+    assert_eq!(err_qry.code, "aifina.auth.permission_revoked");
+
+    // 7. After re-admission, read-only role at p8 can inspect batch history and sealed groups.
     let auditor_p8 = make_ctx(&s.org_a, "external_auditor", 3, 8)?;
-    let history = read_posting_batch_status(&s.conn, &auditor_p8, "batch-z147")?;
+    let history = query_batch_status(&s.conn, &auditor_p8, "batch-z147", 890)?;
     assert_eq!(history.posted_group_count, 47);
     assert_eq!(history.posted_by_currency["RUB"].outflow_minor, "470000");
 
     // 8. Rollback kill-switch stops further execution while keeping posted groups readable.
     let mut rollback_req = req.clone();
     rollback_req.posting_enabled = Some(false);
-    {
-        let tx = s
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err =
-            post_confirmed_batch_with_guard(&tx, &new_device, &rollback_req, |_, _, _| Ok(()))
-                .await
-                .expect_err("rollback switch must stop handler");
-        tx.rollback()?;
-        assert_eq!(err.status, 409);
-        assert_eq!(err.code, "aifina.bank.posting_batch_disabled");
-    }
+    let err = dispatch_batch_cmd(
+        &mut s.conn,
+        &new_device,
+        &rollback_req,
+        "z147-rollback",
+        900,
+    )
+    .expect_err("rollback switch must stop handler");
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "aifina.bank.posting_batch_disabled");
+    assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (47, 94, 47, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn z146_second_amount_value_posts_and_replays_via_bus() -> TestResult {
+    let mut s = setup_queued_47(12_500).await?;
+    let accountant = make_ctx(&s.org_a, "chief_accountant", 1, 7)?;
+    let digest = compute_queue_batch_digest(s.org_a.as_str(), &s.queue_intent_key, &s.items)?;
+    let req = PostConfirmedBatchRequest {
+        intent_key: "batch-z146-alt-12500".into(),
+        queue_intent_key: s.queue_intent_key.clone(),
+        prior_batch_intent_key: None,
+        confirmed_items: s.items.clone(),
+        confirmed_digest: digest,
+        posting_enabled: None,
+        posted_at_ms: 1000,
+    };
+    let done = dispatch_batch_cmd(&mut s.conn, &accountant, &req, "z146-alt-run", 1000)?;
+    assert_eq!(done.posted_group_count, 47);
+    assert_eq!(done.posted_by_currency["RUB"].outflow_minor, "587500");
+    assert_eq!(done.payment_orders_created, 0);
+    let replay = dispatch_batch_cmd(&mut s.conn, &accountant, &req, "z146-alt-replay", 1010)?;
+    assert!(replay.replayed);
+    assert_eq!(replay.posted_group_count, 47);
     assert_eq!(ledger_counts(&s.conn, s.org_a.as_str())?, (47, 94, 47, 0));
     Ok(())
 }

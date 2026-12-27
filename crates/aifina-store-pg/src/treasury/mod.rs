@@ -216,6 +216,15 @@ impl aifina_store_sqlite::engines::bank::statement::StatementStore for Transacti
         .await?
         .pop())
     }
+    async fn commit_posting_group_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        group: aifina_ledger::domain::journal::PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails> {
+        crate::adapters::journal::commit_document(self.0, ctx, group, key, now).await
+    }
 }
 
 #[test]
