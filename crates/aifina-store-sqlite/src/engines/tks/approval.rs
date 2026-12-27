@@ -12,6 +12,8 @@ pub struct Approval {
     tenant: aifina_core::TenantId,
     pub(super) certified: Option<std::sync::Arc<super::authority::Verified>>,
     org: OrgId,
+    policy_epoch: u64,
+    staff_epoch: u64,
     digest: String,
     proof: HumanActorProof,
 }
@@ -101,6 +103,8 @@ impl Approval {
             tenant: ctx.tenant_id.clone(),
             certified: None,
             org: ctx.org_id.clone(),
+            policy_epoch: ctx.policy_epoch,
+            staff_epoch: ctx.staff_epoch,
             proof,
             digest: jcs_sha256_hex(payload).map_err(super::invalid)?,
         })
@@ -113,6 +117,8 @@ impl Approval {
     ) -> Result<(), ProblemDetails> {
         (self.tenant == ctx.tenant_id
             && self.org == ctx.org_id
+            && self.policy_epoch == ctx.policy_epoch
+            && self.staff_epoch == ctx.staff_epoch
             && ctx.actor_kind == ActorKind::Human
             && self.proof.actor_user_id == ctx.actor_id
             && self.proof.session_id == ctx.session_id

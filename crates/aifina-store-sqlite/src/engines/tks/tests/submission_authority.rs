@@ -192,10 +192,34 @@ async fn submission_requires_exact_interactive_approval() -> TestResult {
         .run(async {
             approval::check(SUBMIT, &ctx, &body, 100)?;
             denied(approval::check(SUBMIT, &ctx, &body, 161).expect_err("expired proof"));
+            // Role/staff epoch bump before commit invalidates the in-flight approval (J21b).
+            let revoked_policy = TenantCtx {
+                policy_epoch: ctx.policy_epoch + 1,
+                ..owner()
+            };
+            let revoked_staff = TenantCtx {
+                staff_epoch: ctx.staff_epoch + 1,
+                ..owner()
+            };
+            let other_session = TenantCtx {
+                session_id: SessionId::from_parts(0, 0, 2),
+                ..owner()
+            };
+            let ai_ctx = TenantCtx {
+                actor_kind: ActorKind::Ai,
+                ..owner()
+            };
+            for changed in [&revoked_policy, &revoked_staff, &other_session, &ai_ctx] {
+                denied(
+                    approval::check(SUBMIT, changed, &body, 100)
+                        .expect_err("revoked or rebound context must fail"),
+                );
+            }
             for (field, value) in [
                 ("authorityCode", "7702"),
                 ("mchd", "other"),
                 ("signatureB64", "AQI="),
+                ("returnId", "tax_01J00000000000000000000099"),
             ] {
                 let mut other = payload("EMCHD_1_003");
                 other[field] = json!(value);
@@ -204,6 +228,27 @@ async fn submission_requires_exact_interactive_approval() -> TestResult {
             Ok::<_, ProblemDetails>(())
         })
         .await?;
+    // Token suffix tamper must fail verify_registered before entering approval scope.
+    let valid_digest = approval::operation(&ctx, &body, 100)?;
+    let mut reg_proof = proof();
+    reg_proof.proof_token = format!("opaque.{valid_digest}");
+    approval::Approval::verify_registered(&ctx, &body, reg_proof.clone(), &ev, false, 100)?;
+    let mut bad_suffix = reg_proof;
+    bad_suffix.proof_token = format!("opaque.{}", "0".repeat(64));
+    denied(
+        approval::Approval::verify_registered(&ctx, &body, bad_suffix, &ev, false, 100)
+            .err()
+            .ok_or("tampered suffix")?,
+    );
+    // Read-only role does not grant submission capability.
+    let submit_ability =
+        aifina_authz::lookup_ability(approval::ABILITY).ok_or("missing sign_submit ability")?;
+    assert!(
+        !aifina_authz::PersonaId::ExternalAuditor
+            .spec()
+            .ability_mask
+            .contains_bit(submit_ability.bit_index)
+    );
     denied(approval::check(SUBMIT, &ctx, &body, 100).expect_err("scope ended"));
     Ok(())
 }
