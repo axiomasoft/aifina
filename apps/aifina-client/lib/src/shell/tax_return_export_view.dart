@@ -365,7 +365,7 @@ class TaxReturnExportView extends StatelessWidget {
               if (summary != null)
                 Text(
                   'Архив ${summary.archiveId}: оригиналов ${summary.originalCount}, '
-                  'итого ${summary.totalMinor} коп. ${summary.currency}',
+                  '${summary.totalMinor.isEmpty ? 'сумма не указана' : 'итого ${summary.totalMinor} коп. ${summary.currency}'}',
                   key: const ValueKey('tax_return_archive_summary'),
                   softWrap: true,
                 ),

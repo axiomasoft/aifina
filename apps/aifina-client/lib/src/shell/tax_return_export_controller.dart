@@ -64,7 +64,7 @@ final class TaxReturnMoney {
 
   bool get isValid => _kMinorStrRe.hasMatch(minor) && currency.length == 3;
   BigInt get minorBigInt => BigInt.parse(minor);
-  String get display => '$minor коп. $currency';
+  String get display => minor.isEmpty ? '—' : '$minor коп. $currency';
 }
 
 final class TaxReturnControlIssue {
@@ -643,7 +643,10 @@ final class TaxReturnExportController {
       } else {
         final artifact = TaxReturnExportArtifact.fromWire(raw);
         if (artifact.aggregateId != pending.returnId ||
-            artifact.contentSha256 != pending.expectedSha256) {
+            artifact.contentSha256 != pending.expectedSha256 ||
+            artifact.signingAllowed ||
+            artifact.archiveAccess ||
+            (artifact.historical && artifact.digestToSign != null)) {
           _activeExport = null;
           _errorCode = 'aifina.tax.return_binding_mismatch';
           _errorMessage = kTaxReturnBindingMismatchMsg;

@@ -71,6 +71,9 @@ import 'month_close_decision_controller.dart';
 import 'month_close_decision_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
+import 'tax_return_export_controller.dart';
+import 'tax_return_export_http_source.dart';
+import 'tax_return_export_view.dart';
 import 'offline_help_catalog.dart';
 import 'saved_target_resolver.dart';
 import 'support_code_recovery_view.dart';
@@ -559,6 +562,8 @@ class AfDualPersonaShell extends StatefulWidget {
     this.allowMonthCloseWrite = true,
     this.monthCloseCanAckOverride,
     this.monthCloseCanRunOverride,
+    this.taxReturnExportSource,
+    this.taxArchiveDocumentId,
     this.bankStatementsSource,
     this.bankFilePicker,
     this.onBankRequestAccess,
@@ -661,6 +666,8 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool allowMonthCloseWrite;
   final bool? monthCloseCanAckOverride;
   final bool? monthCloseCanRunOverride;
+  final TaxReturnExportDataSource? taxReturnExportSource;
+  final String? taxArchiveDocumentId;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
   final VoidCallback? onBankRequestAccess;
@@ -783,6 +790,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       MonthCloseConsentController();
   final MonthCloseDecisionController _monthCloseDecisionController =
       MonthCloseDecisionController();
+  final TaxReturnExportController _taxReturnExportController =
+      TaxReturnExportController();
+  final TextEditingController _taxReturnFilterController = TextEditingController();
+  final Map<String, FocusNode> _taxReturnRowFocusNodes = <String, FocusNode>{};
+  TaxReturnExportDataSource? _derivedTaxReturnExportSource;
+  PersonaTransport? _derivedTaxReturnExportApi;
+  int _taxReturnExportSeq = 0;
   McSectionTab _monthCloseTab = McSectionTab.readiness;
   int _monthCloseIntentSeq = 0;
   int _monthCloseD1Seq = 0;
@@ -1643,6 +1657,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _monthCloseDecisionTabFocus.dispose();
     _monthCloseConsentController.dispose();
     _monthCloseDecisionController.dispose();
+    _taxReturnFilterController.dispose();
+    for (final node in _taxReturnRowFocusNodes.values) {
+      node.dispose();
+    }
+    _taxReturnRowFocusNodes.clear();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
     _bankAttemptSearchController.dispose();
@@ -2632,6 +2651,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _monthCloseAckReasonController.clear();
     _monthCloseDecisionReasonController.clear();
     _monthCloseFilterController.clear();
+    _clearTaxReturnAttempts();
+    _taxReturnExportController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      roleId: '',
+      permissionsVersion: '',
+    );
+    _taxReturnFilterController.clear();
     _holdingConsolidationController.clearOnRevocation();
     _ocrReviewController.resetForScope(
       orgId: widget.orgId ?? '',
@@ -2780,6 +2806,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void _rejectOrgMismatch() {
     _bankImportController.clearOnRevocation();
     _edoHistoryController.clearOnRevocation();
+    _clearTaxReturnAttempts();
+    _taxReturnExportController.clearOnRevocation();
     _clearContext(preserveReceipt: false);
     _protectedViewLocked = true;
     contextMismatch = true;
@@ -2810,6 +2838,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           section == 'close' &&
           _monthCloseController.drilldownStatus != McDrilldownStatus.none) {
         _closeMonthCloseDrilldown();
+      } else if (_isTaxReturnVisibleSection &&
+          _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none) {
+        _backFromTaxReturnDetail();
       } else {
         return KeyEventResult.ignored;
       }
@@ -4084,6 +4115,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _pendingRefusedOwnerRoute = '';
     chat?.epoch++;
     if (closeMenu) menuOpen = false;
+    if (nextKey == OwnerRouteKey.taxes &&
+        _taxReturnExportController.status == TaxReturnViewStatus.idle &&
+        _effectiveTaxReturnExportSource != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            active == 'owner' &&
+            ownerActiveKey == OwnerRouteKey.taxes &&
+            !_isProtectedViewClosed) {
+          _loadTaxReturnSnapshots();
+        }
+      });
+    }
   }
 
   void _ownerGoBack() {
@@ -4553,12 +4596,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _refreshActiveDay();
         }
       case OwnerRouteKey.taxes:
-        setState(() {
-          _ownerActionUnavailableLabel = item.primary.label;
-          _ownerActionUnavailableReason =
-              'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
-          _setPanel('inspector', origin: _ownerInspectorOrigin());
-        });
+        if (_effectiveTaxReturnExportSource != null) {
+          _loadTaxReturnSnapshots();
+        } else {
+          setState(() {
+            _ownerActionUnavailableLabel = item.primary.label;
+            _ownerActionUnavailableReason =
+                'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
+            _setPanel('inspector', origin: _ownerInspectorOrigin());
+          });
+        }
       case OwnerRouteKey.pnl:
         setState(() {
           _ownerActionUnavailableLabel = item.primary.label;
@@ -4595,6 +4642,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     setState(() {
       _bankImportController.clearOnRevocation();
       _edoHistoryController.clearOnRevocation();
+      _clearTaxReturnAttempts();
+      _taxReturnExportController.clearOnRevocation(
+        code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
+        supportRef: ref,
+      );
       _savedTargetController.clearOnRevocation();
       _supportCodeController.clearOnCollapseOrRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
@@ -5125,6 +5177,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           if (widget.monthCloseSource != null) {
             _loadMonthCloseReadiness();
           }
+        } else if (_isTaxReturnSection(section) &&
+            _effectiveTaxReturnExportSource != null) {
+          _loadTaxReturnSnapshots();
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
@@ -5396,6 +5451,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   widget.monthCloseSource != null) {
                 _loadMonthCloseReadiness();
               }
+            } else if (_isTaxReturnSection(name) &&
+                _effectiveTaxReturnExportSource != null) {
+              _loadTaxReturnSnapshots();
             }
             if (closeOnSelect) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -8481,6 +8539,141 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _restoreFocusNode(rowNode, fallback: contentFocus);
   }
 
+  TaxReturnExportDataSource? get _effectiveTaxReturnExportSource {
+    if (widget.taxReturnExportSource != null) return widget.taxReturnExportSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedTaxReturnExportApi, api)) {
+        _derivedTaxReturnExportApi = api;
+        _derivedTaxReturnExportSource = HttpTaxReturnExportDataSource(
+          api,
+          archiveDocumentId: widget.taxArchiveDocumentId,
+        );
+      }
+      return _derivedTaxReturnExportSource;
+    }
+    return null;
+  }
+
+  void _clearTaxReturnAttempts() {
+    final derived = _derivedTaxReturnExportSource;
+    if (derived is HttpTaxReturnExportDataSource) {
+      derived.clearAttempts();
+    }
+    final injected = widget.taxReturnExportSource;
+    if (injected is HttpTaxReturnExportDataSource) {
+      injected.clearAttempts();
+    }
+  }
+
+  bool _isTaxReturnSection(String name) => name == 'taxes' || name == 'reports';
+
+  bool get _isTaxReturnVisibleSection =>
+      (active == 'owner' && ownerActiveKey == OwnerRouteKey.taxes) ||
+      (active != 'owner' && _isTaxReturnSection(section));
+
+  FocusNode _taxReturnRowFocus(String returnId) => _taxReturnRowFocusNodes.putIfAbsent(
+    returnId,
+    () => FocusNode(debugLabel: 'tax_return_row_$returnId'),
+  );
+
+  void _loadTaxReturnSnapshots() {
+    if (_isProtectedViewClosed) return;
+    unawaited(
+      _taxReturnExportController.loadSnapshots(
+        _effectiveTaxReturnExportSource,
+        orgId: widget.orgId ?? '',
+        roleId: active,
+        permissionsVersion: _permissionsVersion,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _backFromTaxReturnDetail() {
+    final targetId = _taxReturnExportController.returnFocusId;
+    _taxReturnExportController.backFromDetail(
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+    if (_taxReturnExportController.detailPanel == TaxReturnDetailPanel.none &&
+        targetId.isNotEmpty) {
+      final node = _taxReturnRowFocusNodes[targetId];
+      if (node != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _restoreFocusNode(node, fallback: contentFocus);
+        });
+      }
+    }
+  }
+
+  Widget _taxReturnExportView({required bool isWide}) {
+    final source = _effectiveTaxReturnExportSource;
+    return TaxReturnExportView(
+      controller: _taxReturnExportController,
+      filterController: _taxReturnFilterController,
+      rowFocusFor: _taxReturnRowFocus,
+      isWideOverride: isWide,
+      onRefresh: _loadTaxReturnSnapshots,
+      onFilterChanged: (value) => setState(() => _taxReturnExportController.setFilter(value)),
+      onSelectReturn: (id) => _taxReturnExportController.selectReturn(
+        id,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onOpenRegister: (item, reg) => _taxReturnExportController.openRegister(
+        item,
+        reg,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onOpenOperation: (reg) => _taxReturnExportController.openOperation(
+        reg,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onOpenErrors: (item) => _taxReturnExportController.openErrors(
+        item,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onExportSelected: () => unawaited(
+        _taxReturnExportController.exportSelected(
+          source,
+          attemptKey:
+              'exp-${_taxReturnExportController.selectedReturnId}-${++_taxReturnExportSeq}',
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onReconcilePending: () => unawaited(
+        _taxReturnExportController.reconcilePending(
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onOpenArchive: () => unawaited(
+        _taxReturnExportController.openArchivePath(
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onBack: _backFromTaxReturnDetail,
+    );
+  }
+
   Widget _monthCloseView({required bool isWide}) => MonthCloseReadinessView(
     isWideOverride: isWide,
     controller: _monthCloseController,
@@ -8583,6 +8776,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 ? 1
                 : section == 'assets_stock'
                 ? 2
+                : _isTaxReturnSection(section) && _effectiveTaxReturnExportSource != null
+                ? 3
                 : 0,
             children: [
               if (_effectiveOcrSource != null)
@@ -8645,7 +8840,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                             _lastDraftRole = 'chief_accountant';
                           }
                         },
-                        active: !account && section != 'close' && section != 'assets_stock',
+                        active: !account &&
+                            section != 'close' &&
+                            section != 'assets_stock' &&
+                            !(_isTaxReturnSection(section) &&
+                                _effectiveTaxReturnExportSource != null),
                       ),
                     ),
                   ],
@@ -8687,7 +8886,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                       _lastDraftRole = 'chief_accountant';
                     }
                   },
-                  active: !account && section != 'close' && section != 'assets_stock',
+                  active: !account &&
+                      section != 'close' &&
+                      section != 'assets_stock' &&
+                      !(_isTaxReturnSection(section) &&
+                          _effectiveTaxReturnExportSource != null),
                 ),
               if (section == 'close')
                 SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
@@ -8695,6 +8898,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 const SizedBox.shrink(),
               if (section == 'assets_stock')
                 SingleChildScrollView(child: _assetsStockView())
+              else
+                const SizedBox.shrink(),
+              if (_isTaxReturnSection(section) && _effectiveTaxReturnExportSource != null)
+                SingleChildScrollView(child: _taxReturnExportView(isWide: wrapOwnerScroll))
               else
                 const SizedBox.shrink(),
             ],
@@ -8742,6 +8949,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
       else if (section == 'close' && active == 'cfo')
         SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
+      else if (_isTaxReturnSection(section) &&
+          active != 'owner' &&
+          _effectiveTaxReturnExportSource != null)
+        SingleChildScrollView(child: _taxReturnExportView(isWide: wrapOwnerScroll))
       else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
@@ -8873,6 +9084,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onRequestDeferral: _openDeferralForFlow,
     deferralRowFocusNodes: _currentDeferralRowFocusNodes(),
     deferralSlot: _buildDeferralSlot(),
+    taxesSlot: _effectiveTaxReturnExportSource != null
+        ? _taxReturnExportView(isWide: MediaQuery.sizeOf(context).width >= 1366)
+        : null,
   );
   }
 
@@ -9196,6 +9410,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             final canHandleChiefBack = active == 'chief_accountant' &&
                 section != 'close' &&
                 section != 'assets_stock' &&
+                !(_isTaxReturnSection(section) && _effectiveTaxReturnExportSource != null) &&
                 !_isProtectedViewClosed &&
                 (chiefCanBack || _chiefSession.historyBack.isNotEmpty || _chiefSession.inDetailView);
             final canHandleBankBack = _isBankStatementsSection(section) &&
@@ -9230,6 +9445,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     section == 'close' &&
                     (_monthCloseTab != McSectionTab.readiness ||
                         _monthCloseController.drilldownStatus != McDrilldownStatus.none) &&
+                    !_isProtectedViewClosed) ||
+                (_isTaxReturnVisibleSection &&
+                    _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none &&
                     !_isProtectedViewClosed) ||
                 canHandleChiefBack ||
                 canHandleOwnerBack ||
@@ -9294,6 +9512,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
                     !_isProtectedViewClosed) {
                   _closeMonthCloseDrilldown();
+                } else if (_isTaxReturnVisibleSection &&
+                    _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none &&
+                    !_isProtectedViewClosed) {
+                  _backFromTaxReturnDetail();
                 } else if (canHandleChiefBack &&
                     (_chiefSession.handleSystemBack?.call() ?? false)) {
                   return;

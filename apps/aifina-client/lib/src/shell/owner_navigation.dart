@@ -146,6 +146,7 @@ class AfOwnerSectionView extends StatelessWidget {
     this.onRequestDeferral,
     this.deferralRowFocusNodes,
     this.deferralSlot,
+    this.taxesSlot,
     this.approvalsState = OwnerApprovalsSourceState.available,
     this.approvalsError = '',
     this.approvalsSupportRef = '',
@@ -209,6 +210,7 @@ class AfOwnerSectionView extends StatelessWidget {
   final ValueChanged<OwnerDayFlowLine>? onRequestDeferral;
   final Map<String, FocusNode>? deferralRowFocusNodes;
   final Widget? deferralSlot;
+  final Widget? taxesSlot;
   final OwnerApprovalsSourceState approvalsState;
   final String approvalsError;
   final String approvalsSupportRef;
@@ -604,8 +606,9 @@ class AfOwnerSectionView extends StatelessWidget {
             for (final sig in visibleSignals) _signalCard(sig),
             if (visibleSignals.isEmpty) Text(item.whenEmpty, softWrap: true),
           ] else if (activeKey == OwnerRouteKey.taxes) ...[
+            if (taxesSlot != null) taxesSlot!,
             for (final sig in rawSignals) _signalCard(sig),
-            if (rawSignals.isEmpty)
+            if (rawSignals.isEmpty && taxesSlot == null)
               if (onRefreshAll != null)
                 AfButton(
                   key: const ValueKey('owner_empty_check_calendar'),

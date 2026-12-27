@@ -469,5 +469,34 @@ void main() {
     expect(controller.orgId, 'org_02');
     expect(controller.selectedReturnId, isEmpty);
     expect(controller.allSnapshots, isEmpty);
+
+    // 6. reconcilePending also rejects signingAllowed/archiveAccess/historical digestToSign.
+    await controller.loadSnapshots(
+      source,
+      orgId: 'org_01',
+      roleId: 'owner',
+      permissionsVersion: 'p8',
+      onChanged: noop,
+    );
+    controller.selectReturn('tax_01R1', onChanged: noop);
+    source.exportError = _problem(503, 'aifina.tax.export_unavailable', 'gateway down');
+    await controller.exportSelected(source, attemptKey: 'exp-r1-sec', onChanged: noop);
+    source.exportError = null;
+    source.reconciled['exp-r1-sec'] = <String, Object?>{
+      'aggregateId': 'tax_01R1',
+      'status': 'FILED_LOCKED',
+      'contentSha256': _shaR1,
+      'formVersion': '5.12',
+      'formKnd': '1151001',
+      'xmlB64': 'PD94bWwvPg==',
+      'pdfB64': 'JVBERi0xLjQ=',
+      'historical': true,
+      'signingAllowed': false,
+      'archiveAccess': false,
+      'digestToSign': 'bb' * 32,
+    };
+    await controller.reconcilePending(source, onChanged: noop);
+    expect(controller.activeExport, isNull);
+    expect(controller.errorCode, 'aifina.tax.return_binding_mismatch');
   });
 }
