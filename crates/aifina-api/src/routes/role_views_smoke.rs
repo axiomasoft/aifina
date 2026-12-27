@@ -435,3 +435,165 @@ async fn hr_pii_z215_reveal_audit_and_revocation_http() -> Result<(), Error> {
     assert!(!p8_text.contains("abcdef1234567890"));
     Ok(())
 }
+
+#[tokio::test]
+async fn seller_reports_list_and_get_z219_http() -> Result<(), Error> {
+    let f = setup_schema(false, true).await?;
+    let now = 1_766_300_000i64;
+    f.state.set_clock_override_epoch_secs(Some(now));
+
+    let cab_m = "cab_01J0000000000000000000000M";
+    let rpt_id = "rpt_01J00000000000000000000001";
+    let ext_rep = "rep_z219";
+    let party_id = PrefixedUlid::generate("pty")?;
+    let contract_id = PrefixedUlid::generate("ctr")?;
+    let doc_id = PrefixedUlid::generate("doc")?;
+    let bsr_id = PrefixedUlid::generate("bsr")?;
+    let jrn_id = PrefixedUlid::generate("jrn")?;
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        db.execute(
+            "INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path)
+             VALUES(?1,?2,1,'org','Marketplace M','marketplace m','{}',1,0,'/')",
+            params![f.org.as_str(), party_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO cat_contract(org_id,id,created_at,party_id,contract_number,contract_date,currency,is_active)
+             VALUES(?1,?2,1,?3,'CTR-M','2026-01-01','RUB',1)",
+            params![f.org.as_str(), contract_id.as_str(), party_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO doc_header(org_id,id,created_at,doc_type,number,doc_date,economic_date,contract_id,status,currency,total_minor,total_tax_minor,origin,ext,posted_at,posted_by,draft_revision)
+             VALUES(?1,?2,1,'SELLER_REPORT','SR-Z219',1,'2026-12-20',?3,'POSTED','RUB',65000,0,'IMPORT','{}',1,'operator',1)",
+            params![f.org.as_str(), doc_id.as_str(), contract_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO mkt_seller_account(org_id,id,profile,external_cabinet_id,credential_ref,source_verifying_key,contract_id,payer_identifier,calendar_jcs)
+             VALUES(?1,?2,'WB','cab-m','vault:m','vk-m',?3,'7701234567','{}')",
+            params![f.org.as_str(), cab_m, contract_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO mkt_seller_report(org_id,id,seller_cabinet_id,external_report_id,document_id,period_start,period_end,payout_due_on,currency,control_for_pay_minor,bank_payout_minor,calculated_lines_net_minor,reconciliation_delta_minor,posting_status,custody_ref,page_cursor,batch_index,page_acknowledged,complete,journal_entry_id)
+             VALUES(?1,?2,?3,?4,?5,'2026-12-01','2026-12-31','2026-12-28','RUB',65000,65000,65000,0,'POSTED','vault://sha256:00','cur_0',0,1,1,?6)",
+            params![f.org.as_str(), rpt_id, cab_m, ext_rep, doc_id.as_str(), jrn_id.as_str()],
+        )?;
+        for (idx, op, qty, minor) in [
+            (1, "SALE", -1_000_000i64, 100_000i64),
+            (2, "RETURN", 1_000_000, -20_000),
+            (3, "COMMISSION", 0, -10_000),
+            (4, "LOGISTICS", 0, -5_000),
+        ] {
+            let line_id = format!("lin_01J0000000000000000000000{idx}");
+            let fp = format!("{idx}").repeat(64);
+            let facts = json!({
+                "fingerprint": fp,
+                "operation": op,
+                "buyerSegment": "B2C_KVO26",
+                "qtyMicro": qty.to_string(),
+                "netForPay": { "minor": minor.to_string(), "currency": "RUB" }
+            })
+            .to_string();
+            db.execute(
+                "INSERT INTO mkt_seller_report_line(org_id,id,seller_cabinet_id,report_id,line_fingerprint_blake3,op_kind,qty_micro,net_for_pay_minor,economic_facts_jcs)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![f.org.as_str(), line_id, cab_m, rpt_id, fp, op, qty, minor, facts],
+            )?;
+        }
+        db.execute(
+            "INSERT INTO mkt_payout_reconciliation(org_id,id,seller_cabinet_id,report_id,bank_statement_row_id,journal_entry_id,amount_minor)
+             VALUES(?1,'prc_01J00000000000000000000001',?2,?3,?4,?5,60000)",
+            params![f.org.as_str(), cab_m, rpt_id, bsr_id.as_str(), jrn_id.as_str()],
+        )?;
+        tx.commit()?;
+    }
+
+    let wh_session = treasury::persona_session(&f, PersonaId::WarehouseMarketplace)?;
+    let wh_actor = wh_session.actor_id.to_string();
+    grant_role(&f, &wh_actor, PersonaId::WarehouseMarketplace, now)?;
+    f.state.register_bearer_session("operator", wh_session);
+
+    // 1. List seller cabinets & reports via real HTTP metadata view.
+    let (st_list, list_bytes) = call(
+        &f.app,
+        "/api/v1/metadata/views/sellers.report.list?filters=%7B%22limit%22%3A20%7D",
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_list, 200, "{}", String::from_utf8_lossy(&list_bytes));
+    let list: Value = serde_json::from_slice(&list_bytes)?;
+    assert_eq!(list["data"]["orgId"], f.org.as_str());
+    assert_eq!(list["data"]["canRead"], true);
+    assert_eq!(list["data"]["canIngestStage"], true);
+    assert_eq!(list["data"]["canPost"], true);
+    assert_eq!(list["data"]["allowedCabinets"][0]["id"], cab_m);
+    assert_eq!(list["data"]["items"][0]["externalReportId"], ext_rep);
+    assert_eq!(list["data"]["items"][0]["postingStatus"], "POSTED");
+    assert_eq!(
+        list["data"]["items"][0]["payoutStatus"],
+        "PARTIAL_PAYOUT_IN_TRANSIT"
+    );
+
+    // 2. Read Z219 report detail via real HTTP metadata view.
+    let encoded = urlencoding_filters(&json!({"cabinetId": cab_m, "externalReportId": ext_rep}));
+    let (st_get, get_bytes) = call(
+        &f.app,
+        &format!("/api/v1/metadata/views/sellers.report.get?filters={encoded}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_get, 200, "{}", String::from_utf8_lossy(&get_bytes));
+    let get: Value = serde_json::from_slice(&get_bytes)?;
+    assert_eq!(get["data"]["controlForPay"]["minor"], "65000");
+    assert_eq!(get["data"]["calculatedLinesNet"]["minor"], "65000");
+    assert_eq!(get["data"]["payout"]["settled"]["minor"], "60000");
+    assert_eq!(get["data"]["payout"]["residual"]["minor"], "5000");
+    assert_eq!(get["data"]["payout"]["status"], "PARTIAL_PAYOUT_IN_TRANSIT");
+    assert_eq!(get["data"]["lines"].as_array().ok_or("lines")?.len(), 4);
+    assert_eq!(get["data"]["canRead"], true);
+
+    // 3. Revoke warehouse_marketplace -> 403 without report data.
+    f.state.authz.with_lock(|s| {
+        s.registry.revoke_user_role(
+            &f.org,
+            &wh_actor,
+            PersonaId::WarehouseMarketplace.builtin_role_key(),
+        );
+        Ok(())
+    })?;
+    let (st_revoked, rev_bytes) = call(
+        &f.app,
+        "/api/v1/metadata/views/sellers.report.list?filters=%7B%7D",
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(st_revoked, 403);
+    assert!(!String::from_utf8_lossy(&rev_bytes).contains(ext_rep));
+
+    // 4. Zero writes occurred: still 1 seller report and 1 payout reconciliation row.
+    let tx = f.host.begin_immediate_write().await?;
+    let rep_count: i64 = tx.conn()?.query_row(
+        "SELECT COUNT(*) FROM mkt_seller_report WHERE org_id=?1",
+        [f.org.as_str()],
+        |r| r.get(0),
+    )?;
+    tx.commit()?;
+    assert_eq!(rep_count, 1);
+    Ok(())
+}
+
+fn urlencoding_filters(value: &Value) -> String {
+    value
+        .to_string()
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

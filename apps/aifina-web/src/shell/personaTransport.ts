@@ -51,17 +51,25 @@ import {
   type InstancePluginListRequest,
   type InstancePluginListResponse,
 } from './instanceAdminPlugins';
-import type {
-  StockLotMovesRequest,
-  StockLotMovesResponse,
-  WarehouseStockListRequest,
-  WarehouseStockListResponse,
+import {
+  buildStockLotMovesPath,
+  buildWarehouseStockBalancesPath,
+  parseStockLotMovesResponse,
+  parseWarehouseStockResponse,
+  type StockLotMovesRequest,
+  type StockLotMovesResponse,
+  type WarehouseStockListRequest,
+  type WarehouseStockListResponse,
 } from './warehouseStock';
-import type {
-  SellerReportListRequest,
-  SellerReportListResponse,
-  SellerReportReadRequest,
-  SellerReportSummary,
+import {
+  buildSellerReportListPath,
+  buildSellerReportViewPath,
+  parseSellerReportListResponse,
+  parseSellerReportViewResponse,
+  type SellerReportListRequest,
+  type SellerReportListResponse,
+  type SellerReportReadRequest,
+  type SellerReportSummary,
 } from './warehouseSellers';
 import type {
   HrOrdersListRequest,
@@ -906,6 +914,81 @@ export const personaTransport:PersonaTransport={
       signal,
     );
     return parseSearchV1Response(raw);
+  },
+  listWarehouseStock:async (req,signal)=>{
+    const path=buildWarehouseStockBalancesPath(req).replace(/^\/api\/v1\//,'');
+    const {data,response}=await requestWithResponse<unknown>(path,undefined,undefined,signal);
+    const parsed=parseWarehouseStockResponse(data,{
+      ...(req.orgId?{orgId:req.orgId}:{}),
+      ...(req.directionId?{directionId:req.directionId}:{}),
+    });
+    if(!parsed){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    if(req.orgId && parsed.orgId!==req.orgId){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Остатки склада относятся к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed;
+  },
+  listStockLotMoves:async (req,signal)=>{
+    const path=buildStockLotMovesPath(req).replace(/^\/api\/v1\//,'');
+    const {data,response}=await requestWithResponse<unknown>(path,undefined,undefined,signal);
+    const parsed=parseStockLotMovesResponse(data,{
+      ...(req.orgId?{orgId:req.orgId}:{}),
+      ...(req.directionId?{directionId:req.directionId}:{}),
+      ...(req.warehouseId?{warehouseId:req.warehouseId}:{}),
+      lotId:req.lotId,
+    });
+    if(!parsed){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    if(req.orgId && parsed.orgId!==req.orgId){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Движения партии относятся к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed;
+  },
+  listSellerReports:async (req,signal)=>{
+    const path=buildSellerReportListPath(req).replace(/^\/api\/v1\//,'');
+    const {data,response}=await requestWithResponse<unknown>(path,undefined,undefined,signal);
+    const parsed=parseSellerReportListResponse(data,req.orgId??'');
+    if(!parsed){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    if(req.orgId && parsed.orgId!==req.orgId){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Отчёты продавца относятся к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed;
+  },
+  readSellerReport:async (req,signal)=>{
+    const path=buildSellerReportViewPath(req.cabinetId,req.externalReportId).replace(/^\/api\/v1\//,'');
+    const {data,response}=await requestWithResponse<unknown>(path,undefined,undefined,signal);
+    const parsed=parseSellerReportViewResponse(data,{
+      orgId:req.orgId,
+      cabinetId:req.cabinetId,
+      externalReportId:req.externalReportId,
+      canRead:true,
+      canIngestStage:false,
+      canPost:false,
+    });
+    if(!parsed){
+      throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+    }
+    if(req.orgId && parsed.orgId!==req.orgId){
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail:'Отчёт продавца относится к другой организации'}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed;
   },
   listOrgPlugins:async (req,signal)=>{
     const params=new URLSearchParams({scope:'org'});

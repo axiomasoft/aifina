@@ -1115,7 +1115,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
   const seq=scopeSeq.value;
   const org=activeOrg.value;
   const role=active.value.role;
-  const dir=wmsDirectionId.value||'dir_default';
+  const dir=wmsDirectionId.value;
   const wh=wmsWarehouseId.value;
   const perms=activePermissionsVersion.value;
   const isAppend=Boolean(opts.cursor);
@@ -1140,7 +1140,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
       },
       controller.signal,
     );
-    if(controller.signal.aborted||reqSeq!==wmsStockRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||dir!==(wmsDirectionId.value||'dir_default')||protectedViewLocked.value)return;
+    if(controller.signal.aborted||reqSeq!==wmsStockRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||dir!==wmsDirectionId.value||protectedViewLocked.value)return;
     if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
       resetWarehouseStockState(true);
       rejectOrgMismatch();
@@ -1151,7 +1151,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
       lockProtectedView(WAREHOUSE_STOCK_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
       return;
     }
-    if(resp.directionId && resp.directionId!==dir){
+    if(dir && resp.directionId && resp.directionId!==dir){
       wmsStockItems.value=[];
       wmsSelectedLot.value=null;
       clearWarehouseMovesState();
@@ -1159,7 +1159,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
       wmsStockError.value=WAREHOUSE_STOCK_DIRECTION_MISMATCH_MESSAGE;
       return;
     }
-    if(resp.items.some(i=>i.directionId && i.directionId!==dir)){
+    if(dir && resp.items.some(i=>i.directionId && i.directionId!==dir)){
       wmsStockItems.value=[];
       wmsSelectedLot.value=null;
       clearWarehouseMovesState();
@@ -6330,7 +6330,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         ? wRoute.section
         : (allowed.includes('stock')?'stock':(allowed[0]??''));
       section.value=targetSection;
-      const routeDir=wRoute.directionId || readMetaString(d,['directionId','direction_id']) || readMetaString(result,['directionId','direction_id']) || 'dir_default';
+      const routeDir=wRoute.directionId || readMetaString(d,['directionId','direction_id']) || readMetaString(result,['directionId','direction_id']);
       if(routeDir!==wmsDirectionId.value){
         resetWarehouseStockState(false);
         wmsDirectionId.value=routeDir;
@@ -7369,7 +7369,7 @@ function onPopState(event?:PopStateEvent){
     section.value=targetSection;
     if(targetSection==='stock'){
       resetWarehouseSellersState(false);
-      const nextDir=wRoute.directionId || wmsDirectionId.value || 'dir_default';
+      const nextDir=wRoute.directionId || wmsDirectionId.value;
       if(nextDir!==wmsDirectionId.value){
         resetWarehouseStockState(false);
         wmsDirectionId.value=nextDir;

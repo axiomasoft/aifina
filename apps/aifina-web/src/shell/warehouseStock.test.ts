@@ -10,7 +10,11 @@ import {
   WAREHOUSE_STOCK_INCOMPLETE_NOTE,
   WAREHOUSE_STOCK_SCREEN_ID,
   WAREHOUSE_STOCK_SOURCE_UNCONFIGURED_MESSAGE,
+  buildStockLotMovesPath,
+  buildWarehouseStockBalancesPath,
   computeLotReconciliation,
+  parseStockLotMovesResponse,
+  parseWarehouseStockResponse,
   type StockLotMove,
   type StockLotMovesRequest,
   type StockLotMovesResponse,
@@ -20,6 +24,7 @@ import {
 } from './warehouseStock';
 import {
   PersonaProblem,
+  personaTransport,
   type Destination,
   type Navigation,
   type Page,
@@ -559,5 +564,99 @@ describe('L50b · warehouse_marketplace stock & show_moves (Z216)', () => {
     expect(host.textContent).not.toContain('Чужая партия');
     expect(host.querySelector('[data-af-stock-lot-row]')).toBeNull();
     unmount();
+  });
+
+  it('wires live HTTP inventory balances and lot moves matching stock_views.rs wire format', async () => {
+    expect(buildWarehouseStockBalancesPath({directionId: DIR_A, warehouseId: WH_A, limit: 20}))
+      .toBe(`/api/v1/inventory/balances?directionId=${DIR_A}&warehouseId=${WH_A}&limit=20`);
+    expect(buildStockLotMovesPath({lotId: LOT_Z216, directionId: DIR_A, warehouseId: WH_A, limit: 2}))
+      .toBe(`/api/v1/inventory/lots/${LOT_Z216}/moves?directionId=${DIR_A}&warehouseId=${WH_A}&limit=2`);
+
+    const liveBalances = {
+      orgId: ORG_A,
+      directionId: DIR_A,
+      warehouseId: WH_A,
+      canReadStock: true,
+      complete: true,
+      permissionsVersion: 'p7',
+      allowedWarehouses: [WH_A],
+      items: [{
+        lotId: LOT_Z216,
+        itemId: 'itm_01',
+        itemName: 'Товар А',
+        warehouseId: WH_A,
+        warehouseLabel: 'Склад А',
+        directionId: DIR_A,
+        orgId: ORG_A,
+        qtyMicro: '0',
+        cost: {minor: '0', currency: 'RUB'},
+        discrepancyQtyMicro: '0',
+      }],
+      nextCursor: null,
+    };
+    const parsedBal = parseWarehouseStockResponse(liveBalances);
+    expect(parsedBal?.allowedWarehouses).toEqual([{id: WH_A, label: 'Склад А'}]);
+    expect(parsedBal?.items[0]?.currentQtyMicro).toBe('0');
+    expect(parsedBal?.items[0]?.currentCost).toEqual({minor: '0', currency: 'RUB'});
+
+    const liveMoves = {
+      orgId: ORG_A,
+      directionId: DIR_A,
+      warehouseId: WH_A,
+      lotId: LOT_Z216,
+      canReadStock: true,
+      canReadSourceBasis: false,
+      complete: true,
+      permissionsVersion: 'p7',
+      openingQtyMicro: '3000000',
+      openingCost: {minor: '10000', currency: 'RUB'},
+      closingQtyMicro: '0',
+      closingCost: {minor: '0', currency: 'RUB'},
+      totalIssueCost: {minor: '10000', currency: 'RUB'},
+      moves: [
+        {moveId: 'mov_1', lotId: LOT_Z216, warehouseId: WH_A, directionId: DIR_A, orgId: ORG_A, qtyDeltaMicro: '-1000000', amount: {minor: '3333', currency: 'RUB'}, confirmed: true, label: 'Расход со склада', sourceDocRef: 'SECRET-DOC'},
+        {moveId: 'mov_2', lotId: LOT_Z216, warehouseId: WH_A, directionId: DIR_A, orgId: ORG_A, qtyDeltaMicro: '-1000000', amount: {minor: '3333', currency: 'RUB'}, confirmed: true, label: 'Расход со склада', sourceDocRef: ''},
+        {moveId: 'mov_3', lotId: LOT_Z216, warehouseId: WH_A, directionId: DIR_A, orgId: ORG_A, qtyDeltaMicro: '-1000000', amount: {minor: '3334', currency: 'RUB'}, confirmed: true, label: 'Расход со склада', sourceDocRef: ''},
+      ],
+      pendingOutflows: [],
+      nextCursor: null,
+    };
+    const parsedMoves = parseStockLotMovesResponse(liveMoves);
+    expect(parsedMoves?.canReadBasis).toBe(false);
+    expect(parsedMoves?.moves[0]?.basisDocId).toBeUndefined();
+    const recon = computeLotReconciliation(
+      parsedMoves!.openingQtyMicro,
+      parsedMoves!.openingCost,
+      parsedMoves!.moves,
+      parsedMoves!.complete,
+    );
+    expect(recon?.remainingQtyMicro).toBe('0');
+    expect(recon?.remainingCostMinor).toBe('0');
+    expect(recon?.confirmedIssueCostMinor).toBe('10000');
+    expect(recon?.zeroVerified).toBe(true);
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/inventory/balances')) {
+        return new Response(JSON.stringify(liveBalances), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      if (url.startsWith(`/api/v1/inventory/lots/${LOT_Z216}/moves`)) {
+        return new Response(JSON.stringify(liveMoves), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      return new Response(JSON.stringify({}), {status: 404, headers: {'Content-Type': 'application/json'}});
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const bal = await personaTransport.listWarehouseStock!({orgId: ORG_A, directionId: DIR_A, warehouseId: WH_A, limit: 20});
+      expect(bal.orgId).toBe(ORG_A);
+      const mv = await personaTransport.listStockLotMoves!({orgId: ORG_A, directionId: DIR_A, warehouseId: WH_A, lotId: LOT_Z216, limit: 20});
+      expect(mv.moves).toHaveLength(3);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      await expect(
+        personaTransport.listWarehouseStock!({orgId: ORG_B, directionId: DIR_A, warehouseId: WH_A, limit: 20}),
+      ).rejects.toMatchObject({status: 403});
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -101,7 +101,9 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         .then_some("inventory.stock.read")
     })
     .or_else(|| (key == super::stock_views::ASSETS_EXPLAIN).then_some("assets.card.read"))
-    .or_else(|| (key == seller_reports::GET).then_some("sellers.report.read"))
+    .or_else(|| {
+        matches!(key, seller_reports::GET | seller_reports::LIST).then_some("sellers.report.read")
+    })
     .or_else(|| super::sibling::query_ability(key))
     .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
     .or_else(|| assets_repo::query_ability(key))
@@ -218,6 +220,9 @@ pub async fn query_in_tx(
     authorize(ctx, query_ability(key), local)?;
     if key == seller_reports::GET {
         return seller_reports::query(tx, ctx, filters, now).await;
+    }
+    if key == seller_reports::LIST {
+        return seller_reports::list(tx, ctx, filters).await;
     }
     if key == super::stock_traceability::GET {
         verify_org(tx, ctx).await?;

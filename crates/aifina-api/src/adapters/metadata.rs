@@ -134,10 +134,58 @@ async fn read(
             ));
         }
     };
+    let is_seller_view = matches!(key.as_str(), "sellers.report.list" | "sellers.report.get");
+    let now_start = crate::middleware::current_epoch_secs(&s);
+    let mut query_ctx = ctx.tenant_ctx.clone();
+    let (epoch_start, seller_can_stage, seller_can_post) = if is_seller_view {
+        let Ok(snap) = s.authz.compile_snapshot_for_ctx(&ctx.tenant_ctx, now_start) else {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "Assignment expired or revoked",
+                )
+                .with_status(403)
+                .with_correlation_id(ctx.tenant_ctx.correlation_id.to_string()),
+            );
+        };
+        if !crate::routes::admin_access::permits_live(
+            &s,
+            &ctx.tenant_ctx,
+            "sellers.report.read",
+            now_start,
+        ) {
+            return jcs_problem_response(
+                &ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "Missing sellers.report.read ability",
+                )
+                .with_status(403)
+                .with_correlation_id(ctx.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+        query_ctx.policy_epoch = snap.rules_version;
+        (
+            Some(snap.rules_version),
+            crate::routes::admin_access::permits_live(
+                &s,
+                &ctx.tenant_ctx,
+                "sellers.report.ingest_stage",
+                now_start,
+            ),
+            crate::routes::admin_access::permits_live(
+                &s,
+                &ctx.tenant_ctx,
+                "sellers.report.post",
+                now_start,
+            ),
+        )
+    } else {
+        (None, false, false)
+    };
     match s
         .semantic_query
         .execute(
-            &ctx.tenant_ctx,
+            &query_ctx,
             QueryRequest {
                 limit: if aifina_analytics::adapters::reports::copilot::ability(&key).is_some() {
                     5000
@@ -151,20 +199,63 @@ async fn read(
         )
         .await
     {
-        Ok(page) => jcs_json_response(
-            StatusCode::OK,
-            &SuccessEnvelope {
-                data: page.data,
-                meta: ResponseMeta {
-                    request_id: ctx.tenant_ctx.correlation_id.to_string(),
-                    cmd_receipt_id: None,
-                    idempotency_replayed: false,
-                    policy_epoch: ctx.tenant_ctx.policy_epoch,
-                    next_cursor: page.next_cursor,
+        Ok(mut page) => {
+            let mut headers: Vec<(&'static str, String)> = Vec::new();
+            if let Some(ep) = epoch_start {
+                let now_end = crate::middleware::current_epoch_secs(&s);
+                let ok_end = s
+                    .authz
+                    .compile_snapshot_for_ctx(&ctx.tenant_ctx, now_end)
+                    .is_ok_and(|snap| snap.rules_version == ep)
+                    && crate::routes::admin_access::permits_live(
+                        &s,
+                        &ctx.tenant_ctx,
+                        "sellers.report.read",
+                        now_end,
+                    );
+                if !ok_end {
+                    return jcs_problem_response(
+                        &ProblemDetails::from_code(
+                            "aifina.auth.permission_denied",
+                            "Assignment changed or revoked during read",
+                        )
+                        .with_status(403)
+                        .with_correlation_id(ctx.tenant_ctx.correlation_id.to_string()),
+                    );
+                }
+                if let Some(obj) = page.data.as_object_mut() {
+                    obj.insert(
+                        "orgId".to_owned(),
+                        serde_json::json!(ctx.tenant_ctx.org_id.as_str()),
+                    );
+                    obj.insert(
+                        "permissionsVersion".to_owned(),
+                        serde_json::json!(format!("p{ep}")),
+                    );
+                    obj.insert("canRead".to_owned(), serde_json::json!(true));
+                    obj.insert(
+                        "canIngestStage".to_owned(),
+                        serde_json::json!(seller_can_stage),
+                    );
+                    obj.insert("canPost".to_owned(), serde_json::json!(seller_can_post));
+                }
+                headers.push(("cache-control", "private, no-store".to_owned()));
+            }
+            jcs_json_response(
+                StatusCode::OK,
+                &SuccessEnvelope {
+                    data: page.data,
+                    meta: ResponseMeta {
+                        request_id: ctx.tenant_ctx.correlation_id.to_string(),
+                        cmd_receipt_id: None,
+                        idempotency_replayed: false,
+                        policy_epoch: query_ctx.policy_epoch,
+                        next_cursor: page.next_cursor,
+                    },
                 },
-            },
-            &[],
-        ),
+                &headers,
+            )
+        }
         Err(e) => jcs_problem_response(&e),
     }
 }
