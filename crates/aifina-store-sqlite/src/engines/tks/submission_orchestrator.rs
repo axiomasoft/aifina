@@ -3,6 +3,9 @@
 #[path = "tests/export_scope.rs"]
 mod export_scope;
 #[cfg(test)]
+#[path = "tests/outbox_cursor.rs"]
+mod outbox_cursor;
+#[cfg(test)]
 #[path = "tests/submission_authority.rs"]
 mod submission_authority;
 
@@ -50,6 +53,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         "ru.tks.demands"
         | "ru.tks.pdo"
         | "ru.tks.outbox"
+        | "ru.tks.outbox.page"
         | "ru.tks.export"
         | "ru.tks.prepare"
         | demands::CURSOR
@@ -398,9 +402,8 @@ pub async fn query(
     let sql = match key {
         demands::CURSOR => return demands::cursor(db, ctx, filters).await,
         "ru.tks.pdo" => return super::delivery::pdo(db, ctx, filters).await,
-        "ru.tks.outbox" => {
-            "SELECT o.id,o.snapshot_id,o.artifact_sha256,d.state,d.operator_name,d.operator_docflow_id FROM ru_tax_submission_outbox o JOIN ru_tks_docflow d ON d.org_id=o.org_id AND d.submission_id=o.id WHERE o.org_id=$1 UNION ALL SELECT d.id,NULL,NULL,d.state,d.operator_name,d.operator_docflow_id FROM ru_tks_docflow d JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=d.id WHERE d.org_id=$1 AND d.submission_id IS NULL AND e.topic='ru.tks.signed_container' ORDER BY 1"
-        }
+        "ru.tks.outbox" => return outbox_query(db, ctx, filters, false).await,
+        "ru.tks.outbox.page" => return outbox_query(db, ctx, filters, true).await,
         "ru.tks.ens" => {
             let rows=db.rows("SELECT payload_jcs FROM sys_outbox WHERE org_id=$1 AND topic='ru.tks.ion' ORDER BY occurred_at_ms,event_id",vec![ctx.org_id.as_str().into()]).await?;
             let replies = rows
@@ -497,4 +500,109 @@ pub async fn query(
         _ => return Err(invalid("unknown TKS projection")),
     };
     canonicalize_jcs_string(&db.rows(sql, vec![ctx.org_id.as_str().into()]).await?).map_err(invalid)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OutboxFilter {
+    #[serde(default)]
+    after_id: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    submission_id: Option<TaxId>,
+}
+
+const DEFAULT_OUTBOX_LIMIT: usize = 100;
+const MAX_OUTBOX_LIMIT: usize = 500;
+
+async fn outbox_query(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    filters: &str,
+    envelope: bool,
+) -> Result<String, ProblemDetails> {
+    let filter: OutboxFilter = if filters.trim().is_empty() {
+        OutboxFilter::default()
+    } else {
+        serde_json::from_str(filters).map_err(malformed)?
+    };
+    let org = ctx.org_id.as_str();
+    let base = "SELECT o.id,o.snapshot_id,o.artifact_sha256,d.state,d.operator_name,d.operator_docflow_id \
+        FROM ru_tax_submission_outbox o \
+        JOIN ru_tks_docflow d ON d.org_id=o.org_id AND d.submission_id=o.id \
+        WHERE o.org_id=$1 \
+        UNION ALL \
+        SELECT d.id,NULL AS snapshot_id,NULL AS artifact_sha256,d.state,d.operator_name,d.operator_docflow_id \
+        FROM ru_tks_docflow d \
+        JOIN sys_outbox e ON e.org_id=d.org_id AND e.event_id=d.id \
+        WHERE d.org_id=$1 AND d.submission_id IS NULL AND e.topic='ru.tks.signed_container'";
+
+    if let Some(target_id) = filter.submission_id {
+        let sql = format!("SELECT * FROM ({base}) q WHERE q.id=$2 ORDER BY q.id ASC LIMIT 2");
+        let rows = db
+            .rows(&sql, vec![org.into(), target_id.as_str().into()])
+            .await?;
+        if !envelope {
+            return canonicalize_jcs_string(&rows).map_err(invalid);
+        }
+        return canonicalize_jcs_string(&json!({
+            "items": rows,
+            "nextCursor": serde_json::Value::Null,
+            "hasMore": false,
+            "complete": true,
+            "requestedLimit": 1
+        }))
+        .map_err(invalid);
+    }
+
+    if !envelope && filter.after_id.is_none() && filter.limit.is_none() {
+        let sql = format!("SELECT * FROM ({base}) q ORDER BY q.id ASC");
+        let rows = db.rows(&sql, vec![org.into()]).await?;
+        return canonicalize_jcs_string(&rows).map_err(invalid);
+    }
+
+    let limit = filter.limit.unwrap_or(DEFAULT_OUTBOX_LIMIT);
+    if limit == 0 || limit > MAX_OUTBOX_LIMIT {
+        return Err(invalid("outbox limit must be between 1 and 500"));
+    }
+    let after = match filter.after_id.as_deref() {
+        Some(raw) => {
+            if raw.trim().is_empty() {
+                return Err(invalid("outbox cursor must not be empty"));
+            }
+            Some(TaxId::parse(raw).map_err(invalid)?)
+        }
+        None => None,
+    };
+    let fetch = i64::try_from(limit + 1).map_err(invalid)?;
+    let (sql, args) = match &after {
+        Some(cursor) => (
+            format!("SELECT * FROM ({base}) q WHERE q.id > $2 ORDER BY q.id ASC LIMIT $3"),
+            vec![org.into(), cursor.as_str().into(), fetch.into()],
+        ),
+        None => (
+            format!("SELECT * FROM ({base}) q ORDER BY q.id ASC LIMIT $2"),
+            vec![org.into(), fetch.into()],
+        ),
+    };
+    let mut rows = db.rows(&sql, args).await?;
+    let has_more = rows.len() > limit;
+    if has_more {
+        rows.truncate(limit);
+    }
+    let next_cursor = has_more
+        .then(|| rows.last().and_then(|r| r.get("id").cloned()))
+        .flatten();
+    if !envelope {
+        return canonicalize_jcs_string(&rows).map_err(invalid);
+    }
+    canonicalize_jcs_string(&json!({
+        "items": rows,
+        "nextCursor": next_cursor,
+        "hasMore": has_more,
+        "complete": !has_more,
+        "requestedLimit": limit
+    }))
+    .map_err(invalid)
 }
