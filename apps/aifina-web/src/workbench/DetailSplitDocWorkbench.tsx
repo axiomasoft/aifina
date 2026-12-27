@@ -99,20 +99,45 @@ function isSeatBlockedStatus(status:SeatSnapshot['status']):boolean {
   return status==='exhausted' || status==='contested' || status==='revoked' || status==='error';
 }
 
+function seatScopeKey(orgId:string|undefined, actorId:string|undefined):string {
+  const org = (orgId ?? '').trim();
+  const actor = (actorId ?? '').trim();
+  return actor ? `${org}::${actor}` : org;
+}
+
 function seatMessage(snap:SeatSnapshot):string {
   const expiry = snap.earliestExpirySecs ? ` Освобождение ожидается около ${formatSeatExpiry(snap.earliestExpirySecs)}.` : '';
   const code = snap.errorCode ? ` (${snap.errorCode})` : '';
+  const occupancyNote = snap.occupancyError
+    ? ' Список занятых мест недоступен: недоступный сервер не означает освобождение.'
+    : snap.occupancyKnown
+      ? (snap.occupiedCount > 0
+        ? ` Занято мест: ${snap.occupiedCount}.`
+        : ' Активных аренд по данным сервера сейчас нет.')
+      : '';
   if (snap.status==='exhausted') {
-    return `Все рабочие места заняты${code}.${expiry} Чтение и поиск остаются доступны; заблокировано только проведение, требующее места.`;
+    return `Все рабочие места заняты${code}.${occupancyNote}${expiry} Чтение и поиск остаются доступны; заблокировано только проведение, требующее места.`;
   }
   if (snap.status==='contested') {
-    return `Слишком частые попытки перехвата места${code}. Повторите позже. Чтение остаётся доступным.`;
+    return `Слишком частые попытки перехвата места${code}.${occupancyNote} Повторите позже. Чтение остаётся доступным.`;
   }
   if (snap.status==='revoked') {
-    return `Аренда рабочего места отозвана или истекла${code}. Отправка остановлена, локальный черновик сохранён.`;
+    if (snap.errorCode==='SEAT_LEASE_EXPIRED') {
+      return `Срок аренды рабочего места истёк${code}.${occupancyNote} Отправка остановлена, локальный черновик сохранён.`;
+    }
+    return `Аренда рабочего места отозвана или истекла${code}.${occupancyNote} Отправка остановлена, локальный черновик сохранён.`;
   }
   if (snap.status==='error') {
-    return `Не удалось подтвердить аренду рабочего места${code}. Отправка остановлена, локальный черновик сохранён.`;
+    if (snap.acquireUnknown) {
+      const activeInfo = snap.activeCheckedBeforeRetry
+        ? ` Активные места сверены (занято: ${snap.occupiedCount}).`
+        : ' Список занятых мест недоступен: недоступный сервер не означает освобождение.';
+      return `Исход выдачи рабочего места неизвестен${code}.${activeInfo}${expiry} Отправка остановлена, локальный черновик сохранён.`;
+    }
+    if (snap.expiresAtSecs) {
+      return `Не удалось продлить аренду рабочего места${code}. Текущий срок до ${formatSeatExpiry(snap.expiresAtSecs)}.${occupancyNote} Отправка остановлена до продления, локальный черновик сохранён.`;
+    }
+    return `Не удалось подтвердить аренду рабочего места${code}.${occupancyNote} Отправка остановлена, локальный черновик сохранён.`;
   }
   return '';
 }
@@ -181,7 +206,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   const [tsvErrorRef,setTsvError]=state('');
   const rejectedPostKeys = new Map<string,string>();
   const [seatRef,setSeat]=state<SeatSnapshot>({
-    status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,errorCode:'',requestId:'',
+    status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,occupancyKnown:false,occupancyError:false,occupiedSeats:[],errorCode:'',requestId:'',
   });
   const [seatBusyRef,setSeatBusy]=state(false);
   const [seatConfirmRef,setSeatConfirm]=state(false);
@@ -268,13 +293,46 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     }
   }
   let seatManager = props.api.seats
-    ? createSeatLeaseManager({api:props.api.seats, onChange:handleSeatSnapshot})
+    ? createSeatLeaseManager({
+      api:props.api.seats,
+      scopeKey:seatScopeKey(props.orgId, props.actorId),
+      onChange:handleSeatSnapshot,
+    })
     : null;
-  function releaseSeat(){
-    void seatManager?.release();
+  function releaseSeat(force = false){
+    void seatManager?.release(force ? {force:true} : undefined);
     if(!disposed){setSeatConfirm(false);setSeatRecoveryLock(false);setStaleBlockedDocIds({});setSeatNotice('');}
   }
-  const onReleaseEvent = () => releaseSeat();
+  function rebindSeatManager(nextSeats:PersonaTransport['seats'], nextOrgId:string|undefined, nextActorId:string|undefined){
+    void seatManager?.release({force:false});
+    seatManager = nextSeats
+      ? createSeatLeaseManager({
+        api:nextSeats,
+        scopeKey:seatScopeKey(nextOrgId, nextActorId),
+        onChange:handleSeatSnapshot,
+      })
+      : null;
+    if(!disposed){
+      setSeatConfirm(false);
+      setSeatRecoveryLock(false);
+      setStaleBlockedDocIds({});
+      setSeatNotice('');
+      if(!seatManager){
+        setSeat({status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,occupancyKnown:false,occupancyError:false,occupiedSeats:[],errorCode:'',requestId:''});
+      }
+    }
+  }
+  async function refreshSeatOccupancy(){
+    if(!seatManager || seatBusyRef.value)return;
+    setSeatBusy(true);
+    try{
+      await seatManager.refreshOccupancy();
+    }finally{
+      if(!disposed)setSeatBusy(false);
+    }
+  }
+  const onReleaseEvent = () => releaseSeat(true);
+  const onPageHideEvent = () => releaseSeat(false);
   const onSessionExpired = (event:Event) => {
     const reason = (event as CustomEvent<{reason?:string}>).detail?.reason;
     if(reason==='expired' || reason==='logout'){
@@ -485,8 +543,17 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
         return;
       }
       syncPageMeta(data);
-      const existingLocal=queueRef.value.find(d=>d.id===found.id && d.orgId===found.orgId && d.revision===found.revision);
+      const existingSameRev=queueRef.value.find(d=>d.id===found.id && d.orgId===found.orgId && d.revision===found.revision);
+      const existingDirty=dirtyDraftIdsRef.value[found.id]
+        ? queueRef.value.find(d=>d.id===found.id && d.orgId===found.orgId)
+        : undefined;
+      const existingLocal=existingSameRev ?? existingDirty;
       const merged=mergeDraftResources(found, existingLocal);
+      const revisionChangedWithEdits=Boolean(existingDirty && existingDirty.revision!==found.revision);
+      if(revisionChangedWithEdits){
+        if(seatManager)setSeatConfirm(true);
+        setSeatNotice(`Редакция документа изменилась на сервере (была r${existingDirty!.revision}, стала r${found.revision}). Локальные правки сохранены; сверьте версию перед проведением.`);
+      }
       setQueue(old=>{
         const idx=old.findIndex(d=>d.id===merged.id);
         if(idx>=0){
@@ -613,7 +680,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
   }
   window.addEventListener('aifina:seat-release-requested', onReleaseEvent);
   window.addEventListener('aifina:session-expired', onSessionExpired);
-  window.addEventListener('pagehide', onReleaseEvent);
+  window.addEventListener('pagehide', onPageHideEvent);
   window.addEventListener('popstate', onPopState);
   const initialRouteDoc = readQueueRoute().docId;
   if(
@@ -629,22 +696,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     disposed=true;
     window.removeEventListener('aifina:seat-release-requested', onReleaseEvent);
     window.removeEventListener('aifina:session-expired', onSessionExpired);
-    window.removeEventListener('pagehide', onReleaseEvent);
+    window.removeEventListener('pagehide', onPageHideEvent);
     window.removeEventListener('popstate', onPopState);
-    releaseSeat();
+    releaseSeat(false);
   });
   watch(() => props.api.seats, nextSeats => {
-    void seatManager?.release();
-    seatManager = nextSeats
-      ? createSeatLeaseManager({api:nextSeats, onChange:handleSeatSnapshot})
-      : null;
-    setSeatConfirm(false);
-    setSeatRecoveryLock(false);
-    setStaleBlockedDocIds({});
-    setSeatNotice('');
-    if(!seatManager){
-      setSeat({status:'idle',expiresAtSecs:null,heartbeatAfterSec:null,occupiedCount:0,earliestExpirySecs:null,errorCode:'',requestId:''});
-    }
+    rebindSeatManager(nextSeats, props.orgId, props.actorId);
   });
   watch(() => props.initialFilter, next => {
     if (next !== undefined && next !== filterRef.value) setFilter(next);
@@ -655,7 +712,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     const restored = loadStoredAttempts(nextOrg??'', undefined, nextActor);
     const restoredSupplier = loadStoredSupplierAttempt(nextOrg??'');
     sent.value = new Set(Object.keys(restored));
-    releaseSeat();
+    rebindSeatManager(props.api.seats, nextOrg, nextActor);
     setAttempts(restored);
     setReconciling({});
     setStatuses({});
@@ -1644,7 +1701,7 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(disposed || sentAccessEpoch!==accessEpoch || props.orgId!==org)return;
       const allowed = nav.destinations.some(d=>d.role==='chief_accountant' || d.screenKey===schema.schemaId);
       if(!allowed){
-        releaseSeat();
+        releaseSeat(true);
         clearScopedData(true);
         setErrorKind('auth');
         setError('Право проведения отозвано. Доступ к документу ограничен.');
@@ -1653,6 +1710,12 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       if(!targetDraft){
         setSeatRecoveryLock(false);
         setSeatNotice('Рабочее место получено.');
+        return;
+      }
+      if(sent.value.has(targetDraft.id) || attemptsRef.value[targetDraft.id]){
+        setSeatRecoveryLock(false);
+        setSeatConfirm(false);
+        setSeatNotice('Рабочее место получено. Документ уже отправлялся — повторная отправка заблокирована до сверки исхода.');
         return;
       }
       const refreshed = await api.screen(schema.schemaId, '='+targetDraft.id);
@@ -1826,9 +1889,15 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     </p>
     {loading&&<p role="status" data-af-queue-loading="1">Загрузка очереди…</p>}
     {seatManager&&seat.status==='active'&&seat.expiresAtSecs&&<p role="status" data-af-seat-status="active">Место активно до {formatSeatExpiry(seat.expiresAtSecs)}</p>}
-    {showSeatRecoveryBanner&&<div role="alert" data-af-seat-status={seatBannerText?seat.status:'reconcile_required'}>
+    {showSeatRecoveryBanner&&<div role="alert" data-af-seat-status={seatBannerText?seat.status:'reconcile_required'} data-af-seat-occupancy-state={seat.occupancyError?'unavailable':seat.occupancyKnown?'known':'unknown'}>
       <p>{seatBannerText || 'Требуется сверка прав, редакции и исхода документа перед отправкой.'}</p>
-      <button type="button" disabled={seatBusy} onClick={()=>void recoverSeatAndDraft()}>Проверить место и обновить черновик</button>
+      {seat.occupancyKnown&&seat.occupiedSeats&&seat.occupiedSeats.length>0&&<ul data-af-seat-occupied-list="1" style={{margin:'0.25rem 0',paddingLeft:'1.25rem',fontSize:'0.85rem'}}>
+        {seat.occupiedSeats.map(s=><li key={s.leaseId} data-af-seat-occupied-id={s.leaseId}>{s.leaseId} · {s.clientKind} · до {formatSeatExpiry(s.expiresAtSecs)}{s.status?` · ${s.status}`:''}</li>)}
+      </ul>}
+      <div style={{display:'flex',flexWrap:'wrap',gap:'0.5rem'}}>
+        <button type="button" disabled={seatBusy} onClick={()=>void recoverSeatAndDraft()}>Проверить место и обновить черновик</button>
+        {seatManager&&<button type="button" data-af-seat-refresh-occupancy="1" disabled={seatBusy} onClick={()=>void refreshSeatOccupancy()}>Обновить список мест</button>}
+      </div>
     </div>}
     {seatNotice&&<p role="status" data-af-seat-notice="1">{seatNotice}</p>}
     {!isAuthError&&attemptEntries.length>0&&<section aria-label="Отправленные операции" data-af-attempts="1">
