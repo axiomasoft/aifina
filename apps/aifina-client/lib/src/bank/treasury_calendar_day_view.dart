@@ -25,10 +25,12 @@ final class TreasuryCalendarDayView extends StatelessWidget {
     this.snapshot,
     this.incompleteSnapshot = false,
     this.accessDenied = false,
+    this.loading = false,
     this.errorMessage = '',
     this.onReload,
     this.onOpenDay,
     this.onEmptyAction,
+    this.onSelectFlow,
     this.deferralSlot,
   });
 
@@ -41,10 +43,12 @@ final class TreasuryCalendarDayView extends StatelessWidget {
   final OwnerCashDaySnapshot? snapshot;
   final bool incompleteSnapshot;
   final bool accessDenied;
+  final bool loading;
   final String errorMessage;
   final VoidCallback? onReload;
   final ValueChanged<String>? onOpenDay;
   final VoidCallback? onEmptyAction;
+  final ValueChanged<OwnerDayFlowLine>? onSelectFlow;
   final Widget? deferralSlot;
 
   @override
@@ -114,6 +118,14 @@ final class TreasuryCalendarDayView extends StatelessWidget {
                 softWrap: true,
               ),
             )
+          else if (loading)
+            AfCard(
+              key: ValueKey('treasury_calendar_loading_$screenId'),
+              child: const Text(
+                'Загрузка снимка дня...',
+                softWrap: true,
+              ),
+            )
           else if (snap == null || (selectedDay.isNotEmpty && dayLines.isEmpty && dayPoint == null))
             AfCard(
               key: ValueKey('treasury_calendar_empty_$screenId'),
@@ -146,9 +158,22 @@ final class TreasuryCalendarDayView extends StatelessWidget {
             for (final line in dayLines)
               AfCard(
                 key: ValueKey('treasury_calendar_line_${line.sourceId}'),
-                child: Text(
-                  '${line.day} · ${line.reason} · ${line.sourceId} · ${line.amount.formatDisplay()}',
-                  softWrap: true,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${line.day} · ${line.reason} · ${line.sourceId} · ${line.amount.formatDisplay()}',
+                      softWrap: true,
+                    ),
+                    if (onSelectFlow != null)
+                      AfButton(
+                        key: ValueKey('treasury_calendar_defer_${line.sourceId}'),
+                        onPressed: () => onSelectFlow!(line),
+                        child: const Text('Перенести'),
+                      ),
+                  ],
                 ),
               ),
             if (deferralSlot != null) deferralSlot!,
