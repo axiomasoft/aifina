@@ -143,6 +143,13 @@ class PaymentOrderHandoffView extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         const AfHeading('Казначейство → Рассмотреть заявку'),
+        if (c.activeRole == 'bank_treasury_operator')
+          const Text(
+            'Экран: aifina.bank_treasury_operator.payment_drafts · действие: new_payment '
+            '(Подготовить платёж · bank.draft.create / bank.draft.push_unsigned)',
+            key: ValueKey('payment_handoff_screen_meta'),
+            softWrap: true,
+          ),
         if (c.activeRole.isNotEmpty)
           AfBadge(
             c.isAssistantActor ? 'Роль: помощник (только просмотр)' : 'Роль: ${c.activeRole}',
@@ -203,8 +210,14 @@ class PaymentOrderHandoffView extends StatelessWidget {
           const SizedBox(height: 8),
           if (c.accessDenied)
             const Text('Доступ к списку поручений закрыт для текущей роли.', softWrap: true)
-          else if (c.orders.isEmpty)
-            const Text('Нет доступных поручений.', softWrap: true)
+          else if (c.orders.isEmpty) ...[
+            const Text('Нет доступных поручений.', softWrap: true),
+            AfButton(
+              key: const ValueKey('payment_handoff_empty_basis_btn'),
+              onPressed: c.busy ? null : onReloadOrders,
+              child: const Text('Выбрать основание'),
+            ),
+          ]
           else
             for (final item in c.orders) ...[
               AfButton(

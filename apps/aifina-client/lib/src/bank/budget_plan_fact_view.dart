@@ -204,6 +204,11 @@ class BudgetPlanFactView extends StatelessWidget {
                 key: ValueKey('budget_screen_title'),
                 softWrap: true,
               ),
+              const Text(
+                'Экран: aifina.cfo.bdds · действие: explain_variance',
+                key: ValueKey('budget_bdds_screen_meta'),
+                softWrap: true,
+              ),
               if (c.lastConfirmedRevisionNo != null)
                 AfBadge('Подтверждена v${c.lastConfirmedRevisionNo}'),
               AfButton(
@@ -281,8 +286,15 @@ class BudgetPlanFactView extends StatelessWidget {
         children: [
           const Text('Статьи бюджета', softWrap: true),
           const SizedBox(height: 8),
-          if (c.limits.isEmpty)
-            const Text('В текущей области нет опубликованных статей бюджета.', softWrap: true)
+          if (c.limits.isEmpty) ...[
+            const Text('В текущей области нет опубликованных статей бюджета.', softWrap: true),
+            const SizedBox(height: 6),
+            AfButton(
+              key: const ValueKey('budget_empty_select_plan_btn'),
+              onPressed: c.busy ? null : onReload,
+              child: const Text('Выбрать опубликованный план'),
+            ),
+          ]
           else
             for (final item in c.limits)
               Padding(

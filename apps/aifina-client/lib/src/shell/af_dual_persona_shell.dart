@@ -12,6 +12,7 @@ import '../bank/bank_history_controller.dart';
 import '../bank/bank_history_http_source.dart';
 import '../bank/bank_history_view.dart';
 import '../bank/bank_settlement_controller.dart';
+import '../bank/bank_payment_requests_view.dart';
 import '../bank/bank_settlement_view.dart';
 import '../bank/bank_statement_import_controller.dart';
 import '../bank/bank_statement_import_view.dart';
@@ -24,6 +25,7 @@ import '../bank/bulk_decision_controller.dart';
 import '../bank/bulk_decision_view.dart';
 import '../bank/payment_order_handoff_controller.dart';
 import '../bank/payment_order_handoff_view.dart';
+import '../bank/treasury_calendar_day_view.dart';
 import '../docs/af_ocr_match_panel.dart';
 import '../docs/edo_history_controller.dart';
 import '../docs/edo_history_http_source.dart';
@@ -845,6 +847,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   FocusNode? _ruleUpdateOriginFocus;
   final PrimaryPartiesController _partiesController =
       PrimaryPartiesController();
+  final TextEditingController _bankRequestArticleController = TextEditingController();
+  final TextEditingController _bankRequestAmountController = TextEditingController();
+  final Map<String, FocusNode> _bankRequestRowFocusNodes = <String, FocusNode>{};
+  bool _bankRequestDraftOpen = false;
   final TextEditingController _partiesNameController = TextEditingController();
   final TextEditingController _partiesFingerprintController = TextEditingController();
   final FocusNode _partiesNewPartyFocus = FocusNode(debugLabel: 'parties_new_party');
@@ -1681,6 +1687,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _orgSettingsLoadMoreFocus.dispose();
     _orgSettingsController.dispose();
     _ruleUpdateController.dispose();
+    _bankRequestArticleController.dispose();
+    _bankRequestAmountController.dispose();
+    for (final node in _bankRequestRowFocusNodes.values) {
+      node.dispose();
+    }
+    _bankRequestRowFocusNodes.clear();
     for (final node in _instancePluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -2789,6 +2801,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       canManageRegcontent: false,
     );
     _ruleUpdateController.clearOnRevocation();
+    _bankRequestDraftOpen = false;
+    _bankRequestArticleController.clear();
+    _bankRequestAmountController.clear();
     _holdingConsolidationController.clearOnRevocation();
     _ocrReviewController.resetForScope(
       orgId: widget.orgId ?? '',
@@ -7081,6 +7096,75 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     });
   }
 
+  Widget _bankPaymentRequestsView({required bool isWide}) {
+    final src = _resolvePaymentApprovalSource();
+    final epoch = _parsePolicyEpoch();
+    _paymentApprovalController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: epoch,
+      allowConfirm: false,
+      notify: false,
+    );
+    if (src != null) {
+      _schedulePaymentApprovalAutoLoad(src, epoch);
+    }
+    for (final req in _paymentApprovalController.requests) {
+      _bankRequestRowFocusNodes.putIfAbsent(
+        req.requestId,
+        () => FocusNode(debugLabel: 'bank_req_row_${req.requestId}'),
+      );
+    }
+    return BankPaymentRequestsView(
+      controller: _paymentApprovalController,
+      articleController: _bankRequestArticleController,
+      amountController: _bankRequestAmountController,
+      rowFocusNodes: _bankRequestRowFocusNodes,
+      showCreateDraft: _bankRequestDraftOpen,
+      isWideOverride: isWide,
+      onReload: () {
+        if (src != null) unawaited(_paymentApprovalController.loadQueue(src));
+      },
+      onToggleCreateDraft: () => setState(() => _bankRequestDraftOpen = !_bankRequestDraftOpen),
+      onSelectRequest: (id) => _paymentApprovalController.selectRequest(id),
+      onBackToList: () {
+        final returnId = _paymentApprovalController.returnFocusRequestId;
+        _paymentApprovalController.backToQueue();
+        if (returnId.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _restoreFocusNode(_bankRequestRowFocusNodes[returnId]);
+          });
+        }
+      },
+      onArticleChanged: (_) {},
+      onAmountChanged: (_) {},
+    );
+  }
+
+  Widget _treasuryCalendarDayView({required bool isCfo}) {
+    final snap = _daySnapshot;
+    return TreasuryCalendarDayView(
+      screenId: isCfo ? kCfoTreasuryScreenId : kBankCalendarScreenId,
+      heading: isCfo ? 'Казначейство' : 'Календарь',
+      actionLabel: isCfo ? 'Разобрать день' : 'Открыть день',
+      emptyStepLabel: isCfo ? 'Выбрать дату' : 'Изменить диапазон',
+      abilityLabel: isCfo
+          ? 'treasury.calendar.read, основание bank.statement.read'
+          : 'treasury.calendar.read',
+      selectedDay: selectedDay,
+      snapshot: snap,
+      incompleteSnapshot: false,
+      accessDenied: _protectedViewLocked,
+      onReload: _refreshAllOwner,
+      onOpenDay: (_) {
+        if (snap != null && selectedDay.isEmpty && snap.firstGapP50Day.isNotEmpty) {
+          setState(() => selectedDay = snap.firstGapP50Day);
+        }
+      },
+      deferralSlot: isCfo ? _buildDeferralSlot() : null,
+    );
+  }
+
   Widget _paymentApprovalView(PaymentApprovalTransport src) {
     final epoch = int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     _paymentApprovalController.bindContext(
@@ -9735,11 +9819,39 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _bankStatementsView(isWide: true))
             : SingleChildScrollView(child: _bankStatementsView(isWide: false))
+      else if (active == 'bank_treasury_operator' && section == 'requests')
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _bankPaymentRequestsView(isWide: true))
+            : _bankPaymentRequestsView(isWide: false)
+      else if (active == 'bank_treasury_operator' && section == 'calendar')
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _treasuryCalendarDayView(isCfo: false))
+            : _treasuryCalendarDayView(isCfo: false)
       else if (_isPaymentHandoffSection(section) &&
           (active == 'cfo' || active == 'bank_treasury_operator'))
         wrapOwnerScroll
-            ? SingleChildScrollView(child: _paymentOrderHandoffView(isWide: true))
-            : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
+            ? SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
+                  children: [
+                    _paymentOrderHandoffView(isWide: true),
+                    if (active == 'cfo' && section == 'treasury')
+                      _treasuryCalendarDayView(isCfo: true),
+                  ],
+                ),
+              )
+            : SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 8,
+                  children: [
+                    _paymentOrderHandoffView(isWide: false),
+                    if (active == 'cfo' && section == 'treasury')
+                      _treasuryCalendarDayView(isCfo: true),
+                  ],
+                ),
+              )
       else if (active == 'primary_accountant' && section == 'parties')
         SingleChildScrollView(child: _primaryPartiesView())
       else if (active == 'primary_accountant' && section == 'recon' && rail.contains('recon'))

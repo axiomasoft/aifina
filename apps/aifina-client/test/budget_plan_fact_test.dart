@@ -584,6 +584,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const ValueKey('budget_publish_plan_field')), '12000000');
     await tester.enterText(find.byKey(const ValueKey('budget_publish_basis_field')), 'Январь v2');
+    await tester.ensureVisible(find.byKey(const ValueKey('budget_publish_submit_btn')));
     await tester.tap(find.byKey(const ValueKey('budget_publish_submit_btn')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('budget_unknown_outcome_banner')), findsOneWidget);
@@ -1162,9 +1163,11 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('budget_publish_basis_field')), 'Январь v2');
     await tester.tap(find.byKey(const ValueKey('budget_policy_blocking_btn')));
     await tester.enterText(find.byKey(const ValueKey('budget_publish_exec_minor_field')), '9000000');
+    await tester.ensureVisible(find.byKey(const ValueKey('budget_exec_policy_blocking_btn')));
     await tester.tap(find.byKey(const ValueKey('budget_exec_policy_blocking_btn')));
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byKey(const ValueKey('budget_publish_submit_btn')));
     await tester.tap(find.byKey(const ValueKey('budget_publish_submit_btn')));
     await tester.pumpAndSettle();
 
