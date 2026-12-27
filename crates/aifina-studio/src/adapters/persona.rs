@@ -233,6 +233,9 @@ pub async fn resolve(
                     },
                     "whenEmpty": "Создать первый документ",
                 },
+                "sectionEndpoints": {
+                    "assets_stock": "/api/v1/assets/explain-balance",
+                },
             });
             // Forward queue completeness and continuation cursor strictly from the store query.
             if let Some(obj) = page.as_object_mut() {
@@ -383,5 +386,19 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
     crate::domain::catalog_guard::CatalogGuard::from_schema()
         .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
         .validate_renderer_document(&document)?;
-    Ok(PersonaPage(json!({"screen":{"document":document}})))
+    let section_endpoints = match d.role {
+        "warehouse_marketplace" => json!({
+            "stock": "/api/v1/inventory/balances",
+            "movements": "/api/v1/inventory/lots/{lotId}/moves",
+        }),
+        "hr_payroll" => json!({
+            "pii_cards": "/api/v1/hr/employees",
+            "open_employee": "/api/v1/hr/employees/{employeeId}",
+        }),
+        _ => json!({}),
+    };
+    Ok(PersonaPage(json!({
+        "screen": {"document": document},
+        "sectionEndpoints": section_endpoints,
+    })))
 }

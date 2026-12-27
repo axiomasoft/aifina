@@ -21,6 +21,9 @@ import 'src/shell/extension_command_registry.dart';
 import 'src/shell/org_admin_http_sources.dart';
 import 'src/shell/org_admin_plugins_view.dart';
 import 'src/shell/org_admin_studio_view.dart';
+import 'src/shell/role_views_http_sources.dart';
+import 'src/shell/warehouse_stock_view.dart';
+import 'src/shell/hr_pii_cards_view.dart';
 import 'src/shell/owner_navigation_registry.dart';
 import 'src/ui_schema/af_form_renderer.dart';
 import 'src/grid/ax_windowed_grid_source.dart';
@@ -145,6 +148,9 @@ final class BootstrappedAifinaClient {
     this.bankFilePicker,
     this.orgPluginsSource,
     this.orgStudioSource,
+    this.warehouseStockSource,
+    this.hrPiiSource,
+    this.assetsStockSource,
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
     this.writeMode,
@@ -162,6 +168,9 @@ final class BootstrappedAifinaClient {
   final BankFilePicker? bankFilePicker;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
+  final WarehouseStockDataSource? warehouseStockSource;
+  final HrPiiCardsDataSource? hrPiiSource;
+  final AssetsStockExplainDataSource? assetsStockSource;
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
   final String? writeMode;
@@ -186,6 +195,12 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         HttpOrgAdminPluginsDataSource(persona);
     final OrgAdminStudioDataSource orgStudioSource =
         HttpOrgAdminStudioDataSource(persona);
+    final WarehouseStockDataSource warehouseStockSource =
+        HttpWarehouseStockDataSource(persona);
+    final HrPiiCardsDataSource hrPiiSource =
+        HttpHrPiiCardsDataSource(persona);
+    final AssetsStockExplainDataSource assetsStockSource =
+        HttpAssetsStockExplainDataSource(persona);
     final AfWebViewSlotController slotController =
         buildHttpExtensionSlotController(persona);
     try {
@@ -202,6 +217,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         bankFilePicker: defaultSystemBankFilePicker,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
+        warehouseStockSource: warehouseStockSource,
+        hrPiiSource: hrPiiSource,
+        assetsStockSource: assetsStockSource,
         extensionSlotController: slotController,
       );
     } on ProblemDetails catch (problem) {
@@ -215,6 +233,9 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         bankFilePicker: defaultSystemBankFilePicker,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
+        warehouseStockSource: warehouseStockSource,
+        hrPiiSource: hrPiiSource,
+        assetsStockSource: assetsStockSource,
         extensionSlotController: slotController,
         unlockProblem: problem,
       );
@@ -269,6 +290,9 @@ final class AifinaApp extends StatefulWidget {
     this.paymentOrderHandoffSource,
     this.orgPluginsSource,
     this.orgStudioSource,
+    this.warehouseStockSource,
+    this.hrPiiSource,
+    this.assetsStockSource,
     this.correctionSource,
     this.extensionCommands,
     this.extensionSlotController,
@@ -294,6 +318,9 @@ final class AifinaApp extends StatefulWidget {
   final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
+  final WarehouseStockDataSource? warehouseStockSource;
+  final HrPiiCardsDataSource? hrPiiSource;
+  final AssetsStockExplainDataSource? assetsStockSource;
   final CorrectionSourceContext? correctionSource;
   final List<ExtensionCommandEntry>? extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
@@ -457,6 +484,18 @@ final class _AifinaAppState extends State<AifinaApp> {
           widget.orgStudioSource ??
               activeSession.orgStudioSource ??
               (api is HttpPersonaTransport ? HttpOrgAdminStudioDataSource(api) : null);
+      final WarehouseStockDataSource? warehouseStockSource =
+          widget.warehouseStockSource ??
+              activeSession.warehouseStockSource ??
+              (api is HttpPersonaTransport ? HttpWarehouseStockDataSource(api) : null);
+      final HrPiiCardsDataSource? hrPiiSource =
+          widget.hrPiiSource ??
+              activeSession.hrPiiSource ??
+              (api is HttpPersonaTransport ? HttpHrPiiCardsDataSource(api) : null);
+      final AssetsStockExplainDataSource? assetsStockSource =
+          widget.assetsStockSource ??
+              activeSession.assetsStockSource ??
+              (api is HttpPersonaTransport ? HttpAssetsStockExplainDataSource(api) : null);
       final List<ExtensionCommandEntry> extensionCommands =
           widget.extensionCommands ?? activeSession.extensionCommands;
       final AfWebViewSlotController? extensionSlotController =
@@ -476,6 +515,9 @@ final class _AifinaAppState extends State<AifinaApp> {
                 paymentOrderHandoffSource: widget.paymentOrderHandoffSource,
                 orgPluginsSource: orgPluginsSource,
                 orgStudioSource: orgStudioSource,
+                warehouseStockSource: warehouseStockSource,
+                hrPiiSource: hrPiiSource,
+                assetsStockSource: assetsStockSource,
                 correctionSource: widget.correctionSource,
                 extensionCommands: extensionCommands,
                 extensionSlotController: extensionSlotController,

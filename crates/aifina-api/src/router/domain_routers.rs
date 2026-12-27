@@ -114,6 +114,8 @@ pub(super) fn ledger_and_docs_router() -> OpenApiRouter<Arc<ApiState>> {
             .merge(crate::adapters::fx::router())
             .merge(crate::adapters::month_close::router())
             .merge(crate::routes::assets::router())
+            .merge(crate::routes::inventory::router())
+            .merge(crate::routes::hr_pii::router())
             .merge(crate::routes::primary_docs::router()),
     )
 }

@@ -40,6 +40,8 @@ import 'instance_admin_plugins_view.dart';
 import 'org_admin_plugins_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
+import 'assets_stock_explain_view.dart';
+import 'role_views_http_sources.dart';
 import 'warehouse_stock_view.dart';
 import 'hr_orders_view.dart';
 import 'hr_pii_cards_view.dart';
@@ -436,6 +438,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.instancePluginsSource,
     this.auditorOsvSource,
     this.warehouseStockSource,
+    this.assetsStockSource,
     this.hrOrdersSource,
     this.hrPiiSource,
     this.monthCloseSource,
@@ -489,6 +492,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
+  final AssetsStockExplainDataSource? assetsStockSource;
   final HrOrdersDataSource? hrOrdersSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
@@ -571,6 +575,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       InstanceAdminPluginsController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
+  final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
   final HrOrdersController _hrOrdersController = HrOrdersController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
   final BankStatementImportController _bankImportController = BankStatementImportController();
@@ -1911,6 +1916,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       warehouseId: widget.warehouseId,
       permissionsVersion: '',
     );
+    _assetsStockController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      directionId: widget.directionId,
+      warehouseId: widget.warehouseId,
+      permissionsVersion: '',
+    );
     _hrOrdersController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       period: '',
@@ -2163,9 +2174,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           warehouseId: widget.warehouseId,
           permissionsVersion: _permissionsVersion,
         );
+        _assetsStockController.clearOnContextChange(
+          orgId: widget.orgId ?? '',
+          directionId: widget.directionId,
+          warehouseId: widget.warehouseId,
+          permissionsVersion: _permissionsVersion,
+        );
       });
       if (active == 'warehouse_marketplace' && section == 'stock') {
         _loadWarehouseStock();
+      } else if (active == 'chief_accountant' && section == 'assets_stock') {
+        _loadAssetsStock();
       }
     } else if (widget.moduleEpoch != oldWidget.moduleEpoch ||
         widget.extensionCommands != oldWidget.extensionCommands) {
@@ -4468,6 +4487,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadAuditorOsv();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
               _loadWarehouseStock();
+            } else if (active == 'chief_accountant' && name == 'assets_stock') {
+              _loadAssetsStock();
             } else if (active == 'hr_payroll' && name == 'hr_orders') {
               _loadHrOrders();
             } else if (active == 'hr_payroll' && name == 'pii_cards') {
@@ -5977,6 +5998,29 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  void _loadAssetsStock({String? warehouseId}) {
+    if (active != 'chief_accountant' || _isProtectedViewClosed) return;
+    unawaited(
+      _assetsStockController.explainBalance(
+        widget.assetsStockSource,
+        orgId: widget.orgId ?? '',
+        directionId: widget.directionId,
+        warehouseId: warehouseId ?? widget.warehouseId,
+        permissionsVersion: _permissionsVersion,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _assetsStockView() => AssetsStockExplainView(
+    controller: _assetsStockController,
+    onExplain: () => _loadAssetsStock(),
+    onSelectWarehouse: (whId) => _loadAssetsStock(warehouseId: whId),
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
     section: section.isEmpty ? 'stock' : section,
@@ -6254,7 +6298,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ExcludeFocus(
           excluding: account,
           child: IndexedStack(
-            index: section == 'close' ? 1 : 0,
+            index: section == 'close'
+                ? 1
+                : section == 'assets_stock'
+                ? 2
+                : 0,
             children: [
               if (_effectiveOcrSource != null)
                 Column(
@@ -6315,7 +6363,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                             _lastDraftRole = 'chief_accountant';
                           }
                         },
-                        active: !account && section != 'close',
+                        active: !account && section != 'close' && section != 'assets_stock',
                       ),
                     ),
                   ],
@@ -6356,10 +6404,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                       _lastDraftRole = 'chief_accountant';
                     }
                   },
-                  active: !account && section != 'close',
+                  active: !account && section != 'close' && section != 'assets_stock',
                 ),
               if (section == 'close')
                 SingleChildScrollView(child: _monthCloseView(isWide: wrapOwnerScroll))
+              else
+                const SizedBox.shrink(),
+              if (section == 'assets_stock')
+                SingleChildScrollView(child: _assetsStockView())
               else
                 const SizedBox.shrink(),
             ],
@@ -6847,6 +6899,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           builder: (_, chiefCanBack, child) {
             final canHandleChiefBack = active == 'chief_accountant' &&
                 section != 'close' &&
+                section != 'assets_stock' &&
                 !_isProtectedViewClosed &&
                 (chiefCanBack || _chiefSession.historyBack.isNotEmpty || _chiefSession.inDetailView);
             final canHandleBack = menuOpen ||

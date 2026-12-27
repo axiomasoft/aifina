@@ -21,6 +21,8 @@ pub(crate) mod construction;
 pub(crate) mod edo;
 pub mod entitlements;
 pub(crate) mod holding;
+pub(crate) mod hr_pii;
+pub(crate) mod inventory;
 pub(crate) mod leases;
 pub(crate) mod licensing_seats;
 pub(crate) mod migration;

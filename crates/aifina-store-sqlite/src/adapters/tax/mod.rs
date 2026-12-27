@@ -92,10 +92,15 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     .or_else(|| {
         (matches!(
             key,
-            stock::BALANCE | super::stock_traceability::GET | aifina_config_trade::stocktake::GET
+            stock::BALANCE
+                | super::stock_views::BALANCES
+                | super::stock_views::LOT_MOVES
+                | super::stock_traceability::GET
+                | aifina_config_trade::stocktake::GET
         ))
         .then_some("inventory.stock.read")
     })
+    .or_else(|| (key == super::stock_views::ASSETS_EXPLAIN).then_some("assets.card.read"))
     .or_else(|| (key == seller_reports::GET).then_some("sellers.report.read"))
     .or_else(|| super::sibling::query_ability(key))
     .or_else(|| (key == bfo::VIEW).then_some("tax.calculation.run"))
@@ -160,7 +165,8 @@ pub fn command(
     let aggregate_id = item["aggregateId"]
         .as_str()
         .or_else(|| item["receiptId"].as_str())
-        .or_else(|| item["attemptId"].as_str());
+        .or_else(|| item["attemptId"].as_str())
+        .or_else(|| item["intentKey"].as_str());
     conn.execute(
         include_str!("../../../sql/queries/metadata/enqueue_effect.sql"),
         rusqlite::params![
@@ -184,6 +190,10 @@ pub fn query(
     filters: &Value,
     now: i64,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
+    if let Some(ability) = aifina_ports::ports::payroll::query_ability(key) {
+        authorize(ctx, Some(ability), true)?;
+        return super::payroll::reads::query(conn, ctx, key, filters, now);
+    }
     query_in_tx(
         &mut transaction::Transaction(conn),
         ctx,
@@ -220,6 +230,15 @@ pub async fn query_in_tx(
     }
     if key == stock::BALANCE {
         return stock::query(tx, ctx, filters).await;
+    }
+    if key == super::stock_views::BALANCES {
+        return super::stock_views::balances(tx, ctx, filters).await;
+    }
+    if key == super::stock_views::LOT_MOVES {
+        return super::stock_views::lot_moves(tx, ctx, filters).await;
+    }
+    if key == super::stock_views::ASSETS_EXPLAIN {
+        return super::stock_views::assets_explain(tx, ctx, filters).await;
     }
     if key == aifina_config_trade::stocktake::GET {
         return super::stock_reconciliation::query(tx, ctx, filters).await;
