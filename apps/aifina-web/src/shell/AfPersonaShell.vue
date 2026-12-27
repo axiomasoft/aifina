@@ -306,6 +306,13 @@ import {
   type PublishPlanInput,
 } from '../bank/budgetPlanFact';
 import {httpBudgetPlanFactTransport} from '../bank/budgetPlanFactHttp';
+import {AfBudgetWhatIfPanel} from '../bank/AfBudgetWhatIfPanel';
+import {
+  createBudgetWhatIfController,
+  createHttpBudgetWhatIfTransport,
+  type BudgetWhatIfTransportPort,
+  type WhatIfScope,
+} from '../bank/budgetWhatIf';
 import {AfOcrMatchPanel} from '../docs/AfOcrMatchPanel';
 import {
   createOcrMatchReviewController,
@@ -390,7 +397,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -2775,6 +2782,8 @@ function lockProtectedView(
     holdingCtrl.handleSessionExpired();
     deferralCtrl.setScope({...buildDeferralScope(),permissions:{...buildDeferralScope().permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:true});
     planFactCtrl.setScope({...buildPlanFactScope(),canRead:false,canPublish:false});
+    whatIfCtrl.setScope({...buildWhatIfScope(),canRead:false});
+    edoHistoryCtrl.switchScope({...buildEdoHistoryScope(),sessionExpired:true,canRead:false,canReply:false});
     ocrMatchCtrl.expireSession();
     ukepCtrl.expireSession();
     batchPostingCtrl.expireSession();
@@ -4134,12 +4143,32 @@ const planFactCtrl=createBudgetPlanFactController(
   buildPlanFactScope(),
   props.clock,
 );
+function buildWhatIfScope(overrideOrgId?:string):WhatIfScope {
+  const role=active.value?.role??'';
+  const hasWhatIf=Boolean(active.value?.navSections?.includes('what_if'));
+  const locked=protectedViewLocked.value || errorIsAuth.value || mismatch.value;
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    roleId:role,
+    canRead:hasWhatIf && !locked,
+    policyEpoch:parsePolicyEpochNum(),
+    clientVersion:props.budgetPlanFactClientVersion ?? '1.0',
+  };
+}
+const defaultWhatIfTransport=createHttpBudgetWhatIfTransport({
+  limitId:()=>props.budgetWhatIfLimitId || planFactCtrl.activeRevision.value?.articleId || '',
+});
+const whatIfCtrl=createBudgetWhatIfController(
+  props.budgetWhatIfTransport ?? defaultWhatIfTransport,
+  buildWhatIfScope(),
+);
 watch(
   ()=>[
     activeOrg.value,
     active.value?.role??'',
     activePermissionsVersion.value,
     Boolean(active.value?.navSections?.includes('bdds')),
+    Boolean(active.value?.navSections?.includes('what_if')),
     activePeriod.value,
     protectedViewLocked.value,
     errorIsAuth.value,
@@ -4148,6 +4177,7 @@ watch(
   ] as const,
   ()=>{
     planFactCtrl.setScope(buildPlanFactScope());
+    whatIfCtrl.setScope(buildWhatIfScope());
   },
 );
 const CLEAN_BROWSER_UKEP_DEVICE:UkepDevicePort={
@@ -6083,11 +6113,6 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       }
     }
   }
-  if(active.value?.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
-    section.value='what_if';
-    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
-    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
-  }
   if(active.value?.role==='owner'){
       const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
       if(scrollAndFocus(heading))return;
@@ -7344,6 +7369,8 @@ function reset(clearOrgState=false) {
     deferralCtrl.setScope({...buildDeferralScope(''),permissions:{...buildDeferralScope('').permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:false});
     deferralPanelOpen.value=false;
     planFactCtrl.setScope({...buildPlanFactScope(''),canRead:false,canPublish:false});
+    whatIfCtrl.setScope({...buildWhatIfScope(''),canRead:false});
+    edoHistoryCtrl.switchScope({...buildEdoHistoryScope(''),sessionExpired:true,canRead:false,canReply:false});
     ocrMatchCtrl.switchScope({...buildOcrMatchScope(''),canRead:false,canDraft:false,canResolvePair:false,canPost:false});
     ukepCtrl.switchScope({...buildUkepScope(''),canRead:false,canSign:false});
     batchPostingCtrl.switchScope({...buildBatchPostingScope(''),canRead:false,canPost:false});
@@ -7725,7 +7752,8 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     }
     if(d.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
       section.value='what_if';
-      planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+      planFactCtrl.setScope({...buildPlanFactScope(),canRead:true,canPublish:false});
+      whatIfCtrl.setScope(buildWhatIfScope());
       void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
     }
     if(d.navSections?.includes('primary_docs')){
@@ -7745,10 +7773,14 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       }
       const ehRoute=readEdoHistoryRoute(typeof window==='undefined'?'':window.location.search);
       edoHistoryCtrl.switchScope(buildEdoHistoryScope());
-      if(ehRoute.documentId||ehRoute.deliveryKey||ehRoute.focusKey){
+      if(ehRoute.documentId||ehRoute.deliveryKey||ehRoute.focusKey||(d.role==='primary_accountant'&&ehRoute.section==='edo')){
         section.value='edo';
         edoHistoryOpen.value=true;
-        void edoHistoryCtrl.restoreFromRoute(typeof window==='undefined'?'':window.location.search);
+        if(ehRoute.documentId||ehRoute.deliveryKey||ehRoute.focusKey){
+          void edoHistoryCtrl.restoreFromRoute(typeof window==='undefined'?'':window.location.search);
+        } else {
+          void edoHistoryCtrl.loadHistory();
+        }
       }
     }
     if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
@@ -8898,10 +8930,41 @@ function onPopState(event?:PopStateEvent){
       holdingCtrl.setScope({...buildHoldingScope(),canRead:true});
     }
   }
-  if(active.value?.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
-    section.value='what_if';
-    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
-    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+  if(active.value?.navSections?.includes('what_if')){
+    const currentSec=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('section'):null;
+    if(currentSec==='what_if'){
+      section.value='what_if';
+      planFactCtrl.setScope({...buildPlanFactScope(),canRead:true,canPublish:false});
+      whatIfCtrl.setScope(buildWhatIfScope());
+      void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+    } else if(section.value==='what_if'){
+      const pRoute=readPlanFactRoute();
+      if(active.value?.navSections?.includes('bdds') && (pRoute.period||pRoute.articleId||pRoute.revisionId||pRoute.attemptKey)){
+        section.value='bdds';
+        planFactCtrl.setScope(buildPlanFactScope());
+        void planFactCtrl.load(pRoute.period||undefined);
+      }
+    }
+  }
+  if(active.value?.navSections?.includes('edo')){
+    const ehRoute=readEdoHistoryRoute(typeof window==='undefined'?'':window.location.search);
+    if(ehRoute.documentId||ehRoute.deliveryKey||ehRoute.focusKey||(active.value?.role==='primary_accountant'&&ehRoute.section==='edo')){
+      section.value='edo';
+      edoHistoryOpen.value=true;
+      edoHistoryCtrl.switchScope(buildEdoHistoryScope());
+      if(ehRoute.documentId||ehRoute.deliveryKey||ehRoute.focusKey){
+        void edoHistoryCtrl.restoreFromRoute(typeof window==='undefined'?'':window.location.search);
+      } else {
+        void edoHistoryCtrl.loadHistory();
+      }
+    } else if(section.value==='edo' && active.value?.role==='primary_accountant'){
+      edoHistoryOpen.value=false;
+      if(active.value?.navSections?.includes('primary_docs')){
+        section.value='primary_docs';
+        ocrMatchCtrl.switchScope(buildOcrMatchScope());
+        void ocrMatchCtrl.restoreFromRoute();
+      }
+    }
   }
   if(active.value?.role==='owner'){
     const allowed=ownerAllowedKeys.value;
@@ -9058,11 +9121,6 @@ function navigate(name:string) {
       resetAdminStudioState(false);
     }
   }
-  if(active.value?.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
-    section.value='what_if';
-    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
-    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
-  }
   if(active.value?.role==='owner'){
     const resolved=resolveOwnerRoute(name);
     if(resolved.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
@@ -9080,6 +9138,34 @@ function navigate(name:string) {
   }
   section.value=name;
   if(!wide.value)menuOpen.value=false;
+  const curSec=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('section'):null;
+  const leavingWhatIf=name!=='what_if' && curSec==='what_if';
+  const leavingEdo=name!=='edo' && (Boolean(ukepCtrl.context.value)||edoHistoryOpen.value||curSec==='edo');
+  if(leavingEdo)edoHistoryOpen.value=false;
+  const pushCleanUrl=(mutate?:(u:URL)=>void)=>{
+    if(typeof window==='undefined')return;
+    const u=new URL(window.location.href);
+    if(leavingWhatIf && u.searchParams.get('section')==='what_if')u.searchParams.delete('section');
+    if(leavingEdo){
+      if(u.searchParams.get('section')==='edo')u.searchParams.delete('section');
+      u.searchParams.delete('edoDoc');
+      u.searchParams.delete('edoDelivery');
+      u.searchParams.delete('edoFocus');
+      u.searchParams.delete('ukepEnv');
+      u.searchParams.delete('ukepAttempt');
+      u.searchParams.delete('ukepFocus');
+    }
+    if(name!=='bdds' && name!=='what_if' && planFactCtrl.activeRevision.value){
+      u.searchParams.delete('pfPeriod');
+      u.searchParams.delete('pfArticle');
+      u.searchParams.delete('pfRev');
+      u.searchParams.delete('pfAttempt');
+    }
+    mutate?.(u);
+    const nextUrl=`${u.pathname}${u.search}${u.hash}`;
+    const curUrl=`${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if(nextUrl!==curUrl)window.history.pushState(window.history.state,'',nextUrl);
+  };
   if(active.value?.role==='org_admin'){
     writeOrgAdminRoute({section:name,pluginId:''},'push');
     if(name==='plugins'){
@@ -9200,7 +9286,8 @@ function navigate(name:string) {
   if(name==='consolidation' && active.value?.navSections?.includes('consolidation')){
     holdingCtrl.setScope(buildHoldingScope());
     if(activePeriod.value && !holdingCtrl.period.value)holdingCtrl.period.value=activePeriod.value;
-    writeBrowserHoldingRoute(holdingCtrl.snapshotRoute(),'push');
+    pushCleanUrl();
+    writeBrowserHoldingRoute(holdingCtrl.snapshotRoute(),'replace');
     void nextTick(()=>{
       const openBtn=document.querySelector<HTMLElement>('[data-af-holding-open]');
       openBtn?.focus();
@@ -9212,12 +9299,14 @@ function navigate(name:string) {
   }
   if(name==='bdds' && active.value?.navSections?.includes('bdds')){
     planFactCtrl.setScope(buildPlanFactScope());
-    writePlanFactRoute({period:planFactCtrl.activePeriod.value},'push');
+    pushCleanUrl();
+    writePlanFactRoute({period:planFactCtrl.activePeriod.value},'replace');
     void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
     return;
   }
   if(name==='what_if' && active.value?.navSections?.includes('what_if')){
-    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+    planFactCtrl.setScope({...buildPlanFactScope(),canRead:true,canPublish:false});
+    whatIfCtrl.setScope(buildWhatIfScope());
     if(typeof window!=='undefined'){
       const u=new URL(window.location.href);
       u.searchParams.set('section','what_if');
@@ -9226,10 +9315,8 @@ function navigate(name:string) {
     void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
     return;
   }
-  if(name!=='bdds' && name!=='what_if' && planFactCtrl.activeRevision.value){
-    writePlanFactRoute({period:'',articleId:'',revisionId:'',attemptKey:''},'replace');
-  }
   if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
+    if(leavingEdo || leavingWhatIf)pushCleanUrl();
     ocrMatchCtrl.switchScope(buildOcrMatchScope());
     void ocrMatchCtrl.restoreFromRoute();
     return;
@@ -9248,11 +9335,6 @@ function navigate(name:string) {
     ukepCtrl.switchScope(buildUkepScope());
     void ukepCtrl.restoreFromRoute();
     return;
-  }
-  if(name!=='edo' && (ukepCtrl.context.value||edoHistoryOpen.value)){
-    writeUkepSignRoute({envelopeId:'',attemptKey:'',focusKey:''},'replace');
-    edoHistoryOpen.value=false;
-    writeEdoHistoryRoute({documentId:'',deliveryKey:'',focusKey:''},'replace');
   }
   if(name!=='approvals' && batchPostingOpen.value){
     batchPostingOpen.value=false;
@@ -10216,21 +10298,18 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :show-publish-button="props.budgetPlanFactShowPublish!==false"
           :on-publish-draft="props.budgetPlanFactPublishDraft"
         />
-        <section v-else-if="page && whatIfActive" role="region" aria-label="Сценарии" data-af-what-if-section>
-          <h2>Сценарии</h2>
-          <p role="status" data-af-what-if-unconfigured>
-            Серверный расчёт варианта «Рассчитать вариант» (aifina.cfo.what_if / make_scenario)
-            не подключён в aifina-api. Доступно только чтение базового плана без записи в книгу, журнал и резервы.
-          </p>
-          <p v-if="!planFactCtrl.activeRevision.value" role="status" data-af-what-if-empty>
-            Выбрать базовый план
-          </p>
+        <template v-else-if="page && whatIfActive">
+          <AfBudgetWhatIfPanel
+            :plan-fact="planFactCtrl"
+            :what-if="whatIfCtrl"
+            :limit-id="props.budgetWhatIfLimitId || ''"
+          />
           <AfBudgetPlanFactPanel
             :controller="planFactCtrl"
-            :scope="{...buildPlanFactScope(),canPublish:false}"
+            :scope="{...buildPlanFactScope(),canRead:true,canPublish:false}"
             :show-publish-button="false"
           />
-        </section>
+        </template>
         <AfOcrMatchPanel
           v-else-if="page && ocrMatchActive"
           :controller="ocrMatchCtrl"

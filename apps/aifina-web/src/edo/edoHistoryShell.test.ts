@@ -365,7 +365,7 @@ describe('B64b AfPersonaShell integration (direct link, focus return, session ex
     ctrl.dispose();
   });
 
-  it('primary_accountant opens edo mailbox automatically with empty check-connection step and incoming review handoff without signing UI', async () => {
+  it('primary_accountant restores direct link ?section=edo, clears URL on incoming handoff, handles popstate back, drops stale org response, and enforces p8 revocation', async () => {
     const PRIMARY_DEST: Destination = {
       role: 'primary_accountant',
       title: 'Бухгалтер по первичке',
@@ -373,9 +373,29 @@ describe('B64b AfPersonaShell integration (direct link, focus return, session ex
       navSections: ['primary_docs', 'edo', 'bank_statements', 'parties', 'recon'],
       permissionsVersion: 'p7',
     };
-    const fetchImpl: typeof globalThis.fetch = async (url) => {
+    let currentOrg = ORG_A;
+    let currentPerm = 'p7';
+    let holdFirstOrgAResponse = false;
+    const delayedOrgA: { resolve: ((res: Response) => void) | null } = { resolve: null };
+    const requestedOrgs: string[] = [];
+
+    const fetchImpl: typeof globalThis.fetch = async (url, init) => {
       const target = String(url);
+      const reqOrg = new Headers(init?.headers).get('X-Aifina-Org-Id') ?? '';
       if (target.startsWith(EDO_HISTORY_PATH)) {
+        requestedOrgs.push(reqOrg);
+        if (holdFirstOrgAResponse && reqOrg === ORG_A) {
+          holdFirstOrgAResponse = false;
+          return new Promise<Response>((resolve) => {
+            delayedOrgA.resolve = resolve;
+          });
+        }
+        if (currentPerm === 'p8') {
+          return new Response(
+            JSON.stringify({ status: 403, code: 'aifina.authz.forbidden', detail: 'Access revoked' }),
+            { status: 403, headers: { 'content-type': 'application/problem+json' } },
+          );
+        }
         return new Response(
           JSON.stringify({
             data: {
@@ -400,22 +420,25 @@ describe('B64b AfPersonaShell integration (direct link, focus return, session ex
     };
     const api: PersonaTransport = {
       shell: async () => ({
-        active: PRIMARY_DEST,
-        destinations: [PRIMARY_DEST],
-        orgId: ORG_A,
-        orgTitle: 'Организация А',
+        active: { ...PRIMARY_DEST, permissionsVersion: currentPerm },
+        destinations: [{ ...PRIMARY_DEST, permissionsVersion: currentPerm }],
+        orgId: currentOrg,
+        orgTitle: currentOrg === ORG_A ? 'Организация А' : 'Организация Б',
         actorId: 'usr_prim',
         period: '2026-12',
         freshness: '2026-12-20T12:00:00Z',
-        permissionsVersion: 'p7',
+        permissionsVersion: currentPerm,
       }),
       activate: async () => {},
-      screen: async () => makePage(ORG_A),
+      screen: async () => makePage(currentOrg),
       search: async () => [],
       post: async () => {
         throw new Error('unexpected write post');
       },
     };
+
+    // 1. Direct link /?section=edo restores primary_accountant EDO mailbox immediately without signing UI.
+    window.history.replaceState(null, '', '/?section=edo');
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(AfPersonaShell, {
@@ -426,21 +449,88 @@ describe('B64b AfPersonaShell integration (direct link, focus return, session ex
     app.mount(host);
     try {
       await vi.waitFor(() => {
-        expect(host.querySelector('[data-af-section="edo"]')).not.toBeNull();
-      });
-      host.querySelector<HTMLButtonElement>('[data-af-section="edo"]')!.click();
-      await vi.waitFor(() => {
         expect(host.querySelector('[data-af-edo-history-panel]')).not.toBeNull();
         expect(host.querySelector('[data-af-edo-check-connection]')).not.toBeNull();
       });
       expect(host.querySelector('[data-af-ukep-panel]')).toBeNull();
       expect(host.querySelector('[data-af-edo-check-connection]')?.textContent).toContain('Проверить подключение');
+
+      // 2. Click «Разобрать входящий»: opens AfOcrMatchPanel AND clears stale ?section=edo from URL.
       const openMatch = host.querySelector<HTMLButtonElement>('[data-af-edo-open-match]');
       expect(openMatch?.textContent).toContain('Разобрать входящий');
       openMatch!.click();
       await vi.waitFor(() => {
         expect(host.querySelector('[data-af-ocr-panel]')).not.toBeNull();
       });
+      expect(window.location.search).not.toContain('section=edo');
+
+      // 3. Browser Back (popstate) returns to /?section=edo and reopens AfEdoHistoryPanel.
+      window.history.back();
+      await vi.waitFor(() => {
+        expect(window.location.search).toContain('section=edo');
+        expect(host.querySelector('[data-af-edo-history-panel]')).not.toBeNull();
+      });
+
+      // 4. Stale Org A response arriving after switching to Org B must NOT leak Org A recipient/data.
+      app.unmount();
+      host.innerHTML = '';
+      window.history.replaceState(null, '', '/?section=edo');
+      const reqsBeforeDelayed = requestedOrgs.length;
+      holdFirstOrgAResponse = true;
+      currentOrg = ORG_A;
+      const appDelayed = createApp(AfPersonaShell, {
+        api,
+        orgId: ORG_A,
+        edoHistoryTransport: httpEdoHistoryTransport({ fetchImpl }),
+      });
+      appDelayed.mount(host);
+      await vi.waitFor(() => {
+        expect(requestedOrgs.length).toBeGreaterThan(reqsBeforeDelayed);
+      });
+      appDelayed.unmount();
+      host.innerHTML = '';
+      currentOrg = ORG_B;
+      const appB = createApp(AfPersonaShell, {
+        api,
+        orgId: ORG_B,
+        edoHistoryTransport: httpEdoHistoryTransport({ fetchImpl }),
+      });
+      appB.mount(host);
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-edo-history-panel]')).not.toBeNull();
+      });
+      delayedOrgA.resolve?.(
+        new Response(JSON.stringify(makeWireHistory(ORG_A, true)), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await nextTick();
+      await nextTick();
+      expect(host.querySelector('[data-af-edo-recipient]')).toBeNull();
+      appB.unmount();
+
+      // 5. Revocation p8 denies access cleanly with zero leaked details.
+      host.innerHTML = '';
+      window.history.replaceState(null, '', '/?section=edo');
+      currentOrg = ORG_A;
+      currentPerm = 'p8';
+      const appRevoked = createApp(AfPersonaShell, {
+        api,
+        orgId: ORG_A,
+        edoHistoryTransport: httpEdoHistoryTransport({ fetchImpl }),
+      });
+      appRevoked.mount(host);
+      await vi.waitFor(() => {
+        expect(
+          host
+            .querySelector('[data-af-edo-history-panel]')
+            ?.getAttribute('data-af-edo-history-status'),
+        ).toBe('forbidden');
+      });
+      expect(host.querySelector('[data-af-edo-recipient]')).toBeNull();
+      expect(host.querySelector('[data-af-ukep-panel]')).toBeNull();
+      appRevoked.unmount();
     } finally {
       app.unmount();
       host.remove();

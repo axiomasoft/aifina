@@ -1639,3 +1639,267 @@ async fn treasury_budget_publish_history_plan_fact_and_recovery_http() -> Result
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn treasury_budget_what_if_z195_read_only_http() -> Result<(), Error> {
+    let f = setup_schema(true, true).await?;
+    let cfo = persona_session(&f, PersonaId::Cfo)?;
+    // PrimaryAccountant has treasury.calendar.read, but lacks report.mgmt.read -> must get 403.
+    let reader = persona_session(&f, PersonaId::PrimaryAccountant)?;
+    f.state.register_bearer_session("cfo", cfo);
+    f.state.register_bearer_session("reader", reader);
+
+    let dir = PrefixedUlid::generate("dir")?;
+    let art = PrefixedUlid::generate("art")?;
+    let lim = PrefixedUlid::generate("lim")?;
+    let rev_v1 = PrefixedUlid::generate("brv")?;
+    let op_v1 = PrefixedUlid::generate("bop")?;
+    let rev_v2 = PrefixedUlid::generate("brv")?;
+    let op_v2 = PrefixedUlid::generate("bop")?;
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(
+            false,
+        )?)?;
+        let org = f.org.as_str();
+        db.execute(
+            "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Main','main',TRUE,'/')",
+            [org, dir.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO ref_article(org_id,id,created_at,name,name_sort_key,is_active,parent_path,is_sensitive,article_kind,nu_deductible_mode) VALUES(?1,?2,1,'OpEx','opex',TRUE,'/',FALSE,'CF_OP','DEDUCTIBLE_100')",
+            [org, art.as_str()],
+        )?;
+        tx.commit()?;
+    }
+
+    // Publish December v1 = 10000000 minor units (Z195 baseline).
+    let dec_body = json!({
+        "id": lim,
+        "revisionId": rev_v1,
+        "operationId": op_v1,
+        "directionId": dir,
+        "articleId": art,
+        "periodMonth": "2026-12",
+        "periodStartDay": "2026-12-01",
+        "periodEndDay": "2026-12-31",
+        "limit": {"minor": "10000000", "currency": "RUB"},
+        "policy": "SIGNAL",
+        "executionLimit": {"minor": "10000000", "currency": "RUB"},
+        "executionPolicy": "BLOCKING_ESCALATE",
+        "basisRef": "Z195 December v1",
+        "expectedRevisionNo": Value::Null,
+        "attemptKey": "z195_dec_v1_0001",
+        "schemaVersion": 1
+    });
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&dec_body),
+        Some("z195-pub-dec-v1-0001"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw));
+
+    // Negative: role without report.mgmt.read (BankTreasuryOperator) -> 403.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/what-if?schemaVersion=1&periodMonth=2026-12&revisionNo=1&deltaMinor=2000000"),
+        "reader",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&raw));
+
+    // Negative: non-integer deltaMinor -> 422.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/what-if?schemaVersion=1&periodMonth=2026-12&revisionNo=1&deltaMinor=20000.5"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&raw));
+
+    // Negative: unpublished period / missing revision -> 404 or 422.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/what-if?schemaVersion=1&periodMonth=2027-01&revisionNo=1&deltaMinor=2000000"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert!(
+        status == 404 || status == 422,
+        "expected 404/422, got {status}: {}",
+        String::from_utf8_lossy(&raw)
+    );
+
+    // Z195 step 1: calculate variant over Dec v1 (+2000000 -> 12000000, effectsCount=0).
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/what-if?schemaVersion=1&periodMonth=2026-12&revisionNo=1&deltaMinor=2000000"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let wi1: Value = serde_json::from_slice(&raw)?;
+    let d1 = &wi1["data"];
+    assert_eq!(d1["mutated"], false);
+    assert_eq!(d1["effectsCount"], 0);
+    assert_eq!(d1["baseRevisionNo"], 1);
+    assert_eq!(d1["activeRevisionNo"], 1);
+    assert_eq!(d1["basePlan"], json!({"minor":"10000000","currency":"RUB"}));
+    assert_eq!(d1["delta"], json!({"minor":"2000000","currency":"RUB"}));
+    assert_eq!(
+        d1["variantPlan"],
+        json!({"minor":"12000000","currency":"RUB"})
+    );
+    assert_eq!(
+        d1["diffFromBase"],
+        json!({"minor":"2000000","currency":"RUB"})
+    );
+
+    // Verify DB unchanged after first what-if call.
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM trs_budget_revision WHERE org_id=?1 AND limit_id=?2",
+                [f.org.as_str(), lim.as_str()],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM trs_budget_operation_log WHERE org_id=?1 AND limit_id=?2",
+                [f.org.as_str(), lim.as_str()],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+    }
+
+    // Z195 step 2: publish January v2 = 12000000 (matches variant sum!).
+    let jan_body = json!({
+        "id": lim,
+        "revisionId": rev_v2,
+        "operationId": op_v2,
+        "directionId": dir,
+        "articleId": art,
+        "periodMonth": "2027-01",
+        "periodStartDay": "2027-01-01",
+        "periodEndDay": "2027-01-31",
+        "limit": {"minor": "12000000", "currency": "RUB"},
+        "policy": "SIGNAL",
+        "executionLimit": {"minor": "12000000", "currency": "RUB"},
+        "executionPolicy": "BLOCKING_ESCALATE",
+        "basisRef": "Z195 January v2",
+        "expectedRevisionNo": 1,
+        "attemptKey": "z195_jan_v2_0002",
+        "schemaVersion": 1
+    });
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&jan_body),
+        Some("z195-pub-jan-v2-0002"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw));
+
+    // Z195 step 3: reopen variant over Dec v1 -> base stays v1 (10000000), variant 12000000, diff +2000000, activeRevisionNo is 2, 0 new rows.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/what-if?schemaVersion=1&periodMonth=2026-12&revisionNo=1&deltaMinor=2000000"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let wi2: Value = serde_json::from_slice(&raw)?;
+    let d2 = &wi2["data"];
+    assert_eq!(d2["mutated"], false);
+    assert_eq!(d2["effectsCount"], 0);
+    assert_eq!(d2["baseRevisionNo"], 1);
+    assert_eq!(d2["activeRevisionNo"], 2);
+    assert_eq!(d2["basePlan"], json!({"minor":"10000000","currency":"RUB"}));
+    assert_eq!(
+        d2["variantPlan"],
+        json!({"minor":"12000000","currency":"RUB"})
+    );
+    assert_eq!(
+        d2["diffFromBase"],
+        json!({"minor":"2000000","currency":"RUB"})
+    );
+
+    // Final DB count check: still exactly 2 revisions and 2 operation log rows (Dec v1 + Jan v2), reserves 0.
+    let tx = f.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM trs_budget_revision WHERE org_id=?1 AND limit_id=?2",
+            [f.org.as_str(), lim.as_str()],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM trs_budget_operation_log WHERE org_id=?1 AND limit_id=?2",
+            [f.org.as_str(), lim.as_str()],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM trs_payment_request WHERE org_id=?1 AND limit_id=?2",
+            [f.org.as_str(), lim.as_str()],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT active_revision_no, request_reserved_minor, execution_reserved_minor, executed_minor FROM trs_budget_counter WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), lim.as_str()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        )?,
+        (2, 0, 0, 0)
+    );
+    assert_eq!(
+        d2["reservesSnapshot"]["requestReserved"],
+        json!({"minor":"0","currency":"RUB"})
+    );
+    assert_eq!(
+        d2["reservesSnapshot"]["executed"],
+        json!({"minor":"0","currency":"RUB"})
+    );
+    Ok(())
+}

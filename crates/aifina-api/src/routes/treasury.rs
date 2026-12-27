@@ -3,8 +3,10 @@ use super::personas::execute_query_view;
 use crate::{
     middleware::PipelineRequestContext,
     router::{ApiState, dispatch_idempotent_command},
+    wire::{ResponseMeta, SuccessEnvelope, jcs_json_response, jcs_problem_response},
 };
-use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
+use aifina_core::{CurrencyCode, Money, PaymentId, ProblemDetails, TenantCtx};
+use aifina_ports::QueryRequest;
 use aifina_treasury::adapters::sql::treasury_requests as treasury;
 use axum::{
     Router,
@@ -28,6 +30,8 @@ const LIMITS: &str = "/api/v1/treasury/bdds-limits";
 const LIMITS_PUBLISH: &str = "/api/v1/treasury/bdds-limits/publish";
 const LIMITS_HISTORY: &str = "/api/v1/treasury/bdds-limits/{limitId}/history";
 const LIMITS_PLAN_FACT: &str = "/api/v1/treasury/bdds-limits/{limitId}/plan-fact";
+const LIMITS_WHAT_IF: &str = "/api/v1/treasury/bdds-limits/{limitId}/what-if";
+const WHAT_IF_ABILITY: &str = "report.mgmt.read";
 const DEFERRALS: &str = "/api/v1/treasury/deferrals";
 const DEFERRAL_DECIDE: &str = "/api/v1/treasury/deferrals/decide";
 const DEFERRAL_LOOKUP: &str = "/api/v1/treasury/deferrals/{attemptKey}";
@@ -43,6 +47,7 @@ pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
             | "/api/v1/treasury/forecast/day-composition"
             | LIMITS_HISTORY
             | LIMITS_PLAN_FACT
+            | LIMITS_WHAT_IF
             | DEFERRAL_LOOKUP,
         ) => Some(treasury::READ),
         ("PUT", LIMITS) | ("POST", LIMITS_PUBLISH) => Some(treasury::MANAGE),
@@ -65,6 +70,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(LIMITS_PUBLISH, post(publish_limit))
         .route(LIMITS_HISTORY, get(limit_history))
         .route(LIMITS_PLAN_FACT, get(limit_plan_fact))
+        .route(LIMITS_WHAT_IF, get(limit_what_if))
         .route(DEFERRALS, post(request_deferral))
         .route(DEFERRAL_DECIDE, post(decide_deferral))
         .route(DEFERRAL_LOOKUP, get(lookup_deferral))
@@ -359,6 +365,219 @@ pub(crate) async fn limit_plan_fact(
     execute_query_view(s, c, treasury::PLAN_FACT, filters).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetWhatIfQuery {
+    #[serde(default)]
+    schema_version: Option<i64>,
+    period_month: String,
+    revision_no: i64,
+    delta_minor: String,
+}
+
+fn parse_strict_i64_minor(raw: &str) -> Result<i64, ProblemDetails> {
+    if raw.is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "deltaMinor must be a decimal integer string",
+        )
+        .with_status(422));
+    }
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "deltaMinor must be a decimal integer string",
+        )
+        .with_status(422));
+    }
+    raw.parse::<i64>().map_err(|_| {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "deltaMinor overflows i64 minor units",
+        )
+        .with_status(422)
+    })
+}
+
+/// Pure read-only budget scenario projection (`aifina.cfo.what_if` / `make_scenario`).
+/// Never writes to `trs_budget_revision`, ledger journal, or reserves.
+#[utoipa::path(
+    get,
+    path="/api/v1/treasury/bdds-limits/{limitId}/what-if",
+    tag="treasury",
+    params(
+        ("limitId"=String,Path),
+        ("periodMonth"=String,Query),
+        ("revisionNo"=i64,Query),
+        ("deltaMinor"=String,Query),
+        ("schemaVersion"=Option<i64>,Query),
+    ),
+    responses(
+        (status=200,description="Read-only variant calculation relative to the pinned base revision"),
+        (status=403,description="Missing treasury.calendar.read or report.mgmt.read"),
+        (status=422,description="Invalid deltaMinor or missing/inaccessible base revision"),
+    )
+)]
+pub(crate) async fn limit_what_if(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(limit_id): AxumPath<String>,
+    Query(q): Query<BudgetWhatIfQuery>,
+) -> Response {
+    let delta_minor = match parse_strict_i64_minor(&q.delta_minor) {
+        Ok(v) => v,
+        Err(prob) => {
+            return jcs_problem_response(
+                &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let mut filters = json!({
+        "limitId": limit_id,
+        "periodMonth": q.period_month,
+        "revisionNo": q.revision_no,
+    });
+    if let Some(v) = q.schema_version
+        && let Some(obj) = filters.as_object_mut()
+    {
+        obj.insert("schemaVersion".into(), json!(v));
+    }
+    let query = QueryRequest {
+        view_key: treasury::PLAN_FACT.to_owned(),
+        filters,
+        cursor: None,
+        limit: 1,
+    };
+    let page = match s.semantic_query.execute(&c.tenant_ctx, query).await {
+        Ok(p) => p,
+        Err(prob) => {
+            return jcs_problem_response(
+                &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let data = &page.data;
+    let plan_obj = &data["plan"];
+    let selected = &data["selectedRevision"];
+    if data["planStatus"] != "published" || plan_obj.is_null() || selected.is_null() {
+        let prob = ProblemDetails::from_code(
+            "aifina.budget.base_revision_missing",
+            "Selected base revision is not available for scenario projection",
+        )
+        .with_status(404);
+        return jcs_problem_response(
+            &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+        );
+    }
+    let base_minor_str = match plan_obj["minor"].as_str() {
+        Some(v) => v,
+        None => {
+            let prob = ProblemDetails::from_code(
+                "aifina.budget.base_revision_invalid",
+                "Base revision plan amount is missing minor units",
+            )
+            .with_status(500);
+            return jcs_problem_response(
+                &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let currency_str = match plan_obj["currency"].as_str() {
+        Some(v) => v,
+        None => {
+            let prob = ProblemDetails::from_code(
+                "aifina.budget.base_revision_invalid",
+                "Base revision plan currency is missing",
+            )
+            .with_status(500);
+            return jcs_problem_response(
+                &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let compute = || -> Result<(Money, Money, Money, Money), ProblemDetails> {
+        let base_minor = base_minor_str.parse::<i64>().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.budget.base_revision_invalid",
+                "Base revision plan minor units invalid",
+            )
+            .with_status(500)
+        })?;
+        let currency: CurrencyCode = currency_str.parse().map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.budget.base_revision_invalid",
+                "Base revision currency invalid",
+            )
+            .with_status(500)
+        })?;
+        let base = Money::new(base_minor, currency).map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.budget.base_revision_invalid",
+                "Base revision money invalid",
+            )
+            .with_status(500)
+        })?;
+        let delta = Money::new(delta_minor, currency).map_err(|_| {
+            ProblemDetails::from_code("aifina.validation.invalid_payload", "Invalid delta money")
+                .with_status(422)
+        })?;
+        let variant = base.checked_add(delta).map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "Variant calculation overflows minor units",
+            )
+            .with_status(422)
+        })?;
+        let diff = variant.checked_sub(base).map_err(|_| {
+            ProblemDetails::from_code(
+                "aifina.validation.invalid_payload",
+                "Variant diff overflows minor units",
+            )
+            .with_status(422)
+        })?;
+        Ok((base, delta, variant, diff))
+    };
+    let (base_plan, delta, variant_plan, diff_from_base) = match compute() {
+        Ok(v) => v,
+        Err(prob) => {
+            return jcs_problem_response(
+                &prob.with_correlation_id(c.tenant_ctx.correlation_id.to_string()),
+            );
+        }
+    };
+    let payload = json!({
+        "schemaVersion": 1,
+        "mode": "read_only_what_if",
+        "operation": "aifina.cfo.what_if/make_scenario",
+        "mutated": false,
+        "effectsCount": 0,
+        "limitId": data["limitId"],
+        "periodMonth": data["periodMonth"],
+        "baseRevisionId": selected["revisionId"],
+        "baseRevisionNo": selected["revisionNo"],
+        "activeRevisionId": data["activeRevisionId"],
+        "activeRevisionNo": data["activeRevisionNo"],
+        "currency": data["currency"],
+        "basePlan": base_plan,
+        "delta": delta,
+        "variantPlan": variant_plan,
+        "diffFromBase": diff_from_base,
+        "reservesSnapshot": data["reserves"],
+    });
+    let env = SuccessEnvelope {
+        data: payload,
+        meta: ResponseMeta {
+            request_id: c.tenant_ctx.correlation_id.to_string(),
+            cmd_receipt_id: None,
+            idempotency_replayed: false,
+            policy_epoch: c.tenant_ctx.policy_epoch,
+            next_cursor: None,
+        },
+    };
+    jcs_json_response(StatusCode::OK, &env, &[])
+}
+
 pub(crate) async fn request_deferral(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
@@ -436,6 +655,17 @@ pub(crate) async fn admit(
                 .evaluate_and_record_trace(ctx, ability, &Default::default(), now)?;
         if let Some(problem) = denial {
             return Err(problem);
+        }
+        if template == LIMITS_WHAT_IF {
+            let (_, mgmt_denial) = state.authz.evaluate_and_record_trace(
+                ctx,
+                WHAT_IF_ABILITY,
+                &Default::default(),
+                now,
+            )?;
+            if let Some(problem) = mgmt_denial {
+                return Err(problem);
+            }
         }
         if ability != treasury::READ {
             aifina_treasury::adapters::bank::full_scope(ctx)?;

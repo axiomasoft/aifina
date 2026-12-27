@@ -11,6 +11,7 @@ import {
   deriveDeterministicPrefixedUlid,
 } from './budgetPlanFactHttp';
 import { createBudgetPlanFactController } from './budgetPlanFact';
+import { createHttpBudgetWhatIfTransport } from './budgetWhatIf';
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
 import fixture from '../generated/schemas/dual_persona.json';
 
@@ -93,6 +94,52 @@ function startLoopbackPlanServer(opts: {
 
     if (req.method === 'GET' && url.pathname === BDDS_LIMITS_PATH) {
       sendJson(200, { data: [{ id: LIMIT_Q, currency: 'RUB' }] });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.endsWith('/what-if')) {
+      const periodMonth = url.searchParams.get('periodMonth') ?? '';
+      const revNo = Number(url.searchParams.get('revisionNo') ?? '');
+      const deltaStr = url.searchParams.get('deltaMinor') ?? '';
+      if (!/^-?\d+$/.test(deltaStr)) {
+        sendJson(422, { code: 'aifina.validation.invalid_payload', detail: 'deltaMinor must be an integer string' });
+        return;
+      }
+      const found = revisions.find(
+        (r) => r['orgId'] === orgHeader && r['periodMonth'] === periodMonth && Number(r['revisionNo']) === revNo,
+      );
+      if (!found) {
+        sendJson(404, { code: 'aifina.budget.base_revision_missing', detail: 'Base revision not found' });
+        return;
+      }
+      const baseMinor = BigInt((found['planLimit'] as MoneyDto).minor);
+      const deltaMinor = BigInt(deltaStr);
+      const variantMinor = baseMinor + deltaMinor;
+      const diffMinor = variantMinor - baseMinor;
+      const latest = revisions.filter((r) => r['orgId'] === orgHeader).reduce<Record<string, unknown> | null>(
+        (acc, r) => (!acc || Number(r['revisionNo']) > Number(acc['revisionNo']) ? r : acc),
+        null,
+      );
+      sendJson(200, {
+        data: {
+          schemaVersion: 1,
+          mode: 'read_only_what_if',
+          operation: 'aifina.cfo.what_if/make_scenario',
+          mutated: false,
+          effectsCount: 0,
+          limitId: LIMIT_Q,
+          periodMonth,
+          baseRevisionId: found['revisionId'],
+          baseRevisionNo: revNo,
+          activeRevisionId: latest ? latest['revisionId'] : null,
+          activeRevisionNo: latest ? Number(latest['revisionNo']) : null,
+          currency: 'RUB',
+          basePlan: rub(baseMinor.toString()),
+          delta: rub(deltaMinor.toString()),
+          variantPlan: rub(variantMinor.toString()),
+          diffFromBase: rub(diffMinor.toString()),
+        },
+      });
       return;
     }
 
@@ -550,25 +597,32 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
     expect(ctrl.focusReturnKey.value).toBe('');
   });
 
-  it('cfo what_if route shows read-only baseline plan, empty step, honest unconfigured calculation notice, and 0 writes', async () => {
+  it('cfo what_if route shows empty step when no base plan, runs Z195 read-only calculation, survives v2 publish, and fixes nav hijack', async () => {
     const srv = await startLoopbackPlanServer({ empty: true });
     cleanup.push(srv.close);
 
     const orgIdRef = { value: ORG_A };
+    const permRef = { value: 'p7' };
+    let whatIfCalls = 0;
+    let failNextWhatIf = false;
+    const delayedWhatIf: { resolve: ((r: Response) => void) | null } = { resolve: null };
+    let delayNextWhatIf = false;
+    const historyLoadPeriods: string[] = [];
+
     const cfoWhatIfDest: Destination = {
       ...CFO_DEST,
       navSections: ['treasury', 'bdds', 'consolidation', 'approvals', 'what_if'],
     };
     const api: PersonaTransport = {
       shell: async () => ({
-        active: cfoWhatIfDest,
-        destinations: [cfoWhatIfDest],
+        active: { ...cfoWhatIfDest, permissionsVersion: permRef.value },
+        destinations: [{ ...cfoWhatIfDest, permissionsVersion: permRef.value }],
         orgId: orgIdRef.value,
-        orgTitle: 'ООО А',
+        orgTitle: orgIdRef.value === ORG_A ? 'ООО А' : 'ООО Б',
         actorId: 'usr_cfo_a',
         period: '2026-12',
         freshness: '2026-12-21T10:00:00Z',
-        permissionsVersion: 'p7',
+        permissionsVersion: permRef.value,
       }),
       activate: async () => {},
       screen: async () => makeCfoPage(orgIdRef.value),
@@ -577,6 +631,27 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
         throw new Error('unexpected write post');
       },
     };
+    const countingFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/history')) {
+        historyLoadPeriods.push(url.searchParams.get('periodMonth') ?? '');
+      }
+      if (url.pathname.endsWith('/what-if')) {
+        whatIfCalls += 1;
+        if (failNextWhatIf) {
+          failNextWhatIf = false;
+          throw new Error('network aborted');
+        }
+        if (delayNextWhatIf) {
+          delayNextWhatIf = false;
+          return new Promise<Response>((resolve) => {
+            delayedWhatIf.resolve = resolve;
+          });
+        }
+      }
+      return nodeFetch(input, init);
+    };
+
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(AfPersonaShell, {
@@ -586,9 +661,29 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
         baseUrl: srv.baseUrl,
         limitId: () => LIMIT_Q,
         directionId: () => DIR_MAIN,
-        fetchFn: nodeFetch,
+        fetchFn: countingFetch,
+      }),
+      budgetWhatIfTransport: createHttpBudgetWhatIfTransport({
+        baseUrl: srv.baseUrl,
+        limitId: () => LIMIT_Q,
+        fetchFn: countingFetch,
       }),
       budgetPlanFactAllowedPeriods: ['2026-12', '2027-01'],
+      budgetPlanFactPublishDraft: () => ({
+        attemptKey: 'att_z195_jan_v2',
+        period: '2027-01',
+        limitId: LIMIT_Q,
+        directionId: DIR_MAIN,
+        articleId: ART_OPEX,
+        articleTitle: 'Статья Q',
+        expectedVersionNo: 1,
+        planAmount: rub('12000000'),
+        requestPolicy: 'SIGNAL',
+        executionPolicy: 'BLOCKING_ESCALATE',
+        basisSummary: 'Январь v2',
+        validFrom: '2027-01-01',
+        validTo: '2027-01-31',
+      }),
     });
     app.mount(host);
     cleanup.push(() => {
@@ -597,19 +692,148 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
     });
     await flush();
 
-    const nav = host.querySelector<HTMLButtonElement>('[data-af-section="what_if"]');
-    expect(nav).not.toBeNull();
-    expect(nav?.textContent).toContain('Сценарии');
-    nav!.click();
+    // 1. Empty state shows «Выбрать базовый план», zero writes.
+    const whatIfNav = host.querySelector<HTMLButtonElement>('[data-af-section="what_if"]');
+    expect(whatIfNav).not.toBeNull();
+    expect(whatIfNav?.textContent).toContain('Сценарии');
+    whatIfNav!.click();
     await flush();
 
     expect(window.location.search).toContain('section=what_if');
     expect(host.querySelector('[data-af-what-if-section]')).not.toBeNull();
     expect(host.querySelector('[data-af-what-if-empty]')?.textContent).toContain('Выбрать базовый план');
-    expect(host.querySelector('[data-af-what-if-unconfigured]')).not.toBeNull();
-    // Strictly read-only: publish button is NEVER shown inside what_if!
     expect(host.querySelector('[data-af-plan-publish-btn]')).toBeNull();
     expect(srv.publishBodies.length).toBe(0);
     expect(srv.revisions.length).toBe(0);
+
+    // 2. L29B-NAV-HIJACK: exit what_if -> bdds MUST clear ?section=what_if, keep canPublish, and NOT bounce back or trigger extra load.
+    const loadsBeforeExit = historyLoadPeriods.length;
+    const bddsNav = host.querySelector<HTMLButtonElement>('[data-af-section="bdds"]');
+    expect(bddsNav).not.toBeNull();
+    bddsNav!.click();
+    await flush();
+
+    expect(window.location.search).not.toContain('section=what_if');
+    expect(host.querySelector('[data-af-what-if-section]')).toBeNull();
+    expect(host.querySelector('[data-af-plan-fact-panel]')).not.toBeNull();
+    expect(host.querySelector('[data-af-plan-publish-btn]')).not.toBeNull(); // canPublish preserved in bdds!
+    // Exactly 1 load for entering bdds (no extra load hijacked by what_if).
+    expect(historyLoadPeriods.length).toBe(loadsBeforeExit + 1);
+
+    // 3. popstate back to ?section=what_if restores what_if cleanly.
+    window.history.back();
+    await flush();
+    expect(window.location.search).toContain('section=what_if');
+    expect(host.querySelector('[data-af-what-if-section]')).not.toBeNull();
+    expect(host.querySelector('[data-af-plan-publish-btn]')).toBeNull();
+
+    // 4. Exit what_if -> consolidation MUST clear ?section=what_if and stay in consolidation.
+    const consolNav = host.querySelector<HTMLButtonElement>('[data-af-section="consolidation"]');
+    expect(consolNav).not.toBeNull();
+    consolNav!.click();
+    await flush();
+    expect(window.location.search).not.toContain('section=what_if');
+    expect(host.querySelector('[data-af-what-if-section]')).toBeNull();
+
+    // 5. Z195: seed December v1 (10000000), calculate +2000000, simulate aborted response, publish January v2 (12000000), recalculate.
+    const decV1 = {
+      orgId: ORG_A,
+      revisionId: 'brv_01JDEC00000000000000000001',
+      revisionNo: 1,
+      periodMonth: '2026-12',
+      articleId: LIMIT_Q,
+      articleTitle: 'Статья Q',
+      planLimit: rub('10000000'),
+      confirmedFact: rub('0'),
+      reservedAmount: rub('0'),
+      policy: 'SIGNAL',
+      executionPolicy: 'BLOCKING_ESCALATE',
+      authorPrincipalId: 'usr_cfo_a',
+      basisRef: 'Утверждение декабря v1',
+      periodStartDay: '2026-12-01',
+      periodEndDay: '2026-12-31',
+      publishedAtMs: 1796115600000,
+      attemptKey: 'att_z195_dec_v1',
+      factBasis: [],
+    };
+    srv.revisions.push(decV1);
+    srv.byAttempt.set('att_z195_dec_v1', decV1);
+
+    whatIfNav!.click();
+    await flush();
+    expect(host.querySelector('[data-af-what-if-base-label]')?.textContent).toContain('2026-12 · v1');
+
+    // First attempt: aborted response shows error, no fake result, 0 mutations.
+    failNextWhatIf = true;
+    const calcBtn = host.querySelector<HTMLButtonElement>('[data-af-what-if-calculate]')!;
+    calcBtn.click();
+    await flush();
+    expect(host.querySelector('[data-af-what-if-error]')).not.toBeNull();
+    expect(host.querySelector('[data-af-what-if-result]')).toBeNull();
+    expect(srv.revisions.length).toBe(1);
+
+    // Publish January v2 = 12000000 (matches variant total!).
+    srv.revisions.unshift({
+      orgId: ORG_A,
+      revisionId: 'brv_01JJAN00000000000000000002',
+      revisionNo: 2,
+      periodMonth: '2027-01',
+      articleId: LIMIT_Q,
+      articleTitle: 'Статья Q',
+      planLimit: rub('12000000'),
+      confirmedFact: rub('0'),
+      reservedAmount: rub('0'),
+      policy: 'SIGNAL',
+      executionPolicy: 'BLOCKING_ESCALATE',
+      authorPrincipalId: 'usr_cfo_a',
+      basisRef: 'Январь v2',
+      periodStartDay: '2027-01-01',
+      periodEndDay: '2027-01-31',
+      publishedAtMs: 1798794000000,
+      attemptKey: 'att_z195_jan_v2',
+      factBasis: [],
+    });
+
+    // Recalculate over pinned December v1: variant 12000000, diff +2000000, activeRevisionNo 2, effects 0.
+    calcBtn.click();
+    await flush();
+    expect(whatIfCalls).toBe(2);
+    expect(host.querySelector('[data-af-what-if-variant-amount]')?.getAttribute('data-minor')).toBe('12000000');
+    expect(host.querySelector('[data-af-what-if-diff-amount]')?.getAttribute('data-minor')).toBe('2000000');
+    expect(host.querySelector('[data-af-what-if-base-version]')?.textContent).toContain('2026-12 · v1');
+    expect(host.querySelector('[data-af-what-if-active-version]')?.textContent).toContain('v2');
+    expect(host.querySelector('[data-af-what-if-effects]')?.textContent?.trim()).toBe('0');
+    expect(srv.publishBodies.length).toBe(0);
+    expect(srv.revisions.length).toBe(2);
+
+    // 6. Delayed response after reset closes comparison and must NOT leak back.
+    delayNextWhatIf = true;
+    calcBtn.click();
+    await flush();
+    host.querySelector<HTMLButtonElement>('[data-af-what-if-reset-base]')!.click();
+    await flush();
+    expect(host.querySelector('[data-af-what-if-empty]')?.textContent).toContain('Выбрать базовый план');
+    delayedWhatIf.resolve?.(new Response(JSON.stringify({
+      data: {
+        schemaVersion: 1,
+        mode: 'read_only_what_if',
+        operation: 'aifina.cfo.what_if/make_scenario',
+        mutated: false,
+        effectsCount: 0,
+        limitId: LIMIT_Q,
+        periodMonth: '2026-12',
+        baseRevisionId: decV1.revisionId,
+        baseRevisionNo: 1,
+        activeRevisionId: 'brv_01JJAN00000000000000000002',
+        activeRevisionNo: 2,
+        currency: 'RUB',
+        basePlan: rub('10000000'),
+        delta: rub('2000000'),
+        variantPlan: rub('12000000'),
+        diffFromBase: rub('2000000'),
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await flush();
+    expect(host.querySelector('[data-af-what-if-result]')).toBeNull();
   });
 });
