@@ -13,7 +13,7 @@ use aifina_bridges::sibling::uuid_v7;
 use aifina_core::{BusinessDate, CurrencyCode, PartyId, PrefixedUlid};
 use aifina_ports::QueryRequest;
 use axum::{
-    extract::{Extension, State},
+    extract::{Extension, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
@@ -94,11 +94,40 @@ fn parse_money(val: &Value, expected_ccy: &str) -> Result<i64, &'static str> {
         .ok_or("money minor must be an integer decimal string")
 }
 
+/// Read-only `GET` comparison handler matching accepted `C67c` consumer contract.
+pub(crate) async fn get_handler(
+    State(state): State<Arc<ApiState>>,
+    Extension(pctx): Extension<PipelineRequestContext>,
+    headers: HeaderMap,
+    query: Result<Query<ReconciliationCompareRequest>, QueryRejection>,
+) -> Response {
+    handle_compare(
+        state,
+        pctx,
+        headers,
+        query
+            .map(|Query(req)| req)
+            .map_err(|e| format!("invalid reconciliation query parameters: {e}")),
+    )
+    .await
+}
+
 /// Strictly read-only comparison handler returning discrepancy basis rows under `reconciliation.comparison.v1`.
 pub(crate) async fn handler(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
     headers: HeaderMap,
+) -> Response {
+    let parsed = serde_json::from_value::<ReconciliationCompareRequest>(pctx.parsed_body.clone())
+        .map_err(|e| format!("invalid reconciliation request: {e}"));
+    handle_compare(state, pctx, headers, parsed).await
+}
+
+async fn handle_compare(
+    state: Arc<ApiState>,
+    pctx: PipelineRequestContext,
+    headers: HeaderMap,
+    parsed_req: Result<ReconciliationCompareRequest, String>,
 ) -> Response {
     let ctx = require_ctx(&pctx);
     let epoch = ctx.policy_epoch.max(1);
@@ -160,13 +189,13 @@ pub(crate) async fn handler(
         );
     }
 
-    let req: ReconciliationCompareRequest = match serde_json::from_value(pctx.parsed_body.clone()) {
+    let req = match parsed_req {
         Ok(r) => r,
-        Err(e) => {
+        Err(msg) => {
             return recon_problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "aifina.reconciliation.period_invalid",
-                &format!("invalid reconciliation request: {e}"),
+                &msg,
                 &rights_version,
                 epoch,
                 false,
@@ -442,7 +471,15 @@ pub(crate) async fn handler(
 
     for row in raw_rows {
         let Some(row_ccy) = row.get("currency").and_then(Value::as_str) else {
-            continue;
+            return recon_problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "aifina.reconciliation.currency_mismatch",
+                "Строка сверки не содержит валюту; пропуск строки и вычитание запрещены.",
+                &rights_version,
+                epoch,
+                false,
+                "fix_currency_filter",
+            );
         };
         if row_ccy != ccy {
             return recon_problem(
@@ -555,9 +592,42 @@ pub(crate) async fn handler(
                 "reselect_period_from_start",
             );
         }
-        our_total = our_total.saturating_add(our_amt);
-        cp_total = cp_total.saturating_add(cp_amt);
-        diff_total = diff_total.saturating_add(discrepancy);
+        let Some(next_our) = our_total.checked_add(our_amt) else {
+            return recon_problem(
+                StatusCode::CONFLICT,
+                "aifina.reconciliation.snapshot_stale",
+                "our total arithmetic overflow",
+                &rights_version,
+                epoch,
+                false,
+                "reselect_period_from_start",
+            );
+        };
+        let Some(next_cp) = cp_total.checked_add(cp_amt) else {
+            return recon_problem(
+                StatusCode::CONFLICT,
+                "aifina.reconciliation.snapshot_stale",
+                "counterparty total arithmetic overflow",
+                &rights_version,
+                epoch,
+                false,
+                "reselect_period_from_start",
+            );
+        };
+        let Some(next_diff) = diff_total.checked_add(discrepancy) else {
+            return recon_problem(
+                StatusCode::CONFLICT,
+                "aifina.reconciliation.snapshot_stale",
+                "discrepancy total arithmetic overflow",
+                &rights_version,
+                epoch,
+                false,
+                "reselect_period_from_start",
+            );
+        };
+        our_total = next_our;
+        cp_total = next_cp;
+        diff_total = next_diff;
         if discrepancy != 0 {
             has_discrepancy = true;
         }

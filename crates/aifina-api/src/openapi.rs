@@ -427,6 +427,8 @@ fn openapi_ru_vat_view() {}
 pub struct RuVatOpenApi;
 
 mod security;
+#[cfg(test)]
+pub(crate) use security::apply_security;
 
 /// Canonical OpenAPI document with idempotency metadata and a JCS schema digest.
 #[must_use]

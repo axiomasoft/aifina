@@ -57,7 +57,10 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
             COUNTERPARTY_BALANCE_PATH,
             post(counterparty_balance::handler),
         )
-        .route(RECONCILIATION_COMPARE_PATH, post(reconciliation::handler))
+        .route(
+            RECONCILIATION_COMPARE_PATH,
+            get(reconciliation::get_handler).post(reconciliation::handler),
+        )
         .route(CONNECTION_STATUS_PATH, get(connection_status::handler))
 }
 

@@ -240,18 +240,28 @@ pub(crate) async fn handler(
             false,
         );
     }
+    // Fail closed when no bound party_id is provided so we never run an unscoped org-wide
+    // fin.open_items scan or aggregate unrelated counterparties (C66A-B1).
+    let Some(party_id) = party_id else {
+        return problem_response(
+            StatusCode::CONFLICT,
+            "aifina.federated.pair_link_missing",
+            "counterparty pair link is missing or ambiguous; a bound party_id is required before reading balances",
+            &perm_version,
+            &return_target,
+            false,
+        );
+    };
     let can_read_basis = check_ability(&state, ctx, REQUIRED_BASIS_ABILITY).unwrap_or(false);
     let include_basis = req.include_basis.unwrap_or(true) && can_read_basis;
 
     let mut filters = json!({
         "bookCode": "RSBU",
+        "partyId": party_id.as_str(),
         "status": "OPEN",
         "pageSize": DEFAULT_PAGE_SIZE,
     });
     if let Some(obj) = filters.as_object_mut() {
-        if let Some(p) = &party_id {
-            obj.insert("partyId".to_owned(), json!(p.as_str()));
-        }
         if let Some(c) = &contract_id {
             obj.insert("contractId".to_owned(), json!(c.as_str()));
         }
@@ -324,10 +334,20 @@ pub(crate) async fn handler(
             false,
         ),
         Value::Object(obj) => {
+            let ref_matches = obj
+                .get("counterpartyCompanyRef")
+                .and_then(Value::as_str)
+                .is_none_or(|r| r == req.counterparty_company_ref);
+            let party_matches = obj
+                .get("partyId")
+                .and_then(Value::as_str)
+                .is_none_or(|p| p == party_id.as_str());
             let linked = obj
                 .get("pairLinked")
                 .and_then(Value::as_bool)
-                .unwrap_or(true);
+                .unwrap_or(false)
+                && ref_matches
+                && party_matches;
             let rows = obj
                 .get("items")
                 .or_else(|| obj.get("rows"))
@@ -372,21 +392,20 @@ pub(crate) async fn handler(
     let mut overall_partial = truncated || meta_partial || !can_read_basis;
 
     for row in rows {
-        // Anti-oracle: never leak foreign org rows.
-        if let Some(row_org) = row.get("orgId").and_then(Value::as_str)
-            && row_org != ctx.org_id.as_str()
-        {
+        // Anti-oracle: never leak foreign org rows or rows lacking a matching orgId/partyId.
+        if row.get("orgId").and_then(Value::as_str) != Some(ctx.org_id.as_str()) {
             continue;
         }
-        if let Some(want_party) = &party_id
-            && let Some(row_party) = row.get("partyId").and_then(Value::as_str)
-            && row_party != want_party.as_str()
+        if row.get("partyId").and_then(Value::as_str) != Some(party_id.as_str()) {
+            continue;
+        }
+        if let Some(row_company_ref) = row.get("counterpartyCompanyRef").and_then(Value::as_str)
+            && row_company_ref != req.counterparty_company_ref
         {
             continue;
         }
         if let Some(want_contract) = &contract_id
-            && let Some(row_contract) = row.get("contractId").and_then(Value::as_str)
-            && row_contract != want_contract.as_str()
+            && row.get("contractId").and_then(Value::as_str) != Some(want_contract.as_str())
         {
             continue;
         }

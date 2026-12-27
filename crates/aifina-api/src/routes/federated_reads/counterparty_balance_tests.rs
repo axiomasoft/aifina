@@ -179,6 +179,7 @@ async fn z306_hides_unauthorized_basis_marks_partial_and_rejects_missing_link() 
     let app = build_router(state);
     let req = json!({
         "counterparty_company_ref": COMPANY_REF,
+        "party_id": PARTY_A,
         "as_of_date": "2026-12-16",
     });
 
@@ -244,6 +245,7 @@ async fn z311_timeout_forbidden_role_org_mismatch_and_wire_bypass_denied() -> Te
     let app = build_router(state);
     let req = json!({
         "counterparty_company_ref": COMPANY_REF,
+        "party_id": PARTY_A,
         "as_of_date": "2026-12-16",
     });
 
@@ -346,6 +348,7 @@ async fn z311_missing_basis_ability_marks_partial_and_midflight_epoch_bump_close
     let app = build_router(state);
     let req = json!({
         "counterparty_company_ref": COMPANY_REF,
+        "party_id": PARTY_A,
         "as_of_date": "2026-12-16",
     });
     let tok = crate::routes::federated_reads::test_support::TOK_CUSTOM;
@@ -412,6 +415,7 @@ async fn z311_sibling_token_auth_admitted_on_read_only_federated_post() -> TestR
         &sib_ok,
         &json!({
             "counterparty_company_ref": COMPANY_REF,
+            "party_id": PARTY_A,
             "as_of_date": "2026-12-16",
         }),
     )
@@ -419,6 +423,179 @@ async fn z311_sibling_token_auth_admitted_on_read_only_federated_post() -> TestR
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["schema_version"], "2.0");
     assert_eq!(body["effectsCreated"], 0);
+    assert_eq!(cmds.count(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn c66a_b1_requires_bound_party_and_isolates_two_counterparties_in_same_org() -> TestResult {
+    const PARTY_B: &str = "pty_01J00000000000000000000002";
+    const OTHER_COMPANY_REF: &str = "01940000-0000-7000-8000-0000000000c2";
+
+    let cmds = Arc::new(CountingCommandBus::new());
+    let query_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let qc = query_calls.clone();
+    let m = mode.clone();
+    let query: Arc<dyn SemanticQuery> = Arc::new(StubQuery::new(Box::new(move |_ctx, req| {
+        qc.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(req.view_key, OPEN_ITEMS_VIEW);
+        assert_eq!(req.filters["partyId"], PARTY_A);
+        match m.load(Ordering::SeqCst) {
+            // Mode 0: Value::Array containing BOTH PARTY_A and PARTY_B in ORG_A, plus a row lacking partyId.
+            0 => {
+                let mut party_b_row = open_item(
+                    ORG_A,
+                    "oit_01J00000000000000000000077",
+                    DOC_B,
+                    "RUB",
+                    "2026-12-16",
+                    "900000",
+                    "900000",
+                );
+                party_b_row["partyId"] = json!(PARTY_B);
+                let mut missing_party_row = open_item(
+                    ORG_A,
+                    "oit_01J00000000000000000000078",
+                    DOC_B,
+                    "RUB",
+                    "2026-12-16",
+                    "800000",
+                    "800000",
+                );
+                missing_party_row
+                    .as_object_mut()
+                    .expect("obj")
+                    .remove("partyId");
+                let mut missing_org_row = open_item(
+                    ORG_A,
+                    "oit_01J00000000000000000000079",
+                    DOC_B,
+                    "RUB",
+                    "2026-12-16",
+                    "700000",
+                    "700000",
+                );
+                missing_org_row
+                    .as_object_mut()
+                    .expect("obj")
+                    .remove("orgId");
+                Ok(QueryPage {
+                    data: Value::Array(vec![
+                        open_item(
+                            ORG_A,
+                            "oit_01J00000000000000000000001",
+                            DOC_A,
+                            "RUB",
+                            "2026-12-10",
+                            "300000",
+                            "300000",
+                        ),
+                        party_b_row,
+                        missing_party_row,
+                        missing_org_row,
+                    ]),
+                    next_cursor: None,
+                })
+            }
+            // Mode 1: Value::Object omitting pairLinked -> must fail closed (409).
+            1 => Ok(QueryPage {
+                data: json!({ "items": [] }),
+                next_cursor: None,
+            }),
+            // Mode 2: Value::Object with mismatched counterpartyCompanyRef -> must fail closed (409).
+            _ => Ok(QueryPage {
+                data: json!({
+                    "pairLinked": true,
+                    "counterpartyCompanyRef": OTHER_COMPANY_REF,
+                    "items": [],
+                }),
+                next_cursor: None,
+            }),
+        }
+    })));
+    let state = make_state(query, cmds.clone(), 7, None)?;
+    let app = build_router(state);
+
+    // 1) Exact ProxymaSiblingGateway payload (no party_id): unauthorized role still gets 403 (no oracle).
+    let unbound_req = json!({
+        "counterparty_company_ref": COMPANY_REF,
+        "as_of_date": "2026-12-16",
+    });
+    let (su, bu) = post_json(
+        &app,
+        PATH,
+        "Authorization",
+        &format!("Bearer {TOK_OWNER}"),
+        &unbound_req,
+    )
+    .await?;
+    assert_eq!(su, 403, "{bu}");
+    assert_eq!(query_calls.load(Ordering::SeqCst), 0);
+
+    // 2) Authorized role with no party_id -> 409 pair_link_missing without scanning fin.open_items.
+    let (s0, b0) = post_json(
+        &app,
+        PATH,
+        "Authorization",
+        &format!("Bearer {TOK_FULL}"),
+        &unbound_req,
+    )
+    .await?;
+    assert_eq!(s0, 409, "{b0}");
+    assert_eq!(b0["code"], "aifina.federated.pair_link_missing");
+    assert_eq!(b0["effectsCreated"], 0);
+    assert_eq!(b0["returnTarget"], format!("sales.company:{COMPANY_REF}"));
+    assert_eq!(query_calls.load(Ordering::SeqCst), 0);
+
+    // 3) Bound party_id isolates PARTY_A from PARTY_B and rows missing partyId/orgId in same ORG_A.
+    let bound_req = json!({
+        "counterparty_company_ref": COMPANY_REF,
+        "party_id": PARTY_A,
+        "as_of_date": "2026-12-16",
+    });
+    let (s1, b1) = post_json(
+        &app,
+        PATH,
+        "Authorization",
+        &format!("Bearer {TOK_FULL}"),
+        &bound_req,
+    )
+    .await?;
+    assert_eq!(s1, 200, "{b1}");
+    let rub = &b1["data"]["currencyBalances"][0];
+    assert_eq!(
+        rub["totalOpen"],
+        json!({"minor": "300000", "currency": "RUB"})
+    );
+    assert_eq!(rub["items"].as_array().expect("items").len(), 1);
+    assert_eq!(query_calls.load(Ordering::SeqCst), 1);
+
+    // 4) Object response omitting pairLinked -> 409 pair_link_missing.
+    mode.store(1, Ordering::SeqCst);
+    let (s2, b2) = post_json(
+        &app,
+        PATH,
+        "Authorization",
+        &format!("Bearer {TOK_FULL}"),
+        &bound_req,
+    )
+    .await?;
+    assert_eq!(s2, 409, "{b2}");
+    assert_eq!(b2["code"], "aifina.federated.pair_link_missing");
+
+    // 5) Object response with mismatched counterpartyCompanyRef -> 409 pair_link_missing.
+    mode.store(2, Ordering::SeqCst);
+    let (s3, b3) = post_json(
+        &app,
+        PATH,
+        "Authorization",
+        &format!("Bearer {TOK_FULL}"),
+        &bound_req,
+    )
+    .await?;
+    assert_eq!(s3, 409, "{b3}");
+    assert_eq!(b3["code"], "aifina.federated.pair_link_missing");
     assert_eq!(cmds.count(), 0);
     Ok(())
 }
