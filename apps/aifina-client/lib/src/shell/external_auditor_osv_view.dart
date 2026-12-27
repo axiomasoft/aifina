@@ -396,6 +396,7 @@ final class ExternalAuditorOsvView extends StatelessWidget {
     required this.onOpenOsvSection,
     this.section = 'trial_balance',
     this.defaultPeriod = '2026-12',
+    this.primaryDocsView,
   });
 
   final ExternalAuditorOsvController controller;
@@ -408,9 +409,16 @@ final class ExternalAuditorOsvView extends StatelessWidget {
   final VoidCallback onOpenOsvSection;
   final String section;
   final String defaultPeriod;
+  final Widget? primaryDocsView;
 
   @override
   Widget build(BuildContext context) {
+    if (section == 'primary_docs' && primaryDocsView != null) {
+      return KeyedSubtree(
+        key: const ValueKey('auditor_section_primary_docs'),
+        child: primaryDocsView!,
+      );
+    }
     if (section != 'trial_balance') {
       final label = switch (section) {
         'primary_docs' => 'Документы задания (только чтение)',

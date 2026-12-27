@@ -54,6 +54,7 @@ import '../workbench/detail_split_doc_workbench.dart';
 import '../workbench/queue_helpers.dart';
 import '../transport/aifina_transport.dart';
 import 'extension_command_registry.dart';
+import 'external_auditor_docs_view.dart';
 import 'external_auditor_osv_view.dart';
 import 'global_palette_search.dart';
 import 'instance_admin_licensing_view.dart';
@@ -573,6 +574,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.instanceLicensingSource,
     this.instanceSystemSource,
     this.auditorOsvSource,
+    this.auditorDocsSource,
     this.warehouseStockSource,
     this.assetsStockSource,
     this.hrOrdersSource,
@@ -689,6 +691,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final InstanceAdminLicensingDataSource? instanceLicensingSource;
   final InstanceAdminSystemDataSource? instanceSystemSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
+  final ExternalAuditorDocsDataSource? auditorDocsSource;
   final WarehouseStockDataSource? warehouseStockSource;
   final AssetsStockExplainDataSource? assetsStockSource;
   final HrOrdersDataSource? hrOrdersSource;
@@ -818,6 +821,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final FocusNode _instanceLicensingActionFocus = FocusNode(debugLabel: 'instance_licensing_action');
   final FocusNode _instanceSystemActionFocus = FocusNode(debugLabel: 'instance_system_action');
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _auditorDocRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
   final FocusNode _hrNewOrderFocus = FocusNode(debugLabel: 'hr_new_order');
@@ -899,6 +903,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final InstanceAdminSystemController _instanceSystemController =
       InstanceAdminSystemController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
+  final ExternalAuditorDocsController _auditorDocsController = ExternalAuditorDocsController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
   final HrOrdersController _hrOrdersController = HrOrdersController();
@@ -1729,6 +1734,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _auditorOsvRowFocusNodes.clear();
+    for (final node in _auditorDocRowFocusNodes.values) {
+      node.dispose();
+    }
+    _auditorDocRowFocusNodes.clear();
     for (final node in _warehouseStockRowFocusNodes.values) {
       node.dispose();
     }
@@ -2738,6 +2747,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
     );
     _auditorOsvController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+      expiresAtUtcMs: null,
+    );
+    _auditorDocsController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       period: '',
       permissionsVersion: '',
@@ -5707,6 +5722,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadInstanceSystem();
             } else if (active == 'external_auditor' && name == 'trial_balance') {
               _loadAuditorOsv();
+            } else if (active == 'external_auditor' && name == 'primary_docs') {
+              _loadAuditorDocs();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
               _loadWarehouseStock();
             } else if (active == 'chief_accountant' && name == 'assets_stock') {
@@ -9125,6 +9142,75 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onSelectMovementsPeriod: () => _loadWarehouseStock(),
   );
 
+  FocusNode _auditorDocRowFocus(String key) =>
+      _auditorDocRowFocusNodes.putIfAbsent(
+        key,
+        () => FocusNode(debugLabel: 'auditor_doc_$key'),
+      );
+
+  void _loadAuditorDocs({bool loadMore = false}) {
+    if (active != 'external_auditor' || _isProtectedViewClosed) return;
+    final p = period.isNotEmpty ? period : '2026-12';
+    unawaited(
+      _auditorDocsController.load(
+        widget.auditorDocsSource,
+        orgId: widget.orgId ?? '',
+        period: p,
+        permissionsVersion: _permissionsVersion,
+        nowUtcMs: _serverNowUtcMs(),
+        clockNowUtcMs: _serverNowUtcMs,
+        expiresAtUtcMs: _assignmentExpiresAtUtcMs,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _auditorDocsView(int nowMs) {
+    _auditorDocsController.enforceExpiry(nowMs);
+    return ExternalAuditorDocsView(
+      controller: _auditorDocsController,
+      nowUtcMs: nowMs,
+      rowFocusFor: _auditorDocRowFocus,
+      onReload: () => _loadAuditorDocs(),
+      onLoadMore: () => _loadAuditorDocs(loadMore: true),
+      onInspect: (item) {
+        final rowNode = _auditorDocRowFocusNodes[item.docId];
+        unawaited(
+          _auditorDocsController
+              .inspect(
+                widget.auditorDocsSource,
+                orgId: widget.orgId ?? '',
+                docId: item.docId,
+                version: item.version,
+                permissionsVersion: _permissionsVersion,
+                nowUtcMs: _serverNowUtcMs(),
+                clockNowUtcMs: _serverNowUtcMs,
+                expiresAtUtcMs: _assignmentExpiresAtUtcMs,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              )
+              .then((_) {
+                if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+              }),
+        );
+      },
+      onRequestAttachment: () => setState(() => _auditorDocsController.requestClosedAttachment()),
+      onCheckBoundaries: () => _loadAuditorDocs(),
+      onOpenOsvSection: () {
+        setState(() {
+          section = 'trial_balance';
+          chat?.epoch++;
+        });
+        _loadAuditorOsv();
+      },
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    );
+  }
+
   Widget _auditorView() {
     final nowMs = _serverNowUtcMs();
     _auditorOsvController.enforceExpiry(nowMs);
@@ -9133,6 +9219,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       nowUtcMs: nowMs,
       section: section.isEmpty ? 'trial_balance' : section,
       defaultPeriod: period.isNotEmpty ? period : '2026-12',
+      primaryDocsView: _auditorDocsView(nowMs),
       rowFocusFor: _auditorOsvRowFocus,
       onGenerate: (p) => _loadAuditorOsv(targetPeriod: p),
       onLoadMore: () => _loadAuditorOsv(loadMore: true),
