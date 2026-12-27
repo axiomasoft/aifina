@@ -484,6 +484,7 @@ final class InstanceAdminPluginsView extends StatelessWidget {
     required this.onOpenPluginsSection,
     this.section = 'system',
     this.rolesView,
+    this.licensingView,
   });
 
   final InstanceAdminPluginsController controller;
@@ -497,6 +498,7 @@ final class InstanceAdminPluginsView extends StatelessWidget {
   final VoidCallback onOpenPluginsSection;
   final String section;
   final Widget? rolesView;
+  final Widget? licensingView;
 
   @override
   Widget build(BuildContext context) {
@@ -538,6 +540,9 @@ final class InstanceAdminPluginsView extends StatelessWidget {
       );
     }
     if (section == 'licensing') {
+      if (licensingView != null) {
+        return licensingView!;
+      }
       return const AfCard(
         key: ValueKey('instance_admin_licensing_view'),
         child: Column(

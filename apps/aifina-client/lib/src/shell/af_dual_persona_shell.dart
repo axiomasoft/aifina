@@ -56,6 +56,7 @@ import '../transport/aifina_transport.dart';
 import 'extension_command_registry.dart';
 import 'external_auditor_osv_view.dart';
 import 'global_palette_search.dart';
+import 'instance_admin_licensing_view.dart';
 import 'instance_admin_plugins_view.dart';
 import 'instance_admin_roles_view.dart';
 import 'org_admin_plugins_view.dart';
@@ -568,6 +569,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.instanceId,
     this.instancePluginsSource,
     this.instanceRolesSource,
+    this.instanceLicensingSource,
     this.auditorOsvSource,
     this.warehouseStockSource,
     this.assetsStockSource,
@@ -682,6 +684,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final InstanceAdminRolesDataSource? instanceRolesSource;
+  final InstanceAdminLicensingDataSource? instanceLicensingSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
   final AssetsStockExplainDataSource? assetsStockSource;
@@ -809,6 +812,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final FocusNode _orgSettingsLoadMoreFocus = FocusNode(debugLabel: 'org_settings_load_more');
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _instanceRoleRowFocusNodes = <String, FocusNode>{};
+  final FocusNode _instanceLicensingActionFocus = FocusNode(debugLabel: 'instance_licensing_action');
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
@@ -886,6 +890,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final InstanceAdminPluginsController _instancePluginsController =
       InstanceAdminPluginsController();
   final InstanceAdminRolesController _instanceRolesController = InstanceAdminRolesController();
+  final InstanceAdminLicensingController _instanceLicensingController =
+      InstanceAdminLicensingController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
@@ -1711,6 +1717,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _instanceRoleRowFocusNodes.clear();
+    _instanceLicensingActionFocus.dispose();
     for (final node in _auditorOsvRowFocusNodes.values) {
       node.dispose();
     }
@@ -1868,7 +1875,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _daySnapshotMismatch = false,
       _daySnapshotMissing = false,
       _dayMissingInSnapshot = false,
+      _dayIncomplete = false,
       _dayAuthDenied = false;
+  String? _treasuryCalendarAutoLoadKey;
   List<String> rail = [], help = [];
   List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
   OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
@@ -2713,6 +2722,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       instanceId: widget.instanceId ?? '',
       permissionsVersion: '',
     );
+    _instanceLicensingController.clearOnContextChange(
+      instanceId: widget.instanceId ?? '',
+      permissionsVersion: '',
+    );
     _auditorOsvController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       period: '',
@@ -2876,7 +2889,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _daySnapshotMismatch = false;
     _daySnapshotMissing = false;
     _dayMissingInSnapshot = false;
+    _dayIncomplete = false;
     _dayAuthDenied = false;
+    _treasuryCalendarAutoLoadKey = null;
     _dayError = '';
     _dayErrorSupportRef = '';
   }
@@ -4655,6 +4670,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _daySnapshotMismatch = false;
       _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
+      _dayIncomplete = false;
       _dayAuthDenied = false;
       _daySnapshot = null;
       _dayReconciliationBasis = null;
@@ -5656,6 +5672,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadInstancePlugins();
             } else if (active == 'instance_admin' && name == 'roles') {
               _loadInstanceRoles();
+            } else if (active == 'instance_admin' && name == 'licensing') {
+              _loadInstanceLicensing();
             } else if (active == 'external_auditor' && name == 'trial_balance') {
               _loadAuditorOsv();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
@@ -7161,8 +7179,199 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  bool _isTreasuryCalendarSection(String sec) =>
+      (active == 'cfo' && sec == 'treasury') ||
+      (active == 'bank_treasury_operator' && sec == 'calendar');
+
+  bool _isExplicitlyIncompleteForecast(PersonaJson raw) {
+    final data = raw['data'] is PersonaJson ? raw['data'] as PersonaJson : raw;
+    if (data['incomplete'] == true ||
+        data['isIncomplete'] == true ||
+        data['truncated'] == true ||
+        data['hasMore'] == true ||
+        data['partial'] == true) {
+      return true;
+    }
+    return data['complete'] == false ||
+        data['isComplete'] == false ||
+        data['snapshotComplete'] == false;
+  }
+
+  void _scheduleTreasuryCalendarAutoLoad() {
+    if (!_isTreasuryCalendarSection(section) || _isProtectedViewClosed) return;
+    final screen = pages[active]?['screen'] as PersonaJson?;
+    final embeddedForecast = screen?['forecast'] as PersonaJson?;
+    final hasSource = widget.api is ForecastSnapshotApi || embeddedForecast != null;
+    if (!hasSource) return;
+    final org = widget.orgId ?? '';
+    final loadKey = '$org|$active|$_permissionsVersion|$section|$_snapshotId|$_asOfDay|$_currency';
+    if (_treasuryCalendarAutoLoadKey == loadKey) return;
+    _treasuryCalendarAutoLoadKey = loadKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_treasuryCalendarAutoLoadKey != loadKey) return;
+      if (!_isTreasuryCalendarSection(section) || _isProtectedViewClosed) return;
+      unawaited(_loadTreasuryCalendarDay());
+    });
+  }
+
+  Future<void> _loadTreasuryCalendarDay({bool forceReload = false}) async {
+    if (!_isTreasuryCalendarSection(section) || _isProtectedViewClosed) return;
+    final api = widget.api;
+    final screen = pages[active]?['screen'] as PersonaJson?;
+    final embeddedForecast = screen?['forecast'] as PersonaJson?;
+    final forecastApi = api is ForecastSnapshotApi ? api as ForecastSnapshotApi : null;
+    if (forecastApi == null && embeddedForecast == null) {
+      return;
+    }
+    final queryAsOf = _asOfDay.isNotEmpty ? _asOfDay : selectedDay;
+    if (forecastApi != null && queryAsOf.isEmpty && embeddedForecast == null) {
+      return;
+    }
+    final queryCurrency = _currency.isNotEmpty ? _currency : 'RUB';
+    final contextEpoch = _contextEpoch;
+    final reqEpoch = ++_dayRequestEpoch;
+    final reqOrg = widget.orgId ?? '';
+    final reqRole = active;
+    final reqPerm = _permissionsVersion;
+    final pinnedSnapId = _snapshotId;
+    if (forceReload) {
+      _treasuryCalendarAutoLoadKey =
+          '$reqOrg|$reqRole|$reqPerm|$section|$pinnedSnapId|$_asOfDay|$_currency';
+    }
+    setState(() {
+      _dayLoading = true;
+      _daySnapshot = null;
+      _dayReconciliationBasis = null;
+      _dayError = '';
+      _dayErrorSupportRef = '';
+      _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
+      _dayMissingInSnapshot = false;
+      _dayIncomplete = false;
+      _dayAuthDenied = false;
+    });
+    try {
+      final raw = forecastApi != null && queryAsOf.isNotEmpty
+          ? await forecastApi.loadForecastSnapshot(
+              asOfDay: queryAsOf,
+              currency: queryCurrency,
+              horizonDays: _horizonDays,
+              expectedSnapshotId: pinnedSnapId.isNotEmpty ? pinnedSnapId : null,
+            )
+          : embeddedForecast!;
+      if (!mounted ||
+          contextEpoch != _contextEpoch ||
+          reqEpoch != _dayRequestEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole) {
+        return;
+      }
+      if (_isExplicitlyIncompleteForecast(raw)) {
+        setState(() {
+          _daySnapshot = null;
+          _dayReconciliationBasis = null;
+          _dayIncomplete = true;
+          _daySnapshotMismatch = false;
+          _daySnapshotMissing = false;
+          _dayAuthDenied = false;
+          _dayError = 'Неполная версия снимка — вывод о достаточности остатка недоступен.';
+        });
+        return;
+      }
+      final snap = OwnerCashDaySnapshot.fromForecastJson(raw);
+      final expectedSnapId = pinnedSnapId.isNotEmpty ? pinnedSnapId : snap.id;
+      final mismatch = snap.validateMatches(
+        expectedOrgId: reqOrg,
+        expectedSnapshotId: expectedSnapId,
+        expectedAsOfDay: queryAsOf,
+        expectedCurrency: _currency,
+        expectedPermissionsVersion: reqPerm,
+        expectedHorizonDays: _horizonDays,
+      );
+      if (mismatch != null) {
+        setState(() {
+          _daySnapshot = null;
+          _dayReconciliationBasis = null;
+          _daySnapshotMismatch = true;
+          _daySnapshotMissing = false;
+          _dayIncomplete = false;
+          _dayError = mismatch;
+        });
+        return;
+      }
+      final basis = OwnerBankReconciliationBasis.fromForecastJson(
+        raw,
+        expectedCurrency: snap.currency,
+        expectedSnapshotId: snap.id,
+      );
+      setState(() {
+        _daySnapshot = snap;
+        _dayReconciliationBasis = basis;
+        _dayLastConfirmedVersion = snap.id;
+        _snapshotId = snap.id;
+        if (_asOfDay.isEmpty) _asOfDay = snap.asOfDay;
+        if (_currency.isEmpty) _currency = snap.currency;
+        if (selectedDay.isEmpty && snap.firstGapP50Day.isNotEmpty) {
+          selectedDay = snap.firstGapP50Day;
+        }
+        _treasuryCalendarAutoLoadKey =
+            '$reqOrg|$reqRole|$reqPerm|$section|${snap.id}|$_asOfDay|$_currency';
+        _daySnapshotMismatch = false;
+        _daySnapshotMissing = false;
+        _dayMissingInSnapshot = false;
+        _dayIncomplete = false;
+        _dayAuthDenied = false;
+        _dayError = '';
+        _dayErrorSupportRef = '';
+      });
+    } catch (e) {
+      if (!mounted ||
+          contextEpoch != _contextEpoch ||
+          reqEpoch != _dayRequestEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != reqRole) {
+        return;
+      }
+      final authDenied = _isAuthFailure(e);
+      final snapshotMissing = !authDenied &&
+          e is ProblemDetails &&
+          (e.status == 404 || e.code == 'aifina.treasury.forecast_missing');
+      final basisMismatch = !authDenied &&
+          !snapshotMissing &&
+          e is FormatException &&
+          e.message.startsWith('aifina.treasury.reconciliation_snapshot_mismatch');
+      setState(() {
+        _daySnapshot = null;
+        _dayReconciliationBasis = null;
+        _dayAuthDenied = authDenied;
+        _daySnapshotMissing = snapshotMissing;
+        _daySnapshotMismatch = basisMismatch;
+        _dayMissingInSnapshot = false;
+        _dayIncomplete = false;
+        _dayError = snapshotMissing
+            ? 'Снимок ${pinnedSnapId.isNotEmpty ? pinnedSnapId : 'прогноза'} недоступен (${_message(e)}). '
+                'Раскрытие остановлено до полного обновления.'
+            : (basisMismatch
+                ? 'Несогласованная версия сверки банка (${e.message}). Раскрытие остановлено до полного обновления.'
+                : (e is FormatException ? e.message : _message(e)));
+        _dayErrorSupportRef = _safeSupportRef(e);
+      });
+    } finally {
+      if (mounted &&
+          contextEpoch == _contextEpoch &&
+          reqEpoch == _dayRequestEpoch &&
+          (widget.orgId ?? '') == reqOrg &&
+          active == reqRole) {
+        setState(() => _dayLoading = false);
+      }
+    }
+  }
+
   Widget _treasuryCalendarDayView({required bool isCfo}) {
     final snap = _daySnapshot;
+    _scheduleTreasuryCalendarAutoLoad();
+    final needsShellReload = _protectedViewLocked || _dayAuthDenied || _daySnapshotMismatch;
     return TreasuryCalendarDayView(
       screenId: isCfo ? kCfoTreasuryScreenId : kBankCalendarScreenId,
       heading: isCfo ? 'Казначейство' : 'Календарь',
@@ -7173,14 +7382,34 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           : 'treasury.calendar.read',
       selectedDay: selectedDay,
       snapshot: snap,
-      incompleteSnapshot: false,
-      accessDenied: _protectedViewLocked,
-      onReload: _refreshAllOwner,
-      onOpenDay: (_) {
-        if (snap != null && selectedDay.isEmpty && snap.firstGapP50Day.isNotEmpty) {
-          setState(() => selectedDay = snap.firstGapP50Day);
+      incompleteSnapshot: _dayIncomplete || _daySnapshotMismatch || _daySnapshotMissing,
+      accessDenied: _protectedViewLocked || _dayAuthDenied,
+      loading: _dayLoading,
+      errorMessage: _dayError,
+      onReload: () {
+        if (needsShellReload) {
+          _refreshAllOwner();
+        } else {
+          unawaited(_loadTreasuryCalendarDay(forceReload: true));
         }
       },
+      onEmptyAction: () {
+        if (needsShellReload) {
+          _refreshAllOwner();
+        } else {
+          unawaited(_loadTreasuryCalendarDay(forceReload: true));
+        }
+      },
+      onOpenDay: (_) {
+        if (snap != null) {
+          if (selectedDay.isEmpty && snap.firstGapP50Day.isNotEmpty) {
+            setState(() => selectedDay = snap.firstGapP50Day);
+          }
+        } else {
+          unawaited(_loadTreasuryCalendarDay(forceReload: true));
+        }
+      },
+      onSelectFlow: isCfo && _effectiveDeferralTransport != null ? _openDeferralForFlow : null,
       deferralSlot: isCfo ? _buildDeferralSlot() : null,
     );
   }
@@ -8951,11 +9180,59 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
   );
 
+  InstanceAdminLicensingDataSource? _effectiveInstanceLicensingSource() {
+    if (widget.instanceLicensingSource != null) return widget.instanceLicensingSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      return HttpInstanceAdminLicensingDataSource(api);
+    }
+    return null;
+  }
+
+  void _loadInstanceLicensing({bool loadMore = false}) {
+    if (active != 'instance_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _instanceLicensingController
+          .load(
+            _effectiveInstanceLicensingSource(),
+            instanceId: widget.instanceId ?? '',
+            permissionsVersion: _permissionsVersion,
+            loadMore: loadMore,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          )
+          .then((_) {
+            if (mounted &&
+                (_instanceLicensingController.status == InstanceLicensingStatus.error ||
+                    _instanceLicensingController.status == InstanceLicensingStatus.forbidden ||
+                    _instanceLicensingController.status == InstanceLicensingStatus.unknownOutcome)) {
+              _restoreFocusNode(_instanceLicensingActionFocus, fallback: contentFocus);
+            }
+          }),
+    );
+  }
+
+  Widget _instanceAdminLicensingView() => InstanceAdminLicensingView(
+    controller: _instanceLicensingController,
+    instanceId: widget.instanceId ?? '',
+    actionFocusNode: _instanceLicensingActionFocus,
+    onReload: () => _loadInstanceLicensing(),
+    onLoadMore: () => _loadInstanceLicensing(loadMore: true),
+    onShowSeats: () {
+      setState(() => _instanceLicensingController.showSeats());
+      _restoreFocusNode(_instanceLicensingActionFocus, fallback: contentFocus);
+    },
+    onCheckLicense: () => _loadInstanceLicensing(),
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _instanceAdminView() => InstanceAdminPluginsView(
     controller: _instancePluginsController,
     instanceId: widget.instanceId ?? '',
     section: section.isEmpty ? 'system' : section,
     rolesView: _instanceAdminRolesView(),
+    licensingView: _instanceAdminLicensingView(),
     rowFocusFor: _instancePluginRowFocus,
     onReload: () => _loadInstancePlugins(),
     onLoadMore: () => _loadInstancePlugins(loadMore: true),

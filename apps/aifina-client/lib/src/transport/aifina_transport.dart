@@ -2101,8 +2101,11 @@ final class HttpWsTransport
         detail: 'HTTP ${res.statusCode}: response body was not valid JSON',
       );
     }
-    final Map<String, Object?> map =
-        decoded is Map<String, Object?> ? decoded : <String, Object?>{};
+    final Map<String, Object?> map = decoded is Map<String, Object?>
+        ? decoded
+        : decoded is List<Object?>
+        ? <String, Object?>{'items': decoded}
+        : <String, Object?>{};
     return _checked(res.statusCode, map);
   }
 
