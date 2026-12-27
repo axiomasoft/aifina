@@ -55,7 +55,9 @@ import 'extension_command_registry.dart';
 import 'external_auditor_osv_view.dart';
 import 'global_palette_search.dart';
 import 'instance_admin_plugins_view.dart';
+import 'instance_admin_roles_view.dart';
 import 'org_admin_plugins_view.dart';
+import 'org_admin_settings_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
 import 'assets_stock_explain_view.dart';
@@ -537,8 +539,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.linuxBwrapSandboxAvailable = false,
     this.orgPluginsSource,
     this.orgStudioSource,
+    this.orgSettingsSource,
     this.instanceId,
     this.instancePluginsSource,
+    this.instanceRolesSource,
     this.auditorOsvSource,
     this.warehouseStockSource,
     this.assetsStockSource,
@@ -628,8 +632,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool linuxBwrapSandboxAvailable;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
+  final OrgAdminSettingsDataSource? orgSettingsSource;
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
+  final InstanceAdminRolesDataSource? instanceRolesSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
   final AssetsStockExplainDataSource? assetsStockSource;
@@ -732,7 +738,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _paletteRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgPluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _orgStudioRowFocusNodes = <String, FocusNode>{};
+  final FocusNode _orgSettingsActionFocus = FocusNode(debugLabel: 'org_settings_action');
+  final FocusNode _orgSettingsLoadMoreFocus = FocusNode(debugLabel: 'org_settings_load_more');
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _instanceRoleRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
@@ -760,8 +769,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
+  final OrgAdminSettingsController _orgSettingsController = OrgAdminSettingsController();
   final InstanceAdminPluginsController _instancePluginsController =
       InstanceAdminPluginsController();
+  final InstanceAdminRolesController _instanceRolesController = InstanceAdminRolesController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
@@ -1434,10 +1445,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _orgStudioRowFocusNodes.clear();
+    _orgSettingsActionFocus.dispose();
+    _orgSettingsLoadMoreFocus.dispose();
+    _orgSettingsController.dispose();
     for (final node in _instancePluginRowFocusNodes.values) {
       node.dispose();
     }
     _instancePluginRowFocusNodes.clear();
+    for (final node in _instanceRoleRowFocusNodes.values) {
+      node.dispose();
+    }
+    _instanceRoleRowFocusNodes.clear();
     for (final node in _auditorOsvRowFocusNodes.values) {
       node.dispose();
     }
@@ -2386,9 +2404,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
+    _orgSettingsController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
     _instancePluginsController.clearOnContextChange(
       instanceId: widget.instanceId ?? '',
       orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
+    _instanceRolesController.clearOnContextChange(
+      instanceId: widget.instanceId ?? '',
       permissionsVersion: '',
     );
     _auditorOsvController.clearOnContextChange(
@@ -5132,8 +5158,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadOrgPlugins();
             } else if (active == 'org_admin' && name == 'studio') {
               _loadOrgStudio();
+            } else if (active == 'org_admin' && name == 'org_settings') {
+              _loadOrgSettings();
             } else if (active == 'instance_admin' && name == 'plugins') {
               _loadInstancePlugins();
+            } else if (active == 'instance_admin' && name == 'roles') {
+              _loadInstanceRoles();
             } else if (active == 'external_auditor' && name == 'trial_balance') {
               _loadAuditorOsv();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
@@ -5711,6 +5741,46 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
     );
   }
+
+  void _loadOrgSettings({bool loadMore = false}) {
+    if (active != 'org_admin' || _isProtectedViewClosed) return;
+    final focusTarget = loadMore ? _orgSettingsLoadMoreFocus : _orgSettingsActionFocus;
+    unawaited(
+      _orgSettingsController
+          .load(
+            widget.orgSettingsSource,
+            orgId: widget.orgId ?? '',
+            permissionsVersion: _permissionsVersion,
+            loadMore: loadMore,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          )
+          .then((_) {
+            if (mounted &&
+                (_orgSettingsController.status == OrgSettingsStatus.error ||
+                    _orgSettingsController.status == OrgSettingsStatus.forbidden)) {
+              _restoreFocusNode(focusTarget, fallback: contentFocus);
+            }
+          }),
+    );
+  }
+
+  Widget _orgAdminSettingsView() => OrgAdminSettingsView(
+    controller: _orgSettingsController,
+    actionFocusNode: _orgSettingsActionFocus,
+    loadMoreFocusNode: _orgSettingsLoadMoreFocus,
+    onReload: () => _loadOrgSettings(),
+    onLoadMore: () => _loadOrgSettings(loadMore: true),
+    onStartEdit: () => setState(() => _orgSettingsController.startCompare()),
+    onCancelCompareAndReload: () {
+      setState(() => _orgSettingsController.cancelCompare());
+      _loadOrgSettings();
+      _restoreFocusNode(_orgSettingsActionFocus, fallback: contentFocus);
+    },
+    onProposedNameChanged: (val) => setState(() => _orgSettingsController.updateProposedName(val)),
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
 
   Widget _orgAdminStudioView() => OrgAdminStudioView(
     controller: _orgStudioController,
@@ -7701,10 +7771,74 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  FocusNode _instanceRoleRowFocus(String key) =>
+      _instanceRoleRowFocusNodes.putIfAbsent(
+        key,
+        () => FocusNode(debugLabel: 'instance_role_$key'),
+      );
+
+  InstanceAdminRolesDataSource? _effectiveInstanceRolesSource() {
+    if (widget.instanceRolesSource != null) return widget.instanceRolesSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      return HttpInstanceAdminRolesDataSource(api);
+    }
+    return null;
+  }
+
+  void _loadInstanceRoles({bool loadMore = false}) {
+    if (active != 'instance_admin' || _isProtectedViewClosed) return;
+    unawaited(
+      _instanceRolesController
+          .load(
+            _effectiveInstanceRolesSource(),
+            instanceId: widget.instanceId ?? '',
+            permissionsVersion: _permissionsVersion,
+            loadMore: loadMore,
+            nowSecs: _serverNowUtcMs() ~/ 1000,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          )
+          .then((_) {
+            if (mounted &&
+                (_instanceRolesController.status == InstanceRolesStatus.error ||
+                    _instanceRolesController.status == InstanceRolesStatus.forbidden ||
+                    _instanceRolesController.status == InstanceRolesStatus.expired)) {
+              _restoreFocusNode(contentFocus);
+            }
+          }),
+    );
+  }
+
+  Widget _instanceAdminRolesView() => InstanceAdminRolesView(
+    controller: _instanceRolesController,
+    instanceId: widget.instanceId ?? '',
+    rowFocusFor: _instanceRoleRowFocus,
+    onReload: () => _loadInstanceRoles(),
+    onLoadMore: () => _loadInstanceRoles(loadMore: true),
+    onCheckScope: (item) {
+      final rowNode = _instanceRoleRowFocusNodes[item.id];
+      setState(() {
+        _instanceRolesController.checkScope(item, nowSecs: _serverNowUtcMs() ~/ 1000);
+      });
+      _restoreFocusNode(rowNode, fallback: contentFocus);
+    },
+    onCheckOwner: () => _loadInstanceRoles(),
+    onSelectInstance: () {
+      setState(() {
+        _clearContext(preserveReceipt: _lastAction != null);
+        _showAllowedWorkspaces = true;
+      });
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   Widget _instanceAdminView() => InstanceAdminPluginsView(
     controller: _instancePluginsController,
     instanceId: widget.instanceId ?? '',
     section: section.isEmpty ? 'system' : section,
+    rolesView: _instanceAdminRolesView(),
     rowFocusFor: _instancePluginRowFocus,
     onReload: () => _loadInstancePlugins(),
     onLoadMore: () => _loadInstancePlugins(loadMore: true),
@@ -7742,6 +7876,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     controller: _orgPluginsController,
     section: section.isEmpty ? 'roles' : section,
     studioView: _orgAdminStudioView(),
+    settingsView: _orgAdminSettingsView(),
     rowFocusFor: _orgPluginRowFocus,
     onReload: () => _loadOrgPlugins(),
     onLoadMore: () => _loadOrgPlugins(loadMore: true),

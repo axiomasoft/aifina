@@ -483,6 +483,7 @@ final class InstanceAdminPluginsView extends StatelessWidget {
     required this.onOpenHelp,
     required this.onOpenPluginsSection,
     this.section = 'system',
+    this.rolesView,
   });
 
   final InstanceAdminPluginsController controller;
@@ -495,6 +496,7 @@ final class InstanceAdminPluginsView extends StatelessWidget {
   final VoidCallback onOpenHelp;
   final VoidCallback onOpenPluginsSection;
   final String section;
+  final Widget? rolesView;
 
   @override
   Widget build(BuildContext context) {
@@ -520,6 +522,9 @@ final class InstanceAdminPluginsView extends StatelessWidget {
       );
     }
     if (section == 'roles') {
+      if (rolesView != null) {
+        return rolesView!;
+      }
       return const AfCard(
         key: ValueKey('instance_admin_roles_view'),
         child: Column(
