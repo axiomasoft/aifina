@@ -46,7 +46,11 @@ pub(crate) enum DisputeStatus {
 
 /// Explicit operator decision recorded without mutating the bank fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(
+    tag = "kind",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum DisputeDecision {
     LeavePending,
     LinkExisting {

@@ -432,6 +432,9 @@ where
                 | aifina_treasury::adapters::bank::acquiring::RECONCILE
                 | aifina_treasury::adapters::bank::statement::IMPORT
                 | aifina_treasury::adapters::bank::statement::CATEGORIZE
+                | aifina_treasury::adapters::bank::statement::ARTICLE_REVISE
+                | aifina_treasury::adapters::bank::statement::DISPUTE_OPEN
+                | aifina_treasury::adapters::bank::statement::DISPUTE_DECIDE
                 | aifina_treasury::statement_import::STAGE_FILE_COMMAND
                 | aifina_treasury::statement_import::ACCEPT_COMMAND
         ) {
@@ -439,6 +442,7 @@ where
             .data
             .get("closeRunId")
             .or_else(|| receipt.data.get("aggregateId"))
+            .or_else(|| receipt.data.get("disputeId"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .or(object_id);

@@ -242,6 +242,9 @@ pub async fn enqueue(
             return statement::accept::accept_command(db, ctx, raw).await;
         }
         statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
+        statement::article::REVISE_COMMAND => {
+            return statement::article::revise_command(db, ctx, raw, now).await;
+        }
         statement::SYNC => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]

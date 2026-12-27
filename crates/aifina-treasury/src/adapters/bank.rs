@@ -29,6 +29,8 @@ pub mod statement {
     pub const SYNC: &str = "bank.connections.sync";
     /// Create an accounting draft for a settled transaction.
     pub const CATEGORIZE: &str = "bank.transactions.categorize";
+    /// Append a human-authored article revision without creating a draft.
+    pub const ARTICLE_REVISE: &str = "bank.transactions.article.revise";
     /// Scoped statement transaction projection.
     pub const TRANSACTIONS: &str = "bank.transactions";
     /// Scoped movement history with append-only source provenance.
@@ -70,6 +72,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         statement::POSTING_BATCH_POST => Some("doc.primary.post"),
         acquiring::RECONCILE
         | statement::CATEGORIZE
+        | statement::ARTICLE_REVISE
         | statement::DISPUTE_DECIDE
         | statement::POSTING_QUEUE_ENQUEUE
         | RESOLVE_INCIDENT => Some("bank.statement.post"),

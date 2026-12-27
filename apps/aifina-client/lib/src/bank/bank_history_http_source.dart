@@ -1,12 +1,13 @@
 /// Live HTTP adapters for B35a/B35b/B35e backed by `aifina-api`:
-/// - `GET  /api/v1/bank/transactions` (with live B30 `draftLink`)
+/// - `GET  /api/v1/bank/transactions` (with live B30 `draftLink` and persisted `articleRevisions`)
 /// - `GET  /api/v1/bank/statements/movements` (append-only source lineage)
-/// - `POST /api/v1/bank/transactions/{txId}/categorize` (B30 draft & article revision)
+/// - `POST /api/v1/bank/transactions/{txId}/article` (append-only human article revision)
+/// - `POST /api/v1/bank/transactions/{txId}/categorize` (B30 accounting draft)
 /// - `GET  /api/v1/bank/statements/disputes/{disputeId}`
 /// - `POST /api/v1/bank/statements/disputes/{disputeId}/decide`
 /// - `GET  /api/v1/treasury/calendar`
 /// - `POST /api/v1/metadata/commands/treasury.payment_request.settle`
-/// - `GET  /api/v1/actions/{attemptKey}/result` (B38 recovery)
+/// - `GET  /api/v1/actions/{attemptKey}/result` (B38 `financial-action-result.v1`)
 ///
 /// Zero `double`/`num` for money, zero fake/simulated fallback responses.
 library;
@@ -62,20 +63,15 @@ BankHistoryMovement _parseTransactionRow(
   final extId = (entry['externalEntryId'] ?? row['externalEntryId'] ?? '').toString();
   final txId = (row['id'] ?? '').toString();
   final isCredit = (entry['isCredit'] ?? row['isCredit']) == true;
-  final rev = draftLink?.revision ?? 1;
-  final revs = draftLink?.accountCode != null && draftLink!.accountCode!.isNotEmpty
-      ? <BankArticleRevision>[
-          BankArticleRevision(
-            version: rev,
-            articleCode: draftLink.accountCode!,
-            articleLabel: draftLink.accountCode!,
-            authorId: 'core',
-            roleId: '',
-            recordedAt: bookingDate,
-            reason: 'B30 draftLink',
-          ),
-        ]
+  final rawArticleRevs = row['articleRevisions'];
+  final revs = rawArticleRevs is List<Object?>
+      ? rawArticleRevs
+          .whereType<PersonaJson>()
+          .map(BankArticleRevision.fromJson)
+          .toList(growable: false)
       : const <BankArticleRevision>[];
+  final explicitArticleVersion = (row['articleVersion'] as num?)?.toInt();
+  final rev = explicitArticleVersion ?? (revs.isNotEmpty ? revs.last.version : 0);
   final hasExplicitBasis = row.containsKey('basisKind') || entry.containsKey('basisKind');
   final rawBasisKind = (row['basisKind'] ?? entry['basisKind'] ?? '').toString();
   final rawBasisAvailable = row.containsKey('basisAvailable')
@@ -231,41 +227,19 @@ final class HttpBankHistoryDataSource implements BankHistoryDataSource {
     required String intentKey,
   }) async {
     final encoded = Uri.encodeComponent(txId);
-    final raw = await send(
+    await send(
       'POST',
-      '/api/v1/bank/transactions/$encoded/categorize',
-      body: <String, Object?>{'proposedAccountCode': articleCode},
+      '/api/v1/bank/transactions/$encoded/article',
+      body: <String, Object?>{
+        'expectedVersion': expectedVersion,
+        'articleCode': articleCode,
+        'articleLabel': articleLabel,
+        'reason': reason,
+      },
       idempotencyKey: intentKey,
     );
-    final data = _unwrapMap(raw) ?? const <String, Object?>{};
-    final current = await rereadMovement(orgId: orgId, txId: txId);
-    final rev = (data['revision'] as num?)?.toInt() ?? current.version;
-    final draftId = (data['aggregateId'] ?? current.draftLink?.draftId ?? '').toString();
-    final status = (data['status'] ?? current.draftLink?.status ?? 'DRAFT').toString();
-    final link = draftId.isNotEmpty
-        ? BankDraftLink(
-            draftId: draftId,
-            status: status,
-            revision: rev,
-            accountCode: articleCode,
-          )
-        : current.draftLink;
-    return current.copyWith(
-      version: rev,
-      draftLink: link,
-      articleRevisions: <BankArticleRevision>[
-        ...current.articleRevisions,
-        BankArticleRevision(
-          version: rev,
-          articleCode: articleCode,
-          articleLabel: articleLabel,
-          authorId: 'core',
-          roleId: '',
-          recordedAt: current.bookingDate,
-          reason: reason,
-        ),
-      ],
-    );
+    // Always re-read authoritative persisted state from backend (no local fabrication).
+    return rereadMovement(orgId: orgId, txId: txId);
   }
 
   @override
@@ -428,29 +402,41 @@ final class HttpBankSettlementDataSource implements BankSettlementDataSource {
       for (final r in reqs.whereType<PersonaJson>()) {
         final id = (r['id'] ?? '').toString();
         if (id.isEmpty) continue;
-        final amount = r['amount'] is PersonaJson
-            ? BankMoney.fromJson(r['amount'] as PersonaJson)
-            : const BankMoney(minor: '0', currency: 'RUB');
+        final outstanding = r['reserveRemaining'] is PersonaJson
+            ? BankMoney.fromJson(r['reserveRemaining'] as PersonaJson)
+            : (r['amount'] is PersonaJson
+                ? BankMoney.fromJson(r['amount'] as PersonaJson)
+                : const BankMoney(minor: '0', currency: 'RUB'));
         final paid = r['paid'] is PersonaJson
             ? BankMoney.fromJson(r['paid'] as PersonaJson)
-            : BankMoney(minor: '0', currency: amount.currency);
+            : BankMoney(minor: '0', currency: outstanding.currency);
+        final total = r['totalAmount'] is PersonaJson
+            ? BankMoney.fromJson(r['totalAmount'] as PersonaJson)
+            : BankMoney(
+                minor: (outstanding.asBigInt + paid.asBigInt).toString(),
+                currency: outstanding.currency,
+              );
         final used = r['usedAmount'] is PersonaJson
             ? BankMoney.fromJson(r['usedAmount'] as PersonaJson)
             : paid;
-        final remaining = amount.asBigInt - paid.asBigInt;
+        final rawAlloc = r['allocatedTxIds'];
+        final allocatedTxIds = rawAlloc is List<Object?>
+            ? rawAlloc.map((e) => e.toString()).where((s) => s.isNotEmpty).toList(growable: false)
+            : const <String>[];
         out.add(
           BankPaymentRequestSummary(
             requestId: id,
             title: (r['title'] ?? id).toString(),
-            basisKind: (r['basisKind'] ?? 'PAYMENT_ORDER').toString(),
+            basisKind: (r['basisKind'] ?? '').toString(),
             payeeInn: (r['payeeInn'] ?? '').toString(),
             payeeAccount: (r['payeeAccount'] ?? '').toString(),
-            orderState: (r['orderState'] ?? 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK').toString(),
-            amount: amount,
+            orderState: (r['orderState'] ?? '').toString(),
+            amount: total,
             paid: paid,
-            reserveRemaining: BankMoney(minor: remaining.toString(), currency: amount.currency),
+            reserveRemaining: outstanding,
             usedAmount: used,
             version: (r['version'] as num?)?.toInt() ?? 1,
+            allocatedTxIds: allocatedTxIds,
           ),
         );
       }
@@ -484,10 +470,10 @@ final class HttpBankSettlementDataSource implements BankSettlementDataSource {
       orElse: () => BankPaymentRequestSummary(
         requestId: requestId,
         title: requestId,
-        basisKind: 'PAYMENT_ORDER',
+        basisKind: '',
         payeeInn: '',
         payeeAccount: '',
-        orderState: 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK',
+        orderState: '',
         amount: const BankMoney(minor: '0', currency: 'RUB'),
         paid: const BankMoney(minor: '0', currency: 'RUB'),
         reserveRemaining: const BankMoney(minor: '0', currency: 'RUB'),
@@ -520,19 +506,22 @@ final class HttpBankSettlementDataSource implements BankSettlementDataSource {
               'GET',
               '/api/v1/actions/${Uri.encodeComponent(intentKey)}/result?commandKey=treasury.payment_request.settle',
             );
-      final data = _unwrapMap(raw);
-      if (data == null || (data['outcome'] ?? '').toString() != 'CONFIRMED') return null;
-      final reqId = (data['aggregateId'] ?? '').toString();
+      // Real B38 `financial-action-result.v1` is a top-level JCS object (no `data` wrapper).
+      final result = (raw['result'] ?? '').toString();
+      final effects = (raw['effects'] as num?)?.toInt() ?? 0;
+      if (result != 'accepted' || effects < 1) return null;
+      final reqId = (raw['objectId'] ?? '').toString();
+      if (reqId.isEmpty) return null;
       final list = await listRequests(orgId: orgId);
       final updated = list.firstWhere(
         (r) => r.requestId == reqId,
         orElse: () => BankPaymentRequestSummary(
           requestId: reqId,
           title: reqId,
-          basisKind: 'PAYMENT_ORDER',
+          basisKind: '',
           payeeInn: '',
           payeeAccount: '',
-          orderState: 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK',
+          orderState: '',
           amount: const BankMoney(minor: '0', currency: 'RUB'),
           paid: const BankMoney(minor: '0', currency: 'RUB'),
           reserveRemaining: const BankMoney(minor: '0', currency: 'RUB'),

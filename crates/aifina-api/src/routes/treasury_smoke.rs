@@ -125,6 +125,31 @@ async fn treasury_request_smoke_http_approval_calendar_and_visibility() -> Resul
     let cell = &serde_json::from_slice::<Value>(&raw)?["data"][0];
     assert_eq!(cell["outflow"], json!({"minor":"1250050","currency":"RUB"}));
     assert_eq!(cell["requests"][0]["id"], json!(id));
+    assert_eq!(
+        cell["requests"][0]["totalAmount"],
+        json!({"minor":"1250050","currency":"RUB"})
+    );
+    assert_eq!(
+        cell["requests"][0]["paid"],
+        json!({"minor":"0","currency":"RUB"})
+    );
+    assert_eq!(
+        cell["requests"][0]["usedAmount"],
+        json!({"minor":"0","currency":"RUB"})
+    );
+    assert_eq!(
+        cell["requests"][0]["reserveRemaining"],
+        json!({"minor":"1250050","currency":"RUB"})
+    );
+    assert_eq!(cell["requests"][0]["payeeInn"], json!(form.order.payee_inn));
+    assert_eq!(
+        cell["requests"][0]["payeeAccount"],
+        json!(form.order.payee_account20)
+    );
+    assert_eq!(cell["requests"][0]["basisKind"], json!("PAYMENT_ORDER"));
+    assert_eq!(cell["requests"][0]["orderState"], json!("DRAFT"));
+    assert_eq!(cell["requests"][0]["allocatedTxIds"], json!([]));
+    assert_eq!(cell["requests"][0]["version"], json!(1));
     let (status, raw) = call(&f.app, "/api/v1/treasury/bdds-limits", None, "").await?;
     assert_eq!(status, 200);
     assert_eq!(

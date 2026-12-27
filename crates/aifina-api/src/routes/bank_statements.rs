@@ -23,6 +23,7 @@ const SYNC: &str = "/api/v1/bank/connections/{conn_id}/sync";
 const IMPORT: &str = "/api/v1/bank/statements/import-file";
 const LIST: &str = "/api/v1/bank/transactions";
 const CATEGORIZE: &str = "/api/v1/bank/transactions/{tx_id}/categorize";
+const ARTICLE_REVISE: &str = "/api/v1/bank/transactions/{tx_id}/article";
 const MOVEMENTS: &str = "/api/v1/bank/statements/movements";
 const DISPUTES: &str = "/api/v1/bank/statements/disputes";
 const DISPUTE_GET: &str = "/api/v1/bank/statements/disputes/{dispute_id}";
@@ -33,9 +34,10 @@ pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
         .or_else(|| attempts::ability(method, path))
         .or(match (method, path) {
             ("POST", SYNC | IMPORT | DISPUTES) => Some("bank.statement.import_match"),
-            ("POST", CATEGORIZE | DISPUTE_DECIDE | super::bank_acquiring::RECONCILE) => {
-                Some("bank.statement.post")
-            }
+            (
+                "POST",
+                CATEGORIZE | ARTICLE_REVISE | DISPUTE_DECIDE | super::bank_acquiring::RECONCILE,
+            ) => Some("bank.statement.post"),
             ("GET", LIST | MOVEMENTS | DISPUTE_GET | super::bank_acquiring::BATCH) => {
                 Some("bank.statement.read")
             }
@@ -48,6 +50,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(IMPORT, post(import_file))
         .route(LIST, get(transactions))
         .route(CATEGORIZE, post(categorize))
+        .route(ARTICLE_REVISE, post(revise_article))
         .route(MOVEMENTS, get(movements))
         .route(DISPUTES, post(open_dispute))
         .route(DISPUTE_GET, get(read_dispute))
@@ -203,6 +206,25 @@ pub(crate) async fn read_dispute(
         ctx,
         statement::DISPUTE_READ,
         json!({ "disputeId": id }),
+    )
+    .await
+}
+
+/// Append a human-authored article revision without mutating the bank fact or creating a draft.
+pub(crate) async fn revise_article(
+    State(state): State<Arc<ApiState>>,
+    Extension(mut ctx): Extension<PipelineRequestContext>,
+    Path(id): Path<PaymentId>,
+) -> Response {
+    if let Err(e) = bind_path(&mut ctx, "txId", id) {
+        return jcs_problem_response(&e);
+    }
+    dispatch_idempotent_command(
+        state,
+        ctx,
+        statement::ARTICLE_REVISE,
+        StatusCode::OK,
+        |_| json!({}),
     )
     .await
 }

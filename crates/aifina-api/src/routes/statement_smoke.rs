@@ -236,6 +236,218 @@ async fn bank_history_movements_draft_link_and_dispute_routes() -> Result<(), Er
     let disp: Value = serde_json::from_slice(&result)?;
     assert!(disp["data"].is_null());
 
+    // B35a-BLK-05: POST /api/v1/bank/transactions/{tx_id}/article persists revisions with
+    // optimistic locking, author, and role — zero side-effect doc_draft_entry creation.
+    let file_art = "1CClientBankExchange\nВерсияФормата=1.03\nКодировка=Windows\nСекцияРасчСчет\nРасчСчет=12345678901234567890\nДатаНачала=14.04.2026\nДатаКонца=14.04.2026\nНачальныйОстаток=2.15\nКонечныйОстаток=5.15\nКонецРасчСчет\nСекцияДокумент=Платежное поручение\nНомер=0018\nДата=14.04.2026\nСумма=3.00\nДатаПоступило=14.04.2026\nПолучательСчет=12345678901234567890\nПлательщикИНН=321\nНазначениеПлатежа=Invoice 18\nКонецДокумента\nКонецФайла\n";
+    let args_art = json!({"connectionId":f.conn,"format":"CLIENT_BANK","period":period,"fileBase64":STANDARD.encode(file_art)});
+    let (status, result) = call_with_key(
+        &f.app,
+        "/api/v1/bank/statements/import-file",
+        Some(&args_art),
+        "",
+        "b35-file-import-0002",
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&result));
+    let (status, result) = call(&f.app, list, None, "").await?;
+    assert_eq!(status, 200);
+    let tx_list: Value = serde_json::from_slice(&result)?;
+    let tx_art = tx_list["data"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["draftLink"].is_null())
+        .expect("second tx without draft")["id"]
+        .as_str()
+        .expect("tx_art id")
+        .to_owned();
+
+    let (status, result) = call_with_key(
+        &f.app,
+        &format!("{list}/{tx_art}/article"),
+        Some(&json!({
+            "expectedVersion": 0,
+            "articleCode": "60.01",
+            "articleLabel": "Rent",
+            "reason": "Initial article"
+        })),
+        "",
+        "b35-article-0001",
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&result));
+    let art1: Value = serde_json::from_slice(&result)?;
+    assert_eq!(art1["data"]["currentVersion"], 1);
+    assert_eq!(art1["data"]["revisions"][0]["articleCode"], "60.01");
+
+    // Stale expectedVersion -> 409 article_version_conflict with diff.
+    let (status, result) = call_with_key(
+        &f.app,
+        &format!("{list}/{tx_art}/article"),
+        Some(&json!({
+            "expectedVersion": 0,
+            "articleCode": "91.02",
+            "articleLabel": "Other",
+            "reason": "Stale device"
+        })),
+        "",
+        "b35-article-0002-stale",
+    )
+    .await?;
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&result));
+    let art_conflict: Value = serde_json::from_slice(&result)?;
+    assert_eq!(art_conflict["code"], "aifina.bank.article_version_conflict");
+
+    // Second valid revision appends without mutating or creating doc_draft_entry.
+    let (status, result) = call_with_key(
+        &f.app,
+        &format!("{list}/{tx_art}/article"),
+        Some(&json!({
+            "expectedVersion": 1,
+            "articleCode": "76.09",
+            "articleLabel": "Services",
+            "reason": "Corrected article"
+        })),
+        "",
+        "b35-article-0003",
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&result));
+    let (status, result) = call(&f.app, list, None, "").await?;
+    assert_eq!(status, 200);
+    let tx_after_art: Value = serde_json::from_slice(&result)?;
+    let art_row = tx_after_art["data"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["id"] == tx_art)
+        .expect("tx_art row");
+    assert!(
+        art_row["draftLink"].is_null(),
+        "article edit must not create draft"
+    );
+    assert_eq!(art_row["articleVersion"], 2);
+    assert_eq!(art_row["articleRevisions"][0]["articleCode"], "60.01");
+    assert_eq!(art_row["articleRevisions"][1]["articleCode"], "76.09");
+    assert!(
+        art_row["articleRevisions"][1]["authorId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // B35a-BLK-04: POST /api/v1/bank/statements/disputes + decide with exact camelCase payload
+    // formed by Flutter HttpBankHistoryDataSource.decideDispute, staged via real v2 HTTP route.
+    let mut stage_args = args.clone();
+    stage_args["intentKey"] = json!("b35-stage-src-0001");
+    let (stage_status, stage_res) = call_with_key(
+        &f.app,
+        "/api/v2/bank/statements/attempts/stage-file",
+        Some(&stage_args),
+        "",
+        "b35-stage-src-0001",
+    )
+    .await?;
+    assert_eq!(stage_status, 200, "{}", String::from_utf8_lossy(&stage_res));
+    let open_body = json!({
+        "sourceIntentKey": "b35-stage-src-0001",
+        "accountId": f.account,
+        "lineIndex": 0,
+        "expectedSourceVersion": 1,
+        "kind": "AMBIGUOUS_MATCH",
+    });
+    let (s1, r1) = call_with_key(
+        &f.app,
+        "/api/v1/bank/statements/disputes",
+        Some(&open_body),
+        "",
+        "b35-dsp-open-0001",
+    )
+    .await?;
+    assert_eq!(s1, 200, "{}", String::from_utf8_lossy(&r1));
+    let d1_id = serde_json::from_slice::<Value>(&r1)?["data"]["disputeId"]
+        .as_str()
+        .expect("d1")
+        .to_owned();
+    let (sd1, rd1) = call_with_key(
+        &f.app,
+        &format!("/api/v1/bank/statements/disputes/{d1_id}/decide"),
+        Some(&json!({
+            "expectedSourceVersion": 1,
+            "expectedRevision": 0,
+            "decision": {
+                "kind": "LINK_EXISTING",
+                "targetTxId": tx_id,
+                "bankEvidenceRef": "bank-ev-link-1",
+            },
+            "reason": "Confirmed replay",
+        })),
+        "",
+        "b35-dsp-dec-0001",
+    )
+    .await?;
+    assert_eq!(sd1, 200, "{}", String::from_utf8_lossy(&rd1));
+    let (sg1, rg1) = call(
+        &f.app,
+        &format!("/api/v1/bank/statements/disputes/{d1_id}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(sg1, 200);
+    let d1_read: Value = serde_json::from_slice(&rg1)?;
+    assert_eq!(
+        d1_read["data"]["revisions"][0]["decision"]["targetTxId"],
+        tx_id
+    );
+    assert_eq!(
+        d1_read["data"]["revisions"][0]["decision"]["bankEvidenceRef"],
+        "bank-ev-link-1"
+    );
+
+    let (s2, r2) = call_with_key(
+        &f.app,
+        "/api/v1/bank/statements/disputes",
+        Some(&open_body),
+        "",
+        "b35-dsp-open-0002",
+    )
+    .await?;
+    assert_eq!(s2, 200, "{}", String::from_utf8_lossy(&r2));
+    let d2_id = serde_json::from_slice::<Value>(&r2)?["data"]["disputeId"]
+        .as_str()
+        .expect("d2")
+        .to_owned();
+    let (sd2, rd2) = call_with_key(
+        &f.app,
+        &format!("/api/v1/bank/statements/disputes/{d2_id}/decide"),
+        Some(&json!({
+            "expectedSourceVersion": 1,
+            "expectedRevision": 0,
+            "decision": {
+                "kind": "CONFIRM_SEPARATE",
+                "evidenceRef": "bank-ev-sep-2",
+            },
+            "reason": "Confirmed separate",
+        })),
+        "",
+        "b35-dsp-dec-0002",
+    )
+    .await?;
+    assert_eq!(sd2, 200, "{}", String::from_utf8_lossy(&rd2));
+    let (sg2, rg2) = call(
+        &f.app,
+        &format!("/api/v1/bank/statements/disputes/{d2_id}"),
+        None,
+        "",
+    )
+    .await?;
+    assert_eq!(sg2, 200);
+    let d2_read: Value = serde_json::from_slice(&rg2)?;
+    assert_eq!(
+        d2_read["data"]["revisions"][0]["decision"]["evidenceRef"],
+        "bank-ev-sep-2"
+    );
+
     println!("B35A_API_MOVEMENTS_RECOVERY_SECS={b35a_rec_secs:.6}");
     println!("B35B_API_DRAFT_LINK_RECOVERY_SECS={b35b_rec_secs:.6}");
     Ok(())

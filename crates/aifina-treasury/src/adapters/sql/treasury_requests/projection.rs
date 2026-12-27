@@ -11,7 +11,7 @@ use crate::{
     },
     payment_request::PaymentRequestDraft,
 };
-use aifina_core::{BusinessDate, Money, PaymentId, ProblemDetails, TenantCtx};
+use aifina_core::{BusinessDate, Money, PaymentId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::DualDbSqlTx;
 use serde::Deserialize;
 use serde_json::json;
@@ -97,20 +97,77 @@ pub async fn query(
         return encode(&lines);
     }
     let sql = format!(
-        "{} SELECT p.id,p.planned_day,p.payer_account_id,p.currency_code,CAST(p.amount_minor-p.paid_minor AS TEXT) AS outstanding,
+        "{} SELECT p.id,p.planned_day,p.payer_account_id,p.currency_code,
+        CAST(p.amount_minor AS TEXT) AS total_amount,
+        CAST(p.paid_minor AS TEXT) AS paid_amount,
+        CAST(p.amount_minor-p.paid_minor AS TEXT) AS outstanding,
+        p.payee_account,p.state,p.settled_rows_jcs,
         CAST(p.statutory_priority_21 AS TEXT) AS priority,CAST(p.priority_bucket AS TEXT) AS bucket,p.earmarked_contract,c.igk_contract_id,
-        CAST(b.opening_minor AS TEXT) AS opening
+        CAST(b.opening_minor AS TEXT) AS opening,
+        o.state AS order_state,o.purpose_24 AS order_purpose,o.order_jcs
         FROM trs_payment_request p JOIN visible v ON v.org_id=p.org_id AND v.id=p.limit_id
         JOIN bnk_account a ON a.org_id=p.org_id AND a.id=p.payer_account_id
         JOIN bnk_connection c ON c.org_id=a.org_id AND c.id=a.connection_id
         LEFT JOIN bnk_daily_balance b ON b.org_id=p.org_id AND b.account_id=a.id AND b.balance_date=p.planned_day AND b.currency_code=p.currency_code AND $3 AND $2='*'
+        LEFT JOIN bnk_payment_order_58n o ON o.org_id=p.org_id AND o.id=p.id
         WHERE p.state IN ('APPROVED_IN_CALENDAR','PARTIALLY_PAID') AND p.bec_quarantine_hold=0",
         budget::VISIBLE
     );
     let mut cells = BTreeMap::new();
     let mut known_openings = std::collections::BTreeSet::new();
+    let mut req_meta = BTreeMap::<String, serde_json::Value>::new();
     for row in query_text_rows(db, &sql, args).await? {
+        let req_id_raw = field(&row, "id")?;
+        let req_id: PrefixedUlid = req_id_raw.parse().map_err(invalid)?;
         let amount = money(&row, "outstanding")?;
+        let total_amount = money(&row, "total_amount")?;
+        let paid_amount = money(&row, "paid_amount")?;
+        let order_state = row.get("order_state").map(String::as_str).unwrap_or("");
+        let order_jcs = row.get("order_jcs").map(String::as_str);
+        let payee_inn = order_jcs
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .and_then(|v| {
+                v.get("payeeInn")
+                    .or_else(|| v.get("order").and_then(|o| o.get("payeeInn")))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let basis_kind = if !order_state.is_empty() {
+            "PAYMENT_ORDER"
+        } else {
+            ""
+        };
+        let title = row
+            .get("order_purpose")
+            .filter(|s| !s.trim().is_empty())
+            .map(String::as_str)
+            .unwrap_or(req_id.as_str());
+        let allocated_tx_ids: Vec<String> = row
+            .get("settled_rows_jcs")
+            .and_then(|raw| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(raw).ok())
+            .map(|m| m.into_keys().collect())
+            .unwrap_or_default();
+        let version = 1_usize.saturating_add(allocated_tx_ids.len());
+        req_meta.insert(
+            req_id.as_str().to_owned(),
+            json!({
+                "id": req_id,
+                "amount": amount,
+                "totalAmount": total_amount,
+                "paid": paid_amount,
+                "usedAmount": paid_amount,
+                "reserveRemaining": amount,
+                "state": field(&row, "state")?,
+                "title": title,
+                "basisKind": basis_kind,
+                "payeeInn": payee_inn,
+                "payeeAccount": field(&row, "payee_account")?,
+                "orderState": order_state,
+                "allocatedTxIds": allocated_tx_ids,
+                "version": version,
+            }),
+        );
         let key = CalendarCell {
             day: BusinessDate::parse(field(&row, "planned_day")?).map_err(invalid)?,
             org_id: ctx.org_id.clone(),
@@ -137,7 +194,7 @@ pub async fn query(
             })
             .movements
             .push(CalendarMovement {
-                id: field(&row, "id")?.parse().map_err(invalid)?,
+                id: req_id,
                 statutory_priority_21: field(&row, "priority")?.parse().map_err(invalid)?,
                 priority_bucket: field(&row, "bucket")?.parse().map_err(invalid)?,
                 cash: zero.checked_sub(amount).map_err(invalid)?,
@@ -158,7 +215,14 @@ pub async fn query(
             let amount = Money::zero(m.cash.currency)
                 .checked_sub(m.cash)
                 .map_err(invalid)?;
-            requests.push(json!({"id":m.id,"amount":amount}));
+            let mut item = req_meta
+                .remove(m.id.as_str())
+                .unwrap_or_else(|| json!({"id": m.id, "amount": amount}));
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("amount".into(), json!(amount));
+                obj.insert("reserveRemaining".into(), json!(amount));
+            }
+            requests.push(item);
         }
         let mut cell = json!({"day":key.day,"orgId":key.org_id,"accountId":key.bnk_account_id,"outflow":outflow,"requests":requests});
         if known_openings.contains(&key) {

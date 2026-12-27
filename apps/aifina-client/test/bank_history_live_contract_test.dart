@@ -33,11 +33,15 @@ void main() {
       });
       await t.runAsync(() async {
         Map<String, Object?>? draftLink;
+        final articleRevisions = <Map<String, Object?>>[];
+        var articleVersion = 0;
         var paidMinor = '0';
         var draftCreates = 0;
+        var articleSaves = 0;
         var settleCalls = 0;
         String? lastSettleKey;
         var dropNextSettle = true;
+        var actionResultMode = 'accepted';
         final requests = <String>[];
 
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -120,6 +124,8 @@ void main() {
                   'expired': false,
                   'journalEntryId': null,
                   'draftLink': draftLink,
+                  'articleVersion': articleVersion,
+                  'articleRevisions': articleRevisions,
                   'entry': {
                     'externalEntryId': 'ext-r-1',
                     'providerTxIdMutable': false,
@@ -137,6 +143,8 @@ void main() {
                   'expired': false,
                   'journalEntryId': null,
                   'draftLink': null,
+                  'articleVersion': 0,
+                  'articleRevisions': const <Object?>[],
                   'entry': {
                     'externalEntryId': 'ext-u-1',
                     'providerTxIdMutable': false,
@@ -189,6 +197,41 @@ void main() {
                 ],
               },
             });
+          } else if (path == '/api/v1/bank/transactions/$_kTxR/article' && req.method == 'POST') {
+            expect(body.containsKey('txId'), isFalse);
+            final expected = (body['expectedVersion'] as num?)?.toInt() ?? -1;
+            if (expected != articleVersion) {
+              sendJson(409, {
+                'type': 'urn:aifina:problem:article-conflict',
+                'code': 'aifina.bank.article_version_conflict',
+                'status': 409,
+                'title': 'Conflict',
+                'detail': 'expected $expected, current $articleVersion',
+              });
+            } else {
+              articleSaves++;
+              articleVersion++;
+              articleRevisions.add({
+                'version': articleVersion,
+                'articleCode': body['articleCode'],
+                'articleLabel': body['articleLabel'],
+                'authorId': 'usr_01JLIVEB350000000000000001',
+                'roleId': 'primary_accountant',
+                'recordedAt': '2026-12-21',
+                'recordedAtMs': 1766275200000,
+                'reason': body['reason'],
+                'confirmedByCore': true,
+              });
+              sendJson(200, {
+                'data': {
+                  'recordKind': 'STATEMENT_ARTICLE_REVISIONS',
+                  'orgId': _kOrg,
+                  'txId': _kTxR,
+                  'currentVersion': articleVersion,
+                  'revisions': articleRevisions,
+                },
+              });
+            }
           } else if (path == '/api/v1/bank/transactions/$_kTxR/categorize' && req.method == 'POST') {
             // Backend `bind_path` forbids duplicate txId in body.
             expect(body.containsKey('txId'), isFalse);
@@ -212,24 +255,29 @@ void main() {
               },
             });
           } else if (path == '/api/v1/treasury/calendar' && req.method == 'GET') {
+            final outstandingMinor = (BigInt.from(18000000) - BigInt.parse(paidMinor)).toString();
             sendJson(200, {
               'data': [
                 {
                   'day': '2026-12-21',
                   'orgId': _kOrg,
                   'accountId': _kAcc,
-                  'outflow': {'minor': '18000000', 'currency': 'RUB'},
+                  'outflow': {'minor': outstandingMinor, 'currency': 'RUB'},
                   'requests': [
                     {
                       'id': _kReq1,
+                      'amount': {'minor': outstandingMinor, 'currency': 'RUB'},
+                      'totalAmount': {'minor': '18000000', 'currency': 'RUB'},
+                      'paid': {'minor': paidMinor, 'currency': 'RUB'},
+                      'usedAmount': {'minor': paidMinor, 'currency': 'RUB'},
+                      'reserveRemaining': {'minor': outstandingMinor, 'currency': 'RUB'},
+                      'state': paidMinor == '0' ? 'APPROVED_IN_CALENDAR' : 'PARTIALLY_PAID',
                       'title': 'Аренда офиса',
                       'basisKind': 'PAYMENT_ORDER',
                       'payeeInn': '7701000001',
                       'payeeAccount': '40702810400000000099',
                       'orderState': 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK',
-                      'amount': {'minor': '18000000', 'currency': 'RUB'},
-                      'paid': {'minor': paidMinor, 'currency': 'RUB'},
-                      'usedAmount': {'minor': paidMinor, 'currency': 'RUB'},
+                      'allocatedTxIds': paidMinor == '0' ? const <String>[] : const <String>[_kTxR],
                       'version': paidMinor == '0' ? 1 : 2,
                     },
                   ],
@@ -258,13 +306,40 @@ void main() {
               });
             }
           } else if (path.startsWith('/api/v1/actions/') && path.endsWith('/result')) {
-            sendJson(200, {
-              'data': {
-                'outcome': 'CONFIRMED',
-                'aggregateId': _kReq1,
+            // Exact top-level B38 `financial-action-result.v1` contract (no `data` wrapper).
+            if (actionResultMode == 'accepted') {
+              sendJson(200, {
+                'contractVersion': 'financial-action-result.v1',
+                'envelopeKind': 'action_result',
+                'orgId': _kOrg,
+                'placement': 'local_sqlite3mc',
+                'role': 'primary_accountant',
+                'actorKind': 'human',
+                'policyEpoch': 1,
+                'subjectId': 'usr_01JLIVEB350000000000000001',
+                'action': 'read_by_key',
+                'objectId': _kReq1,
                 'attemptKey': lastSettleKey ?? '',
-              },
-            });
+                'priorAttemptKey': lastSettleKey ?? '',
+                'intentDigest': '0' * 64,
+                'receiptId': 'rcp_01JLIVEB350000000000000001',
+                'result': 'accepted',
+                'effects': 1,
+                'idempotencyReplayed': true,
+              });
+            } else {
+              sendJson(200, {
+                'contractVersion': 'financial-action-result.v1',
+                'envelopeKind': 'action_result',
+                'orgId': _kOrg,
+                'objectId': _kReq1,
+                'attemptKey': lastSettleKey ?? '',
+                'receiptId': null,
+                'result': actionResultMode,
+                'effects': 0,
+                'idempotencyReplayed': false,
+              });
+            }
           } else {
             sendJson(404, {
               'type': 'urn:aifina:problem:not-found',
@@ -314,6 +389,28 @@ void main() {
         await t.pump();
         expect(snapshotStore.read(), contains(_kTxR));
 
+        // B35a-BLK-05: Save article revision via real POST /article (ZERO draft created).
+        final codeField = find.byKey(const ValueKey('bank_history_article_code_field'));
+        await t.ensureVisible(codeField);
+        await t.enterText(codeField, '60.01');
+        final labelField = find.byKey(const ValueKey('bank_history_article_label_field'));
+        await t.ensureVisible(labelField);
+        await t.enterText(labelField, 'Аренда офиса');
+        final reasonField = find.byKey(const ValueKey('bank_history_article_reason_field'));
+        await t.ensureVisible(reasonField);
+        await t.enterText(reasonField, 'Уточнение статьи');
+        final saveArticleBtn = find.byKey(const ValueKey('bank_history_article_save_btn'));
+        await t.ensureVisible(saveArticleBtn);
+        await t.tap(saveArticleBtn);
+        for (var i = 0; i < 8; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await t.pump();
+        }
+        expect(articleSaves, 1);
+        expect(draftCreates, 0);
+        expect(find.byKey(const ValueKey('bank_draft_link_$_kTxR')), findsNothing);
+        expect(find.textContaining('60.01'), findsWidgets);
+
         // Create B30 draft via real HTTP POST /api/v1/bank/transactions/{id}/categorize.
         final createBtn = find.byKey(const ValueKey('bank_draft_create_btn_$_kTxR'));
         await t.ensureVisible(createBtn);
@@ -337,6 +434,25 @@ void main() {
         expect(settleCalls, 1);
         expect(find.byKey(const ValueKey('bank_settlement_pending_notice')), findsOneWidget);
         final recoverBtn = find.byKey(const ValueKey('bank_settlement_recover_btn'));
+        // B35e-BLK-04: unknown_outcome / queued must NOT recover as confirmed allocation.
+        actionResultMode = 'unknown_outcome';
+        await t.ensureVisible(recoverBtn);
+        await t.tap(recoverBtn);
+        for (var i = 0; i < 6; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await t.pump();
+        }
+        expect(find.byKey(const ValueKey('bank_settlement_pending_notice')), findsOneWidget);
+        actionResultMode = 'queued';
+        await t.ensureVisible(recoverBtn);
+        await t.tap(recoverBtn);
+        for (var i = 0; i < 6; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await t.pump();
+        }
+        expect(find.byKey(const ValueKey('bank_settlement_pending_notice')), findsOneWidget);
+        // Now backend commits and returns real accepted financial-action-result.v1.
+        actionResultMode = 'accepted';
         await t.ensureVisible(recoverBtn);
         await t.tap(recoverBtn);
         for (var i = 0; i < 8; i++) {
@@ -347,6 +463,7 @@ void main() {
         expect(settleCalls, 1);
         expect(find.textContaining('Остаток заявки/резерва: 11000000'), findsOneWidget);
         expect(requests.any((r) => r == 'GET /api/v1/bank/transactions'), isTrue);
+        expect(requests.any((r) => r == 'POST /api/v1/bank/transactions/$_kTxR/article'), isTrue);
         expect(requests.any((r) => r == 'POST /api/v1/bank/transactions/$_kTxR/categorize'), isTrue);
         expect(requests.any((r) => r == 'GET /api/v1/treasury/calendar'), isTrue);
         expect(

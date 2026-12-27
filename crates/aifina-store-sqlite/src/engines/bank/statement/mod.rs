@@ -1,5 +1,6 @@
 //! Bank command and query adapters shared by the PostgreSQL and standalone writers.
 pub(crate) mod accept;
+pub(crate) mod article;
 mod balance;
 pub(crate) mod dispute;
 mod draft;
@@ -379,6 +380,12 @@ pub(crate) async fn transactions(
     crate::engines::bank::storage::scope(db, ctx).await?;
     let list = rows::load(db, ctx, "", vec![ctx.org_id.as_str().into()]).await?;
     let has_drafts = db.has_table("doc_draft_entry").await?;
+    let has_jobs = db.has_table("bnk_sync_job").await?;
+    let articles = if has_jobs {
+        article::load_all(db, ctx.org_id.as_str()).await?
+    } else {
+        BTreeMap::new()
+    };
     let mut items = Vec::with_capacity(list.len());
     for row in &list {
         let draft_link = if has_drafts {
@@ -386,7 +393,8 @@ pub(crate) async fn transactions(
         } else {
             None
         };
-        items.push(view(row, draft_link.as_ref()));
+        let history = articles.get(row.id.as_str());
+        items.push(view(row, draft_link.as_ref(), history));
     }
     encode(&items)
 }
@@ -396,6 +404,7 @@ pub(crate) async fn transactions(
 fn view(
     row: &aifina_treasury::dedup::StatementRow,
     draft_link: Option<&draft::DraftLink>,
+    article_history: Option<&article::ArticleHistory>,
 ) -> serde_json::Value {
     let link = draft_link.map(|link| {
         let mut obj = serde_json::json!({
@@ -419,6 +428,8 @@ fn view(
         }
         obj
     });
+    let article_version = article_history.map_or(0, |h| h.current_version);
+    let article_revisions = article_history.map_or(&[][..], |h| h.revisions.as_slice());
     serde_json::json!({
         "id": row.id,
         "accountId": row.scope.account,
@@ -426,6 +437,8 @@ fn view(
         "expired": row.expired,
         "journalEntryId": row.journal_entry_id,
         "draftLink": link,
+        "articleVersion": article_version,
+        "articleRevisions": article_revisions,
     })
 }
 
