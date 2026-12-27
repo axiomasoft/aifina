@@ -282,6 +282,13 @@ OcrDocumentSnapshotDto decodeVerifiedDraftSnapshot({
   );
 }
 
+typedef _AttemptTarget = ({
+  String orgId,
+  String docId,
+  bool readJournal,
+  OcrPairContext? pairContext,
+});
+
 /// Real FRB-backed [OcrReviewDataSource] routing through `aifina-client-bridge`.
 final class FrbOcrReviewDataSource implements OcrReviewDataSource {
   FrbOcrReviewDataSource({
@@ -327,6 +334,23 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
 
   final Map<String, ({String fileName, String mimeType, String currency, bool unreadable, String? proposedMinor})>
       _docMeta = <String, ({String fileName, String mimeType, String currency, bool unreadable, String? proposedMinor})>{};
+  final Map<String, _AttemptTarget> _attemptTargets = <String, _AttemptTarget>{};
+
+  void _recordAttemptTarget(
+    String attemptKey, {
+    required String orgId,
+    required String docId,
+    bool readJournal = false,
+    OcrPairContext? pairContext,
+  }) {
+    if (attemptKey.isEmpty || docId.isEmpty) return;
+    _attemptTargets[attemptKey] = (
+      orgId: orgId,
+      docId: docId,
+      readJournal: readJournal,
+      pairContext: pairContext,
+    );
+  }
 
   void setPendingUploadMeta({
     int? sizeBytes,
@@ -362,6 +386,7 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
     required String orgId,
     required String docId,
     Map<String, Object?>? pairOverride,
+    OcrPairContext? pairContextOverride,
     bool readJournal = false,
   }) async {
     final rawDraft = await _query(
@@ -369,15 +394,36 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
       _canonicalJson(<String, Object?>{'id': docId}),
     );
     final draft = _unwrapData(rawDraft);
+    final verifiedFieldsRaw = draft['verifiedFields'];
+    final verifiedFields = verifiedFieldsRaw is Map<String, Object?>
+        ? verifiedFieldsRaw
+        : const <String, Object?>{};
+    final grossOverlayRaw = verifiedFields[fieldName];
+    final grossOverlay =
+        grossOverlayRaw is Map<String, Object?> ? grossOverlayRaw : null;
+    final snapshotProposedMinor =
+        draft['latestOcrProposedMinor']?.toString() ??
+        grossOverlay?['proposedValue']?.toString();
+    if (snapshotProposedMinor != null && snapshotProposedMinor.isNotEmpty) {
+      final existingMeta = _docMeta[docId];
+      _docMeta[docId] = (
+        fileName: existingMeta?.fileName ?? 'document.pdf',
+        mimeType: existingMeta?.mimeType ?? 'application/pdf',
+        currency: existingMeta?.currency ?? (defaultProposedTotal?.currency ?? 'RUB'),
+        unreadable: existingMeta?.unreadable ?? false,
+        proposedMinor: snapshotProposedMinor,
+      );
+    }
     final meta = _docMeta[docId];
+    final activePairContext = pairContextOverride ?? pairContext;
     Map<String, Object?>? pairJson = pairOverride;
-    if (pairJson == null && pairContext != null) {
+    if (pairJson == null && activePairContext != null) {
       try {
         final rawPair = await _query(
           kOcrPairResolutionView,
           _canonicalJson(<String, Object?>{
-            'existingDocumentId': pairContext!.existingDocId,
-            'candidateDocumentId': pairContext!.candidateDocId,
+            'existingDocumentId': activePairContext.existingDocId,
+            'candidateDocumentId': activePairContext.candidateDocId,
           }),
         );
         pairJson = _unwrapData(rawPair);
@@ -407,7 +453,7 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
       fallbackProposedMinor: meta?.proposedMinor ?? defaultProposedTotal?.minorString,
       unreadable: meta?.unreadable ?? false,
       pairJson: pairJson,
-      pairContext: pairJson == null ? pairContext : null,
+      pairContext: pairJson == null ? activePairContext : null,
       journalJson: journalJson,
     );
   }
@@ -426,6 +472,7 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
     if (replaceDocId != null && replaceDocId.isNotEmpty) {
       final current = await readDocument(orgId: orgId, docId: replaceDocId);
       final expectedRev = _parseRevNumber(current.revision);
+      _recordAttemptTarget(attemptKey, orgId: orgId, docId: replaceDocId);
       receipt = await _dispatch(
         CommandEnvelope(
           cmdId: attemptKey,
@@ -506,6 +553,7 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
   }) async {
     final currentMeta = _docMeta[docId];
     final proposed = currentMeta?.proposedMinor ?? confirmedAmount.minorString;
+    _recordAttemptTarget(attemptKey, orgId: orgId, docId: docId);
     final receipt = await _dispatch(
       CommandEnvelope(
         cmdId: attemptKey,
@@ -553,8 +601,26 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
         }),
       );
     } on ProblemDetails catch (err) {
-      if (err.status == 404) return null;
-      rethrow;
+      if (err.status != 404) rethrow;
+      final target = _attemptTargets[attemptKey];
+      if (target == null || target.orgId != orgId) return null;
+      try {
+        final snapshot = await _loadSnapshot(
+          orgId: orgId,
+          docId: target.docId,
+          pairContextOverride: target.pairContext,
+          readJournal: target.readJournal,
+        );
+        return OcrSaveResultDto(
+          snapshot: snapshot,
+          attemptKey: attemptKey,
+          deduplicated: false,
+          replayed: true,
+        );
+      } on ProblemDetails catch (draftErr) {
+        if (draftErr.status == 404) return null;
+        rethrow;
+      }
     }
     final data = _unwrapData(raw);
     final draftId = (data['draftId'] ?? '').toString();
@@ -595,6 +661,12 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
         detail: 'Откройте сравнение пары документов перед подтверждением основания.',
       );
     }
+    _recordAttemptTarget(
+      attemptKey,
+      orgId: orgId,
+      docId: docId,
+      pairContext: ctx,
+    );
     final receipt = await _dispatch(
       CommandEnvelope(
         cmdId: attemptKey,
@@ -638,6 +710,12 @@ final class FrbOcrReviewDataSource implements OcrReviewDataSource {
     required String expectedRevision,
     required String attemptKey,
   }) async {
+    _recordAttemptTarget(
+      attemptKey,
+      orgId: orgId,
+      docId: docId,
+      readJournal: true,
+    );
     final receipt = await _dispatch(
       CommandEnvelope(
         cmdId: attemptKey,

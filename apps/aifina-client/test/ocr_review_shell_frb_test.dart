@@ -86,7 +86,10 @@ final class _FrbWireHarness {
   final Set<String> postedDocs = <String>{};
 
   bool failNextBind422 = false;
+  bool failNextReplace503CommitBeforeDrop = false;
   bool failNextConfirm503CommitBeforeDrop = false;
+  bool failNextResolve503CommitBeforeDrop = false;
+  bool failNextPost503CommitBeforeDrop = false;
   bool failNextConfirm409 = false;
   bool failNextRead403 = false;
   bool failNextRead404 = false;
@@ -165,6 +168,17 @@ final class _FrbWireHarness {
         d['sourceBlobRef'] = body['newBlobRef'];
         d['revision'] = nextRev;
         shaToDraft[body['newBlobRef'] as String] = docId;
+        if (failNextReplace503CommitBeforeDrop) {
+          failNextReplace503CommitBeforeDrop = false;
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:infra:unavailable',
+            code: 'aifina.infra.upstream_unavailable',
+            status: 503,
+            title: 'Unavailable',
+            detail: 'Connection dropped after commit',
+            retryable: true,
+          );
+        }
         return CommandReceipt(
           cmdReceiptId: 'rcp_${env.idempotencyKey}',
           aggregateId: docId,
@@ -203,15 +217,6 @@ final class _FrbWireHarness {
         d['verifiedFields'] = vf;
         d['revision'] = nextRev;
         d['lastConfirmedRevision'] = nextRev;
-        attempts[env.idempotencyKey] = <String, Object?>{
-          'draftId': docId,
-          'blobRef': d['sourceBlobRef'],
-          'revision': nextRev,
-          'sameBytesReplay': true,
-          'originalFileName': 'invoice_d_clean.pdf',
-          'attemptKey': env.idempotencyKey,
-          'readable': true,
-        };
         if (failNextConfirm503CommitBeforeDrop) {
           failNextConfirm503CommitBeforeDrop = false;
           throw const ProblemDetails(
@@ -256,6 +261,17 @@ final class _FrbWireHarness {
           'replayed': pairs.containsKey(key),
         };
         pairs[key] = rec;
+        if (failNextResolve503CommitBeforeDrop) {
+          failNextResolve503CommitBeforeDrop = false;
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:infra:unavailable',
+            code: 'aifina.infra.upstream_unavailable',
+            status: 503,
+            title: 'Unavailable',
+            detail: 'Connection dropped after commit',
+            retryable: true,
+          );
+        }
         return CommandReceipt(
           cmdReceiptId: 'rcp_${env.idempotencyKey}',
           aggregateId: 'aud_z150',
@@ -268,6 +284,17 @@ final class _FrbWireHarness {
         final docId = body['docId'] as String;
         final already = postedDocs.contains(docId);
         postedDocs.add(docId);
+        if (failNextPost503CommitBeforeDrop) {
+          failNextPost503CommitBeforeDrop = false;
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:infra:unavailable',
+            code: 'aifina.infra.upstream_unavailable',
+            status: 503,
+            title: 'Unavailable',
+            detail: 'Connection dropped after commit',
+            retryable: true,
+          );
+        }
         return CommandReceipt(
           cmdReceiptId: 'rcp_post_$docId',
           aggregateId: docId,
@@ -483,7 +510,10 @@ void main() {
       expect(find.byKey(const ValueKey('ocr_pending_view')), findsOneWidget);
       expect(find.byKey(const ValueKey('ocr_preserved_draft')), findsOneWidget);
 
-      // Recover via docs.ocr_attempt -> restores confirmed 125000 and keeps proposed 125900.
+      // Recover via docs.ocr_attempt (404 for confirm_field, matching live Rust)
+      // -> fallback docs.ocr_verified_draft -> restores confirmed 125000 and keeps proposed 125900.
+      final confirmCmd = harness.commands.lastWhere((c) => c.commandType == kOcrConfirmFieldCmd);
+      expect(harness.attempts.containsKey(confirmCmd.idempotencyKey), isFalse);
       await tester.tap(find.byKey(const ValueKey('ocr_recover_btn')));
       await tester.pumpAndSettle();
       expect(find.textContaining('125900'), findsWidgets);
@@ -621,6 +651,160 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('shell_open_ocr_review_btn')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('ocr_panel')), findsOneWidget);
+    },
+  );
+
+  test(
+    'FrbOcrReviewDataSource recovers replace/confirm/resolve/post after 503 when docs.ocr_attempt returns 404',
+    () async {
+      final harness = _FrbWireHarness();
+      final source = FrbOcrReviewDataSource(
+        dispatchCommand: harness.dispatch,
+        queryMetadata: harness.query,
+        permissionsVersion: 'p7',
+      );
+      source.setPendingUploadMeta(
+        proposedTotal: MoneyDto.fromJson(<String, Object?>{'minor': '125900', 'currency': 'RUB'}),
+        readable: false,
+      );
+      final uploaded = await source.uploadFile(
+        orgId: _orgA,
+        fileName: 'scan_bad.pdf',
+        sha256Hex: _shaPdfD,
+        mimeType: 'application/pdf',
+        attemptKey: 'att_bind_1',
+      );
+      expect(uploaded.snapshot.docId, _docD);
+
+      // Replace source with 503 after commit -> recover via docs.ocr_verified_draft.
+      harness.failNextReplace503CommitBeforeDrop = true;
+      await expectLater(
+        source.uploadFile(
+          orgId: _orgA,
+          fileName: 'scan_clean.pdf',
+          sha256Hex: _shaPdfClean,
+          mimeType: 'application/pdf',
+          attemptKey: 'att_replace_1',
+          replaceDocId: _docD,
+        ),
+        throwsA(isA<ProblemDetails>().having((e) => e.status, 'status', 503)),
+      );
+      expect(harness.attempts.containsKey('att_replace_1'), isFalse);
+      final recReplace = await source.recoverByAttemptKey(
+        orgId: _orgA,
+        attemptKey: 'att_replace_1',
+      );
+      expect(recReplace, isNotNull);
+      expect(recReplace!.replayed, isTrue);
+      expect(recReplace.snapshot.revision, 'v2');
+      expect(recReplace.snapshot.sources.first.sha256Hex, _shaPdfClean);
+
+      // Confirm field on fresh source instance opened only via readDocument (Note 2 check).
+      final freshSource = FrbOcrReviewDataSource(
+        dispatchCommand: harness.dispatch,
+        queryMetadata: harness.query,
+        permissionsVersion: 'p7',
+      );
+      final loaded = await freshSource.readDocument(orgId: _orgA, docId: _docD);
+      expect(loaded.lines.first.proposedAmount.minorString, '125900');
+
+      harness.failNextConfirm503CommitBeforeDrop = true;
+      await expectLater(
+        freshSource.confirmLineCorrection(
+          orgId: _orgA,
+          docId: _docD,
+          lineId: kOcrDefaultLineId,
+          confirmedAmount: MoneyDto.fromJson(<String, Object?>{'minor': '125000', 'currency': 'RUB'}),
+          expectedRevision: loaded.revision,
+          attemptKey: 'att_confirm_1',
+        ),
+        throwsA(isA<ProblemDetails>().having((e) => e.status, 'status', 503)),
+      );
+      final confirmBody = jsonDecode(
+        harness.commands.lastWhere((c) => c.commandType == kOcrConfirmFieldCmd).payloadJcs,
+      ) as Map<String, Object?>;
+      expect(confirmBody['proposedValue'], '125900');
+      expect(confirmBody['confirmedValue'], '125000');
+      expect(harness.attempts.containsKey('att_confirm_1'), isFalse);
+      final recConfirm = await freshSource.recoverByAttemptKey(
+        orgId: _orgA,
+        attemptKey: 'att_confirm_1',
+      );
+      expect(recConfirm, isNotNull);
+      expect(recConfirm!.snapshot.lines.first.proposedAmount.minorString, '125900');
+      expect(recConfirm.snapshot.lines.first.confirmedAmount?.minorString, '125000');
+
+      // Cross-org recovery must return null without calling verified draft for foreign org.
+      final recForeign = await freshSource.recoverByAttemptKey(
+        orgId: _orgB,
+        attemptKey: 'att_confirm_1',
+      );
+      expect(recForeign, isNull);
+
+      // Unknown attempt key must return null.
+      final recUnknown = await freshSource.recoverByAttemptKey(
+        orgId: _orgA,
+        attemptKey: 'att_never_sent',
+      );
+      expect(recUnknown, isNull);
+
+      // 403 during fallback draft read must propagate (not turn into null).
+      harness.failNextRead403 = true;
+      await expectLater(
+        freshSource.recoverByAttemptKey(orgId: _orgA, attemptKey: 'att_confirm_1'),
+        throwsA(isA<ProblemDetails>().having((e) => e.status, 'status', 403)),
+      );
+
+      // Resolve pair with 503 after commit -> recover via docs.ocr_pair_resolution.
+      final pairCtx = OcrPairContext(
+        existingDocId: _docD,
+        existingRevision: 3,
+        existingSource: DocOriginalSource.scan,
+        candidateDocId: _docEdo,
+        candidateRevision: 1,
+        candidateSource: DocOriginalSource.edo,
+        existingTotal: MoneyDto.fromJson(<String, Object?>{'minor': '125000', 'currency': 'RUB'}),
+        candidateTotal: MoneyDto.fromJson(<String, Object?>{'minor': '125001', 'currency': 'RUB'}),
+      );
+      freshSource.setPairContext(pairCtx);
+      harness.failNextResolve503CommitBeforeDrop = true;
+      await expectLater(
+        freshSource.resolveMatchBasis(
+          orgId: _orgA,
+          docId: _docD,
+          chosenArtifactId: _docEdo,
+          expectedRevision: 'v3',
+          attemptKey: 'att_resolve_1',
+        ),
+        throwsA(isA<ProblemDetails>().having((e) => e.status, 'status', 503)),
+      );
+      expect(harness.attempts.containsKey('att_resolve_1'), isFalse);
+      final recResolve = await freshSource.recoverByAttemptKey(
+        orgId: _orgA,
+        attemptKey: 'att_resolve_1',
+      );
+      expect(recResolve, isNotNull);
+      expect(recResolve!.snapshot.selectedBasisArtifactId, _docEdo);
+
+      // Post primary with 503 after commit -> recover via docs.workbench.journal.
+      harness.failNextPost503CommitBeforeDrop = true;
+      await expectLater(
+        freshSource.postDocument(
+          orgId: _orgA,
+          docId: _docD,
+          expectedRevision: 'v3',
+          attemptKey: 'att_post_1',
+        ),
+        throwsA(isA<ProblemDetails>().having((e) => e.status, 'status', 503)),
+      );
+      expect(harness.attempts.containsKey('att_post_1'), isFalse);
+      final recPost = await freshSource.recoverByAttemptKey(
+        orgId: _orgA,
+        attemptKey: 'att_post_1',
+      );
+      expect(recPost, isNotNull);
+      expect(recPost!.snapshot.isPosted, isTrue);
+      expect(recPost.snapshot.journalGroupCount, 1);
     },
   );
 }
