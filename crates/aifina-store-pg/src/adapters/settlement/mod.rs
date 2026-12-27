@@ -2,6 +2,7 @@
 
 pub mod advance_lock;
 mod codec;
+pub mod deal_reads;
 mod fx;
 mod journal_bridge;
 pub(crate) mod locks;

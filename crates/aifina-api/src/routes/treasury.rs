@@ -155,6 +155,8 @@ pub(crate) async fn admit(
             template,
             super::sibling_deals::PATH
                 | super::sibling_deals::DETAIL_PATH
+                | super::sibling_deals::SNAPSHOT_V2_PATH
+                | super::sibling_deals::HISTORY_V2_PATH
                 | super::sibling_deals::ATTEMPT_PATH
                 | super::sibling_deals::SCREENS_INVOICE_PATH
                 | super::sibling_deals::GRID_WINDOW_PATH

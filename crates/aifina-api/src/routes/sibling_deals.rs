@@ -30,9 +30,13 @@ pub(crate) struct LocalReceipt {
 }
 #[path = "sibling_deals_attempt.rs"]
 pub(crate) mod attempt;
+#[path = "sibling_settlement_v2.rs"]
+pub(crate) mod settlement_v2;
 
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
+pub(crate) const SNAPSHOT_V2_PATH: &str = settlement_v2::SNAPSHOT_V2_PATH;
+pub(crate) const HISTORY_V2_PATH: &str = settlement_v2::HISTORY_V2_PATH;
 pub(crate) const ATTEMPT_PATH: &str =
     "/api/v1/seams/sibling/deals/{dealUuid}/invoice-attempts/{attemptKey}";
 pub(crate) const SCREENS_INVOICE_PATH: &str = "/api/v1/seams/sibling/screens/invoice";
@@ -72,6 +76,8 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(DETAIL_PATH, get(get_invoice))
+        .route(SNAPSHOT_V2_PATH, get(settlement_v2::snapshot_v2))
+        .route(HISTORY_V2_PATH, get(settlement_v2::history_v2))
         .route(ATTEMPT_PATH, get(attempt::attempt_status))
         .route(SCREENS_INVOICE_PATH, get(screen_invoice))
         .route(GRID_WINDOW_PATH, post(grid_window))
@@ -342,6 +348,9 @@ pub(super) async fn admit(
                 denied().with_hint("F1 delegated read profile forbids accounting commands.")
             );
         }
+    }
+    if matches!(template, SNAPSHOT_V2_PATH | HISTORY_V2_PATH) {
+        return settlement_v2::admit_v2(state, ctx, method, template, path, now, f1_read);
     }
     if template == SCREENS_INVOICE_PATH {
         if f1_read.is_none_or(|f1| f1.operation != "screens.invoice") || method != "GET" {

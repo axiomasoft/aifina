@@ -1,0 +1,286 @@
+//! Read-only HTTP seams for deal settlement snapshot v2 and movement history v2 (`C56c`).
+//!
+//! Dispatches exclusively through `SemanticQuery` under the F1 delegated-read profile,
+//! preserving legacy/v1 routes unchanged and returning RFC 8785 JCS JSON with zero side effects.
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{Extension, Path, Query, State},
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use aifina_bridges::sibling::{
+    deal::{self, F1_MAX_PAGE_LIMIT, hidden, invalid, unsupported_schema_version},
+    denied,
+    settlement_v2::{
+        MAX_SNAPSHOT_V2_PAGE_LIMIT, SETTLEMENT_HISTORY_V2_VIEW, SETTLEMENT_SCHEMA_VERSION_V2,
+        SETTLEMENT_SNAPSHOT_V2_VIEW,
+    },
+    uuid_v7,
+};
+use aifina_core::{CurrencyCode, DocumentId, ProblemDetails, TenantCtx};
+use aifina_ports::QueryRequest;
+
+use crate::{
+    ApiState,
+    middleware::{
+        PipelineRequestContext, authentication::wire::VerifiedF1Read, current_epoch_secs,
+    },
+    wire::jcs_problem_response,
+};
+
+/// Route path for deal settlement snapshot v2 (`GET`).
+pub(crate) const SNAPSHOT_V2_PATH: &str =
+    "/api/v1/seams/sibling/deals/{dealUuid}/settlement-snapshot";
+/// Route path for invoice settlement movement history v2 (`GET`).
+pub(crate) const HISTORY_V2_PATH: &str =
+    "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}/settlement-history";
+
+/// Closed query parameter struct for v2 snapshot and history endpoints.
+///
+/// Rejects unknown parameters (including `nowMs`, `sourceMs`, `externalSystem`) so callers
+/// cannot spoof staleness timestamps or identity namespaces.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SettlementV2Query {
+    cursor: Option<String>,
+    previous_cursor: Option<String>,
+    limit: Option<u32>,
+    currency: Option<String>,
+    snapshot: Option<String>,
+    settlement_version: Option<String>,
+    schema_version: Option<String>,
+}
+
+fn validate_common_query(
+    q: &SettlementV2Query,
+) -> Result<(u32, Option<CurrencyCode>), ProblemDetails> {
+    if let Some(ver) = q.schema_version.as_deref()
+        && ver != SETTLEMENT_SCHEMA_VERSION_V2
+    {
+        return Err(unsupported_schema_version(format!(
+            "unsupported settlement schemaVersion '{ver}'; expected {SETTLEMENT_SCHEMA_VERSION_V2}"
+        )));
+    }
+    let limit = q.limit.unwrap_or(F1_MAX_PAGE_LIMIT);
+    if !(1..=MAX_SNAPSHOT_V2_PAGE_LIMIT).contains(&limit) {
+        return Err(invalid("limit must be between 1 and 50"));
+    }
+    let currency = q
+        .currency
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| CurrencyCode::parse(s).map_err(|_| invalid("invalid currency")))
+        .transpose()?;
+    Ok((limit, currency))
+}
+
+/// Barrier-5 admission check for both settlement v2 read routes.
+pub(super) fn admit_v2(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    method: &str,
+    template: &str,
+    path: &str,
+    now: i64,
+    f1_read: Option<&VerifiedF1Read>,
+) -> Result<(), ProblemDetails> {
+    let expected_op = if template == SNAPSHOT_V2_PATH {
+        "deals.settlement.snapshot_v2"
+    } else {
+        "deals.settlement.history_v2"
+    };
+    if method != "GET" || f1_read.is_none_or(|f1| f1.operation != expected_op) {
+        return Err(
+            denied().with_hint("Settlement v2 read seam requires F1 delegated read profile.")
+        );
+    }
+    if state
+        .authz
+        .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
+        .1
+        .is_some()
+    {
+        return Err(deal::forbidden_invoice_access());
+    }
+    let mut segments = path.split('/').rev();
+    let _leaf = segments.next().ok_or_else(hidden)?;
+    if template == HISTORY_V2_PATH {
+        let invoice_id = segments.next().ok_or_else(hidden)?;
+        let _invoices = segments.next().ok_or_else(hidden)?;
+        let deal_id = segments.next().ok_or_else(hidden)?;
+        uuid_v7(deal_id).map_err(|_| hidden())?;
+        DocumentId::parse(invoice_id).map_err(|_| hidden())?;
+    } else {
+        let deal_id = segments.next().ok_or_else(hidden)?;
+        uuid_v7(deal_id).map_err(|_| hidden())?;
+    }
+    Ok(())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seams/sibling/deals/{dealUuid}/settlement-snapshot",
+    operation_id = "sibling_deal_settlement_snapshot_v2",
+    tag = "sibling",
+    security(("siblingToken" = [])),
+    params(
+        ("dealUuid" = String, Path),
+        ("cursor" = Option<String>, Query),
+        ("previousCursor" = Option<String>, Query),
+        ("limit" = Option<u32>, Query),
+        ("currency" = Option<String>, Query),
+        ("snapshot" = Option<String>, Query),
+        ("settlementVersion" = Option<String>, Query),
+        ("schemaVersion" = Option<String>, Query)
+    ),
+    responses(
+        (status = 200, description = "Read-only settlement.snapshot.v2 via SemanticQuery"),
+        (status = 403, description = "Missing doc.primary.read or F1 profile"),
+        (status = 404, description = "Hidden or absent deal"),
+        (status = 409, description = "Stale snapshot, currency mismatch, or repeated cursor"),
+        (status = 422, description = "Unsupported schemaVersion or invalid query parameters")
+    )
+)]
+pub(crate) async fn snapshot_v2(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+    Path(deal_uuid): Path<String>,
+    query: Result<Query<SettlementV2Query>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Some(Extension(f1)) =
+        f1.filter(|Extension(f)| f.operation == "deals.settlement.snapshot_v2")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => return jcs_problem_response(&invalid(e)),
+    };
+    let (limit, currency) = match validate_common_query(&q) {
+        Ok(pair) => pair,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let now_ms = current_epoch_secs(&s).saturating_mul(1000);
+    let mut filters = json!({
+        "dealUuid": deal_uuid,
+        "limit": limit,
+        "mappingVersion": f1.binding.mapping_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+        "nowMs": now_ms,
+    });
+    if let Some(ref cur) = q.cursor {
+        filters["cursor"] = json!(cur);
+    }
+    if let Some(ref prev) = q.previous_cursor {
+        filters["previousCursor"] = json!(prev);
+    }
+    if let Some(ccy) = currency {
+        filters["currency"] = json!(ccy.as_str());
+    }
+    if let Some(ref snap) = q.snapshot {
+        filters["snapshot"] = json!(snap);
+    }
+    if let Some(ref sv) = q.settlement_version {
+        filters["settlementVersion"] = json!(sv);
+    }
+    let request = QueryRequest {
+        view_key: SETTLEMENT_SNAPSHOT_V2_VIEW.to_owned(),
+        filters,
+        cursor: q.cursor,
+        limit,
+    };
+    crate::routes::personas::query_response(
+        &c,
+        s.semantic_query.execute(&c.tenant_ctx, request).await,
+    )
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}/settlement-history",
+    operation_id = "sibling_deal_settlement_history_v2",
+    tag = "sibling",
+    security(("siblingToken" = [])),
+    params(
+        ("dealUuid" = String, Path),
+        ("invoiceId" = String, Path),
+        ("cursor" = Option<String>, Query),
+        ("previousCursor" = Option<String>, Query),
+        ("limit" = Option<u32>, Query),
+        ("currency" = Option<String>, Query),
+        ("snapshot" = Option<String>, Query),
+        ("settlementVersion" = Option<String>, Query),
+        ("schemaVersion" = Option<String>, Query)
+    ),
+    responses(
+        (status = 200, description = "Read-only settlement.history.v2 via SemanticQuery"),
+        (status = 403, description = "Missing doc.primary.read or F1 profile"),
+        (status = 404, description = "Hidden or absent deal/invoice"),
+        (status = 409, description = "Stale snapshot, currency mismatch, or repeated cursor"),
+        (status = 422, description = "Unsupported schemaVersion or invalid query parameters")
+    )
+)]
+pub(crate) async fn history_v2(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+    Path((deal_uuid, invoice_id)): Path<(String, String)>,
+    query: Result<Query<SettlementV2Query>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Some(Extension(f1)) =
+        f1.filter(|Extension(f)| f.operation == "deals.settlement.history_v2")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let q = match query {
+        Ok(Query(q)) => q,
+        Err(e) => return jcs_problem_response(&invalid(e)),
+    };
+    let (limit, currency) = match validate_common_query(&q) {
+        Ok(pair) => pair,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let now_ms = current_epoch_secs(&s).saturating_mul(1000);
+    let mut filters = json!({
+        "dealUuid": deal_uuid,
+        "invoiceId": invoice_id,
+        "limit": limit,
+        "mappingVersion": f1.binding.mapping_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+        "nowMs": now_ms,
+    });
+    if let Some(ref cur) = q.cursor {
+        filters["cursor"] = json!(cur);
+    }
+    if let Some(ref prev) = q.previous_cursor {
+        filters["previousCursor"] = json!(prev);
+    }
+    if let Some(ccy) = currency {
+        filters["currency"] = json!(ccy.as_str());
+    }
+    if let Some(ref snap) = q.snapshot {
+        filters["snapshot"] = json!(snap);
+    }
+    if let Some(ref sv) = q.settlement_version {
+        filters["settlementVersion"] = json!(sv);
+    }
+    let request = QueryRequest {
+        view_key: SETTLEMENT_HISTORY_V2_VIEW.to_owned(),
+        filters,
+        cursor: q.cursor,
+        limit,
+    };
+    crate::routes::personas::query_response(
+        &c,
+        s.semantic_query.execute(&c.tenant_ctx, request).await,
+    )
+}
+
+#[cfg(test)]
+#[path = "sibling_settlement_v2_tests.rs"]
+mod tests;

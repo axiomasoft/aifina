@@ -66,6 +66,40 @@ impl SemanticQuery for PgSemanticQuery {
                     .map(|(page, _)| page)
                     .map_err(|e| e.to_problem_details());
             }
+            if query.view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW
+                || query.view_key
+                    == aifina_bridges::sibling::settlement_v2::SETTLEMENT_HISTORY_V2_VIEW
+            {
+                let verified = ctx.clone();
+                let view = query.view_key;
+                let filters = query.filters;
+                let now_ms = jiff::Timestamp::now().as_millisecond();
+                return self
+                    .router
+                    .execute_consistent_read(
+                        ctx,
+                        &ctx.visible_direction_ids,
+                        ctx.read_sensitive,
+                        None,
+                        self.wait_timeout_ms,
+                        move |tx| {
+                            Box::pin(async move {
+                                crate::adapters::settlement::deal_reads::execute_v2_query(
+                                    tx.conn(),
+                                    &verified,
+                                    &view,
+                                    &filters,
+                                    now_ms,
+                                )
+                                .await
+                                .map_err(PgStoreError::Metadata)
+                            })
+                        },
+                    )
+                    .await
+                    .map(|(page, _)| page)
+                    .map_err(|e| e.to_problem_details());
+            }
             if query.view_key == aifina_store_sqlite::adapters::finbridge::service::LOOKUP {
                 return crate::adapters::finbridge::query(
                     &self.router,
