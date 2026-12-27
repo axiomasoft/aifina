@@ -15,12 +15,18 @@ PersonaJson _hrShell(
   String orgId, {
   String permissionsVersion = 'p7',
   String lastDraft = '',
+  List<String> navSections = const <String>[
+    'hr_orders',
+    'timesheets',
+    'payroll_runs',
+    'pii_cards',
+  ],
 }) {
-  const hr = <String, Object?>{
+  final hr = <String, Object?>{
     'role': 'hr_payroll',
     'screenKey': 'hr_payroll',
     'title': 'Payroll Specialist',
-    'navSections': <String>['hr_orders', 'timesheets', 'payroll_runs', 'pii_cards'],
+    'navSections': navSections,
     'rowHeightPx': 28,
   };
   return <String, Object?>{
@@ -727,6 +733,153 @@ void main() {
     expect(find.byKey(const ValueKey('hr_orders_error')), findsOneWidget);
     expect(find.textContaining('aifina.auth.permission_denied'), findsOneWidget);
     expect(find.textContaining(_piiLeakMarker), findsNothing);
+  });
+
+  testWidgets(
+      'disabling only hr_orders blocks old link, hides hr_go_orders_btn, keeps allowed sections and accepted H1',
+      (t) async {
+    await _setSize(t, 1366);
+    var navSections = <String>[
+      'hr_orders',
+      'timesheets',
+      'payroll_runs',
+      'pii_cards',
+    ];
+    final storedH1 = _savedH1('hr_order_accepted_h1');
+    var loadCalls = 0;
+
+    final api = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _hrShell(_orgA, navSections: navSections));
+      }
+      return (statusCode: 200, body: _hrPage(_orgA));
+    });
+
+    final source = _FakeHrOrdersSource(
+      onLoad: ({
+        required orgId,
+        required period,
+        employeeId = '',
+        contractId = '',
+        cursor,
+      }) async {
+        loadCalls++;
+        return HrOrdersResponse(
+          orgId: orgId,
+          period: period,
+          canReadEmployee: true,
+          canManageOrder: true,
+          canAccessDate: false,
+          periodResponsible: 'Главбух закрытия периода',
+          complete: true,
+          permissionsVersion: 'p7',
+          snapshotLabel: 'Апрель 2026 (март закрыт)',
+          availableContracts: const <HrContractRef>[_contractT, _contractT2],
+          items: <HrOrderSummary>[storedH1.toSummary()],
+        );
+      },
+      onPrepare: ({
+        required orgId,
+        required employeeId,
+        required contractId,
+        required effectiveDate,
+        required postingPeriod,
+        required attemptKey,
+        orderKind = 'absence',
+        durationDaysMilli = '1000',
+      }) async => throw UnimplementedError(),
+      onReread: ({
+        required orgId,
+        required orderId,
+        required attemptKey,
+      }) async => storedH1,
+    );
+
+    // 1. Cold start with only hr_orders disabled and old deep link initialSection: 'hr_orders'.
+    navSections = <String>['timesheets', 'payroll_runs', 'pii_cards'];
+    await _pumpShell(
+      t,
+      key: const ValueKey('hr_orders_disabled_cold'),
+      api: api,
+      orgId: _orgA,
+      source: source,
+      initialSection: 'hr_orders',
+    );
+    expect(loadCalls, 0);
+    expect(find.byKey(const ValueKey('hr_orders_view')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_hr_orders')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_section_timesheets')), findsOneWidget);
+
+    // Navigate to payroll_runs: hr_go_orders_btn must NOT appear (no bypass).
+    await t.tap(find.byKey(const ValueKey('shell_nav_payroll_runs')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('hr_section_payroll_runs')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_orders_view')), findsNothing);
+    expect(loadCalls, 0);
+
+    // 2. Enable hr_orders on the same shell: accepted H1 is visible.
+    navSections = <String>[
+      'hr_orders',
+      'timesheets',
+      'payroll_runs',
+      'pii_cards',
+    ];
+    await _pumpShell(
+      t,
+      key: const ValueKey('hr_orders_enabled_reload'),
+      api: api,
+      orgId: _orgA,
+      source: source,
+      initialSection: 'hr_orders',
+    );
+    expect(loadCalls, 1);
+    expect(find.byKey(const ValueKey('hr_orders_view')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hr_order_row_H1')), findsOneWidget);
+
+    // 3. Disable only hr_orders again and replay the old link via lifecycle resume / fresh pump.
+    navSections = <String>['timesheets', 'payroll_runs', 'pii_cards'];
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(loadCalls, 1);
+    expect(find.byKey(const ValueKey('hr_orders_view')), findsNothing);
+    expect(find.byKey(const ValueKey('shell_nav_hr_orders')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_section_timesheets')), findsOneWidget);
+
+    // Check payroll_runs and pii_cards remain accessible after revocation of hr_orders.
+    await t.tap(find.byKey(const ValueKey('shell_nav_payroll_runs')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('hr_section_payroll_runs')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('shell_nav_pii_cards')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('hr_pii_cards_view')), findsOneWidget);
+
+    // 4. Empty navSections fallback with stale old link never renders hr_orders_view.
+    navSections = <String>[];
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(loadCalls, 1);
+    expect(find.byKey(const ValueKey('hr_orders_view')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_section_hr_orders')), findsNothing);
+    expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
   });
 
   test('hr_orders_view has no Material import', () {

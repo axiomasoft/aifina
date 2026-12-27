@@ -4337,8 +4337,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _syncOcrReviewContext();
         } else if (section == 'edo' && widget.ukepSigningSource != null) {
           _bindAndLoadUkepSigning();
-        } else if (active == 'hr_payroll' && section == 'hr_orders') {
+        } else if (active == 'hr_payroll' && section == 'hr_orders' && rail.contains('hr_orders')) {
           _loadHrOrders();
+        } else if (active == 'hr_payroll' && !rail.contains('hr_orders')) {
+          if (section == 'hr_orders') section = '';
+          _hrOrdersController.clearOnRevocation(code: 'aifina.auth.permission_denied');
         } else if ((active == 'chief_accountant' || active == 'cfo') &&
             section == 'close') {
           _syncMonthCloseConsentContext();
@@ -4565,7 +4568,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadWarehouseStock();
             } else if (active == 'chief_accountant' && name == 'assets_stock') {
               _loadAssetsStock();
-            } else if (active == 'hr_payroll' && name == 'hr_orders') {
+            } else if (active == 'hr_payroll' && name == 'hr_orders' && rail.contains('hr_orders')) {
               _loadHrOrders();
             } else if (active == 'hr_payroll' && name == 'pii_cards') {
               _loadHrEmployees();
@@ -5196,7 +5199,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
 
   void _loadHrOrders({bool loadMore = false}) {
-    if (active != 'hr_payroll' || _isProtectedViewClosed) return;
+    if (active != 'hr_payroll' ||
+        !rail.contains('hr_orders') ||
+        _isProtectedViewClosed) {
+      return;
+    }
     unawaited(
       _hrOrdersController.loadOrders(
         widget.hrOrdersSource,
@@ -5344,13 +5351,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
     },
     onCloseCard: _closeHrCard,
-    onOpenHrOrders: () {
-      setState(() {
-        section = 'hr_orders';
-        chat?.epoch++;
-      });
-      _loadHrOrders();
-    },
+    onOpenHrOrders: rail.contains('hr_orders')
+        ? () {
+            if (active != 'hr_payroll' || !rail.contains('hr_orders')) return;
+            setState(() {
+              section = 'hr_orders';
+              chat?.epoch++;
+            });
+            _loadHrOrders();
+          }
+        : null,
     onOpenPiiSection: () {
       setState(() {
         section = 'pii_cards';
@@ -6777,9 +6787,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       else if (active == 'hr_payroll')
         wrapOwnerScroll
             ? SingleChildScrollView(
-                child: section == 'hr_orders' ? _hrOrdersView() : _hrPiiView(),
+                child: section == 'hr_orders' && rail.contains('hr_orders')
+                    ? _hrOrdersView()
+                    : _hrPiiView(),
               )
-            : (section == 'hr_orders' ? _hrOrdersView() : _hrPiiView())
+            : (section == 'hr_orders' && rail.contains('hr_orders')
+                ? _hrOrdersView()
+                : _hrPiiView())
       else if (_isBankStatementsSection(section) &&
           (active == 'bank_treasury_operator' || active == 'primary_accountant'))
         wrapOwnerScroll
@@ -7250,6 +7264,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     !_isProtectedViewClosed) ||
                 (active == 'hr_payroll' &&
                     section == 'hr_orders' &&
+                    rail.contains('hr_orders') &&
                     _hrOrdersController.hasDetailOpen &&
                     !_isProtectedViewClosed) ||
                 (active == 'hr_payroll' &&
@@ -7277,6 +7292,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   _closeWarehouseMoves();
                 } else if (active == 'hr_payroll' &&
                     section == 'hr_orders' &&
+                    rail.contains('hr_orders') &&
                     _hrOrdersController.hasDetailOpen &&
                     !_isProtectedViewClosed) {
                   _closeHrOrderPanel();
