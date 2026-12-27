@@ -1428,7 +1428,8 @@ async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallba
         json!({
             "cursor": "cur_1",
             "streamCode": "account_62_receivables",
-            "readerVersion": "1.0"
+            "readerVersion": "1.0",
+            "consumerRestoreGeneration": 1
         }),
         Some("deals.settlement.subscription_changes_v1"),
         chg_path,
@@ -1453,7 +1454,8 @@ async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallba
         json!({
             "cursor": "cur_1",
             "streamCode": "deal_settlement_projection_v1",
-            "readerVersion": "0.9"
+            "readerVersion": "0.9",
+            "consumerRestoreGeneration": 1
         }),
         Some("deals.settlement.subscription_changes_v1"),
         chg_path,
@@ -1470,6 +1472,41 @@ async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallba
     assert_eq!(resp_old.status(), StatusCode::UPGRADE_REQUIRED);
     assert!(stub_zero.captured.lock().expect("lock").is_empty());
 
+    // 2b. Missing or zero consumerRestoreGeneration rejected with 422 before SemanticQuery.
+    for body in [
+        json!({
+            "cursor": "cur_1",
+            "streamCode": "deal_settlement_projection_v1",
+            "readerVersion": "1.0"
+        }),
+        json!({
+            "cursor": "cur_1",
+            "streamCode": "deal_settlement_projection_v1",
+            "readerVersion": "1.0",
+            "consumerRestoreGeneration": 0
+        }),
+    ] {
+        let resp_cg = sub_router(
+            stub_zero.clone(),
+            "builtin.chief_accountant",
+            7,
+            body,
+            Some("deals.settlement.subscription_changes_v1"),
+            chg_path,
+        )
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(chg_path)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(resp_cg.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(stub_zero.captured.lock().expect("lock").is_empty());
+    }
+
     // 3. Spoofed assignmentEpoch in body rejected with 422 (deny_unknown_fields).
     let resp_spoof = sub_router(
         stub_zero.clone(),
@@ -1479,6 +1516,7 @@ async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallba
             "cursor": "cur_1",
             "streamCode": "deal_settlement_projection_v1",
             "readerVersion": "1.0",
+            "consumerRestoreGeneration": 1,
             "assignmentEpoch": 99
         }),
         Some("deals.settlement.subscription_changes_v1"),
@@ -1560,40 +1598,100 @@ async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallba
     .expect_err("must deny missing doc.primary.read");
     assert_eq!(err.status, 403);
 
-    // 6. Expired/stale/inactive errors from SemanticQuery propagate verbatim.
-    let stub_stale = Arc::new(StubSettlementQuery {
-        captured: Mutex::new(Vec::new()),
-        next: Mutex::new(Err(ProblemDetails::from_code(
+    // 6. Expired/stale/generation/foreign-role cursor returns 409 and forwards trusted binding on /changes,
+    //    followed by recovery transition to a fresh snapshot (POST .../snapshot -> 200).
+    for (err_code, msg) in [
+        (
             "aifina.subscription.stale_cursor",
             "Retention expired; resnapshot required.",
+        ),
+        (
+            "aifina.subscription.generation_mismatch",
+            "Generation or mappingVersion mismatch.",
+        ),
+        (
+            "aifina.subscription.assignment_changed",
+            "Assignment epoch changed.",
+        ),
+    ] {
+        let stub_err = Arc::new(StubSettlementQuery {
+            captured: Mutex::new(Vec::new()),
+            next: Mutex::new(Err(
+                ProblemDetails::from_code(err_code, msg).with_status(409)
+            )),
+        });
+        let resp_err = sub_router(
+            stub_err.clone(),
+            "builtin.chief_accountant",
+            7,
+            json!({
+                "cursor": "cur_old",
+                "streamCode": "deal_settlement_projection_v1",
+                "readerVersion": "1.0",
+                "consumerRestoreGeneration": 1
+            }),
+            Some("deals.settlement.subscription_changes_v1"),
+            chg_path,
         )
-        .with_status(409))),
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(chg_path)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(resp_err.status(), StatusCode::CONFLICT);
+        let cap = stub_err.captured.lock().expect("lock");
+        assert_eq!(cap[0].view_key, SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW);
+        assert_eq!(cap[0].filters["mappingVersion"], 3);
+        assert_eq!(cap[0].filters["externalSystem"], "EXT_DEALS");
+        assert_eq!(cap[0].filters["assignmentEpoch"], 8);
+        assert_eq!(cap[0].filters["consumerRestoreGeneration"], 1);
+    }
+
+    // Recovery step after 409: fetch a fresh consistent snapshot at boundary H -> 200 OK.
+    let stub_resnap = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({
+                "envelopeKind": "subscription_snapshot_page",
+                "streamCode": "deal_settlement_projection_v1",
+                "assignmentEpoch": 8,
+                "nextPageCursor": "cur_fresh_h"
+            }),
+            next_cursor: Some("cur_fresh_h".to_owned()),
+        })),
     });
-    let resp_stale = sub_router(
-        stub_stale.clone(),
+    let resp_resnap = sub_router(
+        stub_resnap.clone(),
         "builtin.chief_accountant",
-        7,
+        8,
         json!({
-            "cursor": "cur_old",
+            "dealUuid": DEAL,
+            "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
             "streamCode": "deal_settlement_projection_v1",
             "readerVersion": "1.0",
-            "consumerRestoreGeneration": 1
+            "consumerRestoreGeneration": 2
         }),
-        Some("deals.settlement.subscription_changes_v1"),
-        chg_path,
+        Some("deals.settlement.subscription_snapshot_v1"),
+        snap_path,
     )
     .oneshot(
         Request::builder()
             .method("POST")
-            .uri(chg_path)
+            .uri(snap_path)
             .body(Body::empty())
             .expect("req"),
     )
     .await
     .expect("resp");
-    assert_eq!(resp_stale.status(), StatusCode::CONFLICT);
+    assert_eq!(resp_resnap.status(), StatusCode::OK);
+    let resnap_cap = stub_resnap.captured.lock().expect("lock");
     assert_eq!(
-        stub_stale.captured.lock().expect("lock")[0].view_key,
-        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW
+        resnap_cap[0].view_key,
+        SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW
     );
+    assert_eq!(resnap_cap[0].filters["consumerRestoreGeneration"], 2);
 }

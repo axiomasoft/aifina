@@ -6,13 +6,17 @@
 //! and restore generation mismatches without arithmetic on IDs or `r11`/`r12`/`r13` labels.
 
 use aifina_bridges::sibling::settlement_v2::{
-    CurrencyTotalV2, InvoiceRowV2, compute_totals_by_currency, format_utc_rfc3339,
+    CurrencyTotalV2, DocumentStatusV2, InvoiceRowV2, SettlementStateV2, compute_totals_by_currency,
+    format_utc_rfc3339,
 };
-use aifina_core::{CurrencyCode, DocumentId, OrgId, ProblemDetails, TenantCtx, jcs_sha256_hex};
+use aifina_core::{
+    CurrencyCode, DocumentId, OrgId, ProblemDetails, TenantCtx, TenantId, WireMoney, jcs_sha256_hex,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Acquire, PgConnection, PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::deal_reads::{DealReadParams, read_deal_snapshot_v2};
 use super::{db_err, pg_err};
@@ -23,6 +27,10 @@ pub const SUBSCRIPTION_STREAM_CODE: &str = "deal_settlement_projection_v1";
 pub const SUBSCRIPTION_CONTRACT_VERSION: &str = "1";
 /// Schema minor version string.
 pub const SUBSCRIPTION_SCHEMA_VERSION: &str = "1.0";
+/// Envelope kind for consistent snapshot boundary `H` pages.
+pub const ENVELOPE_SNAPSHOT_PAGE: &str = "subscription_snapshot_page";
+/// Envelope kind for predecessor-linked change tail pages.
+pub const ENVELOPE_CHANGE_PAGE: &str = "subscription_change_page";
 /// Maximum number of events returned per change page.
 pub const MAX_CHANGE_PAGE_LIMIT: u32 = 50;
 
@@ -83,19 +91,28 @@ CREATE TABLE IF NOT EXISTS public.deal_settlement_change_log (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_deal_settlement_change_batch
     ON public.deal_settlement_change_log (org_id, subscription_id, batch_id, invoice_id)
     WHERE batch_id IS NOT NULL;
+
+CALL axioma.install_paired_force_rls('public', 'deal_settlement_subscription', 'org_id', NULL, NULL, false, false, false);
+CALL axioma.install_paired_force_rls('public', 'deal_settlement_change_log', 'org_id', NULL, NULL, true, false, false);
+
+DROP TRIGGER IF EXISTS trg_worm_deal_settlement_change_log_upd_del ON public.deal_settlement_change_log;
+CREATE TRIGGER trg_worm_deal_settlement_change_log_upd_del
+    BEFORE UPDATE OR DELETE ON public.deal_settlement_change_log
+    FOR EACH ROW EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+
+DROP TRIGGER IF EXISTS trg_worm_deal_settlement_change_log_trunc ON public.deal_settlement_change_log;
+CREATE TRIGGER trg_worm_deal_settlement_change_log_trunc
+    BEFORE TRUNCATE ON public.deal_settlement_change_log
+    FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
 ";
 
-/// Installs the dedicated `deal_settlement_subscription` and `deal_settlement_change_log` tables.
+/// Installs the dedicated `deal_settlement_subscription` and `deal_settlement_change_log` tables
+/// with paired `FORCE ROW LEVEL SECURITY` and append-only WORM guards on the change log.
 pub async fn apply_subscription_migration(conn: &mut PgConnection) -> Result<(), ProblemDetails> {
-    for stmt in SUBSCRIPTION_DDL.split(';') {
-        let trimmed = stmt.trim();
-        if !trimmed.is_empty() {
-            sqlx::query(trimmed)
-                .execute(&mut *conn)
-                .await
-                .map_err(pg_err)?;
-        }
-    }
+    sqlx::raw_sql(SUBSCRIPTION_DDL)
+        .execute(&mut *conn)
+        .await
+        .map_err(pg_err)?;
     Ok(())
 }
 
@@ -225,7 +242,86 @@ impl SubscriptionChangeOp {
     }
 }
 
-/// One committed predecessor-linked change event.
+/// Wire projection row matching `$defs/projectionRow` in `deal-settlement-subscription.v1.schema.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubscriptionProjectionRow {
+    /// Composite projection row key (`<orgId>:<dealUuid>:<invoiceId>:<currency>`).
+    pub row_key: String,
+    /// Bound external deal UUIDv7.
+    pub deal_uuid: String,
+    /// Local document identifier.
+    pub invoice_id: DocumentId,
+    /// Verified ISO 4217 currency code.
+    pub currency: CurrencyCode,
+    /// Document lifecycle status (separate from settlement state).
+    pub document_status: DocumentStatusV2,
+    /// Settlement lifecycle state.
+    pub settlement_state: SettlementStateV2,
+    /// Positive document revision string (`^[1-9][0-9]*$`).
+    pub document_revision: String,
+    /// Informational settlement version label (`^r[0-9]+$`).
+    pub settlement_version: String,
+    /// Total gross amount (decimal minor string + currency).
+    pub total_gross: WireMoney,
+    /// Confirmed net paid amount (decimal minor string + currency).
+    pub paid: WireMoney,
+    /// Remaining due amount (decimal minor string + currency).
+    pub due: WireMoney,
+    /// True iff an RSBU `AR_INVOICE` open item exists for this document.
+    pub open_item_present: bool,
+    /// True iff at least one confirmed movement exists for this open item.
+    pub history_available: bool,
+    /// Explicit discrepancy marker when reconciliation is required or open item is missing.
+    pub discrepancy_code: Option<String>,
+}
+
+impl SubscriptionProjectionRow {
+    /// Projects a v2 invoice row into the strict subscription v1 wire shape.
+    #[must_use]
+    pub fn from_invoice_row_v2(deal_uuid: &str, row: &InvoiceRowV2) -> Self {
+        Self {
+            row_key: row.row_key.clone(),
+            deal_uuid: deal_uuid.to_owned(),
+            invoice_id: row.invoice_id.clone(),
+            currency: row.currency,
+            document_status: row.document_status,
+            settlement_state: row.settlement_state,
+            document_revision: row.document_revision.clone(),
+            settlement_version: row.settlement_version.clone(),
+            total_gross: row.total_gross,
+            paid: row.paid,
+            due: row.due,
+            open_item_present: row.open_item_present,
+            history_available: row.history_available,
+            discrepancy_code: row.discrepancy_code.clone(),
+        }
+    }
+
+    fn to_invoice_row_v2(&self) -> InvoiceRowV2 {
+        InvoiceRowV2 {
+            row_key: self.row_key.clone(),
+            invoice_id: self.invoice_id.clone(),
+            number: String::new(),
+            date: String::new(),
+            currency: self.currency,
+            document_status: self.document_status,
+            settlement_state: self.settlement_state,
+            document_revision: self.document_revision.clone(),
+            settlement_version: self.settlement_version.clone(),
+            snapshot: String::new(),
+            total_gross: self.total_gross,
+            paid: self.paid,
+            due: self.due,
+            open_item_present: self.open_item_present,
+            history_available: self.history_available,
+            discrepancy_code: self.discrepancy_code.clone(),
+            allowed_actions: Vec::new(),
+        }
+    }
+}
+
+/// One committed predecessor-linked change event matching `$defs/changeEvent`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubscriptionChangeEvent {
@@ -250,56 +346,84 @@ pub struct SubscriptionChangeEvent {
     /// Canonical RFC 8785 JCS SHA-256 digest (`sha256:...`).
     pub body_digest: String,
     /// Updated projection row (`None` for deletions and tombstones).
-    pub row: Option<InvoiceRowV2>,
-    /// Optional settlement batch ID deduplicating cancellation batches.
-    pub batch_id: Option<String>,
+    pub row: Option<SubscriptionProjectionRow>,
+    /// 1-based page index inside the delivery sequence.
+    pub page_index: u32,
+    /// Total page count for this event delivery.
+    pub page_count: u32,
     /// True when this delivery is an identical idempotent replay.
     pub is_idempotent_replay: bool,
 }
 
 /// Opaque cursor bound to subscription ownership, assignment epoch, and restore generations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct SubscriptionCursor {
     /// Owning organization identifier.
+    #[serde(rename = "o")]
     pub org_id: String,
     /// Unique subscription identifier.
+    #[serde(rename = "s")]
     pub subscription_id: String,
     /// Bound subscription version.
+    #[serde(rename = "sv")]
     pub subscription_version: u64,
     /// Bound projection stream code.
+    #[serde(rename = "sc")]
     pub stream_code: String,
     /// Bound deal UUIDv7.
+    #[serde(rename = "d")]
     pub deal_uuid: String,
     /// Bound authorized role identifier.
+    #[serde(rename = "r")]
     pub role_id: String,
     /// Bound direction scope string.
+    #[serde(rename = "ds")]
     pub direction_scope: String,
     /// Bound external identity namespace.
+    #[serde(rename = "es")]
     pub external_system: String,
     /// Bound local policy epoch.
+    #[serde(rename = "pe")]
     pub policy_epoch: u64,
     /// Bound permission version.
+    #[serde(rename = "pv")]
     pub permission_version: u64,
     /// Bound company link mapping version.
+    #[serde(rename = "mv")]
     pub mapping_version: u64,
     /// Bound placement assignment epoch.
+    #[serde(rename = "ae")]
     pub assignment_epoch: u64,
     /// Bound immutable origin lineage ID.
+    #[serde(rename = "ol")]
     pub origin_lineage_id: String,
     /// Bound active lineage ID.
+    #[serde(rename = "l")]
     pub lineage_id: String,
     /// Bound database writer epoch.
+    #[serde(rename = "we")]
     pub db_writer_epoch: u64,
     /// Bound consumer restore generation.
+    #[serde(rename = "cg")]
     pub consumer_restore_generation: u64,
     /// Last consumed commit sequence.
+    #[serde(rename = "cs")]
     pub commit_seq: u64,
     /// Last consumed event ID for predecessor continuity check.
+    #[serde(rename = "le")]
     pub last_event_id: Option<String>,
     /// Tie-breaker invoice ID at `commit_seq`.
+    #[serde(rename = "tb")]
     pub tie_breaker_id: String,
+    /// PostgreSQL WAL LSN captured at `commit_seq`.
+    #[serde(rename = "w")]
+    pub wal_lsn: String,
+    /// PostgreSQL `pg_current_snapshot()` token captured at `commit_seq`.
+    #[serde(rename = "tx")]
+    pub snapshot_tx_id: String,
     /// Integrity tag over all cursor fields.
+    #[serde(rename = "t")]
     pub tag: String,
 }
 
@@ -319,6 +443,8 @@ impl SubscriptionCursor {
             self.lineage_id.as_str(),
             self.last_event_id.as_deref().unwrap_or(""),
             self.tie_breaker_id.as_str(),
+            self.wal_lsn.as_str(),
+            self.snapshot_tx_id.as_str(),
         ] {
             h.update((part.len() as u64).to_be_bytes());
             h.update(part.as_bytes());
@@ -338,43 +464,31 @@ impl SubscriptionCursor {
         format!("{:x}", h.finalize())[..24].to_owned()
     }
 
-    /// Encodes and integrity-tags the cursor as lowercase hex.
+    /// Encodes and integrity-tags the cursor as base64url (compact to stay within schema `maxLength: 1024`).
     #[must_use]
     pub fn encode(&self) -> String {
         let mut stamped = self.clone();
         stamped.tag = stamped.compute_tag();
         let bytes = serde_json::to_vec(&stamped).unwrap_or_default();
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        URL_SAFE_NO_PAD.encode(bytes)
     }
 
-    /// Decodes and integrity-verifies a hex-encoded cursor token.
+    /// Decodes and integrity-verifies a base64url-encoded cursor token.
     pub fn decode(token: &str) -> Result<Self, ProblemDetails> {
-        if token.is_empty() || token.len() > 4096 || !token.len().is_multiple_of(2) {
+        if token.is_empty() || token.len() > 2048 {
             return Err(sub_problem(
                 "aifina.subscription.stale_cursor",
                 409,
                 "Malformed subscription cursor; resnapshot from confirmed position.",
             ));
         }
-        let mut bytes = Vec::with_capacity(token.len() / 2);
-        let raw = token.as_bytes();
-        for pair in raw.as_chunks::<2>().0 {
-            let pair_str = std::str::from_utf8(pair).map_err(|_| {
-                sub_problem(
-                    "aifina.subscription.stale_cursor",
-                    409,
-                    "Invalid subscription cursor encoding; resnapshot from confirmed position.",
-                )
-            })?;
-            let byte = u8::from_str_radix(pair_str, 16).map_err(|_| {
-                sub_problem(
-                    "aifina.subscription.stale_cursor",
-                    409,
-                    "Invalid subscription cursor encoding; resnapshot from confirmed position.",
-                )
-            })?;
-            bytes.push(byte);
-        }
+        let bytes = URL_SAFE_NO_PAD.decode(token.as_bytes()).map_err(|_| {
+            sub_problem(
+                "aifina.subscription.stale_cursor",
+                409,
+                "Invalid subscription cursor encoding; resnapshot from confirmed position.",
+            )
+        })?;
         let parsed: Self = serde_json::from_slice(&bytes).map_err(|_| {
             sub_problem(
                 "aifina.subscription.stale_cursor",
@@ -393,7 +507,7 @@ impl SubscriptionCursor {
     }
 }
 
-/// Consistent snapshot envelope captured at boundary `H`.
+/// Consistent snapshot envelope captured at boundary `H` matching `subscription_snapshot_page`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubscriptionSnapshotPage {
@@ -401,20 +515,26 @@ pub struct SubscriptionSnapshotPage {
     pub contract_version: String,
     /// Schema minor version (`"1.0"`).
     pub schema_version: String,
+    /// Always `"subscription_snapshot_page"`.
+    pub envelope_kind: String,
     /// Dedicated projection stream code.
     pub stream_code: String,
     /// Always `true`: excluded from legacy `export_cursors`.
     pub legacy_export_cursors_excluded: bool,
+    /// Owning tenant identifier.
+    pub tenant_id: TenantId,
     /// Owning organization identifier.
     pub org_id: OrgId,
+    /// Trusted external identity namespace.
+    pub external_system: String,
+    /// Authorized role identifier.
+    pub role: String,
+    /// Authorized direction scope string.
+    pub direction_scope: String,
     /// Subscription identifier.
     pub subscription_id: String,
     /// Monotonic subscription version.
     pub subscription_version: u64,
-    /// Authorized role identifier.
-    pub role_id: String,
-    /// Authorized direction scope string.
-    pub direction_scope: String,
     /// Active local policy epoch.
     pub policy_epoch: u64,
     /// Bound permission version.
@@ -427,12 +547,17 @@ pub struct SubscriptionSnapshotPage {
     pub source_generation: SourceGenerationStamp,
     /// Consumer restore generation stamp.
     pub consumer_generation: ConsumerGenerationStamp,
+    /// Minimum compatible reader version (`major.minor`).
+    pub min_reader_version: String,
+    /// Echoed caller reader version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader_version: Option<String>,
     /// Deterministic snapshot token.
     pub snapshot_token: String,
-    /// Informational settlement version label (`rN`).
-    pub settlement_version: String,
     /// Snapshot boundary watermark `H`.
     pub watermark: SnapshotWatermark,
+    /// Informational settlement version label (`rN`).
+    pub settlement_version: String,
     /// Source UTC timestamp (RFC 3339).
     pub source_time_utc: String,
     /// True when the snapshot is complete with zero discrepancies.
@@ -440,12 +565,12 @@ pub struct SubscriptionSnapshotPage {
     /// Per-currency aggregate totals (`None` whenever `complete == false`).
     pub totals_by_currency: Option<Vec<CurrencyTotalV2>>,
     /// Visible invoice settlement rows at boundary `H`.
-    pub rows: Vec<InvoiceRowV2>,
+    pub rows: Vec<SubscriptionProjectionRow>,
     /// Opaque continuation cursor bound to watermark `H`.
-    pub next_cursor: String,
+    pub next_page_cursor: Option<String>,
 }
 
-/// Change tail page returned strictly after a validated cursor boundary.
+/// Change tail page returned strictly after a validated cursor boundary matching `subscription_change_page`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubscriptionChangePage {
@@ -453,34 +578,61 @@ pub struct SubscriptionChangePage {
     pub contract_version: String,
     /// Schema minor version (`"1.0"`).
     pub schema_version: String,
+    /// Always `"subscription_change_page"`.
+    pub envelope_kind: String,
     /// Dedicated projection stream code.
     pub stream_code: String,
     /// Always `true`: excluded from legacy `export_cursors`.
     pub legacy_export_cursors_excluded: bool,
+    /// Owning tenant identifier.
+    pub tenant_id: TenantId,
     /// Owning organization identifier.
     pub org_id: OrgId,
+    /// Trusted external identity namespace.
+    pub external_system: String,
+    /// Authorized role identifier.
+    pub role: String,
+    /// Authorized direction scope string.
+    pub direction_scope: String,
     /// Subscription identifier.
     pub subscription_id: String,
     /// Monotonic subscription version.
     pub subscription_version: u64,
+    /// Active local policy epoch.
+    pub policy_epoch: u64,
+    /// Bound permission version.
+    pub permission_version: u64,
+    /// Confirmed company link mapping version.
+    pub mapping_version: u64,
     /// Confirmed placement assignment epoch.
     pub assignment_epoch: u64,
     /// Source database lineage generation stamp.
     pub source_generation: SourceGenerationStamp,
     /// Consumer restore generation stamp.
     pub consumer_generation: ConsumerGenerationStamp,
-    /// Starting exclusive commit sequence of this page.
-    pub from_commit_seq: u64,
-    /// Ending inclusive commit sequence of this page.
-    pub to_commit_seq: u64,
-    /// Whether the subscription remains active.
-    pub subscription_active: bool,
+    /// Minimum compatible reader version (`major.minor`).
+    pub min_reader_version: String,
+    /// Echoed caller reader version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader_version: Option<String>,
+    /// Starting exclusive watermark of this page.
+    pub from_watermark: SnapshotWatermark,
+    /// Ending inclusive watermark of this page.
+    pub to_watermark: SnapshotWatermark,
+    /// Explicitly `Some(false)` when access-revocation tombstones clear totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complete: Option<bool>,
+    /// Explicitly `Some(None)` (`null`) when `complete == Some(false)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totals_by_currency: Option<Option<Vec<CurrencyTotalV2>>>,
     /// Predecessor-linked ordered change events.
     pub events: Vec<SubscriptionChangeEvent>,
+    /// Opaque continuation cursor at `to_watermark`.
+    pub next_cursor: Option<String>,
     /// True when additional committed events follow.
     pub has_more: bool,
-    /// Opaque continuation cursor at `to_commit_seq`.
-    pub next_cursor: String,
+    /// Whether the subscription remains active.
+    pub subscription_active: bool,
 }
 
 /// Constructs a structured RFC 9457 subscription problem.
@@ -537,7 +689,7 @@ pub fn compute_event_body_digest(
     op_kind: SubscriptionChangeOp,
     row_key: &str,
     settlement_version: &str,
-    row: Option<&InvoiceRowV2>,
+    row: Option<&SubscriptionProjectionRow>,
 ) -> Result<String, ProblemDetails> {
     let payload = serde_json::json!({
         "opKind": op_kind.as_str(),
@@ -703,7 +855,10 @@ pub async fn load_subscription(
 /// - Identical `(event_id, body_digest)` is returned as an idempotent replay (0 new rows).
 /// - Conflicting `body_digest` for an existing `event_id` returns `409 aifina.subscription.body_conflict`.
 /// - Duplicate `(batch_id, invoice_id)` returns the existing event so cancellations appear once.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "maps 1:1 to deal_settlement_change_log columns plus optional batch deduplication key"
+)]
 pub async fn append_change_event(
     conn: &mut PgConnection,
     org_id: &str,
@@ -716,7 +871,7 @@ pub async fn append_change_event(
     invoice_id: &DocumentId,
     currency: CurrencyCode,
     settlement_version: &str,
-    row: Option<&InvoiceRowV2>,
+    row: Option<&SubscriptionProjectionRow>,
     batch_id: Option<&str>,
     recorded_at_ms: i64,
 ) -> Result<(u64, bool), ProblemDetails> {
@@ -884,6 +1039,20 @@ pub async fn read_consistent_snapshot_h_in_tx(
         params.assignment_epoch,
         expected_consumer_gen,
     )?;
+    if sub.deal_uuid != params.deal_uuid || sub.external_system != params.external_system {
+        return Err(sub_problem(
+            "aifina.subscription.stale_cursor",
+            409,
+            "Subscription dealUuid or externalSystem does not match requested scope.",
+        ));
+    }
+    if sub.mapping_version != params.mapping_version {
+        return Err(sub_problem(
+            "aifina.subscription.generation_mismatch",
+            409,
+            "Subscription mappingVersion does not match verified F1 binding.",
+        ));
+    }
     let snap = read_deal_snapshot_v2(conn, ctx, params).await?;
     let wm_row = sqlx::query(
         "SELECT
@@ -937,37 +1106,49 @@ pub async fn read_consistent_snapshot_h_in_tx(
         commit_seq,
         last_event_id,
         tie_breaker_id: tie_breaker_id.clone(),
+        wal_lsn: wal_lsn.clone(),
+        snapshot_tx_id: snapshot_tx_id.clone(),
         tag: String::new(),
     };
+    let rows = snap
+        .items
+        .iter()
+        .map(|r| SubscriptionProjectionRow::from_invoice_row_v2(&params.deal_uuid, r))
+        .collect();
     Ok(SubscriptionSnapshotPage {
         contract_version: SUBSCRIPTION_CONTRACT_VERSION.to_owned(),
         schema_version: SUBSCRIPTION_SCHEMA_VERSION.to_owned(),
+        envelope_kind: ENVELOPE_SNAPSHOT_PAGE.to_owned(),
         stream_code: SUBSCRIPTION_STREAM_CODE.to_owned(),
         legacy_export_cursors_excluded: true,
+        tenant_id: ctx.tenant_id.clone(),
         org_id: ctx.org_id.clone(),
+        external_system: sub.external_system,
+        role: sub.role_id,
+        direction_scope: sub.direction_scope,
         subscription_id: sub.subscription_id,
         subscription_version: sub.subscription_version,
-        role_id: sub.role_id,
-        direction_scope: sub.direction_scope,
         policy_epoch: sub.policy_epoch,
         permission_version: sub.permission_version,
         mapping_version: sub.mapping_version,
         assignment_epoch: sub.assignment_epoch,
         source_generation: sub.source_generation,
         consumer_generation: sub.consumer_generation,
+        min_reader_version: sub.min_reader_version,
+        reader_version: Some(reader_version.to_owned()),
         snapshot_token: snap.snapshot,
-        settlement_version: snap.settlement_version,
         watermark: SnapshotWatermark {
             commit_seq,
             tie_breaker_id,
             wal_lsn,
             snapshot_tx_id,
         },
+        settlement_version: snap.settlement_version,
         source_time_utc: format_utc_rfc3339(params.source_ms),
         complete: snap.complete,
         totals_by_currency: snap.totals_by_currency,
-        rows: snap.items,
-        next_cursor: cursor.encode(),
+        rows,
+        next_page_cursor: Some(cursor.encode()),
     })
 }
 
@@ -981,6 +1162,13 @@ pub async fn read_change_tail_after_h(
     limit: u32,
 ) -> Result<SubscriptionChangePage, ProblemDetails> {
     let cursor = SubscriptionCursor::decode(cursor_token)?;
+    if cursor.org_id != ctx.org_id.as_str() {
+        return Err(sub_problem(
+            "aifina.subscription.stale_cursor",
+            409,
+            "Cursor orgId does not match caller organization.",
+        ));
+    }
     let sub = load_subscription(conn, ctx.org_id.as_str(), &cursor.subscription_id).await?;
     check_subscription_binding(
         &sub,
@@ -995,6 +1183,19 @@ pub async fn read_change_tail_after_h(
             "aifina.subscription.legacy_stream_rejected",
             422,
             "Cursor belongs to a legacy/unsupported stream.",
+        ));
+    }
+    if cursor.org_id != sub.org_id
+        || cursor.deal_uuid != sub.deal_uuid
+        || cursor.role_id != sub.role_id
+        || cursor.direction_scope != sub.direction_scope
+        || cursor.external_system != sub.external_system
+        || cursor.policy_epoch != sub.policy_epoch
+    {
+        return Err(sub_problem(
+            "aifina.subscription.stale_cursor",
+            409,
+            "Cursor scope or policyEpoch no longer matches active subscription; resnapshot required.",
         ));
     }
     if cursor.subscription_version != sub.subscription_version
@@ -1035,7 +1236,7 @@ pub async fn read_change_tail_after_h(
     let rows = sqlx::query(
         "SELECT commit_seq, event_id, prev_event_id, op_kind, row_key,
                 deal_uuid, invoice_id, currency, settlement_version,
-                body_digest, payload_json::text AS payload_text, batch_id
+                body_digest, payload_json::text AS payload_text
          FROM public.deal_settlement_change_log
          WHERE org_id = $1 AND subscription_id = $2 AND commit_seq > $3
          ORDER BY commit_seq ASC
@@ -1052,21 +1253,25 @@ pub async fn read_change_tail_after_h(
     let has_more = rows.len() as i64 > page_limit;
     let take_n = usize::try_from(page_limit).unwrap_or(50);
     let mut events = Vec::with_capacity(rows.len().min(take_n));
+    let mut has_revoked_tombstone = false;
     for r in rows.into_iter().take(take_n) {
         let payload: Option<String> = r.try_get("payload_text").map_err(db_err)?;
-        let row: Option<InvoiceRowV2> = payload
+        let row: Option<SubscriptionProjectionRow> = payload
             .as_deref()
             .map(serde_json::from_str)
             .transpose()
             .map_err(db_err)?;
+        let op_kind =
+            SubscriptionChangeOp::parse(&r.try_get::<String, _>("op_kind").map_err(db_err)?)?;
+        if op_kind == SubscriptionChangeOp::TombstoneAccessRevoked {
+            has_revoked_tombstone = true;
+        }
         events.push(SubscriptionChangeEvent {
             event_id: r.try_get("event_id").map_err(db_err)?,
             prev_event_id: r.try_get("prev_event_id").map_err(db_err)?,
             commit_seq: u64::try_from(r.try_get::<i64, _>("commit_seq").map_err(db_err)?)
                 .map_err(db_err)?,
-            op_kind: SubscriptionChangeOp::parse(
-                &r.try_get::<String, _>("op_kind").map_err(db_err)?,
-            )?,
+            op_kind,
             row_key: r.try_get("row_key").map_err(db_err)?,
             deal_uuid: r.try_get("deal_uuid").map_err(db_err)?,
             invoice_id: DocumentId::parse(&r.try_get::<String, _>("invoice_id").map_err(db_err)?)
@@ -1076,36 +1281,77 @@ pub async fn read_change_tail_after_h(
             settlement_version: r.try_get("settlement_version").map_err(db_err)?,
             body_digest: r.try_get("body_digest").map_err(db_err)?,
             row,
-            batch_id: r.try_get("batch_id").map_err(db_err)?,
+            page_index: 1,
+            page_count: 1,
             is_idempotent_replay: false,
         });
     }
     verify_event_chain(cursor.last_event_id.as_deref(), &events)?;
 
-    let to_commit_seq = events.last().map_or(cursor.commit_seq, |e| e.commit_seq);
+    let from_watermark = SnapshotWatermark {
+        commit_seq: cursor.commit_seq,
+        tie_breaker_id: cursor.tie_breaker_id.clone(),
+        wal_lsn: cursor.wal_lsn.clone(),
+        snapshot_tx_id: cursor.snapshot_tx_id.clone(),
+    };
+    let to_watermark = if let Some(last) = events.last() {
+        let wm = sqlx::query(
+            "SELECT
+                CASE WHEN pg_is_in_recovery()
+                     THEN pg_last_wal_replay_lsn()
+                     ELSE pg_current_wal_lsn()
+                END::text AS wal_lsn,
+                pg_current_snapshot()::text AS snap_tx",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(pg_err)?;
+        SnapshotWatermark {
+            commit_seq: last.commit_seq,
+            tie_breaker_id: last.invoice_id.as_str().to_owned(),
+            wal_lsn: wm.try_get("wal_lsn").map_err(db_err)?,
+            snapshot_tx_id: wm.try_get("snap_tx").map_err(db_err)?,
+        }
+    } else {
+        from_watermark.clone()
+    };
     let mut next_cursor = cursor.clone();
-    next_cursor.commit_seq = to_commit_seq;
+    next_cursor.commit_seq = to_watermark.commit_seq;
+    next_cursor.tie_breaker_id = to_watermark.tie_breaker_id.clone();
+    next_cursor.wal_lsn = to_watermark.wal_lsn.clone();
+    next_cursor.snapshot_tx_id = to_watermark.snapshot_tx_id.clone();
     if let Some(last) = events.last() {
         next_cursor.last_event_id = Some(last.event_id.clone());
-        next_cursor.tie_breaker_id = last.invoice_id.as_str().to_owned();
     }
     Ok(SubscriptionChangePage {
         contract_version: SUBSCRIPTION_CONTRACT_VERSION.to_owned(),
         schema_version: SUBSCRIPTION_SCHEMA_VERSION.to_owned(),
+        envelope_kind: ENVELOPE_CHANGE_PAGE.to_owned(),
         stream_code: SUBSCRIPTION_STREAM_CODE.to_owned(),
         legacy_export_cursors_excluded: true,
+        tenant_id: ctx.tenant_id.clone(),
         org_id: ctx.org_id.clone(),
+        external_system: sub.external_system,
+        role: sub.role_id,
+        direction_scope: sub.direction_scope,
         subscription_id: sub.subscription_id,
         subscription_version: sub.subscription_version,
+        policy_epoch: sub.policy_epoch,
+        permission_version: sub.permission_version,
+        mapping_version: sub.mapping_version,
         assignment_epoch: sub.assignment_epoch,
         source_generation: sub.source_generation,
         consumer_generation: sub.consumer_generation,
-        from_commit_seq: cursor.commit_seq,
-        to_commit_seq,
-        subscription_active: sub.active,
+        min_reader_version: sub.min_reader_version,
+        reader_version: Some(reader_version.to_owned()),
+        from_watermark,
+        to_watermark,
+        complete: has_revoked_tombstone.then_some(false),
+        totals_by_currency: has_revoked_tombstone.then_some(None),
         events,
+        next_cursor: Some(next_cursor.encode()),
         has_more,
-        next_cursor: next_cursor.encode(),
+        subscription_active: sub.active,
     })
 }
 
@@ -1153,7 +1399,7 @@ pub async fn execute_subscription_query(
             &params,
         )
         .await?;
-        let next_cursor = Some(snap.next_cursor.clone());
+        let next_cursor = snap.next_page_cursor.clone();
         return Ok(aifina_ports::QueryPage {
             data: serde_json::to_value(snap).map_err(db_err)?,
             next_cursor,
@@ -1170,6 +1416,46 @@ pub async fn execute_subscription_query(
                     "missing subscription cursor",
                 )
             })?;
+        let req_consumer_gen = filters["consumerRestoreGeneration"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .ok_or_else(|| {
+                sub_problem(
+                    "aifina.subscription.generation_mismatch",
+                    422,
+                    "missing consumerRestoreGeneration",
+                )
+            })?;
+        let req_assign = filters["assignmentEpoch"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .ok_or_else(|| {
+                sub_problem(
+                    "aifina.subscription.assignment_changed",
+                    422,
+                    "missing assignmentEpoch",
+                )
+            })?;
+        let req_mapping = filters["mappingVersion"]
+            .as_u64()
+            .filter(|&v| v > 0)
+            .ok_or_else(|| {
+                sub_problem(
+                    "aifina.subscription.generation_mismatch",
+                    422,
+                    "missing mappingVersion",
+                )
+            })?;
+        let req_ext_sys = filters["externalSystem"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                sub_problem(
+                    "aifina.subscription.stale_cursor",
+                    422,
+                    "missing externalSystem",
+                )
+            })?;
         let limit = filters["limit"]
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
@@ -1177,25 +1463,35 @@ pub async fn execute_subscription_query(
         let page =
             read_change_tail_after_h(conn, ctx, stream_code, reader_version, cursor_tok, limit)
                 .await?;
-        if let Some(req_consumer_gen) = filters["consumerRestoreGeneration"].as_u64()
-            && req_consumer_gen != page.consumer_generation.restore_generation
-        {
+        if req_consumer_gen != page.consumer_generation.restore_generation {
             return Err(sub_problem(
                 "aifina.subscription.generation_mismatch",
                 409,
                 "Caller consumerRestoreGeneration does not match active subscription generation.",
             ));
         }
-        if let Some(req_assign) = filters["assignmentEpoch"].as_u64()
-            && req_assign != page.assignment_epoch
-        {
+        if req_assign != page.assignment_epoch {
             return Err(sub_problem(
                 "aifina.subscription.assignment_changed",
                 409,
                 "Caller assignmentEpoch does not match active subscription assignment.",
             ));
         }
-        let next_cursor = Some(page.next_cursor.clone());
+        if req_mapping != page.mapping_version {
+            return Err(sub_problem(
+                "aifina.subscription.generation_mismatch",
+                409,
+                "Caller mappingVersion does not match active subscription mapping.",
+            ));
+        }
+        if req_ext_sys != page.external_system {
+            return Err(sub_problem(
+                "aifina.subscription.stale_cursor",
+                409,
+                "Caller externalSystem does not match active subscription namespace.",
+            ));
+        }
+        let next_cursor = page.next_cursor.clone();
         return Ok(aifina_ports::QueryPage {
             data: serde_json::to_value(page).map_err(db_err)?,
             next_cursor,
@@ -1209,23 +1505,27 @@ pub async fn execute_subscription_query(
 }
 
 /// Result tuple `(rows, complete, totals_by_currency, effect_count)` returned by [`apply_tail_to_snapshot`].
-pub type TailApplyResult = (Vec<InvoiceRowV2>, bool, Option<Vec<CurrencyTotalV2>>, u64);
+pub type TailApplyResult = (
+    Vec<SubscriptionProjectionRow>,
+    bool,
+    Option<Vec<CurrencyTotalV2>>,
+    u64,
+);
 
 /// Applies a verified change tail to a snapshot copy, deduplicating identical replays and
 /// rejecting conflicting bodies for the same `event_id`.
 ///
 /// Returns `(rows, complete, totals_by_currency, effect_count)`.
 pub fn apply_tail_to_snapshot(
-    base_rows: &[InvoiceRowV2],
+    base_rows: &[SubscriptionProjectionRow],
     events: &[SubscriptionChangeEvent],
 ) -> Result<TailApplyResult, ProblemDetails> {
-    let mut by_key: BTreeMap<String, InvoiceRowV2> = base_rows
+    let mut by_key: BTreeMap<String, SubscriptionProjectionRow> = base_rows
         .iter()
         .cloned()
         .map(|r| (r.row_key.clone(), r))
         .collect();
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    let mut seen_batches: BTreeSet<String> = BTreeSet::new();
     let mut revoked = false;
     let mut effects: u64 = 0;
 
@@ -1241,11 +1541,6 @@ pub fn apply_tail_to_snapshot(
                     ),
                 ));
             }
-            continue;
-        }
-        if let Some(ref bid) = ev.batch_id
-            && !seen_batches.insert(format!("{bid}:{}", ev.invoice_id.as_str()))
-        {
             continue;
         }
         seen.insert(ev.event_id.clone(), ev.body_digest.clone());
@@ -1274,11 +1569,15 @@ pub fn apply_tail_to_snapshot(
             }
         }
     }
-    let rows: Vec<InvoiceRowV2> = by_key.into_values().collect();
+    let rows: Vec<SubscriptionProjectionRow> = by_key.into_values().collect();
+    let invoice_rows: Vec<InvoiceRowV2> = rows
+        .iter()
+        .map(SubscriptionProjectionRow::to_invoice_row_v2)
+        .collect();
     let totals = if revoked {
         None
     } else {
-        compute_totals_by_currency(&rows)
+        compute_totals_by_currency(&invoice_rows)
     };
     let complete = !revoked && totals.is_some();
     Ok((rows, complete, totals, effects))
@@ -1287,16 +1586,19 @@ pub fn apply_tail_to_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aifina_bridges::sibling::settlement_v2::{DocumentStatusV2, SettlementStateV2};
-    use aifina_core::WireMoney;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, SessionId};
 
-    fn sample_row(id: &str, paid: i64, due: i64) -> InvoiceRowV2 {
+    const TEST_ORG: &str = "org_01J00000000000000000000001";
+    const TEST_TENANT: &str = "ten_01J00000000000000000000001";
+    const TEST_DEAL: &str = "01940000-0000-7000-8000-000000000012";
+    const TEST_SUB: &str = "sub_01J9Z8K4M2N6P8Q0R2S4T6V001";
+
+    fn sample_row(id: &str, paid: i64, due: i64, version: &str) -> SubscriptionProjectionRow {
         let rub = CurrencyCode::RUB;
-        InvoiceRowV2 {
-            row_key: format!("org_1:deal_1:{id}:RUB"),
+        SubscriptionProjectionRow {
+            row_key: format!("{TEST_ORG}:{TEST_DEAL}:{id}:RUB"),
+            deal_uuid: TEST_DEAL.to_owned(),
             invoice_id: DocumentId::parse(id).expect("doc id"),
-            number: "183".to_owned(),
-            date: "2026-12-16".to_owned(),
             currency: rub,
             document_status: DocumentStatusV2::Posted,
             settlement_state: if paid == 0 {
@@ -1305,16 +1607,22 @@ mod tests {
                 SettlementStateV2::Partial
             },
             document_revision: "1".to_owned(),
-            settlement_version: "r12".to_owned(),
-            snapshot: "snap_test".to_owned(),
+            settlement_version: version.to_owned(),
             total_gross: WireMoney::new(paid + due, rub),
             paid: WireMoney::new(paid, rub),
             due: WireMoney::new(due, rub),
             open_item_present: true,
             history_available: paid > 0,
             discrepancy_code: None,
-            allowed_actions: vec!["view".to_owned()],
         }
+    }
+
+    fn schema_validator() -> jsonschema::Validator {
+        let raw = include_str!(
+            "../../../../../contracts/schemas/deal-settlement-subscription.v1.schema.json"
+        );
+        let schema: serde_json::Value = serde_json::from_str(raw).expect("valid schema json");
+        jsonschema::draft202012::new(&schema).expect("draft 2020-12 validator")
     }
 
     #[test]
@@ -1331,13 +1639,13 @@ mod tests {
     }
 
     #[test]
-    fn z303_chain_replay_conflict_and_access_revoked_tombstone() {
+    fn z303_chain_replay_conflict_access_revoked_and_draft202012_wire_schema() {
         let doc_a = "doc_01J9Z8K4M2N6P8Q0R2S4T6V183";
         let doc_b = "doc_01J9Z8K4M2N6P8Q0R2S4T6V184";
-        let r11_a = sample_row(doc_a, 400_000, 600_000);
-        let r11_b = sample_row(doc_b, 0, 250_000);
-        let r12_a = sample_row(doc_a, 700_000, 300_000);
-        let r13_a = sample_row(doc_a, 500_000, 500_000);
+        let r11_a = sample_row(doc_a, 400_000, 600_000, "r11");
+        let r11_b = sample_row(doc_b, 0, 250_000, "r11");
+        let r12_a = sample_row(doc_a, 700_000, 300_000, "r12");
+        let r13_a = sample_row(doc_a, 500_000, 500_000, "r13");
 
         let e12 = SubscriptionChangeEvent {
             event_id: "evt_r12_0001".to_owned(),
@@ -1345,7 +1653,7 @@ mod tests {
             commit_seq: 1,
             op_kind: SubscriptionChangeOp::Upsert,
             row_key: r12_a.row_key.clone(),
-            deal_uuid: "deal_1".to_owned(),
+            deal_uuid: TEST_DEAL.to_owned(),
             invoice_id: r12_a.invoice_id.clone(),
             currency: CurrencyCode::RUB,
             settlement_version: "r12".to_owned(),
@@ -1357,7 +1665,8 @@ mod tests {
             )
             .expect("digest"),
             row: Some(r12_a),
-            batch_id: Some("sbt_2".to_owned()),
+            page_index: 1,
+            page_count: 1,
             is_idempotent_replay: false,
         };
         let e13 = SubscriptionChangeEvent {
@@ -1366,7 +1675,7 @@ mod tests {
             commit_seq: 2,
             op_kind: SubscriptionChangeOp::Upsert,
             row_key: r13_a.row_key.clone(),
-            deal_uuid: "deal_1".to_owned(),
+            deal_uuid: TEST_DEAL.to_owned(),
             invoice_id: r13_a.invoice_id.clone(),
             currency: CurrencyCode::RUB,
             settlement_version: "r13".to_owned(),
@@ -1377,8 +1686,9 @@ mod tests {
                 Some(&r13_a),
             )
             .expect("digest"),
-            row: Some(r13_a.clone()),
-            batch_id: Some("sbt_rev".to_owned()),
+            row: Some(r13_a),
+            page_index: 1,
+            page_count: 1,
             is_idempotent_replay: false,
         };
 
@@ -1390,9 +1700,11 @@ mod tests {
         // Double delivery of e13 yields 2 effects (e12 + e13), a=500k/500k, b=250k, D due=750k
         let mut replay = e13.clone();
         replay.is_idempotent_replay = true;
-        let (rows, complete, totals, effects) =
-            apply_tail_to_snapshot(&[r11_a.clone(), r11_b.clone()], &[e12, e13.clone(), replay])
-                .expect("apply");
+        let (rows, complete, totals, effects) = apply_tail_to_snapshot(
+            &[r11_a.clone(), r11_b.clone()],
+            &[e12.clone(), e13.clone(), replay.clone()],
+        )
+        .expect("apply");
         assert!(complete);
         assert_eq!(effects, 2);
         assert_eq!(rows.len(), 2);
@@ -1400,20 +1712,160 @@ mod tests {
         assert_eq!(rub[0].paid.minor, 500_000);
         assert_eq!(rub[0].due.minor, 750_000);
 
+        // Validate both wire envelopes directly against the C61a Draft 2020-12 schema
+        let ctx = TenantCtx {
+            tenant_id: TenantId::parse(TEST_TENANT).expect("ten"),
+            org_id: OrgId::parse(TEST_ORG).expect("org"),
+            actor_id: ActorId::parse("usr_01J00000000000000000000001").expect("usr"),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::parse("ses_01J00000000000000000000001").expect("ses"),
+            active_role_id: "sales_manager".to_owned(),
+            policy_epoch: 3,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "dir_01J00000000000000000000001".to_owned(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let cursor = SubscriptionCursor {
+            org_id: TEST_ORG.to_owned(),
+            subscription_id: TEST_SUB.to_owned(),
+            subscription_version: 1,
+            stream_code: SUBSCRIPTION_STREAM_CODE.to_owned(),
+            deal_uuid: TEST_DEAL.to_owned(),
+            role_id: "sales_manager".to_owned(),
+            direction_scope: "dir_01J00000000000000000000001".to_owned(),
+            external_system: "EXT_DEALS".to_owned(),
+            policy_epoch: 3,
+            permission_version: 3,
+            mapping_version: 3,
+            assignment_epoch: 7,
+            origin_lineage_id: "lin_origin_001".to_owned(),
+            lineage_id: "lin_gen_001".to_owned(),
+            db_writer_epoch: 1,
+            consumer_restore_generation: 1,
+            commit_seq: 0,
+            last_event_id: None,
+            tie_breaker_id: doc_b.to_owned(),
+            wal_lsn: "0/1A000100".to_owned(),
+            snapshot_tx_id: "1042:1042:".to_owned(),
+            tag: String::new(),
+        };
+        let encoded_cursor = cursor.encode();
+        assert!(
+            encoded_cursor.len() <= 1024,
+            "cursor len {}",
+            encoded_cursor.len()
+        );
+        let decoded = SubscriptionCursor::decode(&encoded_cursor).expect("decode cursor");
+        assert_eq!(decoded.deal_uuid, TEST_DEAL);
+        let src_gen = SourceGenerationStamp {
+            origin_lineage_id: "lin_origin_001".to_owned(),
+            lineage_id: "lin_gen_001".to_owned(),
+            db_writer_epoch: 1,
+            outside_rollback_snapshot: true,
+        };
+        let con_gen = ConsumerGenerationStamp {
+            restore_generation: 1,
+            outside_rollback_snapshot: true,
+        };
+        let wm0 = SnapshotWatermark {
+            commit_seq: 0,
+            tie_breaker_id: doc_b.to_owned(),
+            wal_lsn: "0/1A000100".to_owned(),
+            snapshot_tx_id: "1042:1042:".to_owned(),
+        };
+        let wm2 = SnapshotWatermark {
+            commit_seq: 2,
+            tie_breaker_id: doc_a.to_owned(),
+            wal_lsn: "0/1A000480".to_owned(),
+            snapshot_tx_id: "1055:1055:".to_owned(),
+        };
+        let snap_page = SubscriptionSnapshotPage {
+            contract_version: SUBSCRIPTION_CONTRACT_VERSION.to_owned(),
+            schema_version: SUBSCRIPTION_SCHEMA_VERSION.to_owned(),
+            envelope_kind: ENVELOPE_SNAPSHOT_PAGE.to_owned(),
+            stream_code: SUBSCRIPTION_STREAM_CODE.to_owned(),
+            legacy_export_cursors_excluded: true,
+            tenant_id: ctx.tenant_id.clone(),
+            org_id: ctx.org_id.clone(),
+            external_system: "EXT_DEALS".to_owned(),
+            role: "sales_manager".to_owned(),
+            direction_scope: "dir_01J00000000000000000000001".to_owned(),
+            subscription_id: TEST_SUB.to_owned(),
+            subscription_version: 1,
+            policy_epoch: 3,
+            permission_version: 3,
+            mapping_version: 3,
+            assignment_epoch: 7,
+            source_generation: src_gen.clone(),
+            consumer_generation: con_gen.clone(),
+            min_reader_version: "1.0".to_owned(),
+            reader_version: Some("1.0".to_owned()),
+            snapshot_token: "snap_r11_0123456789abcdef".to_owned(),
+            watermark: wm0.clone(),
+            settlement_version: "r11".to_owned(),
+            source_time_utc: "2026-12-16T09:00:00Z".to_owned(),
+            complete: true,
+            totals_by_currency: Some(rub),
+            rows: vec![r11_a.clone(), r11_b.clone()],
+            next_page_cursor: Some(encoded_cursor.clone()),
+        };
+        let chg_page = SubscriptionChangePage {
+            contract_version: SUBSCRIPTION_CONTRACT_VERSION.to_owned(),
+            schema_version: SUBSCRIPTION_SCHEMA_VERSION.to_owned(),
+            envelope_kind: ENVELOPE_CHANGE_PAGE.to_owned(),
+            stream_code: SUBSCRIPTION_STREAM_CODE.to_owned(),
+            legacy_export_cursors_excluded: true,
+            tenant_id: ctx.tenant_id,
+            org_id: ctx.org_id,
+            external_system: "EXT_DEALS".to_owned(),
+            role: "sales_manager".to_owned(),
+            direction_scope: "dir_01J00000000000000000000001".to_owned(),
+            subscription_id: TEST_SUB.to_owned(),
+            subscription_version: 1,
+            policy_epoch: 3,
+            permission_version: 3,
+            mapping_version: 3,
+            assignment_epoch: 7,
+            source_generation: src_gen,
+            consumer_generation: con_gen,
+            min_reader_version: "1.0".to_owned(),
+            reader_version: Some("1.0".to_owned()),
+            from_watermark: wm0,
+            to_watermark: wm2,
+            complete: None,
+            totals_by_currency: None,
+            events: vec![e12, e13.clone(), replay],
+            next_cursor: Some(encoded_cursor),
+            has_more: false,
+            subscription_active: true,
+        };
+        let validator = schema_validator();
+        let snap_json = serde_json::to_value(&snap_page).expect("snap json");
+        let chg_json = serde_json::to_value(&chg_page).expect("chg json");
+        if let Err(err) = validator.validate(&snap_json) {
+            panic!("SubscriptionSnapshotPage violated C61a schema: {err}");
+        }
+        if let Err(err) = validator.validate(&chg_json) {
+            panic!("SubscriptionChangePage violated C61a schema: {err}");
+        }
+
         // Conflicting body for same event_id rejected
         let mut conflict = e13.clone();
         conflict.body_digest = format!("sha256:{}", "f".repeat(64));
         let err = apply_tail_to_snapshot(&[r11_a, r11_b], &[e13.clone(), conflict]).unwrap_err();
         assert_eq!(err.code, "aifina.subscription.body_conflict");
 
-        // Access revoked tombstone removes row and strips totals
+        // Access revoked tombstone removes row and strips totals (and validates against schema)
         let tomb = SubscriptionChangeEvent {
             event_id: "evt_del_0003".to_owned(),
             prev_event_id: Some(e13.event_id),
             commit_seq: 3,
             op_kind: SubscriptionChangeOp::TombstoneAccessRevoked,
             row_key: rows[1].row_key.clone(),
-            deal_uuid: "deal_1".to_owned(),
+            deal_uuid: TEST_DEAL.to_owned(),
             invoice_id: rows[1].invoice_id.clone(),
             currency: CurrencyCode::RUB,
             settlement_version: "r13".to_owned(),
@@ -1425,9 +1877,18 @@ mod tests {
             )
             .expect("digest"),
             row: None,
-            batch_id: None,
+            page_index: 1,
+            page_count: 1,
             is_idempotent_replay: false,
         };
+        let mut tomb_page = chg_page;
+        tomb_page.complete = Some(false);
+        tomb_page.totals_by_currency = Some(None);
+        tomb_page.events = vec![tomb.clone()];
+        let tomb_json = serde_json::to_value(&tomb_page).expect("tomb json");
+        if let Err(err) = validator.validate(&tomb_json) {
+            panic!("Tombstone SubscriptionChangePage violated C61a schema: {err}");
+        }
         let (after_rev, complete_rev, totals_rev, _) =
             apply_tail_to_snapshot(&rows, &[tomb]).expect("tombstone");
         assert_eq!(after_rev.len(), 1);

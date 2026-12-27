@@ -14,9 +14,9 @@ use aifina_core::{
 use aifina_store_pg::adapters::settlement::deal_reads::{DealReadParams, read_deal_snapshot_v2};
 use aifina_store_pg::adapters::settlement::subscription::{
     ConsumerGenerationStamp, SUBSCRIPTION_STREAM_CODE, SourceGenerationStamp, SubscriptionChangeOp,
-    SubscriptionRecord, append_change_event, apply_subscription_migration, apply_tail_to_snapshot,
-    capture_consistent_snapshot_h, execute_subscription_query, read_change_tail_after_h,
-    read_consistent_snapshot_h_in_tx, register_subscription,
+    SubscriptionCursor, SubscriptionRecord, append_change_event, apply_subscription_migration,
+    apply_tail_to_snapshot, capture_consistent_snapshot_h, execute_subscription_query,
+    read_change_tail_after_h, read_consistent_snapshot_h_in_tx, register_subscription,
 };
 use serde_json::json;
 use sqlx::{Acquire, PgConnection, postgres::PgPoolOptions};
@@ -24,8 +24,10 @@ use sqlx::{Acquire, PgConnection, postgres::PgPoolOptions};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const ORG_A: &str = "org_01J00000000000000000000001";
+const ORG_B: &str = "org_01J00000000000000000000002";
 const TENANT_1: &str = "ten_01J00000000000000000000001";
 const DEAL_D: &str = "01940000-0000-7000-8000-000000000012";
+const DEAL_OTHER: &str = "01940000-0000-7000-8000-000000000099";
 const SUB_1: &str = "sub_01J9Z8K4M2N6P8Q0R2S4T6V001";
 const DOC_A: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V183";
 const DOC_B: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V184";
@@ -108,7 +110,36 @@ fn base_sub(assignment_epoch: u64, consumer_gen: u64, writer_epoch: u64) -> Subs
     }
 }
 
+fn assert_matches_c61a_schema(value: &serde_json::Value, label: &str) -> TestResult {
+    let raw =
+        include_str!("../../../contracts/schemas/deal-settlement-subscription.v1.schema.json");
+    let schema: serde_json::Value = serde_json::from_str(raw)?;
+    let validator = jsonschema::draft202012::new(&schema)
+        .map_err(|e| format!("draft 2020-12 validator init failed: {e}"))?;
+    if let Err(err) = validator.validate(value) {
+        return Err(format!("{label} violated C61a Draft2020-12 schema: {err}").into());
+    }
+    Ok(())
+}
+
 async fn bootstrap_schema(conn: &mut PgConnection) -> TestResult {
+    sqlx::raw_sql(
+        "CREATE SCHEMA IF NOT EXISTS axioma;
+         DO $$
+         DECLARE r text;
+         BEGIN
+           FOREACH r IN ARRAY ARRAY['aifina_owner','aifina_migrator','aifina_runtime','aifina_worker','axioma_app','axioma_ledger_guard'] LOOP
+             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+               EXECUTE format('CREATE ROLE %I NOLOGIN', r);
+             END IF;
+           END LOOP;
+         END $$;",
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::raw_sql(aifina_store_pg::PG19_8GUC_AND_PAIRED_RLS_DDL_SQL)
+        .execute(&mut *conn)
+        .await?;
     sqlx::raw_sql(
         "DROP TABLE IF EXISTS public.deal_settlement_change_log CASCADE;
          DROP TABLE IF EXISTS public.deal_settlement_subscription CASCADE;
@@ -230,9 +261,61 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
     let mut setup_conn = pool.acquire().await?;
     bootstrap_schema(&mut setup_conn).await?;
 
+    // Verify FORCE RLS and paired axioma_app/axioma_ledger_guard policies on both tables.
+    for table in [
+        "public.deal_settlement_subscription",
+        "public.deal_settlement_change_log",
+    ] {
+        let rls_ok: bool = sqlx::query_scalar(
+            "SELECT relrowsecurity AND relforcerowsecurity
+             AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND NOT polpermissive AND polname = 'axg_tenant' AND 'axioma_app'::regrole = ANY(polroles))
+             AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND polpermissive AND polname = 'axg_scope_select' AND 'axioma_app'::regrole = ANY(polroles))
+             AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND NOT polpermissive AND polname = 'axg_guard_tenant' AND 'axioma_ledger_guard'::regrole = ANY(polroles))
+             FROM pg_class c WHERE oid = to_regclass($1)",
+        )
+        .bind(table)
+        .fetch_one(&mut *setup_conn)
+        .await?;
+        assert!(rls_ok, "{table} must have FORCE RLS and paired policies");
+    }
+
     let ctx = ctx_for(ORG_A, "sales_manager", 3)?;
     let sub7 = base_sub(7, 1, 1);
     register_subscription(&mut setup_conn, &sub7).await?;
+
+    // Verify cross-org RLS isolation under non-superuser axioma_app role (fail-closed when unset/foreign org).
+    {
+        let mut rls_tx = pool.begin().await?;
+        sqlx::query("SET LOCAL ROLE axioma_app")
+            .execute(&mut *rls_tx)
+            .await?;
+        let unset_cnt: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM public.deal_settlement_subscription")
+                .fetch_one(&mut *rls_tx)
+                .await?;
+        assert_eq!(unset_cnt, 0, "unset GUCs must fail closed");
+        sqlx::query(
+            "SELECT set_config('axioma.org_id', $1, true), set_config('axioma.actor_id', 'usr_01J00000000000000000000001', true)",
+        )
+        .bind(ORG_B)
+        .execute(&mut *rls_tx)
+        .await?;
+        let foreign_cnt: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM public.deal_settlement_subscription")
+                .fetch_one(&mut *rls_tx)
+                .await?;
+        assert_eq!(foreign_cnt, 0, "foreign org must see zero rows");
+        sqlx::query("SELECT set_config('axioma.org_id', $1, true)")
+            .bind(ORG_A)
+            .execute(&mut *rls_tx)
+            .await?;
+        let own_cnt: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM public.deal_settlement_subscription")
+                .fetch_one(&mut *rls_tx)
+                .await?;
+        assert_eq!(own_cnt, 1, "own org must see its subscription row");
+        rls_tx.rollback().await?;
+    }
 
     // Reject legacy stream code and incompatible N-1 reader
     let mut legacy = sub7.clone();
@@ -280,6 +363,56 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
     assert_eq!(snap_h.rows[0].paid.minor, 400_000);
     assert_eq!(snap_h.rows[0].due.minor, 600_000);
     assert_eq!(snap_h.rows[1].due.minor, 250_000);
+    assert_matches_c61a_schema(&serde_json::to_value(&snap_h)?, "snap_h")?;
+
+    // Negative scope checks on read_consistent_snapshot_h_in_tx (C61B-CURSOR-SCOPE-BYPASS)
+    let mut wrong_deal = deal_params(7);
+    wrong_deal.deal_uuid = DEAL_OTHER.to_owned();
+    let err_deal = read_consistent_snapshot_h_in_tx(
+        snap_tx.acquire().await?,
+        &ctx,
+        SUB_1,
+        SUBSCRIPTION_STREAM_CODE,
+        "1.0",
+        1,
+        &wrong_deal,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_deal.code, "aifina.subscription.stale_cursor");
+    assert_eq!(err_deal.status, 409);
+
+    let mut wrong_sys = deal_params(7);
+    wrong_sys.external_system = "OTHER_SYS".to_owned();
+    let err_sys = read_consistent_snapshot_h_in_tx(
+        snap_tx.acquire().await?,
+        &ctx,
+        SUB_1,
+        SUBSCRIPTION_STREAM_CODE,
+        "1.0",
+        1,
+        &wrong_sys,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_sys.code, "aifina.subscription.stale_cursor");
+    assert_eq!(err_sys.status, 409);
+
+    let mut wrong_map = deal_params(7);
+    wrong_map.mapping_version = 99;
+    let err_map = read_consistent_snapshot_h_in_tx(
+        snap_tx.acquire().await?,
+        &ctx,
+        SUB_1,
+        SUBSCRIPTION_STREAM_CODE,
+        "1.0",
+        1,
+        &wrong_map,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_map.code, "aifina.subscription.generation_mismatch");
+    assert_eq!(err_map.status, 409);
 
     // Concurrently commit r12 clearing (+300000) and r13 linked reversal (-200000) on ANOTHER connection
     // while snap_tx is still open!
@@ -423,16 +556,31 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
     assert_eq!(snap_h_repeat.rows[0].paid.minor, 400_000);
     snap_tx.commit().await?;
 
+    // Verify WORM trigger forbids UPDATE/DELETE on deal_settlement_change_log.
+    let worm_err = sqlx::query(
+        "DELETE FROM public.deal_settlement_change_log WHERE org_id = $1 AND event_id = 'evt_r12_0001'",
+    )
+    .bind(ORG_A)
+    .execute(&mut *write_conn)
+    .await
+    .unwrap_err();
+    assert!(
+        worm_err.to_string().contains("WORM") || worm_err.to_string().contains("append-only"),
+        "expected WORM guard error, got: {worm_err}"
+    );
+
     // Read change tail strictly after H and verify parity against independent read_deal_snapshot_v2
+    let snap_h_cursor = snap_h.next_page_cursor.as_deref().expect("cursor");
     let tail = read_change_tail_after_h(
         &mut write_conn,
         &ctx,
         SUBSCRIPTION_STREAM_CODE,
         "1.0",
-        &snap_h.next_cursor,
+        snap_h_cursor,
         50,
     )
     .await?;
+    assert_matches_c61a_schema(&serde_json::to_value(&tail)?, "change_tail")?;
     assert_eq!(tail.events.len(), 2);
     assert_eq!(tail.events[0].event_id, "evt_r12_0001");
     assert_eq!(tail.events[1].event_id, "evt_r13_0002");
@@ -451,6 +599,59 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
     assert_eq!(rub[0].paid.minor, 500_000);
     assert_eq!(rub[0].due.minor, 750_000);
 
+    // Negative cursor.policy_epoch bypass check (C61B-CURSOR-SCOPE-BYPASS):
+    // Bumping policy_epoch 3 -> 4 without changing subscription_version/permission_version
+    // MUST reject the old policy_epoch=3 cursor even for a caller holding policy_epoch=4.
+    let mut bumped_policy = sub7.clone();
+    bumped_policy.policy_epoch = 4;
+    register_subscription(&mut write_conn, &bumped_policy).await?;
+    let ctx_ep4 = ctx_for(ORG_A, "sales_manager", 4)?;
+    let err_ep = read_change_tail_after_h(
+        &mut write_conn,
+        &ctx_ep4,
+        SUBSCRIPTION_STREAM_CODE,
+        "1.0",
+        snap_h_cursor,
+        50,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_ep.code, "aifina.subscription.stale_cursor");
+    assert_eq!(err_ep.status, 409);
+
+    // Foreign-org cursor rejected before hitting subscription row.
+    let foreign_ctx = ctx_for(ORG_B, "sales_manager", 3)?;
+    let err_org = read_change_tail_after_h(
+        &mut write_conn,
+        &foreign_ctx,
+        SUBSCRIPTION_STREAM_CODE,
+        "1.0",
+        snap_h_cursor,
+        50,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_org.code, "aifina.subscription.stale_cursor");
+    assert_eq!(err_org.status, 409);
+
+    // Tampered cursor deal_uuid rejected (re-encoded with valid tag).
+    let mut bad_cur = SubscriptionCursor::decode(snap_h_cursor)?;
+    bad_cur.deal_uuid = DEAL_OTHER.to_owned();
+    let bad_cur_tok = bad_cur.encode();
+    register_subscription(&mut write_conn, &sub7).await?;
+    let err_cur_deal = read_change_tail_after_h(
+        &mut write_conn,
+        &ctx,
+        SUBSCRIPTION_STREAM_CODE,
+        "1.0",
+        &bad_cur_tok,
+        50,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_cur_deal.code, "aifina.subscription.stale_cursor");
+    assert_eq!(err_cur_deal.status, 409);
+
     // Distinguish retention expiry vs history loss
     let mut ret_sub = sub7.clone();
     ret_sub.retention_floor_seq = seq12;
@@ -461,7 +662,7 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
         &ctx,
         SUBSCRIPTION_STREAM_CODE,
         "1.0",
-        &snap_h.next_cursor,
+        snap_h_cursor,
         50,
     )
     .await
@@ -476,7 +677,7 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
         &ctx,
         SUBSCRIPTION_STREAM_CODE,
         "1.0",
-        &snap_h.next_cursor,
+        snap_h_cursor,
         50,
     )
     .await
@@ -491,12 +692,75 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
         &other_role,
         SUBSCRIPTION_STREAM_CODE,
         "1.0",
-        &snap_h.next_cursor,
+        snap_h_cursor,
         50,
     )
     .await
     .unwrap_err();
     assert_eq!(err_role.code, "aifina.subscription.stale_cursor");
+
+    // Required mappingVersion / externalSystem / consumerRestoreGeneration checks on execute_subscription_query
+    register_subscription(&mut write_conn, &sub7).await?;
+    let err_missing_cg = execute_subscription_query(
+        &mut write_conn,
+        &ctx,
+        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW,
+        &json!({
+            "streamCode": SUBSCRIPTION_STREAM_CODE,
+            "readerVersion": "1.0",
+            "cursor": snap_h_cursor,
+            "assignmentEpoch": 7,
+            "mappingVersion": 3,
+            "externalSystem": "EXT_DEALS",
+            "limit": 50
+        }),
+        NOW_MS,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_missing_cg.status, 422);
+
+    let err_bad_map = execute_subscription_query(
+        &mut write_conn,
+        &ctx,
+        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW,
+        &json!({
+            "streamCode": SUBSCRIPTION_STREAM_CODE,
+            "readerVersion": "1.0",
+            "cursor": snap_h_cursor,
+            "consumerRestoreGeneration": 1,
+            "assignmentEpoch": 7,
+            "mappingVersion": 99,
+            "externalSystem": "EXT_DEALS",
+            "limit": 50
+        }),
+        NOW_MS,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_bad_map.code, "aifina.subscription.generation_mismatch");
+    assert_eq!(err_bad_map.status, 409);
+
+    let err_bad_sys = execute_subscription_query(
+        &mut write_conn,
+        &ctx,
+        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW,
+        &json!({
+            "streamCode": SUBSCRIPTION_STREAM_CODE,
+            "readerVersion": "1.0",
+            "cursor": snap_h_cursor,
+            "consumerRestoreGeneration": 1,
+            "assignmentEpoch": 7,
+            "mappingVersion": 3,
+            "externalSystem": "OTHER_SYS",
+            "limit": 50
+        }),
+        NOW_MS,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_bad_sys.code, "aifina.subscription.stale_cursor");
+    assert_eq!(err_bad_sys.status, 409);
 
     let mut sub8 = base_sub(8, 2, 2);
     sub8.subscription_version = 2;
@@ -508,7 +772,11 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
         &json!({
             "streamCode": SUBSCRIPTION_STREAM_CODE,
             "readerVersion": "1.0",
-            "cursor": snap_h.next_cursor,
+            "cursor": snap_h_cursor,
+            "consumerRestoreGeneration": 1,
+            "assignmentEpoch": 7,
+            "mappingVersion": 3,
+            "externalSystem": "EXT_DEALS",
             "limit": 50
         }),
         NOW_MS,
@@ -517,7 +785,7 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
     .unwrap_err();
     assert_eq!(err_assign.code, "aifina.subscription.assignment_changed");
 
-    // New snapshot on assignment 8 succeeds cleanly at r13
+    // New snapshot on assignment 8 succeeds cleanly at r13 and matches C61a schema
     let snap8_page = execute_subscription_query(
         &mut write_conn,
         &ctx,
@@ -536,6 +804,7 @@ async fn deal_settlement_subscription_snapshot_h_and_tail_pg() -> TestResult {
         NOW_MS,
     )
     .await?;
+    assert_matches_c61a_schema(&snap8_page.data, "snap8_page")?;
     assert_eq!(snap8_page.data["assignmentEpoch"], 8);
     assert_eq!(snap8_page.data["rows"][0]["paid"]["minor"], "500000");
 

@@ -524,7 +524,7 @@ pub(crate) struct SubscriptionChangesV1Request {
     cursor: String,
     stream_code: String,
     reader_version: String,
-    consumer_restore_generation: Option<u64>,
+    consumer_restore_generation: u64,
     limit: Option<u32>,
 }
 
@@ -673,10 +673,15 @@ pub(crate) async fn subscription_snapshot_v1(
 pub(crate) async fn subscription_changes_v1(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
 ) -> Response {
     let Some(Extension(f1)) =
         f1.filter(|Extension(f)| f.operation == "deals.settlement.subscription_changes_v1")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let Some(Extension(subj)) = subject.filter(|Extension(sub)| !sub.external_system.is_empty())
     else {
         return jcs_problem_response(&denied());
     };
@@ -690,20 +695,23 @@ pub(crate) async fn subscription_changes_v1(
     if req.cursor.trim().is_empty() {
         return jcs_problem_response(&invalid("cursor must be non-empty"));
     }
+    if req.consumer_restore_generation == 0 {
+        return jcs_problem_response(&invalid("consumerRestoreGeneration must be >= 1"));
+    }
     let limit = req.limit.unwrap_or(MAX_SNAPSHOT_V2_PAGE_LIMIT);
     if !(1..=MAX_SNAPSHOT_V2_PAGE_LIMIT).contains(&limit) {
         return jcs_problem_response(&invalid("limit must be between 1 and 50"));
     }
-    let mut filters = json!({
+    let filters = json!({
         "cursor": req.cursor,
         "streamCode": req.stream_code,
         "readerVersion": req.reader_version,
+        "mappingVersion": f1.binding.mapping_version,
         "assignmentEpoch": f1.binding.assignment_epoch,
+        "externalSystem": subj.external_system,
+        "consumerRestoreGeneration": req.consumer_restore_generation,
         "limit": limit,
     });
-    if let Some(consumer_gen) = req.consumer_restore_generation {
-        filters["consumerRestoreGeneration"] = json!(consumer_gen);
-    }
     let request = QueryRequest {
         view_key: SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW.to_owned(),
         filters,
