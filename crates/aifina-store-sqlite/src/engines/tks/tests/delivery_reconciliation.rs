@@ -4,9 +4,13 @@ use crate::{
     adapters::{
         apply_data_plane_migrations, ru_tks::SqliteDeliveryStore, tax::transaction::Transaction,
     },
-    engines::tks::{
-        approval::{ABILITY, Approval},
-        submission_orchestrator::{SUBMIT, command, query},
+    engines::{
+        tks::{
+            approval::{ABILITY, Approval},
+            authority::with_signers,
+            submission_orchestrator::{SUBMIT, command, query},
+        },
+        ukep,
     },
     local_authority_anchor::{AuthoritySealPayload, LocalAuthorityAnchor},
     local_vault_cas_adapter::LocalVaultCasAdapter,
@@ -18,7 +22,9 @@ use aifina_core::{
     TenantId, canonicalize_jcs_bytes, canonicalize_jcs_string,
 };
 use aifina_ports::{
-    BoxFuture, EgressPort, EgressRequest, EgressResponse, HumanActorProof, TksPdoReceipt,
+    BoxFuture, CadesLevel, CmsMetadata, CmsSignature, CryptoProvider, EgressPort, EgressRequest,
+    EgressResponse, HumanActorProof, SignRequest, TksPdoReceipt, VerificationReport,
+    XsdValidationReport, XsdValidator,
 };
 use aifina_tax::{
     adapters::dispatch::{InstallRequest, PackHost},
@@ -27,10 +33,11 @@ use aifina_tax::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::SigningKey;
+use encoding_rs::WINDOWS_1251;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{
-    Mutex, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
 use tokio::sync::Barrier;
@@ -105,6 +112,132 @@ fn chief_ctx() -> TenantCtx {
     }
 }
 
+const SIGNER_THUMBPRINT: &str = "AA11BB22CC33DD44";
+const PRINCIPAL_INN: &str = "1111111111";
+
+fn valid_vat_xml() -> TestResult<Vec<u8>> {
+    let xml_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../aifina-ci/tests/filings/NO_NDS_1_003_00_05_12_01/valid.xml");
+    let source = std::fs::read_to_string(xml_path)?
+        .replace("UTF-8", "windows-1251")
+        .replace(
+            "ИдФайл=\"1\"",
+            "ИдФайл=\"NO_NDS_1111_1111_1111111111111111111_20260401_12345678-1234-4123-8123-1234567890ab\"",
+        )
+        .replace("СумУплНП ", "СумУплНП КБК=\"12345678901234567890\" ")
+        .replace("ПрПодп=\"2\"", "ПрПодп=\"1\"");
+    Ok(WINDOWS_1251.encode(&source).0.into_owned())
+}
+
+fn detached_cms_for_xml(xml: &[u8]) -> TestResult<Vec<u8>> {
+    let sig_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../aifina-client-bridge/tests/fixtures/tax_return_signature.der");
+    let mut sig_bytes = std::fs::read(sig_path)?;
+    let old_digest = aifina_crypto_gost::streebog_256(b"<return/>");
+    let new_digest = aifina_crypto_gost::streebog_256(xml);
+    let pos = sig_bytes
+        .windows(old_digest.len())
+        .position(|w| w == old_digest)
+        .ok_or("fixture CMS must contain streebog_256(<return/>)")?;
+    sig_bytes[pos..pos + new_digest.len()].copy_from_slice(&new_digest);
+    Ok(sig_bytes)
+}
+
+struct TestDeclarationCrypto;
+
+impl CryptoProvider for TestDeclarationCrypto {
+    fn sign_detached(
+        &self,
+        _req: SignRequest,
+        _proof: &HumanActorProof,
+    ) -> Result<CmsSignature, ProblemDetails> {
+        Err(ukep::unavailable())
+    }
+    fn verify_detached(
+        &self,
+        _data: &[u8],
+        sig: &CmsSignature,
+    ) -> Result<VerificationReport, ProblemDetails> {
+        Ok(VerificationReport {
+            valid: true,
+            status_code: 0,
+            cades_level: sig.level,
+            signer_inn: PRINCIPAL_INN.into(),
+            cert_serial_hex: "01".into(),
+            signer_snils: None,
+            trusted_tsp_gen_time_ms: Some(ENQUEUE_AT),
+            min_tsa_cert_not_after_ms: None,
+            skzi_product: "fixture".into(),
+            skzi_version: "1".into(),
+        })
+    }
+    fn inspect_cms_metadata(&self, sig: &CmsSignature) -> Result<CmsMetadata, ProblemDetails> {
+        let mut meta = aifina_crypto_gost::inspect_cms_der(&sig.der_bytes)?;
+        meta.signer_thumbprint = SIGNER_THUMBPRINT.into();
+        meta.signer_inn = Some(PRINCIPAL_INN.into());
+        Ok(meta)
+    }
+    fn enhance_cades(
+        &self,
+        _sig: &CmsSignature,
+        _target: CadesLevel,
+    ) -> Result<CmsSignature, ProblemDetails> {
+        Err(ukep::unavailable())
+    }
+}
+
+struct TestXsdValidator;
+
+impl XsdValidator for TestXsdValidator {
+    fn validate(
+        &self,
+        _xml: &[u8],
+        schema_id: &str,
+    ) -> Result<XsdValidationReport, ProblemDetails> {
+        Ok(XsdValidationReport {
+            valid: true,
+            schema_id: schema_id.into(),
+            engine: "fixture".into(),
+            elapsed_ms: 0,
+            violations: vec![],
+        })
+    }
+}
+
+fn signer_runtime(ctx: &TenantCtx, enrolled: bool) -> TestResult<Arc<ukep::Runtime>> {
+    let signers = if enrolled {
+        json!([{
+            "orgId": ctx.org_id,
+            "actorId": ctx.actor_id,
+            "principalInn": PRINCIPAL_INN,
+            "certThumbprint": SIGNER_THUMBPRINT,
+            "vaultId": "pty_01J00000000000000000000024",
+            "requiresMandate": false
+        }])
+    } else {
+        json!([])
+    };
+    let settings: ukep::Settings = serde_json::from_value(json!({
+        "signers": signers,
+        "mandateDir": "/tmp",
+        "libcadesPath": "/nonexistent",
+        "skziProduct": "CryptoPro CSP",
+        "skziVersion": "5.0.13000",
+        "tsaUrl": "https://tsa.test",
+        "cprrUrl": "https://cprr.test",
+        "cprrPin": "f".repeat(64)
+    }))?;
+    Ok(Arc::new(
+        ukep::Runtime::new(
+            settings,
+            SigningKey::from_bytes(&[7; 32]),
+            Arc::new(OperatorStub::new(false)),
+            Arc::new(TestXsdValidator),
+        )?
+        .with_provider(Arc::new(TestDeclarationCrypto)),
+    ))
+}
+
 fn operators() -> Operators {
     Operators {
         astral: Some(OperatorEndpoint {
@@ -170,11 +303,9 @@ impl Fixture {
             let pkg = "pkg_01J00000000000000000000024";
             let pack = "tpi_01J00000000000000000000024";
             let unit = "tfu_01J00000000000000000000024";
-            let xml = b"<return/>";
-            let sig_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../aifina-client-bridge/tests/fixtures/tax_return_signature.der");
-            let sig_bytes = std::fs::read(sig_path)?;
-            let xml_sha = hex::encode(Sha256::digest(xml));
+            let xml = valid_vat_xml()?;
+            let sig_bytes = detached_cms_for_xml(&xml)?;
+            let xml_sha = hex::encode(Sha256::digest(&xml));
             let xsd = "<xs:schema/>";
             let xsd_sha = hex::encode(Sha256::digest(xsd.as_bytes()));
             let pack_data = json!({
@@ -240,7 +371,7 @@ impl Fixture {
             let body = json!({
                 "returnId": R2_ID,
                 "submissionId": S2_ID,
-                "authorityCode": "7701",
+                "authorityCode": "1111",
                 "signatureB64": STANDARD.encode(&sig_bytes)
             });
             let raw = canonicalize_jcs_string(&body)?;
@@ -505,35 +636,23 @@ async fn reconciles_both_crash_points_without_duplicate_send() -> TestResult {
         ("SENT".into(), "ASTRAL_PLATFORM".into(), 0, "PENDING".into())
     );
 
-    // Copy B: operator accepts the single send, then reply is lost before caller observes it.
+    // Copy B: real deliver() on QUEUED passes verify_send -> Transition::Claim -> AuthorizedRelay::send_signed_or_pinned_request;
+    // operator accepts the single send, then reply is lost before caller observes it.
     let copy_b = Fixture::open_and_enqueue("copy_b").await?;
     let store_b = copy_b.store();
-    let winner = store_b
-        .transition(
+    let enrolled_b = signer_runtime(&copy_b.ctx, true)?;
+    let gw_b = OperatorStub::new(true);
+    let dropped = with_signers(
+        Some(enrolled_b),
+        deliver(
+            &store_b,
             &copy_b.ctx,
             &copy_b.s2,
-            Transition::Claim("ASTRAL_PLATFORM"),
+            &ops,
+            &gw_b,
+            &copy_b.vault,
             CLAIM_AT,
-        )
-        .await?;
-    let Claim::Send(ref payload) = winner else {
-        return Err("expected winning Send claim on Copy B".into());
-    };
-    let req = ops.selected().1.request(
-        &copy_b.ctx.org_id,
-        S2_ID,
-        "ASTRAL_PLATFORM",
-        payload.as_bytes().to_vec(),
-    )?;
-    let gw_b = OperatorStub::new(true);
-    let dropped = reservation::dispatch(
-        &store_b,
-        &copy_b.ctx,
-        &copy_b.s2,
-        &gw_b,
-        CLAIM_AT,
-        winner,
-        Some((&ops, req)),
+        ),
     )
     .await
     .err()
@@ -543,6 +662,49 @@ async fn reconciles_both_crash_points_without_duplicate_send() -> TestResult {
         (503, "aifina.infra.upstream_unavailable")
     );
     assert_eq!(gw_b.counts(), (1, 0));
+
+    // Concurrent deliver() race on QUEUED: only one winner sends through AuthorizedRelay.
+    let copy_race = Fixture::open_and_enqueue("copy_race").await?;
+    let store_race = copy_race.store();
+    let enrolled_race = signer_runtime(&copy_race.ctx, true)?;
+    let gw_race = OperatorStub::new(false);
+    let race_gate = Barrier::new(2);
+    let run_worker = async || {
+        race_gate.wait().await;
+        with_signers(
+            Some(enrolled_race.clone()),
+            deliver(
+                &store_race,
+                &copy_race.ctx,
+                &copy_race.s2,
+                &ops,
+                &gw_race,
+                &copy_race.vault,
+                CLAIM_AT,
+            ),
+        )
+        .await
+    };
+    let (w1, w2) = tokio::join!(run_worker(), run_worker());
+    assert!(w1.is_ok() || w2.is_ok(), "at least one worker must deliver");
+    for res in [&w1, &w2] {
+        if let Err(err) = res {
+            assert_eq!(
+                (err.status, err.code.as_str()),
+                (409, "aifina.tks.ack_unresolved")
+            );
+        }
+    }
+    assert_eq!(gw_race.counts().0, 1);
+    assert_eq!(
+        copy_race.docflow_state().await?,
+        (
+            "DELIVERED_OPERATOR".into(),
+            "ASTRAL_PLATFORM".into(),
+            1,
+            "SENT".into()
+        )
+    );
 
     // Restart two workers while lookup is still empty -> still 1 send total, SENT preserved.
     let (r1, r2) = tokio::join!(
@@ -709,12 +871,33 @@ async fn revoked_authority_holds_queued_and_successor_reconciles_sent() -> TestR
         );
     }
 
-    // 2. Chief accountant with disabled/missing representative (no SIGNERS runtime) cannot claim QUEUED S2.
-    let err = deliver(&store, &fx.ctx, &fx.s2, &ops, &gw, &fx.vault, CLAIM_AT)
-        .await
-        .err()
-        .ok_or("disabled signer must not claim queued S2")?;
-    assert_eq!(err.status, 422);
+    // 2a. Chief accountant without SIGNERS runtime reaches signers() -> 503 upstream_unavailable.
+    let no_signers = with_signers(
+        None,
+        deliver(&store, &fx.ctx, &fx.s2, &ops, &gw, &fx.vault, CLAIM_AT),
+    )
+    .await
+    .err()
+    .ok_or("missing SIGNERS runtime must fail closed")?;
+    assert_eq!(
+        (no_signers.status, no_signers.code.as_str()),
+        (503, "aifina.infra.upstream_unavailable")
+    );
+    assert_eq!(gw.counts(), (0, 0));
+
+    // 2b. Chief accountant whose representative was disabled/removed from Settings.signers -> 403 access_denied.
+    let disabled_runtime = signer_runtime(&fx.ctx, false)?;
+    let disabled = with_signers(
+        Some(disabled_runtime),
+        deliver(&store, &fx.ctx, &fx.s2, &ops, &gw, &fx.vault, CLAIM_AT),
+    )
+    .await
+    .err()
+    .ok_or("disabled signer must not claim queued S2")?;
+    assert_eq!(
+        (disabled.status, disabled.code.as_str()),
+        (403, "aifina.authz.access_denied")
+    );
     assert_eq!(gw.counts(), (0, 0));
     assert_eq!(
         fx.docflow_state().await?,
@@ -783,30 +966,57 @@ async fn revoked_authority_holds_queued_and_successor_reconciles_sent() -> TestR
         Claim::Send(_)
     ));
 
-    // 5. Revoked user cannot even lookup SENT S2.
-    let mut revoked_lookup = fx.ctx.clone();
-    revoked_lookup.active_role_id = "org_admin".into();
-    let rev_err = deliver(
-        &store,
-        &revoked_lookup,
-        &fx.s2,
-        &ops,
-        &gw,
-        &fx.vault,
-        ACK_AT,
-    )
-    .await
-    .err()
-    .ok_or("revoked role must not lookup SENT S2")?;
+    // 5. Revoked user, read-only external_auditor, and AI agent cannot lookup or acknowledge SENT S2.
+    gw.set_receipt(Some(canonical_pdo("ASTRAL_PLATFORM", S2_ID)?))?;
+    for role in ["org_admin", "external_auditor"] {
+        let mut denied_lookup = fx.ctx.clone();
+        denied_lookup.active_role_id = role.into();
+        let rev_err = deliver(&store, &denied_lookup, &fx.s2, &ops, &gw, &fx.vault, ACK_AT)
+            .await
+            .err()
+            .ok_or(format!("role {role} must not lookup SENT S2"))?;
+        assert_eq!(
+            (rev_err.status, rev_err.code.as_str()),
+            (403, "aifina.authz.access_denied"),
+            "role={role}"
+        );
+    }
+    let mut auditor_ctx = fx.ctx.clone();
+    auditor_ctx.active_role_id = "external_auditor".into();
+    let auditor_pdo: TksPdoReceipt =
+        serde_json::from_slice(&canonical_pdo("ASTRAL_PLATFORM", S2_ID)?)?;
+    let auditor_ack_err = store
+        .transition(
+            &auditor_ctx,
+            &fx.s2,
+            Transition::Acknowledge(auditor_pdo, "vault://sha256/00".into()),
+            ACK_AT,
+        )
+        .await
+        .err()
+        .ok_or("read-only external_auditor must not acknowledge SENT S2")?;
     assert_eq!(
-        (rev_err.status, rev_err.code.as_str()),
+        (auditor_ack_err.status, auditor_ack_err.code.as_str()),
+        (403, "aifina.authz.access_denied")
+    );
+    let mut agent_ctx = fx.ctx.clone();
+    agent_ctx.actor_kind = ActorKind::Ai;
+    let agent_err = deliver(&store, &agent_ctx, &fx.s2, &ops, &gw, &fx.vault, ACK_AT)
+        .await
+        .err()
+        .ok_or("AI agent must not reconcile SENT S2")?;
+    assert_eq!(
+        (agent_err.status, agent_err.code.as_str()),
         (403, "aifina.authz.access_denied")
     );
     assert_eq!(gw.counts(), (0, 0));
+    assert_eq!(
+        fx.docflow_state().await?,
+        ("SENT".into(), "ASTRAL_PLATFORM".into(), 0, "PENDING".into())
+    );
 
     // 6. Authorized successor (new actor & session, owner with tax.register.read, outbound disabled)
     // reconciles the operator-accepted S2 via lookup_delivery_receipt without any send!
-    gw.set_receipt(Some(canonical_pdo("ASTRAL_PLATFORM", S2_ID)?))?;
     let successor_ctx = TenantCtx {
         actor_id: ActorId::from_parts(0, 0, 77),
         session_id: SessionId::from_parts(0, 0, 77),

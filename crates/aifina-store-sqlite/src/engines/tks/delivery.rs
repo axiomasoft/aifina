@@ -150,7 +150,19 @@ fn require_send_admission(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
 }
 
 fn require_reconcile_admission(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
-    require_ability(ctx, "tax.register.read")
+    if ctx.actor_kind == ActorKind::Ai {
+        return Err(super::authority::denied());
+    }
+    let allowed = resolve_persona(ctx).is_some_and(|persona| {
+        let spec = persona.spec();
+        !spec.read_only
+            && lookup_ability("tax.register.read")
+                .is_some_and(|ability| spec.ability_mask.contains_bit(ability.bit_index))
+    });
+    if !allowed {
+        return Err(super::authority::denied());
+    }
+    Ok(())
 }
 
 /// Shared SQL state machine. A crash in SENT requires reconciling the original delivery key.

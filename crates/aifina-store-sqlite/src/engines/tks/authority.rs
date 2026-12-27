@@ -161,9 +161,15 @@ async fn certify(
         detached: true,
         der_bytes: signature,
     };
-    let registry = runtime
-        .declaration(ctx, (xml, filer), &sig, mandate, cas, &provider(now)?)
-        .await?;
+    let registry = if let Some(crypto) = runtime.configured_provider() {
+        runtime
+            .declaration(ctx, (xml, filer), &sig, mandate, cas, crypto)
+            .await?
+    } else {
+        runtime
+            .declaration(ctx, (xml, filer), &sig, mandate, cas, &provider(now)?)
+            .await?
+    };
     Ok(Verified { digest, registry })
 }
 

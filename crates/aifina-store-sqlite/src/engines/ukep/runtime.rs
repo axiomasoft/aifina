@@ -119,6 +119,9 @@ impl Runtime {
         self.provider = Some(provider);
         self
     }
+    pub(crate) fn configured_provider(&self) -> Option<&dyn CryptoProvider> {
+        self.provider.as_deref()
+    }
     /// Resolve the immutable envelope, authenticate the actor and run certified checks before dispatch.
     pub async fn preflight(
         &self,
