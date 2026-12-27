@@ -650,6 +650,8 @@ final class MonthCloseReadinessController {
   String _errorMessage = '';
   String _supportRef = '';
   String _drilldownError = '';
+  String _drilldownErrorCode = '';
+  String _drilldownSupportRef = '';
   List<String> _lastRemovedKeys = const <String>[];
 
   McReadinessStatus get status => _status;
@@ -672,6 +674,8 @@ final class MonthCloseReadinessController {
   String get errorMessage => _errorMessage;
   String get supportRef => _supportRef;
   String get drilldownError => _drilldownError;
+  String get drilldownErrorCode => _drilldownErrorCode;
+  String get drilldownSupportRef => _drilldownSupportRef;
   List<String> get lastRemovedKeys => List<String>.unmodifiable(_lastRemovedKeys);
 
   List<McFindingItem> get filteredFindings {
@@ -717,6 +721,8 @@ final class MonthCloseReadinessController {
     _drilldown = null;
     _drilldownStatus = McDrilldownStatus.none;
     _drilldownError = '';
+    _drilldownErrorCode = '';
+    _drilldownSupportRef = '';
   }
 
   void clearOnContextChange({
@@ -749,6 +755,8 @@ final class MonthCloseReadinessController {
     _errorMessage = '';
     _supportRef = '';
     _drilldownError = '';
+    _drilldownErrorCode = '';
+    _drilldownSupportRef = '';
     _lastRemovedKeys = const <String>[];
   }
 
@@ -767,6 +775,8 @@ final class MonthCloseReadinessController {
     _drilldown = null;
     _drilldownStatus = McDrilldownStatus.forbidden;
     _drilldownError = message;
+    _drilldownErrorCode = code;
+    _drilldownSupportRef = supportRef;
     _exportOutcome = null;
     _snapshot = null;
     _pendingRun = null;
@@ -783,6 +793,8 @@ final class MonthCloseReadinessController {
     _drilldown = null;
     _drilldownStatus = McDrilldownStatus.none;
     _drilldownError = '';
+    _drilldownErrorCode = '';
+    _drilldownSupportRef = '';
   }
 
   Future<void> loadReadiness(
@@ -906,6 +918,8 @@ final class MonthCloseReadinessController {
     final seq = ++_drilldownSeq;
     _drilldownStatus = McDrilldownStatus.loading;
     _drilldownError = '';
+    _drilldownErrorCode = '';
+    _drilldownSupportRef = '';
     onChanged();
 
     try {
@@ -943,6 +957,8 @@ final class MonthCloseReadinessController {
     } catch (e) {
       if (epoch != _contextEpoch || seq != _drilldownSeq) return;
       _drilldown = null;
+      _drilldownErrorCode = _safeErrCode(e);
+      _drilldownSupportRef = _safeErrRef(e);
       if (_isAuthErr(e)) {
         _drilldownStatus = McDrilldownStatus.forbidden;
         _drilldownError = kMcForbiddenMsg;

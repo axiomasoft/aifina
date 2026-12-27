@@ -499,4 +499,114 @@ void main() {
     expect(controller.activeExport, isNull);
     expect(controller.errorCode, 'aifina.tax.return_binding_mismatch');
   });
+
+  testWidgets('Tax calculation drilldown: R2/R3 delta 3100, late part 124000, denied primary doc, empty mode/period CTA',
+      (tester) async {
+    final controller = TaxReturnExportController();
+    final source = _FakeSource();
+    final filterController = TextEditingController();
+    final nodes = <String, FocusNode>{};
+    addTearDown(filterController.dispose);
+    addTearDown(() {
+      for (final n in nodes.values) {
+        n.dispose();
+      }
+    });
+
+    const restrictedR2 = TaxReturnSnapshotItem(
+      returnId: 'tax_01R2',
+      label: 'R2',
+      orgId: 'org_01',
+      formKnd: '1151001',
+      formVersion: '5.12',
+      reportingPeriod: '2026-12',
+      monthSlice: 'M2',
+      ruleRevision: 'r1',
+      status: TaxReturnStatus.readyForSign,
+      contentSha256: _shaR2,
+      baseAmount: TaxReturnMoney(minor: '1024000', currency: 'RUB'),
+      taxAmount: TaxReturnMoney(minor: '102400', currency: 'RUB'),
+      deltaFromPrevious: TaxReturnMoney(minor: '12400', currency: 'RUB'),
+      receiptId: '',
+      registers: [
+        TaxReturnRegisterLink(
+          registerId: 'reg_m2_late',
+          title: 'Поздняя часть M2 (124000 коп.)',
+          ruleCode: 'r1',
+          periodSlice: '[2026-12-01, 2026-12-31)',
+          baseAmount: TaxReturnMoney(minor: '124000', currency: 'RUB'),
+          taxAmount: TaxReturnMoney(minor: '12400', currency: 'RUB'),
+          operationId: 'doc_secret_late',
+          operationLabel: 'Закрытый первичный документ',
+          operationAccessible: false,
+        ),
+      ],
+    );
+    source.items = [_r1(), restrictedR2, _r3()];
+
+    late StateSetter setStateRef;
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (_, setState) {
+          setStateRef = setState;
+          return buildShell(
+            controller: controller,
+            source: source,
+            filterController: filterController,
+            nodes: nodes,
+            rebuild: () => setState(() {}),
+            isWide: true,
+          );
+        },
+      ),
+    );
+    await controller.loadSnapshots(
+      source,
+      orgId: 'org_01',
+      roleId: 'chief_accountant',
+      permissionsVersion: 'p7',
+      onChanged: () => setStateRef(() {}),
+    );
+    await tester.pump();
+
+    // Verify R1 preserved, R2 r1 = 102400 from 1024000, R3 r2 = 105500 with delta 3100.
+    expect(find.textContaining('R1 · FILED_LOCKED'), findsOneWidget);
+    expect(find.textContaining('1024000 коп. RUB'), findsWidgets);
+    expect(find.textContaining('102400 коп. RUB'), findsOneWidget);
+    expect(find.textContaining('105500 коп. RUB'), findsOneWidget);
+    expect(find.textContaining('Дельта: 3100 коп. RUB'), findsOneWidget);
+
+    // Open R2 register -> late part 124000 коп. visible; opening restricted primary doc hides details.
+    await tester.tap(find.byKey(const ValueKey('tax_return_register_btn_tax_01R2')));
+    await tester.pump();
+    expect(find.textContaining('Поздняя часть M2 (124000 коп.)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('tax_return_operation_btn')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('tax_return_operation_denied')), findsOneWidget);
+    expect(find.textContaining('doc_secret_late'), findsNothing);
+    expect(find.textContaining('Закрытый первичный документ'), findsNothing);
+
+    // Back returns to register cleanly.
+    await tester.tap(find.byKey(const ValueKey('tax_return_back_btn')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('tax_return_register_panel')), findsOneWidget);
+
+    // Full empty answer exposes «Выбрать режим и период»; filtered empty hides it.
+    source.items = const [];
+    await controller.loadSnapshots(
+      source,
+      orgId: 'org_01',
+      roleId: 'chief_accountant',
+      permissionsVersion: 'p8',
+      onChanged: () => setStateRef(() {}),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('tax_return_select_mode_period_btn')), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('tax_return_filter_input')), 'NO_MATCH');
+    await tester.pump();
+    expect(find.text('По фильтру снимки расчёта не найдены.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tax_return_select_mode_period_btn')), findsNothing);
+  });
 }

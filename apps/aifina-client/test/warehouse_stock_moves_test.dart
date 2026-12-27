@@ -744,4 +744,147 @@ void main() {
       isFalse,
     );
   });
+
+  testWidgets('Late receipt basis inspection from movements: 3300->3400 (+100 kop.), reproducible report, denied basis, empty period CTA, focus return', (t) async {
+    await _setWidth(t, 1366);
+    final writes = <String>[];
+    var canReadBasis = true;
+    var emptyResponse = false;
+
+    final api = _makeTransport(({
+      required method,
+      required uri,
+      required headers,
+      bodyJson,
+    }) async {
+      if (method != 'GET') writes.add('$method ${uri.path}');
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _warehouseShell(_orgA));
+      }
+      return (statusCode: 200, body: _warehousePage(_orgA));
+    });
+
+    final source = _FakeWarehouseStockSource(
+      onBalances: (orgId, dirId, whId, cursor) async => WarehouseStockResponse(
+        orgId: orgId,
+        directionId: dirId,
+        warehouseId: whId,
+        canReadStock: true,
+        complete: true,
+        permissionsVersion: 'p7',
+        allowedWarehouses: <String>[whId],
+        items: emptyResponse ? const [] : <WarehouseStockItem>[_lotA()],
+      ),
+      onMoves: (orgId, dirId, whId, lotId, cursor) async => WarehouseLotMovesResponse(
+        orgId: orgId,
+        directionId: dirId,
+        warehouseId: whId,
+        lotId: lotId,
+        canReadStock: true,
+        canReadSourceBasis: canReadBasis,
+        complete: true,
+        permissionsVersion: 'p7',
+        openingQtyMicro: '1000000',
+        openingCost: const WarehouseMoney(minor: '3300', currency: 'RUB'),
+        closingQtyMicro: '0',
+        closingCost: const WarehouseMoney(minor: '0', currency: 'RUB'),
+        totalIssueCost: const WarehouseMoney(minor: '3400', currency: 'RUB'),
+        moves: const <WarehouseLotMove>[
+          WarehouseLotMove(
+            moveId: 'mv_late_1',
+            lotId: 'lot_A1',
+            warehouseId: _whA,
+            directionId: _dirA,
+            orgId: _orgA,
+            qtyDeltaMicro: '-1000000',
+            amount: WarehouseMoney(minor: '3300', currency: 'RUB'),
+            confirmed: true,
+            label: 'Расход по поздней партии',
+            sourceDocRef: 'doc_late_receipt_17',
+            provisionalAmount: WarehouseMoney(minor: '3300', currency: 'RUB'),
+            lateReceiptActualAmount: WarehouseMoney(minor: '3400', currency: 'RUB'),
+            economicDate: '2026-12-20',
+            correctionPeriod: '2027-01',
+            snapshotVersion: 'closed_2026-12_v1',
+            isLateReceipt: true,
+          ),
+        ],
+      ),
+    );
+
+    await _pumpShell(
+      t,
+      api: api,
+      orgId: _orgA,
+      directionId: _dirA,
+      warehouseId: _whA,
+      source: source,
+    );
+
+    // Load lot moves from stock, then switch to movements via rail at 1366 px.
+    await t.tap(find.byKey(const ValueKey('shell_nav_stock')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('warehouse_show_moves_lot_A1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('shell_nav_movements')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('warehouse_section_movements')), findsOneWidget);
+    expect(find.text('Исходная оценка · 3300 коп. RUB'), findsOneWidget);
+    expect(find.text('Поздний приход · 3400 коп. RUB'), findsOneWidget);
+    expect(find.text('Разница по стоимости расхода · +100 коп. RUB'), findsOneWidget);
+
+    // Open basis at 1366 and keep state across resize to 1367 px.
+    await t.ensureVisible(find.byKey(const ValueKey('warehouse_open_source_mv_late_1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('warehouse_open_source_mv_late_1')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('warehouse_source_basis_panel')), findsOneWidget);
+    expect(find.text('Документ-основание · doc_late_receipt_17'), findsOneWidget);
+    expect(find.text('Воспроизводимый отчёт · closed_2026-12_v1'), findsOneWidget);
+    expect(find.text('Разница · +100 коп. RUB'), findsOneWidget);
+    expect(find.text('Доступный период исправления · 2027-01'), findsOneWidget);
+
+    await _setWidth(t, 1367);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('warehouse_source_basis_panel')), findsOneWidget);
+
+    // Close basis restores focus to the originating move button.
+    await t.ensureVisible(find.byKey(const ValueKey('warehouse_source_basis_back_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('warehouse_source_basis_back_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('warehouse_source_basis_panel')), findsNothing);
+    expect(
+      Focus.of(t.element(find.byKey(const ValueKey('warehouse_open_source_mv_late_1')))).hasFocus,
+      isTrue,
+    );
+
+    // Denied doc.primary.read hides closed doc ref while keeping correction period.
+    canReadBasis = false;
+    await t.tap(find.byKey(const ValueKey('warehouse_go_stock_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('warehouse_show_moves_lot_A1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('shell_nav_movements')));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.byKey(const ValueKey('warehouse_open_source_mv_late_1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('warehouse_open_source_mv_late_1')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('warehouse_source_basis_denied')), findsOneWidget);
+    expect(find.textContaining('doc_late_receipt_17'), findsNothing);
+    expect(find.text('Доступный период исправления · 2027-01'), findsOneWidget);
+
+    // Empty stock/movements response shows «Выбрать период» CTA.
+    emptyResponse = true;
+    await t.tap(find.byKey(const ValueKey('warehouse_go_stock_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('shell_nav_movements')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('warehouse_movements_empty')), findsOneWidget);
+    expect(find.byKey(const ValueKey('warehouse_movements_select_period_btn')), findsOneWidget);
+
+    // Zero writes throughout retry & inspection.
+    expect(writes, isEmpty);
+  });
 }

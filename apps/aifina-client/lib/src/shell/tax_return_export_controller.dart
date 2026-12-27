@@ -91,6 +91,7 @@ final class TaxReturnRegisterLink {
     required this.taxAmount,
     required this.operationId,
     required this.operationLabel,
+    this.operationAccessible = true,
   });
 
   final String registerId;
@@ -101,6 +102,7 @@ final class TaxReturnRegisterLink {
   final TaxReturnMoney taxAmount;
   final String operationId;
   final String operationLabel;
+  final bool operationAccessible;
 }
 
 final class TaxReturnSnapshotItem {
@@ -303,6 +305,7 @@ final class TaxReturnExportController {
   String _archiveErrorCode = '';
   String _archiveErrorMessage = '';
   bool _exporting = false;
+  bool _operationDenied = false;
   int _exportAttempts = 0;
 
   String get orgId => _orgId;
@@ -324,6 +327,7 @@ final class TaxReturnExportController {
   String get archiveErrorCode => _archiveErrorCode;
   String get archiveErrorMessage => _archiveErrorMessage;
   bool get exporting => _exporting;
+  bool get operationDenied => _operationDenied;
   int get exportAttempts => _exportAttempts;
 
   List<TaxReturnSnapshotItem> get filteredSnapshots {
@@ -372,6 +376,7 @@ final class TaxReturnExportController {
     _archiveErrorCode = '';
     _archiveErrorMessage = '';
     _exporting = false;
+    _operationDenied = false;
   }
 
   void clearOnContextChange({
@@ -510,12 +515,18 @@ final class TaxReturnExportController {
     _selectedReturnId = item.returnId;
     _returnFocusId = item.returnId;
     _selectedRegisterId = reg.registerId;
+    _operationDenied = false;
     _detailPanel = TaxReturnDetailPanel.register;
     onChanged();
   }
 
-  void openOperation(TaxReturnRegisterLink reg, {required VoidCallback onChanged}) {
+  void openOperation(
+    TaxReturnRegisterLink reg, {
+    bool canReadPrimaryDoc = true,
+    required VoidCallback onChanged,
+  }) {
     _selectedRegisterId = reg.registerId;
+    _operationDenied = !canReadPrimaryDoc || !reg.operationAccessible;
     _detailPanel = TaxReturnDetailPanel.operation;
     onChanged();
   }
@@ -528,6 +539,7 @@ final class TaxReturnExportController {
   }
 
   void backFromDetail({required VoidCallback onChanged}) {
+    _operationDenied = false;
     if (_detailPanel == TaxReturnDetailPanel.operation) {
       _detailPanel = TaxReturnDetailPanel.register;
     } else {

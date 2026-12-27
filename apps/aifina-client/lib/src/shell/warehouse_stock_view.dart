@@ -20,8 +20,13 @@ const String kWarehouseStockForbiddenMsg =
     'Доступ к остаткам и движениям закрыт (требуется inventory.stock.read в выбранном складе и направлении).';
 const String kWarehouseBasisDeniedMsg =
     'Доступ к основанию запрещён. Показан только разрешённый уровень остатка без полей закрытого документа.';
+const String kWarehouseMovementsScreenId = 'aifina.warehouse_marketplace.movements';
+const String kWarehouseOpenSourceActionId = 'open_source';
 const String kWarehouseStockReadOnlyNote =
     'Режим «Склад и площадки»: только чтение остатков и движений выбранного направления. Проведение и списание исключены.';
+const String kWarehouseMovementsEmptyPeriodLabel = 'Выбрать период';
+const String kWarehouseLateReceiptReadOnlyNote =
+    'Повторное открытие не проводит поздний приход; старый отчёт остаётся воспроизводимым.';
 const String kWarehouseEmptyCheckLabel = 'Проверить выбранный склад';
 const String kWarehouseEmptyNoAccessMsg =
     'Нет доступных строк остатка. Шаг «Проверить выбранный склад» закрыт без права inventory.stock.read.';
@@ -95,6 +100,12 @@ final class WarehouseLotMove {
     required this.confirmed,
     required this.label,
     this.sourceDocRef = '',
+    this.provisionalAmount,
+    this.lateReceiptActualAmount,
+    this.economicDate = '',
+    this.correctionPeriod = '',
+    this.snapshotVersion = '',
+    this.isLateReceipt = false,
   });
 
   final String moveId;
@@ -109,6 +120,36 @@ final class WarehouseLotMove {
   final bool confirmed;
   final String label;
   final String sourceDocRef;
+
+  /// Optional provisional issue valuation before late receipt (Z217).
+  final WarehouseMoney? provisionalAmount;
+
+  /// Optional actual late-receipt valuation after month close (Z217).
+  final WarehouseMoney? lateReceiptActualAmount;
+  final String economicDate;
+  final String correctionPeriod;
+  final String snapshotVersion;
+  final bool isLateReceipt;
+
+  /// Exact integer delta `actual - provisional` in minor units, never double/num.
+  BigInt? get costDeltaMinor {
+    final prov = provisionalAmount;
+    final actual = lateReceiptActualAmount;
+    if (prov == null || actual == null) return null;
+    if (prov.currency != actual.currency) return null;
+    final p = prov.asBigInt;
+    final a = actual.asBigInt;
+    if (p == null || a == null) return null;
+    return a - p;
+  }
+
+  String get costDeltaDisplay {
+    final delta = costDeltaMinor;
+    final currency = lateReceiptActualAmount?.currency ?? provisionalAmount?.currency ?? '';
+    if (delta == null || currency.isEmpty) return '';
+    final sign = delta > BigInt.zero ? '+' : '';
+    return '$sign$delta коп. $currency';
+  }
 }
 
 final class WarehouseStockResponse {
@@ -225,12 +266,30 @@ final class WarehouseStockController {
   String _errorMessage = '';
   String _movesErrorMessage = '';
   String _supportRef = '';
+  String _selectedMoveId = '';
+  WarehouseStockStatus _sourceBasisStatus = WarehouseStockStatus.idle;
+  String _sourceBasisError = '';
+  String _sourceBasisSupportRef = '';
+  String _selectedPeriod = '';
 
   int get contextEpoch => _contextEpoch;
   String get activeOrgId => _activeOrgId;
   String get activeDirectionId => _activeDirectionId;
   String get activeWarehouseId => _activeWarehouseId;
   String get selectedLotId => _selectedLotId;
+  String get selectedMoveId => _selectedMoveId;
+  WarehouseStockStatus get sourceBasisStatus => _sourceBasisStatus;
+  String get sourceBasisError => _sourceBasisError;
+  String get sourceBasisSupportRef => _sourceBasisSupportRef;
+  String get selectedPeriod => _selectedPeriod;
+  bool get hasSourceBasisOpen => _selectedMoveId.isNotEmpty;
+  WarehouseLotMove? get selectedMove {
+    if (_selectedMoveId.isEmpty) return null;
+    for (final m in _moves) {
+      if (m.moveId == _selectedMoveId) return m;
+    }
+    return null;
+  }
   WarehouseStockStatus get status => _status;
   WarehouseStockStatus get movesStatus => _movesStatus;
   bool get canReadStock => _canReadStock;
@@ -289,6 +348,49 @@ final class WarehouseStockController {
     _closingCost = null;
     _totalIssueCost = null;
     _movesErrorMessage = '';
+    _wipeSourceBasis();
+  }
+
+  void _wipeSourceBasis() {
+    _selectedMoveId = '';
+    _sourceBasisStatus = WarehouseStockStatus.idle;
+    _sourceBasisError = '';
+    _sourceBasisSupportRef = '';
+  }
+
+  void setSelectedPeriod(String period) {
+    _selectedPeriod = period.trim();
+  }
+
+  /// Opens the source-basis inspection panel for [move] strictly read-only.
+  ///
+  /// When [canReadBasis] is false (or [_basisDenied] is active), closed document fields
+  /// are withheld and only the permitted movement level and correction period remain visible.
+  void openSourceBasis(
+    WarehouseLotMove move, {
+    required bool canReadBasis,
+    String supportRef = '',
+  }) {
+    if (move.orgId != _activeOrgId || move.directionId != _activeDirectionId) {
+      _wipeSourceBasis();
+      _sourceBasisStatus = WarehouseStockStatus.forbidden;
+      _sourceBasisError = kWarehouseBasisDeniedMsg;
+      _sourceBasisSupportRef = supportRef;
+      return;
+    }
+    _selectedMoveId = move.moveId;
+    _sourceBasisSupportRef = supportRef;
+    if (!canReadBasis || _basisDenied) {
+      _sourceBasisStatus = WarehouseStockStatus.forbidden;
+      _sourceBasisError = kWarehouseBasisDeniedMsg;
+      return;
+    }
+    _sourceBasisStatus = WarehouseStockStatus.ok;
+    _sourceBasisError = '';
+  }
+
+  void closeSourceBasis() {
+    _wipeSourceBasis();
   }
 
   void _wipeAll() {
@@ -597,6 +699,9 @@ final class WarehouseStockView extends StatelessWidget {
     required this.onCloseMoves,
     required this.onOpenStockSection,
     required this.onOpenHelp,
+    this.onOpenSourceBasis,
+    this.onCloseSourceBasis,
+    this.onSelectMovementsPeriod,
   });
 
   final WarehouseStockController controller;
@@ -610,12 +715,17 @@ final class WarehouseStockView extends StatelessWidget {
   final VoidCallback onCloseMoves;
   final VoidCallback onOpenStockSection;
   final VoidCallback onOpenHelp;
+  final ValueChanged<WarehouseLotMove>? onOpenSourceBasis;
+  final VoidCallback? onCloseSourceBasis;
+  final VoidCallback? onSelectMovementsPeriod;
 
   @override
   Widget build(BuildContext context) {
     if (section != 'stock') {
+      if (section == 'movements') {
+        return _movementsSectionCard();
+      }
       final label = switch (section) {
-        'movements' => 'Движения (только чтение)',
         'stocktakes' => 'Инвентаризация (только чтение)',
         'sellers' => 'Площадки (только чтение)',
         _ => 'Раздел «Склад и площадки»',
@@ -780,6 +890,212 @@ final class WarehouseStockView extends StatelessWidget {
     );
   }
 
+  Widget _movementsSectionCard() {
+    final status = controller.status;
+    final mStatus = controller.movesStatus;
+    final showMoves =
+        status != WarehouseStockStatus.forbidden && controller.moves.isNotEmpty;
+    final isEmpty =
+        status == WarehouseStockStatus.empty ||
+        (mStatus == WarehouseStockStatus.empty && controller.moves.isEmpty) ||
+        (!showMoves &&
+            status != WarehouseStockStatus.loading &&
+            status != WarehouseStockStatus.loadingMore &&
+            status != WarehouseStockStatus.forbidden &&
+            status != WarehouseStockStatus.error &&
+            status != WarehouseStockStatus.unconfigured);
+    return AfCard(
+      key: const ValueKey('warehouse_section_movements'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          const Text(
+            'Движения (только чтение)',
+            key: ValueKey('warehouse_movements_section_heading'),
+            softWrap: true,
+          ),
+          const Text(kWarehouseStockReadOnlyNote, softWrap: true),
+          Text(
+            'Допуск: inventory.stock.read + doc.primary.read'
+            '${controller.activeDirectionId.isNotEmpty ? ' · направление ${controller.activeDirectionId}' : ''}',
+            key: const ValueKey('warehouse_movements_abilities'),
+            softWrap: true,
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: const ValueKey('warehouse_go_stock_btn'),
+                onPressed: onOpenStockSection,
+                child: const Text('Перейти к «Остатки»'),
+              ),
+              AfButton(
+                key: const ValueKey('warehouse_movements_help_btn'),
+                onPressed: onOpenHelp,
+                child: const Text('Помощь'),
+              ),
+            ],
+          ),
+          if (status == WarehouseStockStatus.forbidden ||
+              status == WarehouseStockStatus.error)
+            AfCard(
+              key: const ValueKey('warehouse_movements_error'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 4,
+                children: [
+                  Text(controller.errorMessage, softWrap: true),
+                  if (controller.supportRef.isNotEmpty)
+                    Text('Код обращения · ${controller.supportRef}', softWrap: true),
+                ],
+              ),
+            ),
+          if (isEmpty)
+            AfCard(
+              key: const ValueKey('warehouse_movements_empty'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  const Text('За выбранный период движений не найдено.', softWrap: true),
+                  AfButton(
+                    key: const ValueKey('warehouse_movements_select_period_btn'),
+                    onPressed: onSelectMovementsPeriod ?? onReload,
+                    child: const Text(kWarehouseMovementsEmptyPeriodLabel),
+                  ),
+                ],
+              ),
+            ),
+          if (showMoves) ...[
+            for (final move in controller.moves) _moveDetailCard(move),
+          ],
+          if (controller.hasSourceBasisOpen &&
+              status != WarehouseStockStatus.forbidden)
+            _sourceBasisPanel(),
+        ],
+      ),
+    );
+  }
+
+  Widget _moveDetailCard(WarehouseLotMove move) => AfCard(
+    key: ValueKey('warehouse_move_row_${move.moveId}'),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Text(
+          '${move.label} · ${move.confirmed ? 'подтверждено' : 'черновик'}',
+          softWrap: true,
+        ),
+        Text('Количество · ${move.qtyDeltaMicro} микроед.', softWrap: true),
+        Text('Сумма · ${move.amount.display}', softWrap: true),
+        if (move.provisionalAmount != null)
+          Text(
+            'Исходная оценка · ${move.provisionalAmount!.display}',
+            key: ValueKey('warehouse_move_provisional_${move.moveId}'),
+            softWrap: true,
+          ),
+        if (move.lateReceiptActualAmount != null)
+          Text(
+            'Поздний приход · ${move.lateReceiptActualAmount!.display}',
+            key: ValueKey('warehouse_move_actual_${move.moveId}'),
+            softWrap: true,
+          ),
+        if (move.costDeltaDisplay.isNotEmpty)
+          Text(
+            'Разница по стоимости расхода · ${move.costDeltaDisplay}',
+            key: ValueKey('warehouse_move_delta_${move.moveId}'),
+            softWrap: true,
+          ),
+        if (move.snapshotVersion.isNotEmpty)
+          Text('Отчёт · ${move.snapshotVersion}', softWrap: true),
+        if (move.correctionPeriod.isNotEmpty)
+          Text('Период исправления · ${move.correctionPeriod}', softWrap: true),
+        if (!controller.basisDenied && move.sourceDocRef.isNotEmpty)
+          Text('Основание · ${move.sourceDocRef}', softWrap: true),
+        if (onOpenSourceBasis != null)
+          AfButton(
+            key: ValueKey('warehouse_open_source_${move.moveId}'),
+            focusNode: rowFocusFor(move.moveId),
+            onPressed: () => onOpenSourceBasis!(move),
+            child: const Text('Открыть основание'),
+          ),
+      ],
+    ),
+  );
+
+  Widget _sourceBasisPanel() {
+    final move = controller.selectedMove;
+    final bStatus = controller.sourceBasisStatus;
+    return AfCard(
+      key: const ValueKey('warehouse_source_basis_panel'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 6,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: const ValueKey('warehouse_source_basis_back_btn'),
+                onPressed: onCloseSourceBasis,
+                child: const Text('Назад к движению'),
+              ),
+              const Text(kWarehouseLateReceiptReadOnlyNote, softWrap: true),
+            ],
+          ),
+          if (bStatus == WarehouseStockStatus.forbidden) ...[
+            Text(
+              controller.sourceBasisError,
+              key: const ValueKey('warehouse_source_basis_denied'),
+              softWrap: true,
+            ),
+            if (controller.sourceBasisSupportRef.isNotEmpty)
+              Text(
+                'Код обращения · ${controller.sourceBasisSupportRef}',
+                key: const ValueKey('warehouse_source_basis_support_ref'),
+                softWrap: true,
+              ),
+            if (move != null && move.correctionPeriod.isNotEmpty)
+              Text(
+                'Доступный период исправления · ${move.correctionPeriod}',
+                key: const ValueKey('warehouse_source_basis_correction_period'),
+                softWrap: true,
+              ),
+          ],
+          if (bStatus == WarehouseStockStatus.ok && move != null) ...[
+            Text(
+              'Документ-основание · ${move.sourceDocRef.isNotEmpty ? move.sourceDocRef : 'не указан'}',
+              key: const ValueKey('warehouse_source_basis_doc_ref'),
+              softWrap: true,
+            ),
+            if (move.snapshotVersion.isNotEmpty)
+              Text(
+                'Воспроизводимый отчёт · ${move.snapshotVersion}',
+                key: const ValueKey('warehouse_source_basis_snapshot'),
+                softWrap: true,
+              ),
+            if (move.costDeltaDisplay.isNotEmpty)
+              Text(
+                'Разница · ${move.costDeltaDisplay}',
+                key: const ValueKey('warehouse_source_basis_delta'),
+                softWrap: true,
+              ),
+            if (move.correctionPeriod.isNotEmpty)
+              Text(
+                'Доступный период исправления · ${move.correctionPeriod}',
+                key: const ValueKey('warehouse_source_basis_correction_period'),
+                softWrap: true,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _movesCard() {
     final mStatus = controller.movesStatus;
     return AfCard(
@@ -829,24 +1145,10 @@ final class WarehouseStockView extends StatelessWidget {
               key: const ValueKey('warehouse_moves_opening'),
               softWrap: true,
             ),
-          for (final move in controller.moves)
-            AfCard(
-              key: ValueKey('warehouse_move_row_${move.moveId}'),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 2,
-                children: [
-                  Text(
-                    '${move.label} · ${move.confirmed ? 'подтверждено' : 'черновик'}',
-                    softWrap: true,
-                  ),
-                  Text('Количество · ${move.qtyDeltaMicro} микроед.', softWrap: true),
-                  Text('Сумма · ${move.amount.display}', softWrap: true),
-                  if (!controller.basisDenied && move.sourceDocRef.isNotEmpty)
-                    Text('Основание · ${move.sourceDocRef}', softWrap: true),
-                ],
-              ),
-            ),
+          for (final move in controller.moves) _moveDetailCard(move),
+          if (controller.hasSourceBasisOpen &&
+              controller.status != WarehouseStockStatus.forbidden)
+            _sourceBasisPanel(),
           if (controller.closingQtyMicro.isNotEmpty && controller.movesComplete)
             AfCard(
               key: const ValueKey('warehouse_moves_summary'),

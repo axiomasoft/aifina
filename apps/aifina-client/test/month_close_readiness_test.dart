@@ -784,4 +784,212 @@ void main() {
     expect(find.byKey(const ValueKey('mc_row_l1:mc01:C')), findsNothing);
     expect(find.byKey(const ValueKey('mc_empty_findings')), findsOneWidget);
   });
+
+  testWidgets('Dual MC-01 (ledger vs copilot), support code on drilldown 403, versionless closed, p8 refresh, empty period CTA, rail from primary_docs', (t) async {
+    await t.binding.setSurfaceSize(const Size(1366, 768));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final writes = <String>[];
+    var fixedD = false;
+    var revokeDrilldown = false;
+    var returnEmpty = false;
+    var currentPerm = 'p7';
+
+    const copilotMc01 = McFindingItem(
+      findingKey: 'analytics_copilot:mc-36-a1:MC-01:E',
+      ruleCode: 'MC-01',
+      severity: McFindingSeverity.blocking,
+      objectRef: 'E',
+      message: 'Дисбаланс группы Е: 100 коп.',
+      findingRef: McFindingRefV2(
+        schemaVersion: kMcSchemaVersionV2,
+        origin: McFindingOriginKey(
+          orgId: _orgA,
+          bookCode: 'RSBU',
+          postingPeriod: _period,
+          checkVersion: 'chk-h1',
+          catalog: kMcCopilotCatalog,
+          revision: kMcCopilotRevision,
+          sourceCode: 'MC-01',
+          objectKind: 'group',
+          objectId: 'E',
+        ),
+        severity: McFindingSeverity.blocking,
+        source: McFindingSourceKind.copilotPredicate,
+        actionRoute: 'ledger.period.reconciliation',
+      ),
+      ownerRole: 'chief_accountant',
+      originConfirmed: true,
+    );
+
+    const versionlessMc01 = McFindingItem(
+      findingKey: 'v1:MC-01:unversioned',
+      ruleCode: 'MC-01',
+      severity: McFindingSeverity.blocking,
+      objectRef: 'legacy',
+      message: 'Причина без версии происхождения',
+      findingRef: null,
+      originConfirmed: false,
+      refreshRequired: true,
+    );
+
+    final source = _FakeMonthCloseSource(
+      onLoad: (orgId, bookCode, period) async => McReadinessSnapshot(
+        orgId: orgId,
+        bookCode: bookCode,
+        bookTitle: 'РСБУ',
+        postingPeriod: period,
+        scheduleSha256: 's7',
+        packSha256: 'p7',
+        checksEvaluated: 36,
+        passed: returnEmpty,
+        rows: returnEmpty
+            ? const []
+            : [
+                if (!fixedD) _mc01DocD(),
+                copilotMc01,
+                versionlessMc01,
+              ],
+      ),
+      onDrilldown: (orgId, finding, candidateId) async {
+        if (revokeDrilldown) {
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:auth:denied',
+            code: 'aifina.auth.permission_denied',
+            status: 403,
+            title: 'Forbidden',
+            detail: 'Secret doc D payload must not leak',
+            traceId: 'sup-ref-z201-01',
+          );
+        }
+        if (finding.findingKey == 'l1:mc01:C') {
+          return McDrilldownDetail(
+            orgId: orgId,
+            findingKey: finding.findingKey,
+            route: 'ledger.account.entries',
+            title: 'Книга MC-01 · документ Д',
+            documentId: 'Д',
+            balanceMinor: '-500',
+            currency: 'RUB',
+          );
+        }
+        return McDrilldownDetail(
+          orgId: orgId,
+          findingKey: finding.findingKey,
+          route: 'ledger.period.reconciliation',
+          title: 'Помощник MC-01 · группа Е',
+          documentId: 'Е',
+          balanceMinor: '100',
+          currency: 'RUB',
+        );
+      },
+    );
+
+    HttpPersonaTransport makeDynamicApi() => HttpPersonaTransport(
+      HttpWsTransport(
+        baseUri: Uri.parse('http://127.0.0.1:18080'),
+        httpExecutor: ({required method, required uri, required headers, bodyJson}) async {
+          if (method != 'GET') writes.add('$method ${uri.path}');
+          if (uri.path == '/api/v1/ui/shell') {
+            return (statusCode: 200, body: _chiefShell(_orgA, permissionsVersion: currentPerm));
+          }
+          if (uri.path == '/api/v1/ui/screens/studio.chief_workbench') {
+            return (statusCode: 200, body: _chiefPage(_orgA, permissionsVersion: currentPerm));
+          }
+          return (statusCode: 200, body: <String, Object?>{'drafts': <Object?>[]});
+        },
+      ),
+    );
+
+    // Start on primary_docs and navigate to close through rail at 1366 px.
+    await t.pumpWidget(
+      _app(
+        AfDualPersonaShell(
+          api: makeDynamicApi(),
+          orgId: _orgA,
+          initialSection: 'primary_docs',
+          monthCloseSource: source,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    await t.tap(find.text('Закрытие месяца'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_readiness_view')), findsOneWidget);
+
+    // Ledger MC-01 -> Doc D (-500 RUB), Copilot MC-01 -> Group E (100 RUB).
+    expect(find.textContaining('L1 MC-01 → A1 MC-02'), findsOneWidget);
+    expect(find.textContaining('MC-01 (Помощник A1)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('mc_readonly_badge_v1:MC-01:unversioned')), findsOneWidget);
+
+    // Without version, drilldown is blocked read-only.
+    await t.ensureVisible(find.byKey(const ValueKey('mc_open_v1:MC-01:unversioned')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_open_v1:MC-01:unversioned')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_detail_readonly_note')), findsOneWidget);
+
+    // Resize 1366 -> 1367 px keeps readiness view intact.
+    await t.binding.setSurfaceSize(const Size(1367, 768));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_readiness_view')), findsOneWidget);
+
+    // Open ledger MC-01 -> Doc D (-500), then copilot MC-01 -> Group E (100).
+    await t.ensureVisible(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    expect(find.text('Документ: Д'), findsOneWidget);
+    expect(find.text('Отклонение: -500 RUB'), findsOneWidget);
+
+    await t.ensureVisible(find.byKey(const ValueKey('mc_open_analytics_copilot:mc-36-a1:MC-01:E')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_open_analytics_copilot:mc-36-a1:MC-01:E')));
+    await t.pumpAndSettle();
+    expect(find.text('Документ: Е'), findsOneWidget);
+    expect(find.text('Отклонение: 100 RUB'), findsOneWidget);
+
+    // Revoke right during transition to Doc D -> support ref shown, zero document data leaked.
+    revokeDrilldown = true;
+    await t.ensureVisible(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_open_l1:mc01:C')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_detail_error')), findsOneWidget);
+    expect(find.text('Код обращения · sup-ref-z201-01'), findsOneWidget);
+    expect(find.textContaining('Secret doc D'), findsNothing);
+    expect(find.text('Отклонение: -500 RUB'), findsNothing);
+
+    // Restore after p8 and fix D -> only E remains (plus versionless), zero writes.
+    revokeDrilldown = false;
+    fixedD = true;
+    currentPerm = 'p8';
+    await t.ensureVisible(find.byKey(const ValueKey('mc_check_readiness_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_check_readiness_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_row_l1:mc01:C')), findsNothing);
+    expect(find.byKey(const ValueKey('mc_row_analytics_copilot:mc-36-a1:MC-01:E')), findsOneWidget);
+
+    // Full empty answer shows «Выбрать период» CTA; filtered empty hides it.
+    returnEmpty = true;
+    await t.ensureVisible(find.byKey(const ValueKey('mc_check_readiness_btn')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('mc_check_readiness_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mc_empty_findings')), findsOneWidget);
+    expect(find.byKey(const ValueKey('mc_select_period_btn')), findsOneWidget);
+
+    await t.ensureVisible(find.byKey(const ValueKey('mc_filter_input')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('mc_filter_input')), 'NO_SUCH');
+    await t.pumpAndSettle();
+    expect(find.text('По фильтру причин нет.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('mc_select_period_btn')), findsNothing);
+
+    // Zero writes throughout the entire inspection & recovery flow.
+    expect(writes, isEmpty);
+  });
 }

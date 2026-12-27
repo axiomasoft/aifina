@@ -29,6 +29,7 @@ class MonthCloseReadinessView extends StatelessWidget {
     required this.onExport,
     required this.onReconcilePending,
     required this.onOpenHelp,
+    this.onSelectPeriod,
     this.isWideOverride,
   });
 
@@ -45,6 +46,7 @@ class MonthCloseReadinessView extends StatelessWidget {
   final ValueChanged<String> onExport;
   final VoidCallback onReconcilePending;
   final VoidCallback onOpenHelp;
+  final VoidCallback? onSelectPeriod;
   final bool? isWideOverride;
 
   @override
@@ -289,13 +291,27 @@ class MonthCloseReadinessView extends StatelessWidget {
   Widget _listSection(McReadinessSnapshot snap) {
     final items = controller.filteredFindings;
     if (items.isEmpty) {
+      final isFilteredEmpty =
+          controller.filterQuery.isNotEmpty || controller.sourceFilter != McSourceFilter.all;
       return AfCard(
         key: const ValueKey('mc_empty_findings'),
-        child: Text(
-          controller.filterQuery.isNotEmpty
-              ? 'По фильтру причин нет.'
-              : 'Активных причин не найдено.',
-          softWrap: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 6,
+          children: [
+            Text(
+              isFilteredEmpty
+                  ? 'По фильтру причин нет.'
+                  : 'Активных причин не найдено.',
+              softWrap: true,
+            ),
+            if (!isFilteredEmpty)
+              AfButton(
+                key: const ValueKey('mc_select_period_btn'),
+                onPressed: onSelectPeriod ?? onCheckReadiness,
+                child: const Text('Выбрать период'),
+              ),
+          ],
         ),
       );
     }
@@ -416,12 +432,25 @@ class MonthCloseReadinessView extends StatelessWidget {
               key: const ValueKey('mc_detail_missing'),
               softWrap: true,
             ),
-          if (status == McDrilldownStatus.forbidden || status == McDrilldownStatus.error)
+          if (status == McDrilldownStatus.forbidden || status == McDrilldownStatus.error) ...[
             Text(
               controller.drilldownError,
               key: const ValueKey('mc_detail_error'),
               softWrap: true,
             ),
+            if (controller.drilldownErrorCode.isNotEmpty)
+              Text(
+                'Код ошибки · ${controller.drilldownErrorCode}',
+                key: const ValueKey('mc_detail_error_code'),
+                softWrap: true,
+              ),
+            if (controller.drilldownSupportRef.isNotEmpty)
+              Text(
+                'Код обращения · ${controller.drilldownSupportRef}',
+                key: const ValueKey('mc_detail_support_ref'),
+                softWrap: true,
+              ),
+          ],
           if (status == McDrilldownStatus.open && detail == null && controller.drilldownError.isNotEmpty)
             Text(
               controller.drilldownError,

@@ -71,6 +71,7 @@ import 'month_close_decision_controller.dart';
 import 'month_close_decision_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
+import 'primary_parties_view.dart';
 import 'tax_return_export_controller.dart';
 import 'tax_return_export_http_source.dart';
 import 'tax_return_export_view.dart';
@@ -86,6 +87,7 @@ const _kSectionLabels = <String, String>{
   'approvals': 'Согласования',
   'ledger': 'Учёт',
   'primary_docs': 'Документы',
+  'parties': 'Контрагенты',
   'ocr_review': 'Распознавание и совпадение',
   'edo': 'Электронные документы',
   'statements': 'Выписки',
@@ -792,6 +794,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       MonthCloseDecisionController();
   final TaxReturnExportController _taxReturnExportController =
       TaxReturnExportController();
+  final PrimaryPartiesController _partiesController =
+      PrimaryPartiesController();
+  final TextEditingController _partiesNameController = TextEditingController();
+  final TextEditingController _partiesFingerprintController = TextEditingController();
+  final FocusNode _partiesNewPartyFocus = FocusNode(debugLabel: 'parties_new_party');
   final TextEditingController _taxReturnFilterController = TextEditingController();
   final Map<String, FocusNode> _taxReturnRowFocusNodes = <String, FocusNode>{};
   TaxReturnExportDataSource? _derivedTaxReturnExportSource;
@@ -1651,6 +1658,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     _monthCloseRowFocusNodes.clear();
     _monthCloseFilterController.dispose();
+    _partiesNameController.dispose();
+    _partiesFingerprintController.dispose();
+    _partiesNewPartyFocus.dispose();
     _monthCloseAckReasonController.dispose();
     _monthCloseDecisionReasonController.dispose();
     _monthCloseConsentTabFocus.dispose();
@@ -2636,6 +2646,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       period: '',
       permissionsVersion: '',
+    );
+    _partiesController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+      nameController: _partiesNameController,
+      fingerprintController: _partiesFingerprintController,
     );
     _monthCloseConsentController.clearOnContextChange(
       orgId: widget.orgId ?? '',
@@ -8043,6 +8059,83 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
   );
 
+  Widget _primaryPartiesView() {
+    _partiesController.bindContext(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: _permissionsVersion,
+      nameController: _partiesNameController,
+      fingerprintController: _partiesFingerprintController,
+    );
+    final supplierApi = widget.api is SupplierPartyApi ? widget.api as SupplierPartyApi : null;
+    void onChanged() {
+      if (mounted) setState(() {});
+    }
+
+    return PrimaryPartiesView(
+      controller: _partiesController,
+      nameController: _partiesNameController,
+      fingerprintController: _partiesFingerprintController,
+      newPartyFocus: _partiesNewPartyFocus,
+      onOpenPicker: () => setState(
+        () => _partiesController.openPicker(
+          nameController: _partiesNameController,
+          fingerprintController: _partiesFingerprintController,
+        ),
+      ),
+      onClosePicker: () {
+        setState(() => _partiesController.closePicker());
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _restoreFocusNode(_partiesNewPartyFocus, fallback: contentFocus);
+        });
+      },
+      onNameChanged: (v) => setState(() => _partiesController.updateName(v)),
+      onFingerprintChanged: (v) => setState(() => _partiesController.updateFingerprint(v)),
+      onMatch: () => unawaited(
+        _partiesController.matchParties(
+          supplierApi,
+          orgId: widget.orgId ?? '',
+          onChanged: onChanged,
+        ),
+      ),
+      onCreate: () => unawaited(
+        _partiesController.createParty(
+          supplierApi,
+          orgId: widget.orgId ?? '',
+          onChanged: onChanged,
+        ),
+      ),
+      onConfirmCreate: () => unawaited(
+        _partiesController.createParty(
+          supplierApi,
+          orgId: widget.orgId ?? '',
+          confirmCreate: true,
+          onChanged: onChanged,
+        ),
+      ),
+      onReconcile: () => unawaited(
+        _partiesController.reconcileAttempt(
+          supplierApi,
+          orgId: widget.orgId ?? '',
+          onChanged: onChanged,
+        ),
+      ),
+      onRetrySameKey: () => unawaited(
+        _partiesController.createParty(
+          supplierApi,
+          orgId: widget.orgId ?? '',
+          reuseAttemptKey: true,
+          onChanged: onChanged,
+        ),
+      ),
+      onSelectCandidate: (candidate) {
+        setState(() => _partiesController.selectCandidate(candidate));
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _restoreFocusNode(_partiesNewPartyFocus, fallback: contentFocus);
+        });
+      },
+    );
+  }
+
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
     section: section.isEmpty ? 'stock' : section,
@@ -8092,6 +8185,23 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _loadWarehouseStock();
     },
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    onOpenSourceBasis: (move) {
+      setState(() {
+        _warehouseStockController.openSourceBasis(
+          move,
+          canReadBasis: !_warehouseStockController.basisDenied,
+        );
+      });
+    },
+    onCloseSourceBasis: () {
+      final moveId = _warehouseStockController.selectedMoveId;
+      final rowNode = moveId.isNotEmpty ? _warehouseStockRowFocusNodes[moveId] : null;
+      setState(() => _warehouseStockController.closeSourceBasis());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _restoreFocusNode(rowNode, fallback: contentFocus);
+      });
+    },
+    onSelectMovementsPeriod: () => _loadWarehouseStock(),
   );
 
   Widget _auditorView() {
@@ -8947,6 +9057,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _paymentOrderHandoffView(isWide: true))
             : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
+      else if (active == 'primary_accountant' && section == 'parties')
+        SingleChildScrollView(child: _primaryPartiesView())
       else if (section == 'close' && active == 'cfo')
         SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
       else if (_isTaxReturnSection(section) &&

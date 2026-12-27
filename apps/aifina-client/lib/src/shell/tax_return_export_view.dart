@@ -29,6 +29,7 @@ class TaxReturnExportView extends StatelessWidget {
     required this.onReconcilePending,
     required this.onOpenArchive,
     required this.onBack,
+    this.onSelectModePeriod,
     this.isWideOverride,
   });
 
@@ -45,6 +46,7 @@ class TaxReturnExportView extends StatelessWidget {
   final VoidCallback onReconcilePending;
   final VoidCallback onOpenArchive;
   final VoidCallback onBack;
+  final VoidCallback? onSelectModePeriod;
   final bool? isWideOverride;
 
   @override
@@ -205,13 +207,29 @@ class TaxReturnExportView extends StatelessWidget {
   Widget _listSection() {
     final rows = controller.filteredSnapshots;
     if (rows.isEmpty) {
+      final isForbidden = controller.status == TaxReturnViewStatus.forbidden;
+      final isFilteredEmpty = !isForbidden && controller.filterQuery.trim().isNotEmpty;
       return AfCard(
         key: const ValueKey('tax_return_empty_card'),
-        child: Text(
-          controller.status == TaxReturnViewStatus.forbidden
-              ? kTaxReturnForbiddenMsg
-              : 'Снимки расчёта не найдены.',
-          softWrap: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 6,
+          children: [
+            Text(
+              isForbidden
+                  ? kTaxReturnForbiddenMsg
+                  : (isFilteredEmpty
+                        ? 'По фильтру снимки расчёта не найдены.'
+                        : 'Снимки расчёта не найдены.'),
+              softWrap: true,
+            ),
+            if (!isForbidden && !isFilteredEmpty)
+              AfButton(
+                key: const ValueKey('tax_return_select_mode_period_btn'),
+                onPressed: onSelectModePeriod ?? onRefresh,
+                child: const Text('Выбрать режим и период'),
+              ),
+          ],
         ),
       );
     }
@@ -318,6 +336,23 @@ class TaxReturnExportView extends StatelessWidget {
       case TaxReturnDetailPanel.operation:
         final reg = controller.selectedRegister;
         if (reg == null) return AfCard(child: backBtn);
+        if (controller.operationDenied || !reg.operationAccessible) {
+          return AfCard(
+            key: const ValueKey('tax_return_operation_panel'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 6,
+              children: [
+                backBtn,
+                const Text(
+                  'Доступ к первичному документу закрыт. Показан только разрешённый уровень регистра.',
+                  key: ValueKey('tax_return_operation_denied'),
+                  softWrap: true,
+                ),
+              ],
+            ),
+          );
+        }
         return AfCard(
           key: const ValueKey('tax_return_operation_panel'),
           child: Column(
