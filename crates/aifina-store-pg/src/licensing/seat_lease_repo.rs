@@ -10,8 +10,8 @@ use sqlx::Row;
 
 mod admission;
 pub use admission::{
-    PRIORITY_THRESHOLD, RDSH_IDLE_EVICT_SEC, can_admit_seat, is_borrow_active, is_fencing_current,
-    is_lru_evict_eligible, is_priority_eligible, with_seat_grant,
+    PRIORITY_THRESHOLD, RDSH_IDLE_EVICT_SEC, can_admit_seat, evict_seat_in_tx, is_borrow_active,
+    is_fencing_current, is_lru_evict_eligible, is_priority_eligible, with_seat_grant,
 };
 pub(crate) use admission::{dispatch, list, verify_write_admission};
 
@@ -21,8 +21,20 @@ struct Seats<'a, 'b> {
     license: Option<&'a PgEntitlementStore>,
 }
 
+pub(super) struct EvictOutcome {
+    pub(super) status: &'static str,
+    pub(super) client_grace_window: i64,
+    pub(super) fencing_seq: i64,
+    pub(super) released: bool,
+}
+
 fn invalid() -> ProblemDetails {
     ProblemDetails::from_code("SEAT_LEASE_INVALID", "Current seat grant required").with_status(403)
+}
+
+fn fencing_mismatch() -> ProblemDetails {
+    ProblemDetails::from_code("SEAT_FENCING_MISMATCH", "Seat lease generation mismatch")
+        .with_status(409)
 }
 
 fn backend(e: sqlx::Error) -> ProblemDetails {
@@ -51,7 +63,7 @@ impl Seats<'_, '_> {
             lease_id,principal_id,slot_key,active_seats_after,max_seats_snapshot,actor_principal_id)
             SELECT $1,l.tenant_id,l.instance_id,l.product_code,$2,l.lease_id,l.principal_id,l.slot_key,
             (SELECT count(*) FROM lic_seat_leases a WHERE (a.tenant_id,a.instance_id,a.product_code)=
-            (l.tenant_id,l.instance_id,l.product_code) AND a.status='active' AND a.expires_at>now()),
+            (l.tenant_id,l.instance_id,l.product_code) AND a.status IN ('active','soft_evict_pending') AND a.expires_at>now()),
             p.max_concurrent_seats,$3 FROM lic_seat_leases l JOIN lic_seat_pools p USING(tenant_id,instance_id,product_code)
             WHERE l.lease_id=$4")
             .bind(id("sau")?.as_str()).bind(event).bind(self.ctx.actor_id.as_str()).bind(lease.as_str())
@@ -202,6 +214,126 @@ impl Seats<'_, '_> {
         Ok(())
     }
 
+    fn ensure_evict_authority(&self) -> Result<(), ProblemDetails> {
+        if !matches!(
+            self.ctx.active_role_id.as_str(),
+            "instance_admin" | "builtin.instance_admin"
+        ) || self.ctx.actor_kind != aifina_core::ActorKind::Human
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    /// Initiate (`confirm = false`) or confirm (`confirm = true`) seat eviction in one transaction.
+    /// `soft_evict_pending` blocks new writes immediately but keeps the slot occupied until
+    /// confirmed (`status = 'evicted'`, `fencing_seq = fencing_seq + 1`).
+    pub(super) async fn evict_seat(
+        &mut self,
+        lease: &PrefixedUlid,
+        expected_fencing_seq: Option<i64>,
+        confirm: bool,
+    ) -> Result<EvictOutcome, ProblemDetails> {
+        self.ensure_evict_authority()?;
+        let row: Option<(String, i64, bool)> = sqlx::query_as(
+            "SELECT l.status, l.fencing_seq, (l.expires_at > now())
+             FROM lic_seat_leases l
+             JOIN lic_seat_pools p USING (tenant_id, instance_id, product_code)
+             JOIN lic_scope_state s
+               ON s.account_id = p.tenant_id
+              AND coalesce(s.instance_id, 'cloud-global') = p.instance_id
+             JOIN lic_org_scope_binding b
+               ON b.scope_key = s.scope_key
+              AND b.org_id = $4
+              AND b.account_id = p.tenant_id
+             WHERE l.lease_id = $1
+               AND p.product_code = $2
+               AND p.tenant_id = $3
+             FOR UPDATE OF p, l",
+        )
+        .bind(lease.as_str())
+        .bind(PRODUCT_CODE)
+        .bind(self.ctx.tenant_id.as_str())
+        .bind(self.ctx.org_id.as_str())
+        .fetch_optional(self.tx.conn())
+        .await
+        .map_err(backend)?;
+        let (status, current_seq, unexpired) = row.ok_or_else(invalid)?;
+        let eligible = unexpired
+            && if confirm {
+                matches!(status.as_str(), "active" | "soft_evict_pending")
+            } else {
+                status == "active"
+            };
+        if !eligible {
+            return Err(invalid());
+        }
+        if let Some(expected) = expected_fencing_seq
+            && expected != current_seq
+        {
+            return Err(fencing_mismatch());
+        }
+        if confirm {
+            let new_seq: i64 = sqlx::query_scalar(
+                "UPDATE lic_seat_leases
+                 SET status = 'evicted',
+                     fencing_seq = fencing_seq + 1,
+                     released_at = now(),
+                     eviction_reason = COALESCE(eviction_reason, 'admin_evict_confirmed')
+                 WHERE lease_id = $1
+                   AND tenant_id = $2
+                   AND product_code = $3
+                   AND status IN ('active', 'soft_evict_pending')
+                   AND expires_at > now()
+                   AND fencing_seq = $4
+                 RETURNING fencing_seq",
+            )
+            .bind(lease.as_str())
+            .bind(self.ctx.tenant_id.as_str())
+            .bind(PRODUCT_CODE)
+            .bind(current_seq)
+            .fetch_optional(self.tx.conn())
+            .await
+            .map_err(backend)?
+            .ok_or_else(invalid)?;
+            self.audit(lease, "evicted").await?;
+            Ok(EvictOutcome {
+                status: "evicted",
+                client_grace_window: 0,
+                fencing_seq: new_seq,
+                released: true,
+            })
+        } else {
+            let kept_seq: i64 = sqlx::query_scalar(
+                "UPDATE lic_seat_leases
+                 SET status = 'soft_evict_pending',
+                     eviction_reason = COALESCE(eviction_reason, 'admin_soft_evict')
+                 WHERE lease_id = $1
+                   AND tenant_id = $2
+                   AND product_code = $3
+                   AND status = 'active'
+                   AND expires_at > now()
+                   AND fencing_seq = $4
+                 RETURNING fencing_seq",
+            )
+            .bind(lease.as_str())
+            .bind(self.ctx.tenant_id.as_str())
+            .bind(PRODUCT_CODE)
+            .bind(current_seq)
+            .fetch_optional(self.tx.conn())
+            .await
+            .map_err(backend)?
+            .ok_or_else(invalid)?;
+            self.audit(lease, "soft_evict_pending").await?;
+            Ok(EvictOutcome {
+                status: "soft_evict_pending",
+                client_grace_window: 900,
+                fencing_seq: kept_seq,
+                released: false,
+            })
+        }
+    }
+
     async fn remove(
         &mut self,
         lease: &PrefixedUlid,
@@ -226,7 +358,7 @@ pub(super) async fn active_count(
     tenant: &str,
     instance: &str,
 ) -> Result<i64, ProblemDetails> {
-    sqlx::query_scalar("SELECT count(*) FROM lic_seat_leases WHERE tenant_id=$1 AND instance_id=$2 AND product_code=$3 AND status='active' AND expires_at>now()")
+    sqlx::query_scalar("SELECT count(*) FROM lic_seat_leases WHERE tenant_id=$1 AND instance_id=$2 AND product_code=$3 AND status IN ('active','soft_evict_pending') AND expires_at>now()")
         .bind(tenant).bind(instance).bind(PRODUCT_CODE).fetch_one(db).await.map_err(backend)
 }
 
@@ -249,14 +381,8 @@ impl SeatLeasePort for Seats<'_, '_> {
     }
     fn force_evict_seat(&mut self, lease: PrefixedUlid) -> SeatResult<'_, ()> {
         Box::pin(async move {
-            if !matches!(
-                self.ctx.active_role_id.as_str(),
-                "instance_admin" | "builtin.instance_admin"
-            ) || self.ctx.actor_kind != aifina_core::ActorKind::Human
-            {
-                return Err(invalid());
-            }
-            self.remove(&lease, "soft_evict_pending", None).await
+            self.evict_seat(&lease, None, false).await?;
+            Ok(())
         })
     }
     fn verify_write_admission<'a>(&'a mut self, g: &'a SeatLeaseGrant) -> SeatResult<'a, ()> {
@@ -267,7 +393,7 @@ impl SeatLeasePort for Seats<'_, '_> {
             let rows=sqlx::query("SELECT l.lease_id,l.client_kind,floor(extract(epoch from l.expires_at))::bigint AS expiry
                 FROM lic_seat_leases l JOIN lic_scope_state s ON s.account_id=l.tenant_id AND coalesce(s.instance_id,'cloud-global')=l.instance_id
                 JOIN lic_org_scope_binding b ON b.scope_key=s.scope_key WHERE b.org_id=$1 AND l.tenant_id=$2 AND l.product_code=$3
-                AND l.status='active' AND l.expires_at>now() ORDER BY lease_id")
+                AND l.status IN ('active','soft_evict_pending') AND l.expires_at>now() ORDER BY lease_id")
                 .bind(self.ctx.org_id.as_str()).bind(self.ctx.tenant_id.as_str()).bind(PRODUCT_CODE)
                 .fetch_all(self.tx.conn()).await.map_err(backend)?;
             Ok(rows

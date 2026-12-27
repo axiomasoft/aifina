@@ -343,9 +343,21 @@ async fn exercise_host() -> Result {
         .await?;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["clientGraceWindow"], 900);
+    assert_eq!(v["released"], false);
     let (st, v) = h.call(WRITE, direction(), Some(&grant)).await?;
     assert_eq!(st, 403, "{v}");
     assert_eq!(v["code"], "SEAT_LEASE_INVALID");
+    assert_eq!(h.acquire("replacement").await?.0, 429);
+    let (st, v) = h
+        .call(
+            &format!("{SEATS}/evict"),
+            json!({"leaseId":grant["leaseId"],"expectedFencingSeq":grant["fencingSeq"],"confirm":true}),
+            None,
+        )
+        .await?;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["status"], "evicted");
+    assert_eq!(v["released"], true);
     assert_eq!(h.acquire("replacement").await?.0, 200);
     h.occupied().await?;
     let other = aifina_testkit::human_ctx("chief_accountant");

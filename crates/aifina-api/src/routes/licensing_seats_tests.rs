@@ -610,7 +610,8 @@ async fn run_y5_lifecycle() -> TestResult {
         (st, err["code"].as_str()),
         (403, Some("SEAT_LEASE_INVALID"))
     );
-    // Instance admin evicts acc1's lease -> soft_evict_pending revokes write admission immediately.
+    // Instance admin evicts acc1's lease -> soft_evict_pending revokes write admission immediately,
+    // but does NOT free the slot until confirmed (S07a).
     let (st, _, evicted) = host
         .call(
             "admin",
@@ -621,8 +622,12 @@ async fn run_y5_lifecycle() -> TestResult {
         )
         .await?;
     assert_eq!(
-        (st, evicted["status"].as_str()),
-        (200, Some("soft_evict_pending"))
+        (
+            st,
+            evicted["status"].as_str(),
+            evicted["released"].as_bool()
+        ),
+        (200, Some("soft_evict_pending"), Some(false))
     );
     // Evicted acc1 cannot write.
     let (st, _, err) = host
@@ -633,6 +638,30 @@ async fn run_y5_lifecycle() -> TestResult {
         (403, Some("SEAT_LEASE_INVALID"))
     );
     assert_eq!(posted_docs(&admin, base_ctx.org_id.as_str()).await?, 0);
+    // While soft_evict_pending, 3rd client STILL gets 429 SEAT_POOL_EXHAUSTED.
+    let (st, still_full) = host.acquire("acc3", "y5-slot-3").await?;
+    assert_eq!(
+        (st, still_full["code"].as_str()),
+        (429, Some("SEAT_POOL_EXHAUSTED"))
+    );
+    // Admin confirms eviction with expectedFencingSeq -> slot is now freed.
+    let (st, _, confirmed) = host
+        .call(
+            "admin",
+            EVICT,
+            json!({"leaseId": g1["leaseId"], "expectedFencingSeq": g1["fencingSeq"], "confirm": true}),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(
+        (
+            st,
+            confirmed["status"].as_str(),
+            confirmed["released"].as_bool()
+        ),
+        (200, Some("evicted"), Some(true))
+    );
 
     // 3rd client acquires freed slot, posts document ONCE, replays idempotently, re-reads POSTED.
     let (st, g3) = host.acquire("acc3", "y5-slot-3").await?;
