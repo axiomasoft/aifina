@@ -74,6 +74,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route("/api/v1/tax/vat/books", get(books))
         .route("/api/v1/tax/usn/kudir", get(kudir))
         .route(GENERATE_PATH, post(generate))
+        .route("/api/v1/tax/returns/history", get(history))
         .route("/api/v1/tax/returns/{returnId}/submit", post(submit))
         .route("/api/v1/tax/demands", get(demands))
         .route(
@@ -202,6 +203,25 @@ pub(crate) async fn build_package(
     };
     dispatch_idempotent_command(s, c, key, StatusCode::CREATED, |_| json!({})).await
 }
+#[utoipa::path(get,path="/api/v1/tax/returns/history",tag="tax",params(("attemptKey"=Option<String>,Query),("submissionId"=Option<String>,Query),("returnId"=Option<String>,Query)),responses((status=200,description="Read-only submission exchange history (never triggers outbound dispatch)"),(status=403,description="Missing tax.register.read or revoked session"),(status=404,description="No history for requested key in this organization"),(status=409,description="Conflicting key bindings")))]
+pub(crate) async fn history(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Query(q): Query<std::collections::BTreeMap<String, String>>,
+) -> Response {
+    let now = current_epoch_secs(&s);
+    match s.authz.evaluate_and_record_trace(
+        &c.tenant_ctx,
+        "tax.register.read",
+        &Default::default(),
+        now,
+    ) {
+        Ok((_, Some(denial))) => return jcs_problem_response(&denial),
+        Err(e) => return jcs_problem_response(&e),
+        Ok((_, None)) => {}
+    }
+    execute_query_view(s, c, "ru.tks.history", json!(q)).await
+}
 #[utoipa::path(get,path="/api/v1/tax/demands",tag="tax",responses((status=200,description="Incoming demands and separate statutory deadlines")))]
 pub(crate) async fn demands(
     State(s): State<Arc<ApiState>>,
@@ -283,3 +303,7 @@ pub(crate) async fn seal_bfo(
 #[cfg(test)]
 #[path = "tax_returns_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tax_returns_history_tests.rs"]
+mod history_tests;
