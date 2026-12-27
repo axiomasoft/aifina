@@ -4,8 +4,9 @@
 //!   `aifina_cp.org_placement` has moved to `8` (`409 aifina.sys.placement_fenced`, `0` inner
 //!   writes invoked, L1 route cache invalidated).
 //! - Verifies `MIGRATING_FENCED` blocks writes fail-closed (`409 aifina.sys.placement_fenced`).
-//! - Verifies `PlacementRouter::boot_verified_predicate` rejects an unverified destination
-//!   route `(O, pod_8, 8)` before external-anchor confirmation (`0` writes on unverified `8`).
+//! - Verifies `PlacementGuardCommandBus::dispatch` enforces
+//!   `PlacementRouter::is_route_boot_verified` and rejects an unverified destination route
+//!   `(O, pod_8, 9)` before external-anchor confirmation (`0` writes on unverified `8`).
 //! - Verifies admitted writes on `8` execute exactly once (zero writes on `7`).
 //! - Explicitly notes `DEV-C63C-01`: `packages/erp-sdk/crates/axioma-store-pg/src/placement_router.rs`
 //!   (lines 205-267) lacks `boot_verified_predicate` on post-fence reload compared to
@@ -215,6 +216,39 @@ async fn placement_cutover_rejects_stale_route_7_and_allows_verified_route_8() -
         ("pod_8", live_epoch)
     );
     assert!(!anchor_verified.load(Ordering::SeqCst));
+
+    // Attempt a write with live_epoch while anchor_verified=false -> MUST fail closed (0 writes).
+    let err_unverified = with_expected_placement_epoch(
+        live_epoch,
+        guarded.dispatch(&ctx, sample_cmd("unverified-task-epoch-9")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_unverified.status, 409);
+    assert_eq!(err_unverified.code, "aifina.sys.placement_fenced");
+    assert!(
+        err_unverified.detail.contains("PLACEMENT_UNVERIFIED_ROUTE"),
+        "unexpected detail: {}",
+        err_unverified.detail
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    assert!(router.cached_placement_epoch(ORG_A).is_none());
+
+    // Attempt a write without explicit expected epoch while anchor_verified=false -> still blocked.
+    let err_unverified_no_hint = guarded
+        .dispatch(&ctx, sample_cmd("unverified-task-no-hint"))
+        .await
+        .unwrap_err();
+    assert_eq!(err_unverified_no_hint.status, 409);
+    assert_eq!(err_unverified_no_hint.code, "aifina.sys.placement_fenced");
+    assert!(
+        err_unverified_no_hint
+            .detail
+            .contains("PLACEMENT_UNVERIFIED_ROUTE"),
+        "unexpected detail: {}",
+        err_unverified_no_hint.detail
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
 
     // Once external-anchor confirmation flips true and caller uses live_epoch, write executes once.
     anchor_verified.store(true, Ordering::SeqCst);

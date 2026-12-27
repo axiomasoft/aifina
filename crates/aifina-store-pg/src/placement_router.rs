@@ -227,7 +227,10 @@ impl PlacementRouter {
         }
     }
 
-    fn is_route_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) -> bool {
+    /// Returns `true` if no boot-verification predicate is installed or if the installed
+    /// predicate accepts `(org_id, pod_id, placement_epoch)`.
+    #[must_use]
+    pub fn is_route_boot_verified(&self, org_id: &str, pod_id: &str, placement_epoch: i64) -> bool {
         let Ok(g) = self.boot_verified_predicate.read() else {
             return false;
         };
