@@ -398,6 +398,7 @@ final class ExternalAuditorOsvView extends StatelessWidget {
     this.defaultPeriod = '2026-12',
     this.primaryDocsView,
     this.taxRegistersView,
+    this.auditTrailView,
   });
 
   final ExternalAuditorOsvController controller;
@@ -412,6 +413,7 @@ final class ExternalAuditorOsvView extends StatelessWidget {
   final String defaultPeriod;
   final Widget? primaryDocsView;
   final Widget? taxRegistersView;
+  final Widget? auditTrailView;
 
   @override
   Widget build(BuildContext context) {
@@ -425,6 +427,12 @@ final class ExternalAuditorOsvView extends StatelessWidget {
       return KeyedSubtree(
         key: const ValueKey('auditor_section_tax_registers'),
         child: taxRegistersView!,
+      );
+    }
+    if (section == 'audit_trail' && auditTrailView != null) {
+      return KeyedSubtree(
+        key: const ValueKey('auditor_section_audit_trail'),
+        child: auditTrailView!,
       );
     }
     if (section != 'trial_balance') {
