@@ -9,6 +9,7 @@ use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona
 use aifina_core::{
     ActorKind, BusinessDate, CurrencyCode, OrgId, PaymentId, ProblemDetails, TenantCtx, WireMoney,
 };
+use aifina_ports::{CommandEnvelope, HumanActorProof};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;

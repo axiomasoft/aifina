@@ -15,11 +15,6 @@ import {
 } from '../cockpit/taxDeadline';
 import type {CashBasisAccessState,CashReconciliationBasis} from '../cockpit/bankExplanation';
 import {
-  selectMonotonicReconciliationBasis,
-  type CashBasisAccessState,
-  type CashReconciliationBasis,
-} from '../cockpit/bankExplanation';
-import {
   extractOwnerSignalDetails,
   formatCashDayRu,
   parseForecastSnapshot,
@@ -67,18 +62,7 @@ import {formatMoneyMinor} from '../money/wireMoney';
 import ChatDrawer from '../ai-chat/ChatDrawer.vue';
 import {UiDirectiveRegistry,registryKey,type Directive} from '../ui-schema/UiDirectiveRegistry';
 import {ContributionRegistry,type Contribution,type Catalogue,type Epoch} from '../extensions/ContributionRegistry';
-import {
-  applyStoredReconcileOutcome,
-  isDefinitivePostRejection,
-  isValidPostReceipt,
-  resolveReconcileOutcome,
-} from '../workbench/postAttempts';
-import {
-  LOCAL_HELP_LINES,
-  LOCAL_HELP_MODE_NETWORK,
-  LOCAL_HELP_TITLE,
-  safeSupportRef as safeRef,
-} from './localHelp';
+import {CMD_RECEIPT_RE,isDefinitivePostRejection,isValidPostReceipt} from '../workbench/postAttempts';
 import {bff} from '../transport/bffClient';
 import {isJsonContentType,readRequestId} from '../transport/http';
 import {
@@ -390,6 +374,14 @@ const chief=shallowRef<Page>(),entry=ref(''),panel=ref<Panel>(''),section=ref(''
 const domain=ref(''),busy=ref(false),reload=ref(0),reversed=ref(false),mismatch=ref(false);
 const WIDE_BREAKPOINT_PX=1366;
 const SAFE_DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
+const SAFE_REF_RE=/^[A-Za-z0-9._:-]{1,64}$/;
+const LOCAL_HELP_LINES:readonly string[]=[
+  'Ввод текста: сочетания клавиш (в том числе Shift+R / «К») не срабатывают внутри полей поиска, имени и причины.',
+  'Исправление записи: используйте видимую кнопку «Исправить документ» или Shift+R вне текстового поля.',
+  'Потеря связи: в браузере работа идёт по сети (локальная база доступна в настольном и мобильном клиенте); при наличии разрешённого снимка видны его дата и ограничение.',
+  'Прерванное действие: не повторяйте отправку вручную — дождитесь связи и сверьте квитанцию по ключу операции.',
+  'Поддержка: сообщайте только код обращения. Не передавайте документы, текст переписки и реквизиты.',
+];
 type ActionStatus='pending'|'committed'|'rejected'|'uncertain';
 type LastActionState={
   goal:string;
@@ -408,6 +400,10 @@ type LastActionState={
   supportRef:string;
   note:string;
 };
+function safeRef(raw:string|undefined):string {
+  const trimmed=(raw??'').trim();
+  return SAFE_REF_RE.test(trimmed)?trimmed:'';
+}
 function isAuthFailure(e:unknown):boolean {
   return e instanceof PersonaProblem && (
     e.status===401 || e.status===403 || e.code.startsWith('aifina.auth.') || e.code.startsWith('axioma.auth.')
@@ -2805,10 +2801,6 @@ const cashCurrency=ref('');
 const cashDayKind=ref<CashDayKind|''>('');
 const cashOriginSignalId=ref('');
 const cashPanelState=shallowRef<CashDayPanelState>({kind:'idle'});
-const cashReconciliationBasis=shallowRef<CashReconciliationBasis|null>(null);
-const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
-const cashLastConfirmedVersion=ref('');
-const cashAccessRequestedMessage=ref('');
 let cashRequestSeq=0;
 const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
 let cashBasisSeq=0;
@@ -2960,23 +2952,20 @@ const menuVisible=computed(()=>wide.value?!railCollapsed.value:menuOpen.value);
 const errorSupportRef=ref(''),errorIsAuth=ref(false),snapshotOffline=ref(false);
 const helpOpen=ref(false),reconcilingLastAction=ref(false);
 const lastActionsByScope=ref<Record<string,LastActionState>>({});
-function getScopedLastAction(scopeKey:string):LastActionState|null {
-  return lastActionsByScope.value[scopeKey]??null;
-}
-function setScopedLastAction(scopeKey:string,next:LastActionState|null){
-  if(next===null){
-    if(!(scopeKey in lastActionsByScope.value))return;
-    const copy={...lastActionsByScope.value};
-    delete copy[scopeKey];
-    lastActionsByScope.value=copy;
-    return;
-  }
-  lastActionsByScope.value={...lastActionsByScope.value,[scopeKey]:next};
-}
 const currentActionScopeKey=computed(()=>`${activeOrg.value||'default'}::${active.value?.role||attemptedRole.value||'default'}`);
 const lastAction=computed<LastActionState|null>({
-  get:()=>mismatch.value||errorIsAuth.value||protectedViewLocked.value?null:getScopedLastAction(currentActionScopeKey.value),
-  set:next=>setScopedLastAction(currentActionScopeKey.value,next),
+  get:()=>mismatch.value||errorIsAuth.value||protectedViewLocked.value?null:(lastActionsByScope.value[currentActionScopeKey.value]??null),
+  set:next=>{
+    const key=currentActionScopeKey.value;
+    if(next===null){
+      if(!(key in lastActionsByScope.value))return;
+      const copy={...lastActionsByScope.value};
+      delete copy[key];
+      lastActionsByScope.value=copy;
+      return;
+    }
+    lastActionsByScope.value={...lastActionsByScope.value,[key]:next};
+  },
 });
 const helpToggle=ref<HTMLButtonElement>(),errorHelpToggle=ref<HTMLButtonElement>();
 const lastActionStatusLabel=computed(()=>{
@@ -3020,7 +3009,7 @@ const helpModeText=computed(()=>{
     const date=activeFreshness.value||'дата не указана';
     return `Режим · Сеть. Показан разрешённый снимок (${date}) — данные могут быть устаревшими.`;
   }
-  return LOCAL_HELP_MODE_NETWORK;
+  return 'Режим · Сеть. Локальная база доступна только в настольном и мобильном клиенте; справка открыта без сети.';
 });
 const canReconcileLastAction=computed(()=>Boolean(
   lastAction.value?.status==='uncertain'
@@ -5552,48 +5541,11 @@ function onReversalEscalate(reason:'authority_revoked'|'period_closed'|'version_
 }
 async function reconcileLastAction(){
   const act=lastAction.value;
-  if(!act || act.status!=='uncertain' || reconcilingLastAction.value || mismatch.value || protectedViewLocked.value)return;
+  if(!act || act.status!=='uncertain' || reconcilingLastAction.value || mismatch.value)return;
+  const seq=scopeSeq.value;
   const org=activeOrg.value;
-  const role=active.value?.role||attemptedRole.value||'';
-  const scopeKey=currentActionScopeKey.value;
-  const capturedGen=contextGen;
-  const isSameScope=()=>capturedGen===contextGen && org===activeOrg.value && !mismatch.value && !protectedViewLocked.value;
-  const isVisible=()=>isSameScope() && !errorIsAuth.value && role===(active.value?.role||attemptedRole.value||'');
   reconcilingLastAction.value=true;
   try {
-    const wb=workbenchRef.value;
-    if(wb?.reconcileAttempt && wb.hasAttempt?.(act.docId) && active.value?.role==='chief_accountant'){
-      const wbRes=await wb.reconcileAttempt(act.docId);
-      if(!isSameScope() || wbRes.outcome==='noop' || wbRes.outcome==='auth_error')return;
-      if(wbRes.outcome==='posted'){
-        applyResolvedReconcileToScope(
-          scopeKey,
-          act,
-          {
-            kind:'posted',
-            cmdReceiptId:wbRes.receiptRef,
-            journalEntryId:wbRes.journalEntryId,
-            note:wbRes.note,
-          },
-          isVisible(),
-        );
-      } else if(wbRes.outcome==='draft'){
-        applyResolvedReconcileToScope(
-          scopeKey,
-          act,
-          {kind:'draft',note:wbRes.note},
-          isVisible(),
-        );
-      } else {
-        applyResolvedReconcileToScope(
-          scopeKey,
-          act,
-          {kind:'unknown',reason:wbRes.note},
-          isVisible(),
-        );
-      }
-      return;
-    }
     let outcome:Awaited<ReturnType<NonNullable<PersonaTransport['reconcilePost']>>>;
     if(props.api.reconcilePost){
       outcome=await props.api.reconcilePost(act.docId,act.revision,act.idempotencyKey);
@@ -5603,33 +5555,29 @@ async function reconcileLastAction(){
     } else {
       return;
     }
-    if(!isSameScope())return;
-    const currentAct=getScopedLastAction(scopeKey);
-    if(!currentAct || currentAct.attemptKey!==act.attemptKey)return;
-    const resolved=resolveReconcileOutcome(
-      {
-        docId:act.docId,
-        orgId:org,
-        revision:act.revision,
-        idempotencyKey:act.idempotencyKey,
-        cmdReceiptId:act.receiptRef,
-        journalEntryId:act.journalEntryId,
-      },
-      outcome,
-      org,
-    );
-    applyStoredReconcileOutcome(org,act.docId,resolved);
-    applyResolvedReconcileToScope(scopeKey,currentAct,resolved,isVisible());
+    if(seq!==scopeSeq.value || org!==activeOrg.value || lastAction.value?.attemptKey!==act.attemptKey)return;
+    if(outcome.outcome==='posted'){
+      const receiptRef=outcome.cmdReceiptId && CMD_RECEIPT_RE.test(outcome.cmdReceiptId)?outcome.cmdReceiptId:act.receiptRef;
+      const journalEntryId=outcome.journalEntryId ?? act.journalEntryId ?? null;
+      lastAction.value={...act,status:'committed',receiptRef,journalEntryId,note:'Подтверждено чтением квитанции без повтора.'};
+      if(journalEntryId){entry.value=journalEntryId;reversed.value=false;}
+      snapshotOffline.value=false;
+      if(!errorIsAuth.value)error.value='';
+    } else if(outcome.outcome==='draft'){
+      lastAction.value={...act,status:'rejected',note:'Подтверждено: документ остался в черновиках.'};
+    } else {
+      lastAction.value={...act,status:'uncertain',note:'Проверяем результат — квитанция ещё не подтверждена.'};
+    }
   } catch(e){
-    if(!isSameScope())return;
+    if(seq!==scopeSeq.value || org!==activeOrg.value)return;
     if(isAuthFailure(e)){
       reset(false);
       problem(e);
       return;
     }
-    if(isVisible())errorSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):errorSupportRef.value;
-    setScopedLastAction(scopeKey,{...act,status:'uncertain',note:'Не удалось сверить квитанцию. Повтор отправки остановлен.'});
-    if(isVisible())problem(e);
+    errorSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):errorSupportRef.value;
+    lastAction.value={...act,status:'uncertain',note:'Не удалось сверить квитанцию. Повтор отправки остановлен.'};
+    problem(e);
   } finally {
     reconcilingLastAction.value=false;
   }
@@ -5887,9 +5835,6 @@ function clearCashDayState(clearUrl=false){
   cashBasisSeq++;
   dayCompSeq++;
   cashSnapshot.value=null;
-  cashReconciliationBasis.value=null;
-  cashBasisState.value=null;
-  cashAccessRequestedMessage.value='';
   cashExpectedSnapshotId.value='';
   cashExpectedPermissionsVersion.value='';
   cashExpectedPolicyEpoch.value=null;
@@ -5906,7 +5851,6 @@ function clearCashDayState(clearUrl=false){
   ownerBankGuideTriggerEl=null;
   clearOwnerTaxState(clearUrl);
   if(clearUrl){
-    cashLastConfirmedVersion.value='';
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
   }
 }
@@ -6652,11 +6596,8 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDa
     if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
     }
-    applyForecastReconciliationBasis(parsed,activeDay.value,false);
   }catch(e){
     cashSnapshot.value=null;
-    cashReconciliationBasis.value=null;
-    cashBasisState.value=null;
     const msg=e instanceof Error && e.message.includes('currency_mismatch')
       ?'Несовместимые валюты в снимке прогноза. Раскрытие остановлено.'
       :'Не удалось прочитать снимок прогноза.';
@@ -6762,17 +6703,6 @@ async function loadOwnerCashDay(opts:{
             period:activePeriod.value,
           },'replace');
         }
-        applyForecastReconciliationBasis(
-          verification.snapshot,
-          opts.preserveEmptyDay?'':(verification.day||day),
-          opts.replaceSnapshot===true,
-        );
-      } else {
-        cashBasisRequestSeq++;
-        cashBasisAbort?.abort();
-        cashBasisAbort=null;
-        cashReconciliationBasis.value=null;
-        cashBasisState.value=null;
       }
       cashPanelState.value={kind:'verified',verification};
       if(verification.status==='ok' && props.api.loadDayComposition && verification.day && verification.snapshot.id){
@@ -6795,11 +6725,6 @@ async function loadOwnerCashDay(opts:{
       if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'')){
         return;
       }
-      cashBasisRequestSeq++;
-      cashBasisAbort?.abort();
-      cashBasisAbort=null;
-      cashReconciliationBasis.value=null;
-      cashBasisState.value=null;
       const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
       if(e instanceof PersonaProblem && e.status===404 && expectedSnapshotId){
         cashSnapshot.value=null;
@@ -6858,12 +6783,6 @@ async function loadOwnerCashDay(opts:{
     ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
     ...(day?{day}:{}),
   });
-  if(verification.status==='ok'){
-    applyForecastReconciliationBasis(verification.snapshot,verification.day||day,opts.replaceSnapshot===true);
-  } else {
-    cashReconciliationBasis.value=null;
-    cashBasisState.value=null;
-  }
   cashPanelState.value={kind:'verified',verification};
 }
 function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
@@ -6893,11 +6812,6 @@ function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
   });
 }
 function switchOwnerCashDay(day:string,dayKind:CashDayKind){
-  cashBasisRequestSeq++;
-  cashBasisAbort?.abort();
-  cashBasisAbort=null;
-  cashBasisState.value=null;
-  cashAccessRequestedMessage.value='';
   cashDayKind.value=dayKind;
   activeDay.value=day;
   void loadOwnerCashDay({
@@ -7235,14 +7149,10 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
   }
   roleRevokedNotice.value='';
   attemptedRole.value=d.role;
-  let activatedOnServer=false;
+  notifyScope(d.role);
   busy.value=true;
   try {
-    if(activate){
-      await props.api.activate(d.role,signal);
-      if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
-      activatedOnServer=true;
-    }
+    if(activate)await props.api.activate(d.role,signal);
     if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
     const reuseBookmark=d.role==='chief_accountant' && lastDraft.value && (!expectedOrg || bookmarkOrg.value===expectedOrg);
     const requestedDoc=reuseBookmark?lastDraft.value:'';
@@ -7658,7 +7568,6 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
   } catch(e){
     if(!signal.aborted && seq===scopeSeq.value){
       if(isAuthFailure(e)){
-        notifyScope(d.role);
         await handleRoleRevocation(d.role,prevActive?.role??'',e,true);
       } else if(isSchemaError(e)){
         const next=new Set(unsupportedRoutes.value);
@@ -7666,17 +7575,9 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         unsupportedRoutes.value=next;
         reset(false);
         problem(e);
-      } else if(activatedOnServer){
-        // Server session has already switched to d.role: never retain prevActive's snapshot or actions.
-        reset(false);
-        attemptedRole.value=d.role;
-        snapshotOffline.value=false;
-        notifyScope(d.role);
-        problem(e);
       } else if(hadSnapshot && !protectedViewLocked.value && !resumeVerificationPending.value && isNetworkFailure(e)){
         snapshotOffline.value=true;
         attemptedRole.value=prevActive?.role??'';
-        notifyScope(prevActive?.role??'');
         problem(e);
       } else {
         if(protectedViewLocked.value || resumeVerificationPending.value){
@@ -7874,20 +7775,12 @@ const workbenchApi=computed<PersonaTransport>(()=>{
   const api=props.api;
   const capture=()=>{
     const seq=scopeSeq.value;
-    const gen=contextGen;
     const org=activeOrg.value;
-    const role=active.value?.role||attemptedRole.value||'';
-    const scopeKey=`${org||'default'}::${role||'default'}`;
     const signal=session.value?.signal;
-    return {seq,gen,org,role,scopeKey,signal};
+    return {seq,org,signal};
   };
   const stillCurrent=(c:{seq:number;org:string;signal:AbortSignal|undefined})=>
     !c.signal?.aborted && c.seq===scopeSeq.value && c.org===activeOrg.value;
-  // Survives failed role switches that bump scopeSeq while staying in the same org/contextGen.
-  const sameAttemptScope=(c:{gen:number;org:string;signal:AbortSignal|undefined})=>
-    !c.signal?.aborted && c.gen===contextGen && c.org===activeOrg.value && !mismatch.value && !protectedViewLocked.value;
-  const isVisibleAttemptScope=(c:{gen:number;org:string;role:string;signal:AbortSignal|undefined})=>
-    sameAttemptScope(c) && !errorIsAuth.value && c.role===(active.value?.role||attemptedRole.value||'');
   return {
     ...api,
     ...(api.matchSuppliers ? {
@@ -7929,8 +7822,8 @@ const workbenchApi=computed<PersonaTransport>(()=>{
       const current=page.value;
       const c=capture();
       const attemptKey=safeRef(draft.idempotencyKey)||safeRef(draft.cmdId)||safeRef(draft.id);
-      if(sameAttemptScope(c)){
-        setScopedLastAction(c.scopeKey,{
+      if(stillCurrent(c)){
+        lastAction.value={
           goal:'Проведение документа',
           status:'pending',
           attemptKey,
@@ -7941,7 +7834,7 @@ const workbenchApi=computed<PersonaTransport>(()=>{
           journalEntryId:null,
           supportRef:'',
           note:'',
-        });
+        };
       }
       try {
         const ack=seatGrant?await api.post(draft,seatGrant):await api.post(draft);
@@ -7973,7 +7866,7 @@ const workbenchApi=computed<PersonaTransport>(()=>{
               reversed.value=false;
             }
           } else {
-            setScopedLastAction(c.scopeKey,{
+            lastAction.value={
               goal:'Проведение документа',
               status:'uncertain',
               attemptKey,
@@ -7984,15 +7877,15 @@ const workbenchApi=computed<PersonaTransport>(()=>{
               journalEntryId:null,
               supportRef:'',
               note:'Получена неполная квитанция. Сверьте результат перед повтором.',
-            });
+            };
           }
         }
         return ack;
       } catch(e){
-        if(sameAttemptScope(c)){
+        if(stillCurrent(c)){
           const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
           if(isDefinitivePostRejection(e)){
-            setScopedLastAction(c.scopeKey,{
+            lastAction.value={
               goal:'Проведение документа',
               status:'rejected',
               attemptKey,
@@ -8003,9 +7896,9 @@ const workbenchApi=computed<PersonaTransport>(()=>{
               journalEntryId:null,
               supportRef,
               note:'Операция отклонена сервером.',
-            });
+            };
           } else {
-            setScopedLastAction(c.scopeKey,{
+            lastAction.value={
               goal:'Проведение документа',
               status:'uncertain',
               attemptKey,
@@ -8016,8 +7909,8 @@ const workbenchApi=computed<PersonaTransport>(()=>{
               journalEntryId:null,
               supportRef,
               note:'Ответ на команду не получен. Сверьте квитанцию без повтора.',
-            });
-            if(isVisibleAttemptScope(c) && isNetworkFailure(e) && page.value && !mismatch.value)snapshotOffline.value=true;
+            };
+            if(isNetworkFailure(e) && page.value && !mismatch.value)snapshotOffline.value=true;
           }
         }
         throw e;
@@ -8026,24 +7919,20 @@ const workbenchApi=computed<PersonaTransport>(()=>{
     ...(api.reconcilePost?{
       reconcilePost:async(docId,expectedRevision,idempotencyKey,signal)=>{
         const c=capture();
-        const result=signal!==undefined
-          ? await api.reconcilePost!(docId,expectedRevision,idempotencyKey,signal)
-          : await api.reconcilePost!(docId,expectedRevision,idempotencyKey);
-        const prev=getScopedLastAction(c.scopeKey);
-        if(sameAttemptScope(c) && prev && prev.docId===docId && prev.idempotencyKey===idempotencyKey){
-          const resolved=resolveReconcileOutcome(
-            {
-              docId,
-              orgId:c.org,
-              revision:expectedRevision,
-              idempotencyKey,
-              cmdReceiptId:prev.receiptRef,
-              journalEntryId:prev.journalEntryId,
-            },
-            result,
-            c.org,
-          );
-          applyResolvedReconcileToScope(c.scopeKey,prev,resolved,isVisibleAttemptScope(c));
+        const result=await api.reconcilePost!(docId,expectedRevision,idempotencyKey,signal);
+        if(stillCurrent(c) && lastAction.value?.docId===docId && lastAction.value.idempotencyKey===idempotencyKey){
+          const prev=lastAction.value;
+          if(result.outcome==='posted'){
+            const receiptRef=result.cmdReceiptId && CMD_RECEIPT_RE.test(result.cmdReceiptId)?result.cmdReceiptId:prev.receiptRef;
+            const journalEntryId=result.journalEntryId??prev.journalEntryId??null;
+            lastAction.value={...prev,status:'committed',receiptRef,journalEntryId,note:'Подтверждено чтением квитанции без повтора.'};
+            if(journalEntryId){entry.value=journalEntryId;reversed.value=false;}
+            snapshotOffline.value=false;
+          } else if(result.outcome==='draft'){
+            lastAction.value={...prev,status:'rejected',note:'Подтверждено: документ остался в черновиках.'};
+          } else {
+            lastAction.value={...prev,status:'uncertain',note:'Проверяем результат — квитанция ещё не подтверждена.'};
+          }
         }
         return result;
       },
@@ -8075,9 +7964,8 @@ const workbenchApi=computed<PersonaTransport>(()=>{
       lookupJournal:async(docId,signal)=>{
         const c=capture();
         const journalEntryId=await api.lookupJournal!(docId,signal);
-        const prev=getScopedLastAction(c.scopeKey);
-        if(sameAttemptScope(c) && journalEntryId && prev && prev.docId===docId && prev.status==='committed'){
-          setScopedLastAction(c.scopeKey,{...prev,journalEntryId});
+        if(stillCurrent(c) && journalEntryId && lastAction.value?.docId===docId && lastAction.value.status==='committed'){
+          lastAction.value={...lastAction.value,journalEntryId};
         }
         return journalEntryId;
       },
@@ -8897,7 +8785,7 @@ function keys(e:KeyboardEvent) {
   }
   else if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyI' && !mismatch.value)open('inspector');
   else if(e.altKey && !e.ctrlKey && !e.metaKey && e.code==='KeyA' && !mismatch.value)open('chat');
-  else if(e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code==='KeyR' && page.value && !mismatch.value && active.value?.role==='chief_accountant' && entry.value)open('reverse');
+  else if(e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code==='KeyR' && page.value && !mismatch.value && entry.value)open('reverse');
   else if(e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-8]$/.test(e.code) && !mismatch.value && plugins.value.length){
     const target=plugins.value[Number(e.code.slice(-1))-1];
     if(!target || !registry.value.active(target))return;
@@ -8962,8 +8850,6 @@ onBeforeUnmount(()=>{
   clearExpiryTimer();
   selectController?.abort();
   selectController=null;
-  cashBasisAbort?.abort();
-  cashBasisAbort=null;
   targets.dispose();
   window.removeEventListener('resize',onResize);
   window.removeEventListener('popstate',onPopState,true);
@@ -9270,7 +9156,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
     </section>
     <section v-if="helpOpen" class="af-local-help" data-af-local-help role="region" aria-label="Локальная помощь">
       <div class="af-local-help-head">
-        <h2>{{LOCAL_HELP_TITLE}}</h2>
+        <h2>Локальная помощь (работает без сети и ИИ)</h2>
         <button type="button" data-af-help-close @click="closeHelp(true)">Закрыть помощь</button>
       </div>
       <p data-af-help-mode>{{helpModeText}}</p>
@@ -9347,7 +9233,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <button data-af-open-panel="inspector" @click="open('inspector')">Инспектор</button>
         <button data-af-open-panel="chat" @click="open('chat')">AI Chat</button>
         <button data-af-open-panel="review" @click="open('review')">Согласования</button>
-        <button v-if="entry && active?.role==='chief_accountant'" data-af-open-panel="reverse" @click="open('reverse')">Исправить документ</button>
+        <button v-if="entry" data-af-open-panel="reverse" @click="open('reverse')">Исправить документ</button>
         <span v-if="reversed" role="status">Сторно подтверждено</span>
         <button v-if="intent && !signed" @click="dialog?.showModal()">Сверить код</button>
         <dialog v-if="intent" ref="dialog">

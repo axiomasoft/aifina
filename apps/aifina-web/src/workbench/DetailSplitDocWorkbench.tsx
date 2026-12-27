@@ -35,12 +35,12 @@ import {
   warehouseErrorForLine,
 } from './lineDimensions';
 import {
+  CMD_RECEIPT_RE,
   attemptStatusText,
   clearAllStoredAttempts,
   isDefinitivePostRejection,
   isValidPostReceipt,
   loadStoredAttempts,
-  resolveReconcileOutcome,
   saveStoredAttempts,
   type PostAttempt,
 } from './postAttempts';
@@ -837,12 +837,6 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
     if(props.active && activeDoc && userSelectedDocRef.value)props.bookmark(activeDoc.id);
   });
   watchEffect(()=>{if(props.active)host.value?.focus();},{flush:"post"});
-  let reconcileAttemptHandler:((docId:string)=>Promise<{
-    outcome:'posted'|'draft'|'unknown'|'auth_error'|'noop';
-    receiptRef:string;
-    journalEntryId:string|null;
-    note:string;
-  }>)|null = null;
   expose({
     hasUnsaved: () => hasUnsavedContent(unsavedDraftRef.value),
     getUnsavedDraft: () => ({...unsavedDraftRef.value}),
@@ -1728,16 +1722,9 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
       reason:'Сервис проверки квитанции исходной попытки недоступен. Повтор заблокирован.',
     };
   }
-  async function reconcileAttempt(docId:string):Promise<{
-    outcome:'posted'|'draft'|'unknown'|'auth_error'|'noop';
-    receiptRef:string;
-    journalEntryId:string|null;
-    note:string;
-  }>{
+  async function reconcileAttempt(docId:string){
     const attempt = attemptsRef.value[docId];
-    if(!attempt || reconcilingRef.value[docId]){
-      return {outcome:'noop',receiptRef:'',journalEntryId:null,note:''};
-    }
+    if(!attempt || reconcilingRef.value[docId])return;
     const sentAccessEpoch = accessEpoch;
     const org = props.orgId;
     setReconciling(prev=>({...prev,[docId]:true}));
@@ -1804,22 +1791,26 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           [docId]:{
             ...attempt,
             state:'posted',
-            cmdReceiptId:resolved.cmdReceiptId,
-            journalEntryId:resolved.journalEntryId,
+            cmdReceiptId,
+            journalEntryId,
             reason:'',
           },
         }));
-        setStatuses(s=>({...s,[docId]:['POSTED', resolved.journalEntryId].filter(Boolean).join(' ')}));
-        return {
-          outcome:'posted',
-          receiptRef:resolved.cmdReceiptId,
-          journalEntryId:resolved.journalEntryId,
-          note:resolved.note,
-        };
-      }
-      if(resolved.kind==='draft'){
+        setStatuses(s=>({...s,[docId]:['POSTED', journalEntryId].filter(Boolean).join(' ')}));
+      } else if(result.outcome==='draft'){
+        const serverDraft = result.draft;
+        if(serverDraft && serverDraft.revision !== attempt.revision){
+          updateAttempts(prev=>({
+            ...prev,
+            [docId]:{
+              ...attempt,
+              state:'uncertain',
+              reason:`Редакция документа изменилась (была r${attempt.revision}, стала r${serverDraft.revision}). Исход прежней попытки не доказан — повтор заблокирован.`,
+            },
+          }));
+          return;
+        }
         const local = attemptDrafts.get(docId);
-        const serverDraft = resolved.draft;
         if(serverDraft){
           if(org && serverDraft.orgId && serverDraft.orgId!==org){
             setAccessDenied(true);
@@ -1838,45 +1829,36 @@ export const DetailSplitDocWorkbench = defineComponent((props:{
           restoreDraftToQueue(local);
           setSeatNotice('Подтверждено: документ не проведён. Черновик восстановлен с прежним ключом попытки.');
         } else {
-          const reason='Отказ подтверждён, но черновик не найден. Повтор заблокирован.';
           updateAttempts(prev=>({
             ...prev,
-            [docId]:{...attempt, state:'uncertain', reason},
+            [docId]:{...attempt, state:'uncertain', reason:'Отказ подтверждён, но черновик не найден. Повтор заблокирован.'},
           }));
-          return {outcome:'unknown',receiptRef:'',journalEntryId:null,note:reason};
+          return;
         }
         setStatuses(s=>{const copy={...s};delete copy[docId];return copy;});
-        return {outcome:'draft',receiptRef:'',journalEntryId:null,note:resolved.note};
+      } else {
+        updateAttempts(prev=>({
+          ...prev,
+          [docId]:{...attempt, state:'uncertain', reason:result.reason},
+        }));
       }
-      updateAttempts(prev=>({
-        ...prev,
-        [docId]:{...attempt, state:'uncertain', reason:resolved.reason},
-      }));
-      return {outcome:'unknown',receiptRef:'',journalEntryId:null,note:resolved.reason};
     }catch(e){
-      if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org){
-        return {outcome:'noop',receiptRef:'',journalEntryId:null,note:''};
-      }
+      if(isAbortError(e)||disposed||sentAccessEpoch!==accessEpoch||props.orgId!==org)return;
       if(isAccessOrSchemaError(e)){
         handleAccessError(e);
         setErrorKind(isAuthProblem(e)?'auth':'other');
-        setError(String(e));
-        return {outcome:'auth_error',receiptRef:'',journalEntryId:null,note:String(e)};
       }
       setError(String(e));
-      const note='Не удалось подтвердить исход на сервере. Повтор остановлен.';
       updateAttempts(prev=>({
         ...prev,
-        [docId]:{...attempt, state:'uncertain', reason:note},
+        [docId]:{...attempt, state:'uncertain', reason:'Не удалось подтвердить исход на сервере. Повтор остановлен.'},
       }));
-      return {outcome:'unknown',receiptRef:'',journalEntryId:null,note};
     }finally{
       if(!disposed && sentAccessEpoch===accessEpoch && props.orgId===org){
         setReconciling(prev=>{const copy={...prev};delete copy[docId];return copy;});
       }
     }
   }
-  reconcileAttemptHandler = reconcileAttempt;
   async function openResult(docId:string){
     setSelectedResult(docId);
     const attempt = attemptsRef.value[docId];
