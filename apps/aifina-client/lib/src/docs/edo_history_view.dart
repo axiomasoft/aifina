@@ -26,6 +26,9 @@ class EdoHistoryView extends StatelessWidget {
     required this.onOpenArtifact,
     required this.onCheckQueue,
     required this.onOpenCorrection,
+    this.replyReasonController,
+    this.onReplyReasonChanged,
+    this.onSendReply,
   });
 
   final EdoHistoryController controller;
@@ -39,6 +42,9 @@ class EdoHistoryView extends StatelessWidget {
   final ValueChanged<EdoArtifactKind> onOpenArtifact;
   final VoidCallback onCheckQueue;
   final VoidCallback onOpenCorrection;
+  final TextEditingController? replyReasonController;
+  final ValueChanged<String>? onReplyReasonChanged;
+  final VoidCallback? onSendReply;
 
   @override
   Widget build(BuildContext context) {
@@ -272,7 +278,7 @@ class EdoHistoryView extends StatelessWidget {
           if (env == null)
             const Text('Выберите документ, чтобы сверить титулы и историю доставки.', softWrap: true)
           else if (c.activeTab == EdoHistoryTab.titlesAndEvents)
-            _titlesTab(env)
+            _titlesTab(c, env)
           else
             _queueTab(c, env),
         ],
@@ -280,7 +286,7 @@ class EdoHistoryView extends StatelessWidget {
     );
   }
 
-  Widget _titlesTab(EdoExchangeEnvelope env) {
+  Widget _titlesTab(EdoHistoryController c, EdoExchangeEnvelope env) {
     return Column(
       key: const ValueKey('edo_titles_content'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -339,6 +345,35 @@ class EdoHistoryView extends StatelessWidget {
               '${ev.occurredAt} · ${ev.eventKind} · ${edoStateLabelRu(ev.state)} (${ev.eventId})',
               softWrap: true,
             ),
+        ],
+        if (c.allowEdoSend && !c.hasPendingQueueCheck && onSendReply != null) ...[
+          const SizedBox(height: 12),
+          AfCard(
+            key: const ValueKey('edo_reply_panel'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Отправка ответа (отдельная команда)', softWrap: true),
+                if (replyReasonController != null) ...[
+                  const SizedBox(height: 6),
+                  AfTextField(
+                    key: const ValueKey('edo_reply_reason_field'),
+                    controller: replyReasonController,
+                    enabled: !c.busy,
+                    label: 'Комментарий / причина к ответу',
+                    onChanged: onReplyReasonChanged,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                AfButton(
+                  key: const ValueKey('edo_send_reply_btn'),
+                  primary: true,
+                  onPressed: c.busy ? null : onSendReply,
+                  child: const Text('Отправить ответ'),
+                ),
+              ],
+            ),
+          ),
         ],
       ],
     );

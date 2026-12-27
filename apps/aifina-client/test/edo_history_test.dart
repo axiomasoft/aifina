@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:aifina_client/main.dart' show AifinaApp, BootstrappedAifinaClient;
 import 'package:aifina_client/src/docs/edo_history_controller.dart';
+import 'package:aifina_client/src/docs/edo_history_http_source.dart';
+import 'package:aifina_client/src/docs/ukep_signing_controller.dart';
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
@@ -398,6 +402,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('edo_rollback_banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_send_reply_btn')), findsNothing);
     expect(find.byKey(const ValueKey('edo_open_scan_btn')), findsOneWidget);
     expect(find.byKey(const ValueKey('edo_open_original_btn')), findsOneWidget);
     expect(find.byKey(const ValueKey('edo_open_printed_btn')), findsOneWidget);
@@ -444,4 +449,597 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('2026-12-26T15:00:00Z'), findsWidgets);
   });
+
+  test('HttpEdoHistoryDataSource matches live routes/edo.rs contracts, 503 hint, 404, and org guard (B64A-01)', () async {
+    final recorded = <Map<String, Object?>>[];
+    bool return503Sync = false;
+    bool return503SendDisabled = false;
+    bool returnCrossOrg = false;
+
+    final host = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:18081'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        final Object? bodyObj =
+            bodyJson != null && bodyJson.isNotEmpty ? jsonDecode(bodyJson) : null;
+        recorded.add(<String, Object?>{
+          'method': method,
+          'path': uri.path,
+          'query': uri.query,
+          'idempotencyKey': headers['Idempotency-Key'] ?? headers['idempotency-key'],
+          'humanActorProof': headers['X-Human-Actor-Proof'] ?? headers['x-human-actor-proof'],
+          'clientVersion': headers['X-Aifina-Client-Version'] ?? headers['x-aifina-client-version'],
+          'body': bodyObj,
+        });
+
+        if (method == 'GET' && uri.path == '/api/v1/edo/history') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                if (returnCrossOrg) 'orgId': _kOrgB,
+                'documentId': _kDoc1,
+                'recipient': '2BM-supplier',
+                'effectiveState': 'FINAL_REJECTED',
+                'requiresReconciliation': false,
+                'ledgerEffectsFromNotifications': 0,
+                'postingRequiresSeparateCommand': true,
+                'titles': <Object?>[
+                  <String, Object?>{
+                    'envelopeId': _kEnv1,
+                    'entityId': 'title_seller_1',
+                    'participant': '2BM-supplier',
+                    'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                    'state': 'OPERATOR_ACCEPTED',
+                  },
+                  <String, Object?>{
+                    'envelopeId': _kEnv1,
+                    'entityId': 'title_buyer_1',
+                    'participant': '2BM-supplier',
+                    'custodyRefs': <String>['cas://orig/$_kEnv1-buyer.xml'],
+                    'state': 'OPERATOR_ACCEPTED',
+                  },
+                ],
+                'receipts': <Object?>[
+                  <String, Object?>{
+                    'envelopeId': _kEnv1,
+                    'operatorCode': 'DIADOC',
+                    'boxId': 'box_org_a',
+                    'documentId': _kDoc1,
+                    'participant': '2BM-supplier',
+                    'messageId': 'msg-1',
+                    'entityId': 'ev-final',
+                    'state': 'FINAL_REJECTED',
+                    'kind': 'rejected',
+                    'rank': 3,
+                    'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                  },
+                  <String, Object?>{
+                    'envelopeId': _kEnv1,
+                    'operatorCode': 'DIADOC',
+                    'boxId': 'box_org_a',
+                    'documentId': _kDoc1,
+                    'participant': '2BM-supplier',
+                    'messageId': 'msg-0',
+                    'entityId': 'ev-late-accept',
+                    'state': 'DELIVERY_CONFIRMED',
+                    'kind': 'accepted',
+                    'rank': 1,
+                    'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                  },
+                ],
+                'deliveries': const <Object?>[],
+              },
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/deliveries') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <Object?>[
+                <String, Object?>{
+                  'jobId': 'cmd_01',
+                  'deliveryKey': 'dlv_live_1',
+                  'commandKind': 'reply',
+                  'state': 'DONE',
+                  'envelopeState': 'FINAL_REJECTED',
+                  'operatorCode': 'DIADOC',
+                  'boxId': 'box_org_a',
+                  'envelopeId': _kEnv1,
+                  'documentId': _kDoc1,
+                  'deliveryConfirmed': false,
+                  'retryAllowed': false,
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/deliveries/dlv_live_1') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'jobId': 'cmd_01',
+                'deliveryKey': 'dlv_live_1',
+                'commandKind': 'reply',
+                'state': 'DONE',
+                'envelopeState': 'FINAL_REJECTED',
+                'operatorCode': 'DIADOC',
+                'boxId': 'box_org_a',
+                'envelopeId': _kEnv1,
+                'documentId': _kDoc1,
+                'deliveryConfirmed': false,
+                'lastExchangeAt': '2026-12-27T10:00:00Z',
+              },
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/deliveries/missing') {
+          return (
+            statusCode: 404,
+            body: <String, Object?>{
+              'code': 'aifina.edo.delivery_not_found',
+              'status': 404,
+              'title': 'Not Found',
+              'detail': 'delivery job not found',
+              'hint': 'lastExchangeAt=never',
+            },
+          );
+        }
+        if (method == 'POST' && uri.path == '/api/v1/edo/sync/trigger') {
+          if (return503Sync) {
+            return (
+              statusCode: 503,
+              body: <String, Object?>{
+                'code': 'aifina.edo.unavailable',
+                'status': 503,
+                'title': 'Service Unavailable',
+                'detail': 'EDO gateway unavailable',
+                'hint': 'reason=gateway_unavailable;lastExchangeAt=2026-12-20T10:15:00Z;queued=false',
+              },
+            );
+          }
+          return (
+            statusCode: 202,
+            body: <String, Object?>{
+              'data': <String, Object?>{'status': 'QUEUED', 'deliveryConfirmed': false},
+            },
+          );
+        }
+        if (method == 'POST' &&
+            uri.path == '/api/v1/edo/envelopes/$_kEnv1/universal-message') {
+          if (return503SendDisabled) {
+            return (
+              statusCode: 503,
+              body: <String, Object?>{
+                'code': 'aifina.edo.send_disabled',
+                'status': 503,
+                'title': 'Service Unavailable',
+                'detail': 'Creating new EDO replies is disabled',
+                'hint': 'reason=send_disabled;lastExchangeAt=2026-12-20T10:15:00Z',
+              },
+            );
+          }
+          return (
+            statusCode: 202,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'jobId': 'cmd_02',
+                'deliveryKey': 'dlv_reply_99',
+                'commandKind': 'reply',
+                'status': 'QUEUED',
+                'deliveryConfirmed': false,
+                'envelopeId': _kEnv1,
+              },
+            },
+          );
+        }
+        return (statusCode: 404, body: const <String, Object?>{});
+      },
+    );
+    final persona = HttpPersonaTransport(host);
+    final source = HttpEdoHistoryDataSource(
+      persona,
+      clientVersionProvider: () => '1.0',
+      humanActorProofProvider: () => 'hap_test_proof',
+      legacyReceiptProvider: () => const <String>['cas://xml/1', 'cas://sig/1'],
+    );
+
+    final envs = await source.listHistory(orgId: _kOrgA, documentId: _kDoc1);
+    expect(envs.length, 1);
+    expect(envs.first.operatorState, 'FINAL_REJECTED'); // late DELIVERY_CONFIRMED did not downgrade
+    expect(envs.first.titleSeller, 'title_seller_1');
+    expect(envs.first.titleBuyer, 'title_buyer_1');
+    expect(envs.first.originalRef, 'cas://orig/$_kEnv1.xml');
+    expect(envs.first.events.length, 2);
+    expect(envs.first.ledgerEffects, 0);
+
+    final delivs = await source.listDeliveries(orgId: _kOrgA);
+    expect(delivs.length, 1);
+    expect(delivs.first.operatorState, 'FINAL_REJECTED');
+    expect(delivs.first.queued, isFalse);
+
+    final single = await source.getDeliveryByKey(orgId: _kOrgA, deliveryKey: 'dlv_live_1');
+    expect(single, isNotNull);
+    expect(single!.lastExchangeAt, '2026-12-27T10:00:00Z');
+    expect(await source.getDeliveryByKey(orgId: _kOrgA, deliveryKey: 'missing'), isNull);
+
+    // Sync sends strictly Mailbox {operatorCode, boxId} with Idempotency-Key.
+    return503Sync = true;
+    await expectLater(
+      () => source.checkMailboxConnection(orgId: _kOrgA),
+      throwsA(
+        isA<EdoHistoryProblem>()
+            .having((e) => e.status, 'status', 503)
+            .having((e) => e.reason, 'reason', 'gateway_unavailable')
+            .having((e) => e.lastExchangeAt, 'lastExchangeAt', '2026-12-20T10:15:00Z'),
+      ),
+    );
+    final syncReq = recorded.lastWhere((r) => r['path'] == '/api/v1/edo/sync/trigger');
+    expect(syncReq['body'], <String, Object?>{'operatorCode': 'DIADOC', 'boxId': 'box_org_a'});
+    expect((syncReq['idempotencyKey'] as String?)?.isNotEmpty, isTrue);
+    expect(syncReq['clientVersion'], '1.0');
+
+    // Reply sends strictly ReplyRequest fields + Idempotency-Key + X-Human-Actor-Proof.
+    final queued = await source.enqueueReply(
+      orgId: _kOrgA,
+      envelopeId: _kEnv1,
+      attemptKey: 'dlv_reply_99',
+      reasonText: 'Уточните сумму НДС',
+    );
+    expect(queued.deliveryKey, 'dlv_reply_99');
+    expect(queued.queued, isTrue);
+    final replyReq = recorded.lastWhere(
+      (r) => r['path'] == '/api/v1/edo/envelopes/$_kEnv1/universal-message',
+    );
+    expect(replyReq['idempotencyKey'], 'dlv_reply_99');
+    expect(replyReq['humanActorProof'], 'hap_test_proof');
+    expect(replyReq['body'], <String, Object?>{
+      'envelopeId': _kEnv1,
+      'code': 'US2999_CLARIFY',
+      'reasonText': 'Уточните сумму НДС',
+      'legacyReceipt': <String>['cas://xml/1', 'cas://sig/1'],
+    });
+
+    // 503 send_disabled preserves reason and lastExchangeAt.
+    return503SendDisabled = true;
+    await expectLater(
+      () => source.enqueueReply(
+        orgId: _kOrgA,
+        envelopeId: _kEnv1,
+        attemptKey: 'dlv_reply_100',
+        reasonText: 'Blocked',
+      ),
+      throwsA(
+        isA<EdoHistoryProblem>()
+            .having((e) => e.status, 'status', 503)
+            .having((e) => e.reason, 'reason', 'send_disabled')
+            .having((e) => e.lastExchangeAt, 'lastExchangeAt', '2026-12-20T10:15:00Z'),
+      ),
+    );
+
+    // Org mismatch fails closed with 403.
+    returnCrossOrg = true;
+    await expectLater(
+      () => source.listHistory(orgId: _kOrgA),
+      throwsA(isA<EdoHistoryProblem>().having((e) => e.status, 'status', 403)),
+    );
+  });
+
+  testWidgets('AifinaApp auto-wires HttpEdoHistoryDataSource with B62a on real edo section (B64A-01)', (tester) async {
+    bool return403History = false;
+    final requestedPaths = <String>[];
+
+    final host = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:18082'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        requestedPaths.add('$method ${uri.path}');
+        if (uri.path == '/api/v1/ui/shell') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Организация А',
+              'period': '2026-12',
+              'permissionsVersion': 'p7',
+              'destinations': <Object?>[
+                <String, Object?>{
+                  'role': 'chief_accountant',
+                  'title': 'Главный бухгалтер',
+                  'screenKey': 'studio.accountant',
+                  'permissionsVersion': 'p7',
+                  'navSections': <String>['edo', 'primary_docs'],
+                },
+              ],
+              'active': <String, Object?>{
+                'role': 'chief_accountant',
+                'title': 'Главный бухгалтер',
+                'screenKey': 'studio.accountant',
+                'permissionsVersion': 'p7',
+                'navSections': <String>['edo', 'primary_docs'],
+              },
+            },
+          );
+        }
+        if (uri.path.startsWith('/api/v1/ui/screens/')) {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Организация А',
+              'role': 'chief_accountant',
+              'permissionsVersion': 'p7',
+              'screen': <String, Object?>{
+                'document': <String, Object?>{
+                  'formKey': 'studio.accountant',
+                  'version': 1,
+                  'schemaSha256': '0' * 64,
+                  'schemaJson': <String, Object?>{
+                    'schemaVersion': 'aifina.ui/v2',
+                    'schemaId': 'studio.accountant',
+                    'title': 'Бухгалтер',
+                    'root': <String, Object?>{
+                      'component': 'AfPage',
+                      'id': 'page_root',
+                      'children': const <Object?>[],
+                    },
+                  },
+                },
+              },
+            },
+          );
+        }
+        if (uri.path == '/api/v1/edo/envelopes' ||
+            uri.path == '/api/v1/edo/mchd' ||
+            uri.path == '/api/v1/edo/signatures') {
+          return (statusCode: 200, body: <String, Object?>{'data': const <Object?>[]});
+        }
+        if (uri.path == '/api/v1/edo/history') {
+          if (return403History) {
+            return (
+              statusCode: 403,
+              body: <String, Object?>{
+                'code': 'aifina.authz.access_denied',
+                'status': 403,
+                'title': 'Forbidden',
+                'detail': 'history denied',
+              },
+            );
+          }
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'documentId': _kDoc1,
+                'recipient': '2BM-supplier',
+                'effectiveState': 'OPERATOR_ACCEPTED',
+                'requiresReconciliation': false,
+                'titles': <Object?>[
+                  <String, Object?>{
+                    'envelopeId': _kEnv1,
+                    'entityId': 'seller_t1',
+                    'participant': '2BM-supplier',
+                    'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                    'state': 'OPERATOR_ACCEPTED',
+                  },
+                ],
+                'receipts': <Object?>[
+                  <String, Object?>{
+                    'envelopeId': _kEnv1,
+                    'operatorCode': 'DIADOC',
+                    'boxId': 'box_org_a',
+                    'documentId': _kDoc1,
+                    'participant': '2BM-supplier',
+                    'messageId': 'msg-1',
+                    'entityId': 'ev-1',
+                    'state': 'OPERATOR_ACCEPTED',
+                    'kind': 'accepted',
+                    'rank': 1,
+                    'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                  },
+                ],
+                'deliveries': const <Object?>[],
+              },
+            },
+          );
+        }
+        if (uri.path == '/api/v1/edo/deliveries') {
+          return (statusCode: 200, body: <String, Object?>{'data': const <Object?>[]});
+        }
+        if (uri.path == '/api/v1/edo/sync/trigger') {
+          return (
+            statusCode: 503,
+            body: <String, Object?>{
+              'code': 'aifina.edo.unavailable',
+              'status': 503,
+              'title': 'Service Unavailable',
+              'detail': 'EDO gateway unavailable',
+              'hint': 'reason=gateway_unavailable;lastExchangeAt=2026-12-20T10:15:00Z;queued=false',
+            },
+          );
+        }
+        return (statusCode: 404, body: const <String, Object?>{});
+      },
+    );
+
+    final schema = UiSchemaV2.fromValidatedJson(<String, Object?>{
+      'schemaVersion': 'aifina.ui/v2',
+      'schemaId': 'studio.accountant',
+      'title': 'Бухгалтер',
+      'root': <String, Object?>{
+        'component': 'AfPage',
+        'id': 'page_root',
+        'children': const <Object?>[],
+      },
+    });
+
+    await tester.binding.setSurfaceSize(const Size(1366, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AifinaApp(
+          session: BootstrappedAifinaClient(
+            orgId: _kOrgA,
+            initialSchema: schema,
+            personaTransport: HttpPersonaTransport(host),
+          ),
+          initialSection: 'edo',
+          // NO edoHistorySource or ukepSigningSource injected — auto-derived!
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edo_subsection_switcher')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('edo_subsection_history_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edo_history_root')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_env_row_$_kEnv1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_send_reply_btn')), findsOneWidget);
+    expect(requestedPaths, contains('GET /api/v1/edo/history'));
+    expect(requestedPaths, contains('GET /api/v1/edo/deliveries'));
+
+    // 503 gateway unavailable surfaces banner with reason and lastExchangeAt.
+    await tester.tap(find.byKey(const ValueKey('edo_check_connection_header_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_gateway_unavailable_banner')), findsOneWidget);
+    expect(find.textContaining('2026-12-20T10:15:00Z'), findsWidgets);
+
+    // 403 revocation hides details and removes reply button.
+    return403History = true;
+    await tester.tap(find.byKey(const ValueKey('edo_reload_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_forbidden_card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_send_reply_btn')), findsNothing);
+  });
+
+  testWidgets('AfDualPersonaShell Z153 UI sendReply -> drop -> resize/switch -> queue check without resend (B64A-02)', (tester) async {
+    final api = _FakePersonaTransport();
+    final edoSrc = _FakeEdoSource(dropNextReply: true);
+    final ukepSrc = _MinimalUkepSource();
+
+    await tester.binding.setSurfaceSize(const Size(1366, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: api,
+          orgId: _kOrgA,
+          account: const Text('Chief'),
+          initialSection: 'edo',
+          ukepSigningSource: ukepSrc,
+          edoHistorySource: edoSrc,
+          allowEdoSend: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Navigate from B62a sign to B64a history via subsection switcher.
+    await tester.tap(find.byKey(const ValueKey('edo_subsection_history_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_send_reply_btn')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('edo_reply_reason_field')),
+      'Проверить ставку НДС',
+    );
+    await tester.pumpAndSettle();
+
+    // Send reply -> simulated SocketException -> pending banner, reply button hidden.
+    await tester.tap(find.byKey(const ValueKey('edo_send_reply_btn')));
+    await tester.pumpAndSettle();
+    expect(edoSrc.sendCalls, 1);
+    expect(find.byKey(const ValueKey('edo_pending_queue_banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_send_reply_btn')), findsNothing);
+
+    // Resize 1366 -> 480 and switch B64a -> B62a -> B64a; pending state MUST survive.
+    await tester.binding.setSurfaceSize(const Size(480, 900));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_pending_queue_banner')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('edo_subsection_sign_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edo_subsection_history_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_pending_queue_banner')), findsOneWidget);
+
+    // Check queue recovers FINAL_REJECTED and reason WITHOUT resending.
+    await tester.tap(find.byKey(const ValueKey('edo_check_queue_btn')));
+    await tester.pumpAndSettle();
+    expect(edoSrc.sendCalls, 1);
+    expect(find.byKey(const ValueKey('edo_pending_queue_banner')), findsNothing);
+    expect(find.textContaining('Окончательный отказ'), findsWidgets);
+    expect(find.textContaining('Неверная ставка НДС'), findsWidgets);
+
+    // On narrow screen open the envelope detail pane to verify correction action.
+    await tester.tap(find.byKey(const ValueKey('edo_env_row_$_kEnv1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_open_correction_btn')), findsOneWidget);
+  });
+}
+
+final class _MinimalUkepSource implements UkepSigningDataSource {
+  @override
+  Future<List<UkepSigningContext>> listEnvelopes({required String orgId}) async =>
+      const <UkepSigningContext>[];
+
+  @override
+  Future<List<UkepReceiptRecord>> listSignatures({
+    required String orgId,
+    required String envelopeId,
+  }) async => const <UkepReceiptRecord>[];
+
+  @override
+  Future<UkepSigningContext> loadContext({
+    required String orgId,
+    required String envelopeId,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<UkepPrepareResult> prepareSign({
+    required String orgId,
+    required String envelopeId,
+    required String expectedRevision,
+    required String attemptKey,
+    String certThumbprint = '',
+    Map<String, Object?>? binding,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<UkepReceiptRecord?> readReceiptByAttemptKey({
+    required String orgId,
+    required String envelopeId,
+    required String attemptKey,
+  }) async => null;
+
+  @override
+  Future<UkepReceiptRecord> submitSignature({
+    required String orgId,
+    required String envelopeId,
+    required String certThumbprint,
+    required String challengeId,
+    required int issuedAtEpochSeconds,
+    required String signingIntentJws,
+    required String cmsBytes,
+    required String attemptKey,
+    int ttlSeconds = 60,
+    String challengeJwsCompact = '',
+    String? approvalSignature,
+    int? signedAtEpochSeconds,
+    Map<String, Object?>? binding,
+  }) => throw UnimplementedError();
 }

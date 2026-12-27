@@ -21,6 +21,8 @@ import 'src/bank/bank_statement_import_controller.dart';
 import 'src/bank/budget_plan_fact_controller.dart';
 import 'src/bank/budget_plan_fact_http_source.dart';
 import 'src/bank/payment_order_handoff_controller.dart';
+import 'src/docs/edo_history_controller.dart';
+import 'src/docs/edo_history_http_source.dart';
 import 'src/docs/ukep_signing_controller.dart';
 import 'src/docs/ukep_signing_http_source.dart';
 import 'src/extensions/af_webview_sep1865_slot.dart';
@@ -164,6 +166,7 @@ final class BootstrappedAifinaClient {
     this.bankSettlementSource,
     this.budgetPlanFactSource,
     this.ukepSigningSource,
+    this.edoHistorySource,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
@@ -192,6 +195,7 @@ final class BootstrappedAifinaClient {
   final BankSettlementDataSource? bankSettlementSource;
   final BudgetPlanFactDataSource? budgetPlanFactSource;
   final UkepSigningDataSource? ukepSigningSource;
+  final EdoHistoryDataSource? edoHistorySource;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
@@ -232,6 +236,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         HttpBudgetPlanFactDataSource(persona);
     final UkepSigningDataSource ukepSigningSource =
         HttpUkepSigningDataSource(persona);
+    final EdoHistoryDataSource edoHistorySource =
+        HttpEdoHistoryDataSource(persona);
     final OrgAdminPluginsDataSource orgPluginsSource =
         HttpOrgAdminPluginsDataSource(persona);
     final OrgAdminStudioDataSource orgStudioSource =
@@ -266,6 +272,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         bankSettlementSource: bankSettlementSource,
         budgetPlanFactSource: budgetPlanFactSource,
         ukepSigningSource: ukepSigningSource,
+        edoHistorySource: edoHistorySource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
@@ -290,6 +297,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         bankSettlementSource: bankSettlementSource,
         budgetPlanFactSource: budgetPlanFactSource,
         ukepSigningSource: ukepSigningSource,
+        edoHistorySource: edoHistorySource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
@@ -363,6 +371,9 @@ final class AifinaApp extends StatefulWidget {
     this.allowUkepSigning = true,
     this.ukepClientVersion = '1.0',
     this.canSignUkep = true,
+    this.edoHistorySource,
+    this.allowEdoSend = true,
+    this.edoClientVersion = '1.0',
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
@@ -407,6 +418,9 @@ final class AifinaApp extends StatefulWidget {
   final bool allowUkepSigning;
   final String ukepClientVersion;
   final bool canSignUkep;
+  final EdoHistoryDataSource? edoHistorySource;
+  final bool allowEdoSend;
+  final String edoClientVersion;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
@@ -605,6 +619,14 @@ final class _AifinaAppState extends State<AifinaApp> {
                       clientVersionProvider: () => widget.ukepClientVersion,
                     )
                   : activeSession.ukepSigningSource);
+      final EdoHistoryDataSource? edoHistorySource =
+          widget.edoHistorySource ??
+              (api is EdoHistoryApi
+                  ? HttpEdoHistoryDataSource(
+                      api as EdoHistoryApi,
+                      clientVersionProvider: () => widget.edoClientVersion,
+                    )
+                  : activeSession.edoHistorySource);
       final OrgAdminPluginsDataSource? orgPluginsSource =
           widget.orgPluginsSource ??
               activeSession.orgPluginsSource ??
@@ -664,6 +686,9 @@ final class _AifinaAppState extends State<AifinaApp> {
                 allowUkepSigning: widget.allowUkepSigning,
                 ukepClientVersion: widget.ukepClientVersion,
                 canSignUkep: widget.canSignUkep,
+                edoHistorySource: edoHistorySource,
+                allowEdoSend: widget.allowEdoSend,
+                edoClientVersion: widget.edoClientVersion,
                 orgPluginsSource: orgPluginsSource,
                 orgStudioSource: orgStudioSource,
                 warehouseStockSource: warehouseStockSource,

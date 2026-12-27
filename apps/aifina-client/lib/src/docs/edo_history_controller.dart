@@ -42,6 +42,7 @@ final class EdoHistoryController extends ChangeNotifier {
   String lastOpenedArtifactRef = '';
   String correctionDocumentId = '';
   String returnRowId = '';
+  String replyReason = '';
 
   String errorCode = '';
   String errorMessage = '';
@@ -67,6 +68,7 @@ final class EdoHistoryController extends ChangeNotifier {
     lastOpenedArtifactRef = '';
     correctionDocumentId = '';
     returnRowId = '';
+    replyReason = '';
     lastNotice = '';
   }
 
@@ -324,6 +326,29 @@ final class EdoHistoryController extends ChangeNotifier {
         found,
         ...deliveries.where((d) => d.deliveryKey != found.deliveryKey),
       ];
+      final envIdx = envelopes.indexWhere((e) => e.envelopeId == found.envelopeId);
+      if (envIdx >= 0 && found.operatorState.isNotEmpty) {
+        final current = envelopes[envIdx];
+        final nextState = resolveNextMonotonicEdoState(
+          current.operatorState,
+          found.operatorState,
+        );
+        final nextChain = <String>[
+          ...current.receiptChain,
+          if (!current.receiptChain.contains(found.deliveryKey)) found.deliveryKey,
+        ];
+        final updated = current.copyWith(
+          operatorState: nextState,
+          rejectionReason: found.reason.isNotEmpty && nextState == found.operatorState
+              ? found.reason
+              : current.rejectionReason,
+          receiptChain: nextChain,
+        );
+        envelopes = <EdoExchangeEnvelope>[
+          for (var i = 0; i < envelopes.length; i++)
+            if (i == envIdx) updated else envelopes[i],
+        ];
+      }
       if (found.lastExchangeAt.isNotEmpty) lastExchangeAt = found.lastExchangeAt;
       lastNotice = 'Квитанция очереди: ${edoStateLabelRu(found.operatorState)}'
           '${found.reason.isNotEmpty ? ' · причина: ${found.reason}' : ''}.';
@@ -378,6 +403,10 @@ final class EdoHistoryController extends ChangeNotifier {
       };
     }
     notifyListeners();
+  }
+
+  void setReplyReason(String value) {
+    replyReason = value;
   }
 
   void openAuthorizedCorrection() {

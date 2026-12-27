@@ -62,7 +62,8 @@ String resolveNextMonotonicEdoState(String previous, String incoming) {
 
 String edoStateLabelRu(String state) => switch (state) {
   'IN_RECEIVED_RAW' => 'Получен от оператора',
-  'QUEUED' => 'В очереди отправки',
+  'QUEUED' || 'PENDING' => 'В очереди отправки',
+  'DONE' => 'Передано в транспорт (ожидает квитанцию)',
   'OPERATOR_ACCEPTED' => 'Принят оператором',
   'DELIVERED' || 'DELIVERY_CONFIRMED' || 'OUT_DELIVERED' => 'Доставка подтверждена',
   'DISCREPANCY' || 'CLARIFY_REQUESTED' || 'US2999' => 'Расхождение / уточнение',

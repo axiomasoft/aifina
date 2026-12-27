@@ -271,6 +271,45 @@ abstract interface class UkepSigningApi {
   });
 }
 
+/// Exchange history, delivery queue, and reply transport port (B64a).
+///
+/// Bound strictly to the live backend routes in `crates/aifina-api/src/routes/edo.rs`:
+/// - `GET  /api/v1/edo/history`
+/// - `GET  /api/v1/edo/deliveries`
+/// - `GET  /api/v1/edo/deliveries/{deliveryKey}`
+/// - `GET  /api/v1/edo/envelopes`
+/// - `POST /api/v1/edo/sync/trigger`
+/// - `POST /api/v1/edo/envelopes/{envId}/universal-message`
+abstract interface class EdoHistoryApi {
+  Future<PersonaJson> loadEdoHistory({
+    String? documentId,
+    String? clientVersion,
+  });
+
+  Future<PersonaJson> loadEdoDeliveries({String? clientVersion});
+
+  Future<PersonaJson> getEdoDeliveryByKey(
+    String deliveryKey, {
+    String? clientVersion,
+  });
+
+  Future<PersonaJson> loadEdoEnvelopes({String? clientVersion});
+
+  Future<PersonaJson> triggerEdoSync({
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? clientVersion,
+  });
+
+  Future<PersonaJson> sendEdoUniversalMessage(
+    String envelopeId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? humanActorProof,
+    String? clientVersion,
+  });
+}
+
 class HttpPersonaTransport
     implements
         PersonaTransport,
@@ -284,7 +323,8 @@ class HttpPersonaTransport
         HoldingConsolidatedApi,
         CalendarDeferralApi,
         BudgetPlanFactApi,
-        UkepSigningApi {
+        UkepSigningApi,
+        EdoHistoryApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(
@@ -628,6 +668,86 @@ class HttpPersonaTransport
     };
     return request(
       'edo/envelopes/${Uri.encodeComponent(envelopeId)}/submit-signature',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: extra.isEmpty ? null : extra,
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadEdoHistory({
+    String? documentId,
+    String? clientVersion,
+  }) {
+    final doc = documentId?.trim() ?? '';
+    final ver = clientVersion?.trim() ?? '';
+    final query = doc.isNotEmpty ? '?documentId=${Uri.encodeQueryComponent(doc)}' : '';
+    return request(
+      'edo/history$query',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadEdoDeliveries({String? clientVersion}) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'edo/deliveries',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> getEdoDeliveryByKey(
+    String deliveryKey, {
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'edo/deliveries/${Uri.encodeComponent(deliveryKey)}',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> triggerEdoSync({
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'edo/sync/trigger',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> sendEdoUniversalMessage(
+    String envelopeId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? humanActorProof,
+    String? clientVersion,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    final proof = humanActorProof?.trim() ?? '';
+    final extra = <String, String>{
+      if (ver.isNotEmpty) 'X-Aifina-Client-Version': ver,
+      if (proof.isNotEmpty) 'X-Human-Actor-Proof': proof,
+    };
+    return request(
+      'edo/envelopes/${Uri.encodeComponent(envelopeId)}/universal-message',
       body: body,
       key: idempotencyKey,
       extraHeaders: extra.isEmpty ? null : extra,

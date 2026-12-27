@@ -22,6 +22,7 @@ import '../bank/payment_order_handoff_controller.dart';
 import '../bank/payment_order_handoff_view.dart';
 import '../docs/af_ocr_match_panel.dart';
 import '../docs/edo_history_controller.dart';
+import '../docs/edo_history_http_source.dart';
 import '../docs/edo_history_view.dart';
 import '../docs/ocr_review_controller.dart';
 import '../docs/ocr_review_sources.dart';
@@ -500,6 +501,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.canSignUkep = true,
     this.edoHistorySource,
     this.allowEdoSend = true,
+    this.edoClientVersion = '1.0',
     this.ocrReviewSource,
     this.allowOcrUpload = true,
     this.onPickOcrUpload,
@@ -574,6 +576,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool canSignUkep;
   final EdoHistoryDataSource? edoHistorySource;
   final bool allowEdoSend;
+  final String edoClientVersion;
   final OcrReviewDataSource? ocrReviewSource;
   final bool allowOcrUpload;
   final Future<OcrUploadPick?> Function()? onPickOcrUpload;
@@ -863,7 +866,29 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   );
   late final EdoHistoryController _edoHistoryController =
       EdoHistoryController(clock: widget.clock);
+  EdoHistoryDataSource? _derivedEdoHistorySource;
+  PersonaTransport? _derivedEdoHistoryApi;
+  late final TextEditingController _edoReplyReasonController =
+      TextEditingController();
+  int _edoReplySeq = 0;
   final Map<String, FocusNode> _edoRowFocusNodes = <String, FocusNode>{};
+
+  EdoHistoryDataSource? get _effectiveEdoHistorySource {
+    if (widget.edoHistorySource != null) return widget.edoHistorySource;
+    final api = widget.api;
+    if (api is EdoHistoryApi) {
+      if (!identical(_derivedEdoHistoryApi, api)) {
+        _derivedEdoHistoryApi = api;
+        _derivedEdoHistorySource = HttpEdoHistoryDataSource(
+          api as EdoHistoryApi,
+          clientVersionProvider: () => widget.edoClientVersion,
+          clock: widget.clock,
+        );
+      }
+      return _derivedEdoHistorySource;
+    }
+    return null;
+  }
 
   FocusNode _edoRowFocus(String key) => _edoRowFocusNodes.putIfAbsent(
     key,
@@ -874,13 +899,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       name == 'edo_history' ||
       name == 'edo_match' ||
       (name == 'edo' &&
-          widget.edoHistorySource != null &&
+          _effectiveEdoHistorySource != null &&
           _effectiveUkepSigningSource == null);
 
   bool _hasEdoSectionContent(String name) =>
-      (_isEdoHistorySection(name) && widget.edoHistorySource != null) ||
+      (_isEdoHistorySection(name) && _effectiveEdoHistorySource != null) ||
       (name == 'edo' &&
-          (_effectiveUkepSigningSource != null || widget.edoHistorySource != null));
+          (_effectiveUkepSigningSource != null || _effectiveEdoHistorySource != null));
 
   late final OcrReviewController _ocrReviewController =
       OcrReviewController(allowUpload: widget.allowOcrUpload);
@@ -1282,6 +1307,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     _ukepRowFocusNodes.clear();
     _edoHistoryController.dispose();
+    _edoReplyReasonController.dispose();
     for (final node in _edoRowFocusNodes.values) {
       node.dispose();
     }
@@ -4488,12 +4514,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadBudgetPlanFact();
         } else if (section == 'consolidation' && _effectiveHoldingSource != null) {
           _syncHoldingContext();
-        } else if (_isEdoHistorySection(section) && widget.edoHistorySource != null) {
+        } else if (_isEdoHistorySection(section) && _effectiveEdoHistorySource != null) {
           _bindAndLoadEdoHistory();
         } else if (_isOcrReviewSection(section) && _effectiveOcrSource != null) {
           _syncOcrReviewContext();
         } else if (section == 'edo' && _effectiveUkepSigningSource != null) {
-          if (_edoSubsection == 'history' && widget.edoHistorySource != null) {
+          if (_edoSubsection == 'history' && _effectiveEdoHistorySource != null) {
             _bindAndLoadEdoHistory();
           } else {
             _bindAndLoadUkepSigning();
@@ -4741,12 +4767,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadBudgetPlanFact();
             } else if (name == 'consolidation' && _effectiveHoldingSource != null) {
               _syncHoldingContext();
-            } else if (_isEdoHistorySection(name) && widget.edoHistorySource != null) {
+            } else if (_isEdoHistorySection(name) && _effectiveEdoHistorySource != null) {
               _bindAndLoadEdoHistory();
             } else if (_isOcrReviewSection(name) && _effectiveOcrSource != null) {
               _syncOcrReviewContext();
             } else if (name == 'edo' && _effectiveUkepSigningSource != null) {
-              if (_edoSubsection == 'history' && widget.edoHistorySource != null) {
+              if (_edoSubsection == 'history' && _effectiveEdoHistorySource != null) {
                 _bindAndLoadEdoHistory();
               } else {
                 _bindAndLoadUkepSigning();
@@ -6464,7 +6490,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   Widget _edoCombinedSectionView({required bool isWide}) {
     final hasSign = _effectiveUkepSigningSource != null;
-    final hasHistory = widget.edoHistorySource != null;
+    final hasHistory = _effectiveEdoHistorySource != null;
     final activeSub = (!hasHistory || (_edoSubsection != 'history' && hasSign))
         ? 'sign'
         : 'history';
@@ -6523,7 +6549,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _bindAndLoadEdoHistory() {
     _syncEdoHistoryContext();
-    final source = widget.edoHistorySource;
+    final source = _effectiveEdoHistorySource;
     if (source != null &&
         _edoHistoryController.envelopes.isEmpty &&
         !_edoHistoryController.hasPendingQueueCheck) {
@@ -6533,9 +6559,17 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   Widget _edoHistoryView({required bool isWide}) {
     _syncEdoHistoryContext();
-    final source = widget.edoHistorySource;
+    final source = _effectiveEdoHistorySource;
     for (final env in _edoHistoryController.envelopes) {
       _edoRowFocus(env.envelopeId);
+    }
+    if (_edoReplyReasonController.text != _edoHistoryController.replyReason) {
+      _edoReplyReasonController.value = TextEditingValue(
+        text: _edoHistoryController.replyReason,
+        selection: TextSelection.collapsed(
+          offset: _edoHistoryController.replyReason.length,
+        ),
+      );
     }
     return ListenableBuilder(
       listenable: _edoHistoryController,
@@ -6564,6 +6598,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         onOpenArtifact: (kind) => _edoHistoryController.openArtifact(kind),
         onCheckQueue: () => unawaited(_edoHistoryController.checkDeliveryQueue(source)),
         onOpenCorrection: () => _edoHistoryController.openAuthorizedCorrection(),
+        replyReasonController: _edoReplyReasonController,
+        onReplyReasonChanged: _edoHistoryController.setReplyReason,
+        onSendReply: () {
+          final env = _edoHistoryController.selectedEnvelope;
+          if (env == null) return;
+          final nowMs = (widget.clock ?? DateTime.now)().millisecondsSinceEpoch;
+          final key = 'edo_reply_${env.envelopeId}_${nowMs}_${++_edoReplySeq}';
+          unawaited(
+            _edoHistoryController.sendReply(
+              source,
+              envelopeId: env.envelopeId,
+              attemptKey: key,
+              reasonText: _edoReplyReasonController.text.trim(),
+            ),
+          );
+        },
       ),
     );
   }
@@ -7381,7 +7431,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _holdingConsolidationView(isWide: true))
             : SingleChildScrollView(child: _holdingConsolidationView(isWide: false))
-      else if (_isEdoHistorySection(section) && widget.edoHistorySource != null)
+      else if (_isEdoHistorySection(section) && _effectiveEdoHistorySource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _edoHistoryView(isWide: true))
             : SingleChildScrollView(child: _edoHistoryView(isWide: false))
