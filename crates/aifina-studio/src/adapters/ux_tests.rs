@@ -74,3 +74,44 @@ fn rejects_each_ux_violation() {
         );
     }
 }
+
+#[test]
+fn primary_and_treasury_section_endpoints_match_live_routes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let primary = destination("primary_accountant").ok_or("missing primary_accountant")?;
+    let primary_page =
+        serde_json::to_value(super::persona::section_page(&primary).map_err(|e| e.detail)?)?;
+    assert_eq!(
+        primary_page["sectionEndpoints"]["bank_statements"],
+        "/api/v2/bank/statements/capabilities"
+    );
+    assert_eq!(
+        primary_page["sectionEndpoints"]["parties"],
+        "/api/v1/org/parties"
+    );
+    assert_eq!(
+        primary_page["sectionEndpoints"]["recon"],
+        "/api/v1/bank/statements/movements"
+    );
+
+    let treasury = destination("bank_treasury_operator").ok_or("missing bank_treasury_operator")?;
+    let treasury_page =
+        serde_json::to_value(super::persona::section_page(&treasury).map_err(|e| e.detail)?)?;
+    assert_eq!(
+        treasury_page["sectionEndpoints"]["statements"],
+        "/api/v2/bank/statements/capabilities"
+    );
+    assert_eq!(
+        treasury_page["sectionEndpoints"]["payment_drafts"],
+        "/api/v1/bank/payment-orders"
+    );
+    assert_eq!(
+        treasury_page["sectionEndpoints"]["calendar"],
+        "/api/v1/treasury/calendar"
+    );
+    assert_eq!(
+        treasury_page["sectionEndpoints"]["requests"],
+        "/api/v1/treasury/approval-queue"
+    );
+    Ok(())
+}

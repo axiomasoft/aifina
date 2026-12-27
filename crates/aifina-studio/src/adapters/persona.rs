@@ -412,6 +412,17 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
         .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
         .validate_renderer_document(&document)?;
     let section_endpoints = match d.role {
+        "primary_accountant" => json!({
+            "bank_statements": "/api/v2/bank/statements/capabilities",
+            "parties": "/api/v1/org/parties",
+            "recon": "/api/v1/bank/statements/movements",
+        }),
+        "bank_treasury_operator" => json!({
+            "statements": "/api/v2/bank/statements/capabilities",
+            "payment_drafts": "/api/v1/bank/payment-orders",
+            "calendar": "/api/v1/treasury/calendar",
+            "requests": "/api/v1/treasury/approval-queue",
+        }),
         "warehouse_marketplace" => json!({
             "stock": "/api/v1/inventory/balances",
             "movements": "/api/v1/inventory/lots/{lotId}/moves",

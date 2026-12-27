@@ -357,6 +357,8 @@ import {AfBudgetRequestReviewPanel} from '../bank/AfBudgetRequestReviewPanel';
 import {AfBankHistoryPanel} from '../bank/AfBankHistoryPanel';
 import {AfBankSettlementPanel} from '../bank/AfBankSettlementPanel';
 import {useBankHistoryShell} from '../bank/useBankHistoryShell';
+import {SupplierPickerPanel} from '../workbench/SupplierPickerPanel';
+import {usePartiesSection,writePartiesRoute} from './usePartiesSection';
 import type {BankHistoryLoader,ScopeSignature} from '../bank/bankHistory';
 import type {BankDraftClient} from '../bank/bankDraftAction';
 import type {BankSettlementClient,PaymentRequestBasis,SettlementMovementFact} from '../bank/bankSettlement';
@@ -481,6 +483,8 @@ const SECTION_LABELS:Record<string,string>={
   sellers:'Площадки',
   statements:'Выписки',
   bank_statements:'Выписки',
+  parties:'Контрагенты',
+  recon:'Сверка',
   treasury:'Казначейство',
   payment_drafts:'Поручения к передаче',
   requests:'Заявки',
@@ -2765,6 +2769,7 @@ function lockProtectedView(
     resetHrOrdersState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
+    partiesSection.reset(true);
     paymentHandoff.reset(true);
     holdingCtrl.handleSessionExpired();
     deferralCtrl.setScope({...buildDeferralScope(),permissions:{...buildDeferralScope().permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:true});
@@ -3903,6 +3908,22 @@ const bankStatementsActive=computed(()=>Boolean(
   && (section.value==='statements' || section.value==='bank_statements')
   && active.value.navSections?.some(s=>s==='statements'||s==='bank_statements'),
 ));
+const partiesActive=computed(()=>Boolean(
+  active.value
+  && section.value==='parties'
+  && active.value.navSections?.includes('parties'),
+));
+const reconActive=computed(()=>Boolean(
+  active.value
+  && section.value==='recon'
+  && active.value.navSections?.includes('recon'),
+));
+const partiesSection=usePartiesSection({
+  getApi:()=>props.api,
+  getOrgId:()=>activeOrg.value||props.orgId||'',
+  getRole:()=>active.value?.role??'',
+  getActorKey:()=>page.value?.actorId||active.value?.role||'anon',
+});
 const bankImport=useBankStatementImportShell({
   getClient:()=>props.bankImportClient??httpBankStatementImportClient,
   getOrgId:()=>activeOrg.value||props.orgId||'',
@@ -5542,7 +5563,7 @@ const epoch=ref(0),lastDraft=ref('');
 const budgetReviewActive=computed(()=>Boolean(
   active.value
   && active.value.role!=='owner'
-  && (section.value==='approvals' || section.value==='treasury')
+  && (section.value==='approvals' || section.value==='treasury' || section.value==='requests')
   && active.value.navSections?.includes(section.value),
 ));
 const budgetReviewScope=computed<ReviewScope>(()=>{
@@ -5554,7 +5575,8 @@ const budgetReviewScope=computed<ReviewScope>(()=>{
     && !mismatch.value
     && (role==='cfo' || role==='bank_treasury_operator' || role==='chief_accountant' || role==='external_auditor'),
   );
-  const canApprove=Boolean(canRead && (role==='cfo' || role==='bank_treasury_operator'));
+  // Matches crates/aifina-authz/src/persona_masks.rs: bank_treasury_operator has create only, not approve.
+  const canApprove=Boolean(canRead && role==='cfo');
   return {
     orgId:activeOrg.value||'',
     actorId:role||'anonymous',
@@ -5599,7 +5621,7 @@ const bankCanSettleRole=computed(()=>{
 });
 const bankHistoryShell=useBankHistoryShell({
   scope:bankHistoryScope,
-  active:bankStatementsActive,
+  active:computed(()=>bankStatementsActive.value || reconActive.value),
   canCreateDraftRole:bankCanCreateDraftRole,
   canSettleRole:bankCanSettleRole,
   allowEditing:computed(()=>props.bankAllowEditing??true),
@@ -7308,6 +7330,7 @@ function reset(clearOrgState=false) {
     resetHrOrdersState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
+    partiesSection.reset(true);
     paymentHandoff.reset(true);
     holdingCtrl.setScope({...buildHoldingScope(''),canRead:false});
     deferralCtrl.setScope({...buildDeferralScope(''),permissions:{...buildDeferralScope('').permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:false});
@@ -7654,6 +7677,13 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value=bankRoute.section;
         void bankImport.openSection(bankRoute.section,{route:bankRoute});
       }
+    }
+    if(d.navSections?.includes('parties') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='parties'){
+      section.value='parties';
+      partiesSection.openSection(false);
+    }
+    if(d.navSections?.includes('recon') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='recon'){
+      section.value='recon';
     }
     if(d.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
       const handoffRoute=readPaymentOrderHandoffRoute();
@@ -8824,8 +8854,14 @@ function onPopState(event?:PopStateEvent){
       bankImport.reset(false);
     }
   }
-  if(bankStatementsActive.value){
+  if(bankStatementsActive.value || reconActive.value){
     void bankHistoryShell.syncFromRoute();
+  }
+  if(active.value?.navSections?.includes('parties') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='parties'){
+    section.value='parties';
+    partiesSection.openSection(false);
+  } else if(section.value==='parties'){
+    partiesSection.reset(false);
   }
   if(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
     const handoffRoute=readPaymentOrderHandoffRoute();
@@ -9112,6 +9148,18 @@ function navigate(name:string) {
   }
   if((name==='statements'||name==='bank_statements') && active.value?.navSections?.includes(name)){
     void bankImport.openSection(name,{pushRoute:true});
+    return;
+  }
+  if(name==='parties' && active.value?.navSections?.includes('parties')){
+    partiesSection.openSection(true);
+    return;
+  }
+  if(name!=='parties' && partiesSection.pickerOpen.value){
+    partiesSection.reset(false);
+    writePartiesRoute({section:'',partyId:''},'replace');
+  }
+  if(name==='recon' && active.value?.navSections?.includes('recon')){
+    bankHistoryShell.openSettlement();
     return;
   }
   if(name!=='statements' && name!=='bank_statements' && (bankImport.attempt.value||bankImport.receipt.value||bankImport.authDenied.value)){
@@ -9685,6 +9733,55 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :scope="budgetReviewScope"
           :show-approval-actions="props.showBudgetReviewApprovalActions ?? true"
         />
+        <section v-else-if="page && partiesActive" class="af-parties-section" data-af-parties-section>
+          <header>
+            <h2>Контрагенты</h2>
+            <p v-if="!partiesSection.selectedParty.value && !partiesSection.pickerOpen.value" role="status" data-af-parties-empty>
+              Добавить первого контрагента
+            </p>
+            <button type="button" data-af-parties-new @click="partiesSection.openPicker()">
+              Создать контрагента
+            </button>
+          </header>
+          <p v-if="partiesSection.selectedParty.value" role="status" data-af-parties-selected>
+            Выбран контрагент: {{partiesSection.selectedParty.value.name}} ({{partiesSection.selectedParty.value.partyId}})
+          </p>
+          <SupplierPickerPanel
+            v-if="partiesSection.pickerOpen.value"
+            :state="partiesSection.state.value"
+            :on-name-change="partiesSection.setName"
+            :on-fingerprint-change="partiesSection.setFingerprint"
+            :on-match="()=>void partiesSection.match()"
+            :on-create="()=>void partiesSection.create(false)"
+            :on-confirm-create="()=>void partiesSection.create(true)"
+            :on-reconcile="()=>void partiesSection.reconcile()"
+            :on-retry-same-key="()=>partiesSection.state.value.attemptKey && void partiesSection.create(partiesSection.state.value.confirmCreate,partiesSection.state.value.attemptKey)"
+            :on-select-candidate="partiesSection.selectCandidate"
+            :on-cancel="partiesSection.cancel"
+          />
+        </section>
+        <section v-else-if="page && reconActive" class="af-recon-section" data-af-recon-section>
+          <header>
+            <h2>Сверка</h2>
+            <p v-if="!bankHistoryShell.settlementMovement.value && !bankHistoryShell.settlementRequest.value" role="status" data-af-recon-empty>
+              Указать контрагента и период
+            </p>
+            <button type="button" data-af-recon-compare @click="void bankHistoryShell.syncFromRoute()">
+              Сверить период
+            </button>
+          </header>
+          <AfBankSettlementPanel
+            :movement="bankHistoryShell.settlementMovement.value"
+            :request="bankHistoryShell.settlementRequest.value"
+            :attempt="bankHistoryShell.settlementAttempt.value"
+            :can-settle="false"
+            :allow-settlement-matching="false"
+            :access-denied="bankHistoryShell.accessDenied.value"
+            :scope-changed="bankHistoryShell.scopeChanged.value"
+            :on-open-calendar="(reqId,day)=>bankHistoryShell.openCalendar(reqId,day)"
+            :on-open-service-basis="refId=>bankHistoryShell.openServiceBasis(refId)"
+          />
+        </section>
         <section v-else-if="page && bankStatementsActive" class="af-bank-workspace" data-af-bank-statements-workspace>
           <nav class="workspace-nav" aria-label="Разделы выписок">
             <button type="button" data-af-bank-tab="history" :aria-pressed="bankHistoryShell.subView.value==='history'" @click="bankHistoryShell.backToSource()">История</button>
@@ -10326,13 +10423,18 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :suppress-auto-open="missingRequestedDoc"
           :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
-        <AfCalendarDeferralPanel
-          v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar')))"
-          :controller="deferralCtrl"
-          :permissions="buildDeferralScope().permissions"
-          :show-request-action="props.deferralShowRequest!==false"
-          :on-close="closeDeferralPanel"
-        />
+        <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar')))" data-af-calendar-section>
+          <div v-if="section==='calendar' && !deferralCtrl.baselineSeries.value" role="status" data-af-calendar-empty>
+            <p>За выбранный диапазон нет строк календаря.</p>
+            <button type="button" data-af-calendar-change-range @click="deferralPanelOpen=true">Изменить диапазон</button>
+          </div>
+          <AfCalendarDeferralPanel
+            :controller="deferralCtrl"
+            :permissions="buildDeferralScope().permissions"
+            :show-request-action="props.deferralShowRequest!==false"
+            :on-close="closeDeferralPanel"
+          />
+        </section>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
         <button ref="chatClose" type="button" @click="closePanel(true)">Закрыть</button>
