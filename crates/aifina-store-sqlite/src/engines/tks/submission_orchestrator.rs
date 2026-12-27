@@ -1,5 +1,8 @@
 //! Transactional submission and demand handlers shared by both production stores.
 #[cfg(test)]
+#[path = "tests/export_scope.rs"]
+mod export_scope;
+#[cfg(test)]
 #[path = "tests/submission_authority.rs"]
 mod submission_authority;
 
@@ -153,6 +156,15 @@ async fn load(
     id: &TaxId,
     xml_hex: &str,
 ) -> Result<(Snapshot, Vec<u8>), ProblemDetails> {
+    load_checked(db, ctx, id, xml_hex, false).await
+}
+async fn load_checked(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &TaxId,
+    xml_hex: &str,
+    allow_filed_history: bool,
+) -> Result<(Snapshot, Vec<u8>), ProblemDetails> {
     let sql=format!("SELECT s.form_code,s.status,CAST(s.cel_critical_refusal_count AS TEXT) AS refusals,s.xsd_sha256,f.content_sha256,{xml_hex} AS xml_hex,CAST(p.pack_data_jcs AS TEXT) AS pack_data
         FROM tax_return_snapshot s JOIN tax_return_file f ON f.org_id=s.org_id AND f.snapshot_id=s.id
         JOIN tax_pack_install p ON p.org_id=s.org_id AND p.id=s.pack_id
@@ -171,10 +183,16 @@ async fn load(
         return Err(invalid("one scoped declaration file required"));
     };
     let snapshot: Snapshot = serde_json::from_value(json!(row)).map_err(invalid)?;
-    if snapshot.refusals != "0" || snapshot.status != "READY_FOR_SIGN" {
+    let status_ok = snapshot.status == "READY_FOR_SIGN"
+        || (allow_filed_history && snapshot.status == "FILED_LOCKED");
+    if snapshot.refusals != "0" || !status_ok {
         return Err(aifina_core::problem_from_code(
             "aifina.tax.ks_critical_refusal",
-            "snapshot is not ready for signature",
+            if allow_filed_history {
+                "snapshot is not eligible for export"
+            } else {
+                "snapshot is not ready for signature"
+            },
         )
         .with_status(422));
     }
@@ -411,6 +429,13 @@ pub async fn query(
                 authority_code: Option<String>,
             }
             let target: Target = serde_json::from_str(filters).map_err(malformed)?;
+            if key == "ru.tks.export" && ctx.visible_direction_ids != "*" {
+                return Err(ProblemDetails::from_code(
+                    "aifina.authz.access_denied",
+                    "full direction scope required to export statutory form",
+                )
+                .with_status(403));
+            }
             if key == "ru.tks.prepare"
                 && let Some(p) =
                     crate::engines::archive::submission::prepared(db, ctx, &target.return_id)
@@ -418,7 +443,8 @@ pub async fn query(
             {
                 return p.for_signing(&target.return_id);
             }
-            let (s, xml) = load(db, ctx, &target.return_id, xml_hex).await?;
+            let (s, xml) =
+                load_checked(db, ctx, &target.return_id, xml_hex, key == "ru.tks.export").await?;
             if let Some(expected) = target.expected_content_sha256.as_deref()
                 && expected != s.content_sha256
             {
@@ -436,6 +462,7 @@ pub async fn query(
             }
             let (name, xsd, version) = s.schema()?;
             aifina_tax_host::atcp_archive::validate_schema(&name, &xsd, &xml)?;
+            let is_historical = s.status == "FILED_LOCKED";
             let mut result = json!({
                 "aggregateId": target.return_id,
                 "status": s.status,
@@ -443,12 +470,17 @@ pub async fn query(
                 "formVersion": version,
                 "xmlB64": STANDARD.encode(&xml),
                 "formKnd": s.form_code.trim_start_matches("KND"),
-                "digestToSign": hex::encode(aifina_crypto_gost::streebog_256(&xml))
             });
+            if !is_historical {
+                result["digestToSign"] = json!(hex::encode(aifina_crypto_gost::streebog_256(&xml)));
+            }
             if let Some(office) = target.authority_code {
                 result["authorityCode"] = json!(office);
             }
             if key == "ru.tks.export" {
+                result["historical"] = json!(is_historical);
+                result["signingAllowed"] = json!(false);
+                result["archiveAccess"] = json!(false);
                 result["pdfB64"] = json!(
                     STANDARD.encode(
                         aifina_render::statutory_pdf417::export_xml(

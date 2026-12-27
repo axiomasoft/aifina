@@ -227,6 +227,9 @@ pub async fn query_in_tx(
     local: bool,
 ) -> Result<aifina_ports::QueryPage, ProblemDetails> {
     authorize(ctx, query_ability(key), local)?;
+    if key == "ru.tks.export" {
+        authorize(ctx, Some("report.export.download"), local)?;
+    }
     if key == seller_reports::GET {
         return seller_reports::query(tx, ctx, filters, now).await;
     }
