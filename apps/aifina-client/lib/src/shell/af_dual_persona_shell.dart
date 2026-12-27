@@ -26,6 +26,7 @@ import '../docs/edo_history_view.dart';
 import '../docs/ocr_review_controller.dart';
 import '../docs/ocr_review_sources.dart';
 import '../docs/ukep_signing_controller.dart';
+import '../docs/ukep_signing_http_source.dart';
 import '../docs/ukep_signing_view.dart';
 import '../holding/holding_consolidation_controller.dart';
 import '../holding/holding_consolidation_models.dart';
@@ -835,7 +836,26 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   );
   late final UkepSigningController _ukepSigningController =
       UkepSigningController(clock: widget.clock);
+  UkepSigningDataSource? _derivedUkepSigningSource;
+  PersonaTransport? _derivedUkepSigningApi;
+  String _edoSubsection = 'sign';
   final Map<String, FocusNode> _ukepRowFocusNodes = <String, FocusNode>{};
+
+  UkepSigningDataSource? get _effectiveUkepSigningSource {
+    if (widget.ukepSigningSource != null) return widget.ukepSigningSource;
+    final api = widget.api;
+    if (api is UkepSigningApi) {
+      if (!identical(_derivedUkepSigningApi, api)) {
+        _derivedUkepSigningApi = api;
+        _derivedUkepSigningSource = HttpUkepSigningDataSource(
+          api as UkepSigningApi,
+          clientVersionProvider: () => widget.ukepClientVersion,
+        );
+      }
+      return _derivedUkepSigningSource;
+    }
+    return null;
+  }
 
   FocusNode _ukepRowFocus(String key) => _ukepRowFocusNodes.putIfAbsent(
     key,
@@ -853,7 +873,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   bool _isEdoHistorySection(String name) =>
       name == 'edo_history' ||
       name == 'edo_match' ||
-      (name == 'edo' && widget.edoHistorySource != null && widget.ukepSigningSource == null);
+      (name == 'edo' &&
+          widget.edoHistorySource != null &&
+          _effectiveUkepSigningSource == null);
+
+  bool _hasEdoSectionContent(String name) =>
+      (_isEdoHistorySection(name) && widget.edoHistorySource != null) ||
+      (name == 'edo' &&
+          (_effectiveUkepSigningSource != null || widget.edoHistorySource != null));
 
   late final OcrReviewController _ocrReviewController =
       OcrReviewController(allowUpload: widget.allowOcrUpload);
@@ -4465,8 +4492,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadEdoHistory();
         } else if (_isOcrReviewSection(section) && _effectiveOcrSource != null) {
           _syncOcrReviewContext();
-        } else if (section == 'edo' && widget.ukepSigningSource != null) {
-          _bindAndLoadUkepSigning();
+        } else if (section == 'edo' && _effectiveUkepSigningSource != null) {
+          if (_edoSubsection == 'history' && widget.edoHistorySource != null) {
+            _bindAndLoadEdoHistory();
+          } else {
+            _bindAndLoadUkepSigning();
+          }
         } else if (active == 'hr_payroll' && section == 'hr_orders' && rail.contains('hr_orders')) {
           _loadHrOrders();
         } else if (active == 'hr_payroll' && !rail.contains('hr_orders')) {
@@ -4714,8 +4745,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadEdoHistory();
             } else if (_isOcrReviewSection(name) && _effectiveOcrSource != null) {
               _syncOcrReviewContext();
-            } else if (name == 'edo' && widget.ukepSigningSource != null) {
-              _bindAndLoadUkepSigning();
+            } else if (name == 'edo' && _effectiveUkepSigningSource != null) {
+              if (_edoSubsection == 'history' && widget.edoHistorySource != null) {
+                _bindAndLoadEdoHistory();
+              } else {
+                _bindAndLoadUkepSigning();
+              }
             } else if ((active == 'chief_accountant' || active == 'cfo') && name == 'close') {
               _syncMonthCloseConsentContext();
               if (_monthCloseController.status == McReadinessStatus.idle &&
@@ -6375,7 +6410,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _bindAndLoadUkepSigning() {
     _syncUkepSigningContext();
-    final source = widget.ukepSigningSource;
+    final source = _effectiveUkepSigningSource;
     if (source != null &&
         _ukepSigningController.envelopes.isEmpty &&
         !_ukepSigningController.hasPendingRecovery) {
@@ -6385,7 +6420,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   Widget _ukepSigningView({required bool isWide}) {
     _syncUkepSigningContext();
-    final source = widget.ukepSigningSource;
+    final source = _effectiveUkepSigningSource;
     for (final env in _ukepSigningController.envelopes) {
       _ukepRowFocus(env.envelopeId);
     }
@@ -6402,7 +6437,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         onSelectCert: (thumb) => _ukepSigningController.selectCertificate(thumb),
         onSign: () {
           final c = _ukepSigningController;
-          final key = 'ukep_${c.selectedEnvelopeId}_${c.selectedCertThumbprint}_${DateTime.now().millisecondsSinceEpoch}';
+          final nowMs = (widget.clock?.call() ?? DateTime.now()).millisecondsSinceEpoch;
+          final key = 'ukep_${c.selectedEnvelopeId}_${c.selectedCertThumbprint}_$nowMs';
           unawaited(c.startAndSubmitSigning(source, widget.ukepDevice, attemptKey: key));
         },
         onRecoverReceipt: () => unawaited(_ukepSigningController.recoverReceipt(source)),
@@ -6423,6 +6459,55 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           }
         },
       ),
+    );
+  }
+
+  Widget _edoCombinedSectionView({required bool isWide}) {
+    final hasSign = _effectiveUkepSigningSource != null;
+    final hasHistory = widget.edoHistorySource != null;
+    final activeSub = (!hasHistory || (_edoSubsection != 'history' && hasSign))
+        ? 'sign'
+        : 'history';
+    if (!hasHistory) return _ukepSigningView(isWide: isWide);
+    if (!hasSign) return _edoHistoryView(isWide: isWide);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AfCard(
+          key: const ValueKey('edo_subsection_switcher'),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: const ValueKey('edo_subsection_sign_btn'),
+                primary: activeSub == 'sign',
+                onPressed: () {
+                  if (_edoSubsection == 'sign') return;
+                  setState(() => _edoSubsection = 'sign');
+                  _bindAndLoadUkepSigning();
+                },
+                child: const Text('Подписать'),
+              ),
+              AfButton(
+                key: const ValueKey('edo_subsection_history_btn'),
+                primary: activeSub == 'history',
+                onPressed: () {
+                  if (_edoSubsection == 'history') return;
+                  setState(() => _edoSubsection = 'history');
+                  _bindAndLoadEdoHistory();
+                },
+                child: const Text('Сопоставить / История обмена'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (activeSub == 'history')
+          _edoHistoryView(isWide: isWide)
+        else
+          _ukepSigningView(isWide: isWide),
+      ],
     );
   }
 
@@ -7110,9 +7195,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         : active == 'owner'
         ? 1
         : active == 'chief_accountant' &&
-                !(_isEdoHistorySection(section) && widget.edoHistorySource != null) &&
-                !(_isOcrReviewSection(section) && _effectiveOcrSource != null) &&
-                !(section == 'edo' && widget.ukepSigningSource != null)
+                !_hasEdoSectionContent(section) &&
+                !(_isOcrReviewSection(section) && _effectiveOcrSource != null)
         ? 2
         : 3,
     children: [
@@ -7125,9 +7209,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         const SizedBox(),
       if (active == 'chief_accountant' &&
           pages['chief_accountant'] != null &&
-          !(_isEdoHistorySection(section) && widget.edoHistorySource != null) &&
-          !(_isOcrReviewSection(section) && _effectiveOcrSource != null) &&
-          !(section == 'edo' && widget.ukepSigningSource != null))
+          !_hasEdoSectionContent(section) &&
+          !(_isOcrReviewSection(section) && _effectiveOcrSource != null))
         ExcludeFocus(
           excluding: account,
           child: IndexedStack(
@@ -7304,10 +7387,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : SingleChildScrollView(child: _edoHistoryView(isWide: false))
       else if (_isOcrReviewSection(section) && _effectiveOcrSource != null)
         SingleChildScrollView(child: _ocrReviewView(isWide: wrapOwnerScroll))
-      else if (section == 'edo' && widget.ukepSigningSource != null)
+      else if (section == 'edo' && _effectiveUkepSigningSource != null)
         wrapOwnerScroll
-            ? SingleChildScrollView(child: _ukepSigningView(isWide: true))
-            : SingleChildScrollView(child: _ukepSigningView(isWide: false))
+            ? SingleChildScrollView(child: _edoCombinedSectionView(isWide: true))
+            : SingleChildScrollView(child: _edoCombinedSectionView(isWide: false))
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(

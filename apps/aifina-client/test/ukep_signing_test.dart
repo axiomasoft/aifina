@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:aifina_client/main.dart';
+import 'package:aifina_client/src/docs/edo_history_models.dart';
 import 'package:aifina_client/src/docs/ukep_signing_controller.dart';
+import 'package:aifina_client/src/docs/ukep_signing_http_source.dart';
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
@@ -206,6 +210,8 @@ final class _FakeUkepSource implements UkepSigningDataSource {
     required String envelopeId,
     required String expectedRevision,
     required String attemptKey,
+    String certThumbprint = '',
+    PersonaJson? binding,
   }) async => const UkepPrepareResult(
     signingIntentJws: 'eyJhbGciOiJFZERTQSJ9.payload.sig',
     challengeId: 'chl_01J0000000000000000000001',
@@ -223,6 +229,11 @@ final class _FakeUkepSource implements UkepSigningDataSource {
     required String signingIntentJws,
     required String cmsBytes,
     required String attemptKey,
+    int ttlSeconds = 60,
+    String challengeJwsCompact = '',
+    String? approvalSignature,
+    int? signedAtEpochSeconds,
+    PersonaJson? binding,
   }) async {
     submitCalls++;
     if (throwOnSubmit != null) throw throwOnSubmit!;
@@ -480,4 +491,580 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('ukep_list_pane')), findsOneWidget);
   });
+
+  test('HttpUkepSigningDataSource matches live routes/ukep.rs & action_results.rs wire contract (B62A-01)', () async {
+    final recorded = <({String method, String path, Map<String, String> headers, Map<String, Object?>? body})>[];
+    String clientVer = '1.0';
+    bool returnNoSignerOnPrepare = false;
+    String actionResultMode = 'accepted';
+    String actionResultOrg = _kOrgA;
+
+    final host = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:18080'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        final decoded = bodyJson == null
+            ? null
+            : jsonDecode(bodyJson) as Map<String, Object?>;
+        recorded.add((method: method, path: uri.path + (uri.hasQuery ? '?${uri.query}' : ''), headers: Map<String, String>.from(headers), body: decoded));
+
+        if (method == 'GET' && uri.path == '/api/v1/edo/envelopes') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <PersonaJson>[
+                <String, Object?>{
+                  'id': _kEnv1,
+                  'operator_code': 'DIADOC',
+                  'box_id': 'box_1',
+                  'document_id': 'doc_01J00000000000000000001511',
+                  'counterparty_participant_id': 'party_cp_1',
+                  'message_id': 'msg_1',
+                  'entity_id': 'ent_1',
+                  'edo_state': 'IN_RECEIVED_RAW',
+                  'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/mchd') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <PersonaJson>[
+                <String, Object?>{
+                  'id': 'doc_01J00000000000000000000323',
+                  'mchd_guid': 'mandate-guid-1',
+                  'representative_vault_id': 'vlt_1',
+                  'status': 'ACTIVE',
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'POST' && uri.path == '/api/v1/edo/envelopes/$_kEnv1/prepare-sign') {
+          if (returnNoSignerOnPrepare) {
+            return (
+              statusCode: 403,
+              body: <String, Object?>{
+                'type': 'urn:aifina:problem:authz',
+                'code': 'aifina.authz.access_denied',
+                'title': 'Forbidden',
+                'detail': 'Interactive signing device approval required',
+                'instance': jsonEncode(<String, Object?>{
+                  'restrictedNoSigner': true,
+                  'draftPath': '/edo/envelopes/$_kEnv1',
+                  'reason': 'no_enrolled_signing_device',
+                }),
+              },
+            );
+          }
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'aggregateId': _kEnv1,
+                'payloadB64': 'PFVQRC8+',
+                'signingIntent': 'intent.jws.compact',
+                'challenge': <String, Object?>{
+                  'challengeId': 'chl_live_001',
+                  'issuedAtEpochSeconds': 1766700100,
+                  'ttlSeconds': 60,
+                  'jwsCompact': 'chl.jws.compact',
+                },
+                'signingContext': <String, Object?>{
+                  'orgId': _kOrgA,
+                  'actorId': 'usr_signer_1',
+                  'envelopeId': _kEnv1,
+                  'recipient': 'party_cp_1',
+                  'signedOriginalRef': 'cas://orig/$_kEnv1.xml',
+                  'certThumbprint': _kCert2,
+                  'mandateId': 'doc_01J00000000000000000000323',
+                  'mandateGuid': 'mandate-guid-1',
+                  'amount': <String, Object?>{'minor': '10001', 'currency': 'USD'},
+                },
+              },
+            },
+          );
+        }
+        if (method == 'POST' && uri.path == '/api/v1/edo/envelopes/$_kEnv1/submit-signature') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'aggregateId': _kEnv1,
+                'status': 'CADES_X_LONG_TYPE1',
+                'signedOriginalRef': 'cas://orig/$_kEnv1.xml',
+                'payloadStreebog256': 'aa' * 32,
+                'certThumbprint': _kCert2,
+                'mandateId': 'doc_01J00000000000000000000323',
+              },
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/signatures') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <PersonaJson>[
+                <String, Object?>{
+                  'id': 'sig_001',
+                  'envelope_id': _kEnv1,
+                  'actor_id': 'usr_signer_1',
+                  'challenge_id': 'chl_live_001',
+                  'signer_vault_id': 'vlt_1',
+                  'mchd_id': 'doc_01J00000000000000000000323',
+                  'payload_streebog256': 'aa' * 32,
+                  'cades_level': 'CADES_X_LONG_TYPE1',
+                  'inspection_jcs': jsonEncode(<String, Object?>{'certThumbprint': _kCert2}),
+                  'signed_original_refs_jcs': jsonEncode(<String>['cas://orig/$_kEnv1.xml']),
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/actions/ukep-attempt-1/result') {
+          if (actionResultMode == 'missing') {
+            return (statusCode: 404, body: <String, Object?>{'code': 'aifina.not_found', 'detail': 'absent'});
+          }
+          if (actionResultMode == 'unknown') {
+            return (
+              statusCode: 200,
+              body: <String, Object?>{
+                'orgId': actionResultOrg,
+                'objectId': _kEnv1,
+                'result': 'unknown_outcome',
+                'effects': 0,
+              },
+            );
+          }
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': actionResultOrg,
+              'objectId': _kEnv1,
+              'receiptId': 'rcp_live_1',
+              'result': 'accepted',
+              'effects': 1,
+              'policyEpoch': 7,
+              'signatureStatus': 'CADES_X_LONG_TYPE1',
+              'signedOriginalRef': 'cas://orig/$_kEnv1.xml',
+              'payloadStreebog256': 'aa' * 32,
+              'certThumbprint': _kCert2,
+              'mandateId': 'doc_01J00000000000000000000323',
+              'idempotencyReplayed': true,
+            },
+          );
+        }
+        return (statusCode: 404, body: <String, Object?>{'code': 'not_found', 'detail': uri.path});
+      },
+    );
+
+    final httpPersona = HttpPersonaTransport(host);
+    final adapter = HttpUkepSigningDataSource(
+      httpPersona,
+      clientVersionProvider: () => clientVer,
+      humanActorProofProvider: () => 'proof-token-1',
+      originProvider: () => 'https://sign.test',
+      signingDeviceKeyProvider: () => 'dev-pub-b64url',
+    );
+
+    final envs = await adapter.listEnvelopes(orgId: _kOrgA);
+    expect(envs, hasLength(1));
+    expect(envs.first.envelopeId, _kEnv1);
+    expect(envs.first.recipient, 'party_cp_1');
+    expect(envs.first.signedOriginalRef, 'cas://orig/$_kEnv1.xml');
+
+    // Missing envelope must throw 404 (never auto-substitute).
+    await expectLater(
+      adapter.loadContext(orgId: _kOrgA, envelopeId: 'env_missing'),
+      throwsA(isA<UkepSignProblem>().having((p) => p.status, 'status', 404)),
+    );
+
+    final ctx = await adapter.loadContext(orgId: _kOrgA, envelopeId: _kEnv1);
+    expect(ctx.mandateId, 'doc_01J00000000000000000000323');
+    expect(ctx.mandateVersion, 'mandate-guid-1');
+
+    // 403 restrictedNoSigner parses ProblemDetails.instance JSON.
+    returnNoSignerOnPrepare = true;
+    await expectLater(
+      adapter.prepareSign(
+        orgId: _kOrgA,
+        envelopeId: _kEnv1,
+        expectedRevision: 'IN_RECEIVED_RAW',
+        attemptKey: 'ukep-prep-nosigner',
+        certThumbprint: _kCert2,
+      ),
+      throwsA(
+        isA<UkepSignProblem>()
+            .having((p) => p.status, 'status', 403)
+            .having((p) => p.restrictedNoSigner, 'restrictedNoSigner', isTrue)
+            .having((p) => p.draftPath, 'draftPath', '/edo/envelopes/$_kEnv1'),
+      ),
+    );
+    returnNoSignerOnPrepare = false;
+
+    final prepared = await adapter.prepareSign(
+      orgId: _kOrgA,
+      envelopeId: _kEnv1,
+      expectedRevision: 'IN_RECEIVED_RAW',
+      attemptKey: 'ukep-prep-1',
+      certThumbprint: _kCert2,
+    );
+    expect(prepared.signingIntentJws, 'intent.jws.compact');
+    expect(prepared.challengeJwsCompact, 'chl.jws.compact');
+    final prepReq = recorded.last;
+    expect(prepReq.headers['Idempotency-Key'], 'ukep-prep-1');
+    expect(prepReq.headers['X-Aifina-Client-Version'], '1.0');
+    expect(prepReq.headers['X-Human-Actor-Proof'], 'proof-token-1');
+    expect(prepReq.headers['Origin'], 'https://sign.test');
+    expect(prepReq.headers['X-Signing-Device'], 'dev-pub-b64url');
+    expect(prepReq.body?.keys.toSet(), <String>{'envelopeId', 'certThumbprint'});
+
+    final submitted = await adapter.submitSignature(
+      orgId: _kOrgA,
+      envelopeId: _kEnv1,
+      certThumbprint: _kCert2,
+      challengeId: prepared.challengeId,
+      issuedAtEpochSeconds: prepared.issuedAtEpochSeconds,
+      ttlSeconds: prepared.ttlSeconds,
+      challengeJwsCompact: prepared.challengeJwsCompact,
+      signingIntentJws: prepared.signingIntentJws,
+      cmsBytes: base64Encode(const <int>[98, 101, 115]),
+      approvalSignature: 'approval-sig-b64url',
+      signedAtEpochSeconds: 1766700105,
+      attemptKey: 'ukep-attempt-1',
+    );
+    expect(submitted.verified, isTrue);
+    expect(submitted.effects, 1);
+    final subReq = recorded.last;
+    expect(subReq.headers['X-Signing-Intent'], 'intent.jws.compact');
+    expect(subReq.headers['X-Signing-Approval'], 'approval-sig-b64url');
+    expect(subReq.body?.keys.toSet(), <String>{'envelopeId', 'challenge', 'signature', 'certThumbprint'});
+    final sigBody = subReq.body!['signature']! as Map<String, Object?>;
+    expect(sigBody.keys.toSet(), <String>{'cmsBytes', 'certThumbprintStribog', 'signedAtEpochSeconds'});
+    expect(sigBody['cmsBytes'], const <int>[98, 101, 115]);
+
+    // Snake_case signatures projection parsing.
+    final sigs = await adapter.listSignatures(orgId: _kOrgA, envelopeId: _kEnv1);
+    expect(sigs, hasLength(1));
+    expect(sigs.first.verified, isTrue);
+    expect(sigs.first.certThumbprint, _kCert2);
+    expect(sigs.first.signedOriginalRef, 'cas://orig/$_kEnv1.xml');
+
+    // ActionResult recovery: accepted, unknown_outcome, missing (404), cross-org (403).
+    final okReceipt = await adapter.readReceiptByAttemptKey(
+      orgId: _kOrgA,
+      envelopeId: _kEnv1,
+      attemptKey: 'ukep-attempt-1',
+    );
+    expect(okReceipt?.verified, isTrue);
+    expect(okReceipt?.idempotencyReplayed, isTrue);
+    expect(recorded.last.path, '/api/v1/actions/ukep-attempt-1/result?commandKey=edo.document.sign_ukep');
+
+    actionResultMode = 'unknown';
+    final unkReceipt = await adapter.readReceiptByAttemptKey(
+      orgId: _kOrgA,
+      envelopeId: _kEnv1,
+      attemptKey: 'ukep-attempt-1',
+    );
+    expect(unkReceipt?.verified, isFalse);
+    expect(unkReceipt?.effects, 0);
+
+    actionResultMode = 'missing';
+    final missingReceipt = await adapter.readReceiptByAttemptKey(
+      orgId: _kOrgA,
+      envelopeId: _kEnv1,
+      attemptKey: 'ukep-attempt-1',
+    );
+    expect(missingReceipt, isNull);
+
+    actionResultMode = 'accepted';
+    actionResultOrg = _kOrgB;
+    clientVer = '0.9';
+    await expectLater(
+      adapter.readReceiptByAttemptKey(
+        orgId: _kOrgA,
+        envelopeId: _kEnv1,
+        attemptKey: 'ukep-attempt-1',
+      ),
+      throwsA(isA<UkepSignProblem>().having((p) => p.status, 'status', 403)),
+    );
+    expect(recorded.last.headers['X-Aifina-Client-Version'], '0.9');
+  });
+
+  testWidgets('AifinaApp wires HttpUkepSigningDataSource automatically for chief_accountant edo (B62A-01)', (tester) async {
+    final host = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:18080'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        if (uri.path == '/api/v1/ui/shell') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Организация А',
+              'period': '2026-12',
+              'permissionsVersion': 'p7',
+              'destinations': <PersonaJson>[
+                <String, Object?>{
+                  'role': 'chief_accountant',
+                  'title': 'Главный бухгалтер',
+                  'screenKey': 'studio.accountant',
+                  'permissionsVersion': 'p7',
+                  'navSections': <String>['ledger', 'primary_docs', 'edo'],
+                },
+              ],
+              'active': <String, Object?>{
+                'role': 'chief_accountant',
+                'title': 'Главный бухгалтер',
+                'screenKey': 'studio.accountant',
+                'permissionsVersion': 'p7',
+                'navSections': <String>['ledger', 'primary_docs', 'edo'],
+              },
+            },
+          );
+        }
+        if (uri.path == '/api/v1/edo/envelopes') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <PersonaJson>[
+                <String, Object?>{
+                  'id': _kEnv1,
+                  'document_id': 'УПД № 151',
+                  'counterparty_participant_id': 'ООО Поставщик',
+                  'edo_state': 'IN_RECEIVED_RAW',
+                  'custodyRefs': <String>['cas://orig/$_kEnv1.xml'],
+                },
+              ],
+            },
+          );
+        }
+        if (uri.path == '/api/v1/edo/mchd') {
+          return (statusCode: 200, body: <String, Object?>{'data': const <Object?>[]});
+        }
+        if (uri.path == '/api/v1/edo/signatures') {
+          return (statusCode: 200, body: <String, Object?>{'data': const <Object?>[]});
+        }
+        return (
+          statusCode: 200,
+          body: <String, Object?>{
+            'orgId': _kOrgA,
+            'role': 'chief_accountant',
+            'permissionsVersion': 'p7',
+            'screen': <String, Object?>{
+              'document': <String, Object?>{
+                'formKey': 'accountant_home',
+                'version': 1,
+                'schemaSha256': '0' * 64,
+                'schemaJson': <String, Object?>{
+                  'schemaVersion': 'aifina.ui/v2',
+                  'schemaId': 'studio.accountant',
+                  'title': 'Бухгалтерия',
+                  'root': <String, Object?>{'component': 'AfPage', 'id': 'root', 'children': const <Object?>[]},
+                },
+              },
+            },
+          },
+        );
+      },
+    );
+
+    final schema = UiSchemaV2.fromValidatedJson(<String, Object?>{
+      'schemaVersion': 'aifina.ui/v2',
+      'schemaId': 'ledger.manual_memo',
+      'title': 'Мемо',
+      'root': <String, Object?>{'component': 'AfPage', 'id': 'root', 'children': const <Object?>[]},
+    });
+    final dev = _FakeUkepDevice(available: false);
+
+    await tester.binding.setSurfaceSize(const Size(1366, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AifinaApp(
+          session: BootstrappedAifinaClient(
+            orgId: _kOrgA,
+            initialSchema: schema,
+            personaTransport: HttpPersonaTransport(host),
+          ),
+          initialSection: 'edo',
+          // NO ukepSigningSource injected — must auto-derive HttpUkepSigningDataSource!
+          ukepDevice: dev,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('ukep_signing_root')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ukep_no_device_card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ukep_open_draft_btn')), findsOneWidget);
+  });
+
+  testWidgets('AfDualPersonaShell chief_accountant edo switches cleanly between B62a sign and B64a history without losing state (B62A-02)', (tester) async {
+    final ukepSrc = _FakeUkepSource(dropNextSubmitResponse: true);
+    final ukepDev = _FakeUkepDevice();
+    final edoSrc = _MinimalEdoHistorySource();
+    final api = _ChiefAccountantEdoPersonaTransport();
+
+    await tester.binding.setSurfaceSize(const Size(1366, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: api,
+          orgId: _kOrgA,
+          account: const Text('Chief'),
+          initialSection: 'edo',
+          ukepSigningSource: ukepSrc,
+          ukepDevice: ukepDev,
+          edoHistorySource: edoSrc,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Switcher must be visible on single real `edo` section from persona_masks.rs.
+    expect(find.byKey(const ValueKey('edo_subsection_switcher')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ukep_signing_root')), findsOneWidget);
+
+    // Trigger lost response in B62a signing subsection.
+    await tester.tap(find.byKey(const ValueKey('ukep_cert_$_kCert2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ukep_sign_submit_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ukep_pending_recovery_banner')), findsOneWidget);
+
+    // Switch to B64a history subsection and verify EdoHistoryView renders.
+    await tester.tap(find.byKey(const ValueKey('edo_subsection_history_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_history_root')), findsOneWidget);
+
+    // Resize narrow while on history, then switch back to sign — pending attempt MUST survive!
+    await tester.binding.setSurfaceSize(const Size(480, 900));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('edo_subsection_sign_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ukep_pending_recovery_banner')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ukep_recover_receipt_btn')));
+    await tester.pumpAndSettle();
+    expect(ukepSrc.submitCalls, 1);
+  });
+}
+
+final class _ChiefAccountantEdoPersonaTransport implements PersonaTransport {
+  @override
+  Future<void> activate(String targetRole) async {}
+
+  @override
+  Future<PersonaJson> load(String screen, [String term = '']) async {
+    if (screen == 'studio.shell') {
+      return <String, Object?>{
+        'orgId': _kOrgA,
+        'orgTitle': 'Организация А',
+        'period': '2026-12',
+        'permissionsVersion': 'p7',
+        'destinations': <PersonaJson>[
+          <String, Object?>{
+            'role': 'chief_accountant',
+            'title': 'Главный бухгалтер',
+            'screenKey': 'studio.accountant',
+            'permissionsVersion': 'p7',
+            'navSections': <String>['ledger', 'primary_docs', 'edo'],
+          },
+        ],
+        'active': <String, Object?>{
+          'role': 'chief_accountant',
+          'title': 'Главный бухгалтер',
+          'screenKey': 'studio.accountant',
+          'permissionsVersion': 'p7',
+          'navSections': <String>['ledger', 'primary_docs', 'edo'],
+        },
+      };
+    }
+    return <String, Object?>{
+      'orgId': _kOrgA,
+      'role': 'chief_accountant',
+      'permissionsVersion': 'p7',
+      'screen': <String, Object?>{
+        'document': <String, Object?>{
+          'formKey': 'accountant_edo',
+          'version': 1,
+          'schemaSha256': '0' * 64,
+          'schemaJson': <String, Object?>{
+            'schemaVersion': 'aifina.ui/v2',
+            'schemaId': 'studio.accountant',
+            'title': 'ЭДО',
+            'root': <String, Object?>{'component': 'AfPage', 'id': 'root', 'children': const <Object?>[]},
+          },
+        },
+      },
+    };
+  }
+
+  @override
+  Future<PersonaJson> postDraft(PersonaJson draft) async => <String, Object?>{};
+}
+
+final class _MinimalEdoHistorySource implements EdoHistoryDataSource {
+  @override
+  Future<List<EdoExchangeEnvelope>> listHistory({
+    required String orgId,
+    String? documentId,
+  }) async => const <EdoExchangeEnvelope>[
+    EdoExchangeEnvelope(
+      envelopeId: _kEnv1,
+      documentId: 'doc_01J00000000000000000001511',
+      documentDate: '2026-12-20',
+      operatorCode: 'DIADOC',
+      boxId: 'box_org_a',
+      recipient: 'ООО Поставщик',
+      titleSeller: 'Титул продавца v1',
+      titleBuyer: 'Титул покупателя v1',
+      operatorState: 'OPERATOR_ACCEPTED',
+      lastSyncAt: '2026-12-20T10:15:00Z',
+    ),
+  ];
+
+  @override
+  Future<List<EdoDeliveryRecord>> listDeliveries({required String orgId}) async =>
+      const <EdoDeliveryRecord>[];
+
+  @override
+  Future<EdoDeliveryRecord?> getDeliveryByKey({
+    required String orgId,
+    required String deliveryKey,
+  }) async => null;
+
+  @override
+  Future<String> checkMailboxConnection({required String orgId}) async =>
+      '2026-12-20T10:15:00Z';
+
+  @override
+  Future<EdoDeliveryRecord> enqueueReply({
+    required String orgId,
+    required String envelopeId,
+    required String attemptKey,
+    required String reasonText,
+  }) async => EdoDeliveryRecord(
+    deliveryKey: 'dlv_$attemptKey',
+    envelopeId: envelopeId,
+    operatorState: 'QUEUED',
+    queued: true,
+    effects: 0,
+    attemptKey: attemptKey,
+  );
 }

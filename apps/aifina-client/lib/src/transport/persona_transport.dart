@@ -229,6 +229,48 @@ abstract interface class BudgetPlanFactApi {
   });
 }
 
+/// Interactive UKEP signing and receipt verification transport port (B62a).
+///
+/// Bound strictly to the live backend routes in:
+/// - `crates/aifina-api/src/routes/edo.rs` (`GET /api/v1/edo/envelopes`)
+/// - `crates/aifina-api/src/routes/ukep.rs`:
+///   - `POST /api/v1/edo/envelopes/{envId}/prepare-sign`
+///   - `POST /api/v1/edo/envelopes/{envId}/submit-signature`
+///   - `GET  /api/v1/edo/mchd`
+///   - `GET  /api/v1/edo/signatures`
+abstract interface class UkepSigningApi {
+  Future<PersonaJson> loadEdoEnvelopes({String? clientVersion});
+
+  Future<PersonaJson> loadEdoMandates({String? clientVersion});
+
+  Future<PersonaJson> loadUkepSignatures({
+    String? envelopeId,
+    String? clientVersion,
+  });
+
+  Future<PersonaJson> prepareUkepSign(
+    String envelopeId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? clientVersion,
+    String? humanActorProof,
+    String? origin,
+    String? signingDeviceKey,
+  });
+
+  Future<PersonaJson> submitUkepSignature(
+    String envelopeId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? clientVersion,
+    String? humanActorProof,
+    String? origin,
+    String? signingDeviceKey,
+    String? signingIntent,
+    String? signingApproval,
+  });
+}
+
 class HttpPersonaTransport
     implements
         PersonaTransport,
@@ -241,7 +283,8 @@ class HttpPersonaTransport
         BankPaymentOrderHandoffApi,
         HoldingConsolidatedApi,
         CalendarDeferralApi,
-        BudgetPlanFactApi {
+        BudgetPlanFactApi,
+        UkepSigningApi {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
   Future<PersonaJson> request(
@@ -488,6 +531,106 @@ class HttpPersonaTransport
       extraHeaders: ver.isNotEmpty
           ? <String, String>{'X-Aifina-Client-Version': ver}
           : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadEdoEnvelopes({String? clientVersion}) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'edo/envelopes',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadEdoMandates({String? clientVersion}) {
+    final ver = clientVersion?.trim() ?? '';
+    return request(
+      'edo/mchd',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> loadUkepSignatures({
+    String? envelopeId,
+    String? clientVersion,
+  }) {
+    final env = envelopeId?.trim() ?? '';
+    final ver = clientVersion?.trim() ?? '';
+    final query = env.isNotEmpty ? '?envelopeId=${Uri.encodeQueryComponent(env)}' : '';
+    return request(
+      'edo/signatures$query',
+      extraHeaders: ver.isNotEmpty
+          ? <String, String>{'X-Aifina-Client-Version': ver}
+          : null,
+    );
+  }
+
+  @override
+  Future<PersonaJson> prepareUkepSign(
+    String envelopeId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? clientVersion,
+    String? humanActorProof,
+    String? origin,
+    String? signingDeviceKey,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    final proof = humanActorProof?.trim() ?? '';
+    final orig = origin?.trim() ?? '';
+    final dev = signingDeviceKey?.trim() ?? '';
+    final extra = <String, String>{
+      if (ver.isNotEmpty) 'X-Aifina-Client-Version': ver,
+      if (proof.isNotEmpty) 'X-Human-Actor-Proof': proof,
+      if (orig.isNotEmpty) 'Origin': orig,
+      if (dev.isNotEmpty) 'X-Signing-Device': dev,
+    };
+    return request(
+      'edo/envelopes/${Uri.encodeComponent(envelopeId)}/prepare-sign',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: extra.isEmpty ? null : extra,
+    );
+  }
+
+  @override
+  Future<PersonaJson> submitUkepSignature(
+    String envelopeId, {
+    required PersonaJson body,
+    required String idempotencyKey,
+    String? clientVersion,
+    String? humanActorProof,
+    String? origin,
+    String? signingDeviceKey,
+    String? signingIntent,
+    String? signingApproval,
+  }) {
+    final ver = clientVersion?.trim() ?? '';
+    final proof = humanActorProof?.trim() ?? '';
+    final orig = origin?.trim() ?? '';
+    final dev = signingDeviceKey?.trim() ?? '';
+    final intent = signingIntent?.trim() ?? '';
+    final approval = signingApproval?.trim() ?? '';
+    final extra = <String, String>{
+      if (ver.isNotEmpty) 'X-Aifina-Client-Version': ver,
+      if (proof.isNotEmpty) 'X-Human-Actor-Proof': proof,
+      if (orig.isNotEmpty) 'Origin': orig,
+      if (dev.isNotEmpty) 'X-Signing-Device': dev,
+      if (intent.isNotEmpty) 'X-Signing-Intent': intent,
+      if (approval.isNotEmpty) 'X-Signing-Approval': approval,
+    };
+    return request(
+      'edo/envelopes/${Uri.encodeComponent(envelopeId)}/submit-signature',
+      body: body,
+      key: idempotencyKey,
+      extraHeaders: extra.isEmpty ? null : extra,
     );
   }
 

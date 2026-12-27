@@ -16,6 +16,7 @@ import 'dart:io' show IOException;
 
 import 'package:flutter/foundation.dart';
 
+import '../transport/aifina_transport.dart';
 import 'ukep_signing_models.dart';
 
 export 'ukep_signing_models.dart';
@@ -414,8 +415,41 @@ final class UkepSigningController extends ChangeNotifier {
         envelopeId: ctx.envelopeId,
         expectedRevision: ctx.documentRevision,
         attemptKey: attemptKey,
+        certThumbprint: selectedCertThumbprint,
       );
       if (!_isCurrent(reqSeq, reqEpoch, reqOrg)) return false;
+
+      if (prepared.verifiedContext != null) {
+        final vc = prepared.verifiedContext!;
+        final rawAmt = vc['amount'];
+        final verifiedAmt = (rawAmt is PersonaJson &&
+                rawAmt['minor'] is String &&
+                rawAmt['currency'] is String)
+            ? MoneyDto.fromJson(rawAmt)
+            : ctx.amount;
+        activeContext = UkepSigningContext(
+          orgId: (vc['orgId'] as String?) ?? ctx.orgId,
+          orgTitle: ctx.orgTitle,
+          actorId: (vc['actorId'] as String?) ?? ctx.actorId,
+          signerLabel: ctx.signerLabel,
+          envelopeId: (vc['envelopeId'] as String?) ?? ctx.envelopeId,
+          documentTitle: ctx.documentTitle,
+          documentRevision: ctx.documentRevision,
+          recipient: (vc['recipient'] as String?) ?? ctx.recipient,
+          amount: verifiedAmt,
+          mandateId: (vc['mandateId'] as String?) ?? ctx.mandateId,
+          mandateVersion: (vc['mandateGuid'] as String?) ?? ctx.mandateVersion,
+          permissionVersion: ctx.permissionVersion,
+          draftPath: ctx.draftPath,
+          signedOriginalRef: (vc['signedOriginalRef'] as String?) ?? ctx.signedOriginalRef,
+          printedViewRef: ctx.printedViewRef,
+          expiresAtSecs: prepared.issuedAtEpochSeconds + prepared.ttlSeconds,
+          lastConfirmedVersion: ctx.lastConfirmedVersion,
+          deliveryStatus: ctx.deliveryStatus,
+          prepareDisabled: ctx.prepareDisabled,
+        );
+        notifyListeners();
+      }
 
       final outcome = await device.signChallenge(
         envelopeId: ctx.envelopeId,
@@ -455,6 +489,10 @@ final class UkepSigningController extends ChangeNotifier {
         signingIntentJws: prepared.signingIntentJws,
         cmsBytes: signed.cmsBytes,
         attemptKey: attemptKey,
+        ttlSeconds: prepared.ttlSeconds,
+        challengeJwsCompact: prepared.challengeJwsCompact,
+        approvalSignature: signed.approvalSignature,
+        signedAtEpochSeconds: signed.signedAtEpochSeconds,
       );
       if (!_isCurrent(reqSeq, reqEpoch, reqOrg)) return false;
       if (receipt.verified && receipt.effects == 1) {
@@ -491,7 +529,17 @@ final class UkepSigningController extends ChangeNotifier {
       return false;
     } on UkepSignProblem catch (p) {
       if (!_isCurrent(reqSeq, reqEpoch, reqOrg)) return false;
-      if (p.status == 403 || p.status == 401) {
+      if (p.status == 403 && p.restrictedNoSigner) {
+        pendingAttempt = null;
+        signatureStatus = UkepVerifiedSignatureStatus.none;
+        deviceAvailable = false;
+        if (p.draftPath != null && p.draftPath!.isNotEmpty) {
+          lastDraftPathOpened = p.draftPath!;
+        }
+        status = UkepSignViewStatus.noSignerDevice;
+        errorCode = p.code;
+        errorMessage = 'Средство подписи не подключено. Черновик сохранён.';
+      } else if (p.status == 403 || p.status == 401) {
         pendingAttempt = null;
         signatureStatus = UkepVerifiedSignatureStatus.none;
         status = UkepSignViewStatus.forbidden;
@@ -597,7 +645,14 @@ final class UkepSigningController extends ChangeNotifier {
     if (error is UkepSignProblem) {
       errorCode = error.code;
       supportRef = error.supportRef;
-      if (error.status == 403 || error.status == 401) {
+      if (error.status == 403 && error.restrictedNoSigner) {
+        deviceAvailable = false;
+        if (error.draftPath != null && error.draftPath!.isNotEmpty) {
+          lastDraftPathOpened = error.draftPath!;
+        }
+        status = UkepSignViewStatus.noSignerDevice;
+        errorMessage = 'Средство подписи не подключено. Черновик сохранён.';
+      } else if (error.status == 403 || error.status == 401) {
         _clearViewData(keepDraftPath: true);
         status = UkepSignViewStatus.forbidden;
         errorMessage = 'Доступ запрещён (403). Черновик сохранён.';

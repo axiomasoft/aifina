@@ -21,6 +21,8 @@ import 'src/bank/bank_statement_import_controller.dart';
 import 'src/bank/budget_plan_fact_controller.dart';
 import 'src/bank/budget_plan_fact_http_source.dart';
 import 'src/bank/payment_order_handoff_controller.dart';
+import 'src/docs/ukep_signing_controller.dart';
+import 'src/docs/ukep_signing_http_source.dart';
 import 'src/extensions/af_webview_sep1865_slot.dart';
 import 'src/shell/af_dual_persona_shell.dart';
 import 'src/shell/extension_command_registry.dart';
@@ -161,6 +163,7 @@ final class BootstrappedAifinaClient {
     this.bankDraftSource,
     this.bankSettlementSource,
     this.budgetPlanFactSource,
+    this.ukepSigningSource,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
@@ -188,6 +191,7 @@ final class BootstrappedAifinaClient {
   final BankDraftActionDataSource? bankDraftSource;
   final BankSettlementDataSource? bankSettlementSource;
   final BudgetPlanFactDataSource? budgetPlanFactSource;
+  final UkepSigningDataSource? ukepSigningSource;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
@@ -226,6 +230,8 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         HttpBankSettlementDataSource.fromPersonaTransport(persona);
     final BudgetPlanFactDataSource budgetPlanFactSource =
         HttpBudgetPlanFactDataSource(persona);
+    final UkepSigningDataSource ukepSigningSource =
+        HttpUkepSigningDataSource(persona);
     final OrgAdminPluginsDataSource orgPluginsSource =
         HttpOrgAdminPluginsDataSource(persona);
     final OrgAdminStudioDataSource orgStudioSource =
@@ -259,6 +265,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         bankDraftSource: bankDraftSource,
         bankSettlementSource: bankSettlementSource,
         budgetPlanFactSource: budgetPlanFactSource,
+        ukepSigningSource: ukepSigningSource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
@@ -282,6 +289,7 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         bankDraftSource: bankDraftSource,
         bankSettlementSource: bankSettlementSource,
         budgetPlanFactSource: budgetPlanFactSource,
+        ukepSigningSource: ukepSigningSource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
         warehouseStockSource: warehouseStockSource,
@@ -350,6 +358,11 @@ final class AifinaApp extends StatefulWidget {
     this.budgetClientVersion = '1.0',
     this.allowedBudgetPeriods = const <String>[],
     this.canPublishBudget = true,
+    this.ukepSigningSource,
+    this.ukepDevice,
+    this.allowUkepSigning = true,
+    this.ukepClientVersion = '1.0',
+    this.canSignUkep = true,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.warehouseStockSource,
@@ -389,6 +402,11 @@ final class AifinaApp extends StatefulWidget {
   final String budgetClientVersion;
   final List<String> allowedBudgetPeriods;
   final bool canPublishBudget;
+  final UkepSigningDataSource? ukepSigningSource;
+  final UkepDevicePort? ukepDevice;
+  final bool allowUkepSigning;
+  final String ukepClientVersion;
+  final bool canSignUkep;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final WarehouseStockDataSource? warehouseStockSource;
@@ -579,6 +597,14 @@ final class _AifinaAppState extends State<AifinaApp> {
                       clientVersionProvider: () => widget.budgetClientVersion,
                     )
                   : activeSession.budgetPlanFactSource);
+      final UkepSigningDataSource? ukepSigningSource =
+          widget.ukepSigningSource ??
+              (api is UkepSigningApi
+                  ? HttpUkepSigningDataSource(
+                      api as UkepSigningApi,
+                      clientVersionProvider: () => widget.ukepClientVersion,
+                    )
+                  : activeSession.ukepSigningSource);
       final OrgAdminPluginsDataSource? orgPluginsSource =
           widget.orgPluginsSource ??
               activeSession.orgPluginsSource ??
@@ -633,6 +659,11 @@ final class _AifinaAppState extends State<AifinaApp> {
                 budgetClientVersion: widget.budgetClientVersion,
                 allowedBudgetPeriods: widget.allowedBudgetPeriods,
                 canPublishBudget: widget.canPublishBudget,
+                ukepSigningSource: ukepSigningSource,
+                ukepDevice: widget.ukepDevice,
+                allowUkepSigning: widget.allowUkepSigning,
+                ukepClientVersion: widget.ukepClientVersion,
+                canSignUkep: widget.canSignUkep,
                 orgPluginsSource: orgPluginsSource,
                 orgStudioSource: orgStudioSource,
                 warehouseStockSource: warehouseStockSource,

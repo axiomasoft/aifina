@@ -257,12 +257,16 @@ final class UkepSignProblem implements Exception {
     required this.code,
     required this.message,
     this.supportRef = '',
+    this.restrictedNoSigner = false,
+    this.draftPath,
   });
 
   final int status;
   final String code;
   final String message;
   final String supportRef;
+  final bool restrictedNoSigner;
+  final String? draftPath;
 
   @override
   String toString() => 'UkepSignProblem($status, $code): $message';
@@ -274,12 +278,18 @@ final class UkepPrepareResult {
     required this.challengeId,
     required this.issuedAtEpochSeconds,
     required this.originalPayloadB64,
+    this.ttlSeconds = 60,
+    this.challengeJwsCompact = '',
+    this.verifiedContext,
   });
 
   final String signingIntentJws;
   final String challengeId;
   final int issuedAtEpochSeconds;
   final String originalPayloadB64;
+  final int ttlSeconds;
+  final String challengeJwsCompact;
+  final PersonaJson? verifiedContext;
 }
 
 sealed class UkepDeviceSignOutcome {
@@ -287,9 +297,16 @@ sealed class UkepDeviceSignOutcome {
 }
 
 final class UkepDeviceSigned extends UkepDeviceSignOutcome {
-  const UkepDeviceSigned({required this.cmsBytes, required this.certThumbprint});
+  const UkepDeviceSigned({
+    required this.cmsBytes,
+    required this.certThumbprint,
+    this.approvalSignature,
+    this.signedAtEpochSeconds,
+  });
   final String cmsBytes;
   final String certThumbprint;
+  final String? approvalSignature;
+  final int? signedAtEpochSeconds;
 }
 
 final class UkepDeviceCancelled extends UkepDeviceSignOutcome {
@@ -317,6 +334,8 @@ abstract interface class UkepSigningDataSource {
     required String envelopeId,
     required String expectedRevision,
     required String attemptKey,
+    String certThumbprint = '',
+    PersonaJson? binding,
   });
   Future<UkepReceiptRecord> submitSignature({
     required String orgId,
@@ -327,6 +346,11 @@ abstract interface class UkepSigningDataSource {
     required String signingIntentJws,
     required String cmsBytes,
     required String attemptKey,
+    int ttlSeconds = 60,
+    String challengeJwsCompact = '',
+    String? approvalSignature,
+    int? signedAtEpochSeconds,
+    PersonaJson? binding,
   });
   Future<UkepReceiptRecord?> readReceiptByAttemptKey({
     required String orgId,
