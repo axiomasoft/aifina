@@ -56,6 +56,8 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | crate::workbench::SEARCH
             | crate::workbench::TARGETS
             | crate::workbench::POSTED_SNAPSHOT
+            | compensation::COMPENSATION_PREFLIGHT
+            | compensation::COMPENSATION_RECOVER
     )
     .then_some("doc.primary.read")
 }
@@ -64,7 +66,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         CREATE | SAVE => Some("doc.primary.draft"),
-        POST => Some("doc.primary.post"),
+        POST | compensation::COMPENSATE_STOCK => Some("doc.primary.post"),
         _ => None,
     }
 }
@@ -472,8 +474,15 @@ pub async fn query(
     if key == "docs.workbench.dimensions" {
         return crate::workbench::dimensions(db, ctx).await;
     }
+    if key == compensation::COMPENSATION_RECOVER {
+        let idem = filter_id.ok_or_else(|| invalid("missing compensation idempotency key"))?;
+        return compensation::recover(db, ctx, idem).await;
+    }
     let id = DocumentId::parse(filter_id.ok_or_else(|| invalid("missing document id"))?)
         .map_err(invalid)?;
+    if key == compensation::COMPENSATION_PREFLIGHT {
+        return compensation::preflight(db, ctx, &id).await;
+    }
     if key == "docs.workbench.journal" {
         return crate::workbench::journal(db, ctx, &id).await;
     }
@@ -506,10 +515,16 @@ pub async fn query(
     })
 }
 
+pub mod compensation;
 mod posting;
 pub mod posting_batch;
 pub mod posting_group_guard;
 mod preview;
+pub use compensation::{
+    APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPENSATION_PREFLIGHT, COMPENSATION_RECOVER,
+    CompensateStockRequest, CompensatedLineResult, LedgerStornoLink, PreflightPosition,
+    StockCompensationPreflight, StockCompensationReceipt, StockCompensationRecovery,
+};
 pub(crate) use posting::{Post, lock, movements, post, preview_movements};
 pub use posting::{SealedPostTarget, post_requiring_sealed_group, require_sealed_group};
 pub use posting_group_guard::{
