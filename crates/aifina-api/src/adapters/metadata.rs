@@ -108,6 +108,11 @@ async fn command(
         })
         .await;
     }
+    if key == crate::routes::tax_regcontent::COMMAND
+        && let Err(problem) = crate::routes::tax_regcontent::ensure_apply_enabled(&s)
+    {
+        return crate::wire::jcs_problem_response(&problem);
+    }
     dispatch_idempotent_command(s, ctx, &key, StatusCode::CREATED, Clone::clone).await
 }
 #[derive(Deserialize)]

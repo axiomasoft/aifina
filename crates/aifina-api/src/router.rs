@@ -252,6 +252,8 @@ pub struct ApiState {
     pub simulated_handler_delay_ms: AtomicU64,
     /// Rollback gate for `POST /api/v1/ledger/month-close/run`; reads and replay remain available when `false`.
     pub month_close_write_enabled: AtomicBool,
+    /// Rollback gate for `POST /api/v1/tax/regcontent/apply-bundle`; receipt journal reads remain available when `false`.
+    pub regcontent_apply_enabled: AtomicBool,
     pg_tx_slow_hold: Mutex<Option<(String, u32)>>,
     active_slow_org_pg_tx: AtomicUsize,
     peak_slow_org_pg_tx: AtomicUsize,
