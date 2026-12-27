@@ -4,18 +4,34 @@
 #![forbid(unsafe_code)]
 
 use aifina_core::{
-    ActorId, ActorKind, CommandReceiptId, OrgId, ProblemDetails, SessionId, TenantCtx, TenantId,
+    ActorId, ActorKind, BusinessDate, CommandReceiptId, CurrencyCode, DocumentId, JournalEntryId,
+    Money, OrgId, PrefixedUlid, ProblemDetails, QtyMicro, SessionId, TenantCtx, TenantId,
     canonicalize_jcs_string,
 };
 use aifina_docs::storage::{
     APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPENSATION_PREFLIGHT, COMPENSATION_RECOVER,
     StockCompensationPreflight, StockCompensationReceipt, StockCompensationRecovery,
 };
+use aifina_ledger::{
+    adapters::journal::{FullStornoDispatchPayload, RED_STORNO_ONCE},
+    application::red_storno_service::{
+        FullStornoReceipt, FullStornoRequest, StockCompensationCheck, StockPositionCheck,
+        StornoSourceExpectation,
+    },
+    domain::{
+        coa::{BookScope, LegInput, LegSide},
+        journal::{
+            JournalEntry, JournalLine, JournalPair, PostingGroup, ReconBridgeCode,
+            storno::StornoMode,
+        },
+    },
+};
 use aifina_store_sqlite::{
-    adapters::{apply_data_plane_migrations, tax},
+    adapters::{apply_data_plane_migrations, journal, tax},
     rusqlite::Connection,
     standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile},
 };
+use aifina_testkit::journal_fixture::{self, CASH_VERSION, RECEIVABLE_VERSION};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -36,14 +52,30 @@ const STORNO_GROUP: &str = "jrn_00000000000000000000000074";
 const NOW_MS: i64 = 1_776_211_200_000;
 
 fn ctx_for(org: OrgId, tenant: TenantId, visible_dirs: &str) -> TenantCtx {
+    ctx_with_role(
+        org,
+        tenant,
+        visible_dirs,
+        "chief_accountant",
+        ActorKind::Human,
+    )
+}
+
+fn ctx_with_role(
+    org: OrgId,
+    tenant: TenantId,
+    visible_dirs: &str,
+    role: &str,
+    actor_kind: ActorKind,
+) -> TenantCtx {
     TenantCtx {
         tenant_id: tenant,
         org_id: org,
         actor_id: ActorId::generate(),
-        actor_kind: ActorKind::Human,
+        actor_kind,
         correlation_id: CommandReceiptId::generate(),
         session_id: SessionId::generate(),
-        active_role_id: "chief_accountant".into(),
+        active_role_id: role.into(),
         visible_direction_ids: visible_dirs.into(),
         read_sensitive: true,
         policy_epoch: 1,
@@ -589,6 +621,36 @@ async fn sqlite_receipt_stock_compensation_k18_abort_replay_conflict_and_rollbac
     assert_eq!(err.code, "aifina.docs.stock_already_compensated");
     assert_eq!(err.status, 409);
 
+    // 10b. F17c-B3: Direction isolation AFTER compensation & cross-direction key collision guard.
+    let err = run_cmd(
+        &mut host,
+        &hidden_ctx,
+        COMPENSATE_STOCK,
+        "k-hidden-after-comp",
+        &comp_payload,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, 404);
+    assert!(
+        !err.detail.contains(receipt.reversal_doc_id.as_str()),
+        "404 error must not leak foreign reversal_doc_id"
+    );
+
+    let err = run_cmd(
+        &mut host,
+        &hidden_ctx,
+        COMPENSATE_STOCK,
+        "k-comp-k18",
+        &comp_payload,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
+    assert_eq!(err.status, 409);
+    assert!(!err.detail.contains(receipt.reversal_doc_id.as_str()));
+    assert!(!err.detail.contains(DOC_RECEIPT));
+
     // 11. K18: Close client DB and reopen -> recover by key "k-comp-k18".
     drop(host);
     let mut reopened = open_sqlite(&db_path)?;
@@ -608,11 +670,56 @@ async fn sqlite_receipt_stock_compensation_k18_abort_replay_conflict_and_rollbac
         assert!(rec.register_reconciled);
         assert!(rec.ledger_reconciled);
         assert!(rec.period_open);
+        assert!(rec.write_authorized);
         assert!(rec.can_complete_replacement);
         let rec_receipt = rec.receipt.expect("committed receipt");
         assert!(rec_receipt.replayed);
         assert_eq!(rec_receipt.reversal_doc_id, receipt.reversal_doc_id);
         assert_eq!(rec_receipt.lines, receipt.lines);
+
+        // F17c-B3: Invisible direction calling recover(key) gets not_found without leaking receipt.
+        let hidden_rec: StockCompensationRecovery = serde_json::from_value(
+            tax::query(
+                tx.conn()?,
+                &hidden_ctx,
+                COMPENSATION_RECOVER,
+                &json!({"id": "k-comp-k18"}),
+                NOW_MS,
+            )?
+            .data,
+        )?;
+        assert_eq!(hidden_rec.status, "not_found");
+        assert!(hidden_rec.receipt.is_none());
+        assert!(!hidden_rec.can_complete_replacement);
+
+        // F17c-B2: Read-only roles (cfo, external_auditor) and non-human actor cannot complete replacement.
+        for (role, kind) in [
+            ("cfo", ActorKind::Human),
+            ("external_auditor", ActorKind::Human),
+            ("chief_accountant", ActorKind::Ai),
+            ("chief_accountant", ActorKind::Service),
+        ] {
+            let restricted_ctx = ctx_with_role(org.clone(), tenant.clone(), "*", role, kind);
+            let restricted: StockCompensationRecovery = serde_json::from_value(
+                tax::query(
+                    tx.conn()?,
+                    &restricted_ctx,
+                    COMPENSATION_RECOVER,
+                    &json!({"id": "k-comp-k18"}),
+                    NOW_MS,
+                )?
+                .data,
+            )?;
+            assert_eq!(restricted.status, "committed");
+            assert!(restricted.register_reconciled);
+            assert!(restricted.ledger_reconciled);
+            assert!(restricted.period_open);
+            assert!(!restricted.write_authorized);
+            assert!(!restricted.can_complete_replacement);
+            assert!(restricted.block_reason.is_some());
+            assert_eq!(restricted.escalate_to.as_deref(), Some("owner"));
+        }
+        assert_eq!(movement_counts(tx.conn()?, &org)?, (2, 2));
 
         // Unknown key returns not_found without writes.
         let missing: StockCompensationRecovery = serde_json::from_value(
@@ -707,6 +814,392 @@ async fn sqlite_receipt_stock_compensation_k18_abort_replay_conflict_and_rollbac
                 (WH_2.to_owned(), SKU_2.to_owned(), 0, 0),
             ]
         );
+    }
+
+    Ok(())
+}
+
+/// F17c-B1 regression: when `localBookFixture == false`, both `compensate` and `recover` verify
+/// real sealed `fin_journal_entry` / `fin_entry_seal` / `fin_journal_line` rows from F16.
+#[tokio::test]
+async fn sqlite_live_f16_book_link_verification_and_non_tautological_recover() -> Res {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("f17c_live_f16.sqlite");
+    let org = OrgId::generate();
+    let tenant = TenantId::generate();
+    let ctx = ctx_for(org.clone(), tenant.clone(), "*");
+
+    let mut host = open_sqlite(&db_path)?;
+    {
+        let tx = host.begin_immediate_write().await?;
+        apply_data_plane_migrations(tx.conn()?)?;
+        seed_sqlite(tx.conn()?, &org, &tenant)?;
+        tx.conn()?
+            .execute_batch(&journal_fixture::cash_and_receivable_accounts(
+                org.as_str(),
+                "RUB",
+            ))?;
+        tx.commit()?;
+    }
+
+    run_cmd(
+        &mut host,
+        &ctx,
+        "docs.create_primary",
+        "k-create-live",
+        &two_line_create_payload(),
+    )
+    .await?;
+    run_cmd(
+        &mut host,
+        &ctx,
+        "docs.post_primary",
+        "k-post-live",
+        &json!({
+            "docId": DOC_RECEIPT,
+            "expectedDraftRevision": 1,
+            "resources": stock_resources()
+        }),
+    )
+    .await?;
+
+    // 1. Fabricated journal IDs with `localBookFixture: false` MUST fail 409 (0 reversal moves).
+    let fake_live_link = json!({
+        "originalEntryId": ORIG_ENTRY,
+        "originalPostingGroupId": ORIG_GROUP,
+        "stornoEntryId": STORNO_ENTRY,
+        "stornoPostingGroupId": STORNO_GROUP,
+        "netDebit": {"minor": "0", "currency": "RUB"},
+        "netCredit": {"minor": "0", "currency": "RUB"},
+        "localBookFixture": false
+    });
+    let err = run_cmd(
+        &mut host,
+        &ctx,
+        COMPENSATE_STOCK,
+        "k-fake-live-book",
+        &compensation_payload(
+            1,
+            APPROVED_COMPENSATION_METHOD,
+            stock_resources(),
+            fake_live_link,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "aifina.docs.ledger_storno_unreconciled");
+    assert_eq!(err.status, 409);
+    {
+        let tx = host.begin_immediate_write().await?;
+        assert_eq!(movement_counts(tx.conn()?, &org)?, (2, 0));
+    }
+
+    // 2. Post a REAL sealed original journal group linked to DOC_RECEIPT, then run F16 RED_STORNO_ONCE.
+    let date = BusinessDate::parse("2026-04-15")?;
+    let cur = CurrencyCode::RUB;
+    let m1 = Money::new(10_000, cur)?;
+    let m2 = Money::new(24_050, cur)?;
+    let total = Money::new(34_050, cur)?;
+    let zero = Money::zero(cur);
+    let debit_acct = PrefixedUlid::parse(CASH_VERSION)?;
+    let credit_acct = PrefixedUlid::parse(RECEIVABLE_VERSION)?;
+    let mut entries = Vec::new();
+    for book in [BookScope::Rsbu, BookScope::Mgmt] {
+        entries.push(JournalEntry {
+            book_code: book,
+            occurred_on: None,
+            lines: vec![
+                JournalLine {
+                    leg: LegInput {
+                        account_version_id: debit_acct.clone(),
+                        side: LegSide::Debit,
+                        amount: m1,
+                        base_amount: m1,
+                        hot_slots: Default::default(),
+                        extra_dims: Default::default(),
+                    },
+                    nu_amount: zero,
+                    qty_micro: QtyMicro(1_000_000),
+                    dimension_set_id: None,
+                    pbu18_origin: None,
+                    tax_diff_code: None,
+                    tax_calculation_id: None,
+                },
+                JournalLine {
+                    leg: LegInput {
+                        account_version_id: debit_acct.clone(),
+                        side: LegSide::Debit,
+                        amount: m2,
+                        base_amount: m2,
+                        hot_slots: Default::default(),
+                        extra_dims: Default::default(),
+                    },
+                    nu_amount: zero,
+                    qty_micro: QtyMicro(1_000_000),
+                    dimension_set_id: None,
+                    pbu18_origin: None,
+                    tax_diff_code: None,
+                    tax_calculation_id: None,
+                },
+                JournalLine {
+                    leg: LegInput {
+                        account_version_id: credit_acct.clone(),
+                        side: LegSide::Credit,
+                        amount: total,
+                        base_amount: total,
+                        hot_slots: Default::default(),
+                        extra_dims: Default::default(),
+                    },
+                    nu_amount: zero,
+                    qty_micro: QtyMicro(0),
+                    dimension_set_id: None,
+                    pbu18_origin: None,
+                    tax_diff_code: None,
+                    tax_calculation_id: None,
+                },
+            ],
+            pairs: vec![
+                JournalPair {
+                    debit_line_no: 1,
+                    credit_line_no: 3,
+                    base_amount: m1,
+                    nu_amount: zero,
+                },
+                JournalPair {
+                    debit_line_no: 2,
+                    credit_line_no: 3,
+                    base_amount: m2,
+                    nu_amount: zero,
+                },
+            ],
+        });
+    }
+    let posting_group = PostingGroup {
+        document_id: Some(DocumentId::parse(DOC_RECEIPT)?),
+        economic_date: date,
+        doc_signed_on: date,
+        edo_received_on: None,
+        occurred_on: date,
+        tax_period_nu: None,
+        vat_period: None,
+        vat_sheet_kind: None,
+        functional_currency: cur,
+        recon_bridge_code: ReconBridgeCode::Identical,
+        entries,
+    };
+    let (orig_entry_id, orig_group_id, storno_entry_id, storno_group_id) = {
+        let tx = host.begin_immediate_write().await?;
+        let mut post_ctx = ctx.clone();
+        post_ctx.correlation_id = CommandReceiptId::generate();
+        let raw = journal::dispatch(
+            tx.conn()?,
+            &post_ctx,
+            "ledger.post_manual_memo",
+            &serde_json::to_value(&posting_group)?,
+            "k-post-f16-orig",
+            NOW_MS,
+        )?
+        .ok_or("expected posting receipt")?;
+        let v: Value = serde_json::from_str(&raw)?;
+        let orig_entry = JournalEntryId::parse(v["entryId"].as_str().ok_or("missing entryId")?)?;
+        let orig_group =
+            JournalEntryId::parse(v["postingGroupId"].as_str().ok_or("missing groupId")?)?;
+
+        let storno_req = FullStornoDispatchPayload {
+            request: FullStornoRequest {
+                idempotency_key: "k-f16-storno-live".to_owned(),
+                source: StornoSourceExpectation {
+                    org_id: org.clone(),
+                    entry_id: orig_entry.clone(),
+                    posting_group_id: orig_group.clone(),
+                    source_document_id: Some(DocumentId::parse(DOC_RECEIPT)?),
+                    expected_version: 1,
+                },
+                occurred_on: date,
+                reason: "Full red storno before stock compensation".to_owned(),
+                mode: StornoMode::RedNegative,
+                tax_period_nu: None,
+                vat_period: None,
+                vat_sheet_kind: None,
+            },
+            stock_compensation: Some(StockCompensationCheck::Approved {
+                compensation_method: APPROVED_COMPENSATION_METHOD.to_owned(),
+                lot_check_passed: true,
+                verified_positions: vec![
+                    StockPositionCheck {
+                        line_key: LINE_1.to_owned(),
+                        warehouse_id: WH_1.to_owned(),
+                        lot_id: SKU_1.to_owned(),
+                        qty_micro: QtyMicro(1_000_000),
+                        amount: m1,
+                        lot_available: true,
+                    },
+                    StockPositionCheck {
+                        line_key: LINE_2.to_owned(),
+                        warehouse_id: WH_2.to_owned(),
+                        lot_id: SKU_2.to_owned(),
+                        qty_micro: QtyMicro(1_000_000),
+                        amount: m2,
+                        lot_available: true,
+                    },
+                ],
+            }),
+            current_source_version: Some(1),
+        };
+        let mut storno_ctx = ctx.clone();
+        storno_ctx.correlation_id = CommandReceiptId::generate();
+        let storno_raw = journal::dispatch(
+            tx.conn()?,
+            &storno_ctx,
+            RED_STORNO_ONCE,
+            &serde_json::to_value(&storno_req)?,
+            "k-f16-storno-live",
+            NOW_MS + 1,
+        )?
+        .ok_or("expected storno receipt")?;
+        let storno_rec: FullStornoReceipt = serde_json::from_str(&storno_raw)?;
+        tx.commit()?;
+        (
+            orig_entry,
+            orig_group,
+            storno_rec.storno_entry_id,
+            storno_rec.storno_posting_group_id,
+        )
+    };
+
+    // 3. Now `compensate` with `localBookFixture: false` succeeds against the real sealed F16 pair.
+    let live_link = json!({
+        "originalEntryId": orig_entry_id,
+        "originalPostingGroupId": orig_group_id,
+        "stornoEntryId": storno_entry_id,
+        "stornoPostingGroupId": storno_group_id,
+        "netDebit": {"minor": "0", "currency": "RUB"},
+        "netCredit": {"minor": "0", "currency": "RUB"},
+        "localBookFixture": false
+    });
+    let raw_rec = run_cmd(
+        &mut host,
+        &ctx,
+        COMPENSATE_STOCK,
+        "k-comp-live-f16",
+        &compensation_payload(
+            1,
+            APPROVED_COMPENSATION_METHOD,
+            stock_resources(),
+            live_link,
+        ),
+    )
+    .await?;
+    let receipt: StockCompensationReceipt = serde_json::from_str(&raw_rec)?;
+    assert!(!receipt.ledger_storno.local_book_fixture);
+    assert_eq!(receipt.total_reversal_amount.minor, -34_050);
+
+    // 4. Reopen and verify non-tautological live DB reconciliation in `recover`.
+    drop(host);
+    let reopened = open_sqlite(&db_path)?;
+    {
+        let tx = reopened.begin_immediate_write().await?;
+        let rec: StockCompensationRecovery = serde_json::from_value(
+            tax::query(
+                tx.conn()?,
+                &ctx,
+                COMPENSATION_RECOVER,
+                &json!({"id": "k-comp-live-f16"}),
+                NOW_MS + 2,
+            )?
+            .data,
+        )?;
+        assert_eq!(rec.status, "committed");
+        assert!(rec.register_reconciled);
+        assert!(rec.ledger_reconciled);
+        assert!(rec.period_open);
+        assert!(rec.write_authorized);
+        assert!(rec.can_complete_replacement);
+        assert!(
+            !rec.receipt
+                .expect("receipt")
+                .ledger_storno
+                .local_book_fixture
+        );
+    }
+
+    Ok(())
+}
+
+/// F17c-B4 regression: `preflight` aggregates required qty per `(warehouse_id, item_variant_id)`
+/// across multiple lines before comparing against `inv_availability_slot`.
+#[tokio::test]
+async fn sqlite_preflight_aggregates_same_resource_across_lines() -> Res {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("f17c_same_res.sqlite");
+    let org = OrgId::generate();
+    let tenant = TenantId::generate();
+    let ctx = ctx_for(org.clone(), tenant.clone(), "*");
+
+    let mut host = open_sqlite(&db_path)?;
+    {
+        let tx = host.begin_immediate_write().await?;
+        apply_data_plane_migrations(tx.conn()?)?;
+        seed_sqlite(tx.conn()?, &org, &tenant)?;
+        tx.commit()?;
+    }
+
+    let same_resource_map = json!({
+        LINE_1: {"scopeKind": "STOCK_SKU", "warehouseId": WH_1, "itemVariantId": SKU_1},
+        LINE_2: {"scopeKind": "STOCK_SKU", "warehouseId": WH_1, "itemVariantId": SKU_1}
+    });
+    run_cmd(
+        &mut host,
+        &ctx,
+        "docs.create_primary",
+        "k-create-same-res",
+        &two_line_create_payload(),
+    )
+    .await?;
+    run_cmd(
+        &mut host,
+        &ctx,
+        "docs.post_primary",
+        "k-post-same-res",
+        &json!({
+            "docId": DOC_RECEIPT,
+            "expectedDraftRevision": 1,
+            "resources": same_resource_map
+        }),
+    )
+    .await?;
+
+    // Consume 1 of the 2 units on (WH_1, SKU_1), leaving 1_000_000 available while total required is 2_000_000.
+    {
+        let tx = host.begin_immediate_write().await?;
+        assert_eq!(available_for(tx.conn()?, &org, WH_1, SKU_1)?, 2_000_000);
+        tx.conn()?.execute(
+            "UPDATE inv_availability_slot SET available_qty_micro=0
+             WHERE org_id=?1 AND scope_kind='STOCK_SKU' AND warehouse_id=?2 AND item_variant_id=?3",
+            [org.as_str(), WH_1, SKU_1],
+        )?;
+        tx.conn()?.execute(
+            "UPDATE inv_availability_slot SET available_qty_micro=1000000
+             WHERE org_id=?1 AND scope_kind='STOCK_SKU' AND warehouse_id=?2 AND item_variant_id=?3 AND slot_no=0",
+            [org.as_str(), WH_1, SKU_1],
+        )?;
+        assert_eq!(available_for(tx.conn()?, &org, WH_1, SKU_1)?, 1_000_000);
+        let pre: StockCompensationPreflight = serde_json::from_value(
+            tax::query(
+                tx.conn()?,
+                &ctx,
+                COMPENSATION_PREFLIGHT,
+                &json!({"id": DOC_RECEIPT}),
+                NOW_MS,
+            )?
+            .data,
+        )?;
+        assert!(!pre.eligible);
+        assert_eq!(pre.positions.len(), 2);
+        assert!(!pre.positions[0].lot_available);
+        assert!(!pre.positions[1].lot_available);
+        assert_eq!(pre.escalate_to.as_deref(), Some("methodologist"));
+        tx.commit()?;
     }
 
     Ok(())
