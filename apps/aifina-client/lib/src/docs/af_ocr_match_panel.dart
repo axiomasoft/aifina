@@ -25,6 +25,7 @@ class AfOcrMatchPanel extends StatefulWidget {
     required this.onPost,
     required this.onRefresh,
     this.onBackToList,
+    this.isWide,
     this.keyPrefix = 'ocr',
   });
 
@@ -38,6 +39,7 @@ class AfOcrMatchPanel extends StatefulWidget {
   final VoidCallback onPost;
   final VoidCallback onRefresh;
   final VoidCallback? onBackToList;
+  final bool? isWide;
   final String keyPrefix;
 
   @override
@@ -96,7 +98,7 @@ class _AfOcrMatchPanelState extends State<AfOcrMatchPanel> {
         _syncMinorText(c.draftLineMinorText);
         return LayoutBuilder(
           builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= _kWideReviewBreakpointPx;
+            final isWide = widget.isWide ?? (constraints.maxWidth >= _kWideReviewBreakpointPx);
             return Shortcuts(
               shortcuts: const <ShortcutActivator, Intent>{
                 SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),

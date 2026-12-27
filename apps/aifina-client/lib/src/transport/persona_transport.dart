@@ -145,6 +145,16 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
       'meta': {'cmdReceiptId': ack.cmdReceiptId},
     };
   }
+
+  /// Dispatches an OCR/match command through the guarded FRB command bus.
+  Future<CommandReceipt> dispatchOcrCommand(CommandEnvelope envelope) =>
+      host.dispatchCommand(envelope);
+
+  /// Queries a live OCR/match `SemanticQuery` projection through FRB `query_metadata`.
+  Future<Map<String, Object?>> queryOcrMetadata(String viewKey, String filtersJson) =>
+      host._invoke(
+        () => (host._invoker as FrbNativeRustBridgeInvoker).readMigration(viewKey, filtersJson),
+      );
 }
 
 /// Read-only holding consolidation composition port (`POST /api/v1/reports/holding/consolidated`).

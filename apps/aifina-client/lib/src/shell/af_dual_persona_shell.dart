@@ -11,8 +11,11 @@ import '../bank/budget_plan_fact_controller.dart';
 import '../bank/budget_plan_fact_view.dart';
 import '../bank/payment_order_handoff_controller.dart';
 import '../bank/payment_order_handoff_view.dart';
+import '../docs/af_ocr_match_panel.dart';
 import '../docs/edo_history_controller.dart';
 import '../docs/edo_history_view.dart';
+import '../docs/ocr_review_controller.dart';
+import '../docs/ocr_review_sources.dart';
 import '../docs/ukep_signing_controller.dart';
 import '../docs/ukep_signing_view.dart';
 import '../holding/holding_consolidation_controller.dart';
@@ -51,6 +54,7 @@ const _kSectionLabels = <String, String>{
   'approvals': 'Согласования',
   'ledger': 'Учёт',
   'primary_docs': 'Документы',
+  'ocr_review': 'Распознавание и совпадение',
   'edo': 'Электронные документы',
   'statements': 'Выписки',
   'bank_statements': 'Выписки',
@@ -459,6 +463,9 @@ class AfDualPersonaShell extends StatefulWidget {
     this.canSignUkep = true,
     this.edoHistorySource,
     this.allowEdoSend = true,
+    this.ocrReviewSource,
+    this.allowOcrUpload = true,
+    this.onPickOcrUpload,
     this.calendarDeferralTransport,
     this.allowDeferralRequest = true,
     this.canActAsTreasurer = false,
@@ -509,6 +516,9 @@ class AfDualPersonaShell extends StatefulWidget {
   final bool canSignUkep;
   final EdoHistoryDataSource? edoHistorySource;
   final bool allowEdoSend;
+  final OcrReviewDataSource? ocrReviewSource;
+  final bool allowOcrUpload;
+  final Future<OcrUploadPick?> Function()? onPickOcrUpload;
   final CalendarDeferralTransport? calendarDeferralTransport;
   final bool allowDeferralRequest;
   final bool canActAsTreasurer;
@@ -691,6 +701,37 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       name == 'edo_history' ||
       name == 'edo_match' ||
       (name == 'edo' && widget.edoHistorySource != null && widget.ukepSigningSource == null);
+
+  late final OcrReviewController _ocrReviewController =
+      OcrReviewController(allowUpload: widget.allowOcrUpload);
+  OcrReviewDataSource? _derivedOcrSource;
+  PersonaTransport? _derivedOcrApi;
+  int _ocrAttemptSeq = 0;
+  OcrUploadPick? _lastOcrUploadPick;
+
+  OcrReviewDataSource? get _effectiveOcrSource {
+    if (widget.ocrReviewSource != null) return widget.ocrReviewSource;
+    final api = widget.api;
+    if (api is NativePersonaTransport) {
+      if (!identical(_derivedOcrApi, api)) {
+        _derivedOcrApi = api;
+        _derivedOcrSource = FrbOcrReviewDataSource.fromNativeTransport(
+          api,
+          permissionsVersion: _permissionsVersion.isNotEmpty ? _permissionsVersion : 'p7',
+        );
+      }
+      return _derivedOcrSource;
+    }
+    return null;
+  }
+
+  bool _isOcrReviewSection(String name) =>
+      name == 'ocr_review' ||
+      (name == 'primary_docs' &&
+          active != 'chief_accountant' &&
+          active != 'external_auditor' &&
+          active != 'owner' &&
+          _effectiveOcrSource != null);
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
   String _restoreExpectedDocId = '';
@@ -1047,6 +1088,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _edoRowFocusNodes.clear();
+    _ocrReviewController.dispose();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -1887,6 +1929,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
     _monthCloseFilterController.clear();
     _holdingConsolidationController.clearOnRevocation();
+    _ocrReviewController.resetForScope(
+      orgId: widget.orgId ?? '',
+      role: '',
+      permissionsVersion: '',
+    );
+    _lastOcrUploadPick = null;
     _deferralController.syncScope(
       nextOrgId: widget.orgId ?? '',
       nextRole: '',
@@ -4192,6 +4240,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _syncHoldingContext();
         } else if (_isEdoHistorySection(section) && widget.edoHistorySource != null) {
           _bindAndLoadEdoHistory();
+        } else if (_isOcrReviewSection(section) && _effectiveOcrSource != null) {
+          _syncOcrReviewContext();
         } else if (section == 'edo' && widget.ukepSigningSource != null) {
           _bindAndLoadUkepSigning();
         } else if (active == 'hr_payroll' && section == 'hr_orders') {
@@ -4432,6 +4482,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _syncHoldingContext();
             } else if (_isEdoHistorySection(name) && widget.edoHistorySource != null) {
               _bindAndLoadEdoHistory();
+            } else if (_isOcrReviewSection(name) && _effectiveOcrSource != null) {
+              _syncOcrReviewContext();
             } else if (name == 'edo' && widget.ukepSigningSource != null) {
               _bindAndLoadUkepSigning();
             } else if (active == 'chief_accountant' && name == 'close') {
@@ -5829,6 +5881,102 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  void _syncOcrReviewContext() {
+    _ocrReviewController.setRollbackAllowUpload(widget.allowOcrUpload);
+    final effectivePerm = _permissionsVersion.isNotEmpty
+        ? _permissionsVersion
+        : _ocrReviewController.permissionsVersion;
+    _ocrReviewController.resetForScope(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: effectivePerm,
+    );
+    final src = _effectiveOcrSource;
+    if (src is FrbOcrReviewDataSource && _permissionsVersion.isNotEmpty) {
+      src.permissionsVersion = _permissionsVersion;
+    }
+  }
+
+  String _nextOcrAttemptKey(String op) => 'ocr_${op}_${++_ocrAttemptSeq}';
+
+  Future<void> _triggerOcrUpload({bool replace = false}) async {
+    _syncOcrReviewContext();
+    final source = _effectiveOcrSource;
+    if (source == null) return;
+    OcrUploadPick? pick;
+    final picker = widget.onPickOcrUpload;
+    if (picker != null) {
+      pick = await picker();
+      if (!mounted) return;
+      if (pick == null) return;
+      _lastOcrUploadPick = pick;
+    } else if (replace && _lastOcrUploadPick != null) {
+      pick = _lastOcrUploadPick;
+    }
+    if (pick == null) {
+      _ocrReviewController.uploadError = 'Выберите файл для распознавания.';
+      _ocrReviewController.stage = OcrPanelStage.error;
+      setState(() {});
+      return;
+    }
+    if (source is FrbOcrReviewDataSource) {
+      source.setPendingUploadMeta(
+        sizeBytes: pick.sizeBytes,
+        proposedTotal: pick.proposedTotal,
+        readable: pick.readable,
+        supplierPartyId: pick.supplierPartyId,
+        sourceBytesBase64: pick.sourceBytesBase64,
+      );
+    }
+    await _ocrReviewController.upload(
+      source: source,
+      fileName: pick.fileName,
+      sha256Hex: pick.sha256Hex,
+      mimeType: pick.mimeType,
+      newAttemptKey: _nextOcrAttemptKey(replace ? 'replace' : 'upload'),
+      replaceDocId: replace ? _ocrReviewController.snapshot?.docId : null,
+    );
+  }
+
+  Widget _ocrReviewView({required bool isWide}) {
+    _syncOcrReviewContext();
+    final source = _effectiveOcrSource;
+    if (source == null) return const SizedBox.shrink();
+    return AfOcrMatchPanel(
+      controller: _ocrReviewController,
+      isWide: isWide,
+      onUpload: () => unawaited(_triggerOcrUpload()),
+      onReplaceFile: () => unawaited(_triggerOcrUpload(replace: true)),
+      onSaveCorrection: () => unawaited(
+        _ocrReviewController.saveCorrection(
+          source: source,
+          newAttemptKey: _nextOcrAttemptKey('save'),
+        ),
+      ),
+      onRecover: () => unawaited(_ocrReviewController.recover(source: source)),
+      onOpenMatch: () => unawaited(_ocrReviewController.openMatchComparison(source: source)),
+      onConfirmBasis: () => unawaited(
+        _ocrReviewController.confirmMatchBasis(
+          source: source,
+          newAttemptKey: _nextOcrAttemptKey('basis'),
+        ),
+      ),
+      onPost: () => unawaited(
+        _ocrReviewController.post(
+          source: source,
+          newAttemptKey: _nextOcrAttemptKey('post'),
+        ),
+      ),
+      onRefresh: () => unawaited(_ocrReviewController.refreshDocument(source: source)),
+      onBackToList: active == 'chief_accountant'
+          ? () => setState(() {
+                section = 'primary_docs';
+                chat?.epoch++;
+              })
+          : null,
+    );
+  }
+
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
     section: section.isEmpty ? 'stock' : section,
@@ -6086,6 +6234,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ? 1
         : active == 'chief_accountant' &&
                 !(_isEdoHistorySection(section) && widget.edoHistorySource != null) &&
+                !(_isOcrReviewSection(section) && _effectiveOcrSource != null) &&
                 !(section == 'edo' && widget.ukepSigningSource != null)
         ? 2
         : 3,
@@ -6100,49 +6249,115 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (active == 'chief_accountant' &&
           pages['chief_accountant'] != null &&
           !(_isEdoHistorySection(section) && widget.edoHistorySource != null) &&
+          !(_isOcrReviewSection(section) && _effectiveOcrSource != null) &&
           !(section == 'edo' && widget.ukepSigningSource != null))
         ExcludeFocus(
           excluding: account,
           child: IndexedStack(
             index: section == 'close' ? 1 : 0,
             children: [
-              DetailSplitDocWorkbench(
-                key: _chiefWorkbenchKey,
-                postTarget: postTarget,
-                page: pages['chief_accountant']!,
-                api: widget.api,
-                orgId: widget.orgId,
-                orgTitle: orgTitle,
-                period: period,
-                preferredDocId: _palettePreferredDocId.isNotEmpty
-                    ? _palettePreferredDocId
-                    : (_restoreExpectedDocId.isNotEmpty ? _restoreExpectedDocId : null),
-                expectExactDocOnRestore:
-                    _palettePreferredDocId.isEmpty && _restoreExpectedDocId.isNotEmpty,
-                restoreBaseReloaded:
-                    _palettePreferredDocId.isEmpty &&
-                    _restoreExpectedDocId.isNotEmpty &&
-                    _restoreBaseAlreadyReloaded,
-                knownSentIds: _chiefSentIds,
-                sessionState: _chiefSession,
-                onSentIdAdded: (id) => _chiefSentIds.add(id),
-                onSentIdRemoved: (id) => _chiefSentIds.remove(id),
-                bookmark: (id) {
-                  if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
-                  if (id.isEmpty) {
-                    lastDraft = '';
-                    _lastDraftOrgId = '';
-                    _lastDraftRole = '';
-                    _restoreExpectedDocId = '';
-                    _restoreBaseAlreadyReloaded = false;
-                  } else {
-                    lastDraft = id;
-                    _lastDraftOrgId = widget.orgId ?? '';
-                    _lastDraftRole = 'chief_accountant';
-                  }
-                },
-                active: !account && section != 'close',
-              ),
+              if (_effectiveOcrSource != null)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        AfButton(
+                          key: const ValueKey('shell_open_ocr_review_btn'),
+                          onPressed: () {
+                            setState(() {
+                              section = 'ocr_review';
+                              chat?.epoch++;
+                            });
+                            _syncOcrReviewContext();
+                          },
+                          child: const Text('Документы → Загрузить'),
+                        ),
+                      ],
+                    ),
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: DetailSplitDocWorkbench(
+                        key: _chiefWorkbenchKey,
+                        postTarget: postTarget,
+                        page: pages['chief_accountant']!,
+                        api: widget.api,
+                        orgId: widget.orgId,
+                        orgTitle: orgTitle,
+                        period: period,
+                        preferredDocId: _palettePreferredDocId.isNotEmpty
+                            ? _palettePreferredDocId
+                            : (_restoreExpectedDocId.isNotEmpty ? _restoreExpectedDocId : null),
+                        expectExactDocOnRestore:
+                            _palettePreferredDocId.isEmpty && _restoreExpectedDocId.isNotEmpty,
+                        restoreBaseReloaded:
+                            _palettePreferredDocId.isEmpty &&
+                            _restoreExpectedDocId.isNotEmpty &&
+                            _restoreBaseAlreadyReloaded,
+                        knownSentIds: _chiefSentIds,
+                        sessionState: _chiefSession,
+                        onSentIdAdded: (id) => _chiefSentIds.add(id),
+                        onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                        bookmark: (id) {
+                          if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
+                          if (id.isEmpty) {
+                            lastDraft = '';
+                            _lastDraftOrgId = '';
+                            _lastDraftRole = '';
+                            _restoreExpectedDocId = '';
+                            _restoreBaseAlreadyReloaded = false;
+                          } else {
+                            lastDraft = id;
+                            _lastDraftOrgId = widget.orgId ?? '';
+                            _lastDraftRole = 'chief_accountant';
+                          }
+                        },
+                        active: !account && section != 'close',
+                      ),
+                    ),
+                  ],
+                )
+              else
+                DetailSplitDocWorkbench(
+                  key: _chiefWorkbenchKey,
+                  postTarget: postTarget,
+                  page: pages['chief_accountant']!,
+                  api: widget.api,
+                  orgId: widget.orgId,
+                  orgTitle: orgTitle,
+                  period: period,
+                  preferredDocId: _palettePreferredDocId.isNotEmpty
+                      ? _palettePreferredDocId
+                      : (_restoreExpectedDocId.isNotEmpty ? _restoreExpectedDocId : null),
+                  expectExactDocOnRestore:
+                      _palettePreferredDocId.isEmpty && _restoreExpectedDocId.isNotEmpty,
+                  restoreBaseReloaded:
+                      _palettePreferredDocId.isEmpty &&
+                      _restoreExpectedDocId.isNotEmpty &&
+                      _restoreBaseAlreadyReloaded,
+                  knownSentIds: _chiefSentIds,
+                  sessionState: _chiefSession,
+                  onSentIdAdded: (id) => _chiefSentIds.add(id),
+                  onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                  bookmark: (id) {
+                    if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
+                    if (id.isEmpty) {
+                      lastDraft = '';
+                      _lastDraftOrgId = '';
+                      _lastDraftRole = '';
+                      _restoreExpectedDocId = '';
+                      _restoreBaseAlreadyReloaded = false;
+                    } else {
+                      lastDraft = id;
+                      _lastDraftOrgId = widget.orgId ?? '';
+                      _lastDraftRole = 'chief_accountant';
+                    }
+                  },
+                  active: !account && section != 'close',
+                ),
               if (section == 'close')
                 SingleChildScrollView(child: _monthCloseView(isWide: wrapOwnerScroll))
               else
@@ -6196,6 +6411,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _edoHistoryView(isWide: true))
             : SingleChildScrollView(child: _edoHistoryView(isWide: false))
+      else if (_isOcrReviewSection(section) && _effectiveOcrSource != null)
+        SingleChildScrollView(child: _ocrReviewView(isWide: wrapOwnerScroll))
       else if (section == 'edo' && widget.ukepSigningSource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _ukepSigningView(isWide: true))

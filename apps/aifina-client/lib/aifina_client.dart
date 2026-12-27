@@ -13,4 +13,5 @@ export 'src/cockpit/af_owner_cockpit_view.dart';
 export 'src/cockpit/calendar_deferral_controller.dart';
 export 'src/cockpit/af_calendar_deferral_panel.dart';
 export 'src/docs/ocr_review_controller.dart';
+export 'src/docs/ocr_review_sources.dart';
 export 'src/docs/af_ocr_match_panel.dart';
