@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, ref, shallowRef} from 'vue';
+import {computed, nextTick, onBeforeUnmount, ref, shallowRef, watch} from 'vue';
 import {request} from '../shell/personaTransport';
+import {clampTimeoutMs, isExpiredAt} from '../shell/accessGuard';
 import {canonicalBody} from '../transport/canonicalBody';
 import {bff} from '../transport/bffClient';
 import {HttpProblem, isJsonContentType} from '../transport/http';
@@ -76,16 +77,30 @@ const props = withDefaults(defineProps<{
   initialCurrency?: string;
   initialStart?: string;
   initialEnd?: string;
+  orgId?: string | undefined;
+  role?: string | undefined;
+  validToSecs?: number | null | undefined;
+  permissionsVersion?: string | undefined;
+  clock?: (() => number) | undefined;
+  serverOffsetMs?: number | null | undefined;
 }>(), {
   pageVersion: 'v2',
   initialBookCode: '',
   initialCurrency: '',
   initialStart: '',
   initialEnd: '',
+  orgId: undefined,
+  role: undefined,
+  validToSecs: null,
+  permissionsVersion: undefined,
+  clock: undefined,
+  serverOffsetMs: null,
 });
 
 const emit = defineEmits<{
   openDocument: [documentId: string, context: { accountId: string; entryId: string; bookCode: string; side: OsvSide }];
+  accessRevoked: [reason: string, requestId?: string];
+  openHelp: [];
 }>();
 
 const bookCode = ref(props.initialBookCode);
@@ -111,14 +126,48 @@ const highlightedAccountId = ref('');
 const drilldownLines = shallowRef<DrilldownLine[]>([]);
 const activeDocument = shallowRef<{ documentId: string; entryId: string; occurredOn?: string; amount?: WireMoney } | undefined>();
 const returnFocusBtn = ref<HTMLButtonElement | null>(null);
+const startInputEl = ref<HTMLInputElement | null>(null);
+const helpBtnEl = ref<HTMLButtonElement | null>(null);
+const revoked = ref(false);
 
 const controller = new AbortController();
-onBeforeUnmount(() => controller.abort());
+let activeReqAbort: AbortController | null = null;
+let reqSeq = 0;
+let expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
-const hasReport = computed(() => reportMeta.value !== undefined);
-const canLoadMore = computed(() => nextCursor.value !== null);
+function effectiveNowSecs(): number {
+  const nowMs = props.clock ? props.clock() : Date.now();
+  return Math.floor((nowMs + (props.serverOffsetMs ?? 0)) / 1000);
+}
 
-function clearRestrictedData() {
+function isAssignmentExpired(): boolean {
+  return isExpiredAt(props.validToSecs ?? null, effectiveNowSecs());
+}
+
+function clearExpiryTimer() {
+  if (expiryTimer !== null) {
+    clearTimeout(expiryTimer);
+    expiryTimer = null;
+  }
+}
+
+function abortActiveRequest() {
+  reqSeq += 1;
+  activeReqAbort?.abort();
+  activeReqAbort = null;
+}
+
+function nextRequestSignal(): { seq: number; signal: AbortSignal } {
+  abortActiveRequest();
+  const reqCtrl = new AbortController();
+  activeReqAbort = reqCtrl;
+  const onParentAbort = () => reqCtrl.abort();
+  if (controller.signal.aborted) reqCtrl.abort();
+  else controller.signal.addEventListener('abort', onParentAbort, {once: true});
+  return {seq: reqSeq, signal: reqCtrl.signal};
+}
+
+function clearRestrictedData(clearAnchor = true) {
   reportMeta.value = undefined;
   rows.value = [];
   nextCursor.value = null;
@@ -127,7 +176,78 @@ function clearRestrictedData() {
   drilldownLines.value = [];
   activeDocument.value = undefined;
   highlightedAccountId.value = '';
+  if (clearAnchor) savedAnchor.value = undefined;
+  notice.value = '';
   viewMode.value = 'osv';
+}
+
+function expireAccess(msg = 'Срок действия доступа истёк. Закрытые данные скрыты.', reqId = '') {
+  abortActiveRequest();
+  busy.value = false;
+  revoked.value = true;
+  clearRestrictedData(true);
+  setError('forbidden', msg, reqId);
+  emit('accessRevoked', msg, reqId || undefined);
+  void nextTick(() => (helpBtnEl.value ?? startInputEl.value)?.focus());
+}
+
+function armExpiryTimer(validToSecs: number | null | undefined) {
+  clearExpiryTimer();
+  if (validToSecs === null || validToSecs === undefined) return;
+  const nowMs = (props.clock ? props.clock() : Date.now()) + (props.serverOffsetMs ?? 0);
+  const delayMs = validToSecs * 1000 - nowMs;
+  if (delayMs <= 0) {
+    expireAccess();
+    return;
+  }
+  expiryTimer = setTimeout(() => {
+    expiryTimer = null;
+    if (effectiveNowSecs() >= validToSecs) {
+      expireAccess();
+      return;
+    }
+    armExpiryTimer(validToSecs);
+  }, clampTimeoutMs(delayMs));
+}
+
+const accessUntilLabel = computed(() => {
+  const t = props.validToSecs;
+  if (t === null || t === undefined) return '';
+  return new Date(t * 1000).toISOString().replace('.000Z', 'Z');
+});
+
+watch(() => [props.orgId, props.role, props.permissionsVersion], () => {
+  abortActiveRequest();
+  busy.value = false;
+  revoked.value = false;
+  clearRestrictedData(true);
+  clearFeedback();
+});
+
+watch(() => props.validToSecs, (next) => {
+  if (next !== null && next !== undefined && !isExpiredAt(next, effectiveNowSecs())) {
+    revoked.value = false;
+  }
+  armExpiryTimer(next);
+}, {immediate: true});
+
+onBeforeUnmount(() => {
+  clearExpiryTimer();
+  abortActiveRequest();
+  controller.abort();
+});
+
+const hasReport = computed(() => !revoked.value && reportMeta.value !== undefined);
+const canLoadMore = computed(() => !revoked.value && nextCursor.value !== null);
+const isEmptyComplete = computed(() => hasReport.value && viewMode.value === 'osv' && rows.value.length === 0 && !canLoadMore.value);
+
+function focusPeriodStart() {
+  startInputEl.value?.focus();
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError'
+    || (err instanceof Error && err.name === 'AbortError');
 }
 
 function setError(kind: typeof errorKind.value, msg: string, reqId = '') {
@@ -144,10 +264,15 @@ function clearFeedback() {
 }
 
 function handleQueryError(err: unknown) {
+  if (isAbortError(err)) return;
   if (err instanceof HttpProblem) {
     if (err.status === 403 || err.status === 401) {
-      clearRestrictedData();
-      setError('forbidden', 'Доступ к отчёту или детализации отозван. Закрытые данные скрыты.', err.requestId);
+      revoked.value = true;
+      clearRestrictedData(true);
+      const msg = 'Доступ к отчёту или детализации отозван. Закрытые данные скрыты.';
+      setError('forbidden', msg, err.requestId);
+      emit('accessRevoked', msg, err.requestId || undefined);
+      void nextTick(() => (helpBtnEl.value ?? startInputEl.value)?.focus());
       return;
     }
     if (err.status === 422 && props.pageVersion === 'v1') {
@@ -159,9 +284,11 @@ function handleQueryError(err: unknown) {
       return;
     }
     setError('generic', 'Не удалось получить отчёт. Проверьте параметры и повторите.', err.requestId);
+    void nextTick(() => (helpBtnEl.value ?? startInputEl.value)?.focus());
     return;
   }
   setError('generic', 'Не удалось получить отчёт. Проверьте параметры и повторите.');
+  void nextTick(() => (helpBtnEl.value ?? startInputEl.value)?.focus());
 }
 
 function baseFilters() {
@@ -234,27 +361,37 @@ function appendPage(page: OsvReport, cursorOut: string | null, reset: boolean): 
   return true;
 }
 
-async function fetchOsvPage(cursor?: string | null): Promise<QueryEnvelope<OsvReport>> {
+async function fetchOsvPage(cursor?: string | null, signal?: AbortSignal): Promise<QueryEnvelope<OsvReport>> {
   const body: Record<string, unknown> = {
     viewKey: 'reports.osv',
     limit: PAGE_LIMIT,
     filters: baseFilters(),
   };
   if (cursor) body['cursor'] = cursor;
-  return request<QueryEnvelope<OsvReport>>('reports/query', body, undefined, controller.signal);
+  return request<QueryEnvelope<OsvReport>>('reports/query', body, undefined, signal ?? controller.signal);
 }
 
 async function run(format?: 'pdf' | 'xlsx') {
-  if (busy.value) return;
+  if (isAssignmentExpired()) {
+    expireAccess();
+    return;
+  }
+  if (format && (busy.value || !reportMeta.value)) return;
+  const {seq, signal} = nextRequestSignal();
   busy.value = true;
+  if (!format) {
+    revoked.value = false;
+    clearRestrictedData(true);
+  }
   clearFeedback();
   try {
     if (!format) {
-      viewMode.value = 'osv';
-      drilldownLines.value = [];
-      activeDocument.value = undefined;
-      highlightedAccountId.value = '';
-      const env = await fetchOsvPage(null);
+      const env = await fetchOsvPage(null, signal);
+      if (seq !== reqSeq || signal.aborted) return;
+      if (isAssignmentExpired()) {
+        expireAccess();
+        return;
+      }
       appendPage(env.data, env.meta?.nextCursor ?? null, true);
     } else {
       if (!reportMeta.value) return;
@@ -268,15 +405,24 @@ async function run(format?: 'pdf' | 'xlsx') {
       };
       const response = await bff.request('/api/v1/reports/export/' + format, {
         method: 'POST',
-        signal: controller.signal,
+        signal,
         body: canonicalBody(exportBody),
         headers: {'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID()},
       });
+      if (seq !== reqSeq || signal.aborted) return;
+      if (isAssignmentExpired()) {
+        expireAccess();
+        return;
+      }
       if (isJsonContentType(response.headers.get('content-type'))) {
         throw HttpProblem.unexpectedContentType(response.status);
       }
       const blob = await response.blob();
-      if (controller.signal.aborted) return;
+      if (seq !== reqSeq || signal.aborted) return;
+      if (isAssignmentExpired()) {
+        expireAccess();
+        return;
+      }
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
       link.download = 'ОСВ.' + format;
@@ -284,34 +430,56 @@ async function run(format?: 'pdf' | 'xlsx') {
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     }
   } catch (err) {
+    if (seq !== reqSeq || signal.aborted) return;
     handleQueryError(err);
   } finally {
-    busy.value = false;
+    if (seq === reqSeq) busy.value = false;
   }
 }
 
 async function loadNextPage() {
+  if (isAssignmentExpired()) {
+    expireAccess();
+    return;
+  }
   if (busy.value || !nextCursor.value) return;
+  const {seq, signal} = nextRequestSignal();
   busy.value = true;
   clearFeedback();
   try {
-    const env = await fetchOsvPage(nextCursor.value);
+    const env = await fetchOsvPage(nextCursor.value, signal);
+    if (seq !== reqSeq || signal.aborted) return;
+    if (isAssignmentExpired()) {
+      expireAccess();
+      return;
+    }
     appendPage(env.data, env.meta?.nextCursor ?? null, false);
   } catch (err) {
+    if (seq !== reqSeq || signal.aborted) return;
     handleQueryError(err);
   } finally {
-    busy.value = false;
+    if (seq === reqSeq) busy.value = false;
   }
 }
 
 async function loadAllPages(maxPages = MAX_ALL_PAGES): Promise<boolean> {
+  if (isAssignmentExpired()) {
+    expireAccess();
+    return false;
+  }
   if (busy.value) return false;
+  const {seq, signal} = nextRequestSignal();
   busy.value = true;
   clearFeedback();
   try {
     let steps = 0;
     while (nextCursor.value && steps < maxPages) {
-      const env = await fetchOsvPage(nextCursor.value);
+      const env = await fetchOsvPage(nextCursor.value, signal);
+      if (seq !== reqSeq || signal.aborted) return false;
+      if (isAssignmentExpired()) {
+        expireAccess();
+        return false;
+      }
       if (!appendPage(env.data, env.meta?.nextCursor ?? null, false)) return false;
       steps += 1;
     }
@@ -320,15 +488,21 @@ async function loadAllPages(maxPages = MAX_ALL_PAGES): Promise<boolean> {
     }
     return true;
   } catch (err) {
+    if (seq !== reqSeq || signal.aborted) return false;
     handleQueryError(err);
     return false;
   } finally {
-    busy.value = false;
+    if (seq === reqSeq) busy.value = false;
   }
 }
 
 async function openDrilldown(row: OsvRow, side: OsvSide) {
+  if (isAssignmentExpired()) {
+    expireAccess();
+    return;
+  }
   if (busy.value || !reportMeta.value) return;
+  const {seq, signal} = nextRequestSignal();
   busy.value = true;
   clearFeedback();
   const anchor: SavedOsvAnchor = {
@@ -365,15 +539,21 @@ async function openDrilldown(row: OsvRow, side: OsvSide) {
         filters,
       },
       undefined,
-      controller.signal,
+      signal,
     );
+    if (seq !== reqSeq || signal.aborted) return;
+    if (isAssignmentExpired()) {
+      expireAccess();
+      return;
+    }
     drilldownLines.value = env.data.rows ?? [];
     activeDocument.value = undefined;
     viewMode.value = 'drilldown';
   } catch (err) {
+    if (seq !== reqSeq || signal.aborted) return;
     handleQueryError(err);
   } finally {
-    busy.value = false;
+    if (seq === reqSeq) busy.value = false;
   }
 }
 
@@ -406,8 +586,13 @@ function parsePrimaryDocHeader(raw: unknown, expectedDocId: string): {
 }
 
 async function openDocument(line: DrilldownLine) {
+  if (isAssignmentExpired()) {
+    expireAccess();
+    return;
+  }
   if (busy.value) return;
   const anchor = savedAnchor.value;
+  const {seq, signal} = nextRequestSignal();
   busy.value = true;
   clearFeedback();
   try {
@@ -415,8 +600,13 @@ async function openDocument(line: DrilldownLine) {
       'docs/primary/' + encodeURIComponent(line.documentId),
       undefined,
       undefined,
-      controller.signal,
+      signal,
     );
+    if (seq !== reqSeq || signal.aborted) return;
+    if (isAssignmentExpired()) {
+      expireAccess();
+      return;
+    }
     const parsed = parsePrimaryDocHeader(raw, line.documentId);
     if (!parsed) {
       setError('generic', 'Сервер вернул неожиданный ответ документа. Повторите попытку.');
@@ -438,19 +628,25 @@ async function openDocument(line: DrilldownLine) {
       });
     }
   } catch (err) {
+    if (seq !== reqSeq || signal.aborted) return;
     handleQueryError(err);
   } finally {
-    busy.value = false;
+    if (seq === reqSeq) busy.value = false;
   }
 }
 
 async function returnToOsv() {
+  if (isAssignmentExpired()) {
+    expireAccess();
+    return;
+  }
   const anchor = savedAnchor.value;
   if (!anchor) {
     viewMode.value = 'osv';
     return;
   }
   if (busy.value) return;
+  const {seq, signal} = nextRequestSignal();
   busy.value = true;
   clearFeedback();
 
@@ -461,7 +657,12 @@ async function returnToOsv() {
   end.value = anchor.end;
 
   try {
-    const first = await fetchOsvPage(null);
+    const first = await fetchOsvPage(null, signal);
+    if (seq !== reqSeq || signal.aborted) return;
+    if (isAssignmentExpired()) {
+      expireAccess();
+      return;
+    }
     const snapshotChanged = first.data.pinnedWatermark !== anchor.pinnedWatermark;
     if (!appendPage(first.data, first.meta?.nextCursor ?? null, true)) {
       return;
@@ -471,7 +672,12 @@ async function returnToOsv() {
     let found = rows.value.some(r => r.accountId === anchor.accountId);
     let steps = 1;
     while (!found && nextCursor.value && steps < MAX_ALL_PAGES) {
-      const nextEnv = await fetchOsvPage(nextCursor.value);
+      const nextEnv = await fetchOsvPage(nextCursor.value, signal);
+      if (seq !== reqSeq || signal.aborted) return;
+      if (isAssignmentExpired()) {
+        expireAccess();
+        return;
+      }
       if (!appendPage(nextEnv.data, nextEnv.meta?.nextCursor ?? null, false)) {
         return;
       }
@@ -494,16 +700,21 @@ async function returnToOsv() {
     } else {
       highlightedAccountId.value = '';
       notice.value = `Счёт ${anchor.accountId} отсутствует в новом снимке отчёта (${first.data.pinnedWatermark}). Подстановка другой строки запрещена.`;
+      await nextTick();
+      startInputEl.value?.focus();
     }
   } catch (err) {
+    if (seq !== reqSeq || signal.aborted) return;
     handleQueryError(err);
   } finally {
-    busy.value = false;
+    if (seq === reqSeq) busy.value = false;
   }
 }
 
 function handleFormInput() {
-  clearRestrictedData();
+  abortActiveRequest();
+  busy.value = false;
+  clearRestrictedData(true);
   clearFeedback();
 }
 </script>
@@ -511,22 +722,35 @@ function handleFormInput() {
 <template>
   <section data-af-trial-balance>
     <h2>Оборотно-сальдовая ведомость</h2>
+    <p v-if="props.role === 'external_auditor' || accessUntilLabel" data-af-osv-access-meta>
+      <template v-if="props.role === 'external_auditor'">Режим внешнего аудитора (только чтение)</template>
+      <template v-if="props.role === 'external_auditor' && accessUntilLabel"> · </template>
+      <template v-if="accessUntilLabel">Доступ до: {{accessUntilLabel}}</template>
+    </p>
     <form @submit.prevent="run()" @input="handleFormInput">
-      <fieldset :disabled="busy">
+      <fieldset :disabled="busy && !canLoadMore && !hasReport">
         <label>Книга<input v-model="bookCode" required data-af-osv-book></label>
         <label>Валюта<input v-model="currency" required pattern="[A-Z]{3}" data-af-osv-currency></label>
-        <label>С<input v-model="start" type="date" required data-af-osv-start></label>
+        <label>С<input ref="startInputEl" v-model="start" type="date" required data-af-osv-start></label>
         <label>По<input v-model="end" type="date" required data-af-osv-end></label>
         <button type="submit" data-af-osv-submit>Сформировать ОСВ</button>
       </fieldset>
     </form>
 
-    <p v-if="error" role="alert" :data-af-osv-error="errorKind">
-      {{error}}<template v-if="supportRequestId"> · Код обращения: {{supportRequestId}}</template>
-    </p>
+    <div v-if="error" role="alert" :data-af-osv-error="errorKind">
+      <p>
+        {{error}}<template v-if="supportRequestId"> · Код обращения: {{supportRequestId}}</template>
+      </p>
+      <button ref="helpBtnEl" type="button" data-af-osv-help @click="emit('openHelp')">Помощь</button>
+    </div>
     <p v-if="notice" role="status" data-af-osv-notice>{{notice}}</p>
 
-    <template v-if="hasReport && viewMode === 'osv'">
+    <div v-if="isEmptyComplete" role="status" data-af-osv-empty>
+      <p>Нет данных за выбранный период.</p>
+      <button type="button" data-af-osv-choose-period @click="focusPeriodStart">Выбрать доступный период</button>
+    </div>
+
+    <template v-else-if="hasReport && viewMode === 'osv'">
       <p data-af-osv-meta>
         Книга: {{reportMeta?.bookCode ?? bookCode}} ·
         Валюта: {{reportMeta?.currency ?? currency}} ·

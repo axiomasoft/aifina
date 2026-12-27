@@ -314,6 +314,11 @@ import {
   type WhatIfScope,
 } from '../bank/budgetWhatIf';
 import {AfOcrMatchPanel} from '../docs/AfOcrMatchPanel';
+import AuditorPrimaryDocsPanel from './AuditorPrimaryDocsPanel.vue';
+import AuditorTaxRegistersPanel from './AuditorTaxRegistersPanel.vue';
+import AuditorAuditTrailPanel, {type AuditTrailLoader} from './AuditorAuditTrailPanel.vue';
+import OrgAdminSettingsPanel, {type OrgProfileLoader} from './OrgAdminSettingsPanel.vue';
+import InstanceAdminRolesPanel from './InstanceAdminRolesPanel.vue';
 import {
   createOcrMatchReviewController,
   readOcrMatchRoute,
@@ -397,7 +402,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -478,6 +483,9 @@ const SECTION_LABELS:Record<string,string>={
   assets_stock:'Активы и склад',
   close:'Закрытие месяца',
   reports:'Отчёты',
+  trial_balance:'ОСВ',
+  tax_registers:'Налоговые регистры',
+  audit_trail:'История изменений',
   roles:'Сотрудники и доступ',
   plugins:'Расширения',
   studio:'Разработка',
@@ -504,8 +512,11 @@ const SECTION_LABELS:Record<string,string>={
   pii_cards:'Сотрудники',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
-const navSectionLabel=(key:string):string=>
-  active.value?.role==='instance_admin' && key==='plugins' ? 'Пакеты установки' : sectionLabel(key);
+const navSectionLabel=(key:string):string=>{
+  if(active.value?.role==='instance_admin' && key==='plugins')return 'Пакеты установки';
+  if(active.value?.role==='instance_admin' && key==='roles')return 'Администраторы';
+  return sectionLabel(key);
+};
 function readMetaString(source:object|undefined,keys:readonly string[]):string {
   if(!source)return '';
   const rec=source as Record<string,unknown>;
@@ -575,7 +586,7 @@ const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),atte
 const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
 const protectedViewLocked=ref(false),resumeVerificationPending=ref(false);
 const activePermissionsVersion=ref(''),activeValidToSecs=ref<number|null>(null);
-let serverOffsetMs:number|null=null;
+const serverOffsetMs=ref<number|null>(null);
 let lastNavPermissionsVersion='';
 let lastNavValidToSecs:number|null=null;
 let expiryTimer:ReturnType<typeof setTimeout>|null=null;
@@ -583,13 +594,13 @@ function nowEpochMs():number {
   return props.clock?props.clock():Date.now();
 }
 function effectiveNowSecs():number {
-  return Math.floor((nowEpochMs()+(serverOffsetMs??0))/1000);
+  return Math.floor((nowEpochMs()+(serverOffsetMs.value??0))/1000);
 }
 function updateServerClock(source:object|undefined){
   const srv=readServerTimeSecs(source);
   if(srv===null)return;
   const offset=computeServerOffsetMs(srv,nowEpochMs());
-  if(offset!==null)serverOffsetMs=offset;
+  if(offset!==null)serverOffsetMs.value=offset;
 }
 function clearExpiryTimer(){
   if(expiryTimer!==null){
@@ -2830,7 +2841,7 @@ function armExpiryTimer(validToSecs:number|null){
   clearExpiryTimer();
   activeValidToSecs.value=validToSecs;
   if(validToSecs===null)return;
-  const nowMs=nowEpochMs()+(serverOffsetMs??0);
+  const nowMs=nowEpochMs()+(serverOffsetMs.value??0);
   const delayMs=validToSecs*1000-nowMs;
   if(delayMs<=0){
     lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
@@ -4204,7 +4215,26 @@ function buildOcrMatchScope(overrideOrgId?:string):OcrReviewScope {
   };
 }
 const ocrMatchActive=computed(()=>
-  section.value==='primary_docs' && Boolean(active.value?.navSections?.includes('primary_docs')));
+  active.value?.role!=='external_auditor'
+  && section.value==='primary_docs'
+  && Boolean(active.value?.navSections?.includes('primary_docs')));
+const auditorDocsActive=computed(()=>
+  active.value?.role==='external_auditor'
+  && section.value==='primary_docs'
+  && Boolean(active.value?.navSections?.includes('primary_docs')));
+const auditorTaxRegistersActive=computed(()=>
+  active.value?.role==='external_auditor'
+  && section.value==='tax_registers'
+  && Boolean(active.value?.navSections?.includes('tax_registers')));
+const auditorAuditTrailActive=computed(()=>
+  active.value?.role==='external_auditor'
+  && section.value==='audit_trail'
+  && Boolean(active.value?.navSections?.includes('audit_trail')));
+const auditorInitialDocId=ref('');
+function readAuditorDocId():string {
+  if(typeof window==='undefined')return '';
+  return (new URLSearchParams(window.location.search).get('docId')??'').trim();
+}
 const ocrMatchCtrl=createOcrMatchReviewController({
   transport:props.ocrMatchTransport ?? httpOcrMatchTransport(),
   initialScope:buildOcrMatchScope(),
@@ -5801,6 +5831,9 @@ async function retryJournalReadLastAction(){
 const lastOsvDocument=shallowRef<{documentId:string;accountId:string;entryId:string;bookCode:string;side:OsvSide}|null>(null);
 function onTrialBalanceOpenDocument(documentId:string,context:{accountId:string;entryId:string;bookCode:string;side:OsvSide}){
   lastOsvDocument.value={documentId,...context};
+  if(active.value?.role==='external_auditor'){
+    auditorInitialDocId.value=documentId;
+  }
   entry.value=context.entryId;
   reversed.value=false;
   lastAction.value={
@@ -5815,6 +5848,23 @@ function onTrialBalanceOpenDocument(documentId:string,context:{accountId:string;
     supportRef:'',
     note:`Открыт документ ${documentId} по счёту ${context.accountId} (${context.side==='debit'?'Дт':'Кт'}, книга ${context.bookCode}).`,
   };
+}
+function onTrialBalanceAccessRevoked(reason:string){
+  lastOsvDocument.value=null;
+  auditorInitialDocId.value='';
+  lockProtectedView(reason,{isAuth:true,clearChoices:true,preserveReceipt:true});
+}
+function onAuditorOpenDocument(docId:string){
+  auditorInitialDocId.value=docId;
+  section.value='primary_docs';
+  if(typeof window!=='undefined'){
+    const u=new URL(window.location.href);
+    u.searchParams.set('section','primary_docs');
+    u.searchParams.set('docId',docId);
+    const nextUrl=`${u.pathname}${u.search}${u.hash}`;
+    const curUrl=`${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if(nextUrl!==curUrl)window.history.pushState(window.history.state,'',nextUrl);
+  }
 }
 const resolvedReversalContext=computed<ReversalTargetContext>(()=>{
   if(props.reversalContext)return props.reversalContext;
@@ -7332,6 +7382,8 @@ function reset(clearOrgState=false) {
   clearCashDayState(clearOrgState);
   clearLogisticsState(clearOrgState);
   clearOwnerBasisState();
+  lastOsvDocument.value=null;
+  auditorInitialDocId.value='';
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
   missingRequestedDoc.value=false;
   ownerInspectorMode.value='';
@@ -7598,6 +7650,15 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       writeRoleRoute({role:d.role},prevRole && prevRole!==d.role?'push':'replace');
     }
     lastCommittedRoleUrl=currentLocationUrl();
+    if(d.role==='external_auditor'){
+      const allowed=d.navSections??[];
+      const urlSec=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('section')??'':'';
+      const targetSection=urlSec && allowed.includes(urlSec)
+        ? urlSec
+        : (allowed.includes('trial_balance')?'trial_balance':(allowed[0]??''));
+      section.value=targetSection;
+      auditorInitialDocId.value=targetSection==='primary_docs'?readAuditorDocId():'';
+    }
     if(d.role==='org_admin'){
       const adminRoute=readOrgAdminRoute();
       const studioRoute=readOrgStudioRoute();
@@ -7756,7 +7817,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       whatIfCtrl.setScope(buildWhatIfScope());
       void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
     }
-    if(d.navSections?.includes('primary_docs')){
+    if(d.role!=='external_auditor' && d.navSections?.includes('primary_docs')){
       const oRoute=readOcrMatchRoute(typeof window==='undefined'?'':window.location.search);
       ocrMatchCtrl.switchScope(buildOcrMatchScope());
       if(oRoute.docId||oRoute.attemptKey){
@@ -8761,6 +8822,15 @@ function onPopState(event?:PopStateEvent){
     returnToGlobalPalette();
     return;
   }
+  if(active.value?.role==='external_auditor'){
+    const allowed=active.value.navSections??[];
+    const urlSec=typeof window!=='undefined'?new URLSearchParams(window.location.search).get('section')??'':'';
+    const targetSection=urlSec && allowed.includes(urlSec)
+      ? urlSec
+      : (allowed.includes('trial_balance')?'trial_balance':(allowed[0]??''));
+    section.value=targetSection;
+    auditorInitialDocId.value=targetSection==='primary_docs'?readAuditorDocId():'';
+  }
   if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
     const studioRoute=readOrgStudioRoute();
@@ -9098,6 +9168,16 @@ function onPopState(event?:PopStateEvent){
 function navigate(name:string) {
   domain.value='';
   if(panel.value)closePanel(false);
+  if(active.value?.role==='external_auditor' && typeof window!=='undefined'){
+    const allowed=active.value.navSections??[];
+    if(allowed.includes(name)){
+      const u=new URL(window.location.href);
+      u.searchParams.set('section',name);
+      const nextUrl=`${u.pathname}${u.search}${u.hash}`;
+      const curUrl=`${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if(nextUrl!==curUrl)window.history.pushState(window.history.state,'',nextUrl);
+    }
+  }
   if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
     const studioRoute=readOrgStudioRoute();
@@ -9313,6 +9393,10 @@ function navigate(name:string) {
       window.history.pushState(window.history.state,'',`${u.pathname}${u.search}${u.hash}`);
     }
     void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+    return;
+  }
+  if(name==='primary_docs' && active.value?.role==='external_auditor' && active.value?.navSections?.includes('primary_docs')){
+    auditorInitialDocId.value=auditorInitialDocId.value||lastOsvDocument.value?.documentId||readAuditorDocId();
     return;
   }
   if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
@@ -9848,7 +9932,20 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <AfFormRenderer v-if="extension" :key="extension.extensionUlid + ':' + extension.generation" :schema="extension.schema"
           :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
-        <div v-else-if="report" v-target="'studio.journal'"><TrialBalance @open-document="onTrialBalanceOpenDocument"/></div>
+        <div v-else-if="report" v-target="'studio.journal'">
+          <TrialBalance
+            :key="`${activeOrg}:${active?.role??''}`"
+            :org-id="activeOrg"
+            :role="active?.role??''"
+            :valid-to-secs="activeValidToSecs"
+            :permissions-version="activePermissionsVersion"
+            :clock="props.clock"
+            :server-offset-ms="serverOffsetMs"
+            @open-document="onTrialBalanceOpenDocument"
+            @access-revoked="onTrialBalanceAccessRevoked"
+            @open-help="toggleHelp"
+          />
+        </div>
         <AfBudgetRequestReviewPanel
           v-else-if="page && budgetReviewActive"
           :controller="budgetReviewController"
@@ -10059,6 +10156,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-reload="()=>void loadOrgSandboxes({resetOpened:false})"
           :on-close-opened="closeOrgSandbox"
           :on-open-help="()=>{helpOpen=true;}"
+        />
+        <OrgAdminSettingsPanel
+          v-else-if="page && active?.role==='org_admin' && section==='org_settings'"
+          :key="`${activeOrg}:${active?.role??''}`"
+          :org-id="activeOrg"
+          :org-title="activeOrgTitle"
+          :role="active?.role??''"
+          :valid-to-secs="activeValidToSecs"
+          :permissions-version="activePermissionsVersion"
+          :clock="props.clock"
+          :server-offset-ms="serverOffsetMs"
+          :loader="props.orgProfileLoader"
+          @access-revoked="onTrialBalanceAccessRevoked"
+          @open-help="toggleHelp"
+        />
+        <InstanceAdminRolesPanel
+          v-else-if="page && active?.role==='instance_admin' && section==='roles'"
+          :key="`${activeInstallationId}:${active?.role??''}`"
+          :installation-id="activeInstallationId"
+          :role="active?.role??''"
+          :valid-to-secs="activeValidToSecs"
+          :permissions-version="activePermissionsVersion"
+          :clock="props.clock"
+          :server-offset-ms="serverOffsetMs"
+          @access-revoked="onTrialBalanceAccessRevoked"
+          @open-help="toggleHelp"
         />
         <InstanceAdminPluginsPanel
           v-else-if="page && active?.role==='instance_admin' && section==='plugins'"
@@ -10310,6 +10433,46 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             :show-publish-button="false"
           />
         </template>
+        <AuditorPrimaryDocsPanel
+          v-else-if="page && auditorDocsActive"
+          :key="`${activeOrg}:${active?.role??''}`"
+          :org-id="activeOrg"
+          :role="active?.role??''"
+          :initial-doc-id="auditorInitialDocId"
+          :valid-to-secs="activeValidToSecs"
+          :permissions-version="activePermissionsVersion"
+          :clock="props.clock"
+          :server-offset-ms="serverOffsetMs"
+          @access-revoked="onTrialBalanceAccessRevoked"
+          @return-to-osv="navigate('trial_balance')"
+          @open-help="toggleHelp"
+        />
+        <AuditorTaxRegistersPanel
+          v-else-if="page && auditorTaxRegistersActive"
+          :key="`${activeOrg}:${active?.role??''}`"
+          :org-id="activeOrg"
+          :role="active?.role??''"
+          :valid-to-secs="activeValidToSecs"
+          :permissions-version="activePermissionsVersion"
+          :clock="props.clock"
+          :server-offset-ms="serverOffsetMs"
+          @open-document="onAuditorOpenDocument"
+          @access-revoked="onTrialBalanceAccessRevoked"
+          @open-help="toggleHelp"
+        />
+        <AuditorAuditTrailPanel
+          v-else-if="page && auditorAuditTrailActive"
+          :key="`${activeOrg}:${active?.role??''}`"
+          :org-id="activeOrg"
+          :role="active?.role??''"
+          :valid-to-secs="activeValidToSecs"
+          :permissions-version="activePermissionsVersion"
+          :clock="props.clock"
+          :server-offset-ms="serverOffsetMs"
+          :loader="props.auditorAuditTrailLoader"
+          @access-revoked="onTrialBalanceAccessRevoked"
+          @open-help="toggleHelp"
+        />
         <AfOcrMatchPanel
           v-else-if="page && ocrMatchActive"
           :controller="ocrMatchCtrl"
