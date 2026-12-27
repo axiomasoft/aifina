@@ -117,6 +117,12 @@ pub async fn verify_and_build_partner_commit_guard(
                 pctx.lane_role,
             )
             .map_err(|e| e.to_problem_details())?;
+        } else {
+            return Err(ProblemDetails::from_code(
+                "aifina.infra.upstream_unavailable",
+                "fail-closed: Control Plane unavailable to verify partner engagement epoch before command dispatch",
+            )
+            .with_status(503));
         }
     }
 
@@ -307,4 +313,59 @@ pub async fn revalidate_background_step_live_cp(
         live_staff_epoch,
         live_placement_epoch,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::partner_runtime::with_active_partner_ctx;
+    use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantId};
+
+    #[tokio::test]
+    async fn active_partner_context_fails_closed_when_control_plane_missing() {
+        let authz = AuthzRuntime::default();
+        let ctx = TenantCtx {
+            tenant_id: TenantId::parse("ten_01J00000000000000000000010").unwrap(),
+            org_id: OrgId::parse("org_01J00000000000000000000010").unwrap(),
+            actor_id: ActorId::parse("usr_01J00000000000000000000033").unwrap(),
+            actor_kind: ActorKind::Human,
+            session_id: SessionId::parse("ses_01J00000000000000000000033").unwrap(),
+            active_role_id: "builtin.chief_accountant".to_owned(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            correlation_id: CommandReceiptId::generate(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: false,
+            operational_unit_id: None,
+            scope_attrs: Default::default(),
+        };
+        let pctx = ActivePartnerContext {
+            partner_firm_id: "prt_01J00000000000000000000030".to_owned(),
+            staff_id: Some("pst_01J00000000000000000000032".to_owned()),
+            staff_identity_id: "usr_01J00000000000000000000033".to_owned(),
+            org_id: "org_01J00000000000000000000010".to_owned(),
+            staff_epoch: 1,
+            assignment_epoch: 1,
+            engagement_epoch: 4,
+            lane_role: None,
+            assertion_expires_at_secs: Some(1_900_000_000),
+        };
+        let Err(err) = with_active_partner_ctx(
+            Some(pctx),
+            verify_and_build_partner_commit_guard(
+                &authz,
+                None,
+                &ctx,
+                "ledger.entry.post",
+                None,
+                Arc::new(|| 1_796_600_000),
+            ),
+        )
+        .await
+        else {
+            panic!("partner command without CP must fail closed");
+        };
+        assert_eq!(err.status, 503);
+        assert_eq!(err.code, "aifina.infra.upstream_unavailable");
+    }
 }

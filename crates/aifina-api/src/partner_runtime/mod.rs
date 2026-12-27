@@ -240,6 +240,7 @@ pub async fn spawn_pg_partner_invalidation_listener(
                     match notif {
                         Ok(n) => {
                             if signal_delivery_paused.load(Ordering::Acquire) {
+                                cache.set_subscription_healthy(false);
                                 continue;
                             }
                             apply_invalidation_payload(n.payload(), &cache, &ws_hub);
@@ -271,20 +272,26 @@ pub async fn spawn_pg_partner_invalidation_listener(
     Ok(())
 }
 
-fn apply_invalidation_payload(raw: &str, cache: &PartnerStaffEpochCache, ws_hub: &WsIntentHub) {
+pub(crate) fn apply_invalidation_payload(
+    raw: &str,
+    cache: &PartnerStaffEpochCache,
+    ws_hub: &WsIntentHub,
+) {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        cache.set_subscription_healthy(false);
+        ws_hub.notify_partner_invalidation();
         return;
     };
     let now_ms = jiff::Timestamp::now().as_millisecond();
     match val.get("kind").and_then(Value::as_str) {
         Some("staff_revoke") => {
-            let Some(firm_id) = val.get("partnerFirmId").and_then(Value::as_str) else {
-                return;
-            };
-            let Some(staff_id) = val.get("staffId").and_then(Value::as_str) else {
-                return;
-            };
-            let Some(ident_id) = val.get("staffIdentityId").and_then(Value::as_str) else {
+            let (Some(firm_id), Some(staff_id), Some(ident_id)) = (
+                val.get("partnerFirmId").and_then(Value::as_str),
+                val.get("staffId").and_then(Value::as_str),
+                val.get("staffIdentityId").and_then(Value::as_str),
+            ) else {
+                cache.set_subscription_healthy(false);
+                ws_hub.notify_partner_invalidation();
                 return;
             };
             let new_se = val
@@ -323,6 +330,9 @@ fn apply_invalidation_payload(raw: &str, cache: &PartnerStaffEpochCache, ws_hub:
             ) {
                 cache.apply_firm_epoch_bump(firm_id, new_se, now_ms);
                 ws_hub.notify_partner_invalidation();
+            } else {
+                cache.set_subscription_healthy(false);
+                ws_hub.notify_partner_invalidation();
             }
         }
         Some("handover") => {
@@ -333,8 +343,58 @@ fn apply_invalidation_payload(raw: &str, cache: &PartnerStaffEpochCache, ws_hub:
             ) {
                 cache.apply_handover(firm_id, org_id, new_ep, now_ms);
                 ws_hub.notify_partner_invalidation();
+            } else {
+                cache.set_subscription_healthy(false);
+                ws_hub.notify_partner_invalidation();
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_invalidation_payload_degrades_subscription_health_and_notifies_ws() {
+        let cache = PartnerStaffEpochCache::new(500);
+        let hub = WsIntentHub::new(16, CancellationToken::new());
+        let mut rx = hub.subscribe_epoch_rev();
+
+        cache.set_subscription_healthy(true);
+        apply_invalidation_payload("not-json", &cache, &hub);
+        assert!(!cache.is_subscription_healthy());
+        assert!(rx.has_changed().unwrap_or(false));
+        let _ = rx.borrow_and_update();
+
+        cache.set_subscription_healthy(true);
+        apply_invalidation_payload(
+            r#"{"kind":"handover","partnerFirmId":"prt_1"}"#,
+            &cache,
+            &hub,
+        );
+        assert!(!cache.is_subscription_healthy());
+        assert!(rx.has_changed().unwrap_or(false));
+        let _ = rx.borrow_and_update();
+
+        cache.set_subscription_healthy(true);
+        apply_invalidation_payload(
+            r#"{"kind":"staff_revoke","partnerFirmId":"prt_1"}"#,
+            &cache,
+            &hub,
+        );
+        assert!(!cache.is_subscription_healthy());
+        assert!(rx.has_changed().unwrap_or(false));
+        let _ = rx.borrow_and_update();
+
+        cache.set_subscription_healthy(true);
+        apply_invalidation_payload(
+            r#"{"kind":"firm_epoch","partnerFirmId":"prt_1"}"#,
+            &cache,
+            &hub,
+        );
+        assert!(!cache.is_subscription_healthy());
+        assert!(rx.has_changed().unwrap_or(false));
     }
 }

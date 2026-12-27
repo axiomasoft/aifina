@@ -120,7 +120,7 @@ pub use partners::{
     ActiveCpDelegation, ActivePartnerEngagement, HandoverInitiationOutcome, HandoverIntentBinding,
     HandoverOutboxStep, LiveActorPartnerStatus, PgHandoverTarifflerSnapshotProvider,
     PgPartnerBrandRepository, PgPartnerEpochRepository, PgPartnerHandoverRepository,
-    PgPartnerRadarRepository, acquire_cp_partner_shared_lock,
+    PgPartnerRadarRepository, PodRevokeOutcome, acquire_cp_partner_shared_lock,
     verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx,
     with_handover_binding,
 };

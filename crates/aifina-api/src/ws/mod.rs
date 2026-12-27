@@ -330,6 +330,11 @@ impl WsIntentHub {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn subscribe_epoch_rev(&self) -> watch::Receiver<u64> {
+        self.epoch_rev_tx.subscribe()
+    }
+
     /// Returns the hub's authoritative recorded `staff_epoch` for `actor_id` (defaults to `1`).
     #[must_use]
     pub fn recorded_staff_epoch(&self, actor_id: &ActorId) -> u64 {

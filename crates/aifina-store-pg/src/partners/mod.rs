@@ -13,7 +13,8 @@ pub use epochs::{
 };
 pub use handover::{
     ActivePartnerEngagement, HandoverInitiationOutcome, HandoverIntentBinding, HandoverOutboxStep,
-    PgHandoverTarifflerSnapshotProvider, PgPartnerHandoverRepository, with_handover_binding,
+    PgHandoverTarifflerSnapshotProvider, PgPartnerHandoverRepository, PodRevokeOutcome,
+    with_handover_binding,
 };
 pub use radar::PgPartnerRadarRepository;
 pub use tx2::{verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx};

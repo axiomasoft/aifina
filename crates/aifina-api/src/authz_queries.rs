@@ -147,6 +147,15 @@ impl SemanticQuery for AuthzSemanticQuery {
                     )
                     .map_err(|e| e.to_problem_details())?;
                 }
+            } else if current_active_partner_ctx()
+                .or_else(|| self.authz.lookup_partner_session(ctx.session_id.as_str()))
+                .is_some()
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.infra.upstream_unavailable",
+                    "fail-closed: Control Plane unavailable to verify partner engagement epoch for query",
+                )
+                .with_status(503));
             }
 
             if let Some(ability) =

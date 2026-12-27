@@ -53,6 +53,92 @@ pub struct HandoverOutboxStep {
     pub new_engagement_epoch: i64,
 }
 
+/// Counts recorded when committing a pod `POD_REVOKE` cutover transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodRevokeOutcome {
+    /// Resolved pod tenant identifier (`ten_...`).
+    pub tenant_id: String,
+    /// Number of stale `agt_autonomy_grants` transitioned from `ACTIVE` to `REVOKED`.
+    pub revoked_grants: u64,
+    /// Number of stale `partner_confirmation_tokens` transitioned from `PREPARED` to `INVALIDATED`.
+    pub invalidated_tokens: u64,
+    /// `true` when the `POD_REVOKE` step log row was inserted on this attempt (`false` on replay).
+    pub step_logged: bool,
+}
+
+/// Resolves a pod `tenant_id` (`ten_...`) from an authoritative Control Plane `tenant_account_id`
+/// without falling back to hardcoded identifiers.
+pub(crate) fn resolve_pod_tenant_id(
+    cp_tenant_account_id: Option<&str>,
+    expected_tenant_account_id: &str,
+    org_id: &str,
+) -> Result<String, PartnerError> {
+    let raw_tid = cp_tenant_account_id.ok_or_else(|| {
+        PartnerError::StaleEngagementConflict(format!(
+            "no Control Plane placement tenant_account_id found for org `{org_id}`"
+        ))
+    })?;
+    if raw_tid != expected_tenant_account_id {
+        return Err(PartnerError::StaleEngagementConflict(format!(
+            "handover tenant_account_id `{expected_tenant_account_id}` does not match CP placement `{raw_tid}` for org `{org_id}`"
+        )));
+    }
+    if raw_tid.starts_with("ten_") {
+        Ok(raw_tid.to_owned())
+    } else if let Some(rest) = raw_tid.strip_prefix("acc_") {
+        Ok(format!("ten_{rest}"))
+    } else {
+        Err(PartnerError::Backend(format!(
+            "unsupported tenant_account_id prefix for org `{org_id}`: `{raw_tid}`"
+        )))
+    }
+}
+
+/// Checks whether a committed Control Plane handover row matches the requested target binding.
+pub(crate) fn handover_target_matches(
+    actual: &DurableHandoverRecord,
+    expected: &DurableHandoverRecord,
+) -> Result<(), PartnerError> {
+    if expected.new_engagement_epoch <= expected.old_engagement_epoch {
+        return Err(PartnerError::StaleEngagementConflict(format!(
+            "handover `{}` invalid epoch transition {} -> {}",
+            expected.handover_id, expected.old_engagement_epoch, expected.new_engagement_epoch
+        )));
+    }
+    let mismatches = [
+        ("org_id", actual.org_id != expected.org_id),
+        (
+            "tenant_account_id",
+            actual.tenant_account_id != expected.tenant_account_id,
+        ),
+        (
+            "partner_firm_id",
+            actual.partner_firm_id != expected.partner_firm_id,
+        ),
+        (
+            "revoked_grant_id",
+            actual.revoked_grant_id != expected.revoked_grant_id,
+        ),
+        (
+            "old_engagement_epoch",
+            actual.old_engagement_epoch != expected.old_engagement_epoch,
+        ),
+        (
+            "new_engagement_epoch",
+            actual.new_engagement_epoch != expected.new_engagement_epoch,
+        ),
+    ];
+    for (field, differed) in mismatches {
+        if differed {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "handover `{}` target mismatch on `{field}`",
+                expected.handover_id
+            )));
+        }
+    }
+    Ok(())
+}
+
 tokio::task_local! {
     static HANDOVER_INTENT_BINDING: HandoverIntentBinding;
 }
@@ -283,6 +369,233 @@ impl PgPartnerHandoverRepository {
             })
             .collect())
     }
+
+    async fn verify_cp_handover_target(
+        &self,
+        record: &DurableHandoverRecord,
+    ) -> Result<(), PartnerError> {
+        let row = sqlx::query(
+            "SELECT handover_id, org_id, tenant_account_id, partner_firm_id, revoked_grant_id,
+                    old_engagement_epoch, new_engagement_epoch, mchd_revoke_task_id,
+                    mchd_task_status, pod_revoked, kek_rewrapped, direct_axlic_id, status
+             FROM aifina_cp.cp_partner_handover
+             WHERE handover_id = $1",
+        )
+        .bind(&record.handover_id)
+        .fetch_optional(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("verify_cp_handover_target failed: {e}")))?;
+
+        let Some(r) = row else {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "handover `{}` not found in Control Plane",
+                record.handover_id
+            )));
+        };
+
+        let actual = DurableHandoverRecord {
+            handover_id: r.get("handover_id"),
+            org_id: r.get("org_id"),
+            tenant_account_id: r.get("tenant_account_id"),
+            partner_firm_id: r.get("partner_firm_id"),
+            revoked_grant_id: r.get("revoked_grant_id"),
+            old_engagement_epoch: r.get("old_engagement_epoch"),
+            new_engagement_epoch: r.get("new_engagement_epoch"),
+            mchd_revoke_task_id: r.get("mchd_revoke_task_id"),
+            mchd_task_status: r.get("mchd_task_status"),
+            pod_revoked: r.get("pod_revoked"),
+            kek_rewrapped: r.get("kek_rewrapped"),
+            direct_axlic_id: r.get("direct_axlic_id"),
+            status: r.get("status"),
+        };
+        handover_target_matches(&actual, record)?;
+
+        let outbox_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                 FROM aifina_cp.cp_partner_handover_outbox
+                 WHERE handover_id = $1
+                   AND new_engagement_epoch = $2
+                   AND step_name = 'POD_REVOKE'
+             )",
+        )
+        .bind(&record.handover_id)
+        .bind(record.new_engagement_epoch)
+        .fetch_one(&self.cp_pool)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("verify POD_REVOKE outbox failed: {e}")))?;
+        if !outbox_exists {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "handover `{}` epoch {} missing POD_REVOKE outbox task",
+                record.handover_id, record.new_engagement_epoch
+            )));
+        }
+        Ok(())
+    }
+
+    /// Executes and commits ONLY the Data Plane pod TX2 `POD_REVOKE` step after verifying the
+    /// authoritative Control Plane handover binding. Safe to replay when CP acknowledgement is
+    /// lost after pod commit: `(handover_id, new_engagement_epoch, 'POD_REVOKE')` is idempotent.
+    pub async fn execute_pod_revoke_step(
+        &self,
+        record: &DurableHandoverRecord,
+    ) -> Result<PodRevokeOutcome, PartnerError> {
+        self.verify_cp_handover_target(record).await?;
+
+        let route = self
+            .placement_router
+            .resolve(&record.org_id)
+            .await
+            .map_err(|e| PartnerError::Backend(format!("resolve route failed: {e}")))?;
+        let rw_pool = self
+            .placement_router
+            .rw_pool_for_pod(&route.pod_id)
+            .ok_or_else(|| {
+                PartnerError::Backend(format!("no rw pool for pod `{}`", route.pod_id))
+            })?;
+
+        let cp_tid = self
+            .placement_router
+            .lookup_tenant_id_for_org(&record.org_id)
+            .await
+            .map_err(|e| PartnerError::Backend(format!("lookup tenant_id failed: {e}")))?;
+        let tenant_id =
+            resolve_pod_tenant_id(cp_tid.as_deref(), &record.tenant_account_id, &record.org_id)?;
+
+        let pctx = TenantPrologueCtx {
+            tenant_id: tenant_id.clone(),
+            org_id: record.org_id.clone(),
+            actor_id: "sys:handover".to_owned(),
+            active_persona: "OWNER".to_owned(),
+            visible_direction_ids: "*".to_owned(),
+            read_sensitive: false,
+            sandbox: false,
+            placement_epoch: route.placement_epoch,
+        };
+
+        let mut ttx = begin_write_tx(&rw_pool, &pctx)
+            .await
+            .map_err(|e| PartnerError::Backend(format!("begin_write_tx failed: {e}")))?;
+
+        let grants_res = sqlx::query(
+            "UPDATE public.agt_autonomy_grants
+             SET status = 'REVOKED', revoked_at = now()
+             WHERE org_id = $1
+               AND issuer_engagement_id = $2
+               AND engagement_epoch < $3
+               AND status = 'ACTIVE'",
+        )
+        .bind(&record.org_id)
+        .bind(&record.revoked_grant_id)
+        .bind(record.new_engagement_epoch)
+        .execute(ttx.conn())
+        .await
+        .map_err(|e| PartnerError::Backend(format!("revoke agt_autonomy_grants failed: {e}")))?;
+
+        let tokens_res = sqlx::query(
+            "UPDATE public.partner_confirmation_tokens
+             SET status = 'INVALIDATED', invalidated_at = now()
+             WHERE org_id = $1
+               AND engagement_epoch < $2
+               AND status = 'PREPARED'",
+        )
+        .bind(&record.org_id)
+        .bind(record.new_engagement_epoch)
+        .execute(ttx.conn())
+        .await
+        .map_err(|e| {
+            PartnerError::Backend(format!("invalidate confirmation tokens failed: {e}"))
+        })?;
+
+        let step_res = sqlx::query(
+            "INSERT INTO public.partner_handover_step_log
+             (handover_id, tenant_id, org_id, engagement_epoch, step_name, result_jcs)
+             VALUES ($1, $2, $3, $4, 'POD_REVOKE', '{\"ok\":true}')
+             ON CONFLICT (handover_id, engagement_epoch, step_name) DO NOTHING",
+        )
+        .bind(&record.handover_id)
+        .bind(&tenant_id)
+        .bind(&record.org_id)
+        .bind(record.new_engagement_epoch)
+        .execute(ttx.conn())
+        .await
+        .map_err(|e| PartnerError::Backend(format!("insert handover step log failed: {e}")))?;
+
+        ttx.commit()
+            .await
+            .map_err(|e| PartnerError::Backend(format!("pod TX2 commit failed: {e}")))?;
+
+        Ok(PodRevokeOutcome {
+            tenant_id,
+            revoked_grants: grants_res.rows_affected(),
+            invalidated_tokens: tokens_res.rows_affected(),
+            step_logged: step_res.rows_affected() == 1,
+        })
+    }
+
+    /// Atomically marks `POD_REVOKE` completed in both `cp_partner_handover` and
+    /// `cp_partner_handover_outbox` for the exact `(handover_id, org_id, revoked_grant_id, epoch)`.
+    pub async fn mark_cp_pod_revoked(
+        &self,
+        record: &DurableHandoverRecord,
+    ) -> Result<(), PartnerError> {
+        let mut tx =
+            self.cp_pool.begin().await.map_err(|e| {
+                PartnerError::Backend(format!("begin CP pod_revoked tx failed: {e}"))
+            })?;
+
+        let h_res = sqlx::query(
+            "UPDATE aifina_cp.cp_partner_handover
+             SET pod_revoked = TRUE
+             WHERE handover_id = $1
+               AND org_id = $2
+               AND tenant_account_id = $3
+               AND partner_firm_id = $4
+               AND revoked_grant_id = $5
+               AND old_engagement_epoch = $6
+               AND new_engagement_epoch = $7",
+        )
+        .bind(&record.handover_id)
+        .bind(&record.org_id)
+        .bind(&record.tenant_account_id)
+        .bind(&record.partner_firm_id)
+        .bind(&record.revoked_grant_id)
+        .bind(record.old_engagement_epoch)
+        .bind(record.new_engagement_epoch)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PartnerError::Backend(format!("mark pod_revoked failed: {e}")))?;
+        if h_res.rows_affected() != 1 {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "handover `{}` target mismatch while marking pod_revoked",
+                record.handover_id
+            )));
+        }
+
+        let o_res = sqlx::query(
+            "UPDATE aifina_cp.cp_partner_handover_outbox
+             SET status = 'COMPLETED', result_jcs = '{\"ok\":true}', completed_at = COALESCE(completed_at, now())
+             WHERE handover_id = $1 AND new_engagement_epoch = $2 AND step_name = 'POD_REVOKE'",
+        )
+        .bind(&record.handover_id)
+        .bind(record.new_engagement_epoch)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            PartnerError::Backend(format!("update handover outbox POD_REVOKE failed: {e}"))
+        })?;
+        if o_res.rows_affected() != 1 {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "handover `{}` epoch {} missing POD_REVOKE outbox task while marking completed",
+                record.handover_id, record.new_engagement_epoch
+            )));
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| PartnerError::Backend(format!("commit CP pod_revoked tx failed: {e}")))?;
+        Ok(())
+    }
 }
 
 impl PartnerHandoverRepository for PgPartnerHandoverRepository {
@@ -305,119 +618,8 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
         record: &'a DurableHandoverRecord,
     ) -> BoxFuture<'a, Result<(), PartnerError>> {
         Box::pin(async move {
-            let route = self
-                .placement_router
-                .resolve(&record.org_id)
-                .await
-                .map_err(|e| PartnerError::Backend(format!("resolve route failed: {e}")))?;
-            let rw_pool = self
-                .placement_router
-                .rw_pool_for_pod(&route.pod_id)
-                .ok_or_else(|| {
-                    PartnerError::Backend(format!("no rw pool for pod `{}`", route.pod_id))
-                })?;
-
-            let raw_tid = self
-                .placement_router
-                .lookup_tenant_id_for_org(&record.org_id)
-                .await
-                .map_err(|e| PartnerError::Backend(format!("lookup tenant_id failed: {e}")))?
-                .unwrap_or_else(|| record.tenant_account_id.clone());
-            let tenant_id = if raw_tid.starts_with("ten_") {
-                raw_tid
-            } else if let Some(rest) = raw_tid.strip_prefix("acc_") {
-                format!("ten_{rest}")
-            } else {
-                "ten_01J9Z8K4M2N6P8Q0R2S4T6V8W0".to_owned()
-            };
-
-            let pctx = TenantPrologueCtx {
-                tenant_id: tenant_id.clone(),
-                org_id: record.org_id.clone(),
-                actor_id: "sys:handover".to_owned(),
-                active_persona: "OWNER".to_owned(),
-                visible_direction_ids: "*".to_owned(),
-                read_sensitive: false,
-                sandbox: false,
-                placement_epoch: route.placement_epoch,
-            };
-
-            let mut ttx = begin_write_tx(&rw_pool, &pctx)
-                .await
-                .map_err(|e| PartnerError::Backend(format!("begin_write_tx failed: {e}")))?;
-
-            sqlx::query(
-                "UPDATE public.agt_autonomy_grants
-                 SET status = 'REVOKED', revoked_at = now()
-                 WHERE org_id = $1
-                   AND issuer_engagement_id = $2
-                   AND engagement_epoch < $3
-                   AND status = 'ACTIVE'",
-            )
-            .bind(&record.org_id)
-            .bind(&record.revoked_grant_id)
-            .bind(record.new_engagement_epoch)
-            .execute(ttx.conn())
-            .await
-            .map_err(|e| {
-                PartnerError::Backend(format!("revoke agt_autonomy_grants failed: {e}"))
-            })?;
-
-            sqlx::query(
-                "UPDATE public.partner_confirmation_tokens
-                 SET status = 'INVALIDATED', invalidated_at = now()
-                 WHERE org_id = $1
-                   AND engagement_epoch < $2
-                   AND status = 'PREPARED'",
-            )
-            .bind(&record.org_id)
-            .bind(record.new_engagement_epoch)
-            .execute(ttx.conn())
-            .await
-            .map_err(|e| {
-                PartnerError::Backend(format!("invalidate confirmation tokens failed: {e}"))
-            })?;
-
-            sqlx::query(
-                "INSERT INTO public.partner_handover_step_log
-                 (handover_id, tenant_id, org_id, engagement_epoch, step_name, result_jcs)
-                 VALUES ($1, $2, $3, $4, 'POD_REVOKE', '{\"ok\":true}')
-                 ON CONFLICT (handover_id, engagement_epoch, step_name) DO NOTHING",
-            )
-            .bind(&record.handover_id)
-            .bind(&tenant_id)
-            .bind(&record.org_id)
-            .bind(record.new_engagement_epoch)
-            .execute(ttx.conn())
-            .await
-            .map_err(|e| PartnerError::Backend(format!("insert handover step log failed: {e}")))?;
-
-            ttx.commit()
-                .await
-                .map_err(|e| PartnerError::Backend(format!("pod TX2 commit failed: {e}")))?;
-
-            sqlx::query(
-                "UPDATE aifina_cp.cp_partner_handover
-                 SET pod_revoked = TRUE
-                 WHERE handover_id = $1",
-            )
-            .bind(&record.handover_id)
-            .execute(&self.cp_pool)
-            .await
-            .map_err(|e| PartnerError::Backend(format!("mark pod_revoked failed: {e}")))?;
-
-            sqlx::query(
-                "UPDATE aifina_cp.cp_partner_handover_outbox
-                 SET status = 'COMPLETED', result_jcs = '{\"ok\":true}', completed_at = COALESCE(completed_at, now())
-                 WHERE handover_id = $1 AND new_engagement_epoch = $2 AND step_name = 'POD_REVOKE'",
-            )
-            .bind(&record.handover_id)
-            .bind(record.new_engagement_epoch)
-            .execute(&self.cp_pool)
-            .await
-            .map_err(|e| PartnerError::Backend(format!("update handover outbox POD_REVOKE failed: {e}")))?;
-
-            Ok(())
+            self.execute_pod_revoke_step(record).await?;
+            self.mark_cp_pod_revoked(record).await
         })
     }
 
