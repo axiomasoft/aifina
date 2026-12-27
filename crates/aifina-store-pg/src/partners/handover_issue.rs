@@ -13,6 +13,8 @@ use super::handover::PgPartnerHandoverRepository;
 pub const GRACE_BASIS_GRANTED: &str = "GRANTED";
 /// Grace basis status when subscription was disabled before handover (E60 / Z102).
 pub const GRACE_BASIS_SUSPENDED_NO_BASIS: &str = "SUSPENDED_NO_BASIS";
+/// Grace basis status when term verification hold is required before issuing direct access.
+pub const GRACE_BASIS_HOLD_VERIFY_TERM: &str = "HOLD_VERIFY_TERM";
 
 /// Persisted handover grace-boundary and direct-license evidence read from PostgreSQL.
 ///
@@ -168,6 +170,12 @@ pub(crate) fn classify_direct_axlic_commit(
     let last_step = compute_last_confirmed_step(state);
 
     if state.grace_basis_status != GRACE_BASIS_GRANTED {
+        if state.grace_basis_status == GRACE_BASIS_HOLD_VERIFY_TERM {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "Проверить срок: handover `{}` is held for term verification ({}); last_confirmed_step={last_step}",
+                state.handover_id, state.grace_basis_status
+            )));
+        }
         return Err(PartnerError::HandoverRejected(format!(
             "subscription disabled before handover ({}): refusing to open GRACE_FULL write access without agreed basis; archive access (Z94) remains separate; handover_id={}; last_confirmed_step={last_step}",
             state.grace_basis_status, state.handover_id
@@ -216,6 +224,55 @@ pub(crate) fn classify_direct_axlic_commit(
             state.handover_id
         ))),
     }
+}
+
+/// Validates single-worker lease ownership for [`DirectAxlicCommitAction::CommitFresh`].
+pub(crate) fn check_worker_lease_for_fresh_commit(
+    handover_id: &str,
+    worker_id: Option<&str>,
+    claimed_by: Option<&str>,
+    last_step: &str,
+) -> Result<(), PartnerError> {
+    match (worker_id, claimed_by) {
+        (Some(w), Some(holder)) if w == holder => Ok(()),
+        (Some(w), Some(holder)) => Err(PartnerError::StaleEngagementConflict(format!(
+            "DIRECT_AXLIC_ISSUE for handover `{handover_id}` is leased to worker `{holder}`, not `{w}`; last_confirmed_step={last_step}"
+        ))),
+        (None, Some(holder)) => Err(PartnerError::StaleEngagementConflict(format!(
+            "DIRECT_AXLIC_ISSUE for handover `{handover_id}` has active lease held by worker `{holder}`; refusing unleased commit; last_confirmed_step={last_step}"
+        ))),
+        (Some(w), None) => Err(PartnerError::StaleEngagementConflict(format!(
+            "DIRECT_AXLIC_ISSUE for handover `{handover_id}` has no active lease; refusing commit by unclaimed worker `{w}`; last_confirmed_step={last_step}"
+        ))),
+        (None, None) => Ok(()),
+    }
+}
+
+/// Pure validation for the recovery path (`reconcile_direct_axlic_step`):
+/// verifies `account_id` ownership and forbids fresh writes (`CommitFresh`),
+/// permitting ONLY `RecoverMissingOutboxMark` or `NoOpAlreadyConfirmed`.
+pub(crate) fn validate_reconcile_direct_axlic(
+    state: &DirectAxlicPersistedState,
+    expected_tenant_account_id: &str,
+    verified_account_id: &str,
+    incoming_id: &str,
+    incoming_jcs: &str,
+) -> Result<DirectAxlicCommitAction, PartnerError> {
+    let last_step = compute_last_confirmed_step(state);
+    if verified_account_id != expected_tenant_account_id {
+        return Err(PartnerError::StaleEngagementConflict(format!(
+            "Проверить срок: direct_axlic account_id `{verified_account_id}` != handover tenant_account_id `{expected_tenant_account_id}` for handover `{}`; last_confirmed_step={last_step}",
+            state.handover_id
+        )));
+    }
+    let action = classify_direct_axlic_commit(state, incoming_id, incoming_jcs)?;
+    if action == DirectAxlicCommitAction::CommitFresh {
+        return Err(PartnerError::StaleEngagementConflict(format!(
+            "Проверить срок: reconcile_direct_axlic_step requires an already-persisted direct_axlic document for handover `{}`, refusing fresh commit; last_confirmed_step={last_step}",
+            state.handover_id
+        )));
+    }
+    Ok(action)
 }
 
 impl PgPartnerHandoverRepository {
@@ -367,6 +424,12 @@ impl PgPartnerHandoverRepository {
         let last_step = compute_last_confirmed_step(&state);
 
         if state.grace_basis_status != GRACE_BASIS_GRANTED {
+            if state.grace_basis_status == GRACE_BASIS_HOLD_VERIFY_TERM {
+                return Err(PartnerError::StaleEngagementConflict(format!(
+                    "Проверить срок: handover `{}` is held for term verification ({}); last_confirmed_step={last_step}",
+                    state.handover_id, state.grace_basis_status
+                )));
+            }
             return Err(PartnerError::HandoverRejected(format!(
                 "subscription disabled before handover ({}): refusing to open GRACE_FULL write access without agreed basis; archive access (Z94) remains separate; handover_id={}; last_confirmed_step={last_step}",
                 state.grace_basis_status, state.handover_id
@@ -504,6 +567,19 @@ impl PgPartnerHandoverRepository {
         direct_axlic_id: &str,
         signed_envelope_jcs: &str,
     ) -> Result<DirectAxlicCommitOutcome, PartnerError> {
+        if direct_axlic_id.trim().is_empty() || signed_envelope_jcs.trim().is_empty() {
+            return Err(PartnerError::HandoverRejected(
+                "direct_axlic_id and signed_envelope_jcs must be non-empty".to_owned(),
+            ));
+        }
+        if let Some(w) = worker_id
+            && w.trim().is_empty()
+        {
+            return Err(PartnerError::HandoverRejected(
+                "worker_id must be non-empty when provided".to_owned(),
+            ));
+        }
+
         let mut tx = self.cp_pool.begin().await.map_err(|e| {
             PartnerError::Backend(format!("begin commit_direct_axlic_result tx: {e}"))
         })?;
@@ -553,16 +629,17 @@ impl PgPartnerHandoverRepository {
             outbox_result_jcs: r.get("outbox_result_jcs"),
         };
 
-        if let (Some(w), Some(holder)) = (worker_id, claimed_by.as_deref())
-            && holder != w
-        {
-            let last_step = compute_last_confirmed_step(&state);
-            return Err(PartnerError::StaleEngagementConflict(format!(
-                "DIRECT_AXLIC_ISSUE for handover `{handover_id}` is leased to worker `{holder}`, not `{w}`; last_confirmed_step={last_step}"
-            )));
-        }
-
+        let last_step = compute_last_confirmed_step(&state);
         let action = classify_direct_axlic_commit(&state, direct_axlic_id, signed_envelope_jcs)?;
+
+        if action == DirectAxlicCommitAction::CommitFresh {
+            check_worker_lease_for_fresh_commit(
+                handover_id,
+                worker_id,
+                claimed_by.as_deref(),
+                last_step,
+            )?;
+        }
 
         let outcome = match action {
             DirectAxlicCommitAction::NoOpAlreadyConfirmed => {
@@ -676,9 +753,10 @@ impl PgPartnerHandoverRepository {
     }
 
     /// Recovery path ("Проверка возврата"): verifies the persisted `.axlic` envelope
-    /// cryptographically against `trusted_keys` and the persisted Control Plane grace boundary
-    /// (`grace_until_at`), then restores ONLY the missing `DIRECT_AXLIC_ISSUE` completion mark
-    /// without issuing a second license or overwriting the persisted document.
+    /// cryptographically against `trusted_keys`, the handover's `tenant_account_id`, and the
+    /// persisted Control Plane grace boundary (`grace_until_at`), then restores ONLY the missing
+    /// `DIRECT_AXLIC_ISSUE` completion mark without issuing a second license, writing a fresh
+    /// document, or overwriting the persisted document.
     pub async fn reconcile_direct_axlic_step(
         &self,
         handover_id: &str,
@@ -686,6 +764,12 @@ impl PgPartnerHandoverRepository {
         verified_envelope_jcs: &str,
         trusted_keys: &TrustedKeyRing,
     ) -> Result<DirectAxlicCommitOutcome, PartnerError> {
+        if expected_direct_axlic_id.trim().is_empty() || verified_envelope_jcs.trim().is_empty() {
+            return Err(PartnerError::HandoverRejected(
+                "expected_direct_axlic_id and verified_envelope_jcs must be non-empty".to_owned(),
+            ));
+        }
+
         let verified = parse_and_verify_axlic(verified_envelope_jcs, trusted_keys, None).map_err(
             |p| {
                 PartnerError::StaleEngagementConflict(format!(
@@ -702,17 +786,6 @@ impl PgPartnerHandoverRepository {
             )));
         }
 
-        let evidence = self.read_handover_evidence(handover_id).await?;
-        let last_step = evidence
-            .last_confirmed_step
-            .as_deref()
-            .unwrap_or("CP_INITIATED");
-        let basis_grace = evidence.grace_until_secs.ok_or_else(|| {
-            PartnerError::StaleEngagementConflict(format!(
-                "Проверить срок: handover `{handover_id}` has no confirmed grace boundary; last_confirmed_step={last_step}"
-            ))
-        })?;
-
         let doc_expires_iso = verified
             .envelope
             .payload
@@ -721,26 +794,156 @@ impl PgPartnerHandoverRepository {
             .as_deref()
             .ok_or_else(|| {
                 PartnerError::StaleEngagementConflict(format!(
-                    "Проверить срок: direct_axlic `{expected_direct_axlic_id}` missing expires_at; last_confirmed_step={last_step}"
+                    "Проверить срок: direct_axlic `{expected_direct_axlic_id}` missing expires_at for handover `{handover_id}`"
                 ))
             })?;
         let doc_expires_secs = parse_iso_utc_epoch_secs(doc_expires_iso).map_err(|_| {
             PartnerError::StaleEngagementConflict(format!(
-                "Проверить срок: direct_axlic `{expected_direct_axlic_id}` has unparseable expires_at `{doc_expires_iso}`; last_confirmed_step={last_step}"
+                "Проверить срок: direct_axlic `{expected_direct_axlic_id}` has unparseable expires_at `{doc_expires_iso}` for handover `{handover_id}`"
             ))
         })?;
+
+        let mut tx = self.cp_pool.begin().await.map_err(|e| {
+            PartnerError::Backend(format!("begin reconcile_direct_axlic_step tx: {e}"))
+        })?;
+
+        let row = sqlx::query(
+            "SELECT h.handover_id,
+                    h.tenant_account_id,
+                    h.new_engagement_epoch,
+                    h.pod_revoked,
+                    h.kek_rewrapped,
+                    h.status AS handover_status,
+                    h.grace_basis_status,
+                    h.direct_axlic_id,
+                    h.direct_axlic_jcs,
+                    FLOOR(EXTRACT(EPOCH FROM h.grace_until_at))::BIGINT AS handover_grace_secs,
+                    FLOOR(EXTRACT(EPOCH FROM g.handover_grace_until))::BIGINT AS grant_grace_secs,
+                    o.status AS outbox_status,
+                    o.result_jcs AS outbox_result_jcs
+             FROM aifina_cp.cp_partner_handover h
+             JOIN aifina_cp.cp_partner_client_grant g
+               ON g.id = h.revoked_grant_id
+             JOIN aifina_cp.cp_partner_handover_outbox o
+               ON o.handover_id = h.handover_id
+              AND o.new_engagement_epoch = h.new_engagement_epoch
+              AND o.step_name = 'DIRECT_AXLIC_ISSUE'
+             WHERE h.handover_id = $1
+             FOR UPDATE OF h, o",
+        )
+        .bind(handover_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            PartnerError::Backend(format!("lock handover for direct reconcile failed: {e}"))
+        })?;
+
+        let Some(r) = row else {
+            return Err(PartnerError::StaleEngagementConflict(format!(
+                "handover `{handover_id}` or DIRECT_AXLIC_ISSUE outbox task not found"
+            )));
+        };
+
+        let tenant_account_id: String = r.get("tenant_account_id");
+        let new_epoch: i64 = r.get("new_engagement_epoch");
+        let state = DirectAxlicPersistedState {
+            handover_id: r.get("handover_id"),
+            pod_revoked: r.get("pod_revoked"),
+            kek_rewrapped: r.get("kek_rewrapped"),
+            handover_status: r.get("handover_status"),
+            grace_basis_status: r.get("grace_basis_status"),
+            direct_axlic_id: r.get("direct_axlic_id"),
+            direct_axlic_jcs: r.get("direct_axlic_jcs"),
+            outbox_status: r.get("outbox_status"),
+            outbox_result_jcs: r.get("outbox_result_jcs"),
+        };
+        let last_step = compute_last_confirmed_step(&state);
+        let basis_grace = resolve_consistent_grace_secs(
+            &state.handover_id,
+            &state.grace_basis_status,
+            r.get("handover_grace_secs"),
+            r.get("grant_grace_secs"),
+            last_step,
+        )?
+        .ok_or_else(|| {
+            PartnerError::StaleEngagementConflict(format!(
+                "Проверить срок: handover `{handover_id}` has no confirmed grace boundary; last_confirmed_step={last_step}"
+            ))
+        })?;
+
         if doc_expires_secs != basis_grace {
             return Err(PartnerError::StaleEngagementConflict(format!(
                 "Проверить срок: direct_axlic expires_at ({doc_expires_secs}) != persisted grace_until ({basis_grace}) for handover `{handover_id}`; last_confirmed_step={last_step}"
             )));
         }
 
-        self.commit_direct_axlic_result(
-            handover_id,
-            None,
+        let action = validate_reconcile_direct_axlic(
+            &state,
+            &tenant_account_id,
+            &verified.envelope.payload.account_id,
             expected_direct_axlic_id,
             verified_envelope_jcs,
-        )
-        .await
+        )?;
+
+        let outcome = match action {
+            DirectAxlicCommitAction::NoOpAlreadyConfirmed => {
+                DirectAxlicCommitOutcome::AlreadyConfirmed
+            }
+            DirectAxlicCommitAction::RecoverMissingOutboxMark => {
+                let h_res = sqlx::query(
+                    "UPDATE aifina_cp.cp_partner_handover
+                     SET status       = 'COMPLETED',
+                         completed_at = COALESCE(completed_at, now())
+                     WHERE handover_id = $1
+                       AND direct_axlic_id = $2
+                       AND direct_axlic_jcs = $3",
+                )
+                .bind(handover_id)
+                .bind(expected_direct_axlic_id)
+                .bind(verified_envelope_jcs)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| PartnerError::Backend(format!("reconcile handover status: {e}")))?;
+                if h_res.rows_affected() != 1 {
+                    return Err(PartnerError::StaleEngagementConflict(format!(
+                        "handover `{handover_id}` document changed during outbox recovery"
+                    )));
+                }
+
+                let o_res = sqlx::query(
+                    "UPDATE aifina_cp.cp_partner_handover_outbox
+                     SET status               = 'COMPLETED',
+                         result_jcs           = $3,
+                         completed_at         = COALESCE(completed_at, now()),
+                         claimed_by_worker_id = NULL,
+                         lease_expires_at     = NULL
+                     WHERE handover_id = $1
+                       AND new_engagement_epoch = $2
+                       AND step_name = 'DIRECT_AXLIC_ISSUE'",
+                )
+                .bind(handover_id)
+                .bind(new_epoch)
+                .bind(verified_envelope_jcs)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    PartnerError::Backend(format!("reconcile DIRECT_AXLIC_ISSUE outbox: {e}"))
+                })?;
+                if o_res.rows_affected() != 1 {
+                    return Err(PartnerError::StaleEngagementConflict(format!(
+                        "handover `{handover_id}` missing DIRECT_AXLIC_ISSUE outbox during recovery"
+                    )));
+                }
+                DirectAxlicCommitOutcome::RecoveredMissingOutboxMark
+            }
+            DirectAxlicCommitAction::CommitFresh => {
+                unreachable!("validate_reconcile_direct_axlic forbids CommitFresh")
+            }
+        };
+
+        tx.commit().await.map_err(|e| {
+            PartnerError::Backend(format!("commit reconcile_direct_axlic_step tx: {e}"))
+        })?;
+        Ok(outcome)
     }
 }

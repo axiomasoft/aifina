@@ -55,16 +55,22 @@ const ACC_B: &str = "acc_01J00000000000000000000120";
 const ACC_C: &str = "acc_01J00000000000000000000130";
 const ACC_D: &str = "acc_01J00000000000000000000140";
 const ACC_E: &str = "acc_01J00000000000000000000150";
+const ACC_F: &str = "acc_01J00000000000000000000155";
+const ACC_G: &str = "acc_01J00000000000000000000156";
 const ORG_O: &str = "org_01J00000000000000000000110";
 const ORG_B: &str = "org_01J00000000000000000000120";
 const ORG_C: &str = "org_01J00000000000000000000130";
 const ORG_D: &str = "org_01J00000000000000000000140";
 const ORG_E: &str = "org_01J00000000000000000000150";
+const ORG_F: &str = "org_01J00000000000000000000155";
+const ORG_G: &str = "org_01J00000000000000000000156";
 const OWNER_O: &str = "usr_01J00000000000000000000110";
 const OWNER_B: &str = "usr_01J00000000000000000000120";
 const OWNER_C: &str = "usr_01J00000000000000000000130";
 const OWNER_D: &str = "usr_01J00000000000000000000140";
 const OWNER_E: &str = "usr_01J00000000000000000000150";
+const OWNER_F: &str = "usr_01J00000000000000000000155";
+const OWNER_G: &str = "usr_01J00000000000000000000156";
 const FIRM_C: &str = "prt_01J00000000000000000000160";
 const FIRM_C_OWNER: &str = "usr_01J00000000000000000000161";
 const STAFF_C: &str = "pst_01J00000000000000000000162";
@@ -74,11 +80,15 @@ const GRANT_B: &str = "grt_01J00000000000000000000171";
 const GRANT_C: &str = "grt_01J00000000000000000000172";
 const GRANT_D: &str = "grt_01J00000000000000000000173";
 const GRANT_E: &str = "grt_01J00000000000000000000174";
+const GRANT_F: &str = "grt_01J00000000000000000000175";
+const GRANT_G: &str = "grt_01J00000000000000000000176";
 const POOL_O: &str = "pas_01J00000000000000000000180";
 const POOL_B: &str = "pas_01J00000000000000000000181";
 const POOL_C: &str = "pas_01J00000000000000000000182";
 const POOL_D: &str = "pas_01J00000000000000000000183";
 const POOL_E: &str = "pas_01J00000000000000000000184";
+const POOL_F: &str = "pas_01J00000000000000000000185";
+const POOL_G: &str = "pas_01J00000000000000000000186";
 const AGT_O: &str = "agp_01J00000000000000000000190";
 const AGT_B: &str = "agp_01J00000000000000000000191";
 const TOK_O: &str = "pct_01J00000000000000000000200";
@@ -300,6 +310,24 @@ async fn bootstrap_schema_and_fixtures(admin_pool: &PgPool) -> Result<(), String
             GRANT_E,
             POOL_E,
             "Org E Race",
+            "VALID",
+        ),
+        (
+            ACC_F,
+            OWNER_F,
+            ORG_F,
+            GRANT_F,
+            POOL_F,
+            "Org F Legacy Statutory",
+            "LEGACY_STATUTORY_COMPLETION",
+        ),
+        (
+            ACC_G,
+            OWNER_G,
+            ORG_G,
+            GRANT_G,
+            POOL_G,
+            "Org G Reconcile & Lease",
             "VALID",
         ),
     ];
@@ -1107,6 +1135,193 @@ async fn z102_crash_recovery_race_partial_record_and_disabled_subscription_pg19(
         .map_err(|e| e.to_string())?;
     assert_eq!(ev_d_after.direct_axlic_id, None);
     assert_eq!(ev_d_after.outbox_step_status, "PENDING");
+
+    // --- Part E (I42B-B3): LEGACY_STATUTORY_COMPLETION -> SUSPENDED_NO_BASIS (ORG_F) ---
+    let init_f = repo
+        .initiate_cp_handover_bound(
+            &handover_req(ORG_F, OWNER_F, "h_z102_legacy_stat", Z101_START_SECS),
+            &binding_v4(GRANT_F),
+        )
+        .await
+        .map_err(|e| format!("handover on LEGACY_STATUTORY_COMPLETION must still revoke: {e}"))?;
+    let ev_f = repo
+        .read_handover_evidence(&init_f.record.handover_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(ev_f.grace_basis_status, GRACE_BASIS_SUSPENDED_NO_BASIS);
+    assert_eq!(ev_f.grace_until_secs, None);
+    assert_eq!(ev_f.direct_axlic_id, None);
+    assert_eq!(ev_f.outbox_step_status, "PENDING");
+
+    let claim_f_err = repo
+        .claim_direct_axlic_issue_worker(
+            &init_f.record.handover_id,
+            "worker-f",
+            Z101_START_SECS,
+            60,
+        )
+        .await
+        .expect_err("LEGACY_STATUTORY_COMPLETION must not open GRACE_FULL");
+    assert!(matches!(claim_f_err, PartnerError::HandoverRejected(_)));
+
+    let doc_f = PrefixedUlid::generate("lic")
+        .map_err(|e| e.to_string())?
+        .as_str()
+        .to_owned();
+    let jcs_f =
+        issuer.issue_direct_axlic(ACC_F, &doc_f, 4, Z101_START_SECS, Z101_GRACE_UNTIL_SECS)?;
+    let commit_f_err = repo
+        .complete_handover(&init_f.record.handover_id, &doc_f, &jcs_f)
+        .await
+        .expect_err("complete_handover must refuse GRACE_FULL for LEGACY_STATUTORY_COMPLETION");
+    assert!(matches!(commit_f_err, PartnerError::HandoverRejected(_)));
+    let ev_f_after = repo
+        .read_handover_evidence(&init_f.record.handover_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(ev_f_after.direct_axlic_id, None);
+    assert_eq!(ev_f_after.outbox_step_status, "PENDING");
+
+    // --- Part F (I42B-B1 & I42B-B2): reconcile guards + strict single-worker lease (ORG_G) ---
+    let init_g = repo
+        .initiate_cp_handover_bound(
+            &handover_req(ORG_G, OWNER_G, "h_z102_guards", Z101_START_SECS),
+            &binding_v4(GRANT_G),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    // (I42B-B1-A) Foreign account_id (ACC_B) with matching expires_at=1797809600 rejected (409).
+    let doc_foreign = PrefixedUlid::generate("lic")
+        .map_err(|e| e.to_string())?
+        .as_str()
+        .to_owned();
+    let jcs_foreign = issuer.issue_direct_axlic(
+        ACC_B,
+        &doc_foreign,
+        4,
+        Z101_START_SECS,
+        Z101_GRACE_UNTIL_SECS,
+    )?;
+    let foreign_reconcile_err = repo
+        .reconcile_direct_axlic_step(
+            &init_g.record.handover_id,
+            &doc_foreign,
+            &jcs_foreign,
+            &issuer.trusted_keys,
+        )
+        .await
+        .expect_err("reconcile with foreign ACC_B document must fail");
+    assert!(matches!(
+        foreign_reconcile_err,
+        PartnerError::StaleEngagementConflict(_)
+    ));
+
+    // (I42B-B1-B) Reconcile on INITIATED/PENDING handover with direct_axlic_id IS NULL rejected (409).
+    let doc_g1 = PrefixedUlid::generate("lic")
+        .map_err(|e| e.to_string())?
+        .as_str()
+        .to_owned();
+    let jcs_g1 =
+        issuer.issue_direct_axlic(ACC_G, &doc_g1, 4, Z101_START_SECS, Z101_GRACE_UNTIL_SECS)?;
+    let fresh_reconcile_err = repo
+        .reconcile_direct_axlic_step(
+            &init_g.record.handover_id,
+            &doc_g1,
+            &jcs_g1,
+            &issuer.trusted_keys,
+        )
+        .await
+        .expect_err("reconcile must not perform CommitFresh when direct_axlic_id IS NULL");
+    assert!(matches!(
+        fresh_reconcile_err,
+        PartnerError::StaleEngagementConflict(_)
+    ));
+    let ev_g_after_rec = repo
+        .read_handover_evidence(&init_g.record.handover_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(ev_g_after_rec.direct_axlic_id, None);
+    assert_eq!(ev_g_after_rec.outbox_step_status, "PENDING");
+
+    // (I42B-B2-B) Unclaimed worker Some("worker-unclaimed") rejected when claimed_by IS NULL.
+    let unclaimed_err = repo
+        .commit_direct_axlic_result(
+            &init_g.record.handover_id,
+            Some("worker-unclaimed"),
+            &doc_g1,
+            &jcs_g1,
+        )
+        .await
+        .expect_err("unclaimed worker must not commit when no lease is held");
+    assert!(matches!(
+        unclaimed_err,
+        PartnerError::StaleEngagementConflict(_)
+    ));
+
+    // (I42B-B2-A) worker-alpha claims active lease -> complete_handover (worker_id=None) rejected,
+    // lease preserved, and worker-alpha subsequently commits successfully.
+    let claim_g = repo
+        .claim_direct_axlic_issue_worker(
+            &init_g.record.handover_id,
+            "worker-alpha",
+            Z101_START_SECS,
+            60,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert!(matches!(
+        claim_g,
+        DirectAxlicWorkerClaim::Claimed {
+            ref worker_id,
+            ..
+        } if worker_id == "worker-alpha"
+    ));
+
+    let doc_g2 = PrefixedUlid::generate("lic")
+        .map_err(|e| e.to_string())?
+        .as_str()
+        .to_owned();
+    let jcs_g2 =
+        issuer.issue_direct_axlic(ACC_G, &doc_g2, 4, Z101_START_SECS, Z101_GRACE_UNTIL_SECS)?;
+    let bypass_err = repo
+        .complete_handover(&init_g.record.handover_id, &doc_g2, &jcs_g2)
+        .await
+        .expect_err("complete_handover (worker_id=None) must not bypass active worker-alpha lease");
+    assert!(matches!(
+        bypass_err,
+        PartnerError::StaleEngagementConflict(_)
+    ));
+
+    // Confirm lease holder is still worker-alpha and no document was written.
+    let holder_after_bypass: Option<String> = sqlx::query_scalar(
+        "SELECT claimed_by_worker_id
+         FROM aifina_cp.cp_partner_handover_outbox
+         WHERE handover_id = $1 AND step_name = 'DIRECT_AXLIC_ISSUE'",
+    )
+    .bind(&init_g.record.handover_id)
+    .fetch_one(&admin_pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    assert_eq!(holder_after_bypass.as_deref(), Some("worker-alpha"));
+
+    // worker-alpha commits doc_g1 successfully.
+    let committed_g = repo
+        .commit_direct_axlic_result(
+            &init_g.record.handover_id,
+            Some("worker-alpha"),
+            &doc_g1,
+            &jcs_g1,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(committed_g, DirectAxlicCommitOutcome::Committed);
+    let ev_g_final = repo
+        .read_handover_evidence(&init_g.record.handover_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(ev_g_final.direct_axlic_id.as_deref(), Some(doc_g1.as_str()));
+    assert_eq!(ev_g_final.outbox_step_status, "COMPLETED");
 
     Ok(())
 }

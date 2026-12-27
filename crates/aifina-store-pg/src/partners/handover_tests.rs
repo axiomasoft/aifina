@@ -309,7 +309,145 @@ fn cp_handover_ddl_includes_grace_basis_and_single_worker_lease_columns() {
     assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("grace_until_at"));
     assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("grace_basis_status"));
     assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("SUSPENDED_NO_BASIS"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("LEGACY_STATUTORY_COMPLETION"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("INTERVAL '1209600 seconds'"));
     assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("claimed_by_worker_id"));
     assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("lease_expires_at"));
     assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("p_decision_at_secs"));
+}
+
+#[test]
+fn reconcile_validation_enforces_account_id_and_forbids_fresh_commit() {
+    use super::super::handover_issue::{
+        DirectAxlicCommitAction, DirectAxlicPersistedState, GRACE_BASIS_GRANTED,
+        GRACE_BASIS_HOLD_VERIFY_TERM, classify_direct_axlic_commit,
+        validate_reconcile_direct_axlic,
+    };
+
+    let fresh = DirectAxlicPersistedState {
+        handover_id: "hnd_01J00000000000000000000021".to_owned(),
+        pod_revoked: true,
+        kek_rewrapped: true,
+        handover_status: "INITIATED".to_owned(),
+        grace_basis_status: GRACE_BASIS_GRANTED.to_owned(),
+        direct_axlic_id: None,
+        direct_axlic_jcs: None,
+        outbox_status: "PENDING".to_owned(),
+        outbox_result_jcs: "{}".to_owned(),
+    };
+
+    // Reconcile MUST reject fresh writes when direct_axlic_id IS NULL (I42B-B1).
+    let fresh_err = validate_reconcile_direct_axlic(
+        &fresh,
+        "acc_01J00000000000000000000010",
+        "acc_01J00000000000000000000010",
+        "lic_A",
+        "{\"id\":\"A\"}",
+    )
+    .expect_err("reconcile must forbid CommitFresh when no document is persisted");
+    assert!(matches!(
+        fresh_err,
+        PartnerError::StaleEngagementConflict(ref msg)
+            if msg.contains("Проверить срок:") && msg.contains("last_confirmed_step=KEK_REWRAP")
+    ));
+
+    // Reconcile MUST reject foreign account_id even when persisted doc exists (I42B-B1).
+    let partial = DirectAxlicPersistedState {
+        direct_axlic_id: Some("lic_A".to_owned()),
+        direct_axlic_jcs: Some("{\"id\":\"A\"}".to_owned()),
+        ..fresh.clone()
+    };
+    let foreign_err = validate_reconcile_direct_axlic(
+        &partial,
+        "acc_01J00000000000000000000010",
+        "acc_01J00000000000000000000020",
+        "lic_A",
+        "{\"id\":\"A\"}",
+    )
+    .expect_err("reconcile must reject foreign account_id");
+    assert!(matches!(
+        foreign_err,
+        PartnerError::StaleEngagementConflict(ref msg)
+            if msg.contains("Проверить срок:") && msg.contains("last_confirmed_step=KEK_REWRAP")
+    ));
+
+    // Reconcile permits RecoverMissingOutboxMark and NoOpAlreadyConfirmed for matching account.
+    assert_eq!(
+        validate_reconcile_direct_axlic(
+            &partial,
+            "acc_01J00000000000000000000010",
+            "acc_01J00000000000000000000010",
+            "lic_A",
+            "{\"id\":\"A\"}",
+        )
+        .unwrap(),
+        DirectAxlicCommitAction::RecoverMissingOutboxMark
+    );
+    let confirmed = DirectAxlicPersistedState {
+        handover_status: "COMPLETED".to_owned(),
+        outbox_status: "COMPLETED".to_owned(),
+        outbox_result_jcs: "{\"id\":\"A\"}".to_owned(),
+        ..partial
+    };
+    assert_eq!(
+        validate_reconcile_direct_axlic(
+            &confirmed,
+            "acc_01J00000000000000000000010",
+            "acc_01J00000000000000000000010",
+            "lic_A",
+            "{\"id\":\"A\"}",
+        )
+        .unwrap(),
+        DirectAxlicCommitAction::NoOpAlreadyConfirmed
+    );
+
+    // HOLD_VERIFY_TERM returns 409 StaleEngagementConflict ("Проверить срок").
+    let held = DirectAxlicPersistedState {
+        grace_basis_status: GRACE_BASIS_HOLD_VERIFY_TERM.to_owned(),
+        ..fresh
+    };
+    let held_err = classify_direct_axlic_commit(&held, "lic_A", "{\"id\":\"A\"}")
+        .expect_err("HOLD_VERIFY_TERM must be held");
+    assert!(matches!(
+        held_err,
+        PartnerError::StaleEngagementConflict(ref msg) if msg.contains("Проверить срок:")
+    ));
+}
+
+#[test]
+fn fresh_commit_lease_guard_blocks_unleased_and_unclaimed_workers() {
+    use super::super::handover_issue::check_worker_lease_for_fresh_commit;
+
+    // Matching holder succeeds; legacy unleased (None, None) succeeds.
+    assert!(
+        check_worker_lease_for_fresh_commit(
+            "hnd_1",
+            Some("worker-alpha"),
+            Some("worker-alpha"),
+            "KEK_REWRAP",
+        )
+        .is_ok()
+    );
+    assert!(check_worker_lease_for_fresh_commit("hnd_1", None, None, "KEK_REWRAP").is_ok());
+
+    // None cannot bypass active lease (I42B-B2).
+    assert!(matches!(
+        check_worker_lease_for_fresh_commit("hnd_1", None, Some("worker-alpha"), "KEK_REWRAP"),
+        Err(PartnerError::StaleEngagementConflict(_))
+    ));
+    // Different worker cannot bypass active lease.
+    assert!(matches!(
+        check_worker_lease_for_fresh_commit(
+            "hnd_1",
+            Some("worker-beta"),
+            Some("worker-alpha"),
+            "KEK_REWRAP",
+        ),
+        Err(PartnerError::StaleEngagementConflict(_))
+    ));
+    // Unclaimed worker cannot commit when no lease exists (I42B-B2).
+    assert!(matches!(
+        check_worker_lease_for_fresh_commit("hnd_1", Some("worker-unclaimed"), None, "KEK_REWRAP"),
+        Err(PartnerError::StaleEngagementConflict(_))
+    ));
 }

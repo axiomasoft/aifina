@@ -457,6 +457,7 @@ BEGIN
     WHERE e.tenant_account_id = v_grant.tenant_account_id;
 
     IF v_entitlement_state IN (
+        'LEGACY_STATUTORY_COMPLETION',
         'READ_ONLY_EXPIRED',
         'READ_ONLY_OVER_QUOTA',
         'ENVELOPE_CONFLICT_QUARANTINE',
@@ -466,7 +467,7 @@ BEGIN
         v_grace_until := NULL;
     ELSE
         v_grace_basis_status := 'GRANTED';
-        v_grace_until := v_decision_at + INTERVAL '14 days';
+        v_grace_until := v_decision_at + INTERVAL '1209600 seconds';
     END IF;
 
     UPDATE aifina_cp.cp_partner_client_grant
