@@ -55,7 +55,10 @@ pub(crate) fn dispute_accept_enabled() -> bool {
 
 /// Translate a durable decision after its state and receipt have committed.
 pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
-    if key != super::treasury_requests::APPROVE {
+    if !matches!(
+        key,
+        super::treasury_requests::APPROVE | crate::engines::ocr::CONFIRM_FIELD
+    ) {
         return aifina_tax::adapters::dispatch::check_receipt(key, raw);
     }
     check_receipt_value(key, &serde_json::from_str(raw).map_err(invalid)?)
@@ -68,6 +71,9 @@ pub fn check_receipt_value(key: &str, value: &serde_json::Value) -> Result<(), P
             "aifina.bank.bec_account_quarantined",
             "Beneficiary requires independent confirmation",
         ));
+    }
+    if key == crate::engines::ocr::CONFIRM_FIELD {
+        crate::engines::ocr::verified_fields::check_receipt_value(value)?;
     }
     aifina_tax::adapters::dispatch::check_receipt_outcome(
         key,

@@ -20,7 +20,7 @@ use aifina_core::{
 use aifina_docs::ocr::scan_edo_dedup::{
     DealIdentity, DedupAction, OriginalSource, ScanEdoDedupEngine,
 };
-use aifina_ports::{CustodyBlobRef, DualDbSqlTx, OcrExtractionResult, QueryPage};
+use aifina_ports::{CustodyBlobRef, OcrExtractionResult, QueryPage};
 use aifina_tax::{
     adapters::dispatch::{authorize, verify_org},
     ports::TaxStorePort,
@@ -292,11 +292,51 @@ async fn load_draft(
     Ok((rev, stored))
 }
 
+/// Outcome marker persisted in a `docs.ocr_confirm_field` receipt when a stale
+/// revision conflict is durably recorded for post-drop recovery.
+pub(crate) const OUTCOME_DRAFT_REVISION_CONFLICT: &str = "DRAFT_REVISION_CONFLICT";
+
+enum ConfirmFieldOutcome {
+    Confirmed(VerifiedDraftSnapshot),
+    Conflict {
+        draft_id: DocumentId,
+        revision: i64,
+        pending: Value,
+        problem: ProblemDetails,
+    },
+}
+
+fn conflict_problem(instance: Option<String>) -> ProblemDetails {
+    let mut prob = ProblemDetails::from_code(
+        "aifina.ocr.draft_revision_conflict",
+        "draft revision changed; explicit reconciliation required",
+    )
+    .with_status(409);
+    prob.instance = instance;
+    prob
+}
+
+/// Translate a committed `docs.ocr_confirm_field` conflict receipt back into HTTP `409`
+/// after transaction commit and on idempotent replay.
+pub(crate) fn check_receipt_value(value: &Value) -> Result<(), ProblemDetails> {
+    if value["outcome"] == OUTCOME_DRAFT_REVISION_CONFLICT {
+        let instance = value
+            .get("pendingUnacceptedEdit")
+            .filter(|v| !v.is_null())
+            .map(jcs)
+            .transpose()?;
+        return Err(conflict_problem(instance));
+    }
+    Ok(())
+}
+
 /// Confirm an author correction for one OCR field on a specific source page.
 ///
-/// Rejects stale `expected_revision` with `409` while durably persisting
-/// `pendingUnacceptedEdit` in `doc_draft_entry` and `sys_audit_record` so it
-/// survives response loss without modifying `verifiedFields` or `revision`.
+/// Rejects stale `expected_revision` with `409` without modifying the draft when
+/// called directly. The `CommandBus` handler [`command_confirm_field`] durably
+/// commits `pendingUnacceptedEdit` and `OCR_FIELD_EDIT_CONFLICT` with
+/// `outcome = "DRAFT_REVISION_CONFLICT"`, then `tax::check_receipt` translates the
+/// committed receipt back to `409` post-commit and on replay.
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit dual-db optimistic confirmation parameters"
@@ -313,6 +353,43 @@ pub async fn confirm_field_edit(
     now_secs: i64,
     standalone: bool,
 ) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
+    match apply_field_edit(
+        db,
+        ctx,
+        draft_id,
+        expected_revision,
+        field_name,
+        page,
+        proposed_value,
+        confirmed_value,
+        now_secs,
+        standalone,
+        false,
+    )
+    .await?
+    {
+        ConfirmFieldOutcome::Confirmed(snap) => Ok(snap),
+        ConfirmFieldOutcome::Conflict { problem, .. } => Err(problem),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit dual-db optimistic confirmation parameters"
+)]
+async fn apply_field_edit(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    draft_id: &DocumentId,
+    expected_revision: i64,
+    field_name: &str,
+    page: u32,
+    proposed_value: &str,
+    confirmed_value: &str,
+    now_secs: i64,
+    standalone: bool,
+    persist_conflict: bool,
+) -> Result<ConfirmFieldOutcome, ProblemDetails> {
     authorize(ctx, Some("doc.primary.draft"), standalone)?;
     verify_org(db, ctx).await?;
     if field_name.trim().is_empty() || page == 0 {
@@ -335,11 +412,6 @@ pub async fn confirm_field_edit(
     }
 
     if cur_rev != expected_revision {
-        let mut conflict_prob = ProblemDetails::from_code(
-            "aifina.ocr.draft_revision_conflict",
-            "draft revision changed; explicit reconciliation required",
-        )
-        .with_status(409);
         let current_confirmed = stored
             .get("verifiedFields")
             .and_then(|m| m.get(field_name))
@@ -358,32 +430,46 @@ pub async fn confirm_field_edit(
             "authorId": ctx.actor_id,
             "recordedAt": now_secs
         });
-        stored["pendingUnacceptedEdit"] = pending.clone();
-        let facts_hash = recompute_facts_hash(&mut stored)?;
         let pending_jcs = jcs(&pending)?;
-        db.execute(
-            "UPDATE doc_draft_entry SET proposed_fields=$1 \
-             WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
-            vec![
-                jcs(&stored)?.into(),
-                org.into(),
-                draft_id.as_str().into(),
-                cur_rev.into(),
-            ],
-        )
-        .await?;
-        write_audit(
-            db,
-            ctx,
-            draft_id,
-            "OCR_FIELD_EDIT_CONFLICT",
-            &facts_hash,
-            Some(pending_jcs.clone()),
-            now_secs,
-        )
-        .await?;
-        conflict_prob.instance = Some(pending_jcs);
-        return Err(conflict_prob);
+        if persist_conflict {
+            stored["pendingUnacceptedEdit"] = pending.clone();
+            let facts_hash = recompute_facts_hash(&mut stored)?;
+            let updated = db
+                .execute(
+                    "UPDATE doc_draft_entry SET proposed_fields=$1 \
+                     WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
+                    vec![
+                        jcs(&stored)?.into(),
+                        org.into(),
+                        draft_id.as_str().into(),
+                        cur_rev.into(),
+                    ],
+                )
+                .await?;
+            if updated != 1 {
+                return Err(ProblemDetails::from_code(
+                    "aifina.ocr.draft_revision_conflict",
+                    "concurrent modification while recording OCR field conflict",
+                )
+                .with_status(409));
+            }
+            write_audit(
+                db,
+                ctx,
+                draft_id,
+                "OCR_FIELD_EDIT_CONFLICT",
+                &facts_hash,
+                Some(pending_jcs.clone()),
+                now_secs,
+            )
+            .await?;
+        }
+        return Ok(ConfirmFieldOutcome::Conflict {
+            draft_id: draft_id.clone(),
+            revision: cur_rev,
+            pending,
+            problem: conflict_problem(Some(pending_jcs)),
+        });
     }
 
     let next_rev = cur_rev + 1;
@@ -452,56 +538,11 @@ pub async fn confirm_field_edit(
         now_secs,
     )
     .await?;
-    parse_snapshot(draft_id.clone(), next_rev, &stored)
-}
-
-/// Persist an unaccepted stale-revision conflict in its own transaction after a `CommandBus` `409` rollback.
-pub async fn record_pending_conflict_sqlite(
-    conn: &Connection,
-    ctx: &TenantCtx,
-    draft_id: &DocumentId,
-    conflict_instance_jcs: &str,
-    now_secs: i64,
-) -> Result<VerifiedDraftSnapshot, ProblemDetails> {
-    authorize(ctx, Some("doc.primary.draft"), true)?;
-    let mut db = Transaction(conn);
-    verify_org(&mut db, ctx).await?;
-    let org = ctx.org_id.as_str();
-    db.lock(org, draft_id.as_str()).await?;
-    let (cur_rev, mut stored) = load_draft(&mut db, ctx, draft_id).await?;
-    let pending: Value = serde_json::from_str(conflict_instance_jcs).map_err(invalid)?;
-    stored["pendingUnacceptedEdit"] = pending;
-    let facts_hash = recompute_facts_hash(&mut stored)?;
-    let updated = db
-        .execute(
-            "UPDATE doc_draft_entry SET proposed_fields=$1 \
-             WHERE org_id=$2 AND id=$3 AND source='OCR' AND status='DRAFT' AND revision=$4",
-            vec![
-                jcs(&stored)?.into(),
-                org.into(),
-                draft_id.as_str().into(),
-                cur_rev.into(),
-            ],
-        )
-        .await?;
-    if updated != 1 {
-        return Err(ProblemDetails::from_code(
-            "aifina.ocr.draft_revision_conflict",
-            "concurrent modification while recording conflict",
-        )
-        .with_status(409));
-    }
-    write_audit(
-        &mut db,
-        ctx,
-        draft_id,
-        "OCR_FIELD_EDIT_CONFLICT",
-        &facts_hash,
-        Some(conflict_instance_jcs.to_owned()),
-        now_secs,
-    )
-    .await?;
-    parse_snapshot(draft_id.clone(), cur_rev, &stored)
+    Ok(ConfirmFieldOutcome::Confirmed(parse_snapshot(
+        draft_id.clone(),
+        next_rev,
+        &stored,
+    )?))
 }
 
 /// Record a late re-OCR proposal without overwriting any author-confirmed field.
@@ -851,6 +892,11 @@ struct EvaluateArrivalCommand {
 }
 
 /// Shared `CommandBus` handler for `docs.ocr_confirm_field`.
+///
+/// On stale-revision conflicts, persists `pendingUnacceptedEdit` and
+/// `OCR_FIELD_EDIT_CONFLICT` and returns `Ok` with `outcome = "DRAFT_REVISION_CONFLICT"`
+/// so the transaction commits durable conflict evidence before `tax::check_receipt`
+/// translates the receipt to `409`.
 pub(crate) async fn command_confirm_field(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
@@ -859,7 +905,7 @@ pub(crate) async fn command_confirm_field(
     standalone: bool,
 ) -> Result<String, ProblemDetails> {
     let cmd: ConfirmFieldCommand = serde_json::from_str(raw).map_err(invalid)?;
-    let snap = confirm_field_edit(
+    match apply_field_edit(
         db,
         ctx,
         &cmd.draft_id,
@@ -870,11 +916,27 @@ pub(crate) async fn command_confirm_field(
         &cmd.confirmed_value,
         now_secs,
         standalone,
+        true,
     )
-    .await?;
-    let mut out = serde_json::to_value(&snap).map_err(invalid)?;
-    out["aggregateId"] = json!(snap.draft_id);
-    jcs(&out)
+    .await?
+    {
+        ConfirmFieldOutcome::Confirmed(snap) => {
+            let mut out = serde_json::to_value(&snap).map_err(invalid)?;
+            out["aggregateId"] = json!(snap.draft_id);
+            jcs(&out)
+        }
+        ConfirmFieldOutcome::Conflict {
+            draft_id,
+            revision,
+            pending,
+            ..
+        } => jcs(&json!({
+            "aggregateId": draft_id,
+            "outcome": OUTCOME_DRAFT_REVISION_CONFLICT,
+            "revision": revision,
+            "pendingUnacceptedEdit": pending
+        })),
+    }
 }
 
 /// Shared `CommandBus` handler for `docs.ocr_record_late_reocr`.

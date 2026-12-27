@@ -188,6 +188,7 @@ async fn z148_author_fix_survives_late_reocr_and_persists_conflict_across_sessio
         1_797_242_610,
     )?;
     tx.commit()?;
+    tax::check_receipt(ocr::CONFIRM_FIELD, &confirm_raw)?;
     let confirmed: Value = serde_json::from_str(&confirm_raw)?;
     assert_eq!(confirmed["revision"], 2);
     assert_eq!(confirmed["lastConfirmedRevision"], 2);
@@ -232,10 +233,13 @@ async fn z148_author_fix_survives_late_reocr_and_persists_conflict_across_sessio
     assert_eq!(after_reocr["latestOcrProposedMinor"], "125900");
     assert_eq!(after_reocr["ocrHistoryLen"], 2);
 
-    // 4. Stale concurrent edit from second device (expected_revision=1) -> 409 AND persists
-    // `pendingUnacceptedEdit` in DB for post-drop reading (B58B-02).
+    // 4. Direct helper rejects stale revision with 409 without mutating the draft,
+    // then real CommandBus router (`tax::command`) commits durable `pendingUnacceptedEdit` +
+    // `OCR_FIELD_EDIT_CONFLICT` with `outcome = "DRAFT_REVISION_CONFLICT"` (rolls back on `Err`),
+    // and `tax::check_receipt` translates the committed receipt into `409` both immediately and
+    // on replay (`B58B-R1-01`).
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let stale_err = confirm_field_edit_sqlite(
+    let direct_stale = confirm_field_edit_sqlite(
         &tx,
         &author_2,
         &bound.draft_id,
@@ -243,13 +247,53 @@ async fn z148_author_fix_survives_late_reocr_and_persists_conflict_across_sessio
         "gross_total",
         1,
         "125900",
-        "125001",
-        1_797_242_630,
+        "125099",
+        1_797_242_629,
     )
     .await
-    .expect_err("stale revision must return 409");
-    tx.commit()?; // persist conflict evidence before response drop
+    .expect_err("direct confirm_field_edit must reject stale revision");
+    assert_eq!(direct_stale.status, 409);
+    let unchanged = read_snapshot_sqlite(&tx, &author_1, &bound.draft_id).await?;
+    assert!(unchanged.pending_unaccepted_edit.is_none());
+    drop(tx);
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let stale_res = tax::command(
+        &tx,
+        &author_2,
+        ocr::CONFIRM_FIELD,
+        &json!({
+            "draftId": bound.draft_id,
+            "expectedRevision": 1,
+            "fieldName": "gross_total",
+            "page": 1,
+            "proposedValue": "125900",
+            "confirmedValue": "125001"
+        }),
+        "idem_b58b_stale_01",
+        1_797_242_630,
+    );
+    let stale_raw = match stale_res {
+        Ok(raw) => {
+            tx.commit()?;
+            raw
+        }
+        Err(err) => {
+            drop(tx);
+            return Err(err.into());
+        }
+    };
+    let stale_receipt: Value = serde_json::from_str(&stale_raw)?;
+    assert_eq!(stale_receipt["outcome"], "DRAFT_REVISION_CONFLICT");
+    assert_eq!(stale_receipt["revision"], 2);
+    assert_eq!(stale_receipt["aggregateId"], bound.draft_id.as_str());
+    let stale_err = tax::check_receipt(ocr::CONFIRM_FIELD, &stale_raw)
+        .expect_err("committed conflict receipt must translate to 409");
+    let replay_err = tax::check_receipt(ocr::CONFIRM_FIELD, &stale_raw)
+        .expect_err("replayed conflict receipt must translate to 409");
+    assert_eq!(stale_err, replay_err);
     assert_eq!(stale_err.status, 409);
+    assert_eq!(stale_err.code, "aifina.ocr.draft_revision_conflict");
     let conflict_detail: Value = serde_json::from_str(
         stale_err
             .instance
@@ -259,6 +303,12 @@ async fn z148_author_fix_survives_late_reocr_and_persists_conflict_across_sessio
     assert_eq!(conflict_detail["currentConfirmedValue"], "125000");
     assert_eq!(conflict_detail["unacceptedConfirmedValue"], "125001");
     assert_eq!(conflict_detail["proposedValue"], "125900");
+    assert_eq!(
+        tax::check_receipt(ocr::CONFIRM_FIELD, "{")
+            .err()
+            .map(|e| e.code),
+        Some("aifina.bank.invalid_request".to_owned())
+    );
 
     // Read draft, source, confirmed value, and pending unaccepted edit in a FRESH session!
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -390,10 +440,17 @@ async fn z148_author_fix_survives_late_reocr_and_persists_conflict_across_sessio
         [org.as_str()],
         |r| r.get(0),
     )?;
+    let outbox_conflicts: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sync_outbox WHERE org_id=?1 AND item_type='docs.ocr_confirm_field' \
+         AND json_extract(payload, '$.outcome')='DRAFT_REVISION_CONFLICT'",
+        [org.as_str()],
+        |r| r.get(0),
+    )?;
     assert_eq!(drafts, 1);
     assert_eq!(journals, 0);
     assert_eq!(handoff_audits, 1);
     assert_eq!(conflict_audits, 1);
+    assert_eq!(outbox_conflicts, 1);
     Ok(())
 }
 
