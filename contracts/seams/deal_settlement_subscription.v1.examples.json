@@ -1,0 +1,721 @@
+{
+  "contract": "https://axiomasoft.dev/schemas/aifina/deal-settlement-subscription.v1.schema.json",
+  "contractVersion": "1",
+  "schemaVersion": "1.0",
+  "streamCode": "deal_settlement_projection_v1",
+  "legacySeparation": {
+    "forbiddenTable": "integration.aifina_export_cursors",
+    "forbiddenStreamCode": "account_62_receivables",
+    "reason": "Legacy export_cursors tracks account 62 sync intents by identity cursor_seq; deal settlement projection subscription v1 uses its own streamCode, snapshot watermark H, predecessor links, and restore/placement generations."
+  },
+  "fieldOwners": [
+    { "field": "tenantId, orgId, role, directionScope", "owner": "Aifina Authz / TenantCtx", "mutability": "session-scoped" },
+    { "field": "externalSystem, dealUuid", "owner": "Sibling Integration / Verified F1 Binding", "mutability": "immutable per link" },
+    { "field": "subscriptionId, subscriptionVersion", "owner": "Aifina Subscription Registry (PG19)", "mutability": "monotonic on re-subscribe/revocation" },
+    { "field": "policyEpoch, permissionVersion", "owner": "Aifina Policy Authority", "mutability": "monotonic on grant/revoke" },
+    { "field": "mappingVersion", "owner": "Company Link Registry", "mutability": "monotonic on relink" },
+    { "field": "assignmentEpoch", "owner": "PlacementRouter / Control Plane", "mutability": "monotonic on move (e.g. 7 -> 8)" },
+    { "field": "sourceGeneration.{originLineageId,lineageId,dbWriterEpoch}", "owner": "Aifina PG19 sys_runtime_lineage (outside rollback snapshot)", "mutability": "monotonic on restore/cutover" },
+    { "field": "consumerGeneration.restoreGeneration", "owner": "Consumer external restore fence (outside rollback snapshot)", "mutability": "monotonic on restore" },
+    { "field": "watermark.{commitSeq,tieBreakerId,walLsn,snapshotTxId}", "owner": "Aifina PG19 REPEATABLE READ snapshot", "mutability": "immutable per snapshot H" },
+    { "field": "eventId, prevEventId, bodyDigest, opKind", "owner": "Aifina PG19 settlement change log", "mutability": "immutable once committed" },
+    { "field": "settlementVersion (r11/r12/r13)", "owner": "Aifina settlement domain label", "mutability": "informational only; NEVER cursor arithmetic" },
+    { "field": "totalGross, paid, due, totalsByCurrency", "owner": "Aifina PG19 RSBU AR_INVOICE ledger & settlement batches", "mutability": "authoritative source; null totals when incomplete" },
+    { "field": "minReaderVersion, readerVersion", "owner": "Contract governance (N / N-1)", "mutability": "explicit compatibility check" }
+  ],
+  "compatibilityMatrix": [
+    {
+      "reader": "v1.0 (N)",
+      "streamCode": "deal_settlement_projection_v1",
+      "accepted": true,
+      "behavior": "Full consistent snapshot H + predecessor-linked change feed + tombstone removal + generation checks."
+    },
+    {
+      "reader": "settlement.snapshot.v2 direct read (N-1 fallback)",
+      "streamCode": "sibling.deal.settlement_snapshot_v2",
+      "accepted": true,
+      "behavior": "Read-only direct fallback when projection subscription is unavailable or suspended; zero writes, preserves confirmed r12/r13 reads."
+    },
+    {
+      "reader": "N-1 subscription reader (0.x / missing generation fields)",
+      "streamCode": "deal_settlement_projection_v1",
+      "accepted": false,
+      "httpStatus": 426,
+      "code": "aifina.subscription.unsupported_reader_version",
+      "behavior": "Refused cleanly without advancing cursor or modifying legacy export_cursors; caller falls back to direct settlement.snapshot.v2 read."
+    },
+    {
+      "reader": "Legacy account_62_receivables exporter",
+      "streamCode": "account_62_receivables",
+      "accepted": false,
+      "httpStatus": 422,
+      "code": "aifina.subscription.legacy_stream_rejected",
+      "behavior": "Strictly isolated from deal_settlement_projection_v1; zero shared cursor state or acknowledgements."
+    }
+  ],
+  "positiveSamples": {
+    "snapshot_at_H_r11": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_snapshot_page",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "role": "sales_manager",
+      "directionScope": "dir_01J00000000000000000000001",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "readerVersion": "1.0",
+      "snapshotToken": "snap_r11_0123456789abcdef",
+      "watermark": {
+        "commitSeq": 100,
+        "tieBreakerId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+        "walLsn": "0/1A000100",
+        "snapshotTxId": "1042:1042:"
+      },
+      "settlementVersion": "r11",
+      "sourceTimeUtc": "2026-12-16T09:00:00Z",
+      "complete": true,
+      "totalsByCurrency": [
+        {
+          "currency": "RUB",
+          "totalGross": { "minor": "1250000", "currency": "RUB" },
+          "paid": { "minor": "400000", "currency": "RUB" },
+          "due": { "minor": "850000", "currency": "RUB" },
+          "invoiceCount": 2
+        }
+      ],
+      "rows": [
+        {
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+          "currency": "RUB",
+          "documentStatus": "POSTED",
+          "settlementState": "PARTIAL",
+          "documentRevision": "1",
+          "settlementVersion": "r11",
+          "totalGross": { "minor": "1000000", "currency": "RUB" },
+          "paid": { "minor": "400000", "currency": "RUB" },
+          "due": { "minor": "600000", "currency": "RUB" },
+          "openItemPresent": true,
+          "historyAvailable": true,
+          "discrepancyCode": null
+        },
+        {
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V184:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+          "currency": "RUB",
+          "documentStatus": "POSTED",
+          "settlementState": "UNPAID",
+          "documentRevision": "1",
+          "settlementVersion": "r11",
+          "totalGross": { "minor": "250000", "currency": "RUB" },
+          "paid": { "minor": "0", "currency": "RUB" },
+          "due": { "minor": "250000", "currency": "RUB" },
+          "openItemPresent": true,
+          "historyAvailable": false,
+          "discrepancyCode": null
+        }
+      ],
+      "nextPageCursor": null
+    },
+    "delta_r12_r13_chain_with_replay": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_change_page",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "role": "sales_manager",
+      "directionScope": "dir_01J00000000000000000000001",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "readerVersion": "1.0",
+      "fromWatermark": {
+        "commitSeq": 100,
+        "tieBreakerId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+        "walLsn": "0/1A000100",
+        "snapshotTxId": "1042:1042:"
+      },
+      "toWatermark": {
+        "commitSeq": 103,
+        "tieBreakerId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+        "walLsn": "0/1A000480",
+        "snapshotTxId": "1055:1055:"
+      },
+      "events": [
+        {
+          "eventId": "evt_r12_0001",
+          "prevEventId": null,
+          "commitSeq": 101,
+          "opKind": "UPSERT",
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+          "currency": "RUB",
+          "settlementVersion": "r12",
+          "bodyDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "row": {
+            "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+            "dealUuid": "01940000-0000-7000-8000-000000000012",
+            "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+            "currency": "RUB",
+            "documentStatus": "POSTED",
+            "settlementState": "PARTIAL",
+            "documentRevision": "1",
+            "settlementVersion": "r12",
+            "totalGross": { "minor": "1000000", "currency": "RUB" },
+            "paid": { "minor": "700000", "currency": "RUB" },
+            "due": { "minor": "300000", "currency": "RUB" },
+            "openItemPresent": true,
+            "historyAvailable": true,
+            "discrepancyCode": null
+          },
+          "pageIndex": 1,
+          "pageCount": 1,
+          "isIdempotentReplay": false
+        },
+        {
+          "eventId": "evt_r13_0002",
+          "prevEventId": "evt_r12_0001",
+          "commitSeq": 103,
+          "opKind": "UPSERT",
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+          "currency": "RUB",
+          "settlementVersion": "r13",
+          "bodyDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "row": {
+            "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+            "dealUuid": "01940000-0000-7000-8000-000000000012",
+            "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+            "currency": "RUB",
+            "documentStatus": "POSTED",
+            "settlementState": "PARTIAL",
+            "documentRevision": "1",
+            "settlementVersion": "r13",
+            "totalGross": { "minor": "1000000", "currency": "RUB" },
+            "paid": { "minor": "500000", "currency": "RUB" },
+            "due": { "minor": "500000", "currency": "RUB" },
+            "openItemPresent": true,
+            "historyAvailable": true,
+            "discrepancyCode": null
+          },
+          "pageIndex": 1,
+          "pageCount": 1,
+          "isIdempotentReplay": false
+        },
+        {
+          "eventId": "evt_r13_0002",
+          "prevEventId": "evt_r12_0001",
+          "commitSeq": 103,
+          "opKind": "UPSERT",
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+          "currency": "RUB",
+          "settlementVersion": "r13",
+          "bodyDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "row": {
+            "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+            "dealUuid": "01940000-0000-7000-8000-000000000012",
+            "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+            "currency": "RUB",
+            "documentStatus": "POSTED",
+            "settlementState": "PARTIAL",
+            "documentRevision": "1",
+            "settlementVersion": "r13",
+            "totalGross": { "minor": "1000000", "currency": "RUB" },
+            "paid": { "minor": "500000", "currency": "RUB" },
+            "due": { "minor": "500000", "currency": "RUB" },
+            "openItemPresent": true,
+            "historyAvailable": true,
+            "discrepancyCode": null
+          },
+          "pageIndex": 1,
+          "pageCount": 1,
+          "isIdempotentReplay": true
+        }
+      ],
+      "nextCursor": "cur_sub_v1_0123456789abcdef",
+      "hasMore": false,
+      "subscriptionActive": true
+    },
+    "delete_tombstone_access_revoked": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_change_page",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "role": "sales_manager",
+      "directionScope": "dir_01J00000000000000000000001",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 2,
+      "policyEpoch": 4,
+      "permissionVersion": 4,
+      "mappingVersion": 3,
+      "assignmentEpoch": 8,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_002",
+        "dbWriterEpoch": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "readerVersion": "1.0",
+      "fromWatermark": {
+        "commitSeq": 103,
+        "tieBreakerId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+        "walLsn": "0/1A000480",
+        "snapshotTxId": "1055:1055:"
+      },
+      "toWatermark": {
+        "commitSeq": 104,
+        "tieBreakerId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+        "walLsn": "0/1A000600",
+        "snapshotTxId": "1060:1060:"
+      },
+      "complete": false,
+      "totalsByCurrency": null,
+      "events": [
+        {
+          "eventId": "evt_del_0003",
+          "prevEventId": "evt_r13_0002",
+          "commitSeq": 104,
+          "opKind": "TOMBSTONE_ACCESS_REVOKED",
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V184:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+          "currency": "RUB",
+          "settlementVersion": "r13",
+          "bodyDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "row": null,
+          "pageIndex": 1,
+          "pageCount": 1,
+          "isIdempotentReplay": false
+        }
+      ],
+      "nextCursor": "cur_sub_v1_del_0003_abcdef",
+      "hasMore": false,
+      "subscriptionActive": true
+    },
+    "resnapshot_assignment_8_r13": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_snapshot_page",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "role": "sales_manager",
+      "directionScope": "dir_01J00000000000000000000001",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V002",
+      "subscriptionVersion": 2,
+      "policyEpoch": 4,
+      "permissionVersion": 4,
+      "mappingVersion": 3,
+      "assignmentEpoch": 8,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_002",
+        "dbWriterEpoch": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "readerVersion": "1.0",
+      "snapshotToken": "snap_r13_assign8_abcdef01",
+      "watermark": {
+        "commitSeq": 110,
+        "tieBreakerId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+        "walLsn": "0/1B000200",
+        "snapshotTxId": "2010:2010:"
+      },
+      "settlementVersion": "r13",
+      "sourceTimeUtc": "2026-12-16T09:15:00Z",
+      "complete": true,
+      "totalsByCurrency": [
+        {
+          "currency": "RUB",
+          "totalGross": { "minor": "1250000", "currency": "RUB" },
+          "paid": { "minor": "500000", "currency": "RUB" },
+          "due": { "minor": "750000", "currency": "RUB" },
+          "invoiceCount": 2
+        }
+      ],
+      "rows": [
+        {
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V183:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V183",
+          "currency": "RUB",
+          "documentStatus": "POSTED",
+          "settlementState": "PARTIAL",
+          "documentRevision": "1",
+          "settlementVersion": "r13",
+          "totalGross": { "minor": "1000000", "currency": "RUB" },
+          "paid": { "minor": "500000", "currency": "RUB" },
+          "due": { "minor": "500000", "currency": "RUB" },
+          "openItemPresent": true,
+          "historyAvailable": true,
+          "discrepancyCode": null
+        },
+        {
+          "rowKey": "org_01J00000000000000000000001:01940000-0000-7000-8000-000000000012:doc_01J9Z8K4M2N6P8Q0R2S4T6V184:RUB",
+          "dealUuid": "01940000-0000-7000-8000-000000000012",
+          "invoiceId": "doc_01J9Z8K4M2N6P8Q0R2S4T6V184",
+          "currency": "RUB",
+          "documentStatus": "POSTED",
+          "settlementState": "UNPAID",
+          "documentRevision": "1",
+          "settlementVersion": "r13",
+          "totalGross": { "minor": "250000", "currency": "RUB" },
+          "paid": { "minor": "0", "currency": "RUB" },
+          "due": { "minor": "250000", "currency": "RUB" },
+          "openItemPresent": true,
+          "historyAvailable": false,
+          "discrepancyCode": null
+        }
+      ],
+      "nextPageCursor": null
+    }
+  },
+  "negativeSamples": {
+    "gap_detected_r11_to_r13": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "problem": {
+        "code": "aifina.subscription.gap_detected",
+        "httpStatus": 409,
+        "detail": "Predecessor link broken: expected evt_r12_0001 before evt_r13_0002; do not publish stale totals.",
+        "cursorStopped": true,
+        "writesStopped": false,
+        "recoveryAction": "resnapshot_from_confirmed_position",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 0,
+        "effectsAfterRetry": 0
+      }
+    },
+    "body_conflict_same_event_id": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "problem": {
+        "code": "aifina.subscription.body_conflict",
+        "httpStatus": 409,
+        "detail": "Event evt_r13_0002 redelivered with conflicting bodyDigest; freshness cleared.",
+        "cursorStopped": true,
+        "writesStopped": false,
+        "recoveryAction": "resnapshot_from_confirmed_position",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 0,
+        "effectsAfterRetry": 0
+      }
+    },
+    "stale_cursor": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "problem": {
+        "code": "aifina.subscription.stale_cursor",
+        "httpStatus": 409,
+        "detail": "Cursor watermark expired past retained snapshot boundary H.",
+        "cursorStopped": true,
+        "writesStopped": false,
+        "recoveryAction": "resnapshot_from_confirmed_position",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 0,
+        "effectsAfterRetry": 0
+      }
+    },
+    "assignment_changed_7_to_8": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 8,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_002",
+        "dbWriterEpoch": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "problem": {
+        "code": "aifina.subscription.assignment_changed",
+        "httpStatus": 409,
+        "detail": "Cursor and task bound to assignmentEpoch 7 rejected on active assignmentEpoch 8.",
+        "cursorStopped": true,
+        "writesStopped": true,
+        "recoveryAction": "reconcile_both_journals_then_resnapshot",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 1,
+        "effectsAfterRetry": 1
+      }
+    },
+    "generation_mismatch_after_restore": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 8,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_002",
+        "dbWriterEpoch": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 2,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "problem": {
+        "code": "aifina.subscription.generation_mismatch",
+        "httpStatus": 409,
+        "detail": "Restore generation mismatch detected outside rollback snapshot; both sides fenced until journals reconciled.",
+        "cursorStopped": true,
+        "writesStopped": true,
+        "recoveryAction": "reconcile_both_journals_then_resnapshot",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 1,
+        "effectsAfterRetry": 1
+      }
+    },
+    "legacy_stream_rejected": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "problem": {
+        "code": "aifina.subscription.legacy_stream_rejected",
+        "httpStatus": 422,
+        "detail": "Legacy export_cursors / account_62_receivables stream is excluded from projection subscription v1.",
+        "cursorStopped": true,
+        "writesStopped": false,
+        "recoveryAction": "switch_to_supported_reader_or_direct_read",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 0,
+        "effectsAfterRetry": 0
+      }
+    },
+    "reader_n_minus_1_incompatible": {
+      "contractVersion": "1",
+      "schemaVersion": "1.0",
+      "envelopeKind": "subscription_problem",
+      "streamCode": "deal_settlement_projection_v1",
+      "legacyExportCursorsExcluded": true,
+      "tenantId": "ten_01J00000000000000000000001",
+      "orgId": "org_01J00000000000000000000001",
+      "externalSystem": "EXT_DEALS",
+      "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+      "subscriptionVersion": 1,
+      "policyEpoch": 3,
+      "permissionVersion": 3,
+      "mappingVersion": 3,
+      "assignmentEpoch": 7,
+      "sourceGeneration": {
+        "originLineageId": "lin_origin_001",
+        "lineageId": "lin_gen_001",
+        "dbWriterEpoch": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "consumerGeneration": {
+        "restoreGeneration": 1,
+        "outsideRollbackSnapshot": true
+      },
+      "minReaderVersion": "1.0",
+      "readerVersion": "0.9",
+      "problem": {
+        "code": "aifina.subscription.unsupported_reader_version",
+        "httpStatus": 426,
+        "detail": "Reader version 0.9 is below minReaderVersion 1.0; use direct settlement.snapshot.v2 read.",
+        "cursorStopped": true,
+        "writesStopped": false,
+        "recoveryAction": "switch_to_supported_reader_or_direct_read",
+        "rollbackSupportedTo": "settlement.snapshot.v2",
+        "effectsBeforeRetry": 0,
+        "effectsAfterRetry": 0
+      }
+    }
+  },
+  "z303Protocol": {
+    "startingSnapshot": "r11 (a: paid=400000 due=600000, b: paid=0 due=250000, D due=850000)",
+    "steps": [
+      "Skip r12 and receive r13 -> predecessor link evt_r12_0001 missing -> gap_detected, cursorStopped=true, no fresh total published",
+      "Abort copy build after first page of r12 -> uncommitted staging copy never published",
+      "Retry r12 page 1 -> succeeds and links from watermark H",
+      "Deliver r13 twice with identical eventId+bodyDigest -> single state update, 0 duplicate effects",
+      "Verify published r13 -> a: paid=500000 due=500000, b: due=250000, D due=750000",
+      "Delete access in separate copy -> TOMBSTONE_ACCESS_REVOKED removes hidden row and sets complete=false, totalsByCurrency=null"
+    ]
+  },
+  "z304Protocol": {
+    "trigger": "Accepted o4, lost response for placement assignment move 7 -> 8",
+    "steps": [
+      "Restore Flex and Aifina separately from pre-q4 backup; restoreGeneration & dbWriterEpoch live outside rollback snapshot",
+      "Both sides stop writes until journals reconciled (k4, h4, d, q4)",
+      "Submit old cursor and task bound to assignmentEpoch 7 -> rejected (assignment_changed / generation_mismatch)",
+      "After verified reconciliation: single link to d, single q4 (effectsBeforeRetry=1, effectsAfterRetry=1)",
+      "On assignmentEpoch 8: take new snapshot at r13 and verify tail"
+    ]
+  }
+}
