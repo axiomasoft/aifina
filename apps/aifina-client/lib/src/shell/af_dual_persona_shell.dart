@@ -64,7 +64,16 @@ import 'assets_stock_explain_view.dart';
 import 'role_views_http_sources.dart';
 import 'warehouse_stock_view.dart';
 import 'hr_orders_view.dart';
+import 'hr_timesheets_controller.dart';
+import 'hr_timesheets_view.dart';
+import 'hr_payroll_runs_controller.dart';
+import 'hr_payroll_runs_view.dart';
 import 'hr_pii_cards_view.dart';
+import 'cfo_mgmt_pnl_controller.dart';
+import 'cfo_mgmt_pnl_view.dart';
+import 'cfo_what_if_controller.dart';
+import 'cfo_what_if_view.dart';
+import 'primary_recon_view.dart';
 import 'month_close_consent_controller.dart';
 import 'month_close_consent_view.dart';
 import 'month_close_decision_controller.dart';
@@ -555,7 +564,12 @@ class AfDualPersonaShell extends StatefulWidget {
     this.warehouseStockSource,
     this.assetsStockSource,
     this.hrOrdersSource,
+    this.hrTimesheetsSource,
+    this.hrPayrollRunsSource,
     this.hrPiiSource,
+    this.cfoMgmtPnlSource,
+    this.cfoWhatIfSource,
+    this.primaryReconSource,
     this.monthCloseSource,
     this.monthCloseConsentSource,
     this.monthCloseDecisionSource,
@@ -659,7 +673,12 @@ class AfDualPersonaShell extends StatefulWidget {
   final WarehouseStockDataSource? warehouseStockSource;
   final AssetsStockExplainDataSource? assetsStockSource;
   final HrOrdersDataSource? hrOrdersSource;
+  final HrTimesheetsDataSource? hrTimesheetsSource;
+  final HrPayrollRunsDataSource? hrPayrollRunsSource;
   final HrPiiCardsDataSource? hrPiiSource;
+  final CfoMgmtPnlDataSource? cfoMgmtPnlSource;
+  final CfoWhatIfDataSource? cfoWhatIfSource;
+  final PrimaryReconDataSource? primaryReconSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
   final MonthCloseConsentDataSource? monthCloseConsentSource;
   final MonthCloseDecisionDataSource? monthCloseDecisionSource;
@@ -779,7 +798,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final TextEditingController _hrOrderDateController = TextEditingController();
   final TextEditingController _hrOrderDurationController =
       TextEditingController(text: '1000');
+  final Map<String, FocusNode> _hrTimesheetRowFocusNodes = <String, FocusNode>{};
+  final FocusNode _hrCheckTimeFocus = FocusNode(debugLabel: 'hr_check_time');
+  final TextEditingController _hrTimesheetPeriodController = TextEditingController();
+  final Map<String, FocusNode> _hrPayrollRowFocusNodes = <String, FocusNode>{};
+  final FocusNode _hrPreviewPayrollFocus = FocusNode(debugLabel: 'hr_preview_payroll');
+  final TextEditingController _hrPayrollPeriodController = TextEditingController();
   final Map<String, FocusNode> _hrPiiRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _cfoPnlRowFocusNodes = <String, FocusNode>{};
+  final TextEditingController _cfoPnlPeriodController = TextEditingController();
+  final FocusNode _cfoMakeScenarioFocus = FocusNode(debugLabel: 'cfo_make_scenario');
+  final TextEditingController _cfoWhatIfDeltaController = TextEditingController(text: '2000000');
+  final TextEditingController _primaryReconPeriodController = TextEditingController();
+  final TextEditingController _primaryReconCounterpartyController = TextEditingController();
   final Map<String, FocusNode> _monthCloseRowFocusNodes = <String, FocusNode>{};
   final TextEditingController _monthCloseFilterController = TextEditingController();
   final TextEditingController _monthCloseAckReasonController = TextEditingController();
@@ -829,7 +860,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
   final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
   final HrOrdersController _hrOrdersController = HrOrdersController();
+  final HrTimesheetsController _hrTimesheetsController = HrTimesheetsController();
+  final HrPayrollRunsController _hrPayrollRunsController = HrPayrollRunsController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
+  final CfoMgmtPnlController _cfoMgmtPnlController = CfoMgmtPnlController();
+  final CfoWhatIfController _cfoWhatIfController = CfoWhatIfController();
+  final PrimaryReconController _primaryReconController = PrimaryReconController();
   final BankStatementImportController _bankImportController = BankStatementImportController();
   final BankHistoryController _bankHistoryController = BankHistoryController();
   final BankDraftActionController _bankDraftController = BankDraftActionController();
@@ -1649,6 +1685,27 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _hrNewOrderFocus.dispose();
     _hrOrderDateController.dispose();
     _hrOrderDurationController.dispose();
+    for (final node in _hrTimesheetRowFocusNodes.values) {
+      node.dispose();
+    }
+    _hrTimesheetRowFocusNodes.clear();
+    _hrCheckTimeFocus.dispose();
+    _hrTimesheetPeriodController.dispose();
+    for (final node in _hrPayrollRowFocusNodes.values) {
+      node.dispose();
+    }
+    _hrPayrollRowFocusNodes.clear();
+    _hrPreviewPayrollFocus.dispose();
+    _hrPayrollPeriodController.dispose();
+    for (final node in _cfoPnlRowFocusNodes.values) {
+      node.dispose();
+    }
+    _cfoPnlRowFocusNodes.clear();
+    _cfoPnlPeriodController.dispose();
+    _cfoMakeScenarioFocus.dispose();
+    _cfoWhatIfDeltaController.dispose();
+    _primaryReconPeriodController.dispose();
+    _primaryReconCounterpartyController.dispose();
     for (final node in _hrPiiRowFocusNodes.values) {
       node.dispose();
     }
@@ -2638,6 +2695,36 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
     _hrOrderDateController.clear();
     _hrOrderDurationController.text = '1000';
+    _hrTimesheetsController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _hrTimesheetPeriodController.clear();
+    _hrPayrollRunsController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _hrPayrollPeriodController.clear();
+    _cfoMgmtPnlController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _cfoPnlPeriodController.clear();
+    _cfoWhatIfController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      permissionsVersion: '',
+    );
+    _cfoWhatIfDeltaController.text = '2000000';
+    _primaryReconController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _primaryReconPeriodController.clear();
+    _primaryReconCounterpartyController.clear();
     _hrPiiController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
@@ -5168,6 +5255,27 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadPaymentHandoff();
         } else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null) {
           _bindAndLoadBudgetPlanFact();
+        } else if (active == 'cfo' && section == 'mgmt_pnl') {
+          if (!rail.contains('mgmt_pnl')) {
+            section = '';
+            _cfoMgmtPnlController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else {
+            _loadCfoMgmtPnl();
+          }
+        } else if (active == 'cfo' && section == 'what_if') {
+          if (!rail.contains('what_if')) {
+            section = '';
+            _cfoWhatIfController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else {
+            _loadCfoWhatIf();
+          }
+        } else if (active == 'primary_accountant' && section == 'recon') {
+          if (!rail.contains('recon')) {
+            section = '';
+            _primaryReconController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else {
+            _loadPrimaryRecon();
+          }
         } else if (section == 'consolidation' && _effectiveHoldingSource != null) {
           _syncHoldingContext();
         } else if (_isEdoHistorySection(section) && _effectiveEdoHistorySource != null) {
@@ -5182,11 +5290,25 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           } else {
             _bindAndLoadUkepSigning();
           }
-        } else if (active == 'hr_payroll' && section == 'hr_orders' && rail.contains('hr_orders')) {
-          _loadHrOrders();
-        } else if (active == 'hr_payroll' && !rail.contains('hr_orders')) {
-          if (section == 'hr_orders') section = '';
-          _hrOrdersController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+        } else if (active == 'hr_payroll') {
+          if (!rail.contains('hr_orders')) {
+            if (section == 'hr_orders') section = '';
+            _hrOrdersController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else if (section == 'hr_orders') {
+            _loadHrOrders();
+          }
+          if (!rail.contains('timesheets')) {
+            if (section == 'timesheets') section = '';
+            _hrTimesheetsController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else if (section == 'timesheets') {
+            _loadHrTimesheets();
+          }
+          if (!rail.contains('payroll_runs')) {
+            if (section == 'payroll_runs') section = '';
+            _hrPayrollRunsController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+          } else if (section == 'payroll_runs') {
+            _loadHrPayrollRuns();
+          }
         } else if ((active == 'chief_accountant' || active == 'cfo') &&
             section == 'close') {
           _syncMonthCloseConsentContext();
@@ -5439,6 +5561,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadAssetsStock();
             } else if (active == 'hr_payroll' && name == 'hr_orders' && rail.contains('hr_orders')) {
               _loadHrOrders();
+            } else if (active == 'hr_payroll' && name == 'timesheets' && rail.contains('timesheets')) {
+              _loadHrTimesheets();
+            } else if (active == 'hr_payroll' && name == 'payroll_runs' && rail.contains('payroll_runs')) {
+              _loadHrPayrollRuns();
             } else if (active == 'hr_payroll' && name == 'pii_cards') {
               _loadHrEmployees();
             } else if (_isBankStatementsSection(name)) {
@@ -5447,6 +5573,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadPaymentHandoff();
             } else if (active == 'cfo' && name == 'bdds' && _effectiveBudgetPlanFactSource != null) {
               _bindAndLoadBudgetPlanFact();
+            } else if (active == 'cfo' && name == 'mgmt_pnl' && rail.contains('mgmt_pnl')) {
+              _loadCfoMgmtPnl();
+            } else if (active == 'cfo' && name == 'what_if' && rail.contains('what_if')) {
+              _loadCfoWhatIf();
+            } else if (active == 'primary_accountant' && name == 'recon' && rail.contains('recon')) {
+              _loadPrimaryRecon();
             } else if (name == 'consolidation' && _effectiveHoldingSource != null) {
               _syncHoldingContext();
             } else if (_isEdoHistorySection(name) && _effectiveEdoHistorySource != null) {
@@ -6317,6 +6449,353 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
   );
 
+  FocusNode _hrTimesheetRowFocus(String rowId) =>
+      _hrTimesheetRowFocusNodes.putIfAbsent(
+        rowId,
+        () => FocusNode(debugLabel: 'hr_timesheet_$rowId'),
+      );
+
+  void _loadHrTimesheets({bool loadMore = false, String departmentId = ''}) {
+    if (active != 'hr_payroll' ||
+        !rail.contains('timesheets') ||
+        _isProtectedViewClosed) {
+      return;
+    }
+    unawaited(
+      _hrTimesheetsController.loadDeviations(
+        widget.hrTimesheetsSource,
+        orgId: widget.orgId ?? '',
+        period: _hrTimesheetsController.selectedPeriod.isNotEmpty
+            ? _hrTimesheetsController.selectedPeriod
+            : period,
+        departmentId: departmentId,
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeHrTimesheetPanel() {
+    final rowId = _hrTimesheetsController.focusReturnRowId;
+    final target = rowId.isNotEmpty
+        ? _hrTimesheetRowFocusNodes[rowId]
+        : _hrCheckTimeFocus;
+    setState(() => _hrTimesheetsController.closeDetailPanel());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restoreFocusNode(target, fallback: contentFocus);
+    });
+  }
+
+  Widget _hrTimesheetsView() => HrTimesheetsView(
+    controller: _hrTimesheetsController,
+    periodController: _hrTimesheetPeriodController,
+    checkTimeFocus: _hrCheckTimeFocus,
+    rowFocusFor: _hrTimesheetRowFocus,
+    onPeriodChanged: (v) => setState(() => _hrTimesheetsController.updatePeriod(v)),
+    onReload: () => _loadHrTimesheets(),
+    onLoadMore: () => _loadHrTimesheets(loadMore: true),
+    onOpenSelection: () => setState(() {
+      _hrTimesheetsController.openSelectionPanel();
+      if (_hrTimesheetPeriodController.text.isEmpty &&
+          _hrTimesheetsController.selectedPeriod.isNotEmpty) {
+        _hrTimesheetPeriodController.text = _hrTimesheetsController.selectedPeriod;
+      }
+    }),
+    onSelectDepartment: (deptId) {
+      setState(() => _hrTimesheetsController.selectDepartment(deptId));
+      _loadHrTimesheets(departmentId: deptId);
+    },
+    onOpenRow: (row) => setState(() => _hrTimesheetsController.openRowDetail(row)),
+    onRequestClarification: (row) {
+      unawaited(
+        _hrTimesheetsController.requestClarification(
+          widget.hrTimesheetsSource,
+          orgId: widget.orgId ?? '',
+          row: row,
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onRereadPending: () {
+      unawaited(
+        _hrTimesheetsController.rereadClarification(
+          widget.hrTimesheetsSource,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onClosePanel: _closeHrTimesheetPanel,
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
+  FocusNode _hrPayrollRowFocus(String rowId) =>
+      _hrPayrollRowFocusNodes.putIfAbsent(
+        rowId,
+        () => FocusNode(debugLabel: 'hr_payroll_$rowId'),
+      );
+
+  void _loadHrPayrollRuns({bool loadMore = false}) {
+    if (active != 'hr_payroll' ||
+        !rail.contains('payroll_runs') ||
+        _isProtectedViewClosed) {
+      return;
+    }
+    unawaited(
+      _hrPayrollRunsController.loadRuns(
+        widget.hrPayrollRunsSource,
+        orgId: widget.orgId ?? '',
+        period: _hrPayrollRunsController.selectedPeriod.isNotEmpty
+            ? _hrPayrollRunsController.selectedPeriod
+            : period,
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeHrPayrollPanel() {
+    final wasBasis = _hrPayrollRunsController.showBasisPanel;
+    final rowId = _hrPayrollRunsController.focusReturnRowId;
+    setState(() => _hrPayrollRunsController.closePanel());
+    if (!wasBasis) {
+      final target = rowId.isNotEmpty
+          ? _hrPayrollRowFocusNodes[rowId]
+          : _hrPreviewPayrollFocus;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _restoreFocusNode(target, fallback: contentFocus);
+      });
+    }
+  }
+
+  Widget _hrPayrollRunsView() => HrPayrollRunsView(
+    controller: _hrPayrollRunsController,
+    periodController: _hrPayrollPeriodController,
+    previewFocus: _hrPreviewPayrollFocus,
+    rowFocusFor: _hrPayrollRowFocus,
+    onPeriodChanged: (v) => setState(() => _hrPayrollRunsController.updatePeriod(v)),
+    onReload: () => _loadHrPayrollRuns(),
+    onLoadMore: () => _loadHrPayrollRuns(loadMore: true),
+    onOpenPeriodPanel: () => setState(() {
+      _hrPayrollRunsController.openPeriodPanel();
+      if (_hrPayrollPeriodController.text.isEmpty &&
+          _hrPayrollRunsController.selectedPeriod.isNotEmpty) {
+        _hrPayrollPeriodController.text = _hrPayrollRunsController.selectedPeriod;
+      }
+    }),
+    onOpenRow: (row) => setState(() => _hrPayrollRunsController.openRowDetail(row)),
+    onOpenBasis: () => setState(() => _hrPayrollRunsController.openBasis()),
+    onPreviewPayroll: (row) {
+      unawaited(
+        _hrPayrollRunsController.previewPayroll(
+          widget.hrPayrollRunsSource,
+          orgId: widget.orgId ?? '',
+          row: row,
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onRereadPending: () {
+      unawaited(
+        _hrPayrollRunsController.rereadPreview(
+          widget.hrPayrollRunsSource,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onClosePanel: _closeHrPayrollPanel,
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+    onOpenHrOrders: rail.contains('hr_orders')
+        ? () {
+            if (active != 'hr_payroll' || !rail.contains('hr_orders')) return;
+            setState(() {
+              section = 'hr_orders';
+              chat?.epoch++;
+            });
+            _loadHrOrders();
+          }
+        : null,
+    onOpenTimesheets: rail.contains('timesheets')
+        ? () {
+            if (active != 'hr_payroll' || !rail.contains('timesheets')) return;
+            setState(() {
+              section = 'timesheets';
+              chat?.epoch++;
+            });
+            _loadHrTimesheets();
+          }
+        : null,
+    onOpenPiiCards: rail.contains('pii_cards')
+        ? () {
+            setState(() {
+              section = 'pii_cards';
+              chat?.epoch++;
+            });
+            _loadHrEmployees();
+          }
+        : null,
+  );
+
+  FocusNode _cfoPnlRowFocus(String articleId) =>
+      _cfoPnlRowFocusNodes.putIfAbsent(
+        articleId,
+        () => FocusNode(debugLabel: 'cfo_pnl_$articleId'),
+      );
+
+  void _loadCfoMgmtPnl({bool loadMore = false}) {
+    if (active != 'cfo' || !rail.contains('mgmt_pnl') || _isProtectedViewClosed) return;
+    unawaited(
+      _cfoMgmtPnlController.loadArticles(
+        widget.cfoMgmtPnlSource,
+        orgId: widget.orgId ?? '',
+        period: _cfoMgmtPnlController.selectedPeriod.isNotEmpty
+            ? _cfoMgmtPnlController.selectedPeriod
+            : period,
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _cfoMgmtPnlView() => CfoMgmtPnlView(
+    controller: _cfoMgmtPnlController,
+    periodController: _cfoPnlPeriodController,
+    rowFocusFor: _cfoPnlRowFocus,
+    onPeriodChanged: (v) => setState(() => _cfoMgmtPnlController.updatePeriod(v)),
+    onReload: () => _loadCfoMgmtPnl(),
+    onLoadMore: () => _loadCfoMgmtPnl(loadMore: true),
+    onOpenPeriodPanel: () => setState(() => _cfoMgmtPnlController.openPeriodPanel()),
+    onOpenArticle: (row) {
+      unawaited(
+        _cfoMgmtPnlController.openArticle(
+          widget.cfoMgmtPnlSource,
+          orgId: widget.orgId ?? '',
+          row: row,
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onClosePanel: () => setState(() => _cfoMgmtPnlController.closePanel()),
+    onResetFilter: () {
+      setState(() => _cfoMgmtPnlController.resetFilterAndClearError());
+      _loadCfoMgmtPnl();
+    },
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
+  void _loadCfoWhatIf({bool loadMore = false}) {
+    if (active != 'cfo' || !rail.contains('what_if') || _isProtectedViewClosed) return;
+    unawaited(
+      _cfoWhatIfController.loadPlans(
+        widget.cfoWhatIfSource,
+        orgId: widget.orgId ?? '',
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _cfoWhatIfView() => CfoWhatIfView(
+    controller: _cfoWhatIfController,
+    deltaController: _cfoWhatIfDeltaController,
+    makeScenarioFocus: _cfoMakeScenarioFocus,
+    onDeltaChanged: (v) => setState(() => _cfoWhatIfController.updateDelta(v)),
+    onReload: () => _loadCfoWhatIf(),
+    onLoadMore: () => _loadCfoWhatIf(loadMore: true),
+    onOpenBaseSelector: () => setState(() => _cfoWhatIfController.openBaseSelector()),
+    onSelectBasePlan: (id) => setState(() => _cfoWhatIfController.selectBasePlan(id)),
+    onCalculateVariant: () {
+      unawaited(
+        _cfoWhatIfController.calculateVariant(
+          widget.cfoWhatIfSource,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onRereadPending: () {
+      unawaited(
+        _cfoWhatIfController.rereadVariant(
+          widget.cfoWhatIfSource,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onClosePanel: () => setState(() => _cfoWhatIfController.closePanel()),
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
+  void _loadPrimaryRecon({bool loadMore = false}) {
+    if (active != 'primary_accountant' ||
+        !rail.contains('recon') ||
+        _isProtectedViewClosed) {
+      return;
+    }
+    unawaited(
+      _primaryReconController.comparePeriod(
+        widget.primaryReconSource,
+        orgId: widget.orgId ?? '',
+        period: _primaryReconController.selectedPeriod.isNotEmpty
+            ? _primaryReconController.selectedPeriod
+            : period,
+        permissionsVersion: _permissionsVersion,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _primaryReconView() => PrimaryReconView(
+    controller: _primaryReconController,
+    periodController: _primaryReconPeriodController,
+    counterpartyController: _primaryReconCounterpartyController,
+    onPeriodChanged: (v) => setState(() => _primaryReconController.updatePeriod(v)),
+    onCounterpartyChanged: (v) => setState(() => _primaryReconController.updateCounterparty(v)),
+    onCompare: () => _loadPrimaryRecon(),
+    onLoadMore: () => _loadPrimaryRecon(loadMore: true),
+    onOpenFilter: () => setState(() => _primaryReconController.openFilterPanel()),
+    onOpenLine: (line) => setState(() => _primaryReconController.openLine(line)),
+    onClosePanel: () => setState(() => _primaryReconController.closePanel()),
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   FocusNode _hrPiiRowFocus(String employeeId) =>
       _hrPiiRowFocusNodes.putIfAbsent(
         employeeId,
@@ -6393,6 +6872,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               chat?.epoch++;
             });
             _loadHrOrders();
+          }
+        : null,
+    onOpenTimesheets: rail.contains('timesheets')
+        ? () {
+            if (active != 'hr_payroll' || !rail.contains('timesheets')) return;
+            setState(() {
+              section = 'timesheets';
+              chat?.epoch++;
+            });
+            _loadHrTimesheets();
           }
         : null,
     onOpenPiiSection: () {
@@ -9040,10 +9529,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             ? SingleChildScrollView(
                 child: section == 'hr_orders' && rail.contains('hr_orders')
                     ? _hrOrdersView()
+                    : section == 'timesheets' && rail.contains('timesheets')
+                    ? _hrTimesheetsView()
+                    : section == 'payroll_runs' && rail.contains('payroll_runs')
+                    ? _hrPayrollRunsView()
                     : _hrPiiView(),
               )
             : (section == 'hr_orders' && rail.contains('hr_orders')
                 ? _hrOrdersView()
+                : section == 'timesheets' && rail.contains('timesheets')
+                ? _hrTimesheetsView()
+                : section == 'payroll_runs' && rail.contains('payroll_runs')
+                ? _hrPayrollRunsView()
                 : _hrPiiView())
       else if (_isBankStatementsSection(section) &&
           (active == 'bank_treasury_operator' ||
@@ -9059,6 +9556,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
       else if (active == 'primary_accountant' && section == 'parties')
         SingleChildScrollView(child: _primaryPartiesView())
+      else if (active == 'primary_accountant' && section == 'recon' && rail.contains('recon'))
+        SingleChildScrollView(child: _primaryReconView())
+      else if (active == 'cfo' && section == 'mgmt_pnl' && rail.contains('mgmt_pnl'))
+        SingleChildScrollView(child: _cfoMgmtPnlView())
+      else if (active == 'cfo' && section == 'what_if' && rail.contains('what_if'))
+        SingleChildScrollView(child: _cfoWhatIfView())
       else if (section == 'close' && active == 'cfo')
         SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
       else if (_isTaxReturnSection(section) &&
@@ -9551,6 +10054,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _hrOrdersController.hasDetailOpen &&
                     !_isProtectedViewClosed) ||
                 (active == 'hr_payroll' &&
+                    section == 'timesheets' &&
+                    rail.contains('timesheets') &&
+                    _hrTimesheetsController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'hr_payroll' &&
+                    section == 'payroll_runs' &&
+                    rail.contains('payroll_runs') &&
+                    _hrPayrollRunsController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'cfo' &&
+                    section == 'mgmt_pnl' &&
+                    rail.contains('mgmt_pnl') &&
+                    _cfoMgmtPnlController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'cfo' &&
+                    section == 'what_if' &&
+                    rail.contains('what_if') &&
+                    _cfoWhatIfController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'primary_accountant' &&
+                    section == 'recon' &&
+                    rail.contains('recon') &&
+                    _primaryReconController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'hr_payroll' &&
                     _hrPiiController.hasCardOpen &&
                     !_isProtectedViewClosed) ||
                 ((active == 'chief_accountant' || active == 'cfo') &&
@@ -9610,6 +10138,36 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _hrOrdersController.hasDetailOpen &&
                     !_isProtectedViewClosed) {
                   _closeHrOrderPanel();
+                } else if (active == 'hr_payroll' &&
+                    section == 'timesheets' &&
+                    rail.contains('timesheets') &&
+                    _hrTimesheetsController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeHrTimesheetPanel();
+                } else if (active == 'hr_payroll' &&
+                    section == 'payroll_runs' &&
+                    rail.contains('payroll_runs') &&
+                    _hrPayrollRunsController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeHrPayrollPanel();
+                } else if (active == 'cfo' &&
+                    section == 'mgmt_pnl' &&
+                    rail.contains('mgmt_pnl') &&
+                    _cfoMgmtPnlController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  setState(() => _cfoMgmtPnlController.closePanel());
+                } else if (active == 'cfo' &&
+                    section == 'what_if' &&
+                    rail.contains('what_if') &&
+                    _cfoWhatIfController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  setState(() => _cfoWhatIfController.closePanel());
+                } else if (active == 'primary_accountant' &&
+                    section == 'recon' &&
+                    rail.contains('recon') &&
+                    _primaryReconController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  setState(() => _primaryReconController.closePanel());
                 } else if (active == 'hr_payroll' &&
                     _hrPiiController.hasCardOpen &&
                     !_isProtectedViewClosed) {

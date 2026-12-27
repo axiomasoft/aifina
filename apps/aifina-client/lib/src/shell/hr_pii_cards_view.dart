@@ -486,6 +486,7 @@ final class HrPiiCardsView extends StatelessWidget {
     required this.onOpenPiiSection,
     required this.onOpenHelp,
     this.onOpenHrOrders,
+    this.onOpenTimesheets,
   });
 
   final HrPiiCardsController controller;
@@ -500,6 +501,7 @@ final class HrPiiCardsView extends StatelessWidget {
   final VoidCallback onOpenPiiSection;
   final VoidCallback onOpenHelp;
   final VoidCallback? onOpenHrOrders;
+  final VoidCallback? onOpenTimesheets;
 
   @override
   Widget build(BuildContext context) {
@@ -524,6 +526,12 @@ final class HrPiiCardsView extends StatelessWidget {
                 primary: section == 'payroll_runs',
                 onPressed: onOpenHrOrders,
                 child: const Text('Перейти к «Кадровые документы»'),
+              ),
+            if (onOpenTimesheets != null && section != 'timesheets')
+              AfButton(
+                key: const ValueKey('hr_go_timesheets_btn'),
+                onPressed: onOpenTimesheets,
+                child: const Text('Перейти к «Табели»'),
               ),
             AfButton(
               key: const ValueKey('hr_go_pii_cards_btn'),

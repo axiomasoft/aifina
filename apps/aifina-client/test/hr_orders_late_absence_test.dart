@@ -814,7 +814,7 @@ void main() {
     expect(find.byKey(const ValueKey('hr_orders_view')), findsNothing);
     expect(find.byKey(const ValueKey('shell_nav_hr_orders')), findsNothing);
     expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
-    expect(find.byKey(const ValueKey('hr_section_timesheets')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hr_timesheets_view')), findsOneWidget);
 
     // Navigate to payroll_runs: hr_go_orders_btn must NOT appear (no bypass).
     await t.tap(find.byKey(const ValueKey('shell_nav_payroll_runs')));
@@ -856,7 +856,7 @@ void main() {
     expect(find.byKey(const ValueKey('hr_orders_view')), findsNothing);
     expect(find.byKey(const ValueKey('shell_nav_hr_orders')), findsNothing);
     expect(find.byKey(const ValueKey('hr_go_orders_btn')), findsNothing);
-    expect(find.byKey(const ValueKey('hr_section_timesheets')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hr_timesheets_view')), findsOneWidget);
 
     // Check payroll_runs and pii_cards remain accessible after revocation of hr_orders.
     await t.tap(find.byKey(const ValueKey('shell_nav_payroll_runs')));
