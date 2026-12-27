@@ -189,6 +189,7 @@ import {
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
 import {SeatSessionsPanel} from './SeatSessionsPanel';
+import {clearAllSeatSessionsStores} from './seatSessionsStore';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -1976,6 +1977,7 @@ function lockProtectedView(
   lastNavPermissionsVersion='';
   protectedViewLocked.value=true;
   resumeVerificationPending.value=Boolean(opts.awaitResume);
+  clearAllSeatSessionsStores();
   if(opts.preserveReceipt===false){
     reset(true);
   } else {
@@ -6245,6 +6247,9 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <SeatSessionsPanel
           v-else-if="page && active?.role==='instance_admin' && section==='licensing'"
           :seats="props.api.seats"
+          :scope-key="`${activeOrg}::${active?.role??''}::${activeInstallationId}`"
+          :active-org-id="activeOrg"
+          :active-role="active?.role??''"
         />
         <InstanceAdminPluginsPanel
           v-else-if="page && active?.role==='instance_admin' && section==='plugins'"

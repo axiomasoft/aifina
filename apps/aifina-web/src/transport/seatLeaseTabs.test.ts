@@ -3,6 +3,7 @@ import {createApp, nextTick} from 'vue';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {PersonaProblem, type Destination, type Draft, type Page, type PersonaTransport} from '../shell/personaTransport';
 import {SeatSessionsPanel} from '../shell/SeatSessionsPanel';
+import {clearAllSeatSessionsStores} from '../shell/seatSessionsStore';
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
 import {
   createSeatLeaseApi,
@@ -149,6 +150,7 @@ afterEach(() => {
     localStorage.clear();
   }
   document.body.innerHTML = '';
+  clearAllSeatSessionsStores();
 });
 
 describe('S06b multi-tab seat lease lifecycle', () => {
@@ -469,8 +471,10 @@ describe('S06b multi-tab seat lease lifecycle', () => {
 
   it('Y5 SeatSessionsPanel: enforces soft_evict_pending != freed, supports recheck, and handles 403/503 negative transitions', async () => {
     const now = Math.floor(Date.now() / 1000);
-    expect(isSeatEvictFreed(parseSeatEvictResult({status: 'soft_evict_pending', clientGraceWindow: 900}))).toBe(false);
-    expect(isSeatEvictFreed(parseSeatEvictResult({status: 'released', clientGraceWindow: 0}))).toBe(true);
+    expect(isSeatEvictFreed(parseSeatEvictResult({status: 'soft_evict_pending', clientGraceWindow: 900, fencingSeq: 1, released: false}))).toBe(false);
+    expect(isSeatEvictFreed(parseSeatEvictResult({status: 'released', clientGraceWindow: 0}))).toBe(false);
+    expect(isSeatEvictFreed(parseSeatEvictResult({status: 'evicted', clientGraceWindow: 0, fencingSeq: 2, released: false}))).toBe(false);
+    expect(isSeatEvictFreed(parseSeatEvictResult({status: 'evicted', clientGraceWindow: 0, fencingSeq: 2, released: true}))).toBe(true);
 
     let listMode: 'two' | 'one' | '403' = 'two';
     let evictMode: 'pending' | '503' = '503';
@@ -488,46 +492,60 @@ describe('S06b multi-tab seat lease lifecycle', () => {
       release: vi.fn(async () => {}),
       evict: vi.fn(async () => {
         if (evictMode === '503') throw await problem(503, 'aifina.infra.upstream_unavailable', 'req-503');
-        return {status: 'soft_evict_pending', clientGraceWindow: 900};
+        return {status: 'soft_evict_pending', clientGraceWindow: 900, fencingSeq: 1, released: false};
       }),
     };
 
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(SeatSessionsPanel, {seats});
+    const app = createApp(SeatSessionsPanel, {seats, scopeKey: 's06b-y5-test'});
     app.mount(host);
     try {
       await vi.waitFor(() => expect(host.querySelectorAll('[data-af-seat-row]').length).toBe(2));
       expect(host.textContent).toContain('Настройки → Рабочие места → Активные сеансы');
       expect(host.textContent).not.toContain(SECRET_TOKEN);
 
-      // Negative evict 503: does not mark seat freed.
+      // Negative evict 503: ambiguous outcome is tracked as unknown_outcome, NEVER freed.
       host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-start="${LEASE_1}"]`)!.click();
       await nextTick();
       host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-yes="${LEASE_1}"]`)!.click();
       await vi.waitFor(() => expect(host.querySelector('[data-af-seat-sessions-error="1"]')?.textContent).toContain('req-503'));
-      expect(host.querySelector('[data-af-seat-soft-evict="1"]')).toBeNull();
+      expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)?.getAttribute('data-af-evict-phase')).toBe('unknown_outcome');
+      expect(host.querySelector('[data-af-seat-occupancy="1"]')?.textContent).toContain('Занято мест: 2');
 
-      // Successful evict returns soft_evict_pending -> explicitly NOT counted as freed.
-      evictMode = 'pending';
-      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-start="${LEASE_1}"]`)!.click();
-      await nextTick();
-      host.querySelector<HTMLButtonElement>(`[data-af-seat-evict-yes="${LEASE_1}"]`)!.click();
-      await vi.waitFor(() => expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)).toBeTruthy());
-      expect(host.textContent).toContain('soft_evict_pending');
-      expect(host.textContent).toContain('не считается освобождением');
+      // Recheck clears unknown_outcome when list is confirmed again without pending marker?
+      // Clear store to start fresh soft-evict transition check.
+      clearAllSeatSessionsStores();
+      app.unmount();
+      const host2 = document.createElement('div');
+      document.body.append(host2);
+      const app2 = createApp(SeatSessionsPanel, {seats, scopeKey: 's06b-y5-soft'});
+      app2.mount(host2);
+      try {
+        await vi.waitFor(() => expect(host2.querySelectorAll('[data-af-seat-row]').length).toBe(2));
+        evictMode = 'pending';
+        host2.querySelector<HTMLButtonElement>(`[data-af-seat-evict-start="${LEASE_1}"]`)!.click();
+        await nextTick();
+        host2.querySelector<HTMLButtonElement>(`[data-af-seat-evict-yes="${LEASE_1}"]`)!.click();
+        await vi.waitFor(() => expect(host2.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)).toBeTruthy());
+        expect(host2.textContent).toContain('soft_evict_pending');
+        expect(host2.textContent).toContain('не считается освобождением');
 
-      // Recheck when server now reports only LEASE_2 clears the pending row.
-      listMode = 'one';
-      host.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
-      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-seat-row]').length).toBe(1));
-      expect(host.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)).toBeNull();
+        // Recheck when server now reports only LEASE_2 clears the pending row.
+        listMode = 'one';
+        host2.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
+        await vi.waitFor(() => expect(host2.querySelectorAll('[data-af-seat-row]').length).toBe(1));
+        expect(host2.querySelector(`[data-af-soft-evict-lease="${LEASE_1}"]`)).toBeNull();
 
-      // Negative 403 on recheck displays error + requestId.
-      listMode = '403';
-      host.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
-      await vi.waitFor(() => expect(host.querySelector('[data-af-seat-sessions-error="1"]')?.textContent).toContain('aifina.auth.permission_denied'));
-      expect(host.textContent).toContain('req-403');
+        // Negative 403 on recheck displays error + requestId and clears stale rows.
+        listMode = '403';
+        host2.querySelector<HTMLButtonElement>('[data-af-seat-recheck]')!.click();
+        await vi.waitFor(() => expect(host2.querySelector('[data-af-seat-sessions-error="1"]')?.textContent).toContain('aifina.auth.permission_denied'));
+        expect(host2.textContent).toContain('req-403');
+        expect(host2.querySelectorAll('[data-af-seat-row]').length).toBe(0);
+      } finally {
+        app2.unmount();
+      }
     } finally {
       app.unmount();
     }
@@ -535,7 +553,7 @@ describe('S06b multi-tab seat lease lifecycle', () => {
 
   it('createSeatLeaseApi().evict validates leaseId and matches backend /api/v1/licensing/seats/evict wire format', async () => {
     const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(JSON.stringify({status: 'soft_evict_pending', clientGraceWindow: 900}), {
+      new Response(JSON.stringify({status: 'soft_evict_pending', clientGraceWindow: 900, fencingSeq: 1, released: false}), {
         status: 200,
         headers: {'content-type': 'application/json'},
       }),
@@ -543,9 +561,22 @@ describe('S06b multi-tab seat lease lifecycle', () => {
     vi.stubGlobal('fetch', fetchMock);
     const api = createSeatLeaseApi();
     await expect(api.evict!('bad_id')).rejects.toThrow(TypeError);
+    await expect(api.evict!(LEASE_1, {expectedFencingSeq: -1, confirm: true})).rejects.toThrow(TypeError);
     const res = await api.evict!(LEASE_1);
-    expect(res).toEqual({status: 'soft_evict_pending', clientGraceWindow: 900});
+    expect(res).toEqual({status: 'soft_evict_pending', clientGraceWindow: 900, fencingSeq: 1, released: false});
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/v1/licensing/seats/evict');
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({leaseId: LEASE_1}));
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({status: 'evicted', clientGraceWindow: 0, fencingSeq: 2, released: true}), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      }),
+    );
+    const confirmed = await api.evict!(LEASE_1, {expectedFencingSeq: 1, confirm: true});
+    expect(confirmed).toEqual({status: 'evicted', clientGraceWindow: 0, fencingSeq: 2, released: true});
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
+      JSON.stringify({confirm: true, expectedFencingSeq: 1, leaseId: LEASE_1}),
+    );
   });
 });

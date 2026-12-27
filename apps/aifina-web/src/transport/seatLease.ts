@@ -28,11 +28,23 @@ export interface SeatSummary {
   readonly leaseId: string;
   readonly clientKind: string;
   readonly expiresAtSecs: number;
+  readonly principalId?: string;
+  readonly status?: string;
+  readonly fencingSeq?: number;
+  readonly evictionReason?: string;
+}
+
+export interface SeatEvictOptions {
+  readonly expectedFencingSeq?: number;
+  readonly confirm?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 export interface SeatEvictResult {
   readonly status: string;
   readonly clientGraceWindow: number;
+  readonly fencingSeq?: number;
+  readonly released?: boolean;
 }
 
 export interface SeatLeaseApi {
@@ -40,7 +52,7 @@ export interface SeatLeaseApi {
   acquire(executionContextId: string, signal?: AbortSignal): Promise<SeatLeaseGrant>;
   heartbeat(grant: SeatLeaseGrant, signal?: AbortSignal): Promise<SeatLeaseGrant>;
   release(grant: SeatLeaseGrant): Promise<void>;
-  evict?(leaseId: string, signal?: AbortSignal): Promise<SeatEvictResult>;
+  evict?(leaseId: string, options?: SeatEvictOptions | AbortSignal): Promise<SeatEvictResult>;
 }
 
 export type SeatLeaseStatus =
@@ -110,11 +122,33 @@ function parseSeatSummaries(raw: unknown): SeatSummary[] {
       && typeof r['expiresAtSecs'] === 'number'
       && Number.isSafeInteger(r['expiresAtSecs'])
     ) {
-      out.push({
+      // Strict whitelist: bearer tokens, hashes, slot keys, and context IDs are never retained.
+      const entry: {
+        leaseId: string;
+        clientKind: string;
+        expiresAtSecs: number;
+        principalId?: string;
+        status?: string;
+        fencingSeq?: number;
+        evictionReason?: string;
+      } = {
         leaseId: r['leaseId'],
         clientKind: r['clientKind'],
         expiresAtSecs: r['expiresAtSecs'],
-      });
+      };
+      if (typeof r['principalId'] === 'string' && r['principalId'].trim().length > 0) {
+        entry.principalId = r['principalId'].trim();
+      }
+      if (typeof r['status'] === 'string' && r['status'].trim().length > 0) {
+        entry.status = r['status'].trim();
+      }
+      if (typeof r['fencingSeq'] === 'number' && Number.isSafeInteger(r['fencingSeq']) && r['fencingSeq'] >= 0) {
+        entry.fencingSeq = r['fencingSeq'];
+      }
+      if (typeof r['evictionReason'] === 'string' && r['evictionReason'].trim().length > 0) {
+        entry.evictionReason = r['evictionReason'].trim();
+      }
+      out.push(entry);
     }
   }
   return out;
@@ -132,12 +166,67 @@ export function parseSeatEvictResult(raw: unknown): SeatEvictResult {
   }
   const grace = r['clientGraceWindow'];
   const clientGraceWindow = typeof grace === 'number' && Number.isSafeInteger(grace) && grace >= 0 ? grace : 0;
-  return {status: r['status'], clientGraceWindow};
+  const out: {
+    status: string;
+    clientGraceWindow: number;
+    fencingSeq?: number;
+    released?: boolean;
+  } = {status: r['status'], clientGraceWindow};
+  if (r['fencingSeq'] !== undefined && r['fencingSeq'] !== null) {
+    if (typeof r['fencingSeq'] !== 'number' || !Number.isSafeInteger(r['fencingSeq']) || r['fencingSeq'] < 0) {
+      throw new TypeError('Invalid seat evict fencingSeq');
+    }
+    out.fencingSeq = r['fencingSeq'];
+  }
+  if (r['released'] !== undefined && r['released'] !== null) {
+    if (typeof r['released'] !== 'boolean') {
+      throw new TypeError('Invalid seat evict released flag');
+    }
+    out.released = r['released'];
+  }
+  return out;
 }
 
-/** `soft_evict_pending` only revokes write admission; it does NOT count as a freed pool slot. */
+/** Only confirmed server eviction (`status === 'evicted'` and `released === true`) frees a slot.
+ *  `soft_evict_pending` only revokes write admission; it does NOT count as a freed pool slot. */
 export function isSeatEvictFreed(result: SeatEvictResult): boolean {
-  return result.status === 'released';
+  return result.status === 'evicted' && result.released === true;
+}
+
+export function isUnknownEvictOutcome(error: unknown): boolean {
+  if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
+    return false;
+  }
+  if (error instanceof TypeError) return true;
+  if (error instanceof HttpProblem) {
+    if (
+      error.status === 400
+      || error.status === 403
+      || error.status === 409
+      || error.status === 422
+      || error.status === 429
+    ) {
+      return false;
+    }
+    return (
+      error.status === 0
+      || error.status === 408
+      || error.status >= 500
+      || error.code === 'aifina.transport.unexpected_content_type'
+    );
+  }
+  return true;
+}
+
+const CLIENT_KIND_LABELS: Record<string, string> = {
+  web_browser: 'Браузер (web_browser)',
+  flutter_desktop: 'Настольный клиент (flutter_desktop)',
+  flutter_mobile: 'Мобильный клиент (flutter_mobile)',
+  kiosk_pos: 'Киоск / POS (kiosk_pos)',
+};
+
+export function formatSeatClientKind(clientKind: string): string {
+  return CLIENT_KIND_LABELS[clientKind] ?? clientKind;
 }
 
 export function isUnknownAcquireOutcome(error: unknown): boolean {
@@ -236,14 +325,33 @@ export function createSeatLeaseApi(): SeatLeaseApi {
         body: '{}',
       });
     },
-    async evict(leaseId, signal) {
+    async evict(leaseId, optionsOrSignal) {
       if (!LEASE_ID_RE.test(leaseId)) throw new TypeError('Invalid leaseId');
+      let opts: SeatEvictOptions;
+      if (typeof AbortSignal !== 'undefined' && optionsOrSignal instanceof AbortSignal) {
+        opts = {signal: optionsOrSignal};
+      } else {
+        opts = (optionsOrSignal ?? {}) as SeatEvictOptions;
+      }
+      const payload: Record<string, unknown> = {leaseId};
+      if (opts.expectedFencingSeq !== undefined) {
+        if (!Number.isSafeInteger(opts.expectedFencingSeq) || opts.expectedFencingSeq < 0) {
+          throw new TypeError('Invalid expectedFencingSeq');
+        }
+        payload['expectedFencingSeq'] = opts.expectedFencingSeq;
+      }
+      if (opts.confirm !== undefined) {
+        if (typeof opts.confirm !== 'boolean') {
+          throw new TypeError('Invalid confirm flag');
+        }
+        payload['confirm'] = opts.confirm;
+      }
       const init: RequestInit = {
         method: 'POST',
         headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-        body: canonicalBody({leaseId}),
+        body: canonicalBody(payload),
       };
-      if (signal) init.signal = signal;
+      if (opts.signal) init.signal = opts.signal;
       return parseSeatEvictResult(await sendJson('/api/v1/licensing/seats/evict', init));
     },
   };
