@@ -55,6 +55,9 @@ pub fn delegated_read_operation(method: &str, path: &str) -> Option<&'static str
     }
     match (method, segments.as_slice()) {
         ("GET", ["deals", _deal_uuid, "invoices"]) => Some("deals.invoices.list"),
+        ("POST", ["deals", "settlement-snapshots", "batch"]) => {
+            Some("deals.settlement.batch_snapshot_v2")
+        }
         ("GET", ["deals", _deal_uuid, "settlement-snapshot"]) => {
             Some("deals.settlement.snapshot_v2")
         }

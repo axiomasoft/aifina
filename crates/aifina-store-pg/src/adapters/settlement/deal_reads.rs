@@ -7,12 +7,12 @@ use aifina_bridges::sibling::{
     deal::{F1_MAX_PAGE_LIMIT, hidden, invalid, snapshot_stale},
     default_external_system,
     settlement_v2::{
-        CursorScopeV2, DocumentStatusV2, InvoiceRowV2, KIND_HISTORY_V2, KIND_SNAPSHOT_V2,
-        MAX_SNAPSHOT_V2_PAGE_LIMIT, MovementKindV2, SETTLEMENT_CONTRACT_VERSION_V2,
-        SETTLEMENT_SCHEMA_VERSION_V2, SettlementHistoryV2, SettlementMovementV2,
-        SettlementSnapshotV2, SettlementStateV2, compute_totals_by_currency, currency_mismatch,
-        decode_cursor_v2, derive_settlement_state, encode_cursor_v2, format_utc_date,
-        format_utc_rfc3339, row_key_v2,
+        CursorScopeV2, DocumentStatusV2, InvoiceRowV2, KIND_BATCH_SNAPSHOT_V2, KIND_HISTORY_V2,
+        KIND_SNAPSHOT_V2, MAX_BATCH_DEAL_LIMIT, MAX_SNAPSHOT_V2_PAGE_LIMIT, MovementKindV2,
+        SETTLEMENT_CONTRACT_VERSION_V2, SETTLEMENT_SCHEMA_VERSION_V2, SettlementBatchSnapshotV2,
+        SettlementHistoryV2, SettlementMovementV2, SettlementSnapshotV2, SettlementStateV2,
+        compute_totals_by_currency, currency_mismatch, decode_cursor_v2, derive_settlement_state,
+        encode_cursor_v2, format_utc_date, format_utc_rfc3339, row_key_v2,
     },
     unavailable, uuid_v7,
 };
@@ -34,6 +34,28 @@ WHERE org_id = $1
   AND COALESCE(valid_from, created_at) <= $3
   AND (valid_to IS NULL OR valid_to > $3)
 LIMIT 2";
+
+const COUNT_HIDDEN_DIRECTION_DOCS_SQL: &str = "
+SELECT COUNT(*)
+FROM public.doc_header d
+WHERE d.org_id = $1
+  AND (
+      $4 <> '*'
+      AND (
+          d.direction_id IS NULL
+          OR replace(',' || $4 || ',', ',' || d.direction_id || ',', '') = ',' || $4 || ','
+      )
+  )
+  AND EXISTS (
+      SELECT 1 FROM public.ext_identity_link ext
+      WHERE ext.org_id = d.org_id
+        AND ext.internal_id = d.id
+        AND ext.entity_kind = 'deal_document'
+        AND ext.external_system = $5
+        AND ext.external_id = $2 || '/' || d.id
+        AND COALESCE(ext.valid_from, ext.created_at) <= $3
+        AND (ext.valid_to IS NULL OR ext.valid_to > $3)
+  )";
 
 const DEAL_SETTLEMENT_ROWS_SQL: &str = "
 SELECT
@@ -864,7 +886,352 @@ pub async fn read_invoice_history_v2(
     })
 }
 
-/// Dispatches `SETTLEMENT_SNAPSHOT_V2_VIEW` or `SETTLEMENT_HISTORY_V2_VIEW` on an open PG transaction.
+/// Parsed filter options for bounded multi-deal settlement batch snapshot v2 (`C59a`).
+#[derive(Debug, Clone)]
+pub struct DealBatchReadParams<'a> {
+    /// Canonical sorted unique list of requested external deal UUIDv7s (`1..=50`).
+    pub deal_uuids: Vec<String>,
+    /// Confirmed company mapping version.
+    pub mapping_version: u64,
+    /// Confirmed placement assignment epoch.
+    pub assignment_epoch: u64,
+    /// Optional currency filter/binding.
+    pub currency: Option<CurrencyCode>,
+    /// Optional opaque cursor token.
+    pub cursor: Option<&'a str>,
+    /// Optional previous cursor token for repeated-cursor detection (`409`).
+    pub previous_cursor: Option<&'a str>,
+    /// Optional expected batch snapshot token (`409` on mismatch).
+    pub expected_snapshot: Option<&'a str>,
+    /// Page size (`1..=50`).
+    pub limit: u32,
+    /// Trusted external system namespace.
+    pub external_system: String,
+    /// Server evaluation timestamp (Unix ms).
+    pub now_ms: i64,
+    /// Source snapshot timestamp (Unix ms, `<= now_ms`).
+    pub source_ms: i64,
+}
+
+impl<'a> DealBatchReadParams<'a> {
+    /// Parses bounded batch parameters from `QueryRequest.filters`.
+    pub fn from_filters(filters: &'a Value, default_now_ms: i64) -> Result<Self, ProblemDetails> {
+        let raw_list = filters
+            .get("dealUuids")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("dealUuids must be a non-empty array of UUIDv7 strings"))?;
+        if raw_list.is_empty() || raw_list.len() > MAX_BATCH_DEAL_LIMIT as usize {
+            return Err(invalid("dealUuids length must be between 1 and 50"));
+        }
+        let mut unique = BTreeSet::new();
+        for item in raw_list {
+            let s = item
+                .as_str()
+                .ok_or_else(|| invalid("each dealUuid must be a UUIDv7 string"))?;
+            let parsed = uuid_v7(s).map_err(|_| invalid("each dealUuid must be a valid UUIDv7"))?;
+            unique.insert(parsed.to_string());
+        }
+        let mapping_version = filters
+            .get("mappingVersion")
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .ok_or_else(|| invalid("missing mappingVersion"))?;
+        let assignment_epoch = filters
+            .get("assignmentEpoch")
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .ok_or_else(|| invalid("missing assignmentEpoch"))?;
+        let currency = filters
+            .get("currency")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|s| CurrencyCode::parse(s).map_err(|_| invalid("invalid currency")))
+            .transpose()?;
+        let limit = match filters.get("limit") {
+            None | Some(Value::Null) => MAX_BATCH_DEAL_LIMIT,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=MAX_BATCH_DEAL_LIMIT).contains(n))
+                .ok_or_else(|| invalid("limit must be between 1 and 50"))?,
+        };
+        let external_system = filters
+            .get("externalSystem")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(default_external_system, str::to_owned);
+        let now_ms = filters
+            .get("nowMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(default_now_ms);
+        let source_ms = filters
+            .get("sourceMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(now_ms)
+            .min(now_ms);
+        Ok(Self {
+            deal_uuids: unique.into_iter().collect(),
+            mapping_version,
+            assignment_epoch,
+            currency,
+            cursor: filters
+                .get("cursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            previous_cursor: filters
+                .get("previousCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            expected_snapshot: filters
+                .get("snapshot")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty()),
+            limit,
+            external_system,
+            now_ms,
+            source_ms,
+        })
+    }
+}
+
+async fn has_hidden_direction_docs_pg(
+    conn: &mut PgConnection,
+    ctx: &TenantCtx,
+    deal_uuid: &str,
+    now_ms: i64,
+    external_system: &str,
+) -> Result<bool, ProblemDetails> {
+    if ctx.visible_direction_ids == "*" {
+        return Ok(false);
+    }
+    let count: i64 = sqlx::query_scalar(COUNT_HIDDEN_DIRECTION_DOCS_SQL)
+        .bind(ctx.org_id.as_str())
+        .bind(deal_uuid)
+        .bind(now_ms)
+        .bind(&ctx.visible_direction_ids)
+        .bind(external_system)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(pg_err)?;
+    Ok(count > 0)
+}
+
+fn batch_set_digest_v2(deal_uuids: &[String]) -> String {
+    let mut h = Sha256::new();
+    h.update(b"aifina:settlement:batch_set:v2:");
+    h.update((deal_uuids.len() as u64).to_be_bytes());
+    for id in deal_uuids {
+        h.update((id.len() as u64).to_be_bytes());
+        h.update(id.as_bytes());
+    }
+    format!("batch:{}", &format!("{:x}", h.finalize())[..24])
+}
+
+fn batch_snapshot_digest_v2(
+    ctx: &TenantCtx,
+    params: &DealBatchReadParams<'_>,
+    entries: &[(SettlementSnapshotV2, bool)],
+) -> String {
+    let mut h = Sha256::new();
+    h.update(b"aifina:settlement:batch_snapshot:v2:");
+    for part in [
+        ctx.org_id.as_str(),
+        ctx.active_role_id.as_str(),
+        ctx.visible_direction_ids.as_str(),
+        params.external_system.as_str(),
+        params.currency.as_ref().map_or("", CurrencyCode::as_str),
+    ] {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part.as_bytes());
+    }
+    h.update(ctx.policy_epoch.to_be_bytes());
+    h.update(params.mapping_version.to_be_bytes());
+    h.update(params.assignment_epoch.to_be_bytes());
+    h.update((params.deal_uuids.len() as u64).to_be_bytes());
+    for id in &params.deal_uuids {
+        h.update((id.len() as u64).to_be_bytes());
+        h.update(id.as_bytes());
+    }
+    h.update((entries.len() as u64).to_be_bytes());
+    for (snap, has_hidden_dir) in entries {
+        let d = snap.deal_uuid.to_string();
+        for part in [
+            d.as_str(),
+            snap.settlement_version.as_str(),
+            snap.snapshot.as_str(),
+            if snap.complete { "1" } else { "0" },
+            if *has_hidden_dir { "1" } else { "0" },
+        ] {
+            h.update((part.len() as u64).to_be_bytes());
+            h.update(part.as_bytes());
+        }
+    }
+    format!(
+        "b2:{}:{}",
+        ctx.policy_epoch,
+        &format!("{:x}", h.finalize())[..24]
+    )
+}
+
+/// Reads a bounded batch of deal settlement snapshots (`C59a`) inside a single PG transaction.
+///
+/// Reuses `require_deal_pg`, `read_deal_snapshot_v2`, `compute_totals_by_currency`, and
+/// `CursorScopeV2` so accessible deals match single-deal reads 1:1 on the same version while
+/// foreign-org or inaccessible targets are omitted silently and force `complete = false`,
+/// `totals_by_currency = None`.
+pub async fn read_deal_batch_snapshot_v2(
+    conn: &mut PgConnection,
+    ctx: &TenantCtx,
+    params: &DealBatchReadParams<'_>,
+) -> Result<SettlementBatchSnapshotV2, ProblemDetails> {
+    if params.deal_uuids.is_empty() || params.deal_uuids.len() > MAX_BATCH_DEAL_LIMIT as usize {
+        return Err(invalid("dealUuids length must be between 1 and 50"));
+    }
+
+    let mut accessible: Vec<(SettlementSnapshotV2, bool)> = Vec::new();
+    let mut all_accessible = true;
+    let mut any_hidden_direction = false;
+
+    for deal_uuid in &params.deal_uuids {
+        match require_deal_pg(conn, ctx, deal_uuid, params.now_ms, &params.external_system).await {
+            Ok(()) => {}
+            Err(prob) if prob.status == 404 => {
+                all_accessible = false;
+                continue;
+            }
+            Err(prob) => return Err(prob),
+        }
+        let has_hidden_dir = has_hidden_direction_docs_pg(
+            conn,
+            ctx,
+            deal_uuid,
+            params.now_ms,
+            &params.external_system,
+        )
+        .await?;
+        if has_hidden_dir {
+            any_hidden_direction = true;
+        }
+        let single_params = DealReadParams {
+            deal_uuid: deal_uuid.clone(),
+            invoice_id: None,
+            mapping_version: params.mapping_version,
+            assignment_epoch: params.assignment_epoch,
+            currency: params.currency,
+            cursor: None,
+            previous_cursor: None,
+            expected_snapshot: None,
+            expected_settlement_version: None,
+            limit: MAX_SNAPSHOT_V2_PAGE_LIMIT,
+            external_system: params.external_system.clone(),
+            now_ms: params.now_ms,
+            source_ms: params.source_ms,
+        };
+        let snap = read_deal_snapshot_v2(conn, ctx, &single_params).await?;
+        accessible.push((snap, has_hidden_dir));
+    }
+
+    let snapshot = batch_snapshot_digest_v2(ctx, params, &accessible);
+    if let Some(exp_snap) = params.expected_snapshot
+        && exp_snap != snapshot
+    {
+        return Err(snapshot_stale(
+            "batch snapshot changed; reload batch from page 1",
+        ));
+    }
+
+    let set_key = batch_set_digest_v2(&params.deal_uuids);
+    let currency_str = params.currency.as_ref().map(CurrencyCode::as_str);
+    let scope = CursorScopeV2 {
+        org_id: ctx.org_id.as_str(),
+        deal_uuid: &set_key,
+        invoice_id: None,
+        currency: currency_str,
+        role: &ctx.active_role_id,
+        direction_scope: &ctx.visible_direction_ids,
+        external_system: &params.external_system,
+        policy_epoch: ctx.policy_epoch,
+        mapping_version: params.mapping_version,
+        assignment_epoch: params.assignment_epoch,
+        settlement_version: "batch",
+        snapshot: &snapshot,
+        limit: params.limit,
+    };
+    let after_key = params
+        .cursor
+        .map(|tok| decode_cursor_v2(tok, params.previous_cursor, &scope))
+        .transpose()?;
+
+    let all_rows_complete = accessible
+        .iter()
+        .all(|(s, hidden_dir)| s.complete && !*hidden_dir);
+    let all_rows: Vec<InvoiceRowV2> =
+        if all_accessible && !any_hidden_direction && all_rows_complete {
+            accessible
+                .iter()
+                .flat_map(|(s, _)| s.items.iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+    let after_slice: Vec<SettlementSnapshotV2> = match after_key.as_deref() {
+        Some(key) => accessible
+            .into_iter()
+            .map(|(s, _)| s)
+            .filter(|s| s.deal_uuid.to_string().as_str() > key)
+            .collect(),
+        None => accessible.into_iter().map(|(s, _)| s).collect(),
+    };
+
+    let limit_usize = usize::try_from(params.limit).unwrap_or(50);
+    let has_more = after_slice.len() > limit_usize;
+    let snapshots: Vec<SettlementSnapshotV2> = after_slice.into_iter().take(limit_usize).collect();
+    let returned_count = u64::try_from(snapshots.len()).unwrap_or(0);
+    let next_cursor = if has_more {
+        snapshots
+            .last()
+            .map(|s| encode_cursor_v2(&scope, &s.deal_uuid.to_string()))
+    } else {
+        None
+    };
+
+    let complete = after_key.is_none()
+        && !has_more
+        && all_accessible
+        && !any_hidden_direction
+        && all_rows_complete;
+    let totals_by_currency = if complete {
+        compute_totals_by_currency(&all_rows)
+    } else {
+        None
+    };
+    let staleness_seconds =
+        u64::try_from(params.now_ms.saturating_sub(params.source_ms) / 1000).unwrap_or(0);
+
+    Ok(SettlementBatchSnapshotV2 {
+        kind: KIND_BATCH_SNAPSHOT_V2.to_owned(),
+        schema_version: SETTLEMENT_SCHEMA_VERSION_V2.to_owned(),
+        contract_version: SETTLEMENT_CONTRACT_VERSION_V2.to_owned(),
+        org_id: ctx.org_id.clone(),
+        role: ctx.active_role_id.clone(),
+        policy_epoch: ctx.policy_epoch,
+        mapping_version: params.mapping_version,
+        assignment_epoch: params.assignment_epoch,
+        snapshot,
+        source_time_utc: format_utc_rfc3339(params.source_ms),
+        staleness_seconds,
+        requested_count: u64::try_from(params.deal_uuids.len()).unwrap_or(0),
+        returned_count,
+        complete,
+        totals_by_currency,
+        snapshots,
+        next_cursor,
+    })
+}
+
+/// Dispatches `SETTLEMENT_SNAPSHOT_V2_VIEW`, `SETTLEMENT_HISTORY_V2_VIEW`, or
+/// `SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW` on an open PG transaction.
 pub async fn execute_v2_query(
     conn: &mut PgConnection,
     ctx: &TenantCtx,
@@ -872,6 +1239,15 @@ pub async fn execute_v2_query(
     filters: &Value,
     default_now_ms: i64,
 ) -> Result<QueryPage, ProblemDetails> {
+    if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW {
+        let params = DealBatchReadParams::from_filters(filters, default_now_ms)?;
+        let batch = read_deal_batch_snapshot_v2(conn, ctx, &params).await?;
+        let next_cursor = batch.next_cursor.clone();
+        return Ok(QueryPage {
+            data: serde_json::to_value(batch).map_err(unavailable)?,
+            next_cursor,
+        });
+    }
     let params = DealReadParams::from_filters(filters, default_now_ms)?;
     if view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW {
         let snap = read_deal_snapshot_v2(conn, ctx, &params).await?;

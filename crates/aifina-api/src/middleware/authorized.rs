@@ -40,6 +40,7 @@ pub(super) async fn dispatch(
                 || route_template == crate::routes::sibling_deals::PATH
                 || route_template == crate::routes::sibling_deals::DETAIL_PATH
                 || route_template == crate::routes::sibling_deals::SNAPSHOT_V2_PATH
+                || route_template == crate::routes::sibling_deals::BATCH_SNAPSHOT_V2_PATH
                 || route_template == crate::routes::sibling_deals::HISTORY_V2_PATH
                 || route_template == crate::routes::sibling_deals::ATTEMPT_PATH
                 || route_template == crate::routes::sibling_deals::SCREENS_INVOICE_PATH

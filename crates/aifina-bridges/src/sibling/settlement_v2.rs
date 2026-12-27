@@ -20,9 +20,13 @@ use super::deal::{F1_MAX_PAGE_LIMIT, invalid, snapshot_stale};
 pub const SETTLEMENT_SNAPSHOT_V2_VIEW: &str = "sibling.deal.settlement_snapshot_v2";
 /// SemanticQuery view key for invoice movement history v2 (`C56b`, `C56c`).
 pub const SETTLEMENT_HISTORY_V2_VIEW: &str = "sibling.deal.settlement_history_v2";
+/// SemanticQuery view key for bounded multi-deal settlement snapshot batch v2 (`C59a`).
+pub const SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW: &str = "sibling.deal.settlement_batch_snapshot_v2";
 
 /// Contract `kind` discriminant for snapshot responses.
 pub const KIND_SNAPSHOT_V2: &str = "settlement.snapshot.v2";
+/// Contract `kind` discriminant for bounded batch snapshot responses (`C59a`).
+pub const KIND_BATCH_SNAPSHOT_V2: &str = "settlement.batch_snapshot.v2";
 /// Contract `kind` discriminant for movement history responses.
 pub const KIND_HISTORY_V2: &str = "settlement.history.v2";
 /// Contract `kind` discriminant for problem responses.
@@ -33,6 +37,8 @@ pub const SETTLEMENT_SCHEMA_VERSION_V2: &str = "2.0";
 pub const SETTLEMENT_CONTRACT_VERSION_V2: &str = "v2";
 /// Maximum page size allowed on v2 snapshot and history endpoints.
 pub const MAX_SNAPSHOT_V2_PAGE_LIMIT: u32 = F1_MAX_PAGE_LIMIT;
+/// Maximum number of target deals accepted in one bounded batch request (`C59a`).
+pub const MAX_BATCH_DEAL_LIMIT: u32 = F1_MAX_PAGE_LIMIT;
 
 /// Machine code for currency mismatch conflicts (`409`).
 pub const CONFLICT_CURRENCY_MISMATCH_CODE: &str = "aifina.conflict.currency_mismatch";
@@ -208,6 +214,50 @@ pub struct SettlementSnapshotV2 {
     pub totals_by_currency: Option<Vec<CurrencyTotalV2>>,
     /// Visible rows in this page (at most 50).
     pub items: Vec<InvoiceRowV2>,
+    /// Opaque scope- and snapshot-bound continuation token.
+    pub next_cursor: Option<String>,
+}
+
+/// Authoritative bounded batch response across up to 50 deals of one org scope (`C59a`).
+///
+/// Inaccessible or foreign-org targets are silently omitted (anti-oracle), and `totals_by_currency`
+/// is emitted strictly when `complete == true` (all targets accessible, no hidden directions,
+/// no truncated pages, and every deal snapshot individually complete).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettlementBatchSnapshotV2 {
+    /// Always `"settlement.batch_snapshot.v2"`.
+    pub kind: String,
+    /// Always `"2.0"`.
+    pub schema_version: String,
+    /// Always `"v2"`.
+    pub contract_version: String,
+    /// Bound local organization ID.
+    pub org_id: OrgId,
+    /// Active role ID.
+    pub role: String,
+    /// Live local policy epoch (`>= 1`).
+    pub policy_epoch: u64,
+    /// Confirmed company mapping version (`>= 1`).
+    pub mapping_version: u64,
+    /// Confirmed placement assignment epoch (`>= 1`).
+    pub assignment_epoch: u64,
+    /// Deterministic batch snapshot token binding the requested set, scopes, and deal snapshots.
+    pub snapshot: String,
+    /// UTC timestamp of the source snapshot (`YYYY-MM-DDTHH:MM:SSZ`).
+    pub source_time_utc: String,
+    /// Age of the snapshot in seconds (`>= 0`).
+    pub staleness_seconds: u64,
+    /// Number of unique valid deals requested in this bounded batch (`1..=50`).
+    pub requested_count: u64,
+    /// Number of accessible deal snapshots returned on this page.
+    pub returned_count: u64,
+    /// True iff all requested deals are accessible without hidden directions, truncation, or discrepancies.
+    pub complete: bool,
+    /// Per-currency batch aggregate totals (strictly `None` whenever `complete == false`).
+    pub totals_by_currency: Option<Vec<CurrencyTotalV2>>,
+    /// Accessible deal snapshots in canonical `dealUuid` order.
+    pub snapshots: Vec<SettlementSnapshotV2>,
     /// Opaque scope- and snapshot-bound continuation token.
     pub next_cursor: Option<String>,
 }

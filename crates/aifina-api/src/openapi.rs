@@ -243,6 +243,7 @@ fn openapi_finbridge_wakeup() {}
         crate::routes::sibling_deals::list,
         crate::routes::sibling_deals::get_invoice,
         crate::routes::sibling_deals::settlement_v2::snapshot_v2,
+        crate::routes::sibling_deals::settlement_v2::batch_snapshot_v2,
         crate::routes::sibling_deals::settlement_v2::history_v2,
         crate::routes::sibling_deals::attempt::attempt_status,
         crate::routes::sibling_deals::screen_invoice,

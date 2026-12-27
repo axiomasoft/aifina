@@ -16,8 +16,8 @@ use aifina_bridges::sibling::{
     deal::{self, F1_MAX_PAGE_LIMIT, hidden, invalid, unsupported_schema_version},
     denied,
     settlement_v2::{
-        MAX_SNAPSHOT_V2_PAGE_LIMIT, SETTLEMENT_HISTORY_V2_VIEW, SETTLEMENT_SCHEMA_VERSION_V2,
-        SETTLEMENT_SNAPSHOT_V2_VIEW,
+        MAX_BATCH_DEAL_LIMIT, MAX_SNAPSHOT_V2_PAGE_LIMIT, SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW,
+        SETTLEMENT_HISTORY_V2_VIEW, SETTLEMENT_SCHEMA_VERSION_V2, SETTLEMENT_SNAPSHOT_V2_VIEW,
     },
     uuid_v7,
 };
@@ -35,6 +35,9 @@ use crate::{
 /// Route path for deal settlement snapshot v2 (`GET`).
 pub(crate) const SNAPSHOT_V2_PATH: &str =
     "/api/v1/seams/sibling/deals/{dealUuid}/settlement-snapshot";
+/// Route path for bounded batch deal settlement snapshots v2 (`POST`, read-only, `C59a`).
+pub(crate) const BATCH_SNAPSHOT_V2_PATH: &str =
+    "/api/v1/seams/sibling/deals/settlement-snapshots/batch";
 /// Route path for invoice settlement movement history v2 (`GET`).
 pub(crate) const HISTORY_V2_PATH: &str =
     "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}/settlement-history";
@@ -78,6 +81,63 @@ fn strip_history_action_from_snapshot(data: &mut serde_json::Value) {
     }
 }
 
+fn strip_history_action_from_batch(data: &mut serde_json::Value) {
+    if let Some(snaps) = data
+        .get_mut("snapshots")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for snap in snaps {
+            strip_history_action_from_snapshot(snap);
+        }
+    }
+}
+
+/// Closed JSON request body for bounded batch deal settlement snapshots v2 (`C59a`).
+///
+/// Rejects unknown fields (`orgId`, `nowMs`, `sourceMs`, `externalSystem`, mutations) with `422`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BatchSettlementV2Request {
+    deal_uuids: Vec<String>,
+    cursor: Option<String>,
+    previous_cursor: Option<String>,
+    limit: Option<u32>,
+    currency: Option<String>,
+    snapshot: Option<String>,
+    schema_version: Option<String>,
+}
+
+fn validate_batch_request(
+    req: &BatchSettlementV2Request,
+) -> Result<(Vec<String>, u32, Option<CurrencyCode>), ProblemDetails> {
+    if let Some(ver) = req.schema_version.as_deref()
+        && ver != SETTLEMENT_SCHEMA_VERSION_V2
+    {
+        return Err(unsupported_schema_version(format!(
+            "unsupported settlement schemaVersion '{ver}'; expected {SETTLEMENT_SCHEMA_VERSION_V2}"
+        )));
+    }
+    if req.deal_uuids.is_empty() || req.deal_uuids.len() > MAX_BATCH_DEAL_LIMIT as usize {
+        return Err(invalid("dealUuids length must be between 1 and 50"));
+    }
+    let mut normalized = Vec::with_capacity(req.deal_uuids.len());
+    for raw in &req.deal_uuids {
+        let parsed = uuid_v7(raw).map_err(|_| invalid("each dealUuid must be a valid UUIDv7"))?;
+        normalized.push(parsed.to_string());
+    }
+    let limit = req.limit.unwrap_or(MAX_BATCH_DEAL_LIMIT);
+    if !(1..=MAX_BATCH_DEAL_LIMIT).contains(&limit) {
+        return Err(invalid("limit must be between 1 and 50"));
+    }
+    let currency = req
+        .currency
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| CurrencyCode::parse(s).map_err(|_| invalid("invalid currency")))
+        .transpose()?;
+    Ok((normalized, limit, currency))
+}
+
 /// Closed query parameter struct for v2 snapshot and history endpoints.
 ///
 /// Rejects unknown parameters (including `nowMs`, `sourceMs`, `externalSystem`) so callers
@@ -117,7 +177,7 @@ fn validate_common_query(
     Ok((limit, currency))
 }
 
-/// Barrier-5 admission check for both settlement v2 read routes.
+/// Barrier-5 admission check for settlement v2 read routes (`snapshot`, `batch`, `history`).
 pub(super) fn admit_v2(
     state: &ApiState,
     ctx: &TenantCtx,
@@ -127,12 +187,12 @@ pub(super) fn admit_v2(
     now: i64,
     f1_read: Option<&VerifiedF1Read>,
 ) -> Result<(), ProblemDetails> {
-    let expected_op = if template == SNAPSHOT_V2_PATH {
-        "deals.settlement.snapshot_v2"
-    } else {
-        "deals.settlement.history_v2"
+    let (expected_method, expected_op) = match template {
+        SNAPSHOT_V2_PATH => ("GET", "deals.settlement.snapshot_v2"),
+        BATCH_SNAPSHOT_V2_PATH => ("POST", "deals.settlement.batch_snapshot_v2"),
+        _ => ("GET", "deals.settlement.history_v2"),
     };
-    if method != "GET" || f1_read.is_none_or(|f1| f1.operation != expected_op) {
+    if method != expected_method || f1_read.is_none_or(|f1| f1.operation != expected_op) {
         return Err(
             denied().with_hint("Settlement v2 read seam requires F1 delegated read profile.")
         );
@@ -147,6 +207,9 @@ pub(super) fn admit_v2(
     }
     if template == HISTORY_V2_PATH && !has_history_read_ability(state, ctx, now)? {
         return Err(forbidden_history_access());
+    }
+    if template == BATCH_SNAPSHOT_V2_PATH {
+        return Ok(());
     }
     let mut segments = path.split('/').rev();
     let _leaf = segments.next().ok_or_else(hidden)?;
@@ -348,6 +411,85 @@ pub(crate) async fn history_v2(
         &c,
         s.semantic_query.execute(&c.tenant_ctx, request).await,
     )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seams/sibling/deals/settlement-snapshots/batch",
+    operation_id = "sibling_deal_settlement_batch_snapshot_v2",
+    tag = "sibling",
+    security(("siblingToken" = [])),
+    request_body(content = Object, description = "Bounded read-only batch request (dealUuids 1..=50, limit 1..=50, optional cursor, previousCursor, currency, snapshot, schemaVersion)"),
+    responses(
+        (status = 200, description = "Read-only settlement.batch_snapshot.v2 via SemanticQuery"),
+        (status = 403, description = "Missing doc.primary.read or F1 profile"),
+        (status = 409, description = "Stale batch snapshot, currency mismatch, or repeated cursor"),
+        (status = 422, description = "Unsupported schemaVersion, >50 dealUuids, or invalid fields")
+    )
+)]
+pub(crate) async fn batch_snapshot_v2(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
+    f1: Option<Extension<VerifiedF1Read>>,
+) -> Response {
+    let Some(Extension(f1)) =
+        f1.filter(|Extension(f)| f.operation == "deals.settlement.batch_snapshot_v2")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let req: BatchSettlementV2Request = match serde_json::from_value(c.parsed_body.clone()) {
+        Ok(r) => r,
+        Err(e) => return jcs_problem_response(&invalid(e)),
+    };
+    let (deal_uuids, limit, currency) = match validate_batch_request(&req) {
+        Ok(triple) => triple,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let now_secs = current_epoch_secs(&s);
+    let now_ms = now_secs.saturating_mul(1000);
+    let can_read_history = has_history_read_ability(&s, &c.tenant_ctx, now_secs).unwrap_or(false);
+    let mut filters = json!({
+        "dealUuids": deal_uuids,
+        "limit": limit,
+        "mappingVersion": f1.binding.mapping_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+        "nowMs": now_ms,
+    });
+    if let Some(Extension(subj)) = subject
+        && !subj.external_system.is_empty()
+    {
+        filters["externalSystem"] = json!(subj.external_system);
+    }
+    if let Some(ref cur) = req.cursor {
+        filters["cursor"] = json!(cur);
+    }
+    if let Some(ref prev) = req.previous_cursor {
+        filters["previousCursor"] = json!(prev);
+    }
+    if let Some(ccy) = currency {
+        filters["currency"] = json!(ccy.as_str());
+    }
+    if let Some(ref snap) = req.snapshot {
+        filters["snapshot"] = json!(snap);
+    }
+    let request = QueryRequest {
+        view_key: SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW.to_owned(),
+        filters,
+        cursor: req.cursor,
+        limit,
+    };
+    let result = s
+        .semantic_query
+        .execute(&c.tenant_ctx, request)
+        .await
+        .map(|mut page| {
+            if !can_read_history {
+                strip_history_action_from_batch(&mut page.data);
+            }
+            page
+        });
+    crate::routes::personas::query_response(&c, result)
 }
 
 #[cfg(test)]

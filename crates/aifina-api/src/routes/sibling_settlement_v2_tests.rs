@@ -1048,3 +1048,307 @@ async fn history_v2_requires_separate_ledger_entry_read_ability_and_recovers_aft
             .any(|v| v == "history")
     );
 }
+
+#[tokio::test]
+async fn batch_snapshot_v2_enforces_bounds_authz_and_dispatches_semantic_query() {
+    use aifina_bridges::sibling::settlement_v2::{
+        KIND_BATCH_SNAPSHOT_V2, SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW,
+    };
+    const DEAL_2: &str = "01940000-0000-7000-8000-000000000013";
+
+    let batch_path = super::BATCH_SNAPSHOT_V2_PATH;
+    assert_eq!(
+        delegated_read_operation("POST", batch_path),
+        Some("deals.settlement.batch_snapshot_v2")
+    );
+    assert_eq!(delegated_read_operation("GET", batch_path), None);
+    assert_eq!(delegated_read_operation("PUT", batch_path), None);
+    assert_eq!(delegated_read_operation("DELETE", batch_path), None);
+
+    let spec = crate::openapi::build_canonical_openapi_document();
+    assert!(
+        spec["paths"][batch_path]["post"]["operationId"]
+            .as_str()
+            .is_some_and(|s| s == "sibling_deal_settlement_batch_snapshot_v2")
+    );
+    assert!(spec["paths"][batch_path]["get"].is_null());
+
+    let batch_router = |stub: Arc<StubSettlementQuery>,
+                        role: &'static str,
+                        epoch: u64,
+                        payload: Value,
+                        f1_op: Option<&'static str>,
+                        enforce_admit: bool| {
+        let state = state_with_role(stub, epoch, role, Some(NOW_SECS + 60));
+        let mut pctx = test_pctx_with_role(epoch, role);
+        pctx.parsed_body = payload;
+        let f1 = f1_op.map(|op| VerifiedF1Read {
+            active_role_id: role.to_owned(),
+            ..f1_ext(op, batch_path)
+        });
+        let admit_state = state.clone();
+        super::super::router()
+            .layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: axum::middleware::Next| {
+                    let pctx = pctx.clone();
+                    let f1 = f1.clone();
+                    let admit_state = admit_state.clone();
+                    async move {
+                        if enforce_admit {
+                            let method = req.method().as_str().to_owned();
+                            let path = req.uri().path().to_owned();
+                            let now = crate::middleware::current_epoch_secs(&admit_state);
+                            if let Err(prob) = super::admit_v2(
+                                &admit_state,
+                                &pctx.tenant_ctx,
+                                &method,
+                                super::BATCH_SNAPSHOT_V2_PATH,
+                                &path,
+                                now,
+                                f1.as_ref(),
+                            ) {
+                                return jcs_problem_response(&prob);
+                            }
+                        }
+                        req.extensions_mut().insert(pctx);
+                        req.extensions_mut().insert(test_subject(CUSTOM_EXT_SYSTEM));
+                        if let Some(f) = f1 {
+                            req.extensions_mut().insert(f);
+                        }
+                        next.run(req).await
+                    }
+                },
+            ))
+            .with_state(state)
+    };
+
+    let sample_batch = json!({
+        "kind": KIND_BATCH_SNAPSHOT_V2,
+        "schemaVersion": SETTLEMENT_SCHEMA_VERSION_V2,
+        "contractVersion": "v2",
+        "orgId": ORG,
+        "role": "builtin.chief_accountant",
+        "policyEpoch": 7,
+        "mappingVersion": 3,
+        "assignmentEpoch": 8,
+        "snapshot": "b2:7:0123456789abcdef01234567",
+        "sourceTimeUtc": "2026-12-16T09:10:00Z",
+        "stalenessSeconds": 0,
+        "requestedCount": 2,
+        "returnedCount": 2,
+        "complete": true,
+        "totalsByCurrency": [{
+            "currency": "RUB",
+            "totalGross": {"minor": "1250000", "currency": "RUB"},
+            "paid": {"minor": "500000", "currency": "RUB"},
+            "due": {"minor": "750000", "currency": "RUB"},
+            "invoiceCount": 2
+        }],
+        "snapshots": [{
+            "dealUuid": DEAL,
+            "items": [{
+                "invoiceId": DOC_A,
+                "allowedActions": ["view", "open", "pdf", "history"]
+            }]
+        }],
+        "nextCursor": null
+    });
+
+    // 1. Valid bounded batch with chief_accountant keeps "history" and forwards externalSystem.
+    let stub = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: sample_batch.clone(),
+            next_cursor: None,
+        })),
+    });
+    let resp = batch_router(
+        stub.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({"dealUuids": [DEAL, DEAL_2], "limit": 20, "currency": "RUB"}),
+        Some("deals.settlement.batch_snapshot_v2"),
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(batch_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(body["data"]["kind"], KIND_BATCH_SNAPSHOT_V2);
+    assert!(
+        body["data"]["snapshots"][0]["items"][0]["allowedActions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .any(|v| v == "history")
+    );
+    {
+        let cap = stub.captured.lock().expect("lock");
+        assert_eq!(cap.len(), 1);
+        assert_eq!(cap[0].view_key, SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW);
+        assert_eq!(cap[0].filters["externalSystem"], CUSTOM_EXT_SYSTEM);
+        assert_eq!(cap[0].filters["currency"], "RUB");
+    }
+
+    // 2. Role without ledger.entry.read gets 200 with "history" stripped from nested snapshots.
+    let stub_no_hist = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: sample_batch,
+            next_cursor: None,
+        })),
+    });
+    let resp_no_hist = batch_router(
+        stub_no_hist,
+        "builtin.treasury_operator",
+        7,
+        json!({"dealUuids": [DEAL]}),
+        Some("deals.settlement.batch_snapshot_v2"),
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(batch_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_no_hist.status(), StatusCode::OK);
+    let body_no_hist: Value = serde_json::from_slice(
+        &resp_no_hist
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert!(
+        !body_no_hist["data"]["snapshots"][0]["items"][0]["allowedActions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .any(|v| v == "history")
+    );
+
+    // 3. Rejections: missing F1 profile (403), GET method (403), >50 deals / empty / unknown / v1 (422).
+    let stub_zero = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({}),
+            next_cursor: None,
+        })),
+    });
+    let resp_no_f1 = batch_router(
+        stub_zero.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({"dealUuids": [DEAL]}),
+        None,
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(batch_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_no_f1.status(), StatusCode::FORBIDDEN);
+
+    let too_many: Vec<String> = (0..51)
+        .map(|i| format!("01940000-0000-7000-8000-{i:012x}"))
+        .collect();
+    for bad_payload in [
+        json!({"dealUuids": []}),
+        json!({"dealUuids": too_many}),
+        json!({"dealUuids": ["not-a-uuid"]}),
+        json!({"dealUuids": [DEAL], "orgId": ORG}),
+        json!({"dealUuids": [DEAL], "nowMs": 1000}),
+        json!({"dealUuids": [DEAL], "externalSystem": "SPOOF"}),
+        json!({"dealUuids": [DEAL], "schemaVersion": "1.0"}),
+    ] {
+        let resp = batch_router(
+            stub_zero.clone(),
+            "builtin.chief_accountant",
+            7,
+            bad_payload,
+            Some("deals.settlement.batch_snapshot_v2"),
+            true,
+        )
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(batch_path)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert!(stub_zero.captured.lock().expect("lock").is_empty());
+
+    // 4. Missing doc.primary.read returns 403 before SemanticQuery.
+    let state_denied = ApiState::with_inner_cqrs(
+        Default::default(),
+        Arc::new(NoopCommandBus),
+        stub_zero.clone(),
+        Default::default(),
+    );
+    state_denied.set_clock_override_epoch_secs(Some(NOW_SECS));
+    state_denied.set_policy_epoch(&OrgId::parse(ORG).expect("org"), 7);
+    let pctx_denied = test_pctx_with_role(7, "builtin.unknown_no_read");
+    let f1_batch = f1_ext("deals.settlement.batch_snapshot_v2", batch_path);
+    let err = super::admit_v2(
+        &state_denied,
+        &pctx_denied.tenant_ctx,
+        "POST",
+        super::BATCH_SNAPSHOT_V2_PATH,
+        batch_path,
+        NOW_SECS,
+        Some(&f1_batch),
+    )
+    .expect_err("must deny missing doc.primary.read");
+    assert_eq!(err.status, 403);
+    assert!(stub_zero.captured.lock().expect("lock").is_empty());
+
+    // 5. Propagates 409 conflict verbatim.
+    let stub_409 = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Err(
+            aifina_bridges::sibling::settlement_v2::repeated_cursor("repeated"),
+        )),
+    });
+    let resp_409 = batch_router(
+        stub_409,
+        "builtin.chief_accountant",
+        7,
+        json!({"dealUuids": [DEAL], "cursor": "c1", "previousCursor": "c1"}),
+        Some("deals.settlement.batch_snapshot_v2"),
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(batch_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_409.status(), StatusCode::CONFLICT);
+}

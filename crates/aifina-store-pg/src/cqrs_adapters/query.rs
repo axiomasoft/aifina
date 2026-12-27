@@ -69,6 +69,8 @@ impl SemanticQuery for PgSemanticQuery {
             if query.view_key == aifina_bridges::sibling::settlement_v2::SETTLEMENT_SNAPSHOT_V2_VIEW
                 || query.view_key
                     == aifina_bridges::sibling::settlement_v2::SETTLEMENT_HISTORY_V2_VIEW
+                || query.view_key
+                    == aifina_bridges::sibling::settlement_v2::SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW
             {
                 let verified = ctx.clone();
                 let view = query.view_key;
