@@ -69,6 +69,11 @@ import {
   type OrgStudioSandboxItem,
 } from './orgAdminStudio';
 import {
+  parseSystemSnapshotFromProbes,
+  type InstanceSystemRequest,
+  type InstanceSystemSnapshot,
+} from './instanceAdminSystem';
+import {
   parseLicensingSnapshotFromApis,
   type InstanceLicensingRequest,
   type InstanceLicensingSnapshot,
@@ -321,6 +326,7 @@ export interface PersonaTransport {
   reviewOrgPlugin?(req:{orgId:string;moduleId:string;version?:string},signal?:AbortSignal):Promise<OrgPluginReviewResult>;
   listOrgSandboxes?(req:OrgStudioListRequest,signal?:AbortSignal):Promise<OrgStudioListResponse>;
   openOrgSandbox?(req:{orgId:string;projectId:string;version?:string;sandboxOrgId?:string},signal?:AbortSignal):Promise<OrgStudioOpenResult>;
+  getInstanceSystemStatus?(req:InstanceSystemRequest,signal?:AbortSignal):Promise<InstanceSystemSnapshot>;
   getInstanceLicensing?(req:InstanceLicensingRequest,signal?:AbortSignal):Promise<InstanceLicensingSnapshot>;
   listInstancePlugins?(req:InstancePluginListRequest,signal?:AbortSignal):Promise<InstancePluginListResponse>;
   checkInstancePluginCompatibility?(req:InstancePluginCompatibilityRequest,signal?:AbortSignal):Promise<InstancePluginCompatibilityResult>;
@@ -1223,6 +1229,44 @@ export const personaTransport:PersonaTransport={
       sandbox,
       ...(typeof data['sampleFallbackAllowed']==='boolean'?{sampleFallbackAllowed:data['sampleFallbackAllowed']}:{}),
     };
+  },
+  getInstanceSystemStatus:async (req,signal)=>{
+    const fetchProbe=async (path:string):Promise<{data:unknown;response:Response}>=>{
+      const response=await fetch(path,{method:'GET',headers:{Accept:'application/json'},credentials:'include',signal:signal??null});
+      if(!response.ok){
+        if(isJsonContentType(response.headers.get('Content-Type'))){
+          throw await HttpProblem.from(response);
+        }
+        throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+      }
+      if(!isJsonContentType(response.headers.get('Content-Type'))){
+        throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+      }
+      const text=await response.text();
+      return {data:parseWireJson(text),response};
+    };
+    const [healthRes,readyRes]=await Promise.all([fetchProbe('/healthz'),fetchProbe('/readyz')]);
+    const parsed=parseSystemSnapshotFromProbes(
+      healthRes.data,
+      readyRes.data,
+      req.installationId,
+      new Date().toISOString().replace('.000Z','Z'),
+    );
+    if(!parsed.ok){
+      if(parsed.reason==='invalid'){
+        throw HttpProblem.unexpectedContentType(readyRes.response.status,readRequestId(readyRes.response));
+      }
+      const detail=parsed.reason==='financial'
+        ?'Финансовые данные недоступны в разделе состояния системы'
+        :parsed.reason==='backup'
+          ?'Содержимое резервной копии запрещено в ответе состояния узла'
+          :'Ответ относится к другой установке';
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed.data;
   },
   getInstanceLicensing:async (req,signal)=>{
     const [entRes,seatsRes]=await Promise.all([
