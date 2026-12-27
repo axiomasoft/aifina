@@ -9,32 +9,36 @@ pub(crate) struct Post {
     /// Compare-and-swap revision after the initial save.
     pub expected_draft_revision: i64,
     /// Scoped stock or cash resource for every source line.
-    pub(super) resources: BTreeMap<PrefixedUlid, Resource>,
+    pub(crate) resources: BTreeMap<PrefixedUlid, Resource>,
+    /// Snapshot token returned by `studio.posting_preview.*` for review verification.
+    #[serde(default)]
+    pub(crate) preview_token: Option<String>,
 }
-/// Value accepted quantities at net for stock and gross for cash settlement.
-pub(crate) async fn movements(
+/// Compute validated register movements without side effects; optionally lock cash agreements.
+async fn compute_movements(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     doc: &PrimaryDocument,
-    post: &Post,
-) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    doc_id: &DocumentId,
+    resources: &BTreeMap<PrefixedUlid, Resource>,
+    lock_cash: bool,
+) -> Result<(Vec<aifina_ledger::domain::balance::Movement>, bool), ProblemDetails> {
     if let Some(line) = doc
         .lines
         .iter()
-        .find(|line| !post.resources.contains_key(&line.id))
+        .find(|line| !resources.contains_key(&line.id))
     {
         return Err(crate::workbench::dimension_error(
             &line.id,
             "resource required for every line",
         ));
     }
-    if post.resources.len() != doc.lines.len() {
+    if resources.len() != doc.lines.len() {
         return Err(invalid("unexpected line dimension").with_status(422));
     }
     let currency = doc.header.totals.net.currency;
-    let cash = cash::prior(db, ctx, post, currency).await?;
-    let dimensions = post
-        .resources
+    let cash = cash::inspect_prior(db, ctx, doc_id, resources, currency, lock_cash).await?;
+    let dimensions = resources
         .iter()
         .filter(|(_, r)| r.scope_kind == ScopeKind::StockSku)
         .map(|(line, r)| {
@@ -57,8 +61,7 @@ pub(crate) async fn movements(
     }
     let mut lines = Vec::with_capacity(doc.lines.len());
     for l in &doc.lines {
-        let resource = post
-            .resources
+        let resource = resources
             .get(&l.id)
             .ok_or_else(|| invalid("missing line dimension"))?;
         if cash.is_none() && !known.contains(l.id.as_str()) {
@@ -86,7 +89,28 @@ pub(crate) async fn movements(
         prior_cash: cash.unwrap_or(Money::zero(currency)),
     }
     .prepare(lines)?;
-    if cash.is_some() {
+    Ok((moves, cash.is_some()))
+}
+/// Pure read-only movement preview without agreement locks or `doc_primary_cash` updates.
+pub(crate) async fn preview_movements(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc: &PrimaryDocument,
+    resources: &BTreeMap<PrefixedUlid, Resource>,
+) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    let (moves, _) = compute_movements(db, ctx, doc, &doc.header.id, resources, false).await?;
+    Ok(moves)
+}
+/// Value accepted quantities at net for stock and gross for cash settlement.
+pub(crate) async fn movements(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc: &PrimaryDocument,
+    post: &Post,
+) -> Result<Vec<aifina_ledger::domain::balance::Movement>, ProblemDetails> {
+    let (moves, is_cash) =
+        compute_movements(db, ctx, doc, &post.doc_id, &post.resources, true).await?;
+    if is_cash {
         cash::record(db, ctx, post, &moves).await?;
     }
     Ok(moves)
@@ -115,6 +139,30 @@ pub fn require_sealed_group(sealed_entry_count: usize) -> Result<(), ProblemDeta
     }
     Ok(())
 }
+/// Adjust register balances, allocate a document number, record movements, and seal the header
+/// inside the active write transaction.
+async fn seal_movements_and_header(
+    repo: &mut impl DocumentRepository,
+    doc_id: &DocumentId,
+    expected_draft_revision: i64,
+    date: BusinessDate,
+    node: &str,
+    key: &str,
+    moves: Vec<aifina_ledger::domain::balance::Movement>,
+) -> Result<String, ProblemDetails> {
+    if expected_draft_revision < 0 {
+        return Err(revision_conflict());
+    }
+    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
+        repo.adjust(&resource, delta, key).await?;
+    }
+    let number = repo.next_number(TYPE, date.inner().year(), node).await?;
+    for movement in moves {
+        repo.record(doc_id, date, &movement).await?;
+    }
+    repo.seal(doc_id, &number, expected_draft_revision).await?;
+    Ok(number)
+}
 /// Adjust register balances and seal the ledger header inside the receipt transaction.
 pub(crate) async fn post(
     repo: &mut impl DocumentRepository,
@@ -124,15 +172,17 @@ pub(crate) async fn post(
     key: &str,
     moves: Vec<aifina_ledger::domain::balance::Movement>,
 ) -> Result<(), ProblemDetails> {
-    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
-        repo.adjust(&resource, delta, key).await?;
-    }
-    let n = repo.next_number(TYPE, date.inner().year(), node).await?;
-    for m in moves {
-        repo.record(&post.doc_id, date, &m).await?;
-    }
-    repo.seal(&post.doc_id, &n, post.expected_draft_revision)
-        .await
+    seal_movements_and_header(
+        repo,
+        &post.doc_id,
+        post.expected_draft_revision,
+        date,
+        node,
+        key,
+        moves,
+    )
+    .await?;
+    Ok(())
 }
 /// Parameters for sealing a document after verifying a sealed journal group.
 pub struct SealedPostTarget<'a> {
@@ -149,8 +199,9 @@ pub struct SealedPostTarget<'a> {
 }
 /// Adjust register balances and seal the header only after verifying a sealed journal group.
 ///
-/// Unlike [`post`], which preserves operational hookless profiles pending CP-140, callers
-/// operating against a mandatory book must pass the verified count of sealed journal entries.
+/// Production callers on mandatory books (see `crate::transaction::command`) must obtain
+/// `sealed_entry_count` from `verify_mandatory_sealed_group` inside the same active write
+/// transaction after `post_with_hooks`. Operational-only profiles continue to use [`post`].
 pub async fn post_requiring_sealed_group(
     repo: &mut impl DocumentRepository,
     target: SealedPostTarget<'_>,
@@ -158,16 +209,14 @@ pub async fn post_requiring_sealed_group(
     sealed_entry_count: usize,
 ) -> Result<String, ProblemDetails> {
     require_sealed_group(sealed_entry_count)?;
-    for (resource, delta) in aggregate(moves.iter().map(|m| (m.resource.clone(), m.delta)))? {
-        repo.adjust(&resource, delta, target.key).await?;
-    }
-    let n = repo
-        .next_number(TYPE, target.date.inner().year(), target.node)
-        .await?;
-    for m in moves {
-        repo.record(target.doc_id, target.date, &m).await?;
-    }
-    repo.seal(target.doc_id, &n, target.expected_draft_revision)
-        .await?;
-    Ok(n)
+    seal_movements_and_header(
+        repo,
+        target.doc_id,
+        target.expected_draft_revision,
+        target.date,
+        target.node,
+        target.key,
+        moves,
+    )
+    .await
 }

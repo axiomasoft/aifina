@@ -203,6 +203,83 @@ export function isInstancePluginCheckAllowed(
   return item.sourceConfirmed;
 }
 
+export function parseInstancePluginRecord(
+  raw: unknown,
+  expectedInstallationId: string,
+): InstancePluginItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const moduleId = typeof r['moduleId'] === 'string' ? r['moduleId'].trim() : '';
+  const installationId = typeof r['installationId'] === 'string' ? r['installationId'].trim() : '';
+  if (!moduleId || !SAFE_ID_RE.test(moduleId)) return null;
+  if (!installationId || !SAFE_ID_RE.test(installationId)) return null;
+  if (expectedInstallationId && installationId !== expectedInstallationId) return null;
+  const version = typeof r['version'] === 'string' && r['version'].trim() ? r['version'].trim() : 'v0';
+  const generation = typeof r['generation'] === 'number' && Number.isSafeInteger(r['generation'])
+    ? r['generation']
+    : 0;
+  const title = typeof r['title'] === 'string' && r['title'].trim() ? r['title'].trim() : moduleId;
+  const sourceConfirmed = r['sourceConfirmed'] === true;
+  const unavailableReason = typeof r['unavailableReason'] === 'string' ? r['unavailableReason'] : '';
+  const dependencies: InstancePluginDependency[] = [];
+  if (Array.isArray(r['dependencies'])) {
+    for (const d of r['dependencies']) {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) continue;
+      const dr = d as Record<string, unknown>;
+      const dependencyId = typeof dr['dependencyId'] === 'string' ? dr['dependencyId'].trim() : '';
+      const requiredVersion = typeof dr['requiredVersion'] === 'string' ? dr['requiredVersion'].trim() : '';
+      if (!dependencyId || !requiredVersion) continue;
+      const depTitle = typeof dr['title'] === 'string' && dr['title'].trim() ? dr['title'].trim() : undefined;
+      dependencies.push({
+        dependencyId,
+        requiredVersion,
+        ...(depTitle ? {title: depTitle} : {}),
+      });
+    }
+  }
+  const affectedCompanies: InstanceCompanyDependencyState[] = [];
+  if (Array.isArray(r['affectedCompanies'])) {
+    for (const c of r['affectedCompanies']) {
+      if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+      const cr = c as Record<string, unknown>;
+      const orgId = typeof cr['orgId'] === 'string' ? cr['orgId'].trim() : '';
+      if (!orgId) continue;
+      const orgTitle = typeof cr['orgTitle'] === 'string' && cr['orgTitle'].trim() ? cr['orgTitle'].trim() : orgId;
+      const availableVersion = typeof cr['availableVersion'] === 'string'
+        ? cr['availableVersion']
+        : null;
+      const compatible = cr['compatible'] === true;
+      const reason = typeof cr['reason'] === 'string' && cr['reason'].trim() ? cr['reason'].trim() : undefined;
+      affectedCompanies.push({
+        orgId,
+        orgTitle,
+        availableVersion,
+        compatible,
+        ...(reason ? {reason} : {}),
+      });
+    }
+  }
+  const base: InstancePluginItem = {
+    moduleId,
+    version,
+    generation,
+    title,
+    installationId,
+    sourceConfirmed,
+    unavailableReason,
+    dependencies,
+    affectedCompanies,
+    compatible: r['compatible'] === true,
+    incompatibleCount: 0,
+  };
+  const summary = summarizeCompatibility(base);
+  return {
+    ...base,
+    compatible: summary.compatible,
+    incompatibleCount: summary.incompatibleCount,
+  };
+}
+
 export const InstanceAdminPluginsPanel = defineComponent({
   name: 'InstanceAdminPluginsPanel',
   props: {
@@ -258,11 +335,13 @@ export const InstanceAdminPluginsPanel = defineComponent({
     return () => {
       const safeRef = safeOpaqueRef(props.supportRef);
       const canReadBoth = props.canReadCatalog && props.canReadVersions;
+      const primaryTarget = props.selected ?? props.items[0] ?? null;
       const canTriggerPrimary =
         canReadBoth &&
         props.status !== 'unconfigured' &&
         props.status !== 'loading' &&
-        props.status !== 'forbidden';
+        props.status !== 'forbidden' &&
+        isInstancePluginCheckAllowed(primaryTarget, props.canReadCatalog, props.canReadVersions);
 
       const children = [
         h('div', {class: 'owner-section-head'}, [
@@ -312,7 +391,12 @@ export const InstanceAdminPluginsPanel = defineComponent({
 
       if (props.notice && props.status !== 'forbidden') {
         children.push(
-          h('p', {role: 'status', 'data-af-instance-plugins-notice': '', class: 'af-status-bar'}, props.notice),
+          h('div', {role: 'status', 'data-af-instance-plugins-notice': '', class: 'af-status-bar'}, [
+            h('p', props.notice),
+            props.status !== 'error' && safeRef
+              ? h('p', {'data-af-instance-plugins-support-ref': ''}, `Код обращения: ${safeRef}`)
+              : null,
+          ]),
         );
       }
 

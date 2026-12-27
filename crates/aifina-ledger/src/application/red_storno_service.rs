@@ -1,5 +1,10 @@
 //! Group reversal preserves the original classification and all book emissions.
 use super::posting_pipeline::PostingPipeline;
+pub use super::red_storno_once::{
+    FullStornoCommittedRecovery, FullStornoReceipt, FullStornoRecoveryStatus, FullStornoRepository,
+    FullStornoRequest, StockCompensationCheck, StockPositionCheck, StornoAdmissionContext,
+    StornoSourceExpectation, full_storno_request_hash, sum_entry_sides,
+};
 use crate::domain::journal::sealed::SealedGroup;
 use crate::{
     domain::journal::{
@@ -53,6 +58,27 @@ impl RedStornoService {
         now: i64,
     ) -> Result<SealedGroup, ProblemDetails> {
         Self::reverse_with_close_run(repo, cmd, None, now).await
+    }
+
+    /// Execute a guarded, idempotent full reversal of a posted group at most once.
+    pub async fn reverse_full_once<R: FullStornoRepository>(
+        repo: &mut R,
+        req: FullStornoRequest,
+        admission: &StornoAdmissionContext,
+        now: i64,
+    ) -> Result<FullStornoReceipt, ProblemDetails> {
+        super::red_storno_once::execute_full_storno_once(repo, req, admission, now).await
+    }
+
+    /// Recover a committed full reversal by idempotency key and evaluate replacement admission.
+    pub async fn recover_full_storno_by_key<R: FullStornoRepository>(
+        repo: &mut R,
+        org_id: &aifina_core::OrgId,
+        idempotency_key: &str,
+        admission: &StornoAdmissionContext,
+    ) -> Result<FullStornoRecoveryStatus, ProblemDetails> {
+        super::red_storno_once::recover_full_storno_by_key(repo, org_id, idempotency_key, admission)
+            .await
     }
 
     /// Commit a full or partial reversal bound to an admitted month-close run.

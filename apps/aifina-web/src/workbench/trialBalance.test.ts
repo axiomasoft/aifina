@@ -16,6 +16,8 @@ function makeRows(count: number, offset = 0, targetPos = 81): OsvRow[] {
     return {
       accountId,
       sortKey: `wm1/2026-10-01/2026-10-31/0/RSBU/RUB/${accountId}`,
+      openingDr: money('0'),
+      openingCr: money('0'),
       turnoverDr: money(turnover),
       turnoverCr: money('0'),
       closingDr: money(turnover),
@@ -40,8 +42,43 @@ describe('F13 TrialBalance paged OSV v2 and drilldown return (K13, K14)', () => 
     vi.unstubAllGlobals();
   });
 
-  it('reports legacy v1 limit=80 failure and loads 80 + 80 + 1 = 161 rows in v2 with row 81 = 340,50 RUB', async () => {
-    // 1) Legacy v1 rejects 81 rows.
+  it('allows exactly 80 rows in v1, rejects 81 rows in v1, and loads 80 + 80 + 1 = 161 rows in v2 with row 81 = 340,50 RUB', async () => {
+    // 1) Legacy v1 succeeds on boundary of exactly 80 rows.
+    const rows80 = makeRows(80, 0, 80);
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({
+      data: {
+        pinnedWatermark: '100',
+        pageVersion: 'v1',
+        bookCode: 'RSBU',
+        currency: 'RUB',
+        period: {start: '2026-10-01', end: '2026-10-31'},
+        totalRows: 80,
+        rows: rows80,
+      },
+      meta: {nextCursor: null},
+    })));
+    const host80 = document.createElement('div');
+    document.body.append(host80);
+    const app80 = createApp(TrialBalance, {
+      pageVersion: 'v1',
+      initialBookCode: 'RSBU',
+      initialCurrency: 'RUB',
+      initialStart: '2026-10-01',
+      initialEnd: '2026-10-31',
+    });
+    app80.mount(host80);
+    try {
+      host80.querySelector<HTMLButtonElement>('[data-af-osv-submit]')!.click();
+      await vi.waitFor(() => {
+        expect(host80.querySelectorAll('[data-af-osv-row]')).toHaveLength(80);
+      });
+      expect(host80.querySelector('[data-af-osv-error]')).toBeNull();
+    } finally {
+      app80.unmount();
+      host80.remove();
+    }
+
+    // 2) Legacy v1 rejects 81 rows.
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(
       {code: 'aifina.analytics.invalid_report', detail: 'report exceeds requested limit (81 > 80); switch to pageVersion "v2"'},
       422,
@@ -121,6 +158,7 @@ describe('F13 TrialBalance paged OSV v2 and drilldown return (K13, K14)', () => 
       });
       expect(cursorsSeen).toEqual([undefined, 'cur_80', 'cur_160']);
       const row81 = host.querySelector(`[data-af-osv-row="${ACC_81}"]`)!;
+      expect(row81.textContent).toContain('0,00 RUB');
       expect(row81.textContent).toContain('340,50 RUB');
       expect(host.querySelector('[data-af-osv-meta]')?.textContent).toContain('161 из 161');
     } finally {
@@ -129,13 +167,30 @@ describe('F13 TrialBalance paged OSV v2 and drilldown return (K13, K14)', () => 
     }
   });
 
-  it('drills from row 81 debit side to document, restores same snapshot, marks updated snapshot, and hides detail on 403 (K14)', async () => {
+  it('drills from row 81 debit side, loads real document via API, restores same/updated snapshot, and hides detail on 403 at returnToOsv and openDocument (K14)', async () => {
     const allRows = makeRows(161, 0, 81);
     let watermark = '101';
     let denyReturn = false;
+    let denyDocument = false;
     const drillPayloads: Record<string, unknown>[] = [];
+    const docUrls: string[] = [];
 
-    vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/v1/docs/primary/')) {
+        docUrls.push(url);
+        if (denyDocument) {
+          return jsonResponse({code: 'aifina.authz.forbidden'}, 403, {'x-request-id': 'req_doc_403'});
+        }
+        return jsonResponse({
+          header: {
+            id: 'doc_01J00000000000000000000081',
+            economic_date: '2026-10-15',
+            totals: {gross: money('34050')},
+          },
+          lines: [],
+        });
+      }
       const body = JSON.parse(String(init?.body)) as {
         viewKey: string;
         cursor?: string;
@@ -210,9 +265,10 @@ describe('F13 TrialBalance paged OSV v2 and drilldown return (K13, K14)', () => 
         token: 'tok_dr_81',
       });
 
-      // Open document -> emit event and show document view.
+      // Open document -> fetches real /api/v1/docs/primary/{docId}, emits event, and shows document view.
       host.querySelector<HTMLButtonElement>('[data-af-osv-open-doc="doc_01J00000000000000000000081"]')!.click();
-      await nextTick();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-osv-document]')).toBeTruthy());
+      expect(docUrls).toEqual(['/api/v1/docs/primary/doc_01J00000000000000000000081']);
       expect(onOpenDocument).toHaveBeenCalledWith('doc_01J00000000000000000000081', {
         accountId: ACC_81,
         entryId: 'jrn_01J00000000000000000000081',
@@ -237,14 +293,37 @@ describe('F13 TrialBalance paged OSV v2 and drilldown return (K13, K14)', () => 
       });
       expect(host.querySelector(`[data-af-osv-row="${ACC_81}"][data-af-osv-highlighted="true"]`)).toBeTruthy();
 
-      // 3) Return after access revocation (403) -> hides all restricted rows and drilldown data!
-      denyReturn = true;
+      // 3) Return from opened document after access revocation (403 on returnToOsv!) -> hides all restricted data.
       host.querySelector<HTMLButtonElement>(`[data-af-osv-drill="${ACC_81}:debit"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-osv-drilldown]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-osv-open-doc="doc_01J00000000000000000000081"]')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-osv-document]')).toBeTruthy());
+      denyReturn = true;
+      host.querySelector<HTMLButtonElement>('[data-af-osv-return]')!.click();
       await vi.waitFor(() => {
         expect(host.querySelector('[data-af-osv-error="forbidden"]')?.textContent).toContain('req_osv_403');
       });
       expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(0);
       expect(host.querySelector('[data-af-osv-drilldown]')).toBeNull();
+      expect(host.querySelector('[data-af-osv-document]')).toBeNull();
+      expect(host.textContent).not.toContain('340,50 RUB');
+
+      // 4) Document access revoked (403 on GET /api/v1/docs/primary/{docId}) -> never renders local stub.
+      denyReturn = false;
+      denyDocument = true;
+      host.querySelector<HTMLButtonElement>('[data-af-osv-submit]')!.click();
+      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(80));
+      host.querySelector<HTMLButtonElement>('[data-af-osv-next]')!.click();
+      await vi.waitFor(() => expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(160));
+      host.querySelector<HTMLButtonElement>(`[data-af-osv-drill="${ACC_81}:debit"]`)!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-osv-drilldown]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-osv-open-doc="doc_01J00000000000000000000081"]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-osv-error="forbidden"]')?.textContent).toContain('req_doc_403');
+      });
+      expect(host.querySelector('[data-af-osv-document]')).toBeNull();
+      expect(host.querySelector('[data-af-osv-drilldown]')).toBeNull();
+      expect(host.querySelectorAll('[data-af-osv-row]')).toHaveLength(0);
       expect(host.textContent).not.toContain('340,50 RUB');
     } finally {
       app.unmount();

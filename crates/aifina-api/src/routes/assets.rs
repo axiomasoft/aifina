@@ -20,6 +20,7 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .merge(super::leases::router())
         .route("/api/v1/assets", get(list))
+        .route("/api/v1/assets/explain-balance", get(explain_balance))
         .route("/api/v1/assets/{assetId}", get(card))
         .route("/api/v1/assets/commission", post(commission))
         .route("/api/v1/assets/{assetId}/revise", post(revise))
@@ -51,6 +52,16 @@ pub(crate) fn admit(
         .1
     {
         return Err(p);
+    }
+    if template == "/api/v1/assets/explain-balance" {
+        if let Some(p) = state
+            .authz
+            .evaluate_and_record_trace(ctx, "inventory.stock.read", &Default::default(), now)?
+            .1
+        {
+            return Err(p);
+        }
+        return Ok(());
     }
     aifina_treasury::adapters::bank::full_scope(ctx)?;
     if method == "POST" && (template.contains("{assetId}") || (lease && template.contains("{id}")))
@@ -84,6 +95,74 @@ pub(crate) fn admit(
     }
     Ok(())
 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExplainQuery {
+    asset_id: Option<String>,
+    warehouse_id: Option<String>,
+    direction_id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn explain_balance(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Query(q): Query<ExplainQuery>,
+) -> Response {
+    let now = crate::middleware::current_epoch_secs(&s);
+    let corr = c.tenant_ctx.correlation_id.to_string();
+    let denied = |detail: &str| {
+        crate::wire::jcs_problem_response(
+            &ProblemDetails::from_code("aifina.auth.permission_denied", detail)
+                .with_status(403)
+                .with_correlation_id(corr.clone()),
+        )
+    };
+    let Ok(snap_start) = s.authz.compile_snapshot_for_ctx(&c.tenant_ctx, now) else {
+        return denied("Assignment expired or revoked");
+    };
+    if !super::admin_access::permits_live(&s, &c.tenant_ctx, "assets.card.read", now)
+        || !super::admin_access::permits_live(&s, &c.tenant_ctx, "inventory.stock.read", now)
+    {
+        return denied("Missing assets.card.read or inventory.stock.read ability");
+    }
+    let can_read_basis =
+        super::admin_access::permits_live(&s, &c.tenant_ctx, "doc.primary.read", now);
+    let mut ctx = c.tenant_ctx.clone();
+    ctx.policy_epoch = snap_start.rules_version;
+    let query = aifina_ports::QueryRequest {
+        view_key: "assets.explain_balance".to_owned(),
+        filters: json!({
+            "assetId": q.asset_id.unwrap_or_default(),
+            "warehouseId": q.warehouse_id.unwrap_or_default(),
+            "directionId": q.direction_id.unwrap_or_default(),
+            "canReadSourceBasis": can_read_basis,
+            "cursor": q.cursor.unwrap_or_default(),
+            "limit": q.limit.unwrap_or(50).clamp(1, 100),
+        }),
+        cursor: None,
+        limit: 100,
+    };
+    match s.semantic_query.execute(&ctx, query).await {
+        Ok(page) => {
+            let now_end = crate::middleware::current_epoch_secs(&s);
+            let Ok(snap_end) = s.authz.compile_snapshot_for_ctx(&c.tenant_ctx, now_end) else {
+                return denied("Assignment expired or revoked");
+            };
+            if snap_end.rules_version != snap_start.rules_version {
+                return denied("Assignment changed during read");
+            }
+            crate::wire::jcs_json_response(
+                StatusCode::OK,
+                &page.data,
+                &[("cache-control", "private, no-store".to_owned())],
+            )
+        }
+        Err(p) => crate::wire::jcs_problem_response(&p.with_correlation_id(corr)),
+    }
+}
+
 #[utoipa::path(get,path="/assets",tag="assets",responses((status=200,description="Organization asset register")))]
 pub(crate) async fn list(
     State(s): State<Arc<ApiState>>,

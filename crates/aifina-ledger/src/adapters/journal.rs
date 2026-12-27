@@ -2,18 +2,39 @@
 use crate::{
     application::{
         posting_pipeline::PostingPipeline,
-        red_storno_service::{RedStornoService, ReverseCommand},
+        red_storno_service::{
+            FullStornoRecoveryStatus, FullStornoRepository, FullStornoRequest, RedStornoService,
+            ReverseCommand, StockCompensationCheck, StornoAdmissionContext,
+        },
     },
     domain::journal::invalid,
     ports::journal::JournalRepository,
 };
-use aifina_core::{JournalEntryId, ProblemDetails, canonicalize_jcs_string};
-use serde::Serialize;
+use aifina_core::{JournalEntryId, OrgId, ProblemDetails, canonicalize_jcs_string};
+use serde::{Deserialize, Serialize};
+
+/// Command key for guarded single-shot full red storno.
+pub const RED_STORNO_ONCE: &str = "ledger.red_storno_once";
+
+/// Command payload for `ledger.red_storno_once` through production dispatchers.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FullStornoDispatchPayload {
+    /// Core single-shot full storno request.
+    pub request: FullStornoRequest,
+    /// Optional warehouse compensation verification (F17c) supplied by stock register or fixture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_compensation: Option<StockCompensationCheck>,
+    /// Optional live source version when supplied by optimistic document check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_source_version: Option<u64>,
+}
+
 /// Authorization required by journal commands.
 pub fn ability(key: &str) -> Option<&'static str> {
     match key {
         "ledger.post_manual_memo" | super::periods::SOFT_POST => Some("ledger.entry.post"),
-        "ledger.red_storno" => Some("ledger.entry.reverse"),
+        "ledger.red_storno" | RED_STORNO_ONCE => Some("ledger.entry.reverse"),
         _ => None,
     }
 }
@@ -77,4 +98,25 @@ pub async fn dispatch<R: JournalRepository>(
     })
     .map(Some)
     .map_err(invalid)
+}
+
+/// Execute a guarded, single-shot full red storno in the caller's transaction.
+pub async fn dispatch_full_storno_once<R: FullStornoRepository>(
+    repo: &mut R,
+    req: FullStornoRequest,
+    admission: &StornoAdmissionContext,
+    now: i64,
+) -> Result<String, ProblemDetails> {
+    let receipt = RedStornoService::reverse_full_once(repo, req, admission, now).await?;
+    canonicalize_jcs_string(&receipt).map_err(invalid)
+}
+
+/// Recover a committed single-shot full red storno by idempotency key.
+pub async fn recover_full_storno_by_key<R: FullStornoRepository>(
+    repo: &mut R,
+    org_id: &OrgId,
+    idempotency_key: &str,
+    admission: &StornoAdmissionContext,
+) -> Result<FullStornoRecoveryStatus, ProblemDetails> {
+    RedStornoService::recover_full_storno_by_key(repo, org_id, idempotency_key, admission).await
 }

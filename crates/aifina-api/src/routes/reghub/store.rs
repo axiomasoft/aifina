@@ -150,7 +150,7 @@ impl CapabilityTokenStore {
             )
             .await
     }
-    pub(super) async fn read(&self, c: &TenantCtx, name: &str, filters: Value) -> Res<Value> {
+    pub(crate) async fn read(&self, c: &TenantCtx, name: &str, filters: Value) -> Res<Value> {
         Ok(self
             .0
             .execute(

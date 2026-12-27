@@ -55,7 +55,10 @@ pub(crate) fn dispute_accept_enabled() -> bool {
 
 /// Translate a durable decision after its state and receipt have committed.
 pub fn check_receipt(key: &str, raw: &str) -> Result<(), ProblemDetails> {
-    if key != super::treasury_requests::APPROVE {
+    if !matches!(
+        key,
+        super::treasury_requests::APPROVE | crate::engines::ocr::CONFIRM_FIELD
+    ) {
         return aifina_tax::adapters::dispatch::check_receipt(key, raw);
     }
     check_receipt_value(key, &serde_json::from_str(raw).map_err(invalid)?)
@@ -68,6 +71,9 @@ pub fn check_receipt_value(key: &str, value: &serde_json::Value) -> Result<(), P
             "aifina.bank.bec_account_quarantined",
             "Beneficiary requires independent confirmation",
         ));
+    }
+    if key == crate::engines::ocr::CONFIRM_FIELD {
+        crate::engines::ocr::verified_fields::check_receipt_value(value)?;
     }
     aifina_tax::adapters::dispatch::check_receipt_outcome(
         key,
@@ -165,6 +171,14 @@ pub async fn enqueue(
     idem: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
+    if matches!(
+        key,
+        crate::engines::bank::treasury_requests::DEFERRAL_REQUEST
+            | crate::engines::bank::treasury_requests::DEFERRAL_DECIDE
+    ) {
+        verify_org(db, ctx).await?;
+        return crate::engines::bank::treasury_requests::command(db, ctx, key, raw, now).await;
+    }
     scope(db, ctx).await?;
     let org = ctx.org_id.as_str();
     if crate::engines::bank::treasury_requests::command_ability(key).is_some() {
@@ -221,10 +235,16 @@ pub async fn enqueue(
         statement::posting_queue::POSTING_QUEUE_COMMAND => {
             return statement::posting_queue::enqueue_command(db, ctx, raw).await;
         }
+        statement::posting_batch::POSTING_BATCH_COMMAND => {
+            return statement::posting_batch::post_command(db, ctx, raw).await;
+        }
         aifina_treasury::statement_import::ACCEPT_COMMAND => {
             return statement::accept::accept_command(db, ctx, raw).await;
         }
         statement::CATEGORIZE => return statement::categorize(db, ctx, raw, now).await,
+        statement::article::REVISE_COMMAND => {
+            return statement::article::revise_command(db, ctx, raw, now).await;
+        }
         statement::SYNC => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -447,13 +467,29 @@ pub async fn query(
         crate::engines::bank::forecast::cockpit::VIEW => {
             crate::engines::bank::forecast::cockpit::read(db, ctx, filters).await
         }
+        aifina_treasury::adapters::sql::forecast::cockpit::DAY_COMPOSITION_VIEW => {
+            aifina_treasury::adapters::sql::forecast::read_day_composition(db, ctx, filters).await
+        }
         crate::engines::bank::forecast::VIEW => {
             crate::engines::bank::forecast::read(db, ctx, filters).await
         }
+        crate::engines::bank::treasury_requests::APPROVAL_QUEUE => {
+            let has_counter = db.has_table("trs_budget_counter").await?;
+            let has_audit = db.has_table("sys_audit_record").await?;
+            crate::engines::bank::treasury_requests::approval_queue(
+                db,
+                ctx,
+                filters,
+                has_counter,
+                has_audit,
+            )
+            .await
+        }
         crate::engines::bank::treasury_requests::BINDING
         | crate::engines::bank::treasury_requests::CALENDAR
-        | crate::engines::bank::treasury_requests::LIMITS
+        | crate::engines::bank::treasury_requests::DEFERRAL_LOOKUP
         | crate::engines::bank::treasury_requests::HISTORY
+        | crate::engines::bank::treasury_requests::LIMITS
         | crate::engines::bank::treasury_requests::PLAN_FACT => {
             crate::engines::bank::treasury_requests::query(db, ctx, key, filters).await
         }
@@ -503,6 +539,10 @@ pub async fn query(
         statement::posting_queue::READ_POSTING_QUEUE_QUERY => {
             scope(db, ctx).await?;
             statement::posting_queue::status_query(db, ctx, filters).await
+        }
+        statement::posting_batch::READ_POSTING_BATCH_QUERY => {
+            scope(db, ctx).await?;
+            statement::posting_batch::status_query(db, ctx, filters).await
         }
         statement::model::PREVIEW => {
             scope(db, ctx).await?;

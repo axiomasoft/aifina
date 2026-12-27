@@ -381,12 +381,19 @@ mod tests {
                 if let Ok(mut c) = self.calls.lock() {
                     *c += 1;
                 }
-                let raw_q = req.filters["query"].as_str().unwrap_or_default().to_owned();
+                // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
+                let raw_id = req.filters["id"]
+                    .as_str()
+                    .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");
+                let parsed_req: Value =
+                    serde_json::from_str(raw_id).expect("filters[\"id\"] must be valid JSON");
+                assert_eq!(parsed_req["schemaVersion"], SEARCH_SCHEMA_V1);
+                let raw_q = parsed_req["query"].as_str().unwrap_or_default().to_owned();
                 if let Ok(mut g) = self.last_query.lock() {
                     *g = Some(raw_q.clone());
                 }
                 let q = raw_q.to_lowercase();
-                let cur = req.filters.get("cursor").and_then(Value::as_str);
+                let cur = parsed_req.get("cursor").and_then(Value::as_str);
                 let (items, next_cur) = if q.contains("кедр") && cur.is_none() {
                     (
                         json!([
@@ -660,6 +667,135 @@ mod tests {
 
         // 7. Legacy studio.palette route remains accessible and unchanged.
         let _ = crate::core::LocalCoreEngine::persona_screen;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn persona_screen_live_sqlite_and_working_demo_working_rejects_cursor() -> Check {
+        let (_root, _db, _seal, _org, init) = initialize().await?;
+        let host = init.core.engine.host.clone();
+        let ctx = init
+            .core
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())
+            .map_err(|e| format!("{e:?}"))?;
+        set_demo_flag(&host, &ctx, false).await?;
+
+        // Seed 4 primary docs matching "Кедр" in real encrypted SQLite.
+        let tx = host.begin_immediate_write().await?;
+        {
+            let db = tx.conn()?;
+            db.execute(
+                "INSERT OR IGNORE INTO ref_currency(id,code,numeric_code,minor_exponent,rounding_mode_amount,rounding_mode_price,created_at)
+                 VALUES('cur_01J00000000000000000000009','RUB','643',2,'HALF_UP','HALF_UP',0)",
+                [],
+            )?;
+            db.execute(
+                "INSERT OR IGNORE INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path)
+                 VALUES(?1,'dir_01J00000000000000000000001',0,'Main','main',TRUE,'/')",
+                [ctx.org_id.as_str()],
+            )?;
+            for (doc_id, num, title, cp) in [
+                (DOC_181, "УПД-181", "Поставка", "ООО Кедр"),
+                (DOC_182, "УПД-182", "Поставка", "ООО Кедр"),
+                (DOC_183, "УПД-183", "Поставка", "ООО Кедр"),
+                (DOC_184, "УПД-184", "Поставка", "ООО Кедр"),
+            ] {
+                let ext = json!({
+                    "sellerTitle": {
+                        "number": num,
+                        "title": title,
+                        "counterpartyName": cp
+                    }
+                })
+                .to_string();
+                db.execute(
+                    "INSERT INTO doc_header(
+                        id, org_id, created_at, doc_type, number, doc_date, economic_date,
+                        direction_id, status, currency, total_minor, total_tax_minor, origin, ext,
+                        posted_at, posted_by, draft_revision
+                     ) VALUES (?1, ?2, 1, 'PRIMARY_DOCUMENT', NULL, 1, '2026-12-20',
+                               'dir_01J00000000000000000000001', 'DRAFT', 'RUB', 10000, 0, 'MANUAL', ?3, NULL, NULL, 1)",
+                    aifina_store_sqlite::rusqlite::params![doc_id, ctx.org_id.as_str(), ext],
+                )?;
+                db.execute(
+                    "INSERT INTO doc_primary_header(
+                        id, org_id, primary_kind, economic_date, doc_signed_on,
+                        currency_code, minor_exponent, net_minor, vat_minor, gross_minor
+                     ) VALUES (?1, ?2, 'UPD_503', '2026-12-20', '2026-12-20', 'RUB', 2, 10000, 0, 10000)",
+                    [doc_id, ctx.org_id.as_str()],
+                )?;
+            }
+        }
+        tx.commit()?;
+
+        // Call real `LocalCoreEngine::persona_screen` -> `NativeSemanticQuery` -> `aifina_store_sqlite::adapters::tax::query`.
+        let p1_raw = init
+            .core
+            .engine
+            .persona_screen(&format!(
+                "{PALETTE_V1_SCREEN_KEY}?schemaVersion={SEARCH_SCHEMA_V1}&query=%D0%9A%D0%B5%D0%B4%D1%80&kinds=document&limit=3"
+            ))
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing persona_screen response")?;
+        let p1: Value = serde_json::from_str(&p1_raw)?;
+        assert_eq!(p1["status"], "ok");
+        assert_eq!(
+            p1["items"]
+                .as_array()
+                .ok_or("p1 items")?
+                .iter()
+                .filter_map(|v| v["key"].as_str())
+                .collect::<Vec<_>>(),
+            vec![DOC_181, DOC_182, DOC_183]
+        );
+        let cur = p1["nextCursor"]
+            .as_str()
+            .ok_or("missing p1 cursor")?
+            .to_owned();
+
+        // Real page 2 on same working DB returns DOC_184.
+        let p2_raw = init
+            .core
+            .engine
+            .persona_screen(&format!(
+                "{PALETTE_V1_SCREEN_KEY}?schemaVersion={SEARCH_SCHEMA_V1}&query=%D0%9A%D0%B5%D0%B4%D1%80&kinds=document&limit=3&cursor={cur}"
+            ))
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("missing p2 response")?;
+        let p2: Value = serde_json::from_str(&p2_raw)?;
+        assert_eq!(p2["items"][0]["key"], DOC_184);
+        assert!(p2["nextCursor"].is_null());
+
+        // Switching working -> demo -> working through `LocalCoreEngine::persona_screen` rejects old cursor with 409!
+        set_demo_flag(&host, &ctx, true).await?;
+        let demo_err = init
+            .core
+            .engine
+            .persona_screen(&format!(
+                "{PALETTE_V1_SCREEN_KEY}?schemaVersion={SEARCH_SCHEMA_V1}&query=%D0%9A%D0%B5%D0%B4%D1%80&kinds=document&limit=3&cursor={cur}"
+            ))
+            .await
+            .err()
+            .ok_or("demo cursor replay must fail")?;
+        assert_eq!(demo_err.status, 409);
+        assert_eq!(demo_err.code, "aifina.search.cursor_scope_mismatch");
+
+        set_demo_flag(&host, &ctx, false).await?;
+        let return_err = init
+            .core
+            .engine
+            .persona_screen(&format!(
+                "{PALETTE_V1_SCREEN_KEY}?schemaVersion={SEARCH_SCHEMA_V1}&query=%D0%9A%D0%B5%D0%B4%D1%80&kinds=document&limit=3&cursor={cur}"
+            ))
+            .await
+            .err()
+            .ok_or("working->demo->working cursor replay via persona_screen must fail")?;
+        assert_eq!(return_err.status, 409);
+        assert_eq!(return_err.code, "aifina.search.cursor_scope_mismatch");
+
         Ok(())
     }
 }

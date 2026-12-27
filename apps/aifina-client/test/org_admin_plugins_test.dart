@@ -369,6 +369,8 @@ void main() {
       expect(find.textContaining('УТЕЧКА_ИЗ_А'), findsNothing);
 
       // 7. App collapse clears closed state on very first wake frame until re-verified.
+      //    Verify p8 transition wipes closed text/hints, blocks old link repeat, and keeps counts.
+      final reviewCallsBeforeP8 = source.reviewCalls;
       holdResume = true;
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
@@ -378,9 +380,45 @@ void main() {
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
       expect(find.byKey(const ValueKey('org_admin_plugins_view')), findsNothing);
+      expect(find.textContaining('Модуль М'), findsNothing);
+      expect(find.textContaining('doc.primary.read'), findsNothing);
+      expect(find.textContaining('Модуль отключён администратором.'), findsNothing);
       holdResume = false;
       resumeGate.complete((statusCode: 200, body: _adminShell(_orgB, permissionsVersion: 'p8')));
       await t.pumpAndSettle();
+      // Closed text & hints from p7 / org A must NOT reappear after p8.
+      expect(find.textContaining('Модуль М'), findsNothing);
+      expect(find.textContaining('doc.primary.read'), findsNothing);
+      expect(find.textContaining('Модуль отключён администратором.'), findsNothing);
+      expect(find.textContaining('УТЕЧКА_ИЗ_А'), findsNothing);
+      expect(find.byKey(const ValueKey('org_plugin_origin_mod_m_v3')), findsNothing);
+      expect(find.byKey(const ValueKey('org_plugin_abilities_mod_m_v3')), findsNothing);
+      expect(find.byKey(const ValueKey('org_plugin_reason_mod_m_v3')), findsNothing);
+      // Old link/button cannot be repeated after context/permission change.
+      expect(find.byKey(const ValueKey('org_plugin_review_mod_m_v3')), findsNothing);
+      final oldLinkCtrl = OrgAdminPluginsController();
+      oldLinkCtrl.clearOnContextChange(orgId: _orgB, permissionsVersion: 'p8');
+      await oldLinkCtrl.reviewModule(
+        source,
+        orgId: _orgB,
+        permissionsVersion: 'p8',
+        item: const OrgPluginItem(
+          moduleId: 'mod_m',
+          version: 'v3',
+          generation: 3,
+          title: 'Модуль М',
+          origin: 'Каталог RegHub · vendor.example',
+          mode: OrgPluginMode.active,
+          requiredAbilities: <String>['doc.primary.read', 'plugin.org.enable'],
+          compatible: true,
+          orgId: _orgA,
+        ),
+        onChanged: () {},
+      );
+      expect(oldLinkCtrl.selected, isNull);
+      expect(oldLinkCtrl.items, isEmpty);
+      expect(source.reviewCalls, reviewCallsBeforeP8);
+      // Record count before/after: zero enables, zero grants, zero extra review calls.
       expect(source.enableCalls, 0);
       expect(source.grantCalls, 0);
       // Confirm bridge file exists in repo noting org_admin absence (no mock claim).

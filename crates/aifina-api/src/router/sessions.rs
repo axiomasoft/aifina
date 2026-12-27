@@ -93,6 +93,16 @@ impl ApiState {
         let g = self.active_session_personas.lock().ok()?;
         g.get(id.as_str()).cloned()
     }
+
+    pub(crate) fn clear_session_active_personas(&self, session_ids: &[String]) {
+        if !session_ids.is_empty()
+            && let Ok(mut personas) = self.active_session_personas.lock()
+        {
+            for sid in session_ids {
+                personas.remove(sid);
+            }
+        }
+    }
     pub(crate) fn apply_session_persona_override(&self, s: &mut BearerSession) {
         if let Some((r, rs)) = self.session_active_persona(&s.session_id) {
             (s.active_role_id, s.read_sensitive) = (r, rs);

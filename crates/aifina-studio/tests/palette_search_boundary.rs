@@ -65,11 +65,18 @@ impl SemanticQuery for LabeledTargetsStub {
                 });
             }
             assert_eq!(req.view_key, TARGETS_VIEW_KEY);
-            let q = req.filters["query"]
+            // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
+            let raw_id = req.filters["id"]
+                .as_str()
+                .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");
+            let parsed_req: Value =
+                serde_json::from_str(raw_id).expect("filters[\"id\"] must be valid JSON");
+            assert_eq!(parsed_req["schemaVersion"], SEARCH_SCHEMA_V1);
+            let q = parsed_req["query"]
                 .as_str()
                 .unwrap_or_default()
                 .to_lowercase();
-            let cur = req.filters.get("cursor").and_then(Value::as_str);
+            let cur = parsed_req.get("cursor").and_then(Value::as_str);
             let is_org_a = ctx.org_id == OrgId::from_parts(1, 0, 2);
             if !is_org_a {
                 return Ok(QueryPage {
@@ -464,5 +471,57 @@ async fn z243_rejects_stale_response_foreign_cursor_client_role_and_keeps_legacy
     .await?;
     let legacy_json = serde_json::to_value(legacy)?;
     assert_eq!(legacy_json["items"][0]["id"], DOC_184);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_search_emits_command_page_when_documents_fill_limit() -> Result {
+    let stub = LabeledTargetsStub::new();
+    let ctx_a = ctx_for(2, "chief_accountant", 7, "dir_A");
+    let host = SearchHostState::default();
+    let permits = |ab: &str| ab == "doc.primary.read" || ab == "doc.primary.draft";
+
+    // Page 1: `kinds = None` (document + command), `limit = 1`, 1 matching document (`doc_next_cursor = None`),
+    // plus matching command `cmd_chief_primary_docs` (synonym "поставка").
+    let page1 = resolve_search_v1(
+        &stub,
+        &ctx_a,
+        &req("поставка", None, Some(1), None),
+        &host,
+        permits,
+    )
+    .await?;
+    assert_eq!(page1.status, "ok");
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].kind, SearchItemKind::Document);
+    assert_eq!(page1.items[0].key, DOC_184);
+    let raw_filter = stub.calls()[0].1["id"]
+        .as_str()
+        .ok_or("missing filters[\"id\"]")?
+        .to_owned();
+    let parsed_filter: Value = serde_json::from_str(&raw_filter)?;
+    assert_eq!(parsed_filter["query"], "поставка");
+    assert_eq!(parsed_filter["limit"], 1);
+    let cur = page1
+        .next_cursor
+        .clone()
+        .ok_or("expected command phase cursor when documents fill limit")?;
+
+    // Page 2: transitions to command phase at index 0 without re-querying documents or duplicating keys.
+    let calls_after_p1 = stub.calls().len();
+    let page2 = resolve_search_v1(
+        &stub,
+        &ctx_a,
+        &req("поставка", None, Some(1), Some(cur)),
+        &host,
+        permits,
+    )
+    .await?;
+    assert_eq!(stub.calls().len(), calls_after_p1);
+    assert_eq!(page2.status, "ok");
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items[0].kind, SearchItemKind::Command);
+    assert_eq!(page2.items[0].key, "cmd_chief_primary_docs");
+    assert!(page2.next_cursor.is_none());
     Ok(())
 }

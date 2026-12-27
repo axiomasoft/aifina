@@ -3,6 +3,7 @@ import { formatMoneyDto } from '../transport/apiClient';
 import {
   countDispositions,
   type AcceptanceReceiptView,
+  type BankAccountOption,
   type BankImportSessionStore,
   type ImportAttemptView,
   type UnprocessedReportView,
@@ -14,6 +15,22 @@ export const AfBankStatementImportPanel = defineComponent({
     session: {
       type: Object as PropType<BankImportSessionStore>,
       required: true,
+    },
+    accounts: {
+      type: Array as PropType<readonly BankAccountOption[]>,
+      default: () => [],
+    },
+    selectedAccountId: {
+      type: String,
+      default: '',
+    },
+    manualAccount20: {
+      type: String,
+      default: '',
+    },
+    missingAccountNotice: {
+      type: String,
+      default: '',
     },
     attempt: {
       type: Object as PropType<ImportAttemptView | null>,
@@ -39,16 +56,36 @@ export const AfBankStatementImportPanel = defineComponent({
       type: Boolean,
       default: false,
     },
+    accessRequested: {
+      type: Boolean,
+      default: false,
+    },
     allowNewSubmission: {
       type: Boolean,
       default: true,
+    },
+    busy: {
+      type: Boolean,
+      default: false,
     },
     supportContact: {
       type: String,
       default: 'support@aifina.local',
     },
+    onSelectAccount: {
+      type: Function as PropType<(accountId: string) => void>,
+      default: undefined,
+    },
+    onUpdateManualAccount20: {
+      type: Function as PropType<(value: string) => void>,
+      default: undefined,
+    },
     onUploadFile: {
       type: Function as PropType<() => void>,
+      default: undefined,
+    },
+    onFilePicked: {
+      type: Function as PropType<(file: File) => void>,
       default: undefined,
     },
     onRequestSync: {
@@ -86,14 +123,59 @@ export const AfBankStatementImportPanel = defineComponent({
   },
   setup(props) {
     const fileTriggerRef = ref<HTMLButtonElement | null>(null);
+    const fileInputRef = ref<HTMLInputElement | null>(null);
 
     const handleCancel = () => {
       props.onCancelPreview?.();
       fileTriggerRef.value?.focus();
     };
 
+    const handleUploadClick = () => {
+      if (props.onFilePicked && fileInputRef.value) {
+        fileInputRef.value.value = '';
+        fileInputRef.value.click();
+      } else {
+        props.onUploadFile?.();
+      }
+    };
+
+    const handleFileChange = (event: Event) => {
+      const input = event.target as HTMLInputElement | null;
+      const picked = input?.files?.[0];
+      if (!picked) {
+        fileTriggerRef.value?.focus();
+        return;
+      }
+      props.onFilePicked?.(picked);
+    };
+
+    const handleFileCancel = () => {
+      fileTriggerRef.value?.focus();
+    };
+
     return () => {
-      const { session, attempt, receipt, unprocessed, allowNewSubmission, authDenied } = props;
+      const {
+        session,
+        accounts,
+        selectedAccountId,
+        manualAccount20,
+        missingAccountNotice,
+        attempt,
+        receipt,
+        unprocessed,
+        allowNewSubmission,
+        authDenied,
+      } = props;
+      const selectedAcc = selectedAccountId
+        ? accounts.find(a => a.accountId === selectedAccountId || a.connectionId === selectedAccountId)
+        : undefined;
+      const needsManualAccount20 = Boolean(
+        !authDenied &&
+          allowNewSubmission &&
+          selectedAcc &&
+          !selectedAcc.account20 &&
+          props.onUpdateManualAccount20,
+      );
 
       return (
         <section
@@ -109,7 +191,11 @@ export const AfBankStatementImportPanel = defineComponent({
               </p>
             )}
             {props.onBackToAccounts && (
-              <button type="button" data-af-bank-back-accounts onClick={() => props.onBackToAccounts?.()}>
+              <button
+                type="button"
+                data-af-bank-back-accounts
+                onClick={() => props.onBackToAccounts?.()}
+              >
                 К списку счетов
               </button>
             )}
@@ -121,32 +207,111 @@ export const AfBankStatementImportPanel = defineComponent({
             </p>
           )}
 
+          {missingAccountNotice && (
+            <p role="alert" data-af-bank-account-missing>
+              {missingAccountNotice}
+            </p>
+          )}
+
           {authDenied && (
             <section role="alert" data-af-bank-auth-denied>
               <p>Недостаточно прав для работы с выпиской. Роль сохранена: {session.activeRole}.</p>
               <p data-af-bank-support-contact>Контакт для запроса доступа: {props.supportContact}</p>
-              {props.onRequestAccess && (
-                <button type="button" data-af-bank-request-access onClick={() => props.onRequestAccess?.()}>
+              {props.onRequestAccess && !props.accessRequested && (
+                <button
+                  type="button"
+                  data-af-bank-request-access
+                  onClick={() => props.onRequestAccess?.()}
+                >
                   Запросить доступ
                 </button>
+              )}
+              {props.accessRequested && (
+                <p role="status" data-af-bank-access-requested>
+                  Запрос доступа зафиксирован. Текущая роль не изменена.
+                </p>
               )}
             </section>
           )}
 
+          {!authDenied && accounts.length > 0 && (
+            <div class="af-bank-account-list" data-af-bank-account-list>
+              <label>
+                Счёт:{' '}
+                <select
+                  data-af-bank-account-select
+                  value={selectedAccountId}
+                  onChange={(e: Event) =>
+                    props.onSelectAccount?.((e.target as HTMLSelectElement).value)
+                  }
+                >
+                  <option value="">Выберите счёт</option>
+                  {accounts.map(acc => {
+                    const key = acc.accountId || acc.connectionId;
+                    const label = acc.account20
+                      ? `${acc.provider} · ${acc.account20} (${acc.currency})`
+                      : `${acc.provider} · ${acc.connectionId}`;
+                    return (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+            </div>
+          )}
+
+          {needsManualAccount20 && (
+            <div class="af-bank-manual-account20">
+              <label>
+                Номер счёта (20 цифр):{' '}
+                <input
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="20"
+                  placeholder="40702810400000000001"
+                  value={manualAccount20}
+                  data-af-bank-account20-input
+                  onInput={(e: Event) =>
+                    props.onUpdateManualAccount20?.((e.target as HTMLInputElement).value)
+                  }
+                />
+              </label>
+            </div>
+          )}
+
           {!authDenied && allowNewSubmission && (
             <div class="af-bank-entry-actions">
-              {props.onUploadFile && (
+              {props.onFilePicked && (
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,.xml,.camt"
+                  style="display:none"
+                  data-af-bank-file-input
+                  onChange={handleFileChange}
+                  onCancel={handleFileCancel}
+                />
+              )}
+              {(props.onUploadFile || props.onFilePicked) && (
                 <button
                   ref={fileTriggerRef}
                   type="button"
+                  disabled={props.busy}
                   data-af-bank-upload-file
-                  onClick={() => props.onUploadFile?.()}
+                  onClick={handleUploadClick}
                 >
                   Загрузить файл
                 </button>
               )}
               {props.onRequestSync && (
-                <button type="button" data-af-bank-request-sync onClick={() => props.onRequestSync?.()}>
+                <button
+                  type="button"
+                  disabled={props.busy}
+                  data-af-bank-request-sync
+                  onClick={() => props.onRequestSync?.()}
+                >
                   Запросить у банка
                 </button>
               )}
@@ -197,9 +362,42 @@ export const AfBankStatementImportPanel = defineComponent({
             </section>
           )}
 
+          {!authDenied && attempt && attempt.state === 'REJECTED' && (
+            <section
+              role="alert"
+              data-af-bank-attempt-rejected
+              data-af-bank-stage-status={attempt.stageStatus ?? undefined}
+            >
+              <p>
+                Ответ банка отклонён без записи движений
+                {attempt.stageStatus ? `: ${attempt.stageStatus}` : ''}. Попытка:{' '}
+                {attempt.intentKey}.
+              </p>
+              {props.onRecoverByIntent && (
+                <button
+                  type="button"
+                  data-af-bank-check-status
+                  onClick={() => props.onRecoverByIntent?.(attempt.intentKey)}
+                >
+                  Проверить статус
+                </button>
+              )}
+            </section>
+          )}
+
           {!authDenied && attempt && (attempt.state === 'PARSED' || attempt.state === 'REVIEWED') && (
             <section data-af-bank-preview data-af-bank-preview-version={attempt.previewVersion}>
               <h3>Просмотр выписки (версия {attempt.previewVersion})</h3>
+              {attempt.lineErrors && attempt.lineErrors.length > 0 && (
+                <ul role="alert" data-af-bank-line-errors>
+                  {attempt.lineErrors.map(err => (
+                    <li key={`${err.lineIndex}-${err.reasonCode}`} data-af-bank-line-error={err.lineIndex}>
+                      Позиция #{err.lineIndex}: {err.reasonCode}
+                      {err.detail ? ` — ${err.detail}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {attempt.accounts.map(acc => {
                 const counts = countDispositions(acc.items);
                 const canAccept =
@@ -260,6 +458,7 @@ export const AfBankStatementImportPanel = defineComponent({
                             <span>
                               #{line.lineIndex} · {line.disposition}
                             </span>
+                            {line.amount && <span> · {formatMoneyDto(line.amount)}</span>}
                             {line.reasonCode && <span> · {line.reasonCode}</span>}
                           </li>
                         ))}
@@ -268,6 +467,7 @@ export const AfBankStatementImportPanel = defineComponent({
                     {canAccept && props.onAcceptSelected && (
                       <button
                         type="button"
+                        disabled={props.busy}
                         data-af-bank-accept-selected
                         onClick={() => props.onAcceptSelected?.()}
                       >
@@ -322,7 +522,7 @@ export const AfBankStatementImportPanel = defineComponent({
                 {unprocessed.items.map(item => (
                   <li key={item.lineIndex} data-af-bank-unprocessed-item={item.lineIndex}>
                     #{item.lineIndex} · {item.disposition} · {item.reasonCode} ·{' '}
-                    {item.remediationAction}
+                    {item.availableAction}
                   </li>
                 ))}
               </ul>

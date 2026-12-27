@@ -24,6 +24,8 @@ pub(super) fn aggregate_id(result: &str) -> Result<String, ProblemDetails> {
         aggregate_id: Option<String>,
         receipt_id: Option<String>,
         attempt_id: Option<String>,
+        review_id: Option<String>,
+        intent_key: Option<String>,
     }
     let parsed: Receipt = serde_json::from_str(result)
         .map_err(|e| ProblemDetails::from_code("aifina.tax.invalid_receipt", e.to_string()))?;
@@ -31,6 +33,8 @@ pub(super) fn aggregate_id(result: &str) -> Result<String, ProblemDetails> {
         .aggregate_id
         .or(parsed.receipt_id)
         .or(parsed.attempt_id)
+        .or(parsed.review_id)
+        .or(parsed.intent_key)
         .ok_or_else(|| {
             ProblemDetails::from_code(
                 "aifina.tax.invalid_receipt",

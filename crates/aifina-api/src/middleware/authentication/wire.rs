@@ -35,6 +35,20 @@ pub(in crate::middleware) fn extract_sibling_token_header(
     Ok(resolved)
 }
 
+/// Cryptographically verified F1 delegated-read operation attached to request extensions
+/// only after `verify_request_binding` and `SiblingAdmission::admit` succeed.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedF1Read {
+    pub operation: &'static str,
+    pub binding: aifina_bridges::sibling::DelegatedReadBinding,
+    pub account_id: String,
+    pub company_id: String,
+    pub active_role_id: String,
+    pub sibling_policy_epoch: u64,
+    pub aifina_policy_epoch: u64,
+    pub admitted_staff_epoch: u64,
+}
+
 pub(super) async fn sibling(
     state: &ApiState,
     parts: &mut axum::http::request::Parts,
@@ -48,7 +62,7 @@ pub(super) async fn sibling(
             "missing mandatory X-Axioma-Sibling-Token (or X-Sibling-Token) header for Sibling seam",
         )
     })?;
-    use aifina_bridges::sibling::{SiblingAdmission, verify};
+    use aifina_bridges::sibling::{SiblingAdmission, delegated_read_operation, denied, verify};
     let now_ms = state.clock_override_epoch_secs().map_or_else(
         || jiff::Timestamp::now().as_millisecond(),
         |s| s.saturating_mul(1000),
@@ -59,7 +73,25 @@ pub(super) async fn sibling(
         None => std::borrow::Cow::Borrowed(path),
         Some(query) => std::borrow::Cow::Owned(format!("{path}?{query}")),
     };
-    launch.verify_request_binding(parts.method.as_str(), path, &target, raw_body)?;
+    let f1_op = delegated_read_operation(parts.method.as_str(), path);
+    if launch.request_binding().is_some()
+        && matches!(parts.method, Method::GET | Method::HEAD)
+        && !raw_body.is_empty()
+    {
+        return Err(denied().with_hint("Delegated read GET/HEAD requests must have an empty body."));
+    }
+    let verified_binding =
+        launch.verify_request_binding(parts.method.as_str(), path, &target, raw_body)?;
+    if verified_binding.is_none() && f1_op.is_some_and(|op| op != "deals.invoices.list") {
+        return Err(denied().with_hint("F1 delegated read seam requires a signed request_binding."));
+    }
+    let claim_account_id = launch.claims().account_id.clone();
+    let claim_company_id = launch.claims().company_id.clone();
+    let claim_active_role_id = launch.claims().active_role_id.clone();
+    let claim_sibling_policy_epoch = launch.claims().sibling_policy_epoch;
+    let verified_f1_pending = verified_binding
+        .zip(f1_op)
+        .map(|(binding, operation)| (operation, binding.clone()));
     let (mut ctx, subject) = state.admit(launch, now_ms, correlation_id).await?;
     ctx.visible_direction_ids = state
         .authz
@@ -67,6 +99,18 @@ pub(super) async fn sibling(
         .direction_scope
         .join(",");
     parts.extensions.insert(subject);
+    if let Some((operation, binding)) = verified_f1_pending {
+        parts.extensions.insert(VerifiedF1Read {
+            operation,
+            binding,
+            account_id: claim_account_id,
+            company_id: claim_company_id,
+            active_role_id: claim_active_role_id,
+            sibling_policy_epoch: claim_sibling_policy_epoch,
+            aifina_policy_epoch: ctx.policy_epoch,
+            admitted_staff_epoch: ctx.staff_epoch,
+        });
+    }
     Ok(ctx)
 }
 

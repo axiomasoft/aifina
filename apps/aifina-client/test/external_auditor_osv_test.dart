@@ -15,6 +15,7 @@ const _tMs = _tSecs * 1000;
 
 PersonaJson _auditorShell(
   String orgId, {
+  String period = '2026-12',
   String permissionsVersion = 'p7',
   int? expiresAtUtcMs = _tMs,
 }) {
@@ -33,7 +34,7 @@ PersonaJson _auditorShell(
   return <String, Object?>{
     'orgId': orgId,
     'orgTitle': orgId == _orgA ? 'ООО «Альфа»' : 'ООО «Бета»',
-    'period': '2026-12',
+    'period': period,
     'freshness': 'Снимок $permissionsVersion',
     'permissionsVersion': permissionsVersion,
     if (expiresAtUtcMs != null) 'assignmentExpiresAtUtcMs': expiresAtUtcMs,
@@ -160,6 +161,19 @@ void main() {
         sourceRef: 'УПД №184',
       );
 
+      const orgBRow81 = AuditorOsvRow(
+        rowId: 'row_81_b',
+        accountCode: '81',
+        openingDebit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+        periodDebit: AuditorOsvMoney(minor: '12500', currency: 'RUB'),
+        periodCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+        closingDebit: AuditorOsvMoney(minor: '12500', currency: 'RUB'),
+        closingCredit: AuditorOsvMoney(minor: '0', currency: 'RUB'),
+        orgId: _orgB,
+        period: '2026-12',
+        sourceRef: 'УПД №201',
+      );
+
       final source = _FakeAuditorOsvSource(
         onLoad: (orgId, period, cursor) async {
           if (mode == 'empty_allowed') {
@@ -209,6 +223,20 @@ void main() {
           }
           if (mode == 'hold_org_a') {
             return lateOrgAResp.future;
+          }
+          if (mode == 'org_b_allowed') {
+            return AuditorOsvResponse(
+              orgId: _orgB,
+              period: period,
+              allowedPeriods: const <String>['2026-12'],
+              permissionsVersion: permVer,
+              expiresAtUtcMs: _tMs + 60000,
+              canReadStatutory: true,
+              canReadLedger: true,
+              complete: true,
+              rows: const <AuditorOsvRow>[orgBRow81],
+              totalClosingDebit: const AuditorOsvMoney(minor: '12500', currency: 'RUB'),
+            );
           }
           return AuditorOsvResponse(
             orgId: orgId,
@@ -318,10 +346,26 @@ void main() {
       expect(find.byKey(const ValueKey('auditor_osv_link_row_81')), findsNothing);
       expect(find.textContaining('34050'), findsNothing);
 
-      // 5. Switch org A -> B with new grant p9; late A response dropped.
+      // 5. Renew grant to p9 on org A, start a REAL in-flight request for org A,
+      // then switch org A -> B before it resolves; late A response must be dropped.
       permVer = 'p9';
-      activeOrg = _orgB;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+
       mode = 'hold_org_a';
+      final callsBeforeOrgA = source.loadCalls;
+      await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+      await t.pump();
+      expect(source.loadCalls, callsBeforeOrgA + 1);
+      expect(find.byKey(const ValueKey('auditor_osv_loading')), findsOneWidget);
+
+      activeOrg = _orgB;
+      mode = 'org_b_allowed';
       await t.pumpWidget(
         AfDualPersonaShell(
           api: api,
@@ -337,7 +381,7 @@ void main() {
           orgId: _orgA,
           period: '2026-12',
           allowedPeriods: <String>['2026-12'],
-          permissionsVersion: 'p7',
+          permissionsVersion: 'p9',
           expiresAtUtcMs: _tMs + 60000,
           canReadStatutory: true,
           canReadLedger: true,
@@ -346,6 +390,14 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      expect(find.textContaining('34050'), findsNothing);
+
+      // Re-select/generate allowed period 2026-12 in UI after new grant p9.
+      await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('auditor_osv_rows')), findsOneWidget);
+      expect(find.byKey(const ValueKey('auditor_osv_closing_dt_row_81_b')), findsOneWidget);
+      expect(find.textContaining('12500 коп. RUB'), findsWidgets);
       expect(find.textContaining('34050'), findsNothing);
 
       // 6. Collapse clears closed state & pages on first wake frame until re-verified (p8).
@@ -368,14 +420,26 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(find.textContaining('34050'), findsNothing);
+      expect(find.textContaining('12500'), findsNothing);
       expect(find.textContaining('УПД №184'), findsNothing);
+      expect(find.textContaining('УПД №201'), findsNothing);
 
-      // 7. Escape closes help cleanly.
+      // 7. Escape closes help cleanly and restores focus.
+      final originNode = FocusManager.instance.primaryFocus;
+      expect(originNode, isNotNull);
       await t.tap(find.byKey(const ValueKey('shell_help_toggle')));
       await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_panel_close_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsOneWidget);
       await t.sendKeyDownEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
       await t.sendKeyUpEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
       await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('shell_panel_close_btn')), findsNothing);
+      expect(find.byKey(const ValueKey('shell_local_help_card')), findsNothing);
+      final restoredNode = FocusManager.instance.primaryFocus;
+      expect(restoredNode, isNotNull);
+      expect(restoredNode, equals(originNode));
+      expect(restoredNode?.debugLabel, isNot(equals('shell_panel_scope')));
 
       // Confirm local bridge lacks external_auditor and zero writes occurred.
       final bridgeSrc = File('../../crates/aifina-client-bridge/src/core/persona.rs').readAsStringSync();
@@ -390,6 +454,7 @@ void main() {
 
     final nowMs = _tMs - 60000;
     final delayedPage2 = Completer<AuditorOsvResponse>();
+    var shellPeriod = '2027-01';
     final source = _FakeAuditorOsvSource(
       onLoad: (orgId, period, cursor) async {
         if (period == '2027-01') {
@@ -447,50 +512,55 @@ void main() {
       },
     );
 
-    final ctrl = ExternalAuditorOsvController();
-    var changes = 0;
-    // Closed January 2027-01 MUST hide rows, totals, and links.
-    await ctrl.load(
-      source,
-      orgId: _orgA,
-      period: '2027-01',
-      permissionsVersion: 'p7',
-      nowUtcMs: nowMs,
-      clockNowUtcMs: () => nowMs,
-      expiresAtUtcMs: _tMs,
-      onChanged: () => changes++,
-    );
-    expect(ctrl.status, AuditorOsvStatus.periodClosed);
-    expect(ctrl.rows, isEmpty);
-    expect(ctrl.totalClosingDebit, isNull);
-    expect(ctrl.nextCursor, isNull);
-    expect(changes, greaterThan(0));
+    final api = _makeTransport(({required method, required uri, required headers, bodyJson}) async {
+      if (uri.path == '/api/v1/ui/shell') {
+        return (statusCode: 200, body: _auditorShell(_orgA, period: shellPeriod));
+      }
+      return (statusCode: 200, body: _auditorPage(_orgA));
+    });
 
-    // Re-select allowed December, then delay last page and fail with 503.
-    await ctrl.load(
-      source,
-      orgId: _orgA,
-      period: '2026-12',
-      permissionsVersion: 'p7',
-      nowUtcMs: nowMs,
-      clockNowUtcMs: () => nowMs,
-      expiresAtUtcMs: _tMs,
-      onChanged: () {},
+    // 1. Closed January 2027-01 via AfDualPersonaShell MUST hide rows, totals, links, and 99999.
+    await t.pumpWidget(
+      AfDualPersonaShell(
+        key: const ValueKey('auditor_shell_jan'),
+        api: api,
+        orgId: _orgA,
+        auditorOsvSource: source,
+        clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+        account: const Text('account'),
+      ),
     );
-    expect(ctrl.status, AuditorOsvStatus.ok);
-    expect(ctrl.rows.single.closingDebit.minor, '34050');
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('auditor_osv_error')), findsOneWidget);
+    expect(find.byKey(const ValueKey('auditor_osv_help_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('auditor_osv_rows')), findsNothing);
+    expect(find.byKey(const ValueKey('auditor_osv_total')), findsNothing);
+    expect(find.byKey(const ValueKey('auditor_osv_load_more_btn')), findsNothing);
+    expect(find.textContaining('99999'), findsNothing);
 
-    final f = ctrl.load(
-      source,
-      orgId: _orgA,
-      period: '2026-12',
-      permissionsVersion: 'p7',
-      nowUtcMs: nowMs,
-      clockNowUtcMs: () => nowMs,
-      expiresAtUtcMs: _tMs,
-      loadMore: true,
-      onChanged: () {},
+    // 2. Re-select allowed December 2026-12, delay page 2, fail with 503 -> error + help + Escape.
+    shellPeriod = '2026-12';
+    await t.pumpWidget(
+      AfDualPersonaShell(
+        key: const ValueKey('auditor_shell_dec'),
+        api: api,
+        orgId: _orgA,
+        auditorOsvSource: source,
+        clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs, isUtc: true),
+        account: const Text('account'),
+      ),
     );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('auditor_osv_generate_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('auditor_osv_closing_dt_row_81')), findsOneWidget);
+    expect(find.textContaining('34050 коп. RUB'), findsWidgets);
+
+    await t.tap(find.byKey(const ValueKey('auditor_osv_load_more_btn')));
+    await t.pump();
+    expect(find.byKey(const ValueKey('auditor_osv_loading')), findsOneWidget);
     delayedPage2.completeError(
       const ProblemDetails(
         type: 'urn:aifina:problem:unavailable',
@@ -500,9 +570,22 @@ void main() {
         status: 503,
       ),
     );
-    await f;
-    expect(ctrl.status, AuditorOsvStatus.error);
-    expect(ctrl.errorMessage, contains('Источник ОСВ недоступен'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('auditor_osv_error')), findsOneWidget);
+    expect(find.textContaining('Источник ОСВ недоступен'), findsOneWidget);
+    expect(find.byKey(const ValueKey('auditor_osv_help_btn')), findsOneWidget);
+    expect(find.textContaining('99999'), findsNothing);
+
+    // Open help via auditor_osv_help_btn, press Escape -> help closes and focus returns.
+    final helpOrigin = FocusManager.instance.primaryFocus;
+    await t.tap(find.byKey(const ValueKey('auditor_osv_help_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('shell_panel_close_btn')), findsOneWidget);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('shell_panel_close_btn')), findsNothing);
+    expect(FocusManager.instance.primaryFocus, equals(helpOrigin));
     expect(source.writeCalls, 0);
   });
 }

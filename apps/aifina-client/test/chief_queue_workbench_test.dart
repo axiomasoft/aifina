@@ -164,6 +164,7 @@ void main() {
           'queueCount': 0,
           'attentionCount': 0,
           'queueEmptyConfirmed': true,
+          'canCreateDraft': true,
         },
         _ => throw ArgumentError(screen),
       },

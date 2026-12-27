@@ -5,8 +5,12 @@ use crate::engines::bank::{
 use aifina_core::{PartyId, PrefixedUlid, ProblemDetails, TenantCtx};
 use aifina_ports::{DualDbSqlTx, SqlParam, SqlRow, ValidatedPaymentOrder58n};
 pub use aifina_treasury::adapters::sql::treasury_requests::{
-    APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE, HISTORY,
-    LIMITS, MANAGE, PLAN_FACT, PREFLIGHT_DIR, PUBLISH, READ, SETTLE, TreasurySqlHost,
+    APPROVAL_QUEUE, APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL,
+    CREATE, DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_DECIDE,
+    DEFERRAL_GRANT_KEY_PREFIX, DEFERRAL_HISTORY_KEY_PREFIX, DEFERRAL_LOOKUP,
+    DEFERRAL_POLICY_KEY_PREFIX, DEFERRAL_REQUEST, DeferralAccessContext,
+    ESCALATION_CANCEL_REPLACE, ESCALATION_REJECT, ESCALATION_REREVIEW, HISTORY, LIMITS, MANAGE,
+    PLAN_FACT, PREFLIGHT_DIR, PUBLISH, READ, REPLACE, SETTLE, TreasurySqlHost, approval_queue,
     command_ability, query,
 };
 use aifina_treasury::dedup::StatementRow;
@@ -120,7 +124,10 @@ pub(super) async fn command(
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    let rules = if matches!(key, MANAGE | CANCEL | PUBLISH) {
+    let rules = if matches!(
+        key,
+        MANAGE | PUBLISH | CANCEL | DEFERRAL_REQUEST | DEFERRAL_DECIDE
+    ) {
         PaymentRules::bundled()
     } else {
         PaymentRules::active(db, ctx).await

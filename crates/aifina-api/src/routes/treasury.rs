@@ -8,11 +8,12 @@ use aifina_core::{PaymentId, ProblemDetails, TenantCtx};
 use aifina_treasury::adapters::sql::treasury_requests as treasury;
 use axum::{
     Router,
-    extract::{Extension, State},
+    extract::{Extension, Path as AxumPath, Query, State},
     http::StatusCode,
     response::Response,
     routing::{get, post},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -22,14 +23,32 @@ pub(crate) const REJECT_ESCALATION: &str = "/api/v1/treasury/requests/{reqId}/re
 pub(crate) const RE_REVIEW: &str = "/api/v1/treasury/requests/{reqId}/re-review";
 pub(crate) const REPLACE: &str = "/api/v1/treasury/requests/{reqId}/replace";
 const CALENDAR: &str = "/api/v1/treasury/calendar";
+const APPROVAL_QUEUE: &str = "/api/v1/treasury/approval-queue";
 const LIMITS: &str = "/api/v1/treasury/bdds-limits";
+const LIMITS_PUBLISH: &str = "/api/v1/treasury/bdds-limits/publish";
+const LIMITS_HISTORY: &str = "/api/v1/treasury/bdds-limits/{limitId}/history";
+const LIMITS_PLAN_FACT: &str = "/api/v1/treasury/bdds-limits/{limitId}/plan-fact";
+const DEFERRALS: &str = "/api/v1/treasury/deferrals";
+const DEFERRAL_DECIDE: &str = "/api/v1/treasury/deferrals/decide";
+const DEFERRAL_LOOKUP: &str = "/api/v1/treasury/deferrals/{attemptKey}";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     match (method, path) {
-        ("GET", CALENDAR | LIMITS | "/api/v1/treasury/forecast") => Some(treasury::READ),
-        ("PUT", LIMITS) => Some(treasury::MANAGE),
+        (
+            "GET",
+            CALENDAR
+            | APPROVAL_QUEUE
+            | LIMITS
+            | "/api/v1/treasury/forecast"
+            | "/api/v1/treasury/forecast/day-composition"
+            | LIMITS_HISTORY
+            | LIMITS_PLAN_FACT
+            | DEFERRAL_LOOKUP,
+        ) => Some(treasury::READ),
+        ("PUT", LIMITS) | ("POST", LIMITS_PUBLISH) => Some(treasury::MANAGE),
         ("POST", REQUESTS | "/api/v1/treasury/forecast") => Some(treasury::CREATE),
         ("POST", APPROVAL | REJECT_ESCALATION | RE_REVIEW | REPLACE) => Some(treasury::APPROVE),
+        ("POST", DEFERRALS | DEFERRAL_DECIDE) => Some(treasury::READ),
         _ => None,
     }
 }
@@ -41,7 +60,14 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(RE_REVIEW, post(re_review))
         .route(REPLACE, post(replace_request))
         .route(CALENDAR, get(calendar))
+        .route(APPROVAL_QUEUE, get(approval_queue))
         .route(LIMITS, get(limits).put(manage))
+        .route(LIMITS_PUBLISH, post(publish_limit))
+        .route(LIMITS_HISTORY, get(limit_history))
+        .route(LIMITS_PLAN_FACT, get(limit_plan_fact))
+        .route(DEFERRALS, post(request_deferral))
+        .route(DEFERRAL_DECIDE, post(decide_deferral))
+        .route(DEFERRAL_LOOKUP, get(lookup_deferral))
 }
 
 fn bind_path_req_id(path: &str, body: &mut Value, field_name: &str) -> Result<(), ProblemDetails> {
@@ -232,6 +258,13 @@ pub(crate) async fn calendar(
 ) -> Response {
     execute_query_view(s, c, treasury::CALENDAR, json!({})).await
 }
+#[utoipa::path(get,path="/api/v1/treasury/approval-queue",tag="treasury",responses((status=200,description="Visible payment approval queue (DRAFT, BEC_HOLD, ESCALATED_CFO, approved, cancelled) and decision history")))]
+pub(crate) async fn approval_queue(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    execute_query_view(s, c, treasury::APPROVAL_QUEUE, json!({})).await
+}
 #[utoipa::path(get,path="/api/v1/treasury/bdds-limits",tag="treasury",responses((status=200,description="Visible ceilings, commitments and expenditure")))]
 pub(crate) async fn limits(
     State(s): State<Arc<ApiState>>,
@@ -240,6 +273,124 @@ pub(crate) async fn limits(
     execute_query_view(s, c, treasury::LIMITS, json!({})).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetHistoryQuery {
+    #[serde(default)]
+    schema_version: Option<i64>,
+    #[serde(default)]
+    period_month: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BudgetPlanFactQuery {
+    #[serde(default)]
+    schema_version: Option<i64>,
+    #[serde(default)]
+    period_month: Option<String>,
+    #[serde(default)]
+    revision_no: Option<i64>,
+    #[serde(default)]
+    as_of_epoch_ms: Option<i64>,
+    #[serde(default)]
+    org_tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    reconciliation_complete: Option<bool>,
+    #[serde(default)]
+    fact_snapshot_id: Option<String>,
+}
+
+pub(crate) async fn publish_limit(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::PUBLISH, StatusCode::CREATED).await
+}
+
+pub(crate) async fn limit_history(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(limit_id): AxumPath<String>,
+    Query(q): Query<BudgetHistoryQuery>,
+) -> Response {
+    let mut filters = json!({ "limitId": limit_id });
+    if let Some(obj) = filters.as_object_mut() {
+        if let Some(v) = q.schema_version {
+            obj.insert("schemaVersion".into(), json!(v));
+        }
+        if let Some(m) = q.period_month {
+            obj.insert("periodMonth".into(), json!(m));
+        }
+    }
+    execute_query_view(s, c, treasury::HISTORY, filters).await
+}
+
+pub(crate) async fn limit_plan_fact(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(limit_id): AxumPath<String>,
+    Query(q): Query<BudgetPlanFactQuery>,
+) -> Response {
+    let mut filters = json!({ "limitId": limit_id });
+    if let Some(obj) = filters.as_object_mut() {
+        if let Some(v) = q.schema_version {
+            obj.insert("schemaVersion".into(), json!(v));
+        }
+        if let Some(m) = q.period_month {
+            obj.insert("periodMonth".into(), json!(m));
+        }
+        if let Some(r) = q.revision_no {
+            obj.insert("revisionNo".into(), json!(r));
+        }
+        if let Some(ms) = q.as_of_epoch_ms {
+            obj.insert("asOfEpochMs".into(), json!(ms));
+        }
+        if let Some(off) = q.org_tz_offset_minutes {
+            obj.insert("orgTzOffsetMinutes".into(), json!(off));
+        }
+        if let Some(done) = q.reconciliation_complete {
+            obj.insert("reconciliationComplete".into(), json!(done));
+        }
+        if let Some(snap) = q.fact_snapshot_id {
+            obj.insert("factSnapshotId".into(), json!(snap));
+        }
+    }
+    execute_query_view(s, c, treasury::PLAN_FACT, filters).await
+}
+
+pub(crate) async fn request_deferral(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::DEFERRAL_REQUEST, StatusCode::CREATED).await
+}
+
+pub(crate) async fn decide_deferral(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::DEFERRAL_DECIDE, StatusCode::OK).await
+}
+
+pub(crate) async fn lookup_deferral(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    AxumPath(attempt_key): AxumPath<String>,
+) -> Response {
+    execute_query_view(
+        s,
+        c,
+        treasury::DEFERRAL_LOOKUP,
+        json!({ "attemptKey": attempt_key }),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "centralized barrier-5 admission dispatches route + verified F1 context"
+)]
 pub(crate) async fn admit(
     state: &ApiState,
     ctx: &TenantCtx,
@@ -248,9 +399,20 @@ pub(crate) async fn admit(
     path: &str,
     body: &mut Value,
     now: i64,
+    f1_read: Option<&crate::middleware::authentication::wire::VerifiedF1Read>,
 ) -> Result<(), ProblemDetails> {
-    if template == super::sibling_deals::PATH {
-        return super::sibling_deals::admit(state, ctx, method, path, body, now).await;
+    if f1_read.is_some()
+        || matches!(
+            template,
+            super::sibling_deals::PATH
+                | super::sibling_deals::DETAIL_PATH
+                | super::sibling_deals::SCREENS_INVOICE_PATH
+                | super::sibling_deals::GRID_WINDOW_PATH
+                | super::sibling_deals::FORM_PREVIEW_PATH
+        )
+    {
+        return super::sibling_deals::admit(state, ctx, method, template, path, body, now, f1_read)
+            .await;
     }
     super::assets::admit(state, ctx, method, template, path, body, now)?;
     super::primary_docs::admit(state, ctx, template, path, body, now)?;

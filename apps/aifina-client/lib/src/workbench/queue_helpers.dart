@@ -285,31 +285,33 @@ int? parseOptionalCount(Object? raw) => raw is int && raw >= 0 ? raw : null;
 
 bool canCreateReceipt({
   required bool? pageCanCreate,
-  required bool hasPostingToolbar,
-}) {
-  if (pageCanCreate == false) return false;
-  if (pageCanCreate == true) return true;
-  return hasPostingToolbar;
-}
+  bool hasPostingToolbar = false,
+}) => pageCanCreate == true;
 
 bool isQueueEmptyConfirmed({
   required bool hasDraftsArray,
   required int? queueCount,
   required bool? queueEmptyConfirmedFlag,
   bool? queueComplete,
+  bool queueNeedsRefresh = false,
   required int visibleQueueCount,
   required int attemptsCount,
   required bool hasError,
   required bool loading,
   required bool hasFilter,
 }) {
-  if (hasError || loading || hasFilter || visibleQueueCount > 0 || attemptsCount > 0) {
+  if (hasError ||
+      loading ||
+      hasFilter ||
+      queueNeedsRefresh ||
+      visibleQueueCount > 0 ||
+      attemptsCount > 0) {
     return false;
   }
   if (queueEmptyConfirmedFlag == false || queueComplete == false) return false;
   if (!hasDraftsArray) return false;
   if (queueCount != null && queueCount > 0) return false;
-  return true;
+  return queueEmptyConfirmedFlag == true || queueComplete == true;
 }
 
 QueueState resolveQueueState({
@@ -385,12 +387,14 @@ bool matchesExpectedOrg(PersonaJson source, String? expectedOrgId) {
   if (expected.isEmpty) return true;
   final actual = source['orgId'];
   if (actual is String && actual.isNotEmpty && actual != expected) return false;
-  final drafts = source['drafts'];
-  if (drafts is List<Object?>) {
-    for (final item in drafts) {
-      if (item is PersonaJson) {
-        final draftOrg = item['orgId'];
-        if (draftOrg is String && draftOrg.isNotEmpty && draftOrg != expected) return false;
+  for (final listKey in const ['drafts', 'items']) {
+    final list = source[listKey];
+    if (list is List<Object?>) {
+      for (final item in list) {
+        if (item is PersonaJson) {
+          final itemOrg = item['orgId'];
+          if (itemOrg is String && itemOrg.isNotEmpty && itemOrg != expected) return false;
+        }
       }
     }
   }
@@ -520,13 +524,22 @@ JournalLookupResult parseJournalLookupResponse(
   final hasIdemp = rawIdemp != null && (rawIdemp is! String || rawIdemp.trim().isNotEmpty);
   var verifiedReceiptId = '';
   if (hasReceipt || hasIdemp) {
+    final normalizedAttemptCmd =
+        attemptKey.startsWith('post-') && _kCmdReceiptRe.hasMatch(attemptKey.substring(5))
+            ? attemptKey.substring(5)
+            : '';
+    final idempOk = !hasIdemp ||
+        (rawIdemp is String && attemptKey.isNotEmpty && rawIdemp == attemptKey);
+    final idempMatched = hasIdemp && idempOk;
     final receiptOk = !hasReceipt ||
         (rawReceipt is String &&
             ((expectedCmdReceiptId.isNotEmpty && rawReceipt == expectedCmdReceiptId) ||
-                (expectedCmdReceiptId.isEmpty && attemptKey.isNotEmpty && rawReceipt == attemptKey)));
-    final idempOk = !hasIdemp ||
-        (rawIdemp is String && attemptKey.isNotEmpty && rawIdemp == attemptKey);
-    final atLeastOneMatched = (hasReceipt && receiptOk) || (hasIdemp && idempOk);
+                (expectedCmdReceiptId.isEmpty &&
+                    ((idempMatched && _kCmdReceiptRe.hasMatch(rawReceipt)) ||
+                        (attemptKey.isNotEmpty && rawReceipt == attemptKey) ||
+                        (normalizedAttemptCmd.isNotEmpty &&
+                            rawReceipt == normalizedAttemptCmd)))));
+    final atLeastOneMatched = (hasReceipt && receiptOk) || idempMatched;
     if (!receiptOk || !idempOk || !atLeastOneMatched) {
       return const JournalLookupResult(
         outcome: JournalLookupOutcome.foreignReceipt,
@@ -698,22 +711,161 @@ String postAttemptRequestInstance({
   return 'urn:sha256:${sha256.convert(utf8.encode(tupleJcs))}';
 }
 
-/// Holds chief workbench sent/posted/retired/rejected-draft state outside the
-/// disposable [DetailSplitDocWorkbench] widget across close, resize, and recreate.
+enum PostAttemptStatus { pending, uncertain, posted }
+
+final class PostAttempt {
+  const PostAttempt({
+    required this.status,
+    required this.attemptKey,
+    this.cmdReceiptId = '',
+    this.journalEntryId = '',
+    this.postingGroupId = '',
+    this.journalEntries = const <JournalLinkEntry>[],
+    this.selectedBook = '',
+    this.journalOutcome,
+    this.journalLoading = false,
+    this.groupOpened = false,
+    this.supportRef = '',
+    this.errorCode = '',
+    this.note = '',
+    this.reconciling = false,
+    this.snapshot,
+    this.allowSameKeyRetry = false,
+  });
+
+  final PostAttemptStatus status;
+  final String attemptKey;
+  final String cmdReceiptId;
+  final String journalEntryId;
+  final String postingGroupId;
+  final List<JournalLinkEntry> journalEntries;
+  final String selectedBook;
+  final JournalLookupOutcome? journalOutcome;
+  final bool journalLoading;
+  final bool groupOpened;
+  final String supportRef;
+  final String errorCode;
+  final String note;
+  final bool reconciling;
+  final PersonaJson? snapshot;
+  final bool allowSameKeyRetry;
+
+  List<String> get books {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final entry in journalEntries) {
+      if (entry.bookCode.isNotEmpty && seen.add(entry.bookCode)) {
+        out.add(entry.bookCode);
+      }
+    }
+    return out;
+  }
+
+  JournalLinkEntry? get selectedEntry {
+    if (selectedBook.isNotEmpty) {
+      for (final entry in journalEntries) {
+        if (entry.bookCode == selectedBook) return entry;
+      }
+    }
+    if (journalEntryId.isNotEmpty) {
+      for (final entry in journalEntries) {
+        if (entry.entryId == journalEntryId) return entry;
+      }
+    }
+    return journalEntries.isEmpty ? null : journalEntries.first;
+  }
+
+  PostAttempt copyWith({
+    PostAttemptStatus? status,
+    String? cmdReceiptId,
+    String? journalEntryId,
+    String? postingGroupId,
+    List<JournalLinkEntry>? journalEntries,
+    String? selectedBook,
+    JournalLookupOutcome? journalOutcome,
+    bool clearJournalOutcome = false,
+    bool? journalLoading,
+    bool? groupOpened,
+    String? supportRef,
+    String? errorCode,
+    String? note,
+    bool? reconciling,
+    PersonaJson? snapshot,
+    bool clearSnapshot = false,
+    bool? allowSameKeyRetry,
+  }) => PostAttempt(
+    status: status ?? this.status,
+    attemptKey: attemptKey,
+    cmdReceiptId: cmdReceiptId ?? this.cmdReceiptId,
+    journalEntryId: journalEntryId ?? this.journalEntryId,
+    postingGroupId: postingGroupId ?? this.postingGroupId,
+    journalEntries: journalEntries ?? this.journalEntries,
+    selectedBook: selectedBook ?? this.selectedBook,
+    journalOutcome: clearJournalOutcome ? null : (journalOutcome ?? this.journalOutcome),
+    journalLoading: journalLoading ?? this.journalLoading,
+    groupOpened: groupOpened ?? this.groupOpened,
+    supportRef: supportRef ?? this.supportRef,
+    errorCode: errorCode ?? this.errorCode,
+    note: note ?? this.note,
+    reconciling: reconciling ?? this.reconciling,
+    snapshot: clearSnapshot ? null : (snapshot ?? this.snapshot),
+    allowSameKeyRetry: allowSameKeyRetry ?? this.allowSameKeyRetry,
+  );
+}
+
+/// Holds chief workbench sent/posted/retired/rejected-draft/attempt/unsaved state
+/// outside the disposable [DetailSplitDocWorkbench] widget across close, resize,
+/// and voluntary role switches.
 final class ChiefWorkbenchSessionState {
   int epoch = 0;
   int admissionEpoch = 0;
   final Set<String> sentIds = <String>{};
   final Set<String> postedIds = <String>{};
+  final Map<String, String> statuses = <String, String>{};
+  final Map<String, PostAttempt> attempts = <String, PostAttempt>{};
   final Map<String, Set<String>> retiredKeysByDoc = <String, Set<String>>{};
   final Set<String> needsFreshAttempt = <String>{};
   final Map<String, PersonaJson> rejectedDraftsByDoc = <String, PersonaJson>{};
   final Map<String, Map<String, String>> lineErrorsByDoc = <String, Map<String, String>>{};
+  UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
+  bool unsavedOpen = false;
+  String filter = '';
+  String? searchedFilter;
+  List<PersonaJson> results = <PersonaJson>[];
+  String selectedId = '';
+  String highlightedId = '';
+  bool inDetailView = false;
+  final List<QueueRouteState> historyBack = <QueueRouteState>[];
+  final List<QueueRouteState> historyForward = <QueueRouteState>[];
+  bool Function()? handleSystemBack;
+  void Function(bool)? onBackAvailabilityChanged;
+
+  bool get hasUnsavedDraft => unsavedDraft.hasContent;
+
+  void clearUnsavedDraft() {
+    unsavedDraft = const UnsavedReceiptDraft();
+    unsavedOpen = false;
+  }
+
+  void clearNavigation() {
+    filter = '';
+    searchedFilter = null;
+    results = <PersonaJson>[];
+    selectedId = '';
+    highlightedId = '';
+    inDetailView = false;
+    historyBack.clear();
+    historyForward.clear();
+  }
 
   void revokeAdmission() {
     admissionEpoch++;
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    attempts.updateAll(
+      (_, attempt) => attempt.copyWith(clearSnapshot: true, allowSameKeyRetry: false),
+    );
+    clearNavigation();
   }
 
   void clear() {
@@ -721,9 +873,13 @@ final class ChiefWorkbenchSessionState {
     admissionEpoch++;
     sentIds.clear();
     postedIds.clear();
+    statuses.clear();
+    attempts.clear();
     retiredKeysByDoc.clear();
     needsFreshAttempt.clear();
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    clearNavigation();
+    clearUnsavedDraft();
   }
 }

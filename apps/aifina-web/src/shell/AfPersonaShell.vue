@@ -1,8 +1,21 @@
 <script setup lang="ts">
 import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRef,watch} from 'vue';
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
-import {AfCashDayPanel,type CashDayPanelState} from '../cockpit/AfCashDayPanel';
+import {AfCashDayPanel,type CashDayCompositionStatus,type CashDayPanelState} from '../cockpit/AfCashDayPanel';
+import {AfTaxDeadlinePanel} from '../cockpit/AfTaxDeadlinePanel';
 import {
+  evaluateTaxReserveCoverage,
+  extractTaxDeadlineFromBinding,
+  isChiefTaxCalculationKey,
+  readTaxDeadlineRoute,
+  writeTaxDeadlineRoute,
+  type TaxDeadlineBasisItem,
+  type TaxDeadlineBasisState,
+  type TaxDeadlinePanelState,
+} from '../cockpit/taxDeadline';
+import type {CashBasisAccessState,CashReconciliationBasis} from '../cockpit/bankExplanation';
+import {
+  extractOwnerSignalDetails,
   formatCashDayRu,
   parseForecastSnapshot,
   readCashDayRoute,
@@ -12,7 +25,9 @@ import {
   writeCashDayRoute,
   type CashDayDrilldownTarget,
   type CashDayKind,
+  type DayCompositionPage,
   type ForecastSnapshot,
+  type ForecastTraceEntry,
 } from '../cockpit/cashDaySnapshot';
 import {AfLogisticsVariancePanel,type LogisticsPanelState,type LogisticsPeriodSelection} from '../analytics/AfLogisticsVariancePanel';
 import {
@@ -25,7 +40,7 @@ import {
 } from '../analytics/logisticsVariance';
 const DEFAULT_LOGISTICS_CURRENCY='RUB' as CurrencyCode;
 import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
-import {PersonaProblem,readQueueRoute,readRoleRoute,writeQueueRoute,writeRoleRoute,type Destination,type DraftSaveInput,type Page,type PersonaTransport} from './personaTransport';
+import {PersonaProblem,readQueueRoute,readRoleRoute,writeQueueRoute,writeRoleRoute,type Destination,type Draft,type DraftSaveInput,type JournalEntryRef,type JournalReadStatus,type Page,type PersonaTransport} from './personaTransport';
 import {
   OWNER_FILTER_LABELS,
   OWNER_NAV_BY_KEY,
@@ -40,9 +55,9 @@ import {
 import {formatMoneyDto,parseMoneyDto,type CurrencyCode} from '../transport/apiClient';
 import AfFormRenderer from '../ui-schema/AfFormRenderer.vue';
 import AfHitlApprovalDrawer,{type Handoff} from '../renderers/AfHitlApprovalDrawer.vue';
-import WormReversalWizard from '../workbench/WormReversalWizard.vue';
-import TrialBalance from '../workbench/TrialBalance.vue';
-import {mock_wave1,type SigningBridgePort,type SigningIntentEnvelope} from '../crypto/SigningBridgePort';
+import WormReversalWizard,{type ReversalSourceCheck} from '../workbench/WormReversalWizard.vue';
+import TrialBalance,{type OsvSide} from '../workbench/TrialBalance.vue';
+import {type SigningBridgePort,type SigningIntentEnvelope} from '../crypto/SigningBridgePort';
 import {formatMoneyMinor} from '../money/wireMoney';
 import ChatDrawer from '../ai-chat/ChatDrawer.vue';
 import {UiDirectiveRegistry,registryKey,type Directive} from '../ui-schema/UiDirectiveRegistry';
@@ -91,6 +106,8 @@ import {
 import {
   GlobalPalettePanel,
   SEARCH_SCHEMA_V1,
+  canonicalDirectionScope,
+  checkSearchScope,
   isSearchTargetAllowed,
   mergePaletteItems,
   parseSearchV1Response,
@@ -125,6 +142,7 @@ import {
   INSTANCE_PLUGINS_FORBIDDEN_MESSAGE,
   INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE,
   INSTANCE_PLUGINS_MISSING_LINK_MESSAGE,
+  INSTANCE_PLUGINS_SOURCE_UNCONFIGURED_MESSAGE,
   InstanceAdminPluginsPanel,
   mergeInstancePlugins,
   readInstallationId,
@@ -166,6 +184,31 @@ import {
   type SellerReportSummary,
 } from './warehouseSellers';
 import {
+  HR_ORDERS_BASIS_DENIED_MESSAGE,
+  HR_ORDERS_DATE_DENIED_MESSAGE,
+  HR_ORDERS_FORBIDDEN_MESSAGE,
+  HR_ORDERS_MISSING_TARGET_MESSAGE,
+  HR_ORDERS_REVOKED_MESSAGE,
+  HR_ORDERS_ROUTE_REVOKED_MESSAGE,
+  HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
+  HrOrdersPanel,
+  HrPayrollRunsEntryCard,
+  createEmptyHrOrderDraft,
+  isValidDurationDaysMilli,
+  isValidEffectiveDate,
+  isValidPeriod,
+  makeHrOrderAttemptKey,
+  mergeHrOrders,
+  orderSummaryFromPrepareResult,
+  readHrOrdersRoute,
+  writeHrOrdersRoute,
+  type HrContractRef,
+  type HrOrderDraftState,
+  type HrOrderPanelMode,
+  type HrOrdersStatus,
+  type HrOrderSummary,
+} from './hrOrders';
+import {
   MONTH_CLOSE_EXPORT_REVOKED_MESSAGE,
   MONTH_CLOSE_FORBIDDEN_MESSAGE,
   MONTH_CLOSE_FOREIGN_ORG_MESSAGE,
@@ -188,17 +231,120 @@ import {
 } from './monthCloseReadiness';
 import {MonthCloseReadinessPanel} from './MonthCloseReadinessPanel';
 import {
+  MONTH_CLOSE_CLIENT_VERSION,
+  MONTH_CLOSE_OLD_CLIENT_READONLY_MESSAGE,
   MONTH_CLOSE_RUN_NOT_FOUND_MESSAGE,
   MONTH_CLOSE_UNKNOWN_OUTCOME_MESSAGE,
   MONTH_CLOSE_WRITE_DISABLED_MESSAGE,
   buildMonthCloseRunPayload,
   resolveRoleCapabilities,
+  validateConsentBeforeSubmit,
   type McConsentDraft,
   type McPendingAttemptState,
   type McRunRecord,
   type McWarningAck,
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
+import {
+  MC_DECISION_FORBIDDEN_MESSAGE,
+  MC_DECISION_REQUIRED_MESSAGE,
+  MC_NO_SILENT_REDIRECT_MESSAGE,
+  MC_PREDECESSOR_DRIFT_MESSAGE,
+  MC_READONLY_CLIENT_MESSAGE,
+  MC_SEPARATE_POST_KEY_MESSAGE,
+  MC_SOURCE_REVOKED_MESSAGE,
+  MC_STEP_UNKNOWN_OUTCOME_MESSAGE,
+  buildD1CommandBody,
+  buildPostByDecisionBody,
+  buildRecloseC2Body,
+  commandKeyForStep,
+  resolveDecisionPermissions,
+  validateD1Submission,
+  validateReopenGuard,
+  type McDateDecisionReceipt,
+  type McDecisionStepKind,
+  type McLateDateOption,
+  type McLatePartDetail,
+  type McLatePostingReceipt,
+  type McPeriodLockState,
+  type McRunComparison,
+  type McStepAttempt,
+} from './monthCloseDecision';
+import {MonthCloseDecisionPanel} from './MonthCloseDecisionPanel';
+import {AfBankStatementImportPanel} from '../bank/AfBankStatementImportPanel';
+import {
+  httpBankStatementImportClient,
+  readBankImportRoute,
+  writeBankImportRoute,
+  type BankStatementImportClient,
+} from '../bank/bankStatementImport';
+import {useBankStatementImportShell} from '../bank/useBankStatementImportShell';
+import {AfPaymentOrderHandoffPanel} from '../bank/AfPaymentOrderHandoffPanel';
+import {
+  httpPaymentOrderHandoffClient,
+  readPaymentOrderHandoffRoute,
+  writePaymentOrderHandoffRoute,
+  type PaymentOrderHandoffClient,
+} from '../bank/paymentOrderHandoff';
+import {usePaymentOrderHandoffShell} from '../bank/usePaymentOrderHandoffShell';
+import {AfHoldingConsolidationPanel} from '../holding/AfHoldingConsolidationPanel';
+import {
+  createHoldingConsolidationController,
+  httpHoldingTransport,
+  readHoldingRoute,
+  writeBrowserHoldingRoute,
+  type HoldingContextScope,
+  type HoldingTransportPort,
+} from '../holding/holdingConsolidation';
+import {AfCalendarDeferralPanel} from '../cockpit/AfCalendarDeferralPanel';
+import {
+  computeDeferralSeriesSummary,
+  createCalendarDeferralController,
+  readDeferralRoute,
+  writeDeferralRoute,
+  type DeferralPermissions,
+  type DeferralScope,
+  type DeferralTransportPort,
+} from '../cockpit/calendarDeferral';
+import {httpDeferralTransport} from '../cockpit/calendarDeferralHttp';
+import {AfBudgetPlanFactPanel} from '../bank/AfBudgetPlanFactPanel';
+import {
+  createBudgetPlanFactController,
+  readPlanFactRoute,
+  writePlanFactRoute,
+  type BudgetPlanFactTransportPort,
+  type PlanFactScope,
+  type PublishPlanInput,
+} from '../bank/budgetPlanFact';
+import {httpBudgetPlanFactTransport} from '../bank/budgetPlanFactHttp';
+import {AfOcrMatchPanel} from '../docs/AfOcrMatchPanel';
+import {
+  createOcrMatchReviewController,
+  readOcrMatchRoute,
+  writeOcrMatchRoute,
+  type OcrMatchTransportPort,
+  type OcrReviewScope,
+} from '../docs/ocrMatchReview';
+import {httpOcrMatchTransport} from '../docs/ocrMatchReviewHttp';
+import {AfUkepSigningPanel} from '../edo/AfUkepSigningPanel';
+import {
+  createUkepSigningController,
+  readUkepSignRoute,
+  writeUkepSignRoute,
+  type UkepDevicePort,
+  type UkepReviewScope,
+  type UkepTransportPort,
+} from '../edo/ukepSigning';
+import {httpUkepTransport} from '../edo/ukepSigningHttp';
+import {AfBatchPostingPanel} from '../bank/AfBatchPostingPanel';
+import {
+  createBatchPostingController,
+  readBatchPostingRoute,
+  writeBatchPostingRoute,
+  type BatchPostingScope,
+  type BatchPostingTransportPort,
+} from '../bank/batchPostingResult';
+import {httpBatchPostingTransport} from '../bank/batchPostingResultHttp';
 import {AfBudgetRequestReviewPanel} from '../bank/AfBudgetRequestReviewPanel';
 import {
   createBudgetRequestReviewController,
@@ -215,7 +361,20 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined}>();
+export type ReversalTargetContext={
+  readonly sourceVersion?:string|number;
+  readonly sourceCurrency?:string;
+  readonly originalTotalMinor?:string;
+  readonly originalLineMinor?:string;
+  readonly proposedLineMinor?:string;
+  readonly periodClosed?:boolean;
+  readonly periodLabel?:string;
+  readonly allowedFallbackPeriod?:string;
+  readonly canReverse?:boolean;
+  readonly partialEmissions?:readonly unknown[];
+  readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
+};
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -236,6 +395,11 @@ type LastActionState={
   idempotencyKey:string;
   receiptRef:string;
   journalEntryId:string|null;
+  journalReadStatus?:JournalReadStatus|undefined;
+  journalEntries?:readonly JournalEntryRef[]|undefined;
+  journalPostingGroupId?:string|undefined;
+  journalRequestId?:string|undefined;
+  journalReason?:string|undefined;
   supportRef:string;
   note:string;
 };
@@ -291,6 +455,15 @@ const SECTION_LABELS:Record<string,string>={
   sellers:'Площадки',
   statements:'Выписки',
   bank_statements:'Выписки',
+  treasury:'Казначейство',
+  payment_drafts:'Поручения к передаче',
+  requests:'Заявки',
+  calendar:'Календарь',
+  bdds:'БДДС',
+  hr_orders:'Кадровые документы',
+  timesheets:'Табели',
+  payroll_runs:'Расчёт зарплаты',
+  pii_cards:'Сотрудники',
 };
 const sectionLabel=(key:string):string=>SECTION_LABELS[key]??key;
 const navSectionLabel=(key:string):string=>
@@ -337,28 +510,9 @@ function writeDetailRoute(next:{day?:string;detail?:Panel},mode:'push'|'replace'
   }
   if(changed){
     const target=`${url.pathname}${url.search}${url.hash}`;
-    const existing=(typeof window.history.state==='object' && window.history.state!==null)
-      ? (window.history.state as Record<string,unknown>)
-      : {};
-    if(mode==='push')window.history.pushState({
-      ...existing,
-      afDetail:next.detail??'',
-      afContextGen:contextGen,
-      afDetailOrg:activeOrg.value,
-      afDetailRole:active.value?.role??'',
-    },'',target);
+    if(mode==='push')window.history.pushState({afDetail:next.detail??''},'',target);
     else window.history.replaceState(window.history.state,'',target);
   }
-}
-function isHistoryDetailStateCurrent():boolean {
-  if(typeof window==='undefined')return true;
-  const st=window.history.state;
-  if(!st || typeof st!=='object')return true;
-  const rec=st as Record<string,unknown>;
-  if(typeof rec.afContextGen==='number' && rec.afContextGen!==contextGen)return false;
-  if(typeof rec.afDetailOrg==='string' && rec.afDetailOrg!==activeOrg.value)return false;
-  if(typeof rec.afDetailRole==='string' && rec.afDetailRole!==(active.value?.role??''))return false;
-  return true;
 }
 const activeOrg=ref(props.orgId??''),activeOrgTitle=ref(props.orgTitle??''),attemptedRole=ref('');
 const activePeriod=ref(''),activeFreshness=ref(''),activeDay=ref('');
@@ -833,7 +987,7 @@ async function loadInstancePlugins(opts:{cursor?:string;resetSelected?:boolean;r
     if(instancePluginsAbort===controller)instancePluginsAbort=null;
   }
 }
-async function checkInstancePluginCompatibility(moduleId:string){
+async function checkInstancePluginCompatibility(moduleId:string, version?:string){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
   if(!instancePluginsCanReadCatalog.value || !instancePluginsCanReadVersions.value){
     instancePluginsItems.value=[];
@@ -844,7 +998,13 @@ async function checkInstancePluginCompatibility(moduleId:string){
     return;
   }
   const existing=instancePluginsItems.value.find(i=>i.moduleId===moduleId);
+  if(existing && !existing.sourceConfirmed){
+    instancePluginsNotice.value=existing.unavailableReason||INSTANCE_PLUGINS_SOURCE_UNCONFIGURED_MESSAGE;
+    instancePluginsSupportRef.value='';
+    return;
+  }
   const reqInst=existing?.installationId||activeInstallationId.value;
+  const reqVersion=version??existing?.version;
   if(!props.api.checkInstancePluginCompatibility){
     if(existing){
       instancePluginSelected.value=existing;
@@ -864,7 +1024,7 @@ async function checkInstancePluginCompatibility(moduleId:string){
       {
         installationId:reqInst,
         moduleId,
-        ...(existing?{version:existing.version}:{}),
+        ...(reqVersion?{version:reqVersion}:{}),
         ...(org?{orgId:org}:{}),
       },
       signal,
@@ -1027,7 +1187,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
   const seq=scopeSeq.value;
   const org=activeOrg.value;
   const role=active.value.role;
-  const dir=wmsDirectionId.value||'dir_default';
+  const dir=wmsDirectionId.value;
   const wh=wmsWarehouseId.value;
   const perms=activePermissionsVersion.value;
   const isAppend=Boolean(opts.cursor);
@@ -1052,7 +1212,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
       },
       controller.signal,
     );
-    if(controller.signal.aborted||reqSeq!==wmsStockRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||dir!==(wmsDirectionId.value||'dir_default')||protectedViewLocked.value)return;
+    if(controller.signal.aborted||reqSeq!==wmsStockRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||dir!==wmsDirectionId.value||protectedViewLocked.value)return;
     if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
       resetWarehouseStockState(true);
       rejectOrgMismatch();
@@ -1063,7 +1223,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
       lockProtectedView(WAREHOUSE_STOCK_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
       return;
     }
-    if(resp.directionId && resp.directionId!==dir){
+    if(dir && resp.directionId && resp.directionId!==dir){
       wmsStockItems.value=[];
       wmsSelectedLot.value=null;
       clearWarehouseMovesState();
@@ -1071,7 +1231,7 @@ async function loadWarehouseStock(opts:{cursor?:string;resetSelected?:boolean;re
       wmsStockError.value=WAREHOUSE_STOCK_DIRECTION_MISMATCH_MESSAGE;
       return;
     }
-    if(resp.items.some(i=>i.directionId && i.directionId!==dir)){
+    if(dir && resp.items.some(i=>i.directionId && i.directionId!==dir)){
       wmsStockItems.value=[];
       wmsSelectedLot.value=null;
       clearWarehouseMovesState();
@@ -1242,6 +1402,516 @@ function closeStockLotMoves(){
       wmsFocusLotId.value=prevId;
     });
   }
+}
+const hrOrdersStatus=ref<HrOrdersStatus>('idle');
+const hrOrdersPeriod=ref('2026-04');
+const hrSelectedEmployeeId=ref('');
+const hrSelectedContractId=ref('');
+const hrAvailableContracts=shallowRef<HrContractRef[]>([]);
+const hrOrderItems=shallowRef<HrOrderSummary[]>([]);
+const hrSelectedOrder=shallowRef<HrOrderSummary|null>(null);
+const hrPanelMode=ref<HrOrderPanelMode>('none');
+const hrOrderDraft=shallowRef<HrOrderDraftState>(createEmptyHrOrderDraft('2026-04'));
+const hrCanReadEmployee=ref(false);
+const hrCanManageOrder=ref(false);
+const hrCanAccessDate=ref(false);
+const hrPeriodResponsible=ref('');
+const hrOrdersComplete=ref(false);
+const hrOrdersNextCursor=ref<string|null>(null);
+const hrOrdersSnapshotLabel=ref('');
+const hrOrdersError=ref('');
+const hrOrdersSupportRef=ref('');
+const hrOrdersNotice=ref('');
+const hrFocusTarget=ref('');
+const hrLastOpenerOrderId=ref('');
+let hrOrdersRequestSeq=0;
+let hrPrepareRequestSeq=0;
+let hrOrdersAbort:AbortController|null=null;
+let hrPrepareAbort:AbortController|null=null;
+function setHrFocusTarget(target:string){
+  hrFocusTarget.value='';
+  void nextTick(()=>{
+    hrFocusTarget.value=target;
+  });
+}
+function resetHrOrdersState(clearUrl=false){
+  hrOrdersAbort?.abort();
+  hrOrdersAbort=null;
+  hrPrepareAbort?.abort();
+  hrPrepareAbort=null;
+  hrOrdersRequestSeq++;
+  hrPrepareRequestSeq++;
+  hrOrdersStatus.value='idle';
+  hrSelectedEmployeeId.value='';
+  hrSelectedContractId.value='';
+  hrAvailableContracts.value=[];
+  hrOrderItems.value=[];
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='none';
+  hrOrderDraft.value=createEmptyHrOrderDraft(hrOrdersPeriod.value||'2026-04');
+  hrCanReadEmployee.value=false;
+  hrCanManageOrder.value=false;
+  hrCanAccessDate.value=false;
+  hrPeriodResponsible.value='';
+  hrOrdersComplete.value=false;
+  hrOrdersNextCursor.value=null;
+  hrOrdersSnapshotLabel.value='';
+  hrOrdersError.value='';
+  hrOrdersSupportRef.value='';
+  hrOrdersNotice.value='';
+  hrFocusTarget.value='';
+  hrLastOpenerOrderId.value='';
+  if(clearUrl)writeHrOrdersRoute({section:'',period:'',employeeId:'',contractId:'',orderId:''},'replace');
+}
+function hasPendingHrDraft():boolean {
+  const s=hrOrderDraft.value.status;
+  return s==='submitting'||s==='unknown_outcome'||s==='reconciling';
+}
+function clearHrOrdersViewDataOnly(){
+  hrOrdersAbort?.abort();
+  hrOrdersAbort=null;
+  hrOrdersRequestSeq++;
+  hrOrderItems.value=[];
+  hrSelectedOrder.value=null;
+  if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+  hrOrdersComplete.value=false;
+  hrOrdersNextCursor.value=null;
+}
+function normalizeHrPeriod():string {
+  const fromRoute=readHrOrdersRoute().period;
+  if(fromRoute && isValidPeriod(fromRoute))return fromRoute;
+  if(hrOrdersPeriod.value && isValidPeriod(hrOrdersPeriod.value))return hrOrdersPeriod.value;
+  const fromActive=activePeriod.value.slice(0,7);
+  if(isValidPeriod(fromActive))return fromActive;
+  return '2026-04';
+}
+async function loadHrOrders(opts:{cursor?:string;requestedOrderId?:string;preservePanel?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  if(!active.value.navSections?.includes('hr_orders'))return;
+  if(!props.api.listHrOrders){
+    hrOrdersStatus.value='unconfigured';
+    hrOrderItems.value=[];
+    hrAvailableContracts.value=[];
+    hrSelectedOrder.value=null;
+    hrPanelMode.value='none';
+    hrCanReadEmployee.value=false;
+    hrCanManageOrder.value=false;
+    hrCanAccessDate.value=false;
+    hrPeriodResponsible.value='';
+    hrOrdersComplete.value=false;
+    hrOrdersNextCursor.value=null;
+    hrOrdersSnapshotLabel.value='';
+    hrOrdersError.value='';
+    hrOrdersSupportRef.value='';
+    hrOrdersNotice.value='';
+    return;
+  }
+  hrOrdersAbort?.abort();
+  const controller=new AbortController();
+  hrOrdersAbort=controller;
+  const reqSeq=++hrOrdersRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const period=normalizeHrPeriod();
+  hrOrdersPeriod.value=period;
+  const emp=hrSelectedEmployeeId.value;
+  const contract=hrSelectedContractId.value;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  hrOrdersStatus.value=isAppend?'loading_more':'loading';
+  hrOrdersError.value='';
+  hrOrdersSupportRef.value='';
+  if(!isAppend){
+    hrOrdersNotice.value='';
+    if(!opts.preservePanel && !hasPendingHrDraft()){
+      hrSelectedOrder.value=null;
+      if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+    }
+  }
+  try{
+    const resp=await props.api.listHrOrders(
+      {
+        orgId:org,
+        period,
+        ...(emp?{employeeId:emp}:{}),
+        ...(contract?{contractId:contract}:{}),
+        ...(opts.cursor?{cursor:opts.cursor}:{}),
+        limit:20,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrOrdersRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((org && resp.orgId && resp.orgId!==org) || resp.items.some(i=>org && i.orgId && i.orgId!==org)){
+      resetHrOrdersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrCanReadEmployee.value=resp.canReadEmployee;
+    hrCanManageOrder.value=resp.canManageOrder;
+    hrCanAccessDate.value=resp.canAccessDate;
+    hrPeriodResponsible.value=resp.periodResponsible??'';
+    hrOrdersSnapshotLabel.value=resp.snapshotLabel??'';
+    if(!resp.canReadEmployee){
+      clearHrOrdersViewDataOnly();
+      hrOrdersStatus.value='forbidden';
+      hrOrdersError.value=HR_ORDERS_FORBIDDEN_MESSAGE;
+      return;
+    }
+    if(resp.availableContracts){
+      hrAvailableContracts.value=[...resp.availableContracts];
+    }
+    const merged=isAppend?mergeHrOrders(hrOrderItems.value,resp.items):[...resp.items];
+    hrOrderItems.value=merged;
+    hrOrdersComplete.value=resp.complete;
+    hrOrdersNextCursor.value=resp.nextCursor??null;
+    const filtered=contract?merged.filter(i=>i.contractId===contract):merged;
+    hrOrdersStatus.value=filtered.length===0?'empty':'ok';
+    const wantOrder=opts.requestedOrderId??'';
+    if(wantOrder){
+      const match=merged.find(i=>i.orderId===wantOrder && (!contract || i.contractId===contract));
+      if(match){
+        hrSelectedOrder.value=match;
+        hrLastOpenerOrderId.value=match.orderId;
+        hrPanelMode.value='detail';
+        setHrFocusTarget('detail_close');
+      } else if(resp.complete){
+        hrSelectedOrder.value=null;
+        if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+        hrOrdersNotice.value=HR_ORDERS_MISSING_TARGET_MESSAGE;
+        writeHrOrdersRoute({orderId:''},'replace');
+      }
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrOrdersRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const status=isHttp?e.status:0;
+    clearHrOrdersViewDataOnly();
+    hrOrdersSupportRef.value=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(status===401||status===403){
+      hrCanReadEmployee.value=false;
+      hrCanManageOrder.value=false;
+      hrOrdersStatus.value='forbidden';
+      hrOrdersError.value=HR_ORDERS_FORBIDDEN_MESSAGE;
+    } else {
+      hrOrdersStatus.value='error';
+      hrOrdersError.value='Не удалось загрузить кадровые документы. Повторите чтение.';
+    }
+  }
+}
+function selectHrContract(employeeId:string,contractId:string){
+  hrSelectedEmployeeId.value=employeeId;
+  hrSelectedContractId.value=contractId;
+  hrSelectedOrder.value=null;
+  if(hrPanelMode.value==='detail')hrPanelMode.value='none';
+  if(!hasPendingHrDraft()){
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      employeeId,
+      contractId,
+    };
+  }
+  writeHrOrdersRoute({
+    section:'hr_orders',
+    period:hrOrdersPeriod.value,
+    employeeId,
+    contractId,
+    orderId:'',
+  },'push');
+  void loadHrOrders({preservePanel:hasPendingHrDraft()});
+}
+function openHrOrderDetail(orderId:string){
+  const order=hrOrderItems.value.find(i=>i.orderId===orderId);
+  if(!order||protectedViewLocked.value||errorIsAuth.value||mismatch.value)return;
+  hrSelectedOrder.value=order;
+  hrLastOpenerOrderId.value=order.orderId;
+  hrPanelMode.value='detail';
+  hrOrdersNotice.value='';
+  writeHrOrdersRoute({
+    section:'hr_orders',
+    period:hrOrdersPeriod.value,
+    employeeId:hrSelectedEmployeeId.value||order.employeeId,
+    contractId:hrSelectedContractId.value||order.contractId,
+    orderId:order.orderId,
+  },'push');
+  setHrFocusTarget('detail_close');
+}
+function closeHrOrderDetail(){
+  const prevId=hrSelectedOrder.value?.orderId||hrLastOpenerOrderId.value;
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='none';
+  writeHrOrdersRoute({section:'hr_orders',orderId:''},'replace');
+  setHrFocusTarget(prevId?`order:${prevId}`:'new_order');
+}
+function returnToHrOrderDateAndContract(){
+  const order=hrSelectedOrder.value;
+  if(!order)return;
+  if(!hasPendingHrDraft()){
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      employeeId:order.employeeId,
+      contractId:order.contractId,
+      effectiveDate:order.effectiveDate,
+      postingPeriod:order.postingPeriod,
+      durationDaysMilli:order.durationDaysMilli,
+    };
+  }
+  hrSelectedEmployeeId.value=order.employeeId;
+  hrSelectedContractId.value=order.contractId;
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='prepare';
+  writeHrOrdersRoute({
+    section:'hr_orders',
+    period:order.postingPeriod||hrOrdersPeriod.value,
+    employeeId:order.employeeId,
+    contractId:order.contractId,
+    orderId:'',
+  },'replace');
+  setHrFocusTarget('prepare_date');
+}
+function openHrOrderPrepare(){
+  if(hrOrdersStatus.value==='unconfigured'||hrOrdersStatus.value==='forbidden'||!hrCanReadEmployee.value||!hrCanManageOrder.value)return;
+  if(!hasPendingHrDraft()){
+    const contract=hrSelectedContractId.value||hrOrderDraft.value.contractId;
+    const emp=hrSelectedEmployeeId.value||hrOrderDraft.value.employeeId;
+    const fallback=hrAvailableContracts.value.find(c=>c.contractId===contract)||hrAvailableContracts.value[0];
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      employeeId:emp||fallback?.employeeId||'',
+      contractId:contract||fallback?.contractId||'',
+      postingPeriod:hrOrdersPeriod.value||'2026-04',
+      status:hrOrderDraft.value.status==='saved'?'idle':hrOrderDraft.value.status,
+      error:'',
+      supportRef:'',
+      result:hrOrderDraft.value.status==='saved'?null:hrOrderDraft.value.result,
+    };
+  }
+  hrSelectedOrder.value=null;
+  hrPanelMode.value='prepare';
+  setHrFocusTarget('prepare_date');
+}
+function handleHrSelectEmployeeStep(){
+  openHrOrderPrepare();
+}
+function updateHrOrderDraft(patch:Partial<HrOrderDraftState>){
+  if(hasPendingHrDraft())return;
+  hrOrderDraft.value={
+    ...hrOrderDraft.value,
+    ...patch,
+    ...(patch.status===undefined && hrOrderDraft.value.status==='saved'?{status:'idle',result:null}:{}),
+  };
+}
+function closeHrOrderPrepare(){
+  hrPanelMode.value='none';
+  setHrFocusTarget('new_order');
+}
+async function submitHrOrderPrepare(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  if(hasPendingHrDraft())return;
+  if(!props.api.prepareHrOrder||!hrCanReadEmployee.value||!hrCanManageOrder.value)return;
+  if(!hrCanAccessDate.value){
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'date_denied',
+      error:HR_ORDERS_DATE_DENIED_MESSAGE,
+      periodResponsible:hrPeriodResponsible.value,
+    };
+    return;
+  }
+  const d=hrOrderDraft.value;
+  if(!d.contractId||!isValidEffectiveDate(d.effectiveDate)||!isValidPeriod(d.postingPeriod)||!isValidDurationDaysMilli(d.durationDaysMilli)){
+    return;
+  }
+  const attemptKey=d.attemptKey||makeHrOrderAttemptKey();
+  hrPrepareAbort?.abort();
+  const controller=new AbortController();
+  hrPrepareAbort=controller;
+  const reqSeq=++hrPrepareRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  hrOrderDraft.value={
+    ...d,
+    attemptKey,
+    status:'submitting',
+    error:'',
+    supportRef:'',
+    periodResponsible:'',
+    result:null,
+  };
+  try{
+    const res=await props.api.prepareHrOrder(
+      {
+        orgId:org,
+        employeeId:d.employeeId,
+        contractId:d.contractId,
+        orderKind:d.orderKind||'LATE_ABSENCE',
+        effectiveDate:d.effectiveDate.trim(),
+        postingPeriod:d.postingPeriod.trim(),
+        durationDaysMilli:d.durationDaysMilli.trim(),
+        note:d.note.trim(),
+        attemptKey,
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(org && res.orgId && res.orgId!==org){
+      resetHrOrdersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(res.basisAllowed===false){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'basis_denied',
+        error:HR_ORDERS_BASIS_DENIED_MESSAGE,
+        periodResponsible:res.periodResponsible||hrPeriodResponsible.value,
+        result:null,
+      };
+      return;
+    }
+    if(res.dateAllowed===false){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'date_denied',
+        error:HR_ORDERS_DATE_DENIED_MESSAGE,
+        periodResponsible:res.periodResponsible||hrPeriodResponsible.value,
+        result:null,
+      };
+      return;
+    }
+    hrOrderItems.value=mergeHrOrders(hrOrderItems.value,[orderSummaryFromPrepareResult(res)]);
+    hrOrdersStatus.value='ok';
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'saved',
+      attemptKey:res.attemptKey||attemptKey,
+      receiptRef:res.receiptRef??'',
+      error:'',
+      supportRef:'',
+      periodResponsible:'',
+      result:res,
+    };
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const supportRef=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'forbidden',
+        error:HR_ORDERS_FORBIDDEN_MESSAGE,
+        supportRef,
+        periodResponsible:hrPeriodResponsible.value,
+        result:null,
+      };
+      return;
+    }
+    if(isNetworkFailure(e)){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'unknown_outcome',
+        error:HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
+        supportRef,
+      };
+      return;
+    }
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'error',
+      error:'Не удалось сохранить черновик приказа.',
+      supportRef,
+    };
+  }
+}
+async function rereadHrPendingOrder(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  const d=hrOrderDraft.value;
+  if(!d.attemptKey||!props.api.rereadHrOrder)return;
+  hrPrepareAbort?.abort();
+  const controller=new AbortController();
+  hrPrepareAbort=controller;
+  const reqSeq=++hrPrepareRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  hrOrderDraft.value={
+    ...d,
+    status:'reconciling',
+    error:'',
+    supportRef:'',
+  };
+  try{
+    const res=await props.api.rereadHrOrder(
+      {
+        orgId:org,
+        attemptKey:d.attemptKey,
+        ...(d.employeeId?{employeeId:d.employeeId}:{}),
+        ...(d.contractId?{contractId:d.contractId}:{}),
+      },
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(!res){
+      hrOrderDraft.value={
+        ...hrOrderDraft.value,
+        status:'unknown_outcome',
+        error:'Приказ пока не найден при повторном чтении. Повторная запись остаётся заблокированной.',
+      };
+      return;
+    }
+    if(org && res.orgId && res.orgId!==org){
+      resetHrOrdersState(true);
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrOrderItems.value=mergeHrOrders(hrOrderItems.value,[orderSummaryFromPrepareResult(res)]);
+    hrOrdersStatus.value='ok';
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'saved',
+      receiptRef:res.receiptRef??'',
+      error:'',
+      supportRef:'',
+      periodResponsible:res.periodResponsible??'',
+      result:res,
+    };
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==hrPrepareRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const isHttp=e instanceof PersonaProblem;
+    const supportRef=isHttp?safeOpaqueRef(e.requestId??''):'';
+    if(isAuthFailure(e)){
+      resetHrOrdersState(true);
+      lockProtectedView(HR_ORDERS_REVOKED_MESSAGE,{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    hrOrderDraft.value={
+      ...hrOrderDraft.value,
+      status:'unknown_outcome',
+      error:HR_ORDERS_UNKNOWN_OUTCOME_MESSAGE,
+      supportRef,
+    };
+  }
+}
+function openHrOrdersFromPayrollRuns(){
+  navigate('hr_orders');
 }
 const wmsSellerStatus=ref<SellerReportStatus>('idle');
 const wmsCabinetId=ref('');
@@ -1776,6 +2446,13 @@ function chooseOrgStudioSample(){
   adminStudioNotice.value='';
   void loadOrgSandboxes({resetOpened:true});
 }
+function currentDirectionScope():string {
+  return canonicalDirectionScope(
+    readMetaString(page.value,['directionScope','direction_scope','visibleDirectionIds','directionId','direction_id'])
+    || readMetaString(active.value,['directionScope','direction_scope','visibleDirectionIds','directionId','direction_id'])
+    || (active.value?.role==='warehouse_marketplace'?wmsDirectionId.value:''),
+  );
+}
 function isModuleEpochActive(moduleId:string,expectedVersion?:number):boolean {
   const reg=registry.value as unknown as {isModuleActive?:(id:string,ver?:number)=>boolean};
   return typeof reg.isModuleActive==='function'?reg.isModuleActive(moduleId,expectedVersion):true;
@@ -1810,6 +2487,7 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
   const org=activeOrg.value;
   const role=active.value.role;
   const perms=activePermissionsVersion.value;
+  const expectedDir=currentDirectionScope()||(cursorOverride?canonicalDirectionScope(paletteScope.value?.directionScope??''):'');
   const allowedRoles=choices.value.map(c=>c.role);
   const allowedSections=active.value.navSections??[];
   const signal=session.value?.signal?AbortSignal.any([session.value.signal,ctrl.signal]):ctrl.signal;
@@ -1828,10 +2506,27 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
       ? await props.api.searchV1({schemaVersion:SEARCH_SCHEMA_V1,query,limit:3,...(cursorOverride?{cursor:cursorOverride}:{})},signal)
       : parseSearchV1Response({items:await props.api.search(query)},role);
     if(signal.aborted||reqSeq!==paletteRequestSeq||ctxEpoch!==paletteContextEpoch||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
-    if(res.scope){
-      if((res.scope.orgId&&org&&res.scope.orgId!==org)||(res.scope.role&&role&&res.scope.role!==role)||(res.scope.permissionsVersion&&perms&&res.scope.permissionsVersion!==perms)){
+    if(res.status!=='legacy_limited' && res.status!=='forbidden'){
+      const scopeCheck=checkSearchScope(res.scope,{
+        orgId:org,
+        role,
+        permissionsVersion:perms,
+        directionScope:expectedDir,
+      });
+      if(scopeCheck!=='ok'){
+        paletteItems.value=[];
+        paletteNextCursor.value=null;
+        paletteSelectedKey.value='';
+        paletteScope.value=null;
+        paletteStatus.value='error';
+        paletteError.value=scopeCheck==='missing'
+          ? 'Ответ поиска не содержит подтверждённую область.'
+          : 'Область ответа поиска не совпадает с текущим контекстом. Начните поиск заново.';
+        paletteFocusTargetKey.value='';
         return;
       }
+      paletteScope.value=res.scope;
+    } else if(res.scope){
       paletteScope.value=res.scope;
     }
     if(res.status==='forbidden'){
@@ -1839,6 +2534,7 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
       paletteItems.value=[];
       paletteNextCursor.value=null;
       paletteSelectedKey.value='';
+      paletteScope.value=null;
       paletteStatus.value='forbidden';
       paletteError.value='Поиск недоступен для текущей роли или срока назначения.';
       return;
@@ -1848,6 +2544,7 @@ async function runGlobalSearch(queryOverride?:string,cursorOverride?:string,pres
       activeRole:role,
       allowedRoles,
       allowedSections,
+      activeDirectionScope:expectedDir||canonicalDirectionScope(res.scope?.directionScope??''),
       isModuleActive:isModuleEpochActive,
     }));
     paletteItems.value=cursorOverride?mergePaletteItems(paletteItems.value,allowed):mergePaletteItems([],allowed);
@@ -1895,6 +2592,7 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
     activeRole:role,
     allowedRoles,
     allowedSections,
+    activeDirectionScope:currentDirectionScope()||canonicalDirectionScope(paletteScope.value?.directionScope??''),
     isModuleActive:isModuleEpochActive,
   })){
     paletteStatus.value='error';
@@ -1917,6 +2615,7 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
       const matchedPlugin=plugins.value.find(
         c=>c.moduleId===item.moduleId
           && (item.moduleVersion===undefined || c.generation===item.moduleVersion)
+          && (!item.screenId || c.schema.schemaId===item.screenId)
           && registry.value.active(c),
       );
       if(matchedPlugin){
@@ -1931,6 +2630,10 @@ async function selectGlobalSearchItem(item:GlobalPaletteItem){
         paletteReturnActive.value=true;
         return;
       }
+      paletteStatus.value='error';
+      paletteError.value='Обработчик команды модуля недоступен в текущем окне.';
+      paletteFocusTargetKey.value='';
+      return;
     }
     if(item.routeKey==='reports' && allowedSections.includes('reports')){
       paletteOpen.value=false;
@@ -1995,10 +2698,6 @@ function lockProtectedView(
   selectController=null;
   session.value?.abort();
   scopeSeq.value++;
-  contextGen++;
-  pendingNavMeta=null;
-  ownerInspectorMode.value='';
-  resetOwnerHistory();
   activeValidToSecs.value=null;
   activePermissionsVersion.value='';
   lastNavValidToSecs=null;
@@ -2014,7 +2713,17 @@ function lockProtectedView(
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetHrOrdersState(true);
     resetMonthCloseState(true);
+    bankImport.reset(true);
+    paymentHandoff.reset(true);
+    holdingCtrl.handleSessionExpired();
+    deferralCtrl.setScope({...buildDeferralScope(),permissions:{...buildDeferralScope().permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:true});
+    planFactCtrl.setScope({...buildPlanFactScope(),canRead:false,canPublish:false});
+    ocrMatchCtrl.expireSession();
+    ukepCtrl.expireSession();
+    batchPostingCtrl.expireSession();
+    batchPostingOpen.value=false;
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -2028,9 +2737,7 @@ function lockProtectedView(
     ownerFilter.value='';
     selectedOwnerRowBySection.value={};
     ownerRowMissingNotice.value='';
-    resetOwnerHistory();
-    pendingNavMeta=null;
-    contextGen++;
+    ownerBackStack.value=[];
     ownerSearchQuery.value='';
     clearRoleContextUrlParams(true);
     writeQueueRoute({docId:'',filter:''},'replace');
@@ -2074,36 +2781,19 @@ const ownerActiveKey=ref<OwnerRouteKey>('cockpit');
 const ownerFilter=ref('');
 const selectedOwnerRowBySection=ref<Partial<Record<OwnerRouteKey,string>>>({});
 const ownerRowMissingNotice=ref('');
-type OwnerHistoryEntry={section:OwnerRouteKey;filter:string;row:string};
-const ownerHistory=ref<OwnerHistoryEntry[]>([]);
-const ownerHistoryIndex=ref(0);
-const ownerBackStack=computed<OwnerHistoryEntry[]>(()=>ownerHistory.value.slice(0,ownerHistoryIndex.value));
-const ownerInspectorMode=ref<''|'due'|'deadline'|'explain'>('');
+const ownerBackStack=ref<Array<{section:OwnerRouteKey;filter:string;row:string}>>([]);
 const ownerSearchQuery=ref('');
 const ownerNavNotice=ref('');
-let contextGen=0;
-let pendingNavMeta:{orgId:string;period:string;freshness:string;selectedDay:string}|null=null;
-function resetOwnerHistory(){
-  ownerHistory.value=[];
-  ownerHistoryIndex.value=0;
-}
-function pruneOwnerHistory(allowed:readonly OwnerRouteKey[]){
-  if(!ownerHistory.value.length)return;
-  const kept:OwnerHistoryEntry[]=[];
-  let newIdx=0;
-  for(let i=0;i<ownerHistory.value.length;i++){
-    const item=ownerHistory.value[i]!;
-    if(allowed.includes(item.section)){
-      if(i<=ownerHistoryIndex.value)newIdx=kept.length;
-      kept.push(item);
-    }
-  }
-  ownerHistory.value=kept;
-  ownerHistoryIndex.value=kept.length?Math.min(newIdx,kept.length-1):0;
-}
+const ownerBasisDoc=shallowRef<Draft|null>(null);
+const ownerBasisDenied=ref('');
+const ownerBasisSupportRef=ref('');
+const ownerBasisMissingNotice=ref('');
+const ownerBasisOriginSignalId=ref('');
+let ownerBasisSeq=0;
 const cashSnapshot=shallowRef<ForecastSnapshot|null>(null);
 const cashExpectedSnapshotId=ref('');
 const cashExpectedPermissionsVersion=ref('');
+const cashExpectedPolicyEpoch=ref<number|null>(null);
 const cashAsOfDay=ref('');
 const cashHorizonDays=ref<30|90>(30);
 const cashCurrency=ref('');
@@ -2111,6 +2801,21 @@ const cashDayKind=ref<CashDayKind|''>('');
 const cashOriginSignalId=ref('');
 const cashPanelState=shallowRef<CashDayPanelState>({kind:'idle'});
 let cashRequestSeq=0;
+const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
+let cashBasisSeq=0;
+const ownerBankGuideOpen=ref(false);
+let ownerBankGuideTriggerEl:HTMLElement|null=null;
+const taxDeadlineState=shallowRef<TaxDeadlinePanelState>({kind:'idle'});
+const taxBasisState=shallowRef<TaxDeadlineBasisState>({kind:'idle'});
+const taxCalendarGuideOpen=ref(false);
+let taxCalendarGuideTriggerEl:HTMLElement|null=null;
+let taxRequestSeq=0;
+let taxBasisSeq=0;
+let taxBasisItemsAccum:TaxDeadlineBasisItem[]=[];
+let taxDeadlineTriggerEl:HTMLElement|null=null;
+const dayCompState=shallowRef<CashDayCompositionStatus|null>(null);
+let dayCompSeq=0;
+let dayCompContext:{snapshotId:string;asOfDay:string;horizonDays:30|90;currency:CurrencyCode;day:string;policyEpoch:number|null;endOffset:number;items:ForecastTraceEntry[];rowCount:number}|null=null;
 const logisticsAlert=shallowRef<LogisticsVarianceAlert|null>(null);
 const logisticsPanelState=shallowRef<LogisticsPanelState>({kind:'idle'});
 const logisticsQuery=shallowRef<LogisticsVarianceQuery|null>(null);
@@ -2121,17 +2826,17 @@ const workbenchRef=ref<{
   hasUnsaved?:()=>boolean;
   getUnsavedDraft?:()=>DraftSaveInput;
   hasUncertainAttempt?:()=>boolean;
-  hasAttempt?:(docId:string)=>boolean;
-  reconcileAttempt?:(docId:string)=>Promise<{
-    outcome:'posted'|'draft'|'unknown'|'auth_error'|'noop';
-    receiptRef:string;
-    journalEntryId:string|null;
-    note:string;
-  }>;
-  reopenUnsaved?:()=>void;
+  reopenUnsaved?:(focus?:boolean)=>void;
   discardUnsaved?:()=>void;
 }|null>(null);
-const pendingRoleSwitch=shallowRef<{destination:Destination;activate:boolean;triggerEl:HTMLElement|null}|null>(null);
+const pendingRoleSwitch=shallowRef<{
+  destination:Destination;
+  activate:boolean;
+  triggerEl:HTMLElement|null;
+  rollbackUrl?:string;
+  reopenUnsaved?:boolean;
+  fromPopState?:boolean;
+}|null>(null);
 type SavedRoleReturnState={
   period:string;
   day:string;
@@ -2151,6 +2856,7 @@ type PendingSaveAttempt={
   idempotencyKey:string;
   status:'pending'|'committed'|'uncertain'|'rejected'|'auth_denied';
   docId:string;
+  revision?:number;
   receiptRef:string;
   rereadVerified:boolean;
   note:string;
@@ -2161,7 +2867,14 @@ const pendingSaveAttemptsByScope=ref<Record<string,PendingSaveAttempt>>({});
 const roleRevokedNotice=ref('');
 const saveBeforeSwitchBusy=ref(false);
 let roleReturnGen=0;
+let rolePopStateSeq=0;
+let initialRole='';
+let lastCommittedRoleUrl='';
 let selectController:AbortController|null=null;
+function currentLocationUrl():string {
+  if(typeof window==='undefined')return '/';
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+}
 const SAFE_PERIOD_RANGE_RE=/^(\d{4}-\d{2}-\d{2})\s*[—–-]\s*(\d{4}-\d{2}-\d{2})$/;
 function isDayCompatibleWithPeriod(day:string,period:string):boolean {
   if(!day || !SAFE_DAY_RE.test(day))return false;
@@ -2190,6 +2903,7 @@ function clearRoleContextUrlParams(clearPeriod=true){
   writeInstanceAdminRoute({pkgId:'',instId:''},'replace');
   writeWarehouseStockRoute({directionId:'',warehouseId:'',lotId:''},'replace');
   writeWarehouseSellersRoute({cabinetId:'',reportId:'',view:''},'replace');
+  writeHrOrdersRoute({period:'',employeeId:'',contractId:'',orderId:''},'replace');
   writeDetailRoute({day:'',detail:''},'replace');
   writeCashDayRoute({
     asOfDay:'',
@@ -2257,9 +2971,14 @@ const lastAction=computed<LastActionState|null>({
 });
 const helpToggle=ref<HTMLButtonElement>(),errorHelpToggle=ref<HTMLButtonElement>();
 const lastActionStatusLabel=computed(()=>{
-  const s=lastAction.value?.status;
-  if(s==='committed')return 'Подтверждено';
-  if(s==='rejected')return 'Отклонено';
+  const act=lastAction.value;
+  if(act?.status==='committed'){
+    if(act.journalReadStatus==='forbidden')return 'Подтверждено · нет доступа к журналу';
+    if(act.journalReadStatus==='unavailable')return 'Подтверждено · журнал недоступен';
+    if(act.journalReadStatus==='not_found')return 'Подтверждено · проводки обновляются';
+    return 'Подтверждено';
+  }
+  if(act?.status==='rejected')return 'Отклонено';
   return 'Проверяем результат';
 });
 const lastActionSummary=computed(()=>{
@@ -2267,7 +2986,13 @@ const lastActionSummary=computed(()=>{
   if(!act)return '';
   const parts=[`Последнее действие · ${act.goal}`,lastActionStatusLabel.value,act.attemptKey];
   if(act.receiptRef)parts.push(act.receiptRef);
-  if(act.journalEntryId)parts.push(act.journalEntryId);
+  if(act.journalPostingGroupId)parts.push(`группа ${act.journalPostingGroupId}`);
+  if(act.journalEntries && act.journalEntries.length>0){
+    parts.push(act.journalEntries.map(e=>e.bookCode?`${e.bookCode}:${e.journalEntryId}`:e.journalEntryId).join(', '));
+  } else if(act.journalEntryId){
+    parts.push(act.journalEntryId);
+  }
+  if(act.journalRequestId)parts.push(`Код обращения (журнал): ${act.journalRequestId}`);
   if(act.supportRef)parts.push(`Код обращения: ${act.supportRef}`);
   return parts.join(' · ');
 });
@@ -2293,6 +3018,13 @@ const canReconcileLastAction=computed(()=>Boolean(
   && !mismatch.value
   && !errorIsAuth.value
   && (props.api.reconcilePost || props.api.lookupJournal),
+));
+const canRetryJournalReadLastAction=computed(()=>Boolean(
+  lastAction.value?.status==='committed'
+  && lastAction.value.journalReadStatus==='unavailable'
+  && !mismatch.value
+  && !errorIsAuth.value
+  && props.api.readJournalGroup,
 ));
 const shellRoot=ref<HTMLElement>();
 type PanelInitiator={
@@ -2335,7 +3067,7 @@ const showPersistentStatusBar=computed(()=>Boolean(
   && !protectedViewLocked.value
   && (
     uncertainApprovalsForScope.value.length>0
-    || (!error.value && canReconcileLastAction.value)
+    || (!error.value && (canReconcileLastAction.value || canRetryJournalReadLastAction.value))
   ),
 ));
 function clearApprovalStateForScope(orgId:string,role:string){
@@ -2495,6 +3227,7 @@ const initialRoute=readQueueRoute();
 const queueFilter=ref(initialRoute.filter);
 const unsupportedRoutes=shallowRef(new Set<string>());
 const routeNotice=ref('');
+const missingRequestedDoc=ref(false);
 const lastAttemptedRoute=ref('');
 const form=ref<InstanceType<typeof AfFormRenderer>>();
 const session=shallowRef<AbortController>();
@@ -2506,13 +3239,13 @@ const roleLabel=computed(()=>protectedViewLocked.value||errorIsAuth.value||misma
 const ownerAllowedKeys=computed<OwnerRouteKey[]>(()=>{
   if(active.value?.role!=='owner')return [];
   const raw=active.value.navSections;
-  if(raw===undefined)return ['cockpit'];
-  return raw.filter(isOwnerRouteKey);
+  if(!raw)return ['cockpit'];
+  const allowed=raw.filter(isOwnerRouteKey);
+  return allowed.length?allowed:['cockpit'];
 });
 const ownerItem=computed(()=>OWNER_NAV_BY_KEY[ownerActiveKey.value]);
 const ownerSearchResults=computed(()=>searchOwnerNav(ownerSearchQuery.value,ownerAllowedKeys.value));
 const ownerSignals=computed(()=>{
-  if(!ownerAllowedKeys.value.includes(ownerActiveKey.value))return [];
   const bindings=page.value?.screen.bindings??{};
   const doc=page.value?.screen.document.schemaJson;
   const labelOf=(id:string):string=>{
@@ -2544,79 +3277,29 @@ const ownerSignals=computed(()=>{
     })
     .filter((item):item is NonNullable<typeof item>=>item!==null);
 });
-const ownerSliceUnavailable=computed<{slice:string;title:string;message:string;whenEmpty:string}|null>(()=>{
-  if(ownerActiveKey.value==='pnl' && ownerFilter.value==='sales'){
-    return {
-      slice:'sales',
-      title:'Продажи',
-      message:'Источник среза «Продажи» не подключён. Общий агрегат прибыли скрыт, чтобы не подменять продажи.',
-      whenEmpty:OWNER_NAV_BY_KEY.pnl.whenEmpty,
-    };
-  }
-  if(ownerActiveKey.value==='pnl' && ownerFilter.value==='balance'){
-    return {
-      slice:'balance',
-      title:'Баланс',
-      message:'Источник среза «Баланс» не подключён. Общий агрегат прибыли скрыт, чтобы не подменять баланс.',
-      whenEmpty:OWNER_NAV_BY_KEY.pnl.whenEmpty,
-    };
-  }
-  if(ownerActiveKey.value==='cash' && ownerFilter.value==='calendar' && !cashSnapshot.value){
-    return {
-      slice:'calendar',
-      title:'Календарь',
-      message:'Источник платёжного календаря не подключён. Общие остатки скрыты, чтобы не подменять календарь.',
-      whenEmpty:OWNER_NAV_BY_KEY.cash.whenEmpty,
-    };
-  }
-  return null;
-});
 const ownerVisibleSignals=computed(()=>{
   const items=ownerSignals.value;
   if(ownerActiveKey.value==='cash'){
     if(ownerFilter.value==='receivables')return items.filter(s=>s.key==='overdue_receivables');
     if(ownerFilter.value==='forecast_minimum')return items.filter(s=>s.key==='forecast_minimum'||s.key==='free_cash');
-    if(ownerFilter.value==='calendar')return [];
-  }
-  if(ownerActiveKey.value==='pnl' && (ownerFilter.value==='sales'||ownerFilter.value==='balance')){
-    return [];
   }
   return items;
 });
 const ownerPrimaryLabel=computed(()=>{
   const item=ownerItem.value;
-  if(item.routeKey==='cash'){
-    return activeDay.value
-      ? `Показать платежи на ${formatCashDayRu(activeDay.value)}`
-      : 'Показать платежи по выбранному дню';
+  if(item.routeKey==='cash' && activeDay.value){
+    return `Показать платежи на ${formatCashDayRu(activeDay.value)}`;
   }
   return item.primary.label;
 });
 const ownerFilterLabel=computed(()=>OWNER_FILTER_LABELS[ownerFilter.value]??ownerFilter.value);
-const CLOSED_APPROVAL_STATES=new Set(['completed','committed','approved','rejected','cancelled','done','closed','archived']);
-const PAYMENT_APPROVAL_KINDS=new Set(['payment','payment_order','pay','bank_payment','платёж','платеж','платежное_поручение']);
-function isPendingPaymentApproval(item:Handoff):boolean {
-  const st=item.requestState.trim().toLowerCase();
-  if(!st || CLOSED_APPROVAL_STATES.has(st))return false;
-  if(/(^|_)(completed|committed|approved|rejected|cancelled|done|closed|archived)(_|$)/.test(st))return false;
-  if(scopedApprovalDone.value.has(item.requestState))return false;
-  const itemRec=item as unknown as Record<string,unknown>;
-  const argRec=(item.arguments??{}) as unknown as Record<string,unknown>;
-  const rawKind=[itemRec.kind,itemRec.docKind,itemRec.category,argRec.kind,argRec.docKind,argRec.category]
-    .find(v=>typeof v==='string' && v.trim().length>0);
-  if(typeof rawKind==='string'){
-    return PAYMENT_APPROVAL_KINDS.has(rawKind.trim().toLowerCase());
-  }
-  if(item.bucket==='correction')return false;
-  return true;
-}
 const ownerApprovals=computed(()=>page.value?.approvals??[]);
 const ownerVisibleApprovals=computed(()=>{
   const items=ownerApprovals.value;
   const f=ownerFilter.value.trim().toLowerCase();
   if(!f)return items;
   if(f==='pending_payments'){
-    return items.filter(isPendingPaymentApproval);
+    return items.filter(a=>a.requestState!=='completed');
   }
   if(f==='urgent'||f==='review'||f==='correction'){
     return items.filter(a=>a.bucket===f);
@@ -2722,10 +3405,6 @@ async function handleRoleRevocation(
   }
   const savedLabel=choices.value.find(c=>c.role===revokedRole)?.title||revokedRole;
   pendingRoleSwitch.value=null;
-  contextGen++;
-  pendingNavMeta=null;
-  ownerInspectorMode.value='';
-  resetOwnerHistory();
   resetGlobalPalette(true);
   reset(false);
   clearRoleContextUrlParams(true);
@@ -2764,16 +3443,45 @@ async function handleRoleRevocation(
 function cancelPendingRoleSwitch(){
   const pending=pendingRoleSwitch.value;
   pendingRoleSwitch.value=null;
-  if(pending?.triggerEl){
+  if(!pending)return;
+  if(pending.rollbackUrl && typeof window!=='undefined'){
+    window.history.replaceState(window.history.state,'',pending.rollbackUrl);
+    lastCommittedRoleUrl=pending.rollbackUrl;
+  }
+  if(pending.reopenUnsaved){
+    workbenchRef.value?.reopenUnsaved?.(true);
+    return;
+  }
+  if(pending.triggerEl){
     void nextTick(()=>scrollAndFocus(pending.triggerEl));
   }
 }
-async function rereadCurrentRoleScreen(seq:number,org:string,role:string,screenKey:string,signal:AbortSignal):Promise<boolean>{
+async function rereadCurrentRoleScreen(
+  seq:number,
+  org:string,
+  role:string,
+  screenKey:string,
+  expected:{docId:string;orgId:string;revision?:number|undefined;receiptRef?:string|undefined;idempotencyKey?:string|undefined},
+  signal:AbortSignal,
+):Promise<boolean>{
+  if(!expected.docId)return false;
   try{
-    const fresh=await props.api.screen(screenKey,'',signal);
+    const fresh=await props.api.screen(screenKey,'='+expected.docId,signal);
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return false;
     if(!matchesExpectedOrg(org,fresh)){
       rejectOrgMismatch();
+      return false;
+    }
+    const matched=fresh.drafts?.find(d=>d.id===expected.docId);
+    if(!matched)return false;
+    if(expected.orgId && matched.orgId && matched.orgId!==expected.orgId){
+      rejectOrgMismatch();
+      return false;
+    }
+    if(expected.revision!==undefined && expected.revision>0 && matched.revision!==expected.revision){
+      return false;
+    }
+    if(expected.idempotencyKey && matched.idempotencyKey && matched.idempotencyKey!==expected.idempotencyKey){
       return false;
     }
     page.value=fresh;
@@ -2803,44 +3511,65 @@ async function saveAndSwitchRole(){
   const seq=scopeSeq.value;
   const org=activeOrg.value;
   const idempotencyKey=existing?.idempotencyKey||makeSaveIdempotencyKey();
+  const screenDir=readMetaString(page.value,['directionId','direction_id'])||readMetaString(active.value,['directionId','direction_id']);
+  const saveInput:DraftSaveInput={
+    ...draft,
+    ...(existing?.docId?{docId:existing.docId}:{}),
+    ...(org?{orgId:org}:{}),
+    ...(screenDir?{directionId:screenDir}:{}),
+  };
   saveBeforeSwitchBusy.value=true;
   currentSaveAttempt.value={
     idempotencyKey,
     status:'pending',
     docId:existing?.docId??'',
+    ...(existing?.revision!==undefined?{revision:existing.revision}:{}),
     receiptRef:'',
     rereadVerified:false,
     note:'Сохраняем черновик…',
     supportRef:'',
   };
   try{
-    const ack=await saveFn(draft,idempotencyKey,signal);
+    const ack=await saveFn(saveInput,idempotencyKey,signal);
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || currentRole!==(active.value?.role??''))return;
+    if(org && ack.orgId && ack.orgId!==org){
+      rejectOrgMismatch();
+      return;
+    }
     const receiptRef=safeRef(ack.cmdReceiptId);
     const docId=safeRef(ack.aggregateId);
-    if(!docId || !receiptRef){
+    if(!docId || !receiptRef || (existing?.docId && docId!==existing.docId)){
       currentSaveAttempt.value={
         idempotencyKey,
         status:'uncertain',
-        docId,
+        docId:existing?.docId||docId,
+        ...(ack.revision!==undefined?{revision:ack.revision}:{}),
         receiptRef,
         rereadVerified:false,
-        note:'Получена неполная квитанция сохранения. Сверьте результат перед повтором.',
+        note:'Получена неполная или несовпадающая квитанция сохранения. Сверьте результат перед повтором.',
         supportRef:'',
       };
       return;
     }
     try{
-      const verified=await rereadCurrentRoleScreen(seq,org,currentRole,currentScreenKey,signal);
+      const verified=await rereadCurrentRoleScreen(
+        seq,
+        org,
+        currentRole,
+        currentScreenKey,
+        {docId,orgId:org,revision:ack.revision,receiptRef,idempotencyKey},
+        signal,
+      );
       if(!verified){
         if(!errorIsAuth.value && !mismatch.value){
           currentSaveAttempt.value={
             idempotencyKey,
             status:'uncertain',
             docId,
+            ...(ack.revision!==undefined?{revision:ack.revision}:{}),
             receiptRef,
             rereadVerified:false,
-            note:'Сохранение подтверждено квитанцией, но повторное чтение не завершено. Сверьте квитанцию без повтора.',
+            note:'Сохранение подтверждено квитанцией, но повторное чтение не подтвердило документ и версию. Сверьте квитанцию без повтора.',
             supportRef:'',
           };
         }
@@ -2852,6 +3581,7 @@ async function saveAndSwitchRole(){
         idempotencyKey,
         status:'uncertain',
         docId,
+        ...(ack.revision!==undefined?{revision:ack.revision}:{}),
         receiptRef,
         rereadVerified:false,
         note:'Не удалось перечитать сохранённый документ. Сверьте квитанцию без повторной записи.',
@@ -2862,7 +3592,7 @@ async function saveAndSwitchRole(){
     currentSaveAttempt.value=null;
     clearRoleDraftEdits();
     pendingRoleSwitch.value=null;
-    await select(pending.destination,pending.activate,true);
+    await select(pending.destination,pending.activate,true,!pending.fromPopState);
   }catch(e){
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value)return;
     if(isAuthFailure(e)){
@@ -2875,6 +3605,7 @@ async function saveAndSwitchRole(){
         idempotencyKey,
         status:'rejected',
         docId:existing?.docId??'',
+        ...(existing?.revision!==undefined?{revision:existing.revision}:{}),
         receiptRef:'',
         rereadVerified:false,
         note:'Сохранение отклонено сервером. Правки сохранены локально.',
@@ -2885,6 +3616,7 @@ async function saveAndSwitchRole(){
         idempotencyKey,
         status:'uncertain',
         docId:existing?.docId??'',
+        ...(existing?.revision!==undefined?{revision:existing.revision}:{}),
         receiptRef:'',
         rereadVerified:false,
         note:'Ответ на сохранение не получен. Сначала сверьте результат по прежней квитанции — повтор заблокирован.',
@@ -2914,34 +3646,73 @@ async function reconcilePendingSwitchSave(){
     if(props.api.reconcileDraft){
       outcome=await props.api.reconcileDraft(saveAttempt.docId,saveAttempt.idempotencyKey,signal);
     } else if(props.api.reconcilePost && saveAttempt.docId){
-      outcome=await props.api.reconcilePost(saveAttempt.docId,0,saveAttempt.idempotencyKey,signal);
-    } else if(currentScreenKey){
-      const fresh=await props.api.screen(currentScreenKey,saveAttempt.docId?'='+saveAttempt.docId:'',signal);
-      if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value)return;
-      if(!matchesExpectedOrg(org,fresh)){
-        rejectOrgMismatch();
-        return;
-      }
-      const found=Boolean(saveAttempt.docId && fresh.drafts?.some(d=>d.id===saveAttempt.docId));
-      outcome=found
-        ? {outcome:'posted',cmdReceiptId:saveAttempt.receiptRef||null}
-        : {outcome:'unknown',reason:'Квитанция ещё не подтверждена сервером.'};
+      outcome=await props.api.reconcilePost(saveAttempt.docId,saveAttempt.revision??0,saveAttempt.idempotencyKey,signal);
     } else {
-      outcome={outcome:'unknown',reason:'Квитанция ещё не подтверждена сервером.'};
+      outcome={outcome:'unknown',reason:'Сверка квитанции недоступна. Повтор отправки остаётся заблокированным.'};
     }
     if(signal.aborted || seq!==scopeSeq.value || org!==activeOrg.value || currentRole!==(active.value?.role??''))return;
     if(outcome.outcome==='posted'){
-      const receiptRef=(outcome.cmdReceiptId && safeRef(outcome.cmdReceiptId))||saveAttempt.receiptRef;
-      const verified=currentScreenKey
-        ? await rereadCurrentRoleScreen(seq,org,currentRole,currentScreenKey,signal).catch(()=>false)
-        : true;
+      const outcomeOrg=outcome.orgId??outcome.draft?.orgId??'';
+      if(org && outcomeOrg && outcomeOrg!==org){
+        rejectOrgMismatch();
+        return;
+      }
+      const rawOutcomeReceipt=outcome.cmdReceiptId?safeRef(outcome.cmdReceiptId):'';
+      if(saveAttempt.receiptRef && rawOutcomeReceipt && rawOutcomeReceipt!==saveAttempt.receiptRef){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          note:'Квитанция сверки не совпадает с исходной квитанцией сохранения. Повтор заблокирован.',
+        };
+        return;
+      }
+      const receiptRef=rawOutcomeReceipt||saveAttempt.receiptRef;
+      const outcomeDocId=safeRef(outcome.docId||outcome.draft?.id||'');
+      if(saveAttempt.docId && outcomeDocId && outcomeDocId!==saveAttempt.docId){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          note:'Сверка вернула другой документ. Повтор заблокирован.',
+        };
+        return;
+      }
+      const verifiedDocId=outcomeDocId||saveAttempt.docId;
+      const expectedRevision=outcome.revision??outcome.draft?.revision??saveAttempt.revision;
+      if(saveAttempt.revision!==undefined && saveAttempt.revision>0 && expectedRevision!==undefined && expectedRevision!==saveAttempt.revision){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          note:'Версия документа в квитанции не совпадает с исходной попыткой. Повтор заблокирован.',
+        };
+        return;
+      }
+      if(!receiptRef || !verifiedDocId || !currentScreenKey){
+        currentSaveAttempt.value={
+          ...saveAttempt,
+          status:'uncertain',
+          ...(verifiedDocId?{docId:verifiedDocId}:{}),
+          ...(receiptRef?{receiptRef}:{}),
+          note:'Квитанция не содержит идентификатор документа или подтверждение операции. Повтор заблокирован.',
+        };
+        return;
+      }
+      const verified=await rereadCurrentRoleScreen(
+        seq,
+        org,
+        currentRole,
+        currentScreenKey,
+        {docId:verifiedDocId,orgId:org,revision:expectedRevision,receiptRef,idempotencyKey:saveAttempt.idempotencyKey},
+        signal,
+      ).catch(()=>false);
       if(errorIsAuth.value || mismatch.value)return;
       if(!verified){
         currentSaveAttempt.value={
           ...saveAttempt,
           status:'uncertain',
+          docId:verifiedDocId,
+          ...(expectedRevision!==undefined?{revision:expectedRevision}:{}),
           receiptRef,
-          note:'Квитанция подтверждена, но повторное чтение не удалось. Повторите проверку.',
+          note:'Квитанция получена, но повторное чтение не подтвердило документ и версию. Повтор заблокирован.',
         };
         return;
       }
@@ -2949,7 +3720,7 @@ async function reconcilePendingSwitchSave(){
       currentSaveAttempt.value=null;
       clearRoleDraftEdits();
       pendingRoleSwitch.value=null;
-      if(pending)await select(pending.destination,pending.activate,true);
+      if(pending)await select(pending.destination,pending.activate,true,!pending.fromPopState);
     } else if(outcome.outcome==='draft'){
       currentSaveAttempt.value={
         ...saveAttempt,
@@ -2990,7 +3761,7 @@ async function confirmPendingRoleSwitch(mode:'keep'|'discard'|'save'){
   if(mode==='discard'){
     clearRoleDraftEdits();
   }
-  await select(pending.destination,pending.activate,true);
+  await select(pending.destination,pending.activate,true,!pending.fromPopState);
 }
 function formatApprovalMoney(raw:unknown):string {
   try{return formatMoneyMinor(raw as {minor:string;currency:string});}
@@ -2998,6 +3769,333 @@ function formatApprovalMoney(raw:unknown):string {
 }
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
 const monthCloseActive=computed(()=>section.value==='close' && Boolean(active.value?.navSections?.includes('close')));
+const bankStatementsActive=computed(()=>
+  (section.value==='statements' || section.value==='bank_statements')
+  && Boolean(active.value?.navSections?.some(s=>s==='statements'||s==='bank_statements')));
+const bankImport=useBankStatementImportShell({
+  getClient:()=>props.bankImportClient??httpBankStatementImportClient,
+  getOrgId:()=>activeOrg.value||props.orgId||'',
+  getRole:()=>active.value?.role??'',
+  getPeriod:()=>activePeriod.value,
+});
+const paymentHandoffActive=computed(()=>
+  (section.value==='treasury' || section.value==='payment_drafts')
+  && Boolean(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')));
+const paymentHandoff=usePaymentOrderHandoffShell({
+  getClient:()=>props.paymentOrderHandoffClient??httpPaymentOrderHandoffClient,
+  getOrgId:()=>activeOrg.value||props.orgId||'',
+  getRole:()=>active.value?.role??'',
+  getPolicyEpoch:()=>{
+    const parsed=Number(String(activePermissionsVersion.value).replace(/\D+/g,''));
+    return Number.isFinite(parsed) && parsed>0 ? parsed : 0;
+  },
+  isAssistantActor:()=>props.isAssistantActor===true,
+  allowDraftHandoff:()=>props.allowDraftHandoff!==false,
+  ...(props.clock?{nowMs:props.clock}:{}),
+});
+function readHoldingAllowedDirections():readonly string[] {
+  for(const src of [active.value,page.value]){
+    if(!src)continue;
+    const rec=src as unknown as Record<string,unknown>;
+    for(const key of ['allowedDirections','directionIds'] as const){
+      const raw=rec[key];
+      if(Array.isArray(raw)){
+        const dirs=raw.filter((x):x is string=>typeof x==='string' && x.trim().length>0).map(x=>x.trim());
+        if(dirs.length>0)return dirs;
+      }
+    }
+  }
+  return ['*'];
+}
+const holdingAllowedDirections=computed<readonly string[]>(()=>readHoldingAllowedDirections());
+function buildHoldingScope(overrideOrgId?:string):HoldingContextScope {
+  const parsedEpoch=Number(String(activePermissionsVersion.value).replace(/\D+/g,''));
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:active.value?.role??'',
+    policyEpoch:Number.isFinite(parsedEpoch) && parsedEpoch>0 ? parsedEpoch : 0,
+    allowedDirections:readHoldingAllowedDirections(),
+    canRead:Boolean(active.value?.navSections?.includes('consolidation'))
+      && !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value,
+  };
+}
+const holdingConsolidationActive=computed(()=>
+  section.value==='consolidation'
+  && Boolean(active.value?.navSections?.includes('consolidation')));
+const holdingCtrl=createHoldingConsolidationController(
+  {
+    readConsolidated:(scope,input)=>(props.holdingTransport??httpHoldingTransport).readConsolidated(scope,input),
+  },
+  buildHoldingScope(),
+  activePeriod.value||'2026-03',
+);
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    Boolean(active.value?.navSections?.includes('consolidation')),
+    holdingAllowedDirections.value.join(','),
+    protectedViewLocked.value,
+  ] as const,
+  ([_org,_role,_ver,_canNav,_dirs,locked])=>{
+    if(locked)return;
+    holdingCtrl.setScope(buildHoldingScope());
+  },
+);
+const deferralPanelOpen=ref(false);
+function parsePolicyEpochNum():number {
+  const parsedEpoch=Number(String(activePermissionsVersion.value).replace(/\D+/g,''));
+  return Number.isFinite(parsedEpoch) && parsedEpoch>0 ? parsedEpoch : 0;
+}
+function buildDeferralScope(overrideOrgId?:string):DeferralScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value || errorIsAuth.value || mismatch.value;
+  const epoch=cashSnapshot.value?.policyEpoch ?? parsePolicyEpochNum();
+  const perms:DeferralPermissions=props.deferralPermissions ?? {
+    canViewDay:!locked,
+    canRequestDeferral:!locked && (role==='owner'||role==='bank_treasury_operator'||role==='cfo'),
+    canDecideDeferral:!locked && role==='bank_treasury_operator',
+    basisAccessible:!locked && !ownerBasisDenied.value,
+    policyEpoch:epoch,
+  };
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissions:perms,
+  };
+}
+const deferralCtrl=createCalendarDeferralController(
+  props.deferralTransport ?? httpDeferralTransport,
+  buildDeferralScope(),
+  props.clock,
+);
+const deferralVisible=computed(()=>
+  deferralPanelOpen.value
+  || Boolean(deferralCtrl.draft.value)
+  || Boolean(deferralCtrl.activeRecord.value)
+  || Boolean(deferralCtrl.pendingOutcome.value)
+  || deferralCtrl.phase.value==='unknown_outcome'
+  || deferralCtrl.phase.value==='stale_snapshot');
+let lastDeferralScopeKey='';
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    protectedViewLocked.value,
+    errorIsAuth.value,
+    mismatch.value,
+    ownerBasisDenied.value,
+    props.deferralPermissions,
+  ] as const,
+  ()=>{
+    const next=buildDeferralScope();
+    const key=`${next.orgId}|${next.roleId}|${next.permissions.policyEpoch}|${next.permissions.canViewDay}|${next.permissions.canRequestDeferral}|${next.permissions.canDecideDeferral}|${next.permissions.basisAccessible}`;
+    if(key===lastDeferralScopeKey)return;
+    lastDeferralScopeKey=key;
+    deferralCtrl.setScope(next);
+  },
+);
+function requestCashDayDeferral(flow:ForecastTraceEntry):void {
+  const snap=cashSnapshot.value;
+  const sourceDay=flow.day || activeDay.value || cashAsOfDay.value || snap?.asOfDay || '';
+  const targetDay=(()=>{
+    if(!SAFE_DAY_RE.test(sourceDay))return sourceDay;
+    const d=new Date(`${sourceDay}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate()+2);
+    return d.toISOString().slice(0,10);
+  })();
+  const flowMinor=BigInt(flow.contribution.p50.minor);
+  const absFlowAmount={
+    minor:(flowMinor<0n ? -flowMinor : flowMinor).toString() as typeof flow.contribution.p50.minor,
+    currency:flow.contribution.p50.currency,
+  };
+  if(snap){
+    const dayMoves=snap.drilldownTrace
+      .filter(item=>item.day)
+      .map((item,idx)=>{
+        const m=BigInt(item.contribution.p50.minor);
+        return {
+          id:item.sourceId || `mov_${idx}`,
+          label:item.reason || item.sourceId || 'Платёж',
+          day:item.day,
+          amount:{
+            minor:(m<0n ? -m : m).toString() as typeof item.contribution.p50.minor,
+            currency:item.contribution.p50.currency,
+          },
+        };
+      });
+    deferralCtrl.setBaselineSeries(computeDeferralSeriesSummary({
+      snapshotId:snap.id,
+      currency:snap.currency,
+      openingCash:snap.freeCashB0,
+      paidRPreserved:{minor:'0' as typeof snap.freeCashB0.minor,currency:snap.currency},
+      movements:dayMoves,
+      linkConfirmed:true,
+    }));
+  }
+  const obligationId=safeRef(flow.sourceId || sourceDay) || `pay_${sourceDay||'day'}`;
+  const snapId=safeRef(snap?.id || cashExpectedSnapshotId.value) || 'snap_live';
+  deferralCtrl.setScope(buildDeferralScope());
+  deferralCtrl.startDraft({
+    attemptKey:`def_${obligationId}_${snapId}`.slice(0,96),
+    obligationId,
+    sourceDay,
+    requestedDay:targetDay,
+    reason:'',
+    snapshotId:snapId,
+    requestedRemainder:absFlowAmount,
+  });
+  deferralPanelOpen.value=true;
+}
+function closeDeferralPanel():void {
+  deferralPanelOpen.value=false;
+  writeDeferralRoute({deferralAttemptKey:'',deferralId:'',obligationId:''},'replace');
+}
+function buildPlanFactScope(overrideOrgId?:string):PlanFactScope {
+  const role=active.value?.role??'';
+  const hasBdds=Boolean(active.value?.navSections?.includes('bdds'));
+  const locked=protectedViewLocked.value || errorIsAuth.value || mismatch.value;
+  const periods=props.budgetPlanFactAllowedPeriods
+    ?? (activePeriod.value ? [activePeriod.value] : ['2026-12','2027-01']);
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    canRead:hasBdds && !locked,
+    canPublish:hasBdds && !locked && (role==='cfo'||role==='org_admin'),
+    policyEpoch:parsePolicyEpochNum(),
+    allowedPeriods:periods,
+    clientVersion:props.budgetPlanFactClientVersion ?? '1.0',
+  };
+}
+const budgetPlanFactActive=computed(()=>
+  section.value==='bdds' && Boolean(active.value?.navSections?.includes('bdds')));
+const planFactCtrl=createBudgetPlanFactController(
+  props.budgetPlanFactTransport ?? httpBudgetPlanFactTransport,
+  buildPlanFactScope(),
+  props.clock,
+);
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    Boolean(active.value?.navSections?.includes('bdds')),
+    activePeriod.value,
+    protectedViewLocked.value,
+    errorIsAuth.value,
+    mismatch.value,
+    props.budgetPlanFactClientVersion,
+  ] as const,
+  ()=>{
+    planFactCtrl.setScope(buildPlanFactScope());
+  },
+);
+const CLEAN_BROWSER_UKEP_DEVICE:UkepDevicePort={
+  probeAvailable:async()=>false,
+  listCertificates:async()=>[],
+  signChallenge:async()=>({status:'cancelled'}),
+};
+function buildOcrMatchScope(overrideOrgId?:string):OcrReviewScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasPrimary=Boolean(active.value?.navSections?.includes('primary_docs'));
+  const canDraft=hasPrimary && !locked && (role==='primary_accountant'||role==='chief_accountant');
+  const canPost=hasPrimary && !locked && role==='chief_accountant';
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    sessionExpired:protectedViewLocked.value,
+    canDraft,
+    canRead:hasPrimary && !locked,
+    canResolvePair:canDraft,
+    canPost,
+  };
+}
+const ocrMatchActive=computed(()=>
+  section.value==='primary_docs' && Boolean(active.value?.navSections?.includes('primary_docs')));
+const ocrMatchCtrl=createOcrMatchReviewController({
+  transport:props.ocrMatchTransport ?? httpOcrMatchTransport(),
+  initialScope:buildOcrMatchScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+function buildUkepScope(overrideOrgId?:string):UkepReviewScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasEdo=Boolean(active.value?.navSections?.includes('edo'));
+  const canSign=hasEdo && !locked && (role==='chief_accountant'||role==='owner'||role==='cfo');
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    clientVersion:props.ukepClientVersion ?? '1.0',
+    sessionExpired:protectedViewLocked.value,
+    canRead:hasEdo && !locked,
+    canSign,
+  };
+}
+const ukepActive=computed(()=>
+  section.value==='edo' && Boolean(active.value?.navSections?.includes('edo')));
+const ukepCtrl=createUkepSigningController({
+  transport:props.ukepTransport ?? httpUkepTransport({clientVersion:props.ukepClientVersion ?? '1.0'}),
+  device:props.ukepDevice ?? CLEAN_BROWSER_UKEP_DEVICE,
+  initialScope:buildUkepScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+function buildBatchPostingScope(overrideOrgId?:string):BatchPostingScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasSection=Boolean(active.value?.navSections?.includes('approvals')||active.value?.navSections?.includes('statements')||active.value?.navSections?.includes('bank_statements'));
+  const canPost=hasSection && !locked && role==='chief_accountant';
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    sessionExpired:protectedViewLocked.value,
+    canRead:hasSection && !locked,
+    canPost,
+  };
+}
+const batchPostingOpen=ref(false);
+const batchPostingActive=computed(()=>
+  batchPostingOpen.value && (section.value==='approvals' || section.value==='statements' || section.value==='bank_statements'));
+const batchPostingCtrl=createBatchPostingController({
+  transport:props.batchPostingTransport ?? httpBatchPostingTransport(),
+  initialScope:buildBatchPostingScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    Boolean(active.value?.navSections?.includes('primary_docs')),
+    Boolean(active.value?.navSections?.includes('edo')),
+    Boolean(active.value?.navSections?.includes('approvals')),
+    protectedViewLocked.value,
+    errorIsAuth.value,
+    mismatch.value,
+    props.ukepClientVersion,
+  ] as const,
+  ()=>{
+    ocrMatchCtrl.switchScope(buildOcrMatchScope());
+    ukepCtrl.switchScope(buildUkepScope());
+    batchPostingCtrl.switchScope(buildBatchPostingScope());
+  },
+);
+onBeforeUnmount(()=>{
+  ocrMatchCtrl.dispose();
+  ukepCtrl.dispose();
+  batchPostingCtrl.dispose();
+});
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
   {code:'RSBU',title:'РСБУ (RSBU)'},
   {code:'MGMT',title:'Управленческая (MGMT)'},
@@ -3028,6 +4126,24 @@ const mcRuns=shallowRef<readonly McRunRecord[]>([]);
 const mcSelectedRun=shallowRef<McRunRecord|null>(null);
 const mcHistoryStatus=ref<'idle'|'loading'|'ready'|'missing'|'forbidden'|'error'>('idle');
 const mcHistoryError=ref('');
+const mcDecisionPart=shallowRef<McLatePartDetail|null>(null);
+const mcDecisionOption=shallowRef<McLateDateOption|null>(null);
+const mcDecisionReceipt=shallowRef<McDateDecisionReceipt|null>(null);
+const mcDecisionPosting=shallowRef<McLatePostingReceipt|null>(null);
+const mcDecisionComparison=shallowRef<McRunComparison|null>(null);
+const mcDecisionAttempts=shallowRef<Partial<Record<McDecisionStepKind,McStepAttempt>>>({});
+const mcDecisionActiveRunId=ref('mcr_m1');
+const mcDecisionDecemberState=ref<McPeriodLockState>('SOFT_CLOSED');
+const mcDecisionSourceRevoked=ref(false);
+const mcDecisionErrorCode=ref('');
+const mcDecisionErrorMessage=ref('');
+const mcDecisionReason=ref('');
+const mcDecisionPartKey=ref('');
+let mcDecisionEpoch=0;
+const mcDecisionPerms=computed(()=>resolveDecisionPermissions({
+  role:active.value?.role??'',
+  clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+}));
 const mcRoleCaps=computed(()=>resolveRoleCapabilities(active.value?.role??'',mcConsentDraft.value?.clientContractVersion??'1.0'));
 const mcHasBlocking=computed(()=>{
   const s=mcSnapshot.value;
@@ -3080,7 +4196,423 @@ function resetMonthCloseState(clearUrl=false){
     mcSourceFilter.value='all';
     mcSearchQuery.value='';
     mcPendingAttempt.value=null;
-    writeMonthCloseRoute({section:'',book:'',period:'',tab:'readiness',filter:'all',query:'',findingKey:'',pos:null,runId:''},'replace');
+    mcDecisionEpoch++;
+    mcDecisionPart.value=null;
+    mcDecisionOption.value=null;
+    mcDecisionReceipt.value=null;
+    mcDecisionPosting.value=null;
+    mcDecisionComparison.value=null;
+    mcDecisionAttempts.value={};
+    mcDecisionActiveRunId.value='mcr_m1';
+    mcDecisionDecemberState.value='SOFT_CLOSED';
+    mcDecisionSourceRevoked.value=false;
+    mcDecisionErrorCode.value='';
+    mcDecisionErrorMessage.value='';
+    mcDecisionReason.value='';
+    mcDecisionPartKey.value='';
+    writeMonthCloseRoute({section:'',book:'',period:'',tab:'readiness',filter:'all',query:'',findingKey:'',pos:null,runId:'',partKey:''},'replace');
+  }
+}
+function makeDecisionIntentKey(prefix:string):string{
+  const rand=typeof crypto!=='undefined' && typeof crypto.randomUUID==='function'
+    ? crypto.randomUUID().replaceAll('-','').slice(0,12)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2,6)}`;
+  return `${prefix}-${mcBookCode.value.toLowerCase()}-${(mcPeriod.value||activePeriod.value).replace('-','')}-${rand}`.slice(0,96);
+}
+function setDecisionAttempt(step:McDecisionStepKind,attempt:McStepAttempt){
+  mcDecisionAttempts.value={...mcDecisionAttempts.value,[step]:attempt};
+}
+function revokeDecisionSourceAccess(code='aifina.auth.permission_denied'){
+  mcDecisionEpoch++;
+  mcDecisionSourceRevoked.value=true;
+  mcDecisionPart.value=null;
+  mcDecisionOption.value=null;
+  mcDecisionComparison.value=null;
+  mcDecisionErrorCode.value=code;
+  mcDecisionErrorMessage.value=MC_SOURCE_REVOKED_MESSAGE;
+}
+function handleDecisionStepError(
+  step:McDecisionStepKind,
+  intentKey:string,
+  body:Readonly<Record<string,unknown>>,
+  sendCount:number,
+  e:unknown,
+){
+  const code=e instanceof PersonaProblem?e.code:'';
+  const status=e instanceof PersonaProblem?e.status:0;
+  const detail=e instanceof PersonaProblem?e.message:'';
+  if(status===426||code==='aifina.contract.incompatible_version'){
+    setDecisionAttempt(step,{step,intentKey,status:'read_only_client',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:MC_READONLY_CLIENT_MESSAGE,frozenBody:body});
+    mcDecisionErrorCode.value=code;
+    mcDecisionErrorMessage.value=MC_READONLY_CLIENT_MESSAGE;
+    return;
+  }
+  if(isAuthFailure(e)){
+    setDecisionAttempt(step,{step,intentKey,status:'forbidden',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:MC_DECISION_FORBIDDEN_MESSAGE});
+    revokeDecisionSourceAccess(code||'aifina.auth.permission_denied');
+    return;
+  }
+  if(status===503||status===408||isNetworkFailure(e)){
+    setDecisionAttempt(step,{step,intentKey,status:'unknown_outcome',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:MC_STEP_UNKNOWN_OUTCOME_MESSAGE,frozenBody:body});
+    mcDecisionErrorCode.value=code;
+    mcDecisionErrorMessage.value=MC_STEP_UNKNOWN_OUTCOME_MESSAGE;
+    return;
+  }
+  setDecisionAttempt(step,{step,intentKey,status:'rejected',sendCount,receiptId:'',effects:0,replayed:false,errorCode:code,note:detail||'Действие отклонено.',frozenBody:body});
+  mcDecisionErrorCode.value=code;
+  mcDecisionErrorMessage.value=detail||'Действие отклонено.';
+}
+async function openMonthCloseDecision(sourceRunId?:string,externalPartKey?:string,opts:{pushRoute?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
+  const runId=sourceRunId||mcDecisionActiveRunId.value||'mcr_m1';
+  const partKey=externalPartKey||mcDecisionPartKey.value||'shift-S';
+  mcDecisionActiveRunId.value=runId;
+  mcDecisionPartKey.value=partKey;
+  mcTab.value='decision';
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  writeMonthCloseRoute({
+    section:'close',
+    book:mcBookCode.value||'RSBU',
+    period:mcPeriod.value||activePeriod.value,
+    tab:'decision',
+    runId,
+    partKey,
+  },opts.pushRoute===false?'replace':'push');
+  if(!props.api.loadMonthCloseLatePart || !mcDecisionPerms.value.canReadSource){
+    if(!mcDecisionPerms.value.canReadSource)revokeDecisionSourceAccess();
+    return;
+  }
+  const ep=mcDecisionEpoch;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  try{
+    const loaded=await props.api.loadMonthCloseLatePart({
+      orgId:org,
+      bookCode:mcBookCode.value||'RSBU',
+      postingPeriod:mcPeriod.value||activePeriod.value,
+      sourceRunId:runId,
+      externalPartKey:partKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+    });
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(loaded.orgId!==org){
+      revokeDecisionSourceAccess('aifina.auth.permission_denied');
+      return;
+    }
+    mcDecisionSourceRevoked.value=false;
+    mcDecisionPart.value=loaded;
+    mcDecisionOption.value=loaded.options[0]??null;
+    mcDecisionDecemberState.value=loaded.periodState;
+  }catch(e){
+    if(ep!==mcDecisionEpoch||seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      revokeDecisionSourceAccess(e instanceof PersonaProblem?e.code:'aifina.auth.permission_denied');
+    }else{
+      mcDecisionErrorCode.value=e instanceof PersonaProblem?e.code:'';
+      mcDecisionErrorMessage.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить позднюю часть.';
+    }
+  }
+}
+async function runDecisionD1(intentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
+  if(!props.api.recordLateDateDecision)return;
+  const ep=mcDecisionEpoch;
+  const sendCount=priorSend+1;
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
+  try{
+    const receipt=await props.api.recordLateDateDecision({
+      orgId:activeOrg.value,
+      intentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      body,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(receipt.groupConfirmed||receipt.postingGroupId){
+      mcDecisionErrorCode.value='aifina.ledger.date_decision_must_not_confirm_group';
+      mcDecisionErrorMessage.value='Решение D1 не может само подтверждать группу проводок.';
+      setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey,status:'rejected',sendCount,receiptId:'',effects:0,replayed:false,errorCode:mcDecisionErrorCode.value,note:mcDecisionErrorMessage.value,frozenBody:body});
+      return;
+    }
+    mcDecisionReceipt.value=receipt;
+    setDecisionAttempt('decisionD1',{
+      step:'decisionD1',
+      intentKey,
+      status:'committed',
+      sendCount,
+      receiptId:receipt.decisionId,
+      effects:receipt.replayedWithoutNewDecision?0:1,
+      replayed:receipt.replayedWithoutNewDecision,
+      errorCode:'',
+      note:receipt.resolution==='redirect_open_period'?MC_NO_SILENT_REDIRECT_MESSAGE:'D1 записано без проведения группы проводок.',
+      frozenBody:body,
+    });
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('decisionD1',intentKey,body,sendCount,e);
+  }
+}
+async function submitDecisionD1(){
+  const check=validateD1Submission({
+    part:mcDecisionPart.value,
+    option:mcDecisionOption.value,
+    reason:mcDecisionReason.value,
+    permissions:mcDecisionPerms.value,
+  });
+  if(!check.ok){
+    mcDecisionErrorCode.value=check.code;
+    mcDecisionErrorMessage.value=check.message;
+    if(check.code==='aifina.contract.incompatible_version'){
+      setDecisionAttempt('decisionD1',{step:'decisionD1',intentKey:makeDecisionIntentKey('d1'),status:'read_only_client',sendCount:0,receiptId:'',effects:0,replayed:false,errorCode:check.code,note:check.message});
+    }
+    return;
+  }
+  const part=mcDecisionPart.value!;
+  const option=mcDecisionOption.value!;
+  const intentKey=makeDecisionIntentKey('d1');
+  const body=buildD1CommandBody({
+    intentKey,
+    orgId:activeOrg.value,
+    actorId:page.value?.actorId??'',
+    bookCode:mcBookCode.value||'RSBU',
+    part,
+    option,
+    reason:mcDecisionReason.value,
+  });
+  await runDecisionD1(intentKey,body,0);
+}
+async function retryDecisionD1(){
+  const prev=mcDecisionAttempts.value.decisionD1;
+  if(!prev?.frozenBody)return;
+  await runDecisionD1(prev.intentKey,prev.frozenBody,prev.sendCount);
+}
+async function runPostByD1(postingIntentKey:string,body:Readonly<Record<string,unknown>>,priorSend:number){
+  if(!props.api.postLatePartByDecision)return;
+  const ep=mcDecisionEpoch;
+  const sendCount=priorSend+1;
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  setDecisionAttempt('postPart',{step:'postPart',intentKey:postingIntentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
+  try{
+    const receipt=await props.api.postLatePartByDecision({
+      orgId:activeOrg.value,
+      postingIntentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      body,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    mcDecisionPosting.value=receipt;
+    setDecisionAttempt('postPart',{
+      step:'postPart',
+      intentKey:postingIntentKey,
+      status:'committed',
+      sendCount,
+      receiptId:receipt.postingGroupId,
+      effects:receipt.replayedWithoutNewPosting?0:1,
+      replayed:receipt.replayedWithoutNewPosting,
+      errorCode:'',
+      note:'Группа S проведена один раз; M1 остаётся прежней до C2.',
+      frozenBody:body,
+    });
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('postPart',postingIntentKey,body,sendCount,e);
+  }
+}
+async function submitPostByD1(explicitKey?:string){
+  const d1=mcDecisionReceipt.value;
+  const part=mcDecisionPart.value;
+  if(!d1||!part){
+    mcDecisionErrorCode.value='aifina.ledger.late_date_decision_required';
+    mcDecisionErrorMessage.value=MC_DECISION_REQUIRED_MESSAGE;
+    return;
+  }
+  const postingIntentKey=(explicitKey??makeDecisionIntentKey('p1')).trim();
+  if(!postingIntentKey||postingIntentKey===d1.intentKey){
+    mcDecisionErrorCode.value='aifina.ledger.separate_posting_key_required';
+    mcDecisionErrorMessage.value=MC_SEPARATE_POST_KEY_MESSAGE;
+    return;
+  }
+  if(!mcDecisionPerms.value.canPostLateDoc){
+    mcDecisionErrorCode.value='aifina.auth.permission_denied';
+    mcDecisionErrorMessage.value=MC_DECISION_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const body=buildPostByDecisionBody({
+    postingIntentKey,
+    orgId:activeOrg.value,
+    actorId:page.value?.actorId??'',
+    bookCode:mcBookCode.value||'RSBU',
+    part,
+    decision:d1,
+    reason:mcDecisionReason.value||'Проведение по решению D1',
+  });
+  await runPostByD1(postingIntentKey,body,0);
+}
+async function retryPostByD1(){
+  const prev=mcDecisionAttempts.value.postPart;
+  if(!prev?.frozenBody)return;
+  await runPostByD1(prev.intentKey,prev.frozenBody,prev.sendCount);
+}
+async function runRecloseC2(intentKey:string,predecessor:string,body:Readonly<Record<string,unknown>>,priorSend:number){
+  if(!props.api.triggerMonthCloseReclose)return;
+  const ep=mcDecisionEpoch;
+  const sendCount=priorSend+1;
+  mcDecisionErrorCode.value='';
+  mcDecisionErrorMessage.value='';
+  setDecisionAttempt('recloseC2',{step:'recloseC2',intentKey,status:'submitting',sendCount,receiptId:'',effects:0,replayed:false,errorCode:'',note:'',frozenBody:body});
+  try{
+    const cmp=await props.api.triggerMonthCloseReclose({
+      orgId:activeOrg.value,
+      intentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      predecessorRunId:predecessor,
+      body,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    mcDecisionComparison.value=cmp;
+    mcDecisionActiveRunId.value=cmp.activeRunId;
+    setDecisionAttempt('recloseC2',{
+      step:'recloseC2',
+      intentKey,
+      status:'committed',
+      sendCount,
+      receiptId:cmp.m2RunId,
+      effects:cmp.replayed?0:1,
+      replayed:cmp.replayed,
+      errorCode:'',
+      note:'M2 активна; заменённые записи M1 сторнированы 1-к-1.',
+      frozenBody:body,
+    });
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('recloseC2',intentKey,body,sendCount,e);
+  }
+}
+async function submitRecloseC2(explicitPredecessor?:string){
+  if(mcDecisionPerms.value.readOnlyClient){
+    setDecisionAttempt('recloseC2',{step:'recloseC2',intentKey:makeDecisionIntentKey('c2'),status:'read_only_client',sendCount:0,receiptId:'',effects:0,replayed:false,errorCode:'aifina.contract.incompatible_version',note:MC_READONLY_CLIENT_MESSAGE});
+    mcDecisionErrorCode.value='aifina.contract.incompatible_version';
+    mcDecisionErrorMessage.value=MC_READONLY_CLIENT_MESSAGE;
+    return;
+  }
+  if(!mcDecisionPerms.value.canRerunClose){
+    mcDecisionErrorCode.value='aifina.auth.permission_denied';
+    mcDecisionErrorMessage.value=MC_DECISION_FORBIDDEN_MESSAGE;
+    return;
+  }
+  const pred=explicitPredecessor??mcDecisionActiveRunId.value;
+  if(pred!==mcDecisionActiveRunId.value){
+    mcDecisionErrorCode.value='aifina.ledger.predecessor_mismatch';
+    mcDecisionErrorMessage.value=MC_PREDECESSOR_DRIFT_MESSAGE;
+    return;
+  }
+  const intentKey=makeDecisionIntentKey('c2');
+  const body=buildRecloseC2Body({
+    intentKey,
+    orgId:activeOrg.value,
+    bookCode:mcBookCode.value||'RSBU',
+    postingPeriod:mcPeriod.value||activePeriod.value,
+    expectedPredecessorRunId:pred,
+    partKey:mcDecisionPart.value?.externalPartKey??mcDecisionPartKey.value,
+    decisionId:mcDecisionReceipt.value?.decisionId??'',
+    ...(mcDecisionPosting.value?{postingGroupId:mcDecisionPosting.value.postingGroupId}:{}),
+  });
+  await runRecloseC2(intentKey,pred,body,0);
+}
+async function retryRecloseC2(){
+  const prev=mcDecisionAttempts.value.recloseC2;
+  if(!prev?.frozenBody)return;
+  const pred=typeof prev.frozenBody['expectedPredecessorRunId']==='string'?prev.frozenBody['expectedPredecessorRunId']:mcDecisionActiveRunId.value;
+  await runRecloseC2(prev.intentKey,pred,prev.frozenBody,prev.sendCount);
+}
+async function submitPeriodReopen(approverActorId:string){
+  const part=mcDecisionPart.value;
+  const currentState=part?.periodState??mcDecisionDecemberState.value;
+  const currentEpoch=part?.periodEpoch??1;
+  const guard=validateReopenGuard({
+    currentState,
+    currentEpoch,
+    expectedEpoch:currentEpoch,
+    requesterActorId:page.value?.actorId??'',
+    approverActorId,
+  });
+  if(!guard.ok){
+    mcDecisionErrorCode.value=guard.code;
+    mcDecisionErrorMessage.value=guard.message;
+    return;
+  }
+  if(!props.api.requestPeriodReopen){
+    mcDecisionErrorCode.value='aifina.ledger.route_not_mounted';
+    mcDecisionErrorMessage.value='HTTP-маршрут открытия периода ещё не подключён в aifina-api.';
+    return;
+  }
+  const intentKey=makeDecisionIntentKey('reopen');
+  const ep=mcDecisionEpoch;
+  try{
+    const res=await props.api.requestPeriodReopen({
+      orgId:activeOrg.value,
+      intentKey,
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+      bookCode:mcBookCode.value||'RSBU',
+      postingPeriod:mcPeriod.value||activePeriod.value,
+      currentState,
+      currentEpoch,
+      expectedEpoch:currentEpoch,
+      requesterActorId:page.value?.actorId??'',
+      approverActorId,
+      reason:mcDecisionReason.value||'Открытие периода двумя участниками',
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    mcDecisionDecemberState.value=res.periodState;
+    if(mcDecisionPart.value){
+      mcDecisionPart.value={...mcDecisionPart.value,periodState:res.periodState,periodEpoch:res.periodEpoch};
+    }
+    setDecisionAttempt('reopenPeriod',{step:'reopenPeriod',intentKey,status:'committed',sendCount:1,receiptId:res.approvalId,effects:res.replayed?0:1,replayed:res.replayed,errorCode:'',note:'Период возвращён в мягкое закрытие.'});
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    handleDecisionStepError('reopenPeriod',intentKey,{},1,e);
+  }
+}
+async function reconcileDecisionStep(step:McDecisionStepKind){
+  const cur=mcDecisionAttempts.value[step];
+  if(!cur?.intentKey||!props.api.lookupMonthCloseStepReceipt)return;
+  const ep=mcDecisionEpoch;
+  try{
+    const res=await props.api.lookupMonthCloseStepReceipt({
+      orgId:activeOrg.value,
+      intentKey:cur.intentKey,
+      commandKey:commandKeyForStep(step),
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
+    });
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    setDecisionAttempt(step,{
+      step,
+      intentKey:cur.intentKey,
+      status:res.status,
+      sendCount:cur.sendCount,
+      receiptId:res.receiptId,
+      effects:res.effects,
+      replayed:res.replayed,
+      errorCode:res.errorCode,
+      note:res.note,
+      ...(cur.frozenBody?{frozenBody:cur.frozenBody}:{}),
+    });
+    if(res.decision)mcDecisionReceipt.value=res.decision;
+    if(res.posting)mcDecisionPosting.value=res.posting;
+    if(res.comparison){
+      mcDecisionComparison.value=res.comparison;
+      mcDecisionActiveRunId.value=res.comparison.activeRunId;
+    }
+  }catch(e){
+    if(ep!==mcDecisionEpoch||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      revokeDecisionSourceAccess(e instanceof PersonaProblem?e.code:'aifina.auth.permission_denied');
+    }else{
+      mcDecisionErrorCode.value=e instanceof PersonaProblem?e.code:'';
+      mcDecisionErrorMessage.value=`Не удалось сверить квитанцию по ключу ${cur.intentKey}.`;
+    }
   }
 }
 function makeMonthCloseIntentKey():string {
@@ -3089,49 +4621,95 @@ function makeMonthCloseIntentKey():string {
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2,12)}`;
   return `mc-${mcBookCode.value.toLowerCase()}-${(mcPeriod.value||activePeriod.value).replace('-','')}-${rand}`.slice(0,96);
 }
-async function openMonthCloseConsent(requestedRunId?:string){
+async function openMonthCloseConsent(requestedRunId?:string,opts:{pushRoute?:boolean}={}){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
   mcTab.value='consent';
+  mcError.value='';
   writeMonthCloseRoute({
     section:'close',
     book:mcBookCode.value,
     period:mcPeriod.value||activePeriod.value,
     tab:'consent',
     ...(requestedRunId?{runId:requestedRunId}:{runId:''}),
-  },'push');
+  },opts.pushRoute===false?'replace':'push');
   if(props.api.loadMonthCloseConsentDraft){
     const seq=scopeSeq.value;
     const org=activeOrg.value;
+    const role=active.value?.role??'';
     try{
       const draft=await props.api.loadMonthCloseConsentDraft({
         orgId:org,
         bookCode:mcBookCode.value,
         postingPeriod:mcPeriod.value||activePeriod.value,
       });
-      if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+      if(seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
       mcConsentDraft.value=draft;
     }catch(e){
-      if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+      if(seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+      mcConsentDraft.value=null;
       mcError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить состав согласия.';
     }
   }
   await loadMonthCloseHistory(requestedRunId);
 }
 function addMonthCloseWarningAck(ack:McWarningAck){
-  if(!mcConsentDraft.value)return;
+  const draft=mcConsentDraft.value;
+  if(!draft||!mcRoleCaps.value.canAckWarning)return;
   mcConsentDraft.value={
-    ...mcConsentDraft.value,
-    warningAcks:[...mcConsentDraft.value.warningAcks,ack],
+    ...draft,
+    warningAcks:[
+      ...draft.warningAcks,
+      {
+        ...ack,
+        exceptionId:ack.exceptionId??ack.ruleCode,
+        snapshotDigest:ack.snapshotDigest??draft.expectedReconciliationDigest,
+        recordedAtMs:ack.recordedAtMs??Date.now(),
+      },
+    ],
   };
 }
 async function submitMonthClose(reuseKey?:string){
   if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||!monthCloseActive.value)return;
   const draft=mcConsentDraft.value;
   if(!draft)return;
+  const intentKey=reuseKey??makeMonthCloseIntentKey();
+  const org=activeOrg.value;
+  const liveSnap=mcSnapshot.value;
+  const activeRunId=mcRuns.value.find(r=>r.status==='SUCCEEDED')?.id??null;
+  const precheck=validateConsentBeforeSubmit(
+    draft,
+    {
+      policyVersion:liveSnap?.policyVersion??draft.expectedPolicyVersion,
+      reconciliationDigest:liveSnap?.reconciliationDigest??draft.expectedReconciliationDigest,
+      financialFingerprint:liveSnap?.financialFingerprint??draft.expectedFinancialFingerprint,
+      hasBlockingFinding:mcHasBlocking.value,
+      activeRunId,
+    },
+    mcRoleCaps.value,
+  );
+  if(!precheck.ok){
+    mcPendingAttempt.value={
+      intentKey,
+      orgId:org,
+      bookCode:draft.bookCode,
+      postingPeriod:draft.postingPeriod,
+      policyVersion:draft.expectedPolicyVersion,
+      reconciliationDigest:draft.expectedReconciliationDigest,
+      financialFingerprint:draft.expectedFinancialFingerprint,
+      budgetVersion:draft.budget.budgetVersion,
+      outcome:precheck.code==='aifina.contract.incompatible_version'
+        ?'read_only_client'
+        :precheck.code==='aifina.authz.permission_denied'
+          ?'forbidden'
+          :'rejected',
+      message:precheck.message,
+    };
+    return;
+  }
   if(!props.api.submitMonthCloseRun){
     mcPendingAttempt.value={
-      intentKey:reuseKey??makeMonthCloseIntentKey(),
-      orgId:activeOrg.value,
+      intentKey,
+      orgId:org,
       bookCode:draft.bookCode,
       postingPeriod:draft.postingPeriod,
       policyVersion:draft.expectedPolicyVersion,
@@ -3143,10 +4721,8 @@ async function submitMonthClose(reuseKey?:string){
     };
     return;
   }
-  const intentKey=reuseKey??makeMonthCloseIntentKey();
-  const payload=buildMonthCloseRunPayload(intentKey,draft);
+  const payload=buildMonthCloseRunPayload(intentKey,draft,page.value?.actorId);
   const seq=scopeSeq.value;
-  const org=activeOrg.value;
   mcPendingAttempt.value={
     intentKey,
     orgId:org,
@@ -3186,6 +4762,15 @@ async function submitMonthClose(reuseKey?:string){
   }catch(e){
     if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     const reqId=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(e instanceof PersonaProblem && (e.status===426 || e.code==='aifina.contract.incompatible_version')){
+      mcPendingAttempt.value={
+        ...mcPendingAttempt.value!,
+        outcome:'read_only_client',
+        message:MONTH_CLOSE_OLD_CLIENT_READONLY_MESSAGE,
+        ...(reqId?{supportRef:reqId}:{}),
+      };
+      return;
+    }
     if(e instanceof PersonaProblem && e.code==='aifina.ledger.close_intake_disabled'){
       mcPendingAttempt.value={
         ...mcPendingAttempt.value!,
@@ -3231,6 +4816,7 @@ async function checkMonthCloseReceipt(){
       orgId:org,
       intentKey:cur.intentKey,
       role:active.value?.role??'',
+      clientVersion:mcConsentDraft.value?.clientContractVersion??MONTH_CLOSE_CLIENT_VERSION,
     });
     if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
     if(res.found && res.status==='SUCCEEDED'){
@@ -3253,6 +4839,14 @@ async function checkMonthCloseReceipt(){
     }
   }catch(e){
     if(seq!==scopeSeq.value||org!==activeOrg.value||protectedViewLocked.value)return;
+    if(e instanceof PersonaProblem && (e.status===426 || e.code==='aifina.contract.incompatible_version')){
+      mcPendingAttempt.value={
+        ...cur,
+        outcome:'read_only_client',
+        message:MONTH_CLOSE_OLD_CLIENT_READONLY_MESSAGE,
+      };
+      return;
+    }
     if(isAuthFailure(e)){
       mcPendingAttempt.value={
         ...cur,
@@ -3480,6 +5074,10 @@ async function openMonthCloseFinding(item:McFindingItem,opts:{pushRoute?:boolean
         actionRoute:refV2?.actionRoute??'readonly.unconfirmed',
         objectKind:refV2?.origin.objectKind??'object',
         objectId:item.objectRef,
+        originConfirmed:item.originConfirmed,
+        sourceCode:item.ruleCode,
+        displayCode:item.displayCode,
+        ...(refV2?.origin.checkVersion?{checkVersion:refV2.origin.checkVersion}:{}),
         ...(opts.candidateId?{candidateId:opts.candidateId}:{}),
         ...(item.listPosition!==undefined?{position:item.listPosition}:{}),
       },
@@ -3684,6 +5282,11 @@ function clearExtensionPanelIfStale(){
   }
 }
 watch([plugins,toolbar,extra],()=>{clearExtensionPanelIfStale();});
+watch(currentDirectionScope,(next,prev)=>{
+  if(next!==prev){
+    resetGlobalPalette(true);
+  }
+});
 watch(domain,next=>{
   if(!next){
     activeExtensionBinding.value=null;
@@ -3758,7 +5361,7 @@ async function deliver(kind:string,target:string,id:string){
   }else if(kind!=='ui.highlight_control'||target!=='doc.primary.post')return false;
   return targets.deliver({id,target,kind:'focus',formSession:targets.session});
 }
-let bridge:Promise<SigningBridgePort>|undefined;
+
 function isAbort(e:unknown):boolean {
   return (e instanceof DOMException && e.name==='AbortError')
     || (e instanceof Error && e.name==='AbortError');
@@ -3831,58 +5434,112 @@ function closeHelp(restoreFocus=false){
   helpOpen.value=false;
   if(restoreFocus)void nextTick(()=>(errorHelpToggle.value??helpToggle.value)?.focus());
 }
-function applyResolvedReconcileToScope(
-  scopeKey:string,
-  act:LastActionState,
-  resolved:ReturnType<typeof resolveReconcileOutcome>,
-  isVisible:boolean,
-){
-  if(resolved.kind==='posted'){
-    setScopedLastAction(scopeKey,{
-      ...act,
-      status:'committed',
-      receiptRef:resolved.cmdReceiptId,
-      journalEntryId:resolved.journalEntryId,
-      note:resolved.note,
-    });
-    if(isVisible){
-      if(resolved.journalEntryId && active.value?.role==='chief_accountant'){
-        entry.value=resolved.journalEntryId;
-        reversed.value=false;
-      }
-      snapshotOffline.value=false;
-      if(!errorIsAuth.value){
-        error.value='';
-        errorSupportRef.value='';
-      }
-    }
-    return;
-  }
-  if(resolved.kind==='draft'){
-    setScopedLastAction(scopeKey,{
-      ...act,
-      status:'rejected',
-      note:resolved.note,
-    });
-    if(isVisible){
-      if(entry.value===act.journalEntryId)entry.value='';
-      snapshotOffline.value=false;
-      if(!errorIsAuth.value){
-        error.value='';
-        errorSupportRef.value='';
-      }
-    }
-    return;
-  }
-  if(resolved.kind==='org_mismatch'){
-    if(isVisible)rejectOrgMismatch();
-    return;
-  }
-  setScopedLastAction(scopeKey,{
-    ...act,
-    status:'uncertain',
-    note:resolved.reason,
+async function retryJournalReadLastAction(){
+  const act=lastAction.value;
+  if(!act || act.status!=='committed' || !props.api.readJournalGroup || mismatch.value)return;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const read=await props.api.readJournalGroup(act.docId,{
+    ...(org?{expectedOrgId:org}:{}),
+    ...(act.receiptRef?{expectedReceiptId:act.receiptRef}:{}),
   });
+  if(seq!==scopeSeq.value || org!==activeOrg.value || lastAction.value?.attemptKey!==act.attemptKey)return;
+  lastAction.value={
+    ...act,
+    status:'committed',
+    receiptRef:act.receiptRef,
+    journalEntryId:read.status==='found'?(read.journalEntryId??act.journalEntryId):act.journalEntryId,
+    journalReadStatus:read.status,
+    journalEntries:read.entries,
+    journalPostingGroupId:read.postingGroupId??act.journalPostingGroupId,
+    journalRequestId:read.requestId,
+    journalReason:read.reason,
+  };
+  if(read.status==='found' && read.journalEntryId){
+    entry.value=read.journalEntryId;
+    reversed.value=false;
+  }
+}
+const lastOsvDocument=shallowRef<{documentId:string;accountId:string;entryId:string;bookCode:string;side:OsvSide}|null>(null);
+function onTrialBalanceOpenDocument(documentId:string,context:{accountId:string;entryId:string;bookCode:string;side:OsvSide}){
+  lastOsvDocument.value={documentId,...context};
+  entry.value=context.entryId;
+  reversed.value=false;
+  lastAction.value={
+    goal:'Переход из ОСВ к документу',
+    status:'committed',
+    attemptKey:documentId,
+    docId:documentId,
+    revision:0,
+    idempotencyKey:'',
+    receiptRef:'',
+    journalEntryId:context.entryId,
+    supportRef:'',
+    note:`Открыт документ ${documentId} по счёту ${context.accountId} (${context.side==='debit'?'Дт':'Кт'}, книга ${context.bookCode}).`,
+  };
+}
+const resolvedReversalContext=computed<ReversalTargetContext>(()=>{
+  if(props.reversalContext)return props.reversalContext;
+  const act=lastAction.value;
+  if(act && act.journalEntryId===entry.value){
+    return {
+      sourceVersion:act.revision,
+      sourceCurrency:'RUB',
+      canReverse:!errorIsAuth.value && !mismatch.value,
+    };
+  }
+  return {
+    sourceCurrency:'RUB',
+    canReverse:!errorIsAuth.value && !mismatch.value,
+  };
+});
+async function checkReversalSourceState(entryId:string,expectedVersion?:string|number):Promise<ReversalSourceCheck>{
+  if(mismatch.value || errorIsAuth.value){
+    return {status:'forbidden',reason:'Контекст компании или полномочия не подтверждены.'};
+  }
+  if(props.checkReversalSourceState){
+    return props.checkReversalSourceState(entryId,expectedVersion);
+  }
+  const act=lastAction.value;
+  if(act && act.docId && act.journalEntryId===entryId && props.api.readJournalGroup){
+    const read=await props.api.readJournalGroup(act.docId,{
+      ...(activeOrg.value?{expectedOrgId:activeOrg.value}:{}),
+      ...(act.receiptRef?{expectedReceiptId:act.receiptRef}:{}),
+    });
+    if(read.status==='forbidden'){
+      return {status:'forbidden',...(read.requestId?{requestId:read.requestId}:{}),...(read.reason?{reason:read.reason}:{})};
+    }
+    if(read.status==='found' && read.journalEntryId && read.journalEntryId!==entryId){
+      return {status:'stale_version',currentVersion:read.journalEntryId};
+    }
+  }
+  return {status:'ok',...(expectedVersion!==undefined?{currentVersion:expectedVersion}:{})};
+}
+function onReversalRefreshSource(){
+  const dest=active.value;
+  if(dest){
+    void rereadCurrentScreenAfterAction(scopeSeq.value,activeOrg.value,dest.role,dest.screenKey);
+  }
+}
+function onReversalEscalate(reason:'authority_revoked'|'period_closed'|'version_conflict'){
+  const label=reason==='authority_revoked'
+    ?'Передано решение: отзыв полномочий'
+    :reason==='period_closed'
+      ?'Передано решение: закрытый период'
+      :'Передано решение: конфликт версий';
+  lastAction.value={
+    goal:'Эскалация исправления',
+    status:'rejected',
+    attemptKey:entry.value,
+    docId:lastAction.value?.docId??entry.value,
+    revision:lastAction.value?.revision??0,
+    idempotencyKey:'',
+    receiptRef:lastAction.value?.receiptRef??'',
+    journalEntryId:entry.value||null,
+    supportRef:'',
+    note:label,
+  };
+  closePanel(true);
 }
 async function reconcileLastAction(){
   const act=lastAction.value;
@@ -4136,6 +5793,29 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       }
     }
   }
+  if(active.value?.role==='hr_payroll'){
+    const hRoute=readHrOrdersRoute();
+    const allowed=active.value.navSections??[];
+    if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
+      resetHrOrdersState(false);
+      const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+      writeHrOrdersRoute({section:fallback,period:'',employeeId:'',contractId:'',orderId:''},'replace');
+    } else if(hRoute.section && allowed.includes(hRoute.section)){
+      section.value=hRoute.section;
+      if(hRoute.section==='hr_orders'){
+        if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
+        hrSelectedEmployeeId.value=hRoute.employeeId;
+        hrSelectedContractId.value=hRoute.contractId;
+        setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
+        void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
+      } else if(!hasPendingHrDraft()){
+        hrPanelMode.value='none';
+        hrSelectedOrder.value=null;
+      }
+    }
+  }
   if(active.value?.role==='owner'){
       const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
       if(scrollAndFocus(heading))return;
@@ -4150,12 +5830,11 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
 function focusActivePanelClose(){
   void nextTick(()=>(panel.value==='chat'?chatClose.value:panelClose.value)?.focus());
 }
-function open(panelName:Panel,preserveOwnerInspector=false){
+function open(panelName:Panel){
   if(panel.value===panelName){closePanel(true);return;}
   if(!panel.value && panelName){
     panelInitiator.value=capturePanelInitiator();
   }
-  if(!preserveOwnerInspector)ownerInspectorMode.value='';
   helpOpen.value=false;
   menuOpen.value=false;
   panel.value=panelName;
@@ -4167,11 +5846,10 @@ function open(panelName:Panel,preserveOwnerInspector=false){
     focusActivePanelClose();
   }
 }
-function openDayDetail(day:string,preserveOwnerInspector=false){
+function openDayDetail(day:string){
   if(!panel.value){
     panelInitiator.value=capturePanelInitiator(`[data-af-day="${CSS.escape(day)}"]`,`День · ${day}`);
   }
-  if(!preserveOwnerInspector)ownerInspectorMode.value='';
   activeDay.value=day;
   helpOpen.value=false;
   menuOpen.value=false;
@@ -4188,7 +5866,6 @@ function closePanel(restoreFocus=false){
   const wasOpen=panel.value!=='';
   const initiator=panelInitiator.value;
   panel.value='';
-  ownerInspectorMode.value='';
   if(wasOpen){
     panelInitiator.value=null;
     pushedDetailRoute=false;
@@ -4198,18 +5875,529 @@ function closePanel(restoreFocus=false){
 }
 function clearCashDayState(clearUrl=false){
   cashRequestSeq++;
+  cashBasisSeq++;
+  dayCompSeq++;
   cashSnapshot.value=null;
   cashExpectedSnapshotId.value='';
   cashExpectedPermissionsVersion.value='';
+  cashExpectedPolicyEpoch.value=null;
   cashAsOfDay.value='';
   cashHorizonDays.value=30;
   cashCurrency.value='';
   cashDayKind.value='';
   cashOriginSignalId.value='';
   cashPanelState.value={kind:'idle'};
+  cashBasisState.value=null;
+  dayCompState.value=null;
+  dayCompContext=null;
+  ownerBankGuideOpen.value=false;
+  ownerBankGuideTriggerEl=null;
+  clearOwnerTaxState(clearUrl);
   if(clearUrl){
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
   }
+}
+function clearOwnerTaxState(clearUrl=false){
+  taxRequestSeq++;
+  taxBasisSeq++;
+  taxBasisItemsAccum=[];
+  taxDeadlineState.value={kind:'idle'};
+  taxBasisState.value={kind:'idle'};
+  taxCalendarGuideOpen.value=false;
+  taxCalendarGuideTriggerEl=null;
+  taxDeadlineTriggerEl=null;
+  if(clearUrl){
+    writeTaxDeadlineRoute({deadlineId:'',basisId:''},'replace');
+  }
+}
+function openOwnerTaxCalendarGuide(ev?:Event){
+  taxCalendarGuideTriggerEl=ev?.currentTarget instanceof HTMLElement?ev.currentTarget:null;
+  if(panel.value==='inspector'){
+    closePanel(false);
+  }
+  taxCalendarGuideOpen.value=true;
+  void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-tax-calendar-guide]')?.focus());
+}
+function closeOwnerTaxCalendarGuide(){
+  taxCalendarGuideOpen.value=false;
+  const trigger=taxCalendarGuideTriggerEl;
+  taxCalendarGuideTriggerEl=null;
+  void nextTick(()=>{
+    if(trigger?.isConnected){
+      trigger.focus();
+      return;
+    }
+    shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-when-empty="check_calendar"],[data-af-tax-when-empty="check_calendar"]')?.focus();
+  });
+}
+function closeOwnerTaxBasis(){
+  taxBasisSeq++;
+  taxBasisItemsAccum=[];
+  taxBasisState.value={kind:'idle'};
+  writeTaxDeadlineRoute({basisId:''},'replace');
+  void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-heading],[data-af-owner-heading]')?.focus());
+}
+function backFromTaxDeadline(){
+  taxBasisSeq++;
+  const trigger=taxDeadlineTriggerEl;
+  taxDeadlineTriggerEl=null;
+  if(panel.value==='inspector'){
+    closePanel(false);
+  }
+  if(ownerFilter.value==='calendar'){
+    ownerFilter.value='';
+    writeOwnerRoute({section:'taxes',filter:'',row:ownerSelectedRow.value},'replace');
+  }
+  void nextTick(()=>{
+    if(trigger?.isConnected){
+      trigger.focus();
+      return;
+    }
+    shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-primary="open_deadline"],[data-af-owner-heading]')?.focus();
+  });
+}
+async function loadOwnerTaxDeadline(opts:{deadlineId?:string;syncUrl?:boolean;urlMode?:'push'|'replace'}={}){
+  if(!ownerAllowedKeys.value.includes('taxes')){
+    clearOwnerTaxState(false);
+    ownerNavNotice.value='Раздел «Налоги» недоступен для текущей роли.';
+    return;
+  }
+  const seq=++taxRequestSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const expectedPerms=readPermissionsVersion(page.value);
+  taxBasisSeq++;
+  taxBasisItemsAccum=[];
+  taxBasisState.value={kind:'idle'};
+  if(!props.api.loadTaxDeadline){
+    const fallback=extractTaxDeadlineFromBinding(page.value?.screen.bindings?.['tax_reserve'],org||null);
+    if(!fallback){
+      taxDeadlineState.value={
+        kind:'empty',
+        message:'Нет подтверждённых налоговых сроков. Проверьте настройку календаря с бухгалтером.',
+      };
+      return;
+    }
+    const coverage=evaluateTaxReserveCoverage(fallback.obligation,fallback.reserve,fallback.calendarConfirmed);
+    taxDeadlineState.value={kind:'ready',deadline:fallback,coverage,fromLegacyFallback:true};
+    if(opts.syncUrl){
+      writeTaxDeadlineRoute({deadlineId:fallback.id},opts.urlMode??'replace');
+    }
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-deadline-id]')?.focus());
+    return;
+  }
+  taxDeadlineState.value={kind:'loading'};
+  try{
+    const loaded=await props.api.loadTaxDeadline({
+      ...(org?{orgId:org}:{}),
+      ...(opts.deadlineId?{deadlineId:opts.deadlineId}:{}),
+      ...(expectedPerms?{permissionsVersion:expectedPerms}:{}),
+    },session.value?.signal);
+    if(seq!==taxRequestSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(!loaded){
+      taxDeadlineState.value={
+        kind:'empty',
+        message:'Ближайших налоговых сроков в выбранном периоде нет.',
+      };
+      return;
+    }
+    if(org && loaded.orgId && loaded.orgId!==org){
+      clearOwnerTaxState(false);
+      rejectOrgMismatch();
+      return;
+    }
+    const safeBasisId=loaded.basisId && !isChiefTaxCalculationKey(loaded.basisId)?loaded.basisId:null;
+    const sanitized={...loaded,basisId:safeBasisId,chiefCalcKey:null};
+    if(expectedPerms && sanitized.permissionsVersion && sanitized.permissionsVersion!==expectedPerms){
+      clearOwnerTaxState(false);
+      errorIsAuth.value=true;
+      error.value='Версия полномочий изменилась. Выполните повторный вход для просмотра налогового срока.';
+      return;
+    }
+    const coverage=evaluateTaxReserveCoverage(sanitized.obligation,sanitized.reserve,sanitized.calendarConfirmed);
+    taxDeadlineState.value={kind:'ready',deadline:sanitized,coverage,fromLegacyFallback:false};
+    if(opts.syncUrl){
+      writeTaxDeadlineRoute({deadlineId:sanitized.id},opts.urlMode??'replace');
+    }
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-deadline-id]')?.focus());
+  }catch(e){
+    if(seq!==taxRequestSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(isAbort(e))return;
+    const status=e instanceof PersonaProblem?e.status:0;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAuthFailure(e)){
+      clearOwnerTaxState(false);
+      errorIsAuth.value=true;
+      taxDeadlineState.value={
+        kind:'error',
+        message:'Доступ к налоговому сроку ограничен или полномочия отозваны. Выполните повторный вход.',
+        ...(supportRef?{supportRef}:{}),
+        retryable:false,
+      };
+      return;
+    }
+    taxDeadlineState.value={
+      kind:'error',
+      message:'Не удалось загрузить ближайший налоговый срок. Повторите запрос.',
+      ...(supportRef?{supportRef}:{}),
+      retryable:isNetworkFailure(e) || status>=500 || status===408 || status===429,
+    };
+  }
+}
+async function loadOwnerTaxBasis(loadMore=false){
+  const cur=taxDeadlineState.value;
+  if(cur.kind!=='ready' || !cur.deadline.basisId)return;
+  const deadlineId=cur.deadline.id;
+  const basisId=cur.deadline.basisId;
+  if(isChiefTaxCalculationKey(basisId)){
+    taxBasisState.value={
+      kind:'denied',
+      deadlineId,
+      basisId,
+      message:'Расчёт налогов главного бухгалтера недоступен через роль руководителя.',
+    };
+    return;
+  }
+  const prevReady=taxBasisState.value.kind==='ready' && taxBasisState.value.basisId===basisId
+    ? taxBasisState.value
+    : null;
+  if(loadMore && (!prevReady || !prevReady.hasMore))return;
+  const seq=++taxBasisSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const expectedPerms=readPermissionsVersion(page.value);
+  const cursor=loadMore?prevReady?.nextCursor??null:null;
+  const nextPageNum=loadMore?(prevReady?.page??1)+1:1;
+  if(!loadMore){
+    taxBasisItemsAccum=[];
+    taxBasisState.value={kind:'loading',deadlineId,basisId,loadedCount:0};
+    writeTaxDeadlineRoute({deadlineId,basisId},'replace');
+  } else if(prevReady){
+    taxBasisState.value={...prevReady,loadingMore:true};
+  }
+  if(!props.api.loadTaxDeadlineBasis){
+    taxBasisState.value={
+      kind:'denied',
+      deadlineId,
+      basisId,
+      message:'Источник основания недоступен в текущей конфигурации. Обратитесь к бухгалтеру.',
+      ...(expectedPerms?{lastConfirmedVersion:expectedPerms}:{}),
+    };
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-denied]')?.focus());
+    return;
+  }
+  try{
+    const res=await props.api.loadTaxDeadlineBasis({
+      ...(org?{orgId:org}:{}),
+      deadlineId,
+      basisId,
+      cursor,
+      page:nextPageNum,
+    },session.value?.signal);
+    if(seq!==taxBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(org && res.orgId && res.orgId!==org){
+      taxBasisItemsAccum=[];
+      taxBasisState.value={
+        kind:'denied',
+        deadlineId,
+        basisId,
+        message:'Основание относится к другой организации. Данные не показаны.',
+      };
+      void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-denied]')?.focus());
+      return;
+    }
+    if(res.deadlineId && res.deadlineId!==deadlineId){
+      taxBasisItemsAccum=[];
+      taxBasisState.value={
+        kind:'denied',
+        deadlineId,
+        basisId,
+        message:'Получено основание другого срока. Данные не показаны.',
+      };
+      return;
+    }
+    const merged=loadMore?[...taxBasisItemsAccum,...res.items]:[...res.items];
+    taxBasisItemsAccum=merged;
+    taxBasisState.value={
+      kind:'ready',
+      deadlineId,
+      basisId,
+      items:merged,
+      page:res.page,
+      pageCount:res.pageCount,
+      hasMore:res.hasMore,
+      nextCursor:res.nextCursor,
+      basisVersion:res.basisVersion,
+      loadingMore:false,
+    };
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-id]')?.focus());
+  }catch(e){
+    if(seq!==taxBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(isAbort(e))return;
+    const status=e instanceof PersonaProblem?e.status:0;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAuthFailure(e)){
+      taxBasisItemsAccum=[];
+      taxBasisState.value={
+        kind:'denied',
+        deadlineId,
+        basisId,
+        message:'Доступ к основанию обязательства ограничен. Показан разрешённый итог; для доступа обратитесь к главному бухгалтеру.',
+        ...(expectedPerms?{lastConfirmedVersion:expectedPerms}:{}),
+        ...(supportRef?{supportRef}:{}),
+      };
+      void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-denied]')?.focus());
+      return;
+    }
+    taxBasisState.value={
+      kind:'error',
+      deadlineId,
+      basisId,
+      message:'Не удалось загрузить основание обязательства.',
+      ...(supportRef?{supportRef}:{}),
+      retryable:isNetworkFailure(e) || status>=500 || status===408 || status===429,
+    };
+  }
+}
+async function openCashDayBasis(flow:ForecastTraceEntry){
+  const sourceId=flow.sourceId??'';
+  if(!sourceId)return;
+  const seq=++cashBasisSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const lastConfirmedVersion=cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  cashBasisState.value={kind:'loading',sourceId};
+  try{
+    const res=await props.api.screen('studio.chief_workbench','='+sourceId,session.value?.signal);
+    if(seq!==cashBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    const incoming=res.drafts??[];
+    if(org && ((res.orgId && res.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
+      cashBasisState.value=null;
+      rejectOrgMismatch();
+      return;
+    }
+    const found=incoming.find(d=>d.id===sourceId);
+    if(!found){
+      cashBasisState.value={
+        kind:'denied',
+        sourceId,
+        ...(lastConfirmedVersion?{lastConfirmedVersion}:{}),
+        message:'Основание недоступно или скрыто. Для доступа обратитесь к главному бухгалтеру или администратору доступа.',
+      };
+      void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-denied]')?.focus());
+      return;
+    }
+    const amountRaw=found.lines?.[0]?.amount;
+    let amount={minor:'0' as ReturnType<typeof parseMoneyDto>['minor'],currency:(cashCurrency.value||'RUB') as CurrencyCode};
+    try{
+      if(amountRaw)amount=parseMoneyDto(amountRaw);
+    }catch{
+      // Keep zero placeholder if line amount is not present.
+    }
+    cashBasisState.value={
+      kind:'allowed',
+      sourceId:found.id,
+      version:`r${found.revision}`,
+      title:`${found.docKind?`${found.docKind} `:''}${found.number||found.id}`,
+      amount,
+      note:'Режим только для чтения. Чтение не меняет статус документа и не отправляет платежи.',
+    };
+    void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-detail]')?.focus());
+  }catch(e){
+    if(seq!==cashBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAuthFailure(e)){
+      cashBasisState.value={
+        kind:'denied',
+        sourceId,
+        ...(lastConfirmedVersion?{lastConfirmedVersion}:{}),
+        message:'Доступ к первичному документу ограничен. Показан разрешённый итог; для доступа обратитесь к главному бухгалтеру или администратору доступа.',
+        ...(supportRef?{supportRef}:{}),
+      };
+    }else{
+      cashBasisState.value={
+        kind:'denied',
+        sourceId,
+        ...(lastConfirmedVersion?{lastConfirmedVersion}:{}),
+        message:'Не удалось открыть документ-основание. Реквизиты не раскрыты.',
+        ...(supportRef?{supportRef}:{}),
+      };
+    }
+    void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-basis-denied]')?.focus());
+  }
+}
+function requestCashDayAccess(sourceId:string){
+  props.onCashBasisAccessRequest?.(sourceId);
+  const prevSupport=cashBasisState.value?.kind==='denied'?cashBasisState.value.supportRef:undefined;
+  const lastConfirmedVersion=cashSnapshot.value?.id||cashExpectedSnapshotId.value;
+  cashBasisState.value={
+    kind:'denied',
+    sourceId,
+    ...(lastConfirmedVersion?{lastConfirmedVersion}:{}),
+    message:'Запрос доступа передаётся администратору доступа без смены роли и без раскрытия реквизитов. Ожидайте подтверждения.',
+    ...(prevSupport?{supportRef:prevSupport}:{}),
+  };
+}
+function closeCashDayBasis(){
+  cashBasisSeq++;
+  cashBasisState.value=null;
+  void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-cash-day-heading]')?.focus());
+}
+function openOwnerBankGuide(ev?:Event){
+  ownerBankGuideTriggerEl=ev?.currentTarget instanceof HTMLElement?ev.currentTarget:null;
+  ownerBankGuideOpen.value=true;
+  void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-owner-bank-guide]')?.focus());
+}
+function closeOwnerBankGuide(){
+  ownerBankGuideOpen.value=false;
+  const trigger=ownerBankGuideTriggerEl;
+  ownerBankGuideTriggerEl=null;
+  void nextTick(()=>{
+    if(trigger?.isConnected){
+      trigger.focus();
+      return;
+    }
+    contentEl.value?.querySelector<HTMLElement>('[data-af-owner-when-empty="connect_bank"]')?.focus();
+  });
+}
+async function loadOwnerDayComposition(opts:{
+  snapshotId:string;
+  asOfDay:string;
+  horizonDays:30|90;
+  currency:CurrencyCode;
+  day:string;
+  policyEpoch:number|null;
+  offset:number;
+  append:boolean;
+}){
+  if(!props.api.loadDayComposition)return;
+  const seq=++dayCompSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const signal=session.value?.signal;
+  const prevItems=opts.append && dayCompContext && dayCompContext.snapshotId===opts.snapshotId && dayCompContext.day===opts.day
+    ? dayCompContext.items
+    : [];
+  const prevTotal=opts.append && dayCompContext && dayCompContext.snapshotId===opts.snapshotId && dayCompContext.day===opts.day
+    ? dayCompContext.rowCount
+    : null;
+  dayCompState.value={kind:'loading',loadedCount:prevItems.length,rowCount:prevTotal};
+  try{
+    const limit=props.cashCompositionPageSize ?? 50;
+    const pageData:DayCompositionPage=await props.api.loadDayComposition({
+      asOfDay:opts.asOfDay,
+      horizonDays:opts.horizonDays,
+      currency:opts.currency,
+      day:opts.day,
+      snapshotId:opts.snapshotId,
+      ...(org?{expectedOrgId:org}:{}),
+      ...(opts.policyEpoch!==null?{expectedPolicyEpoch:opts.policyEpoch}:{}),
+      expectedPurpose:'cash_day_composition',
+      expectedScenario:'p50',
+      offset:opts.offset,
+      limit,
+    },signal);
+    if(signal?.aborted || seq!==dayCompSeq || scope!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return;
+    if(org && pageData.orgId && pageData.orgId!==org){
+      dayCompState.value=null;
+      dayCompContext=null;
+      rejectOrgMismatch();
+      return;
+    }
+    const expectedPerms=cashExpectedPermissionsVersion.value||(opts.policyEpoch!==null?`p${opts.policyEpoch}`:'');
+    if(expectedPerms && pageData.permissionsVersion && pageData.permissionsVersion!==expectedPerms){
+      dayCompContext=null;
+      dayCompState.value={
+        kind:'error',
+        message:`Версия прав изменилась (${expectedPerms} → ${pageData.permissionsVersion}). Требуется полное обновление.`,
+      };
+      return;
+    }
+    if(pageData.snapshotId!==opts.snapshotId){
+      dayCompContext=null;
+      dayCompState.value={
+        kind:'snapshot_changed',
+        expectedId:opts.snapshotId,
+        actualId:pageData.snapshotId,
+        message:`Версия снимка изменилась (${opts.snapshotId} → ${pageData.snapshotId}). Продолжение остановлено — обновите расчёт целиком.`,
+      };
+      return;
+    }
+    const merged=opts.append ? [...prevItems,...pageData.items] : [...pageData.items];
+    dayCompContext={
+      snapshotId:pageData.snapshotId,
+      asOfDay:pageData.asOfDay,
+      horizonDays:pageData.horizonDays,
+      currency:pageData.currency,
+      day:pageData.day,
+      policyEpoch:pageData.policyEpoch,
+      endOffset:pageData.endOffset,
+      items:merged,
+      rowCount:pageData.rowCount,
+    };
+    if(pageData.hasMore){
+      dayCompState.value={
+        kind:'partial',
+        loadedCount:merged.length,
+        rowCount:pageData.rowCount,
+        items:merged,
+        snapshotId:pageData.snapshotId,
+      };
+    }else{
+      dayCompState.value={
+        kind:'complete',
+        loadedCount:merged.length,
+        rowCount:pageData.rowCount,
+        items:merged,
+        snapshotId:pageData.snapshotId,
+      };
+    }
+  }catch(e){
+    if(signal?.aborted || seq!==dayCompSeq || scope!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??''))return;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(e instanceof PersonaProblem && e.status===409){
+      dayCompContext=null;
+      dayCompState.value={
+        kind:'snapshot_changed',
+        expectedId:opts.snapshotId,
+        actualId:'unknown',
+        message:e.message||'Версия снимка изменилась во время постраничного чтения. Обновите расчёт целиком.',
+      };
+      return;
+    }
+    if(isAuthFailure(e)){
+      dayCompContext=null;
+      dayCompState.value={
+        kind:'error',
+        message:e instanceof PersonaProblem?e.message:'Доступ к составу дня запрещён.',
+        ...(supportRef?{supportRef}:{}),
+      };
+      return;
+    }
+    dayCompState.value={
+      kind:'error',
+      message:e instanceof PersonaProblem?e.message:'Не удалось загрузить страницу состава дня.',
+      ...(supportRef?{supportRef}:{}),
+    };
+  }
+}
+function loadMoreCashDayComposition(){
+  const ctx=dayCompContext;
+  if(!ctx)return;
+  void loadOwnerDayComposition({
+    snapshotId:ctx.snapshotId,
+    asOfDay:ctx.asOfDay,
+    horizonDays:ctx.horizonDays,
+    currency:ctx.currency,
+    day:ctx.day,
+    policyEpoch:ctx.policyEpoch,
+    offset:ctx.endOffset,
+    append:true,
+  });
 }
 function clearLogisticsState(clearUrl=false){
   logisticsRequestSeq++;
@@ -4220,8 +6408,11 @@ function clearLogisticsState(clearUrl=false){
     writeLogisticsRoute({alertId:'',baseStart:'',baseEnd:'',currentStart:'',currentEnd:'',currency:''},'replace');
   }
 }
-function presentLogisticsAlert(alert:LogisticsVarianceAlert){
-  const comparison=evaluateLogisticsComparison(alert,activeOrg.value||undefined);
+function presentLogisticsAlert(
+  alert:LogisticsVarianceAlert,
+  expectedPeriod?:Pick<LogisticsVarianceQuery,'baseStart'|'baseEnd'|'currentStart'|'currentEnd'>,
+){
+  const comparison=evaluateLogisticsComparison(alert,activeOrg.value||undefined,expectedPeriod);
   logisticsAlert.value=alert;
   logisticsPanelState.value={kind:'ready',alert,comparison};
 }
@@ -4234,19 +6425,23 @@ function syncEmbeddedLogistics(result:Workspace|undefined){
   }
   try{
     const parsed=parseLogisticsAlert(raw);
-    if(activeOrg.value && parsed.orgId && parsed.orgId!==activeOrg.value){
+    if(activeOrg.value && (!parsed.orgId || parsed.orgId!==activeOrg.value)){
       logisticsAlert.value=null;
-      logisticsPanelState.value={kind:'error',message:'Сведения о логистике относятся к другой организации. Сравнение остановлено.',retryable:false};
+      logisticsPanelState.value={kind:'error',message:'Сведения о логистике не подтверждены для текущей организации. Сравнение остановлено.',retryable:false};
       return;
     }
     presentLogisticsAlert(parsed);
     logisticsQuery.value={
       alertId:parsed.id,
+      ...(parsed.orgId?{orgId:parsed.orgId}:{}),
+      ...(parsed.basisRef?{basisRef:parsed.basisRef}:{}),
       baseStart:parsed.basePeriod.startDay,
       baseEnd:parsed.basePeriod.endDay,
       currentStart:parsed.currentPeriod.startDay,
       currentEnd:parsed.currentPeriod.endDay,
       currency:parsed.currency,
+      basePeriod:parsed.basePeriod,
+      currentPeriod:parsed.currentPeriod,
     };
   }catch(e){
     logisticsAlert.value=null;
@@ -4281,27 +6476,29 @@ async function loadOwnerLogistics(opts:{
     },opts.urlMode??'replace');
   }
   if(!props.api.loadLogisticsBreakdown){
-    if(logisticsAlert.value){
-      const base=logisticsAlert.value;
-      const next:LogisticsVarianceAlert={
-        ...base,
-        basePeriod:{...base.basePeriod,startDay:opts.query.baseStart,endDay:opts.query.baseEnd},
-        currentPeriod:{...base.currentPeriod,startDay:opts.query.currentStart,endDay:opts.query.currentEnd},
-      };
-      presentLogisticsAlert(next);
-    }
+    // Never copy old amounts onto changed dates without reading the source.
+    logisticsPanelState.value={
+      kind:'error',
+      message:'Пересчёт выбранного периода недоступен: источник логистики не подключён.',
+      retryable:false,
+    };
     return;
   }
   logisticsPanelState.value={kind:'loading'};
   try{
     const loaded=await props.api.loadLogisticsBreakdown(opts.query,session.value?.signal);
     if(seq!==logisticsRequestSeq || scope!==scopeSeq.value || org!==activeOrg.value)return;
-    if(org && loaded.orgId && loaded.orgId!==org){
+    if(org && (!loaded.orgId || loaded.orgId!==org)){
       logisticsAlert.value=null;
-      logisticsPanelState.value={kind:'error',message:'Сведения о логистике относятся к другой организации. Сравнение остановлено.',retryable:false};
+      logisticsPanelState.value={kind:'error',message:'Сведения о логистике не подтверждены для текущей организации. Сравнение остановлено.',retryable:false};
       return;
     }
-    presentLogisticsAlert(loaded);
+    presentLogisticsAlert(loaded,{
+      baseStart:opts.query.baseStart,
+      baseEnd:opts.query.baseEnd,
+      currentStart:opts.query.currentStart,
+      currentEnd:opts.query.currentEnd,
+    });
   }catch(e){
     if(seq!==logisticsRequestSeq || scope!==scopeSeq.value || org!==activeOrg.value)return;
     if(isAbort(e))return;
@@ -4394,8 +6591,33 @@ function backFromLogistics(){
     scrollAndFocus(trigger??shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-heading]')??contentEl.value);
   });
 }
-function syncEmbeddedForecast(screen:Workspace['screen']|undefined){
-  if(!screen || screen.forecast===undefined || screen.forecast===null)return;
+function syncEmbeddedForecast(screen:Workspace['screen']|undefined,skipDefaultDay=false){
+  if(!screen)return;
+  if(screen.forecast===undefined || screen.forecast===null){
+    const details=extractOwnerSignalDetails(screen,'forecast_minimum');
+    if(!details)return;
+    if(details.state==='unavailable'){
+      cashSnapshot.value=null;
+      cashExpectedSnapshotId.value='';
+      cashPanelState.value={
+        kind:'unavailable',
+        expectedId:details.snapshotId??'',
+        message:'Запрошенная версия снимка недоступна. Обновите прогноз целиком.',
+      };
+      return;
+    }
+    if(!cashAsOfDay.value && details.asOfDay)cashAsOfDay.value=details.asOfDay;
+    if(!cashCurrency.value && details.currency)cashCurrency.value=details.currency;
+    if(details.horizonDays)cashHorizonDays.value=details.horizonDays;
+    if(!cashExpectedSnapshotId.value && details.snapshotId)cashExpectedSnapshotId.value=details.snapshotId;
+    if(!cashExpectedPermissionsVersion.value && details.permissionsVersion){
+      cashExpectedPermissionsVersion.value=details.permissionsVersion;
+    }
+    if(!skipDefaultDay && !activeDay.value){
+      activeDay.value=details.minimumTarget?.day??details.firstGapTarget?.day??details.minimum?.day??details.firstGap?.day??'';
+    }
+    return;
+  }
   try{
     const parsed=parseForecastSnapshot(screen.forecast);
     if(activeOrg.value && parsed.orgId && parsed.orgId!==activeOrg.value){
@@ -4411,7 +6633,10 @@ function syncEmbeddedForecast(screen:Workspace['screen']|undefined){
     if(!cashExpectedPermissionsVersion.value && parsed.permissionsVersion){
       cashExpectedPermissionsVersion.value=parsed.permissionsVersion;
     }
-    if(!activeDay.value){
+    if(cashExpectedPolicyEpoch.value===null && parsed.policyEpoch!==null){
+      cashExpectedPolicyEpoch.value=parsed.policyEpoch;
+    }
+    if(!skipDefaultDay && !activeDay.value){
       activeDay.value=resolveMinimumDay(parsed)??resolveFirstGapDay(parsed)??'';
     }
   }catch(e){
@@ -4431,6 +6656,7 @@ async function loadOwnerCashDay(opts:{
   currency?:string;
   permissionsVersion?:string;
   replaceSnapshot?:boolean;
+  preserveEmptyDay?:boolean;
   syncUrl?:boolean;
   urlMode?:'push'|'replace';
 }){
@@ -4445,8 +6671,9 @@ async function loadOwnerCashDay(opts:{
   const day=opts.day;
   const expectedSnapshotId=opts.replaceSnapshot?'':(opts.snapshotId??cashExpectedSnapshotId.value);
   const expectedPermissionsVersion=opts.replaceSnapshot?'':(opts.permissionsVersion??cashExpectedPermissionsVersion.value);
+  const expectedPolicyEpoch=opts.replaceSnapshot?null:cashExpectedPolicyEpoch.value;
   if(opts.dayKind!==undefined)cashDayKind.value=opts.dayKind;
-  if(day)activeDay.value=day;
+  activeDay.value=day;
   if(asOfDay)cashAsOfDay.value=asOfDay;
   if(currency)cashCurrency.value=currency;
   cashHorizonDays.value=horizonDays;
@@ -4467,10 +6694,20 @@ async function loadOwnerCashDay(opts:{
   const role=active.value?.role??'';
   const signal=session.value?.signal;
   if(props.api.loadForecastSnapshot && asOfDay && currency){
+    cashBasisSeq++;
+    cashBasisState.value=null;
+    dayCompSeq++;
+    dayCompState.value=null;
+    dayCompContext=null;
     cashPanelState.value={kind:'loading',day,snapshotId:expectedSnapshotId};
     try{
       const loaded=await props.api.loadForecastSnapshot(
-        {asOfDay,horizonDays,currency:currency as CurrencyCode},
+        {
+          asOfDay,
+          horizonDays,
+          currency:currency as CurrencyCode,
+          ...(expectedSnapshotId?{snapshotId:expectedSnapshotId}:{}),
+        },
         signal,
       );
       if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'')){
@@ -4483,6 +6720,7 @@ async function loadOwnerCashDay(opts:{
         asOfDay,
         horizonDays,
         ...(expectedPermissionsVersion?{permissionsVersion:expectedPermissionsVersion}:{}),
+        ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
         ...(day?{day}:{}),
       });
       if(verification.status==='ok'){
@@ -4493,11 +6731,14 @@ async function loadOwnerCashDay(opts:{
         if(opts.replaceSnapshot || !cashExpectedPermissionsVersion.value){
           cashExpectedPermissionsVersion.value=verification.snapshot.permissionsVersion??'';
         }
-        if(verification.day)activeDay.value=verification.day;
+        if(opts.replaceSnapshot || cashExpectedPolicyEpoch.value===null){
+          cashExpectedPolicyEpoch.value=verification.snapshot.policyEpoch;
+        }
+        if(!opts.preserveEmptyDay && verification.day)activeDay.value=verification.day;
         if(opts.syncUrl!==false){
           writeCashDayRoute({
             asOfDay:verification.snapshot.asOfDay,
-            day:verification.day||day,
+            day:opts.preserveEmptyDay?'':(verification.day||day),
             snapshotId:verification.snapshot.id,
             horizonDays:verification.snapshot.horizonDays,
             currency:verification.snapshot.currency,
@@ -4507,6 +6748,22 @@ async function loadOwnerCashDay(opts:{
         }
       }
       cashPanelState.value={kind:'verified',verification};
+      if(verification.status==='ok' && props.api.loadDayComposition && verification.day && verification.snapshot.id){
+        void loadOwnerDayComposition({
+          snapshotId:verification.snapshot.id,
+          asOfDay:verification.snapshot.asOfDay,
+          horizonDays:verification.snapshot.horizonDays,
+          currency:verification.snapshot.currency,
+          day:verification.day,
+          policyEpoch:verification.snapshot.policyEpoch,
+          offset:0,
+          append:false,
+        });
+      }else{
+        dayCompSeq++;
+        dayCompState.value=null;
+        dayCompContext=null;
+      }
     }catch(e){
       if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || role!==(active.value?.role??'')){
         return;
@@ -4566,6 +6823,7 @@ async function loadOwnerCashDay(opts:{
     ...(asOfDay?{asOfDay}:{}),
     horizonDays,
     ...(expectedPermissionsVersion?{permissionsVersion:expectedPermissionsVersion}:{}),
+    ...(expectedPolicyEpoch!==null?{policyEpoch:expectedPolicyEpoch}:{}),
     ...(day?{day}:{}),
   });
   cashPanelState.value={kind:'verified',verification};
@@ -4583,7 +6841,7 @@ function openOwnerDayDrilldown(target:CashDayDrilldownTarget,recordBack=true){
   cashCurrency.value=target.currency;
   cashDayKind.value=target.dayKind;
   activeDay.value=target.day;
-  goToOwnerSection('cash','forecast_minimum',recordBack,'forecast_minimum');
+  goToOwnerSection('cash','forecast_minimum',recordBack,'forecast_minimum',false);
   void loadOwnerCashDay({
     day:target.day,
     dayKind:target.dayKind,
@@ -4622,17 +6880,77 @@ function refreshOwnerCashDay(){
   });
 }
 function refreshAllOwnerCashDay(){
-  // Explicit full refresh: accepts the latest snapshot version cleanly and re-reads header + series + rows.
-  void loadOwnerCashDay({
-    day:activeDay.value,
-    dayKind:cashDayKind.value,
-    asOfDay:cashAsOfDay.value,
-    horizonDays:cashHorizonDays.value,
-    currency:cashCurrency.value,
-    replaceSnapshot:true,
-    syncUrl:true,
-    urlMode:'replace',
-  });
+  // Explicit full refresh: re-reads cockpit header/signals + period/freshness AND forecast composition atomically.
+  const dest=active.value;
+  if(!dest || dest.role!=='owner' || !ownerAllowedKeys.value.includes('cash')){
+    cashSnapshot.value=null;
+    cashPanelState.value={kind:'error',message:'Раздел «Деньги» недоступен для текущей роли.',retryable:false};
+    return;
+  }
+  const reqId=++cashRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const signal=session.value?.signal;
+  const targetDay=activeDay.value;
+  const targetKind=cashDayKind.value;
+  cashPanelState.value={kind:'loading',day:targetDay,snapshotId:''};
+  void (async()=>{
+    let nextAsOf=cashAsOfDay.value;
+    let nextHorizon:30|90=cashHorizonDays.value;
+    let nextCurrency=cashCurrency.value;
+    try{
+      const refreshedPage=await props.api.screen(dest.screenKey,undefined,signal);
+      if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || active.value?.role!=='owner'){
+        return;
+      }
+      if(org && refreshedPage.orgId && refreshedPage.orgId!==org){
+        rejectOrgMismatch();
+        return;
+      }
+      applyContextMeta(refreshedPage);
+      applyContextMeta(refreshedPage.screen);
+      page.value=refreshedPage;
+      const details=extractOwnerSignalDetails(refreshedPage.screen,'forecast_minimum');
+      if(details){
+        if(details.asOfDay)nextAsOf=details.asOfDay;
+        if(details.horizonDays)nextHorizon=details.horizonDays;
+        if(details.currency)nextCurrency=details.currency;
+      } else if(refreshedPage.screen.forecast!==undefined && refreshedPage.screen.forecast!==null){
+        const emb=parseForecastSnapshot(refreshedPage.screen.forecast);
+        if(emb.orgId && org && emb.orgId!==org){
+          rejectOrgMismatch();
+          return;
+        }
+        nextAsOf=emb.asOfDay;
+        nextHorizon=emb.horizonDays;
+        nextCurrency=emb.currency;
+        cashSnapshot.value=emb;
+      }
+    }catch(e){
+      if(signal?.aborted || reqId!==cashRequestSeq || seq!==scopeSeq.value || org!==activeOrg.value || active.value?.role!=='owner'){
+        return;
+      }
+      const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+      cashSnapshot.value=null;
+      cashPanelState.value={
+        kind:'error',
+        message:e instanceof PersonaProblem?e.message:'Не удалось обновить заголовок и состав дня.',
+        ...(supportRef?{supportRef}:{}),
+        retryable:!isAuthFailure(e) && isNetworkFailure(e),
+      };
+      return;
+    }
+    await loadOwnerCashDay({
+      day:targetDay,
+      dayKind:targetKind,
+      asOfDay:nextAsOf,
+      horizonDays:nextHorizon,
+      currency:nextCurrency,
+      replaceSnapshot:true,
+      syncUrl:true,
+      urlMode:'replace',
+    });
+  })();
 }
 function focusOriginSignal(){
   const signalId=cashOriginSignalId.value||'forecast_minimum';
@@ -4657,13 +6975,65 @@ function backToOriginSignal(){
     focusOriginSignal();
   }
 }
+function clearOwnerBasisState(){
+  ownerBasisSeq++;
+  ownerBasisDoc.value=null;
+  ownerBasisDenied.value='';
+  ownerBasisSupportRef.value='';
+  ownerBasisMissingNotice.value='';
+  ownerBasisOriginSignalId.value='';
+}
+async function openOwnerSignalBasis(signalId:string,basisDocId:string){
+  const seq=++ownerBasisSeq;
+  const org=activeOrg.value;
+  ownerBasisDoc.value=null;
+  ownerBasisDenied.value='';
+  ownerBasisSupportRef.value='';
+  ownerBasisMissingNotice.value='';
+  ownerBasisOriginSignalId.value=signalId;
+  try{
+    const res=await props.api.screen('studio.chief_workbench','='+basisDocId,session.value?.signal);
+    if(seq!==ownerBasisSeq || activeOrg.value!==org || active.value?.role!=='owner')return;
+    const incoming=res.drafts??[];
+    if(org && ((res.orgId && res.orgId!==org) || incoming.some(d=>d.orgId && d.orgId!==org))){
+      clearOwnerBasisState();
+      rejectOrgMismatch();
+      return;
+    }
+    const found=incoming.find(d=>d.id===basisDocId);
+    if(!found){
+      ownerBasisMissingNotice.value='Документ-основание не найден в доступной области.';
+      return;
+    }
+    ownerBasisDoc.value=found;
+    void nextTick(()=>contentEl.value?.querySelector<HTMLElement>('[data-af-basis-viewer]')?.focus());
+  }catch(e){
+    if(seq!==ownerBasisSeq || activeOrg.value!==org || active.value?.role!=='owner')return;
+    ownerBasisDoc.value=null;
+    const isAuth=e instanceof PersonaProblem && (e.status===401 || e.status===403 || e.code.startsWith('aifina.auth.'));
+    if(e instanceof PersonaProblem && e.requestId)ownerBasisSupportRef.value=e.requestId;
+    if(isAuth){
+      ownerBasisDenied.value='Недостаточно прав для просмотра документа-основания. Для открытия войдите под ролью с правом чтения первичных документов.';
+    } else {
+      ownerBasisMissingNotice.value='Не удалось загрузить документ-основание. Повторите попытку.';
+    }
+  }
+}
+function closeOwnerSignalBasis(){
+  const origin=ownerBasisOriginSignalId.value;
+  clearOwnerBasisState();
+  if(origin){
+    void nextTick(()=>contentEl.value?.querySelector<HTMLButtonElement>(`[data-af-signal-basis="${CSS.escape(origin)}"]`)?.focus());
+  }
+}
 function reset(clearOrgState=false) {
   chat.value?.seal();
   epoch.value++;
   clearCashDayState(clearOrgState);
   clearLogisticsState(clearOrgState);
+  clearOwnerBasisState();
   error.value=errorSupportRef.value=panel.value=section.value=domain.value=entry.value=routeNotice.value=ownerNavNotice.value='';
-  ownerInspectorMode.value='';
+  missingRequestedDoc.value=false;
   actionResult.value=null;
   pendingActionConfirm.value=null;
   errorIsAuth.value=snapshotOffline.value=false;
@@ -4689,7 +7059,18 @@ function reset(clearOrgState=false) {
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
+    resetHrOrdersState(true);
     resetMonthCloseState(true);
+    bankImport.reset(true);
+    paymentHandoff.reset(true);
+    holdingCtrl.setScope({...buildHoldingScope(''),canRead:false});
+    deferralCtrl.setScope({...buildDeferralScope(''),permissions:{...buildDeferralScope('').permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:false});
+    deferralPanelOpen.value=false;
+    planFactCtrl.setScope({...buildPlanFactScope(''),canRead:false,canPublish:false});
+    ocrMatchCtrl.switchScope({...buildOcrMatchScope(''),canRead:false,canDraft:false,canResolvePair:false,canPost:false});
+    ukepCtrl.switchScope({...buildUkepScope(''),canRead:false,canSign:false});
+    batchPostingCtrl.switchScope({...buildBatchPostingScope(''),canRead:false,canPost:false});
+    batchPostingOpen.value=false;
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -4705,9 +7086,7 @@ function reset(clearOrgState=false) {
     ownerFilter.value='';
     selectedOwnerRowBySection.value={};
     ownerRowMissingNotice.value='';
-    resetOwnerHistory();
-    pendingNavMeta=null;
-    contextGen++;
+    ownerBackStack.value=[];
     ownerSearchQuery.value='';
     clearRoleContextUrlParams(true);
   }
@@ -4720,6 +7099,10 @@ function rejectOrgMismatch(){
 function bookmarkDoc(id:string){
   lastDraft.value=id;
   bookmarkOrg.value=activeOrg.value;
+  if(id){
+    missingRequestedDoc.value=false;
+    routeNotice.value='';
+  }
   if(routeNotice.value)return;
   writeQueueRoute({docId:id});
 }
@@ -4750,7 +7133,7 @@ function focusRestoredReturnTarget(saved:SavedRoleReturnState){
     scrollAndFocus(contentEl.value);
   });
 }
-async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
+async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncHistory=true) {
   const sessionSignal=session.value?.signal;
   if(!sessionSignal || sessionSignal.aborted || !roles.includes(d.role as PersonaId))return;
   if(unsupportedRoutes.value.has(d.screenKey))return;
@@ -4778,7 +7161,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     return;
   }
   const prevRole=active.value?.role??'';
-  if(activate && prevRole && prevRole!==d.role){
+  if(prevRole && prevRole!==d.role){
     resetGlobalPalette(true);
   }
   if(activate && prevRole && prevRole!==d.role && !mismatch.value && !errorIsAuth.value){
@@ -4795,15 +7178,13 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
   const hadSnapshot=!protectedViewLocked.value && !resumeVerificationPending.value && !isCurrentAssignmentExpired()
     && Boolean(prevPage && prevActive && !mismatch.value && (!expectedOrg || prevPage.orgId===undefined || prevPage.orgId===expectedOrg));
   lastAttemptedRoute.value=d.screenKey;
-  const navMeta=pendingNavMeta && (!expectedOrg || pendingNavMeta.orgId===expectedOrg)?pendingNavMeta:null;
-  pendingNavMeta=null;
   if(hadSnapshot){
     error.value=errorSupportRef.value='';
     errorIsAuth.value=false;
   } else {
-    const keepNavPeriod=navMeta?navMeta.period:(!activate?activePeriod.value:'');
-    const keepNavFreshness=navMeta?navMeta.freshness:(!activate?activeFreshness.value:'');
-    const keepNavDay=navMeta?navMeta.selectedDay:(!activate?activeDay.value:'');
+    const keepNavPeriod=!activate?activePeriod.value:'';
+    const keepNavFreshness=!activate?activeFreshness.value:'';
+    const keepNavDay=!activate?activeDay.value:'';
     reset(false);
     if(keepNavPeriod)activePeriod.value=keepNavPeriod;
     if(keepNavFreshness)activeFreshness.value=keepNavFreshness;
@@ -4841,8 +7222,11 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
       return;
     }
+    let missingDocOnLoad=false;
     if(requestedDoc && (!result.drafts || !result.drafts.some(item=>item.id===requestedDoc))){
       routeNotice.value=`Документ ${requestedDoc} не найден в доступной очереди.`;
+      missingDocOnLoad=true;
+      lastDraft.value='';
       // Positional `after='=docId'` slices `d.id >= docId` and cannot confirm global queue emptiness.
       const baseResult=await props.api.screen(d.screenKey,'',signal);
       if(signal.aborted || seq!==scopeSeq.value || activeOrg.value!==expectedOrg)return;
@@ -4854,6 +7238,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
       }
       result=baseResult;
     }
+    missingRequestedDoc.value=missingDocOnLoad;
     if(hadSnapshot){
       chat.value?.seal();
       epoch.value++;
@@ -4879,11 +7264,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     resumeVerificationPending.value=false;
     armExpiryTimer(resultValidTo);
     const savedReturn=activate?savedReturnStateByScope.get(roleScopeKey(expectedOrg,d.role)):undefined;
-    if(navMeta && (!prevRole || prevRole===d.role)){
-      activePeriod.value=navMeta.period;
-      activeFreshness.value=navMeta.freshness;
-      activeDay.value=navMeta.selectedDay;
-    } else if(prevRole!==d.role){
+    if(activate && prevRole!==d.role){
       activePeriod.value='';
       activeDay.value='';
       activeFreshness.value='';
@@ -4893,19 +7274,17 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
     if(savedReturn?.period && !activePeriod.value){
       activePeriod.value=savedReturn.period;
     }
-    const detailRoute=readDetailRoute();
-    if((detailRoute.day || detailRoute.detail) && !isHistoryDetailStateCurrent()){
-      writeDetailRoute({day:'',detail:''},'replace');
-    } else if(!activeDay.value && detailRoute.day && isDayCompatibleWithPeriod(detailRoute.day,activePeriod.value)){
-      activeDay.value=detailRoute.day;
+    if(!activeDay.value){
+      const detailRoute=readDetailRoute();
+      if(detailRoute.day && isDayCompatibleWithPeriod(detailRoute.day,activePeriod.value)){
+        activeDay.value=detailRoute.day;
+      }
     }
     page.value=result;
-    if(d.role==='owner'){
-      pruneOwnerHistory(ownerAllowedKeys.value);
-    }
-    if(activate && choices.value.length>1){
+    if(syncHistory && activate && choices.value.length>1){
       writeRoleRoute({role:d.role},prevRole && prevRole!==d.role?'push':'replace');
     }
+    lastCommittedRoleUrl=currentLocationUrl();
     if(d.role==='org_admin'){
       const adminRoute=readOrgAdminRoute();
       const studioRoute=readOrgStudioRoute();
@@ -4946,7 +7325,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         ? wRoute.section
         : (allowed.includes('stock')?'stock':(allowed[0]??''));
       section.value=targetSection;
-      const routeDir=wRoute.directionId || readMetaString(d,['directionId','direction_id']) || readMetaString(result,['directionId','direction_id']) || 'dir_default';
+      const routeDir=wRoute.directionId || readMetaString(d,['directionId','direction_id']) || readMetaString(result,['directionId','direction_id']);
       if(routeDir!==wmsDirectionId.value){
         resetWarehouseStockState(false);
         wmsDirectionId.value=routeDir;
@@ -4965,6 +7344,32 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         resetWarehouseSellersState(false);
       }
     }
+    if(d.role==='hr_payroll'){
+      const hRoute=readHrOrdersRoute();
+      const allowed=d.navSections??[];
+      if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
+        resetHrOrdersState(false);
+        const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+        section.value=fallback;
+        routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+        writeHrOrdersRoute({section:fallback,period:'',employeeId:'',contractId:'',orderId:''},'replace');
+      } else {
+        const targetSection=hRoute.section && allowed.includes(hRoute.section)
+          ? hRoute.section
+          : (allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??''));
+        section.value=targetSection;
+        if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
+        hrSelectedEmployeeId.value=hRoute.employeeId;
+        hrSelectedContractId.value=hRoute.contractId;
+        if(targetSection==='hr_orders'){
+          setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
+          void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
+        } else if(!hasPendingHrDraft()){
+          hrPanelMode.value='none';
+          hrSelectedOrder.value=null;
+        }
+      }
+    }
     if(d.navSections?.includes('close')){
       const mcRoute=readMonthCloseRoute();
       if(mcRoute.section==='close'){
@@ -4975,8 +7380,10 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         mcSourceFilter.value=mcRoute.filter;
         mcSearchQuery.value=mcRoute.query;
         if(mcRoute.pos!==null)mcScrollPosition.value=mcRoute.pos;
-        if(mcRoute.tab==='consent'){
-          void openMonthCloseConsent(mcRoute.runId||undefined);
+        if(mcRoute.tab==='decision'){
+          void openMonthCloseDecision(mcRoute.runId||undefined,mcRoute.partKey||undefined,{pushRoute:false});
+        } else if(mcRoute.tab==='consent'){
+          void openMonthCloseConsent(mcRoute.runId||undefined,{pushRoute:false});
         } else {
           mcTab.value='readiness';
           void loadMonthCloseReadiness({
@@ -4986,9 +7393,79 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
         }
       }
     }
+    if(d.navSections?.some(s=>s==='statements'||s==='bank_statements')){
+      const bankRoute=readBankImportRoute();
+      if(bankRoute.section==='statements'||bankRoute.section==='bank_statements'){
+        section.value=bankRoute.section;
+        void bankImport.openSection(bankRoute.section,{route:bankRoute});
+      }
+    }
+    if(d.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
+      const handoffRoute=readPaymentOrderHandoffRoute();
+      if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
+        section.value=handoffRoute.section;
+        void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
+      }
+    }
+    if(d.navSections?.includes('consolidation')){
+      const hRoute=readHoldingRoute(typeof window==='undefined'?'':window.location.search);
+      if(hRoute.period||hRoute.direction||hRoute.snapshotId||hRoute.lineId||hRoute.pairId){
+        section.value='consolidation';
+        holdingCtrl.setScope(buildHoldingScope());
+        holdingCtrl.restoreFromRoute(hRoute);
+        void holdingCtrl.openComposition({
+          ...(hRoute.snapshotId?{snapshotId:hRoute.snapshotId}:{}),
+        });
+      }
+    }
+    if(d.navSections?.includes('bdds')){
+      const pRoute=readPlanFactRoute(typeof window==='undefined'?'':window.location.search);
+      planFactCtrl.setScope(buildPlanFactScope());
+      if(pRoute.period||pRoute.articleId||pRoute.revisionId||pRoute.attemptKey){
+        section.value='bdds';
+        if(pRoute.attemptKey){
+          void planFactCtrl.restoreFromRoute(pRoute);
+        }else{
+          void planFactCtrl.load(pRoute.period||undefined);
+        }
+      }
+    }
+    if(d.navSections?.includes('primary_docs')){
+      const oRoute=readOcrMatchRoute(typeof window==='undefined'?'':window.location.search);
+      ocrMatchCtrl.switchScope(buildOcrMatchScope());
+      if(oRoute.docId||oRoute.attemptKey){
+        section.value='primary_docs';
+        void ocrMatchCtrl.restoreFromRoute();
+      }
+    }
+    if(d.navSections?.includes('edo')){
+      const uRoute=readUkepSignRoute(typeof window==='undefined'?'':window.location.search);
+      ukepCtrl.switchScope(buildUkepScope());
+      if(uRoute.envelopeId||uRoute.attemptKey){
+        section.value='edo';
+        void ukepCtrl.restoreFromRoute();
+      }
+    }
+    if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
+      const bpRoute=readBatchPostingRoute(typeof window==='undefined'?'':window.location.search);
+      batchPostingCtrl.switchScope(buildBatchPostingScope());
+      if(bpRoute.intentKey){
+        section.value='approvals';
+        batchPostingOpen.value=true;
+        void batchPostingCtrl.restoreFromRoute();
+      }
+    }
+    const defRoute=readDeferralRoute(typeof window==='undefined'?'':window.location.search);
+    if(defRoute.deferralAttemptKey){
+      const next=buildDeferralScope();
+      lastDeferralScopeKey=`${next.orgId}|${next.roleId}|${next.permissions.policyEpoch}|${next.permissions.canViewDay}|${next.permissions.canRequestDeferral}|${next.permissions.canDecideDeferral}|${next.permissions.basisAccessible}`;
+      deferralCtrl.setScope(next);
+      deferralPanelOpen.value=true;
+      void deferralCtrl.restoreFromRoute(defRoute);
+    }
     if(d.role==='owner'){
       const cashRoute=readCashDayRoute();
-      if(cashRoute.period && !activePeriod.value)activePeriod.value=cashRoute.period;
+      if(cashRoute.period)activePeriod.value=cashRoute.period;
       if(cashRoute.asOfDay)cashAsOfDay.value=cashRoute.asOfDay;
       if(cashRoute.horizonDays)cashHorizonDays.value=cashRoute.horizonDays;
       if(cashRoute.currency)cashCurrency.value=cashRoute.currency;
@@ -5003,14 +7480,6 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
           ownerActiveKey.value=savedReturn.ownerSection;
           section.value=savedReturn.ownerSection;
           ownerFilter.value=savedReturn.ownerFilter;
-          if(savedReturn.ownerSection==='cash'){
-            if(savedReturn.cashAsOfDay)cashAsOfDay.value=savedReturn.cashAsOfDay;
-            if(savedReturn.cashHorizonDays)cashHorizonDays.value=savedReturn.cashHorizonDays;
-            if(savedReturn.cashCurrency)cashCurrency.value=savedReturn.cashCurrency;
-            if(savedReturn.cashSnapshotId)cashExpectedSnapshotId.value=savedReturn.cashSnapshotId;
-            if(savedReturn.cashDayKind)cashDayKind.value=savedReturn.cashDayKind;
-            if(savedReturn.cashPermissionsVersion)cashExpectedPermissionsVersion.value=savedReturn.cashPermissionsVersion;
-          }
           if(savedReturn.ownerRow)reconcileOwnerSelectedRow(savedReturn.ownerSection,savedReturn.ownerRow,false);
         } else {
           const fallback=ownerAllowedKeys.value[0]??'cockpit';
@@ -5020,29 +7489,58 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
           ownerNavNotice.value=`Раздел «${sectionLabel(savedReturn.ownerSection)}» больше недоступен для текущей роли. Показан разрешённый раздел.`;
         }
       }
-      syncEmbeddedForecast(result.screen);
+      syncEmbeddedForecast(result.screen,Boolean(savedReturn?.day));
+      let validatedReturnDay='';
+      let returnDayRejected=false;
+      if(savedReturn?.day){
+        const effectivePeriod=activePeriod.value;
+        const inSnapshot=cashSnapshot.value
+          ? cashSnapshot.value.dailySeries.some(p=>p.day===savedReturn.day)
+          : true;
+        const inPeriod=isDayCompatibleWithPeriod(savedReturn.day,effectivePeriod);
+        if(inSnapshot && inPeriod){
+          validatedReturnDay=savedReturn.day;
+          activeDay.value=savedReturn.day;
+        } else {
+          // Incompatible day in newly loaded period/snapshot: never auto-substitute or pass it downstream.
+          returnDayRejected=true;
+          activeDay.value='';
+          cashDayKind.value='';
+          cashAsOfDay.value=cashSnapshot.value?.asOfDay??'';
+          cashExpectedSnapshotId.value=cashSnapshot.value?.id??'';
+          cashExpectedPermissionsVersion.value=cashSnapshot.value?.permissionsVersion??'';
+          if(cashSnapshot.value){
+            cashCurrency.value=cashSnapshot.value.currency;
+            cashHorizonDays.value=cashSnapshot.value.horizonDays;
+          }
+          ownerNavNotice.value=`Сохранённый день ${savedReturn.day} не входит в текущий период ${effectivePeriod}. Выберите дату заново.`;
+          writeDetailRoute({day:''},'replace');
+          writeCashDayRoute({
+            asOfDay:cashSnapshot.value?.asOfDay??'',
+            day:'',
+            snapshotId:cashSnapshot.value?.id??'',
+            horizonDays:cashSnapshot.value?.horizonDays??cashHorizonDays.value,
+            currency:cashSnapshot.value?.currency??cashCurrency.value,
+            dayKind:'',
+            period:effectivePeriod,
+          },'replace');
+        }
+      }
+      if(savedReturn?.ownerSection==='cash' && ownerActiveKey.value==='cash' && !returnDayRejected){
+        if(!cashSnapshot.value){
+          if(savedReturn.cashAsOfDay)cashAsOfDay.value=savedReturn.cashAsOfDay;
+          if(savedReturn.cashHorizonDays)cashHorizonDays.value=savedReturn.cashHorizonDays;
+          if(savedReturn.cashCurrency)cashCurrency.value=savedReturn.cashCurrency;
+          if(savedReturn.cashSnapshotId)cashExpectedSnapshotId.value=savedReturn.cashSnapshotId;
+          if(savedReturn.cashPermissionsVersion)cashExpectedPermissionsVersion.value=savedReturn.cashPermissionsVersion;
+        }
+        if(savedReturn.cashDayKind)cashDayKind.value=savedReturn.cashDayKind;
+      }
       syncEmbeddedLogistics(result);
       if(!savedReturn){
         syncOwnerRouteFromUrl('replace');
       } else {
         writeOwnerRoute({section:ownerActiveKey.value,filter:ownerFilter.value,row:ownerSelectedRow.value},'replace');
-      }
-      if(savedReturn?.day){
-        const effectivePeriod=activePeriod.value;
-        if(cashSnapshot.value){
-          const hasDay=cashSnapshot.value.dailySeries.some(p=>p.day===savedReturn.day);
-          if(hasDay){
-            activeDay.value=savedReturn.day;
-          } else {
-            // Incompatible day in newly loaded snapshot: never auto-substitute another date.
-            activeDay.value='';
-          }
-        } else if(isDayCompatibleWithPeriod(savedReturn.day,effectivePeriod)){
-          activeDay.value=savedReturn.day;
-        } else {
-          activeDay.value='';
-          ownerNavNotice.value=`Сохранённый день ${savedReturn.day} не входит в текущий период ${effectivePeriod}. Выберите дату заново.`;
-        }
       }
       const logRoute=readLogisticsRoute();
       if(ownerActiveKey.value==='pnl' && (ownerFilter.value==='logistics' || logRoute.alertId || logRoute.baseStart)){
@@ -5069,13 +7567,31 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false) {
           },'replace');
         }
       }
-      if(ownerActiveKey.value==='cash' && (savedReturn?.day || cashRoute.day || cashRoute.snapshotId || cashRoute.asOfDay || cashSnapshot.value)){
-        const targetDay=savedReturn?.day||cashRoute.day||activeDay.value;
+      if(ownerActiveKey.value==='taxes'){
+        const taxRoute=readTaxDeadlineRoute();
+        if(ownerFilter.value==='calendar' || taxRoute.deadlineId){
+          void loadOwnerTaxDeadline({
+            ...(taxRoute.deadlineId?{deadlineId:taxRoute.deadlineId}:{}),
+            syncUrl:true,
+            urlMode:'replace',
+          });
+        }
+      }
+      const routeDayCompatible=Boolean(
+        cashRoute.day
+        && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
+        && (!cashSnapshot.value || (cashRoute.snapshotId && cashSnapshot.value.id!==cashRoute.snapshotId) || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day)),
+      );
+      if(ownerActiveKey.value==='cash' && (validatedReturnDay || routeDayCompatible || cashSnapshot.value || cashRoute.snapshotId || cashRoute.asOfDay)){
+        const targetDay=returnDayRejected
+          ? ''
+          : (validatedReturnDay || (routeDayCompatible?cashRoute.day:'') || activeDay.value);
         void loadOwnerCashDay({
           day:targetDay,
-          dayKind:savedReturn?.cashDayKind||cashRoute.dayKind||cashDayKind.value,
-          ...(cashExpectedSnapshotId.value?{snapshotId:cashExpectedSnapshotId.value}:(cashRoute.snapshotId?{snapshotId:cashRoute.snapshotId}:{})),
-          ...(cashAsOfDay.value?{asOfDay:cashAsOfDay.value}:(cashRoute.asOfDay?{asOfDay:cashRoute.asOfDay}:{})),
+          dayKind:returnDayRejected?'':(savedReturn?.cashDayKind||cashRoute.dayKind||cashDayKind.value),
+          preserveEmptyDay:returnDayRejected,
+          ...(cashExpectedSnapshotId.value?{snapshotId:cashExpectedSnapshotId.value}:(!returnDayRejected && cashRoute.snapshotId?{snapshotId:cashRoute.snapshotId}:{})),
+          ...(cashAsOfDay.value?{asOfDay:cashAsOfDay.value}:(!returnDayRejected && cashRoute.asOfDay?{asOfDay:cashRoute.asOfDay}:{})),
           ...(cashHorizonDays.value?{horizonDays:cashHorizonDays.value}:(cashRoute.horizonDays?{horizonDays:cashRoute.horizonDays}:{})),
           ...(cashCurrency.value?{currency:cashCurrency.value}:(cashRoute.currency?{currency:cashRoute.currency}:{})),
           syncUrl:true,
@@ -5228,12 +7744,6 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
       activeInstallationId.value=navInst;
     }
     applyContextMeta(nav);
-    pendingNavMeta={
-      orgId:activeOrg.value,
-      period:readMetaString(nav,['period','periodLabel']),
-      freshness:readMetaString(nav,['freshness','asOf','updatedAt','dataMode']),
-      selectedDay:readMetaString(nav,['selectedDay','asOfDay']),
-    };
     if(!bookmarkOrg.value && lastDraft.value && activeOrg.value)bookmarkOrg.value=activeOrg.value;
     choices.value=liveChoices;
     const requestedRole=readRoleRoute();
@@ -5247,8 +7757,10 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
         roleRevokedNotice.value=`Доступ к роли «${requestedRole}» отсутствует или отозван. Выберите разрешённое рабочее место.`;
         notifyScope('');
       } else {
+        initialRole=matched.role;
         notifyScope(matched.role);
         await select(matched,nav.active?.role!==matched.role);
+        lastCommittedRoleUrl=currentLocationUrl();
       }
     } else if(nav.active){
       const activeAllowed=choices.value.some(d=>d.role===nav.active!.role);
@@ -5259,8 +7771,13 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
         roleRevokedNotice.value=`Доступ к роли «${nav.active.title||nav.active.role}» отозван. Выберите разрешённое рабочее место.`;
         notifyScope('');
       } else {
+        initialRole=nav.active.role;
+        if(choices.value.length>1){
+          writeRoleRoute({role:nav.active.role},'replace');
+        }
         notifyScope(nav.active.role);
         await select(nav.active,false);
+        lastCommittedRoleUrl=currentLocationUrl();
       }
     } else {
       protectedViewLocked.value=false;
@@ -5284,15 +7801,7 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
         problem(e);
       } else {
         const wasHelp=!orgChanged && helpOpen.value && !isAuthFailure(e);
-        if(isAuthFailure(e)){
-          contextGen++;
-          pendingNavMeta=null;
-          resetOwnerHistory();
-          reset(false);
-          clearRoleContextUrlParams(true);
-        } else {
-          reset(false);
-        }
+        reset(false);
         if(wasHelp)helpOpen.value=true;
         problem(e);
       }
@@ -5393,9 +7902,9 @@ const workbenchApi=computed<PersonaTransport>(()=>{
       }
       try {
         const ack=seatGrant?await api.post(draft,seatGrant):await api.post(draft);
-        if(sameAttemptScope(c)){
-          if(isValidPostReceipt(draft,ack)){
-            setScopedLastAction(c.scopeKey,{
+        if(stillCurrent(c)){
+          if(!ack.foreignReceipt && isValidPostReceipt(draft,ack)){
+            lastAction.value={
               goal:'Проведение документа',
               status:'committed',
               attemptKey,
@@ -5404,10 +7913,19 @@ const workbenchApi=computed<PersonaTransport>(()=>{
               idempotencyKey:draft.idempotencyKey,
               receiptRef:ack.cmdReceiptId,
               journalEntryId:ack.journalEntryId??null,
+              journalReadStatus:ack.journalReadStatus,
+              journalEntries:ack.journalEntries,
+              journalPostingGroupId:ack.journalPostingGroupId,
+              journalRequestId:ack.journalRequestId,
+              journalReason:ack.journalReason,
               supportRef:'',
-              note:'Квитанция получена.',
-            });
-            if(isVisibleAttemptScope(c) && page.value===current && ack.journalEntryId && active.value?.role==='chief_accountant'){
+              note:ack.journalReadStatus==='unavailable'
+                ?'Квитанция получена. Журнал недоступен — повторите только чтение.'
+                :ack.journalReadStatus==='forbidden'
+                  ?'Квитанция получена. Нет доступа к чтению журнала.'
+                  :'Квитанция получена.',
+            };
+            if(page.value===current && ack.journalEntryId){
               entry.value=ack.journalEntryId;
               reversed.value=false;
             }
@@ -5487,6 +8005,29 @@ const workbenchApi=computed<PersonaTransport>(()=>{
         return result;
       },
     }:{}),
+    ...(api.readJournalGroup?{
+      readJournalGroup:async(docId,options)=>{
+        const c=capture();
+        const read=await api.readJournalGroup!(docId,options);
+        if(stillCurrent(c) && lastAction.value?.docId===docId && lastAction.value.status==='committed'){
+          const prev=lastAction.value;
+          lastAction.value={
+            ...prev,
+            journalEntryId:read.status==='found'?(read.journalEntryId??prev.journalEntryId):prev.journalEntryId,
+            journalReadStatus:read.status,
+            journalEntries:read.entries,
+            journalPostingGroupId:read.postingGroupId??prev.journalPostingGroupId,
+            journalRequestId:read.requestId,
+            journalReason:read.reason,
+          };
+          if(read.status==='found' && read.journalEntryId){
+            entry.value=read.journalEntryId;
+            reversed.value=false;
+          }
+        }
+        return read;
+      },
+    }:{}),
     ...(api.lookupJournal?{
       lookupJournal:async(docId,signal)=>{
         const c=capture();
@@ -5532,41 +8073,16 @@ function reconcileOwnerSelectedRow(key:OwnerRouteKey,requestedRow:string,focusRo
   setOwnerRowSelection(key,'');
   ownerRowMissingNotice.value=`Запись «${requestedRow}» больше не найдена в текущем списке${ownerFilter.value?` по фильтру «${ownerFilterLabel.value}»`:''}.`;
 }
-function stampInitialOwnerHistory(){
-  if(ownerHistory.value.length)return;
-  ownerHistory.value=[{section:ownerActiveKey.value,filter:ownerFilter.value,row:ownerSelectedRow.value}];
-  ownerHistoryIndex.value=0;
-  writeOwnerRoute(
-    {section:ownerActiveKey.value,filter:ownerFilter.value,row:ownerSelectedRow.value},
-    'replace',
-    {afOwnerIdx:0,afOwnerGen:contextGen,afContextGen:contextGen},
-  );
-}
 function selectOwnerRow(rowKey:string){
   const key=ownerActiveKey.value;
   setOwnerRowSelection(key,rowKey);
   ownerRowMissingNotice.value='';
-  if(ownerHistory.value.length){
-    const nextHist=ownerHistory.value.slice(0,ownerHistoryIndex.value+1);
-    nextHist.push({section:key,filter:ownerFilter.value,row:rowKey});
-    ownerHistory.value=nextHist;
-    ownerHistoryIndex.value=nextHist.length-1;
-  }
-  writeOwnerRoute(
-    {section:key,filter:ownerFilter.value,row:rowKey},
-    'push',
-    {afOwnerIdx:ownerHistoryIndex.value,afOwnerGen:contextGen,afContextGen:contextGen},
-  );
+  writeOwnerRoute({section:key,filter:ownerFilter.value,row:rowKey},'push');
 }
 function syncOwnerRouteFromUrl(mode:'push'|'replace'='replace'){
   const route=readOwnerRoute();
   const allowed=ownerAllowedKeys.value;
-  if(!allowed.length){
-    ownerFilter.value='';
-    ownerRowMissingNotice.value='';
-    ownerNavNotice.value='Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.';
-    return;
-  }
+  if(!allowed.length)return;
   if(route.section){
     const resolved=resolveOwnerRoute(route.section);
     if(resolved.ok && allowed.includes(resolved.routeKey)){
@@ -5593,23 +8109,23 @@ function syncOwnerRouteFromUrl(mode:'push'|'replace'='replace'){
   ownerFilter.value=route.filter;
   reconcileOwnerSelectedRow(landing,route.row,false);
 }
-function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,nextRow=''){
+function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,nextRow='',autoLoadCash=true){
   if(!ownerAllowedKeys.value.includes(nextKey)){
     ownerNavNotice.value=`Раздел «${sectionLabel(nextKey)}» недоступен для текущей роли.`;
     return;
   }
   domain.value='';
+  if(nextKey!=='cash')ownerBankGuideOpen.value=false;
+  if(nextKey!=='taxes')taxCalendarGuideOpen.value=false;
   if(panel.value)closePanel(false);
-  ownerInspectorMode.value='';
-  const rowForSection=nextRow || (selectedOwnerRowBySection.value[nextKey]??'');
-  const changed=ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter || ownerSelectedRow.value!==rowForSection;
-  if(recordBack && changed){
-    stampInitialOwnerHistory();
-    const nextHist=ownerHistory.value.slice(0,ownerHistoryIndex.value+1);
-    nextHist.push({section:nextKey,filter:nextFilter,row:rowForSection});
-    ownerHistory.value=nextHist;
-    ownerHistoryIndex.value=nextHist.length-1;
+  if(recordBack && (ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter)){
+    ownerBackStack.value=[...ownerBackStack.value,{
+      section:ownerActiveKey.value,
+      filter:ownerFilter.value,
+      row:ownerSelectedRow.value,
+    }];
   }
+  const rowForSection=nextRow || (selectedOwnerRowBySection.value[nextKey]??'');
   ownerActiveKey.value=nextKey;
   ownerFilter.value=nextFilter;
   section.value=nextKey;
@@ -5617,11 +8133,26 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,ne
   ownerRowMissingNotice.value='';
   if(nextRow)setOwnerRowSelection(nextKey,nextRow);
   if(!wide.value)menuOpen.value=false;
-  writeOwnerRoute(
-    {section:nextKey,filter:nextFilter,row:rowForSection},
-    recordBack && changed ? 'push' : 'replace',
-    {afOwnerIdx:ownerHistoryIndex.value,afOwnerGen:contextGen,afContextGen:contextGen},
-  );
+  writeOwnerRoute({section:nextKey,filter:nextFilter,row:rowForSection},'push');
+  if(autoLoadCash && nextKey==='cash' && cashPanelState.value.kind==='idle'){
+    const snap=cashSnapshot.value;
+    const targetDay=activeDay.value || (snap?(resolveFirstGapDay(snap)??resolveMinimumDay(snap)??''):'');
+    const asOfDay=cashAsOfDay.value || snap?.asOfDay || '';
+    const currency=cashCurrency.value || snap?.currency || '';
+    if((snap || (props.api.loadForecastSnapshot && asOfDay && currency)) && targetDay){
+      const dayKind:CashDayKind=snap && resolveFirstGapDay(snap)===targetDay?'first_gap':(snap && resolveMinimumDay(snap)===targetDay?'minimum':(cashDayKind.value||'day'));
+      void loadOwnerCashDay({
+        day:targetDay,
+        dayKind,
+        snapshotId:cashExpectedSnapshotId.value || snap?.id || '',
+        asOfDay,
+        horizonDays:cashHorizonDays.value || snap?.horizonDays || 30,
+        currency,
+        syncUrl:true,
+        urlMode:'replace',
+      });
+    }
+  }
   if(rowForSection){
     reconcileOwnerSelectedRow(nextKey,rowForSection,true);
   } else {
@@ -5632,39 +8163,20 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,ne
   }
 }
 function ownerGoBack(){
-  const allowed=ownerAllowedKeys.value;
-  if(ownerHistoryIndex.value<=0 || !ownerHistory.value.length)return;
+  const prev=ownerBackStack.value.at(-1);
+  if(!prev)return;
+  ownerBackStack.value=ownerBackStack.value.slice(0,-1);
   domain.value='';
   if(panel.value)closePanel(false);
-  ownerInspectorMode.value='';
-  let targetIdx=ownerHistoryIndex.value-1;
-  while(targetIdx>=0 && !allowed.includes(ownerHistory.value[targetIdx]!.section)){
-    targetIdx--;
-  }
-  if(targetIdx<0){
-    const blocked=ownerHistory.value[ownerHistoryIndex.value-1]!;
-    pruneOwnerHistory(allowed);
-    ownerNavNotice.value=`Раздел «${sectionLabel(blocked.section)}» недоступен для текущей роли.`;
+  if(!ownerAllowedKeys.value.includes(prev.section)){
+    ownerNavNotice.value=`Раздел «${sectionLabel(prev.section)}» недоступен для текущей роли.`;
     return;
   }
-  const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
-    ? (window.history.state as Record<string,unknown>)
-    : null;
-  if(st && typeof st.afOwnerIdx==='number' && st.afOwnerGen===contextGen && targetIdx===ownerHistoryIndex.value-1 && typeof window.history.back==='function'){
-    window.history.back();
-    return;
-  }
-  const prev=ownerHistory.value[targetIdx]!;
-  ownerHistoryIndex.value=targetIdx;
   ownerActiveKey.value=prev.section;
   ownerFilter.value=prev.filter;
   section.value=prev.section;
   ownerNavNotice.value='';
-  writeOwnerRoute(
-    {section:prev.section,filter:prev.filter,row:prev.row},
-    'replace',
-    {afOwnerIdx:targetIdx,afOwnerGen:contextGen,afContextGen:contextGen},
-  );
+  writeOwnerRoute({section:prev.section,filter:prev.filter,row:prev.row},'replace');
   if(prev.row){
     reconcileOwnerSelectedRow(prev.section,prev.row,true);
   } else {
@@ -5713,36 +8225,112 @@ function executeOwnerPrimary(){
       },true);
       return;
     }
+    const details=extractOwnerSignalDetails(page.value?.screen,'forecast_minimum');
+    const serverTarget=details?.firstGapTarget??details?.minimumTarget??null;
+    if(serverTarget){
+      openOwnerDayDrilldown({
+        signalId:'forecast_minimum',
+        day:serverTarget.day,
+        dayKind:serverTarget.isFirstGap?'first_gap':'minimum',
+        snapshotId:serverTarget.snapshotId,
+        asOfDay:serverTarget.asOfDay,
+        horizonDays:serverTarget.horizonDays,
+        currency:serverTarget.currency,
+        ...(serverTarget.permissionsVersion?{permissionsVersion:serverTarget.permissionsVersion}:{}),
+      },true);
+      return;
+    }
     goToOwnerSection('cash','forecast_minimum',true);
   } else if(item.routeKey==='cash'){
-    ownerInspectorMode.value='due';
-    if(activeDay.value && (cashSnapshot.value || props.api.loadForecastSnapshot)){
-      openDayDetail(activeDay.value,true);
-      void loadOwnerCashDay({
-        day:activeDay.value,
-        dayKind:cashDayKind.value,
-        snapshotId:cashExpectedSnapshotId.value,
-        asOfDay:cashAsOfDay.value,
-        horizonDays:cashHorizonDays.value,
-        currency:cashCurrency.value,
-        syncUrl:true,
-        urlMode:'replace',
-      });
+    if(activeDay.value){
+      openDayDetail(activeDay.value);
+      if(cashSnapshot.value || props.api.loadForecastSnapshot){
+        void loadOwnerCashDay({
+          day:activeDay.value,
+          dayKind:cashDayKind.value,
+          snapshotId:cashExpectedSnapshotId.value,
+          asOfDay:cashAsOfDay.value,
+          horizonDays:cashHorizonDays.value,
+          currency:cashCurrency.value,
+          syncUrl:true,
+          urlMode:'replace',
+        });
+      }
     } else {
-      open('inspector',true);
+      ownerFilter.value='due';
+      writeOwnerRoute({section:'cash',filter:'due'},'replace');
+      open('inspector');
     }
   } else if(item.routeKey==='taxes'){
-    ownerInspectorMode.value='deadline';
-    open('inspector',true);
+    taxDeadlineTriggerEl=shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-primary="open_deadline"]')??null;
+    ownerFilter.value='calendar';
+    writeOwnerRoute({section:'taxes',filter:'calendar',row:ownerSelectedRow.value},'replace');
+    open('inspector');
+    void loadOwnerTaxDeadline({syncUrl:true,urlMode:'replace'});
   } else if(item.routeKey==='pnl'){
-    ownerInspectorMode.value='explain';
-    open('inspector',true);
+    open('inspector');
   } else if(item.routeKey==='approvals'){
-    ownerInspectorMode.value='';
     open('review');
   }
 }
-function onPopState(){
+function reverifyRoleOnPopState(targetRole:string,switchRole:boolean){
+  const signal=session.value?.signal;
+  if(!signal || signal.aborted)return;
+  const verifySeq=++rolePopStateSeq;
+  const seq=switchRole?++scopeSeq.value:scopeSeq.value;
+  const org=activeOrg.value;
+  const prevRole=active.value?.role??'';
+  void (async()=>{
+    try{
+      const nav=await props.api.shell(signal);
+      if(signal.aborted || verifySeq!==rolePopStateSeq || activeOrg.value!==org)return;
+      if(switchRole && seq!==scopeSeq.value)return;
+      if(org && nav.orgId && nav.orgId!==org){
+        rejectOrgMismatch();
+        return;
+      }
+      updateServerClock(nav);
+      const navPerms=readPermissionsVersion(nav);
+      const navValidTo=readValidToSecs(nav);
+      lastNavPermissionsVersion=navPerms;
+      lastNavValidToSecs=navValidTo;
+      if(isExpiredAt(navValidTo,effectiveNowSecs())){
+        lockProtectedView('Срок действия назначения истёк. Прежние данные закрыты.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+        return;
+      }
+      if(!switchRole && navPerms && activePermissionsVersion.value && navPerms!==activePermissionsVersion.value){
+        lockProtectedView('Версия прав изменилась. Выполните повторную проверку допуска.',{isAuth:true,clearChoices:true,preserveReceipt:true});
+        return;
+      }
+      const permitted=nav.destinations.filter(d=>roles.includes(d.role as PersonaId) && !isExpiredAt(pickEarliestValidToSecs([readValidToSecs(d),navValidTo]),effectiveNowSecs()));
+      choices.value=permitted;
+      if(prevRole && !permitted.some(d=>d.role===prevRole)){
+        clearScopeArtifacts(org,prevRole);
+      }
+      const target=permitted.find(d=>d.role===targetRole);
+      if(!target){
+        await handleRoleRevocation(targetRole,prevRole,undefined,false);
+        return;
+      }
+      if(switchRole){
+        await select(target,true,false,false);
+      } else {
+        if(navPerms)activePermissionsVersion.value=navPerms;
+        armExpiryTimer(pickEarliestValidToSecs([readValidToSecs(target),navValidTo]));
+        lastCommittedRoleUrl=currentLocationUrl();
+      }
+    }catch(e){
+      if(signal.aborted || verifySeq!==rolePopStateSeq || activeOrg.value!==org)return;
+      if(switchRole && seq!==scopeSeq.value)return;
+      if(isAuthFailure(e)){
+        await handleRoleRevocation(targetRole,prevRole,e,true);
+      } else {
+        problem(e);
+      }
+    }
+  })();
+}
+function onPopState(event?:PopStateEvent){
   if(mismatch.value)return;
   if(protectedViewLocked.value||resumeVerificationPending.value||isCurrentAssignmentExpired()){
     resumeVerificationPending.value=true;
@@ -5751,36 +8339,35 @@ function onPopState(){
     return;
   }
   const routeRole=readRoleRoute();
-  if(routeRole && routeRole!==(active.value?.role??'')){
-    const signal=session.value?.signal;
-    const seq=++scopeSeq.value;
-    const org=activeOrg.value;
-    void (async()=>{
-      try{
-        const nav=await props.api.shell(signal);
-        if(signal?.aborted || seq!==scopeSeq.value || activeOrg.value!==org)return;
-        if(org && nav.orgId && nav.orgId!==org){
-          rejectOrgMismatch();
-          return;
-        }
-        const permitted=nav.destinations.filter(d=>roles.includes(d.role as PersonaId));
-        choices.value=permitted;
-        const target=permitted.find(d=>d.role===routeRole);
-        if(!target){
-          await handleRoleRevocation(routeRole,active.value?.role??'',undefined,false);
-          return;
-        }
-        await select(target,true);
-      }catch(e){
-        if(signal?.aborted || seq!==scopeSeq.value || activeOrg.value!==org)return;
-        if(isAuthFailure(e)){
-          await handleRoleRevocation(routeRole,active.value?.role??'',e,true);
-        } else {
-          problem(e);
-        }
-      }
-    })();
+  const targetRole=routeRole||(choices.value.length>1?initialRole:'');
+  if(targetRole && targetRole!==(active.value?.role??'')){
+    event?.stopImmediatePropagation?.();
+    const knownDest=choices.value.find(c=>c.role===targetRole);
+    if(knownDest && active.value && !mismatch.value && hasUnsavedRoleEdits()){
+      const rollbackUrl=lastCommittedRoleUrl||currentLocationUrl();
+      const reopenUnsaved=active.value.role==='chief_accountant' && Boolean(workbenchRef.value?.hasUnsaved?.());
+      const triggerEl=document.activeElement instanceof HTMLElement && shellRoot.value?.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+      pendingRoleSwitch.value={
+        destination:knownDest,
+        activate:true,
+        triggerEl,
+        rollbackUrl,
+        reopenUnsaved,
+        fromPopState:true,
+      };
+      void nextTick(()=>{
+        shellRoot.value?.querySelector<HTMLButtonElement>('[data-af-switch-stay]')?.focus();
+      });
+      return;
+    }
+    reverifyRoleOnPopState(targetRole,true);
     return;
+  }
+  if(routeRole && active.value && routeRole===active.value.role){
+    // Always re-verify access on history navigation even when role name is unchanged.
+    reverifyRoleOnPopState(routeRole,false);
   }
   if(!page.value)return;
   if(paletteReturnActive.value && !paletteOpen.value && !readQueueRoute().docId){
@@ -5839,7 +8426,7 @@ function onPopState(){
     section.value=targetSection;
     if(targetSection==='stock'){
       resetWarehouseSellersState(false);
-      const nextDir=wRoute.directionId || wmsDirectionId.value || 'dir_default';
+      const nextDir=wRoute.directionId || wmsDirectionId.value;
       if(nextDir!==wmsDirectionId.value){
         resetWarehouseStockState(false);
         wmsDirectionId.value=nextDir;
@@ -5856,6 +8443,29 @@ function onPopState(){
       resetWarehouseSellersState(false);
     }
   }
+  if(active.value?.role==='hr_payroll'){
+    const hRoute=readHrOrdersRoute();
+    const allowed=active.value.navSections??[];
+    if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
+      resetHrOrdersState(false);
+      const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+      writeHrOrdersRoute({section:fallback,period:'',employeeId:'',contractId:'',orderId:''},'replace');
+    } else {
+      const targetSection=hRoute.section && allowed.includes(hRoute.section)
+        ? hRoute.section
+        : (allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??''));
+      section.value=targetSection;
+      if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
+      hrSelectedEmployeeId.value=hRoute.employeeId;
+      hrSelectedContractId.value=hRoute.contractId;
+      if(targetSection==='hr_orders'){
+        setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
+        void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
+      }
+    }
+  }
   if(active.value?.navSections?.includes('close')){
     const mcRoute=readMonthCloseRoute();
     if(mcRoute.section==='close'){
@@ -5865,87 +8475,119 @@ function onPopState(){
       else if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
       mcSourceFilter.value=mcRoute.filter;
       mcSearchQuery.value=mcRoute.query;
-      if(mcRoute.findingKey){
-        if(mcSnapshot.value){
-          const all=[...mcSnapshot.value.findings,...mcSnapshot.value.unmappedLedgerBlockers];
-          const found=all.find(f=>findingRowKey(f)===mcRoute.findingKey);
-          if(found)void openMonthCloseFinding(found,{pushRoute:false});
-          else{
-            mcDrilldownStatus.value='missing';
-            mcDrilldown.value=null;
-            mcDrilldownError.value=MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+      if(mcRoute.tab==='decision'){
+        void openMonthCloseDecision(mcRoute.runId||undefined,mcRoute.partKey||undefined,{pushRoute:false});
+      } else if(mcRoute.tab==='consent'){
+        void openMonthCloseConsent(mcRoute.runId||undefined,{pushRoute:false});
+      } else {
+        mcTab.value='readiness';
+        if(mcRoute.findingKey){
+          if(mcSnapshot.value){
+            const all=[...mcSnapshot.value.findings,...mcSnapshot.value.unmappedLedgerBlockers];
+            const found=all.find(f=>findingRowKey(f)===mcRoute.findingKey);
+            if(found)void openMonthCloseFinding(found,{pushRoute:false});
+            else{
+              mcDrilldownStatus.value='missing';
+              mcDrilldown.value=null;
+              mcDrilldownError.value=MONTH_CLOSE_MISSING_CANDIDATE_MESSAGE;
+            }
+          } else {
+            void loadMonthCloseReadiness({requestedFindingKey:mcRoute.findingKey,preserveFilters:true});
           }
         } else {
-          void loadMonthCloseReadiness({requestedFindingKey:mcRoute.findingKey,preserveFilters:true});
+          closeMonthCloseDrilldown();
+          if(!mcSnapshot.value)void loadMonthCloseReadiness({preserveFilters:true});
         }
-      } else {
-        closeMonthCloseDrilldown();
-        if(!mcSnapshot.value)void loadMonthCloseReadiness({preserveFilters:true});
       }
     } else if(section.value==='close'){
       resetMonthCloseState(false);
     }
   }
-  if(active.value?.role==='owner'){
-    const allowed=ownerAllowedKeys.value;
-    const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
-      ? (window.history.state as Record<string,unknown>)
-      : null;
-    if(st && typeof st.afOwnerIdx==='number' && st.afOwnerGen===contextGen && ownerHistory.value.length){
-      ownerHistoryIndex.value=Math.max(0,Math.min(st.afOwnerIdx,ownerHistory.value.length-1));
+  if(active.value?.navSections?.some(s=>s==='statements'||s==='bank_statements')){
+    const bankRoute=readBankImportRoute();
+    if(bankRoute.section==='statements'||bankRoute.section==='bank_statements'){
+      section.value=bankRoute.section;
+      void bankImport.openSection(bankRoute.section,{route:bankRoute});
+    } else if(section.value==='statements'||section.value==='bank_statements'){
+      bankImport.reset(false);
     }
-    if(!allowed.length){
+  }
+  if(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
+    const handoffRoute=readPaymentOrderHandoffRoute();
+    if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
+      section.value=handoffRoute.section;
+      void paymentHandoff.openSection(handoffRoute.section,{route:handoffRoute});
+    } else if(section.value==='treasury'||section.value==='payment_drafts'){
+      paymentHandoff.reset(false);
+    }
+  }
+  if(active.value?.navSections?.includes('consolidation')){
+    const hRoute=readHoldingRoute(typeof window==='undefined'?'':window.location.search);
+    if(hRoute.period||hRoute.direction||hRoute.snapshotId||hRoute.lineId||hRoute.pairId){
+      section.value='consolidation';
+      holdingCtrl.setScope(buildHoldingScope());
+      holdingCtrl.restoreFromRoute(hRoute);
+      void holdingCtrl.openComposition({
+        ...(hRoute.snapshotId?{snapshotId:hRoute.snapshotId}:{}),
+      });
+    } else if(section.value==='consolidation'){
+      holdingCtrl.setScope({...buildHoldingScope(),canRead:true});
+    }
+  }
+  if(active.value?.role==='owner'){
+    const prev=readOwnerRoute();
+    const resolved=prev.section?resolveOwnerRoute(prev.section):null;
+    if(resolved?.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
+      ownerActiveKey.value=resolved.routeKey;
+      ownerFilter.value=prev.filter||resolved.filter;
+      section.value=resolved.routeKey;
+      ownerNavNotice.value='';
+      reconcileOwnerSelectedRow(resolved.routeKey,prev.row,true);
+    } else if(prev.section){
+      // Revoked or unknown history target: close previous selection and refuse cleanly.
+      const fallback=ownerAllowedKeys.value.includes(ownerActiveKey.value)
+        ? ownerActiveKey.value
+        : (ownerAllowedKeys.value[0]??'cockpit');
       if(panel.value)closePanel(false);
+      setOwnerRowSelection(fallback,'');
+      ownerActiveKey.value=fallback;
+      section.value=fallback;
       ownerFilter.value='';
       ownerRowMissingNotice.value='';
-      ownerNavNotice.value='Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.';
-    } else {
-      const prev=readOwnerRoute();
-      const resolved=prev.section?resolveOwnerRoute(prev.section):null;
-      if(resolved?.ok && allowed.includes(resolved.routeKey)){
-        ownerActiveKey.value=resolved.routeKey;
-        ownerFilter.value=prev.filter||resolved.filter;
-        section.value=resolved.routeKey;
-        ownerNavNotice.value='';
-        reconcileOwnerSelectedRow(resolved.routeKey,prev.row,true);
-      } else if(prev.section){
-        // Revoked or unknown history target: close previous selection and refuse cleanly.
-        const fallback=allowed.includes(ownerActiveKey.value)
-          ? ownerActiveKey.value
-          : allowed[0]!;
-        if(panel.value)closePanel(false);
-        setOwnerRowSelection(fallback,'');
-        ownerActiveKey.value=fallback;
-        section.value=fallback;
-        ownerFilter.value='';
-        ownerRowMissingNotice.value='';
-        ownerNavNotice.value=`Раздел «${prev.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
-      } else {
-        ownerActiveKey.value=allowed[0]!;
-        ownerFilter.value=prev.filter;
-        section.value=ownerActiveKey.value;
-        ownerNavNotice.value='';
-        reconcileOwnerSelectedRow(ownerActiveKey.value,prev.row,true);
-      }
+      ownerNavNotice.value=`Раздел «${prev.section}» недоступен для текущей роли. Показан последний разрешённый раздел.`;
+    } else if(ownerAllowedKeys.value.length){
+      ownerActiveKey.value=ownerAllowedKeys.value[0]!;
+      ownerFilter.value=prev.filter;
+      section.value=ownerActiveKey.value;
+      ownerNavNotice.value='';
+      reconcileOwnerSelectedRow(ownerActiveKey.value,prev.row,true);
     }
   }
   const route=readDetailRoute();
   const cashRoute=readCashDayRoute();
-  const detailStateOk=isHistoryDetailStateCurrent();
-  if(!detailStateOk && (route.day || route.detail)){
-    if(panel.value){
-      panelInitiator.value=null;
-      pushedDetailRoute=false;
-      panel.value='';
-      ownerInspectorMode.value='';
-    }
-    writeDetailRoute({day:'',detail:''},'replace');
-    return;
+  if(active.value?.role==='owner' && ownerActiveKey.value==='cash' && cashRoute.period){
+    activePeriod.value=cashRoute.period;
   }
-  if(route.day)activeDay.value=route.day;
+  const sameSnapLoaded=Boolean(
+    cashSnapshot.value && (!cashRoute.snapshotId || cashSnapshot.value.id===cashRoute.snapshotId)
+    && (!cashRoute.asOfDay || cashSnapshot.value.asOfDay===cashRoute.asOfDay),
+  );
+  const nextRouteDay=route.day && isDayCompatibleWithPeriod(route.day,activePeriod.value)
+    && (!sameSnapLoaded || !cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===route.day))
+    ? route.day
+    : '';
+  if(nextRouteDay)activeDay.value=nextRouteDay;
   if(active.value?.role==='owner' && ownerActiveKey.value==='cash' && (cashRoute.day || cashRoute.snapshotId || cashRoute.asOfDay)){
+    const nextCashDay=cashRoute.day && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
+      && (!sameSnapLoaded || !cashSnapshot.value || cashSnapshot.value.dailySeries.some(p=>p.day===cashRoute.day))
+      ? cashRoute.day
+      : '';
+    if(cashRoute.snapshotId)cashExpectedSnapshotId.value=cashRoute.snapshotId;
+    if(cashRoute.asOfDay)cashAsOfDay.value=cashRoute.asOfDay;
+    if(cashRoute.horizonDays)cashHorizonDays.value=cashRoute.horizonDays;
+    if(cashRoute.currency)cashCurrency.value=cashRoute.currency;
     void loadOwnerCashDay({
-      day:cashRoute.day||activeDay.value,
+      day:nextCashDay||activeDay.value,
       dayKind:cashRoute.dayKind,
       ...(cashRoute.snapshotId?{snapshotId:cashRoute.snapshotId}:{}),
       ...(cashRoute.asOfDay?{asOfDay:cashRoute.asOfDay}:{}),
@@ -5955,6 +8597,14 @@ function onPopState(){
     });
   } else if(active.value?.role==='owner' && ownerActiveKey.value==='cockpit' && cashOriginSignalId.value){
     focusOriginSignal();
+  } else if(active.value?.role==='owner' && ownerActiveKey.value==='taxes'){
+    const taxRoute=readTaxDeadlineRoute();
+    if(ownerFilter.value==='calendar' || taxRoute.deadlineId){
+      void loadOwnerTaxDeadline({
+        ...(taxRoute.deadlineId?{deadlineId:taxRoute.deadlineId}:{}),
+        syncUrl:false,
+      });
+    }
   } else if(active.value?.role==='owner' && ownerActiveKey.value==='pnl' && ownerFilter.value==='logistics'){
     const logRoute=readLogisticsRoute();
     const q:LogisticsVarianceQuery|null=(logRoute.baseStart && logRoute.baseEnd && logRoute.currentStart && logRoute.currentEnd)
@@ -5976,7 +8626,6 @@ function onPopState(){
     panelInitiator.value=null;
     pushedDetailRoute=false;
     panel.value='';
-    ownerInspectorMode.value='';
     focusSelectedDay(initiator);
   } else if(route.detail && route.detail!==panel.value){
     if(!panel.value){
@@ -6080,6 +8729,29 @@ function navigate(name:string) {
     resetWarehouseStockState(false);
     resetWarehouseSellersState(false);
   }
+  if(active.value?.role==='hr_payroll'){
+    if(name==='hr_orders'){
+      if(!active.value.navSections?.includes('hr_orders')){
+        routeNotice.value=HR_ORDERS_ROUTE_REVOKED_MESSAGE;
+        return;
+      }
+      writeHrOrdersRoute({
+        section:'hr_orders',
+        period:hrOrdersPeriod.value,
+        ...(hrSelectedEmployeeId.value?{employeeId:hrSelectedEmployeeId.value}:{}),
+        ...(hrSelectedContractId.value?{contractId:hrSelectedContractId.value}:{}),
+        orderId:'',
+      },'push');
+      setHrFocusTarget('heading');
+      void loadHrOrders({preservePanel:hasPendingHrDraft()});
+      return;
+    }
+    writeHrOrdersRoute({section:name,orderId:''},'push');
+    if(!hasPendingHrDraft()){
+      hrPanelMode.value='none';
+      hrSelectedOrder.value=null;
+    }
+  }
   if(name==='close' && active.value?.navSections?.includes('close')){
     if(!mcPeriod.value && activePeriod.value)mcPeriod.value=activePeriod.value;
     writeMonthCloseRoute({
@@ -6096,6 +8768,64 @@ function navigate(name:string) {
   if(name!=='close' && mcStatus.value!=='idle'){
     resetMonthCloseState(false);
     writeMonthCloseRoute({section:'',findingKey:'',pos:null},'replace');
+  }
+  if((name==='statements'||name==='bank_statements') && active.value?.navSections?.includes(name)){
+    void bankImport.openSection(name,{pushRoute:true});
+    return;
+  }
+  if(name!=='statements' && name!=='bank_statements' && (bankImport.attempt.value||bankImport.receipt.value||bankImport.authDenied.value)){
+    bankImport.reset(false);
+    writeBankImportRoute({section:'',accountId:'',intentKey:'',view:''},'replace');
+  }
+  if((name==='treasury'||name==='payment_drafts') && active.value?.navSections?.includes(name)){
+    void paymentHandoff.openSection(name,{pushRoute:true});
+    return;
+  }
+  if(name!=='treasury' && name!=='payment_drafts' && (paymentHandoff.state.selectedOrder||paymentHandoff.state.authDenied)){
+    paymentHandoff.reset(false);
+    writePaymentOrderHandoffRoute({section:'',orderId:'',attemptKey:'',tab:'order'},'replace');
+  }
+  if(name==='consolidation' && active.value?.navSections?.includes('consolidation')){
+    holdingCtrl.setScope(buildHoldingScope());
+    if(activePeriod.value && !holdingCtrl.period.value)holdingCtrl.period.value=activePeriod.value;
+    writeBrowserHoldingRoute(holdingCtrl.snapshotRoute(),'push');
+    void nextTick(()=>{
+      const openBtn=document.querySelector<HTMLElement>('[data-af-holding-open]');
+      openBtn?.focus();
+    });
+    return;
+  }
+  if(name!=='consolidation' && holdingCtrl.viewState.value.kind!=='idle'){
+    writeBrowserHoldingRoute({period:'',direction:'',snapshotId:'',lineId:'',pairId:''},'replace');
+  }
+  if(name==='bdds' && active.value?.navSections?.includes('bdds')){
+    planFactCtrl.setScope(buildPlanFactScope());
+    writePlanFactRoute({period:planFactCtrl.activePeriod.value},'push');
+    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+    return;
+  }
+  if(name!=='bdds' && planFactCtrl.activeRevision.value){
+    writePlanFactRoute({period:'',articleId:'',revisionId:'',attemptKey:''},'replace');
+  }
+  if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
+    ocrMatchCtrl.switchScope(buildOcrMatchScope());
+    void ocrMatchCtrl.restoreFromRoute();
+    return;
+  }
+  if(name!=='primary_docs' && ocrMatchCtrl.draft.value){
+    writeOcrMatchRoute({docId:'',pairId:'',attemptKey:'',focusKey:''},'replace');
+  }
+  if(name==='edo' && active.value?.navSections?.includes('edo')){
+    ukepCtrl.switchScope(buildUkepScope());
+    void ukepCtrl.restoreFromRoute();
+    return;
+  }
+  if(name!=='edo' && ukepCtrl.context.value){
+    writeUkepSignRoute({envelopeId:'',attemptKey:'',focusKey:''},'replace');
+  }
+  if(name!=='approvals' && batchPostingOpen.value){
+    batchPostingOpen.value=false;
+    writeBatchPostingRoute({intentKey:'',groupId:'',focusKey:''},'replace');
   }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
@@ -6131,6 +8861,10 @@ function keys(e:KeyboardEvent) {
     const prev=shortcutBindings.get(e.code);
     if(prev && prev.moduleId===target.moduleId && prev.generation!==target.generation){
       extensionNotice.value='Версия модуля изменилась. Выберите новую команду вручную из меню или поиска.';
+      return;
+    }
+    if(prev && prev.moduleId!==target.moduleId){
+      extensionNotice.value='Команда на этом сочетании изменилась. Выберите нужную команду вручную из меню или поиска.';
       return;
     }
     shortcutBindings.set(e.code,{moduleId:target.moduleId,generation:target.generation,extensionUlid:target.extensionUlid});
@@ -6170,7 +8904,7 @@ function onSessionClosed(){
   lockProtectedView('Сессия завершена. Выполните вход заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
 }
 window.addEventListener('resize',onResize);
-window.addEventListener('popstate',onPopState);
+window.addEventListener('popstate',onPopState,true);
 window.addEventListener('keydown',keys);
 window.addEventListener('aifina:session-ready',ready);
 window.addEventListener('aifina:scope-changed',onScopeChanged);
@@ -6187,7 +8921,7 @@ onBeforeUnmount(()=>{
   selectController=null;
   targets.dispose();
   window.removeEventListener('resize',onResize);
-  window.removeEventListener('popstate',onPopState);
+  window.removeEventListener('popstate',onPopState,true);
   window.removeEventListener('keydown',keys);
   window.removeEventListener('aifina:session-ready',ready);
   window.removeEventListener('aifina:scope-changed',onScopeChanged);
@@ -6204,9 +8938,18 @@ async function sign(){
   if(!envelope || signing.value || !dialog.value?.open)return;
   signing.value=true;
   try {
-    const signer=props.signer ?? await (bridge??=mock_wave1(import.meta.env.VITE_SIGNING_PUBLIC_KEY));
-    const [cert]=await signer.listCertificates();
-    if(!cert || !dialog.value?.open || envelope!==intent.value)return;
+    const signer=props.signer;
+    if(!signer){
+      error.value='Средство подписи не подключено. Используйте раздел «Электронные документы → Подписать».';
+      dialog.value?.close();
+      return;
+    }
+    const certs=await signer.listCertificates();
+    const cert=certs.length===1?certs[0]:undefined;
+    if(!cert || !dialog.value?.open || envelope!==intent.value){
+      if(certs.length>1)error.value='Найдено несколько сертификатов: выберите сертификат явно в разделе «Электронные документы → Подписать».';
+      return;
+    }
     const signature=await signer.signIntent(envelope,cert.thumbprint);
     if(dialog.value?.open && envelope===intent.value){
       signed.value=true;
@@ -6436,7 +9179,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <button v-if="currentSaveAttempt?.status==='uncertain' || canReconcileLastAction" type="button"
           data-af-switch-reconcile :disabled="saveBeforeSwitchBusy || reconcilingLastAction"
           @click="reconcilePendingSwitchSave">Сверить квитанцию</button>
-        <button type="button" data-af-switch-keep-draft :disabled="saveBeforeSwitchBusy" @click="confirmPendingRoleSwitch('keep')">Сохранить черновик и перейти</button>
+        <button type="button" data-af-switch-keep-draft :disabled="saveBeforeSwitchBusy" @click="confirmPendingRoleSwitch('keep')">Оставить локальный черновик и перейти</button>
         <button type="button" data-af-switch-discard :disabled="saveBeforeSwitchBusy" @click="confirmPendingRoleSwitch('discard')">Отбросить правки и перейти</button>
       </div>
     </div>
@@ -6474,6 +9217,10 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       <article v-if="!error && canReconcileLastAction" data-af-pending-last-action>
         <span>{{lastActionSummary}}</span>
         <button type="button" data-af-persistent-reconcile :disabled="reconcilingLastAction" @click="reconcileLastAction">Сверить квитанцию</button>
+      </article>
+      <article v-if="!error && canRetryJournalReadLastAction" data-af-pending-journal-read>
+        <span>{{lastActionSummary}}</span>
+        <button type="button" data-af-retry-journal-read @click="retryJournalReadLastAction">Повторить чтение журнала</button>
       </article>
     </section>
     <section v-if="helpOpen" class="af-local-help" data-af-local-help role="region" aria-label="Локальная помощь">
@@ -6536,7 +9283,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       :support-ref="paletteSupportRef"
       :selected-key="paletteSelectedKey"
       :focus-target-key="paletteFocusTargetKey"
-      :on-query-change="q=>{paletteQuery=q;paletteAbort?.abort();paletteRequestSeq++;}"
+      :on-query-change="q=>{paletteQuery=q;paletteAbort?.abort();paletteRequestSeq++;paletteNextCursor=null;if(paletteStatus==='loading')paletteStatus='idle';}"
       :on-search="q=>void runGlobalSearch(q)"
       :on-load-more="()=>void runGlobalSearch(paletteQuery,paletteNextCursor??undefined)"
       :on-select="item=>void selectGlobalSearchItem(item)"
@@ -6582,7 +9329,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <AfFormRenderer v-if="extension" :key="extension.extensionUlid + ':' + extension.generation" :schema="extension.schema"
           :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
-        <div v-else-if="report" v-target="'studio.journal'"><TrialBalance/></div>
+        <div v-else-if="report" v-target="'studio.journal'"><TrialBalance @open-document="onTrialBalanceOpenDocument"/></div>
         <AfBudgetRequestReviewPanel
           v-else-if="page && budgetReviewActive"
           :controller="budgetReviewController"
@@ -6717,6 +9464,48 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-close-report="closeSellerReport"
           :on-open-help="()=>{helpOpen=true;}"
         />
+        <HrPayrollRunsEntryCard
+          v-else-if="page && active?.role==='hr_payroll' && section==='payroll_runs'"
+          :period="hrOrdersPeriod"
+          :can-open-hr-orders="Boolean(active?.navSections?.includes('hr_orders'))"
+          :on-open-hr-orders="openHrOrdersFromPayrollRuns"
+        />
+        <HrOrdersPanel
+          v-else-if="page && active?.role==='hr_payroll' && section==='hr_orders'"
+          :status="hrOrdersStatus"
+          :period="hrOrdersPeriod"
+          :selected-employee-id="hrSelectedEmployeeId"
+          :selected-contract-id="hrSelectedContractId"
+          :available-contracts="hrAvailableContracts"
+          :items="hrOrderItems"
+          :selected-order="hrSelectedOrder"
+          :panel-mode="hrPanelMode"
+          :draft="hrOrderDraft"
+          :can-read-employee="hrCanReadEmployee"
+          :can-manage-order="hrCanManageOrder"
+          :can-access-date="hrCanAccessDate"
+          :period-responsible="hrPeriodResponsible"
+          :complete="hrOrdersComplete"
+          :next-cursor="hrOrdersNextCursor"
+          :snapshot-label="hrOrdersSnapshotLabel"
+          :error="hrOrdersError"
+          :support-ref="hrOrdersSupportRef"
+          :notice="hrOrdersNotice"
+          :focus-target="hrFocusTarget"
+          :on-select-contract="selectHrContract"
+          :on-open-order="openHrOrderDetail"
+          :on-close-detail="closeHrOrderDetail"
+          :on-return-to-date-and-contract="returnToHrOrderDateAndContract"
+          :on-open-prepare="openHrOrderPrepare"
+          :on-select-employee-step="handleHrSelectEmployeeStep"
+          :on-update-draft="updateHrOrderDraft"
+          :on-submit-prepare="()=>void submitHrOrderPrepare()"
+          :on-reread-pending="()=>void rereadHrPendingOrder()"
+          :on-close-prepare="closeHrOrderPrepare"
+          :on-load-more="()=>hrOrdersNextCursor && void loadHrOrders({cursor:hrOrdersNextCursor,preservePanel:true})"
+          :on-reload="()=>void loadHrOrders({preservePanel:hasPendingHrDraft()})"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
         <MonthCloseReadinessPanel
           v-else-if="page && monthCloseActive && mcTab==='readiness'"
           :status="mcStatus"
@@ -6760,18 +9549,117 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :selected-run="mcSelectedRun"
           :history-status="mcHistoryStatus"
           :history-error="mcHistoryError"
+          :draft-error="mcError"
+          :active-actor-id="page.actorId??''"
           :has-blocking-finding="mcHasBlocking"
           :on-ack-warning="addMonthCloseWarningAck"
           :on-confirm-close="()=>void submitMonthClose()"
           :on-replay-same-key="()=>mcPendingAttempt && void submitMonthClose(mcPendingAttempt.intentKey)"
           :on-check-receipt="()=>void checkMonthCloseReceipt()"
           :on-load-history="()=>void loadMonthCloseHistory()"
-          :on-select-run="id=>void loadMonthCloseHistory(id)"
-          :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'replace');}"
+          :on-select-run="id=>{writeMonthCloseRoute({section:'close',book:mcBookCode,period:mcPeriod||activePeriod,tab:'consent',runId:id},'push');void loadMonthCloseHistory(id);}"
+          :on-open-decision="id=>void openMonthCloseDecision(id)"
+          :on-back-to-readiness="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:''},'push');}"
         />
-        <section v-else-if="page && active?.role==='owner' && !ownerAllowedKeys.length" class="owner-section" data-af-owner-no-sections role="alert">
-          <p>{{ownerNavNotice || 'Для текущей роли не назначено ни одного доступного раздела. Обратитесь к администратору.'}}</p>
-        </section>
+        <MonthCloseDecisionPanel
+          v-else-if="page && monthCloseActive && mcTab==='decision'"
+          :active-run-id="mcDecisionActiveRunId"
+          :december-state="mcDecisionDecemberState"
+          :part="mcDecisionPart"
+          :selected-option="mcDecisionOption"
+          :decision="mcDecisionReceipt"
+          :posting="mcDecisionPosting"
+          :comparison="mcDecisionComparison"
+          :attempts="mcDecisionAttempts"
+          :permissions="mcDecisionPerms"
+          :source-revoked="mcDecisionSourceRevoked"
+          :error-code="mcDecisionErrorCode"
+          :error-message="mcDecisionErrorMessage"
+          :reason="mcDecisionReason"
+          :on-update-reason="val=>{mcDecisionReason=val;}"
+          :on-select-option="opt=>{mcDecisionOption=opt;mcDecisionErrorCode='';mcDecisionErrorMessage='';}"
+          :on-record-d1="()=>void submitDecisionD1()"
+          :on-retry-d1="()=>void retryDecisionD1()"
+          :on-post-by-d1="()=>void submitPostByD1()"
+          :on-retry-post="()=>void retryPostByD1()"
+          :on-recalculate-c2="()=>void submitRecloseC2()"
+          :on-retry-c2="()=>void retryRecloseC2()"
+          :on-reopen-period="approver=>void submitPeriodReopen(approver)"
+          :on-reconcile-step="step=>void reconcileDecisionStep(step)"
+          :on-back="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:'',partKey:''},'push');}"
+        />
+        <AfBankStatementImportPanel
+          v-else-if="page && bankStatementsActive"
+          :session="bankImport.session"
+          :accounts="bankImport.accounts.value"
+          :selected-account-id="bankImport.selectedAccountId.value"
+          :manual-account20="bankImport.manualAccount20.value"
+          :missing-account-notice="bankImport.missingAccountNotice.value"
+          :attempt="bankImport.attempt.value"
+          :receipt="bankImport.receipt.value"
+          :unprocessed="bankImport.unprocessed.value"
+          :error-message="bankImport.errorMessage.value"
+          :error-code="bankImport.errorCode.value"
+          :auth-denied="bankImport.authDenied.value"
+          :access-requested="bankImport.accessRequested.value"
+          :allow-new-submission="bankImport.allowNewSubmission.value"
+          :busy="bankImport.busy.value"
+          :on-select-account="bankImport.selectAccount"
+          :on-update-manual-account20="bankImport.setManualAccount20"
+          :on-file-picked="file=>void bankImport.stagePickedFile(file)"
+          :on-request-sync="()=>void bankImport.requestSync()"
+          :on-recover-by-intent="key=>void bankImport.recoverByIntent(key)"
+          :on-toggle-line="bankImport.toggleLine"
+          :on-accept-selected="()=>void bankImport.acceptSelected()"
+          :on-cancel-preview="bankImport.cancelPreview"
+          :on-open-unprocessed="()=>void bankImport.openUnprocessed()"
+          :on-back-to-accounts="bankImport.backToAccounts"
+          :on-request-access="bankImport.requestAccess"
+        />
+        <AfPaymentOrderHandoffPanel
+          v-else-if="page && paymentHandoffActive"
+          :state="paymentHandoff.state"
+          :is-assistant-actor="props.isAssistantActor===true"
+          :allow-draft-handoff="props.allowDraftHandoff!==false"
+          :can-push="paymentHandoff.canPushDraft()"
+          :can-cancel="paymentHandoff.canCancelHandoff()"
+          :narrow="!wide"
+          :on-select-order="id=>void paymentHandoff.selectOrder(id,true)"
+          :on-switch-tab="tab=>paymentHandoff.setTab(tab,true)"
+          :on-push-draft="(k,t)=>void paymentHandoff.pushDraft(k,t)"
+          :on-reconcile="()=>void paymentHandoff.reconcileStatus({status:'NO_RESULT',eventId:'manual-poll-'+Date.now(),observedAtMs:nowEpochMs()})"
+          :on-cancel-attempt="reason=>void paymentHandoff.cancelAttempt(reason)"
+          :on-draft-note-change="paymentHandoff.setDraftNote"
+          :on-narrow-back="paymentHandoff.clearSelectionForNarrowBack"
+          :on-request-access="paymentHandoff.requestAccess"
+          :on-retry-load="()=>void paymentHandoff.openSection(section||'payment_drafts')"
+        />
+        <AfHoldingConsolidationPanel
+          v-else-if="page && holdingConsolidationActive"
+          :controller="holdingCtrl"
+          :allowed-directions="holdingAllowedDirections"
+        />
+        <AfBudgetPlanFactPanel
+          v-else-if="page && budgetPlanFactActive"
+          :controller="planFactCtrl"
+          :scope="buildPlanFactScope()"
+          :show-publish-button="props.budgetPlanFactShowPublish!==false"
+          :on-publish-draft="props.budgetPlanFactPublishDraft"
+        />
+        <AfOcrMatchPanel
+          v-else-if="page && ocrMatchActive"
+          :controller="ocrMatchCtrl"
+          :on-open-manual-doc="path=>{section='primary_docs';emit('action','open_manual_doc',path);}"
+        />
+        <AfUkepSigningPanel
+          v-else-if="page && ukepActive"
+          :controller="ukepCtrl"
+          :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
+        />
+        <AfBatchPostingPanel
+          v-else-if="page && batchPostingActive"
+          :controller="batchPostingCtrl"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -6819,34 +9707,47 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               </button>
             </div>
             <AfOwnerCockpitView :screen="page.screen" :snapshot="cashSnapshot" :active-signal-id="cashOriginSignalId"
-              :on-open-day="openOwnerDayDrilldown"/>
+              :on-open-day="openOwnerDayDrilldown" :on-open-basis="openOwnerSignalBasis"/>
+            <div v-if="ownerBasisDenied" role="alert" data-af-basis-denied="1">
+              <p>{{ownerBasisDenied}}</p>
+              <p v-if="ownerBasisSupportRef" data-af-support-ref>Код обращения: {{ownerBasisSupportRef}}</p>
+              <button type="button" data-af-basis-close @click="closeOwnerSignalBasis">Вернуться к показателю</button>
+            </div>
+            <div v-else-if="ownerBasisMissingNotice" role="status" data-af-basis-missing="1">
+              <p>{{ownerBasisMissingNotice}}</p>
+              <button type="button" data-af-basis-close @click="closeOwnerSignalBasis">Вернуться к показателю</button>
+            </div>
+            <aside v-else-if="ownerBasisDoc" aria-label="Основание показателя" :data-af-basis-viewer="ownerBasisDoc.id" :data-af-basis-number="ownerBasisDoc.number" tabindex="-1">
+              <h3>Документ-основание: {{ownerBasisDoc.docKind ? `${ownerBasisDoc.docKind} ` : ''}}{{ownerBasisDoc.number}}</h3>
+              <p>Режим только для чтения. Дата: {{ownerBasisDoc.date}} · Редакция: r{{ownerBasisDoc.revision}}</p>
+              <button type="button" data-af-basis-close @click="closeOwnerSignalBasis">Закрыть основание</button>
+            </aside>
             <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </template>
           <div v-else-if="ownerActiveKey==='cash'" class="owner-cards" data-af-owner-view="cash">
-            <template v-if="ownerFilter==='calendar'">
-              <div v-if="ownerSliceUnavailable" role="alert" :data-af-owner-slice-unavailable="ownerSliceUnavailable.slice">
-                <p>{{ownerSliceUnavailable.message}}</p>
-                <p>{{ownerSliceUnavailable.whenEmpty}}</p>
-                <button v-if="ownerBackStack.length" type="button" data-af-owner-slice-back @click="ownerGoBack">Вернуться назад</button>
-                <button v-else type="button" data-af-owner-slice-reset @click="clearOwnerFilter">Сбросить фильтр</button>
-              </div>
-              <template v-else-if="cashSnapshot">
-                <p role="status" data-af-owner-calendar-note>
-                  Календарь платежей по подтверждённому снимку {{cashSnapshot.id}}.
-                </p>
-                <ul data-af-owner-calendar-days>
-                  <li v-for="pt in cashSnapshot.dailySeries" :key="pt.day">
-                    <button type="button" :data-af-cash-pick-date="pt.day" @click="switchOwnerCashDay(pt.day, resolveFirstGapDay(cashSnapshot)===pt.day?'first_gap':(resolveMinimumDay(cashSnapshot)===pt.day?'minimum':'day'))">
-                      {{pt.day}} · {{formatMoneyDto(pt.p50)}}
-                    </button>
-                  </li>
-                </ul>
-              </template>
-            </template>
+            <p v-if="ownerFilter==='calendar'" role="status" data-af-owner-calendar-note>
+              Календарь платежей на основе подтверждённых источников. Справочные дни резерва требуют проверки календаря.
+            </p>
             <AfCashDayPanel :state="cashPanelState" :period="activePeriod" :freshness="activeFreshness"
               :origin-label="OWNER_NAV_BY_KEY.cockpit.label" surface="main"
+              :reconciliation-basis="props.cashReconciliationBasis??null"
+              :basis-state="cashBasisState"
+              :show-breakdown="props.cashShowBreakdown!==false"
+              :composition-state="dayCompState"
+              :on-load-more-composition="loadMoreCashDayComposition"
+              :on-open-basis="openCashDayBasis"
+              :on-request-access="requestCashDayAccess"
+              :on-close-basis="closeCashDayBasis"
               :on-switch-day="switchOwnerCashDay" :on-refresh="refreshOwnerCashDay"
-              :on-refresh-all="refreshAllOwnerCashDay" :on-back-to-signal="backToOriginSignal"/>
+              :on-refresh-all="refreshAllOwnerCashDay" :on-back-to-signal="backToOriginSignal"
+              :on-request-deferral="requestCashDayDeferral"/>
+            <AfCalendarDeferralPanel
+              v-if="deferralVisible"
+              :controller="deferralCtrl"
+              :permissions="buildDeferralScope().permissions"
+              :show-request-action="props.deferralShowRequest!==false"
+              :on-close="closeDeferralPanel"
+            />
             <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
               <button type="button" :data-af-owner-row-select="sig.key" :aria-pressed="ownerSelectedRow===sig.key" @click="selectOwnerRow(sig.key)">
                 {{sig.label}}
@@ -6854,7 +9755,19 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
               <strong>{{sig.value || '—'}}</strong>
               <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
             </article>
-            <p v-if="!ownerSliceUnavailable && !ownerVisibleSignals.length && !(ownerFilter==='calendar' && cashSnapshot)" role="status">{{ownerItem.whenEmpty}}</p>
+            <div v-if="!ownerVisibleSignals.length" role="status" data-af-owner-empty="cash">
+              <button type="button" data-af-owner-when-empty="connect_bank" @click="openOwnerBankGuide($event)">
+                {{ownerItem.whenEmpty}}
+              </button>
+            </div>
+            <section v-if="ownerBankGuideOpen" role="region" aria-label="Подключение данных банка и выписки" data-af-owner-bank-guide tabindex="-1">
+              <h4>Выписки и подключение данных банка (только чтение)</h4>
+              <p>Для новой компании банковские выписки ещё не подключены. Самовольный импорт и списание не выполняются.</p>
+              <p>Чтобы просмотреть выписки без импорта или настроить обмен, передайте запрос казначею или администратору организации.</p>
+              <button type="button" data-af-owner-bank-guide-close @click="closeOwnerBankGuide">
+                Назад к разделу «Деньги»
+              </button>
+            </section>
           </div>
           <div v-else-if="ownerActiveKey==='taxes'" class="owner-cards" data-af-owner-view="taxes">
             <article v-for="sig in ownerSignals" :key="sig.key" :data-af-signal="sig.key">
@@ -6865,36 +9778,53 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
                 Справочные дни: {{sig.scheduledDays.join(' / ')}} (подтверждённый календарь компании не подключён).
               </p>
             </article>
-            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+            <AfTaxDeadlinePanel
+              v-if="taxDeadlineState.kind!=='idle' && panel!=='inspector'"
+              :state="taxDeadlineState"
+              :basis-state="taxBasisState"
+              surface="main"
+              :when-empty-label="ownerItem.whenEmpty"
+              :on-open-basis="()=>void loadOwnerTaxBasis(false)"
+              :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
+              :on-close-basis="closeOwnerTaxBasis"
+              :on-check-calendar="openOwnerTaxCalendarGuide"
+              :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
+              :on-back="backFromTaxDeadline"
+            />
+            <div v-if="!ownerSignals.length" role="status" data-af-owner-empty="taxes">
+              <button type="button" data-af-owner-when-empty="check_calendar" @click="openOwnerTaxCalendarGuide($event)">
+                {{ownerItem.whenEmpty}}
+              </button>
+            </div>
+            <section v-if="taxCalendarGuideOpen" role="region" aria-label="Проверка настройки налогового календаря" data-af-owner-tax-calendar-guide tabindex="-1">
+              <h4>Проверка настройки налогового календаря (только чтение)</h4>
+              <p>Календарь обязательств компании не подтверждён. Обещание покрытия налогового срока не выдаётся.</p>
+              <p>Передайте запрос главному бухгалтеру для подтверждения сроков ЕНС и источника расчёта. Самостоятельный расчёт и списание не выполняются.</p>
+              <button type="button" data-af-owner-tax-calendar-guide-close @click="closeOwnerTaxCalendarGuide">
+                Назад к разделу «Налоги»
+              </button>
+            </section>
           </div>
           <div v-else-if="ownerActiveKey==='pnl'" class="owner-cards" data-af-owner-view="pnl">
-            <div v-if="ownerSliceUnavailable" role="alert" :data-af-owner-slice-unavailable="ownerSliceUnavailable.slice">
-              <p>{{ownerSliceUnavailable.message}}</p>
-              <p>{{ownerSliceUnavailable.whenEmpty}}</p>
-              <button v-if="ownerBackStack.length" type="button" data-af-owner-slice-back @click="ownerGoBack">Вернуться назад</button>
-              <button v-else type="button" data-af-owner-slice-reset @click="clearOwnerFilter">Сбросить фильтр</button>
-            </div>
-            <template v-else>
-              <AfLogisticsVariancePanel
-                v-if="ownerFilter==='logistics' || logisticsPanelState.kind!=='idle'"
-                :state="logisticsPanelState"
-                :period="activePeriod"
-                :on-retry="retryLogistics"
-                :on-apply-periods="applyLogisticsPeriods"
-                :on-back="backFromLogistics"
-              />
-              <article v-for="sig in ownerVisibleSignals" :key="sig.key" :data-af-signal="sig.key">
-                <h3>{{sig.label}}</h3>
-                <strong>{{sig.value || '—'}}</strong>
-                <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
-              </article>
-              <p v-if="!ownerVisibleSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
-            </template>
+            <p v-if="ownerFilter==='sales' || ownerFilter==='balance'" role="status" data-af-owner-pnl-note>
+              Открыт срез «{{ownerFilterLabel}}». Детализация по статьям и балансу появится после подключения источника.
+            </p>
+            <AfLogisticsVariancePanel
+              v-if="ownerFilter==='logistics'"
+              :state="logisticsPanelState"
+              :period="activePeriod"
+              :on-retry="retryLogistics"
+              :on-apply-periods="applyLogisticsPeriods"
+              :on-back="backFromLogistics"
+            />
+            <article v-for="sig in ownerSignals" :key="sig.key" :data-af-signal="sig.key">
+              <h3>{{sig.label}}</h3>
+              <strong>{{sig.value || '—'}}</strong>
+              <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
+            </article>
+            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
           </div>
           <div v-else-if="ownerActiveKey==='approvals'" class="owner-cards" data-af-owner-view="approvals">
-            <p v-if="ownerFilter==='pending_payments'" role="status" data-af-owner-approvals-filter-note>
-              Показаны только неподтверждённые платежи к согласованию (завершённые и неплатёжные заявки скрыты).
-            </p>
             <article v-for="(item, idx) in ownerVisibleApprovals" :key="item.proposal.targetId || idx" :data-af-approval="item.proposal.targetId">
               <button type="button" :data-af-owner-row-select="item.proposal.targetId" :aria-pressed="ownerSelectedRow===item.proposal.targetId" @click="selectOwnerRow(item.proposal.targetId)">
                 {{item.proposal.targetId}}
@@ -6912,10 +9842,18 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :row-height-px="active?.rowHeightPx" :form-session="page.formSession??schema.revisionId??schema.schemaId"
           @action="handleFormAction" @change="(field,v)=>emit('change',field,v)"/>
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
-          :org-title="activeOrgTitle" :period="activePeriod"
+          :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !extension"
+          :suppress-auto-open="missingRequestedDoc"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
+        <AfCalendarDeferralPanel
+          v-if="page && active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')"
+          :controller="deferralCtrl"
+          :permissions="buildDeferralScope().permissions"
+          :show-request-action="props.deferralShowRequest!==false"
+          :on-close="closeDeferralPanel"
+        />
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">
         <button ref="chatClose" type="button" @click="closePanel(true)">Закрыть</button>
@@ -6925,76 +9863,83 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
       </div>
       <aside v-if="panel && panel!=='chat' && page" :aria-label="panel">
         <button ref="panelClose" type="button" @click="closePanel(true)">{{activeDay && panel==='inspector' ? 'Назад к дню' : 'Закрыть'}}</button>
-        <template v-if="panel==='inspector'">
-          <template v-if="active?.role==='owner' && ownerInspectorMode==='due'">
-            <h2 data-af-owner-inspector-heading>{{activeDay ? `Платежи на ${formatCashDayRu(activeDay)}` : 'Платежи по дням'}}</h2>
-            <p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
-            <AfCashDayPanel v-if="cashPanelState.kind!=='idle'" :state="cashPanelState"
-              :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
-              surface="inspector" :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
-              :on-back-to-signal="backToOriginSignal"/>
-            <div v-else role="alert" data-af-owner-action-unavailable="open_due">
-              <p v-if="!activeDay">Дата не выбрана. Выберите день, чтобы раскрыть платежи по снимку.</p>
-              <p v-else>Источник детализации платежей на выбранную дату не подключён.</p>
-              <p>{{OWNER_NAV_BY_KEY.cash.whenEmpty}}</p>
-              <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.cash.label}}»</button>
-            </div>
-          </template>
-          <template v-else-if="active?.role==='owner' && ownerInspectorMode==='deadline'">
-            <h2 data-af-owner-inspector-heading>Ближайший срок по налогам</h2>
-            <article v-for="sig in ownerSignals" :key="sig.key">
-              <p>{{sig.label}}: <strong>{{sig.value || '—'}}</strong></p>
-              <p v-if="sig.scheduledDays.length" data-af-inspector-tax-days>
-                Справочные дни (не подтверждённый календарь компании): {{sig.scheduledDays.join(' / ')}}.
-              </p>
-            </article>
-            <div role="alert" data-af-owner-action-unavailable="open_deadline">
-              <p>Подтверждённый календарь налоговых обязательств компании не подключён. Обязательство, основание и покрытие требуют проверки.</p>
-              <p>{{OWNER_NAV_BY_KEY.taxes.whenEmpty}}</p>
-              <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.taxes.label}}»</button>
-            </div>
-          </template>
-          <template v-else-if="active?.role==='owner' && ownerInspectorMode==='explain'">
-            <h2 data-af-owner-inspector-heading>Состав изменения прибыли</h2>
-            <AfLogisticsVariancePanel v-if="logisticsPanelState.kind==='ready'"
-              :state="logisticsPanelState" :period="activePeriod"
-              :on-retry="retryLogistics" :on-apply-periods="applyLogisticsPeriods" :on-back="()=>closePanel(true)"/>
-            <template v-else>
-              <article v-for="sig in ownerSignals" :key="sig.key">
-                <p>{{sig.label}}: <strong>{{sig.value || '—'}}</strong></p>
-                <p v-if="sig.comparison">База сравнения: {{sig.comparison}}</p>
-              </article>
-              <div role="alert" data-af-owner-action-unavailable="explain_change">
-                <p>Источник детализации отклонения по статьям и направлениям не подключён.</p>
-                <p>{{OWNER_NAV_BY_KEY.pnl.whenEmpty}}</p>
-                <button type="button" data-af-owner-inspector-return @click="closePanel(true)">Вернуться к «{{OWNER_NAV_BY_KEY.pnl.label}}»</button>
-              </div>
-            </template>
-          </template>
-          <template v-else>
-            <h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
-            <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
-              :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
-              surface="inspector" :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
-              :on-back-to-signal="backToOriginSignal"/>
-          </template>
+        <template v-if="panel==='inspector'"><h2>Инспектор</h2>{{schema?.title}}<p v-if="activeDay" data-af-inspector-day>День · {{activeDay}}</p>
+          <AfCashDayPanel v-if="active?.role==='owner' && cashPanelState.kind!=='idle'" :state="cashPanelState"
+            :period="activePeriod" :freshness="activeFreshness" :origin-label="OWNER_NAV_BY_KEY.cockpit.label"
+            surface="inspector"
+            :reconciliation-basis="props.cashReconciliationBasis??null"
+            :basis-state="cashBasisState"
+            :show-breakdown="props.cashShowBreakdown!==false"
+            :composition-state="dayCompState"
+            :on-load-more-composition="loadMoreCashDayComposition"
+            :on-open-basis="openCashDayBasis"
+            :on-request-access="requestCashDayAccess"
+            :on-close-basis="closeCashDayBasis"
+            :on-refresh="refreshOwnerCashDay" :on-refresh-all="refreshAllOwnerCashDay"
+            :on-back-to-signal="backToOriginSignal" :on-request-deferral="requestCashDayDeferral"/>
+          <AfCalendarDeferralPanel
+            v-if="active?.role==='owner' && deferralVisible"
+            :controller="deferralCtrl"
+            :permissions="buildDeferralScope().permissions"
+            :show-request-action="props.deferralShowRequest!==false"
+            :on-close="closeDeferralPanel"
+          />
+          <AfTaxDeadlinePanel
+            v-if="active?.role==='owner' && ownerActiveKey==='taxes' && taxDeadlineState.kind!=='idle'"
+            :state="taxDeadlineState"
+            :basis-state="taxBasisState"
+            surface="inspector"
+            :when-empty-label="ownerItem.whenEmpty"
+            :on-open-basis="()=>void loadOwnerTaxBasis(false)"
+            :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
+            :on-close-basis="closeOwnerTaxBasis"
+            :on-check-calendar="openOwnerTaxCalendarGuide"
+            :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
+            :on-back="backFromTaxDeadline"
+          />
           <slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
-        <AfHitlApprovalDrawer v-else-if="panel==='review'"
-          :queue="page.approvals??[]"
-          :org-id="activeOrg"
-          :role="active?.role??''"
-          :initiator-label="panelInitiator?.label??''"
-          :attempts="approvalAttempts"
-          :draft-accounts="scopedApprovalAccounts"
-          :done-states="scopedApprovalDone"
-          :check-status="checkApprovalStatus"
-          :save-attempt="onApprovalAttemptUpdate"
-          :save-draft-account="onApprovalDraftAccount"
-          :record-done="onApprovalDone"
-          @cancel="closePanel(true)"/>
-        <WormReversalWizard v-else-if="entry" :entry-id="entry" @close="closePanel(true)"
+        <template v-else-if="panel==='review'">
+          <AfHitlApprovalDrawer
+            :queue="page.approvals??[]"
+            :org-id="activeOrg"
+            :role="active?.role??''"
+            :initiator-label="panelInitiator?.label??''"
+            :attempts="approvalAttempts"
+            :draft-accounts="scopedApprovalAccounts"
+            :done-states="scopedApprovalDone"
+            :check-status="checkApprovalStatus"
+            :save-attempt="onApprovalAttemptUpdate"
+            :save-draft-account="onApprovalDraftAccount"
+            :record-done="onApprovalDone"
+            @cancel="closePanel(true)"/>
+          <button
+            v-if="active?.role==='chief_accountant' || active?.navSections?.includes('approvals')"
+            type="button"
+            data-af-open-batch-posting
+            @click="batchPostingOpen=true;batchPostingCtrl.switchScope(buildBatchPostingScope());void batchPostingCtrl.restoreFromRoute()"
+          >
+            Результат массового проведения
+          </button>
+        </template>
+        <WormReversalWizard v-else-if="entry"
+          :entry-id="entry"
+          :source-version="resolvedReversalContext.sourceVersion"
+          :source-currency="resolvedReversalContext.sourceCurrency"
+          :original-total-minor="resolvedReversalContext.originalTotalMinor"
+          :original-line-minor="resolvedReversalContext.originalLineMinor"
+          :proposed-line-minor="resolvedReversalContext.proposedLineMinor"
+          :period-closed="resolvedReversalContext.periodClosed"
+          :period-label="resolvedReversalContext.periodLabel"
+          :allowed-fallback-period="resolvedReversalContext.allowedFallbackPeriod"
+          :can-reverse="resolvedReversalContext.canReverse"
+          :partial-emissions="resolvedReversalContext.partialEmissions"
+          :build-partial-payload="resolvedReversalContext.buildPartialPayload"
+          :check-source-state="checkReversalSourceState"
+          @refresh-source="onReversalRefreshSource"
+          @escalate="onReversalEscalate"
+          @close="closePanel(true)"
           @reversed="lastAction={goal:'Исправление записи',status:'committed',attemptKey:entry,docId:entry,revision:0,idempotencyKey:'',receiptRef:'',journalEntryId:entry,supportRef:'',note:'Сторно подтверждено'};entry='';reversed=true;closePanel(true)"/>
       </aside>
     </div>

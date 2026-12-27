@@ -1,7 +1,10 @@
 //! Diagnostic SQLite3MC verification for finding a saved two-line receipt draft after restart (K5/K8).
 #![forbid(unsafe_code)]
 
-use aifina_core::{ActorId, ActorKind, CommandReceiptId, OrgId, SessionId, TenantCtx, TenantId};
+use aifina_core::{
+    ActorId, ActorKind, CommandReceiptId, DocumentId, OrgId, SessionId, TenantCtx, TenantId,
+};
+use aifina_docs::workbench::{IntentScope, PendingPosts};
 use aifina_store_sqlite::{
     adapters::{apply_data_plane_migrations, tax},
     rusqlite::Connection,
@@ -146,12 +149,34 @@ fn query_str(conn: &Connection, sql: &str, org: &OrgId) -> Res<String> {
 async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("diag_f07.db");
+    let k8_copy_path = dir.path().join("diag_f07_k8_reopen.db");
+    let checkpoint_path = dir.path().join("diag_f07.checkpoint.json");
     let org = OrgId::generate();
     let tenant = TenantId::generate();
     let peer_org = OrgId::generate();
     let peer_tenant = TenantId::generate();
+    let doc_id = DocumentId::parse(DOC_TARGET)?;
+    let create_key = "diag-create-pt340";
+    let create_body = create_payload(DOC_TARGET, "PT-340", LINE_1, LINE_2, 24_050);
 
-    // Phase 1: open DB, migrate, seed, save target two-line draft (100.00 + 240.50 = 340.50 RUB).
+    // Phase 1: freeze K5 create intent to disk BEFORE send, commit DB, discard response, drop host.
+    let scope = IntentScope::new(
+        "desktop-sqlite",
+        db_path.to_string_lossy().as_ref(),
+        org.clone(),
+        "chief_accountant",
+    )?;
+    let foreign_scope = IntentScope::new(
+        "desktop-sqlite",
+        db_path.to_string_lossy().as_ref(),
+        org.clone(),
+        "external_auditor",
+    )?;
+    let mut pending = PendingPosts::new_scoped(scope.clone())?;
+    assert!(pending.submit_create(create_key, &create_body, Some(0), [0, 0])?);
+    std::fs::write(&checkpoint_path, pending.checkpoint()?)?;
+    drop(pending);
+
     {
         let host = open_db(&db_path)?;
         let tx = host.begin_immediate_write().await?;
@@ -163,20 +188,59 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
             tx.conn()?,
             &ctx,
             "docs.create_primary",
-            &create_payload(DOC_TARGET, "PT-340", LINE_1, LINE_2, 24_050),
-            "diag-create-pt340",
+            &create_body,
+            create_key,
             NOW_MS,
         )?;
         let parsed: Value = serde_json::from_str(&res)?;
         assert_eq!(parsed["aggregateId"], DOC_TARGET);
+        // Commit succeeds; response is discarded to simulate transport drop after acceptance (K5).
         tx.commit()?;
     } // host dropped => full process/DB close (simulated restart)
 
-    // Phase 2: reopen from disk (K5). Search by number, read drafts & docs.primary & previews.
+    // Snapshot DB right after K5 commit for isolated K8 reopen-without-review diagnostic probe.
+    std::fs::copy(&db_path, &k8_copy_path)?;
+
+    // Phase 2: reopen from disk (K5). Resume frozen intent, verify outbox record, search by number.
+    let raw_checkpoint = std::fs::read_to_string(&checkpoint_path)?;
+    assert_eq!(
+        PendingPosts::resume_scoped(&foreign_scope, &raw_checkpoint)
+            .err()
+            .map(|e| e.status),
+        Some(403)
+    );
+    assert_eq!(
+        PendingPosts::resume(&org, &raw_checkpoint)
+            .err()
+            .map(|e| e.status),
+        Some(403)
+    );
+    let resumed = PendingPosts::resume_scoped(&scope, &raw_checkpoint)?;
+    let frozen_cmd = resumed.create_command(&doc_id)?;
+    assert_eq!(frozen_cmd.command_key, "docs.create_primary");
+    assert_eq!(frozen_cmd.idempotency_key, create_key);
+
     {
         let host = open_db(&db_path)?;
         let tx = host.begin_immediate_write().await?;
         let ctx = role_ctx(org.clone(), tenant.clone(), "chief_accountant", "*");
+
+        // Verify tax::command enqueued exactly one creation record in sync_outbox (no duplicate).
+        // Full local_cmd_receipt idempotency replay is verified on CommandBus in receipt_draft_recovery_sqlite.
+        assert_eq!(
+            count_i64(
+                tx.conn()?,
+                &format!(
+                    "SELECT count(*) FROM sync_outbox WHERE org_id=?1 AND item_type='docs.create_primary' AND idempotency_key='{create_key}' AND aggregate_id='{DOC_TARGET}'"
+                ),
+                &org
+            )?,
+            1
+        );
+        // Re-reading the frozen intent after restart keeps command and key identical.
+        let frozen_again = resumed.create_command(&doc_id)?;
+        assert_eq!(frozen_again.command_key, frozen_cmd.command_key);
+        assert_eq!(frozen_again.idempotency_key, frozen_cmd.idempotency_key);
 
         let search = tax::query(
             tx.conn()?,
@@ -265,8 +329,19 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
             NOW_MS,
         )?
         .data;
-        assert_eq!(rsbu_pre, json!({"items": []}));
-        assert_eq!(mgmt_pre, json!({"items": []}));
+        assert_eq!(rsbu_pre["items"], json!([]));
+        assert_eq!(mgmt_pre["items"], json!([]));
+        assert_eq!(rsbu_pre["documentStatus"], "DRAFT");
+        assert_eq!(
+            rsbu_pre["totals"]["gross"],
+            json!({"minor": "34050", "currency": "RUB"})
+        );
+        assert_eq!(
+            rsbu_pre["preliminaryMovements"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(rsbu_pre["previewToken"].as_str().map(str::len), Some(64));
+        assert_eq!(rsbu_pre["previewToken"], mgmt_pre["previewToken"]);
 
         // Foreign org and hidden direction isolation.
         let peer_ctx = role_ctx(
@@ -621,12 +696,159 @@ async fn diagnose_saved_draft_restart_k5_k8_and_f06_recheck() -> Res {
             after_primary["header"]["totals"]["gross"],
             json!({"minor": "33550", "currency": "RUB"})
         );
+        // Confirm F03b-05 docs.workbench.posted_snapshot preserves revision, resources and number.
+        let posted_snap = tax::query(
+            tx.conn()?,
+            &ctx,
+            "docs.workbench.posted_snapshot",
+            &json!({"id": DOC_TARGET}),
+            NOW_MS,
+        )?
+        .data;
+        assert_eq!(posted_snap["revision"], 3);
+        assert_eq!(posted_snap["ext"]["sellerTitle"]["number"], "PT-340");
+        assert!(posted_snap["ext"]["resources"].get(LINE_2_NEW).is_some());
+        assert_eq!(
+            tax::query(
+                tx.conn()?,
+                &peer_ctx,
+                "docs.workbench.posted_snapshot",
+                &json!({"id": DOC_TARGET}),
+                NOW_MS,
+            )
+            .err()
+            .map(|e| e.status),
+            Some(404)
+        );
+        tx.commit()?;
+    }
+
+    // Phase 5: K8 isolated snapshot — restore permission & reopen period, check whether fresh review is enforced.
+    {
+        let host = open_db(&k8_copy_path)?;
+        let tx = host.begin_immediate_write().await?;
+        let ctx = role_ctx(org.clone(), tenant.clone(), "chief_accountant", "*");
+        let no_post_ctx = role_ctx(org.clone(), tenant.clone(), "external_auditor", "*");
+        let post_body = json!({
+            "docId": DOC_TARGET,
+            "expectedDraftRevision": 1,
+            "resources": {
+                (LINE_1): {"scopeKind": "STOCK_SKU", "warehouseId": WH_1, "itemVariantId": SKU_1},
+                (LINE_2): {"scopeKind": "STOCK_SKU", "warehouseId": WH_2, "itemVariantId": SKU_2}
+            }
+        });
+        assert_eq!(
+            tax::command(
+                tx.conn()?,
+                &no_post_ctx,
+                "docs.post_primary",
+                &post_body,
+                "diag-k8-revoked",
+                NOW_MS
+            )
+            .expect_err("no post permission")
+            .status,
+            403
+        );
+        tx.conn()?.execute(
+            "UPDATE fin_period_lock SET lock_status='SOFT_CLOSED', lock_epoch=2 WHERE org_id=?1 AND book_code='REGISTER' AND period_id='2026-04'",
+            [org.as_str()],
+        )?;
+        assert_eq!(
+            tax::command(
+                tx.conn()?,
+                &ctx,
+                "docs.post_primary",
+                &post_body,
+                "diag-k8-closed",
+                NOW_MS
+            )
+            .expect_err("closed period")
+            .status,
+            409
+        );
+        // Reopen period (lock_epoch=3) and restore chief_accountant context.
+        tx.conn()?.execute(
+            "UPDATE fin_period_lock SET lock_status='OPEN', lock_epoch=3 WHERE org_id=?1 AND book_code='REGISTER' AND period_id='2026-04'",
+            [org.as_str()],
+        )?;
+        // Draft posting preview refreshes with the reopened period epoch (3) and a valid token.
+        let reopened_pre = tax::query(
+            tx.conn()?,
+            &ctx,
+            "studio.posting_preview.rsbu",
+            &json!({"id": DOC_TARGET}),
+            NOW_MS,
+        )?
+        .data;
+        assert_eq!(reopened_pre["items"], json!([]));
+        assert_eq!(
+            reopened_pre["periodLock"],
+            json!({"status": "OPEN", "epoch": 3})
+        );
+        assert_eq!(reopened_pre["postAllowed"], true);
+        assert_eq!(
+            reopened_pre["previewToken"].as_str().map(str::len),
+            Some(64)
+        );
+        // Wire contract denies unknown review acknowledgement fields (deny_unknown_fields on Post).
+        let mut with_review = post_body.clone();
+        with_review["reviewedLockEpoch"] = json!(3);
+        let mut ctx_unknown = ctx.clone();
+        ctx_unknown.correlation_id = CommandReceiptId::generate();
+        assert_eq!(
+            tax::command(
+                tx.conn()?,
+                &ctx_unknown,
+                "docs.post_primary",
+                &with_review,
+                "diag-k8-review-field",
+                NOW_MS
+            )
+            .expect_err("Post rejects unknown reviewedLockEpoch field")
+            .status,
+            400
+        );
+        // Diagnostic observation: old post_body succeeds immediately with NO server-side fresh review gate.
+        let mut ctx_reopen = ctx.clone();
+        ctx_reopen.correlation_id = CommandReceiptId::generate();
+        tax::command(
+            tx.conn()?,
+            &ctx_reopen,
+            "docs.post_primary",
+            &post_body,
+            "diag-k8-reopen-no-review",
+            NOW_MS,
+        )?;
+        assert_eq!(
+            query_str(
+                tx.conn()?,
+                &format!(
+                    "SELECT status||'|'||draft_revision||'|'||total_minor FROM doc_header WHERE org_id=?1 AND id='{DOC_TARGET}'"
+                ),
+                &org
+            )?,
+            "POSTED|1|34050"
+        );
+        assert_eq!(
+            count_i64(
+                tx.conn()?,
+                &format!(
+                    "SELECT count(*) FROM accum_generic_movement WHERE org_id=?1 AND recorder_doc_id='{DOC_TARGET}'"
+                ),
+                &org
+            )?,
+            2
+        );
         tx.commit()?;
     }
 
     eprintln!(
-        "DIAG_OK: K5_restart_found=true fresh_cmd_id_on_reload=true limit3_truncation_reproduced=true \
-         k8_revoked_post=403 k8_closed_period=409 f06_orphan_resources_rejected_422=true f06_resources_synced_on_replace=true posted_absent_from_search=true"
+        "DIAG_OK: K5_restart_found=true k5_intent_frozen_and_outbox_1=true fresh_cmd_id_on_reload=true \
+         limit3_truncation_reproduced=true k8_revoked_post=403 k8_closed_period=409 \
+         k8_review_field_rejected_400=true k8_reopen_posts_without_server_review_gate=true \
+         f06_orphan_resources_rejected_422=true f06_resources_synced_on_replace=true \
+         posted_absent_from_search=true posted_snapshot_restored=true"
     );
     Ok(())
 }

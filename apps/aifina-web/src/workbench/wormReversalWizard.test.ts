@@ -2,6 +2,9 @@
 import {createApp, nextTick} from 'vue';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import WormReversalWizard, {type ReversalSourceCheck} from './WormReversalWizard.vue';
+import AfPersonaShell from '../shell/AfPersonaShell.vue';
+import type {Draft, Page, PersonaTransport} from '../shell/personaTransport';
+import fixture from '../generated/schemas/dual_persona.json';
 
 const ENTRY_1 = 'jrn_01J00000000000000000000001';
 
@@ -17,7 +20,7 @@ describe('F15a WormReversalWizard comparison and negative paths (K16, K17)', () 
     vi.unstubAllGlobals();
   });
 
-  it('shows 240,50 -> 235,50, total 340,50 -> 335,50, delta -5,00 RUB, full storno 340,50 RUB, and cancel sends nothing', async () => {
+  it('shows 240,50 -> 235,50, total 340,50 -> 335,50, delta -5,00 RUB, blocks unbacked partial storno, sends partial[] when provided, and full storno sends full payload', async () => {
     const fetchSpy = vi.fn(async () => jsonResponse({data: null}, 201));
     vi.stubGlobal('fetch', fetchSpy);
 
@@ -57,7 +60,7 @@ describe('F15a WormReversalWizard comparison and negative paths (K16, K17)', () 
       expect(onReversed).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
 
-      // Now enter date + reason, review, and confirm -> sends strict ReverseCommand payload.
+      // Enter date + reason and confirm in partial mode WITHOUT partial[] -> HARD BLOCK (never sends full storno!).
       const dateInput = host.querySelector<HTMLInputElement>('input[type="date"]')!;
       dateInput.value = '2026-10-20';
       dateInput.dispatchEvent(new Event('input'));
@@ -71,15 +74,118 @@ describe('F15a WormReversalWizard comparison and negative paths (K16, K17)', () 
         expect(host.querySelector('[data-af-reversal-submit]')?.textContent).toContain('Подтвердить сторно');
       });
       host.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.click();
-      await vi.waitFor(() => expect(onReversed).toHaveBeenCalledTimes(1));
-
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchSpy.mock.calls[0]! as unknown as [string, RequestInit];
-      expect(url).toContain(`/api/v1/ledger/entries/${ENTRY_1}/red-storno`);
-      expect(JSON.parse(String(init.body))).toEqual({
-        occurredOn: '2026-10-20',
-        reason: 'Скидка по соглашению',
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-reversal-error="validation"]')?.textContent).toContain('partial[]');
       });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(onReversed).not.toHaveBeenCalled();
+
+      // Switching to full storno (after resetting review by rebuilding) sends strict full payload.
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+
+    // Partial mode WITH buildPartialPayload sends mode='red_negative' + partial[].
+    const partialEmission = {entry: {bookCode: 'RSBU', lines: [{amountMinor: '-500', currency: 'RUB'}]}, originalLines: [2]};
+    const buildPartialPayload = vi.fn(() => [partialEmission]);
+    const hostPartial = document.createElement('div');
+    document.body.append(hostPartial);
+    const onReversedPartial = vi.fn();
+    const appPartial = createApp(WormReversalWizard, {
+      entryId: ENTRY_1,
+      sourceVersion: 3,
+      sourceCurrency: 'RUB',
+      originalTotalMinor: '34050',
+      originalLineMinor: '24050',
+      proposedLineMinor: '23550',
+      buildPartialPayload,
+      onReversed: onReversedPartial,
+    });
+    appPartial.mount(hostPartial);
+    try {
+      const dateInput = hostPartial.querySelector<HTMLInputElement>('input[type="date"]')!;
+      dateInput.value = '2026-10-20';
+      dateInput.dispatchEvent(new Event('input'));
+      const reasonInput = hostPartial.querySelector<HTMLInputElement>('input:not([type="date"])')!;
+      reasonInput.value = 'Скидка −5,00 RUB';
+      reasonInput.dispatchEvent(new Event('input'));
+      await nextTick();
+      hostPartial.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.click();
+      await vi.waitFor(() => {
+        expect(hostPartial.querySelector('[data-af-reversal-submit]')?.textContent).toContain('Подтвердить сторно');
+      });
+      hostPartial.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.click();
+      await vi.waitFor(() => expect(onReversedPartial).toHaveBeenCalledTimes(1));
+      expect(buildPartialPayload).toHaveBeenCalledWith('-500', 'RUB');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [pUrl, pInit] = fetchSpy.mock.calls[0]! as unknown as [string, RequestInit];
+      expect(pUrl).toContain(`/api/v1/ledger/entries/${ENTRY_1}/red-storno`);
+      expect(JSON.parse(String(pInit.body))).toEqual({
+        occurredOn: '2026-10-20',
+        reason: 'Скидка −5,00 RUB',
+        mode: 'red_negative',
+        partial: [partialEmission],
+      });
+    } finally {
+      appPartial.unmount();
+      hostPartial.remove();
+    }
+
+    // Full mode sends strict full ReverseCommand without partial[].
+    const hostFull = document.createElement('div');
+    document.body.append(hostFull);
+    const onReversedFull = vi.fn();
+    const appFull = createApp(WormReversalWizard, {
+      entryId: ENTRY_1,
+      sourceVersion: 3,
+      sourceCurrency: 'RUB',
+      originalTotalMinor: '34050',
+      originalLineMinor: '24050',
+      proposedLineMinor: '23550',
+      initialMode: 'full',
+      onReversed: onReversedFull,
+    });
+    appFull.mount(hostFull);
+    try {
+      const dateInput = hostFull.querySelector<HTMLInputElement>('input[type="date"]')!;
+      dateInput.value = '2026-10-20';
+      dateInput.dispatchEvent(new Event('input'));
+      const reasonInput = hostFull.querySelector<HTMLInputElement>('input:not([type="date"])')!;
+      reasonInput.value = 'Полное сторно';
+      reasonInput.dispatchEvent(new Event('input'));
+      await nextTick();
+      hostFull.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.click();
+      await vi.waitFor(() => {
+        expect(hostFull.querySelector('[data-af-reversal-submit]')?.textContent).toContain('Подтвердить сторно');
+      });
+      hostFull.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.click();
+      await vi.waitFor(() => expect(onReversedFull).toHaveBeenCalledTimes(1));
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      const [, fInit] = fetchSpy.mock.calls[1]! as unknown as [string, RequestInit];
+      expect(JSON.parse(String(fInit.body))).toEqual({
+        occurredOn: '2026-10-20',
+        reason: 'Полное сторно',
+      });
+    } finally {
+      appFull.unmount();
+      hostFull.remove();
+    }
+  });
+
+  it('rejects no-op partial amount equal to original line amount', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(WormReversalWizard, {
+      entryId: ENTRY_1,
+      sourceCurrency: 'RUB',
+      originalTotalMinor: '34050',
+      originalLineMinor: '24050',
+      proposedLineMinor: '24050',
+    });
+    app.mount(host);
+    try {
+      expect(host.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.disabled).toBe(true);
     } finally {
       app.unmount();
       host.remove();
@@ -253,6 +359,111 @@ describe('F15a WormReversalWizard comparison and negative paths (K16, K17)', () 
       expect(keys).toHaveLength(2);
       expect(keys[0]).toBeTruthy();
       expect(keys[1]).toBe(keys[0]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it('forwards comparison props, checkSourceState, and escalate from AfPersonaShell into WormReversalWizard', async () => {
+    const ORG_1 = 'org_01J00000000000000000000001';
+    const DOC_1 = 'doc_01J00000000000000000000001';
+    const CMD_1 = 'cmd_01J00000000000000000000001';
+    const CHIEF = {role: 'chief_accountant', title: 'Главбух', screenKey: 'studio.chief_workbench', navSections: ['primary_docs', 'ledger', 'reports']};
+    const draft: Draft = {
+      id: DOC_1,
+      orgId: ORG_1,
+      cmdId: CMD_1,
+      revision: 1,
+      idempotencyKey: `post-${CMD_1}`,
+      date: '2026-10-15',
+      number: 'УПД-340',
+      ocrBoxes: [],
+      lines: [
+        {id: 'l1', amount: {minor: '10000', currency: 'RUB'}},
+        {id: 'l2', amount: {minor: '24050', currency: 'RUB'}},
+      ],
+      resources: {
+        l1: {scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_1'},
+        l2: {scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_2'},
+      },
+    };
+    const page: Page = {
+      orgId: ORG_1,
+      screen: structuredClone(fixture.chiefAccountant) as unknown as Page['screen'],
+      drafts: [draft],
+      queueCount: 1,
+    };
+    const api: PersonaTransport = {
+      shell: async () => ({active: CHIEF, destinations: [CHIEF], orgId: ORG_1}),
+      activate: async () => {},
+      screen: async () => page,
+      search: async () => [],
+      post: async () => ({
+        aggregateId: DOC_1,
+        cmdReceiptId: CMD_1,
+        orgId: ORG_1,
+        revision: 1,
+        journalEntryId: ENTRY_1,
+        journalReadStatus: 'found',
+        journalEntries: [{journalEntryId: ENTRY_1, bookCode: 'RSBU'}],
+      }),
+    };
+    const checkReversalSourceState = vi.fn(async (): Promise<ReversalSourceCheck> => ({
+      status: 'period_closed',
+      periodLabel: '2026-10',
+      allowedFallbackPeriod: '2026-11',
+    }));
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_1,
+      reversalContext: {
+        sourceVersion: 3,
+        sourceCurrency: 'RUB',
+        originalTotalMinor: '34050',
+        originalLineMinor: '24050',
+        proposedLineMinor: '23550',
+      },
+      checkReversalSourceState,
+    });
+    app.mount(host);
+    try {
+      const postBtn = await vi.waitFor(() => {
+        const btn = Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Post document');
+        expect(btn).toBeTruthy();
+        return btn!;
+      });
+      postBtn.click();
+      const reverseBtn = await vi.waitFor(() => {
+        const btn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('Исправить документ'));
+        expect(btn).toBeTruthy();
+        return btn!;
+      });
+      reverseBtn.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-reversal-diff]')?.textContent).toContain('240,50 RUB → 235,50 RUB');
+      });
+      expect(host.querySelector('[data-af-reversal-diff]')?.textContent).toContain('−5,00 RUB');
+
+      const dateInput = host.querySelector<HTMLInputElement>('[data-af-reversal-wizard] input[type="date"]')!;
+      dateInput.value = '2026-10-20';
+      dateInput.dispatchEvent(new Event('input'));
+      const reasonInput = host.querySelector<HTMLInputElement>('[data-af-reversal-wizard] input:not([type="date"])')!;
+      reasonInput.value = 'Проверка периода через оболочку';
+      reasonInput.dispatchEvent(new Event('input'));
+      await nextTick();
+
+      host.querySelector<HTMLButtonElement>('[data-af-reversal-submit]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-reversal-error="period_closed"]')).toBeTruthy();
+      });
+      expect(checkReversalSourceState).toHaveBeenCalledWith(ENTRY_1, 3);
+      host.querySelector<HTMLButtonElement>('[data-af-reversal-escalate="period_closed"]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-reversal-wizard]')).toBeNull();
+      });
     } finally {
       app.unmount();
       host.remove();

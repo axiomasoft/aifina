@@ -1,8 +1,9 @@
 //! One agreement per cash document, protected by the owning receipt transaction.
 use super::{Post, field, hidden, invalid, revision_conflict};
-use aifina_core::{CurrencyCode, Money, ProblemDetails, TenantCtx};
-use aifina_ledger::domain::balance::{Movement, ScopeKind};
+use aifina_core::{CurrencyCode, DocumentId, Money, PrefixedUlid, ProblemDetails, TenantCtx};
+use aifina_ledger::domain::balance::{Movement, Resource, ScopeKind};
 use aifina_tax::ports::TaxStorePort;
+use std::collections::BTreeMap;
 
 pub(super) async fn bind(
     db: &mut impl TaxStorePort,
@@ -25,17 +26,19 @@ pub(super) async fn bind(
     Ok(())
 }
 
-pub(super) async fn prior(
+pub(super) async fn inspect_prior(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
-    post: &Post,
+    doc_id: &DocumentId,
+    resources: &BTreeMap<PrefixedUlid, Resource>,
     currency: CurrencyCode,
+    lock_agreement: bool,
 ) -> Result<Option<Money>, ProblemDetails> {
     let org = ctx.org_id.as_str();
     let links = db
         .rows(
             "SELECT agreement_id FROM doc_primary_cash WHERE org_id=$1 AND id=$2",
-            vec![org.into(), post.doc_id.as_str().into()],
+            vec![org.into(), doc_id.as_str().into()],
         )
         .await?;
     let scope = if links.is_empty() {
@@ -43,7 +46,7 @@ pub(super) async fn prior(
     } else {
         ScopeKind::CashDesk50
     };
-    if let Some((line, _)) = post.resources.iter().find(|(_, r)| r.scope_kind != scope) {
+    if let Some((line, _)) = resources.iter().find(|(_, r)| r.scope_kind != scope) {
         return Err(crate::workbench::dimension_error(
             line,
             "resources must match the draft's agreement scope",
@@ -52,9 +55,11 @@ pub(super) async fn prior(
     let Some(link) = links.first() else {
         return Ok(None);
     };
-    // A single scoped PK rules out a second lock (and lock-order inversions).
     let agreement = field(link, "agreement_id")?;
-    db.lock(org, agreement).await?;
+    if lock_agreement {
+        // A single scoped PK rules out a second lock (and lock-order inversions).
+        db.lock(org, agreement).await?;
+    }
     // Separate statement after the lock so READ COMMITTED observes a racing winner.
     let rows = db
         .rows(

@@ -49,6 +49,57 @@ impl TryFrom<&CashGapForecastQuery> for QueryRequest {
     }
 }
 
+/// Read-only forecast query allowing an optional pinned `snapshotId`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CashGapForecastReadQuery {
+    /// Last actual value date.
+    pub as_of_day: BusinessDate,
+    /// Number of projected calendar days, either 30 or 90.
+    pub horizon_days: u8,
+    /// Reporting currency shared by every fact.
+    pub currency: CurrencyCode,
+    /// Optional immutable snapshot identifier; fails closed (404) if missing in this org.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+}
+
+impl CashGapForecastReadQuery {
+    /// Validate horizon window and optional `snapshot_id` format.
+    pub fn validate(&self) -> Result<(), ProblemDetails> {
+        if !matches!(self.horizon_days, 30 | 90) {
+            return Err(invalid("Expected a 30 or 90 day forecast"));
+        }
+        self.as_of_day
+            .checked_add_days(self.horizon_days.into())
+            .map_err(invalid)?;
+        if let Some(id) = self.snapshot_id.as_deref()
+            && (id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        {
+            return Err(invalid("Invalid snapshotId"));
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<&CashGapForecastReadQuery> for QueryRequest {
+    type Error = ProblemDetails;
+
+    fn try_from(query: &CashGapForecastReadQuery) -> Result<Self, Self::Error> {
+        query.validate()?;
+        Ok(Self {
+            view_key: "treasury.cash_gap_forecast".into(),
+            filters: serde_json::to_value(query).map_err(invalid)?,
+            cursor: None,
+            limit: 1,
+        })
+    }
+}
+
 /// Settlement calendar with explicit overrides for holidays and working weekends.
 #[derive(Default)]
 pub struct WorkCalendar {

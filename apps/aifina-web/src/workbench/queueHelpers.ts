@@ -197,11 +197,8 @@ export function formatAttentionSummary(draft: Draft): string {
 
 export function canCreateReceipt(
   pageCanCreate: boolean | undefined,
-  hasPostingToolbar: boolean,
 ): boolean {
-  if (pageCanCreate === false) return false;
-  if (pageCanCreate === true) return true;
-  return hasPostingToolbar;
+  return pageCanCreate === true;
 }
 
 export function countBlockingAttempts(
@@ -220,6 +217,7 @@ export function isQueueEmptyConfirmed(
     readonly queueCount?: number | undefined;
     readonly queueEmptyConfirmed?: boolean | undefined;
     readonly queueComplete?: boolean | undefined;
+    readonly queueNeedsRefresh?: boolean | undefined;
   },
   visibleQueueCount: number,
   blockingAttemptsCount: number,
@@ -228,6 +226,7 @@ export function isQueueEmptyConfirmed(
   hasFilter: boolean,
 ): boolean {
   if (hasError || loading || hasFilter || visibleQueueCount > 0 || blockingAttemptsCount > 0) return false;
+  if (meta.queueNeedsRefresh === true) return false;
   if (meta.queueEmptyConfirmed === false) return false;
   if (meta.queueComplete === false) return false;
   if (!meta.hasDraftsArray) return false;
@@ -239,6 +238,7 @@ export function resolveQueueState(args: {
   readonly hasError: boolean;
   readonly loading: boolean;
   readonly hasFilter: boolean;
+  readonly filterPending?: boolean | undefined;
   readonly visibleQueueCount: number;
   readonly blockingAttemptsCount: number;
   readonly emptyConfirmed: boolean;
@@ -246,7 +246,7 @@ export function resolveQueueState(args: {
   readonly filteredRowsCount: number;
 }): QueueState {
   if (args.hasError) return 'error';
-  if (args.loading) return 'loading';
+  if (args.loading || args.filterPending) return 'loading';
   if (args.hasFilter && args.filteredRowsCount === 0) return 'filtered-empty';
   if (args.visibleQueueCount > 0) return 'populated';
   if (args.blockingAttemptsCount > 0) return 'pending-attempt';

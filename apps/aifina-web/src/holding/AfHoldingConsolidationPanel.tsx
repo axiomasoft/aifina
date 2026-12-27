@@ -20,6 +20,13 @@ function rowAmountText(row: HoldingDetailRow): string {
   return '—';
 }
 
+function escapeAttr(val: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(val);
+  }
+  return val.replace(/["\\]/g, '\\$&');
+}
+
 export const AfHoldingConsolidationPanel = defineComponent({
   name: 'AfHoldingConsolidationPanel',
   props: {
@@ -40,7 +47,7 @@ export const AfHoldingConsolidationPanel = defineComponent({
     const focusLine = async (lineId: string) => {
       if (!lineId) return;
       await nextTick();
-      const el = document.querySelector<HTMLElement>(`[data-af-holding-line="${CSS.escape(lineId)}"]`);
+      const el = document.querySelector<HTMLElement>(`[data-af-holding-line="${escapeAttr(lineId)}"]`);
       el?.focus();
     };
 
@@ -215,7 +222,15 @@ export const AfHoldingConsolidationPanel = defineComponent({
           {controls}
 
           <div class="af-holding-meta" data-af-holding-meta>
-            <span>Период: {env.postingPeriod}</span>
+            <span data-af-holding-as-of-date>
+              Дата среза: {scope.asOfDate ?? env.asOfDate ?? scope.snapshotDate ?? env.snapshotDate ?? '—'}
+            </span>
+            <span data-af-holding-period-value>Период: {env.postingPeriod}</span>
+            <span data-af-holding-active-direction>
+              Направление: {scope.directionIds && scope.directionIds.length > 0
+                ? scope.directionIds.join(', ')
+                : ctrl.direction.value || 'Все разрешённые'}
+            </span>
             <span>Снимок: {scope.snapshotId ?? '—'}</span>
             <span>Попытка: {env.attemptKey}</span>
             {env.lastConfirmedVersion ? (
@@ -270,6 +285,10 @@ export const AfHoldingConsolidationPanel = defineComponent({
           ) : scope.emptyKind === 'confirmed_empty' ? (
             <p data-af-holding-confirmed-empty>
               Подтверждённо пустая группа за {env.postingPeriod} (валюта не подставлена).
+            </p>
+          ) : currencyEntries.length === 0 ? (
+            <p data-af-holding-no-currency role="status">
+              Валютные итоги не переданы (валюта не подставлена).
             </p>
           ) : null}
 
@@ -329,6 +348,15 @@ export const AfHoldingConsolidationPanel = defineComponent({
                   Вернуться к строке {bm.position} ({bm.lineId})
                 </button>
               ))}
+              <button
+                type="button"
+                data-af-holding-pair-close
+                onClick={() => {
+                  ctrl.activePairId.value = '';
+                }}
+              >
+                Закрыть пару
+              </button>
             </aside>
           ) : null}
 

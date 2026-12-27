@@ -67,11 +67,18 @@ impl SemanticQuery for LabeledApiTargetsStub {
             {
                 st.set_clock_override_epoch_secs(Some(EXPIRY_T));
             }
-            let q = req.filters["query"]
+            // Match live `aifina_store_sqlite::adapters::tax::query` contract: JSON payload lives in `filters["id"]`.
+            let raw_id = req.filters["id"]
+                .as_str()
+                .expect("filters[\"id\"] must carry serialized TargetSearchRequest JSON");
+            let parsed_req: Value =
+                serde_json::from_str(raw_id).expect("filters[\"id\"] must be valid JSON");
+            assert_eq!(parsed_req["schemaVersion"], SEARCH_SCHEMA_V1);
+            let q = parsed_req["query"]
                 .as_str()
                 .unwrap_or_default()
                 .to_lowercase();
-            let cur = req.filters.get("cursor").and_then(Value::as_str);
+            let cur = parsed_req.get("cursor").and_then(Value::as_str);
             let (items, next_cur) = if q.contains("кедр") && cur.is_none() {
                 (
                     json!([
@@ -375,6 +382,121 @@ async fn http_palette_z243_midflight_expiry_foreign_cursor_and_no_query_leak() {
         );
     }
 
+    // Object permission denial inside active org A (`owner` lacks `doc.primary.read`).
+    state
+        .authz
+        .with_lock(|authz| {
+            authz.registry.grant_role_to_user(
+                UserRoleAssignment {
+                    id: "asgn_owner_a".into(),
+                    org_id: org_a.clone(),
+                    user_id: actor.to_string(),
+                    role_id: PersonaId::Owner.builtin_role_key().into(),
+                    valid_from_secs: EXPIRY_T - 20,
+                    valid_to_secs: Some(EXPIRY_T),
+                    granted_by: "owner".into(),
+                    grant_reason: "palette_test".into(),
+                },
+                |_| Ok(()),
+            )?;
+            Ok(())
+        })
+        .expect("grant owner A");
+    let (st, owner_err, raw) = call_palette(
+        state.clone(),
+        req_ctx(
+            org_a.clone(),
+            actor.clone(),
+            "owner",
+            json!({
+                "schemaVersion": SEARCH_SCHEMA_V1,
+                "query": secret_query,
+                "kinds": ["document"],
+                "limit": 3
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(st, 403);
+    assert!(owner_err.get("items").is_none());
+    assert!(
+        !raw.contains(secret_query),
+        "owner 403 diagnostic leaked query text: {raw}"
+    );
+
+    // Continuation denial inside active org A when query text changes.
+    let (st, q_mismatch, raw) = call_palette(
+        state.clone(),
+        req_ctx(
+            org_a.clone(),
+            actor.clone(),
+            "chief_accountant",
+            json!({
+                "schemaVersion": SEARCH_SCHEMA_V1,
+                "query": secret_query,
+                "kinds": ["document"],
+                "limit": 3,
+                "cursor": cur_a
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(st, 409);
+    assert_eq!(q_mismatch["code"], "aifina.search.cursor_scope_mismatch");
+    assert!(q_mismatch.get("items").is_none());
+    assert!(
+        !raw.contains(secret_query),
+        "409 diagnostic leaked query text: {raw}"
+    );
+
+    // Continuation denial inside active org A after rules_version bump (revoke + re-grant).
+    state
+        .authz
+        .with_lock(|authz| {
+            let _ = authz.registry.revoke_user_role(
+                &org_a,
+                actor.as_str(),
+                PersonaId::ChiefAccountant.builtin_role_key(),
+            );
+            authz.registry.grant_role_to_user(
+                UserRoleAssignment {
+                    id: "asgn_regrant_a".into(),
+                    org_id: org_a.clone(),
+                    user_id: actor.to_string(),
+                    role_id: PersonaId::ChiefAccountant.builtin_role_key().into(),
+                    valid_from_secs: EXPIRY_T - 20,
+                    valid_to_secs: Some(EXPIRY_T),
+                    granted_by: "owner".into(),
+                    grant_reason: "palette_test_regrant".into(),
+                },
+                |_| Ok(()),
+            )?;
+            Ok(())
+        })
+        .expect("regrant chief A");
+    let (st, epoch_mismatch, _) = call_palette(
+        state.clone(),
+        req_ctx(
+            org_a.clone(),
+            actor.clone(),
+            "chief_accountant",
+            json!({
+                "schemaVersion": SEARCH_SCHEMA_V1,
+                "query": "Кедр",
+                "kinds": ["document"],
+                "limit": 3,
+                "cursor": cur_a
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(st, 409);
+    assert_eq!(
+        epoch_mismatch["code"],
+        "aifina.search.cursor_scope_mismatch"
+    );
+    assert!(epoch_mismatch.get("items").is_none());
+
     // Delayed request crossing expiry boundary T must fail with 403 before returning items.
     stub.expire_mid_flight.store(true, Ordering::SeqCst);
     let (st, expired_err, raw) = call_palette(
@@ -399,4 +521,35 @@ async fn http_palette_z243_midflight_expiry_foreign_cursor_and_no_query_leak() {
         !raw.contains(secret_query),
         "403 diagnostic leaked query text: {raw}"
     );
+}
+
+#[tokio::test]
+async fn ui_shell_emits_authoritative_permissions_version_server_time_and_valid_to() {
+    let org = OrgId::from_parts(1, 0, 2);
+    let actor = ActorId::from_parts(1, 0, 3);
+    let now = EXPIRY_T - 45;
+    let (state, _) = setup_state(
+        org.clone(),
+        actor.clone(),
+        PersonaId::ChiefAccountant,
+        Some(EXPIRY_T),
+        now,
+    );
+    let expected_ver = state
+        .authz
+        .with_lock(|s| Ok(format!("p{}", s.registry.rules_version(&org))))
+        .expect("rules_version");
+
+    let resp = shell(
+        State(state),
+        Extension(req_ctx(org, actor, "chief_accountant", json!({}))),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = to_bytes(resp.into_body(), 64 * 1024).await.expect("body");
+    let body: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(body["active"]["role"], "chief_accountant");
+    assert_eq!(body["permissionsVersion"], expected_ver);
+    assert_eq!(body["serverTimeSecs"], now);
+    assert_eq!(body["validToSecs"], EXPIRY_T);
 }

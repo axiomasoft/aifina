@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AfHoldingConsolidationPanel } from './AfHoldingConsolidationPanel';
 import {
+  HOLDING_CLIENT_VERSION,
+  HOLDING_CONSOLIDATED_PATH,
   createHoldingConsolidationController,
+  createHttpHoldingTransport,
+  parseHoldingConsolidatedEnvelope,
   readHoldingRoute,
   writeHoldingRoute,
   type HoldingConsolidatedEnvelope,
@@ -119,18 +123,21 @@ function makeZ141Envelope(
     viewKey: 'holding.consolidated',
     postingPeriod: input.postingPeriod,
     grouping: input.grouping,
+    asOfDate: '2026-03-31',
     policyEpoch: opts?.policyEpoch ?? (isRestricted ? 8 : 7),
     attemptKey: input.attemptKey,
     lastConfirmedVersion: input.lastConfirmedVersion ?? null,
     scope: {
       period: input.postingPeriod,
       snapshotId: input.snapshotId ?? 'snap_z141',
+      asOfDate: '2026-03-31',
       cursor: emptyKind === 'not_empty' && !input.cursor && input.pageSize < 101 ? 'cur_p1' : null,
       cursorValid: true,
       complete: emptyKind === 'forbidden' ? false : !isIncomplete,
       restrictedScope: isRestricted || emptyKind === 'forbidden',
       emptyKind,
       reason: emptyKind === 'forbidden' ? 'permission_revoked' : reason,
+      ...(input.directionId ? { directionIds: [input.directionId] } : {}),
     },
     ignoredSubtotalCount: emptyKind === 'not_empty' ? 1 : 0,
     deduplicatedPairCount: emptyKind === 'not_empty' ? 1 : 0,
@@ -407,5 +414,228 @@ describe('B53b holding consolidation panel (Z141..Z143 + negative transitions)',
     await nextTick();
     expect(ctrl.pendingFocus.value).toBeNull();
     expect(ctrl.activeLineId.value).toBe('');
+  });
+
+  it('B53B-02: renders asOfDate and active direction, closes disclosure when allowedDirections narrows without epoch change, and blocks unauthorized pendingFocus', async () => {
+    const startScope: HoldingContextScope = {
+      ...CFO_FULL_A,
+      allowedDirections: ['dir_a', 'dir_b'],
+    };
+    const { root, ctrl } = mountPanel(
+      {
+        readConsolidated: async (_scope, input) => makeZ141Envelope(input),
+      },
+      startScope,
+    );
+
+    ctrl.direction.value = 'dir_b';
+    await ctrl.openComposition();
+    await nextTick();
+    expect(root.querySelector('[data-af-holding-as-of-date]')?.textContent).toContain('2026-03-31');
+    expect(root.querySelector('[data-af-holding-active-direction]')?.textContent).toContain('dir_b');
+    expect(root.querySelector('[data-af-holding-period-value]')?.textContent).toContain('2026-03');
+
+    ctrl.returnToLine('doc_101');
+    expect(ctrl.pendingFocus.value?.direction).toBe('dir_b');
+
+    // Narrow allowedDirections without changing policyEpoch: disclosure & unauthorized focus MUST clear.
+    ctrl.setScope({
+      ...startScope,
+      allowedDirections: ['dir_a'],
+    });
+    await nextTick();
+    expect(ctrl.viewState.value.kind).toBe('idle');
+    expect(ctrl.direction.value).toBe('');
+    expect(ctrl.pendingFocus.value).toBeNull();
+    expect(ctrl.activeLineId.value).toBe('');
+
+    // Restoring route pointing at revoked direction keeps direction so openComposition returns 403, without storing pendingFocus.
+    ctrl.restoreFromRoute({
+      period: '2026-03',
+      direction: 'dir_b',
+      snapshotId: '',
+      lineId: 'doc_101',
+      pairId: 'pair_001',
+      pageSize: 100,
+    });
+    expect(ctrl.pendingFocus.value).toBeNull();
+    await ctrl.openComposition();
+    await nextTick();
+    expect(root.querySelector('[data-af-holding-error-code="aifina.auth.direction_denied"]')).not.toBeNull();
+
+    // Preserves pendingFocus when session expires & re-auth keeps the same allowed direction.
+    ctrl.direction.value = 'dir_a';
+    await ctrl.openComposition();
+    await nextTick();
+    ctrl.returnToLine('doc_101');
+    ctrl.handleSessionExpired();
+    const recoveryStart = performance.now();
+    ctrl.setScope({
+      ...startScope,
+      allowedDirections: ['dir_a', 'dir_c'],
+    });
+    const recoverySecs = (performance.now() - recoveryStart) / 1000;
+    expect(ctrl.pendingFocus.value?.direction).toBe('dir_a');
+    expect(ctrl.activeLineId.value).toBe('doc_101');
+    expect(recoverySecs).toBeGreaterThanOrEqual(0);
+    console.log(`B53B_DIR_RECOVERY_SECS=${recoverySecs.toFixed(6)}`);
+  });
+
+  it('HTTP transport sends B52a v1 contract headers/body, parses optional includedCompanies, clears incomplete totals, and maps errors', async () => {
+    let capturedUrl = '';
+    let capturedInit: RequestInit | undefined;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      capturedUrl = String(input);
+      capturedInit = init;
+      return new Response(
+        JSON.stringify({
+          contractVersion: '1',
+          envelopeKind: 'read_group_result',
+          viewKey: 'holding.consolidated',
+          postingPeriod: '2026-03',
+          grouping: 'ROLLUP',
+          policyEpoch: 7,
+          attemptKey: 'att_http_1',
+          lastConfirmedVersion: null,
+          scope: {
+            directionIds: ['dir_a'],
+            period: '2026-03',
+            snapshotId: 'snap_http_1',
+            asOfDate: '2026-03-31',
+            cursor: null,
+            cursorValid: true,
+            complete: true,
+            restrictedScope: false,
+            emptyKind: 'not_empty',
+            reason: null,
+          },
+          ignoredSubtotalCount: 1,
+          deduplicatedPairCount: 0,
+          explainedExclusions: [{ orgId: 'org_c', reason: 'out_of_perimeter', basis: 'board' }],
+          // B52a/B52b wire envelope omits includedCompanies — parser MUST accept cleanly.
+          currencies: {
+            RUB: {
+              complete: true,
+              preElimTotal: { minor: '105000', currency: 'RUB' },
+              elimTotal: { minor: '-3000', currency: 'RUB' },
+              consolidatedTotal: { minor: '102000', currency: 'RUB' },
+              rollupCubeMatched: true,
+              incompleteReason: null,
+            },
+          },
+          rows: [
+            {
+              lineId: 'doc_101',
+              orgId: 'org_a',
+              occurredOn: '2026-03-15',
+              directionId: 'dir_a',
+              amount: { minor: '5000', currency: 'RUB' },
+              position: 101,
+            },
+          ],
+          mgmtTotal: { minor: '105000', currency: 'RUB' },
+          elimTotal: { minor: '-3000', currency: 'RUB' },
+          consolidatedTotal: { minor: '102000', currency: 'RUB' },
+          reconciliationDigest: 'dig_http_1',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const http = createHttpHoldingTransport();
+    const env = await http.readConsolidated(CFO_FULL_A, {
+      postingPeriod: '2026-03',
+      grouping: 'ROLLUP',
+      pageSize: 100,
+      directionId: 'dir_a',
+      directionIds: ['dir_a'],
+      attemptKey: 'att_http_1',
+      lastConfirmedVersion: 'dig_prev',
+    });
+
+    expect(capturedUrl).toBe(HOLDING_CONSOLIDATED_PATH);
+    const hdrs = new Headers(capturedInit?.headers);
+    expect(hdrs.get('X-Aifina-Org-Id')).toBe('org_a');
+    expect(hdrs.get('X-Aifina-Client-Version')).toBe(HOLDING_CLIENT_VERSION);
+    expect(hdrs.get('Idempotency-Key')).toBe('att_http_1');
+    const sentBody = JSON.parse(String(capturedInit?.body ?? '{}')) as Record<string, unknown>;
+    expect(sentBody['clientVersion']).toBe('1.0');
+    expect(sentBody['supportsCompleteness']).toBe(true);
+    expect(sentBody['supportsMultiCurrency']).toBe(true);
+    expect(sentBody['directionId']).toBe('dir_a');
+    expect(sentBody['directionIds']).toEqual(['dir_a']);
+    expect(sentBody['lastConfirmedVersion']).toBe('dig_prev');
+    expect(env.includedCompanies).toBeUndefined();
+    expect(env.scope.asOfDate).toBe('2026-03-31');
+    expect(env.scope.directionIds).toEqual(['dir_a']);
+    expect(env.currencies['RUB']?.consolidatedTotal?.minor).toBe('102000');
+
+    // String[] includedCompanies and fail-closed stripping when incomplete=true.
+    const stripped = parseHoldingConsolidatedEnvelope(
+      {
+        envelopeKind: 'read_group_result',
+        postingPeriod: '2026-03',
+        policyEpoch: 8,
+        includedCompanies: ['org_a'],
+        scope: {
+          period: '2026-03',
+          snapshotId: 'snap_2',
+          cursor: null,
+          cursorValid: false,
+          complete: false,
+          restrictedScope: true,
+          emptyKind: 'not_empty',
+          reason: 'permission_revoked',
+        },
+        currencies: {
+          RUB: {
+            complete: true,
+            preElimTotal: { minor: '105000', currency: 'RUB' },
+            elimTotal: { minor: '-3000', currency: 'RUB' },
+            consolidatedTotal: { minor: '102000', currency: 'RUB' },
+          },
+        },
+        rows: [],
+        mgmtTotal: { minor: '105000', currency: 'RUB' },
+        elimTotal: { minor: '-3000', currency: 'RUB' },
+        consolidatedTotal: { minor: '102000', currency: 'RUB' },
+        reconciliationDigest: 'should_be_cleared',
+      },
+      '2026-03',
+      'att_2',
+    );
+    expect(stripped.includedCompanies).toEqual([{ orgId: 'org_a', title: 'org_a' }]);
+    expect(stripped.currencies['RUB']?.preElimTotal).toBeNull();
+    expect(stripped.currencies['RUB']?.elimTotal).toBeNull();
+    expect(stripped.currencies['RUB']?.consolidatedTotal).toBeNull();
+    expect(stripped.reconciliationDigest).toBeNull();
+
+    // Invalid envelope rejected cleanly.
+    expect(() => parseHoldingConsolidatedEnvelope({ bogus: true }, '2026-03', 'att_bad')).toThrow();
+
+    // Error mapping: 426, 501, 403, 503.
+    for (const [status, code] of [
+      [426, 'aifina.holding.client_missing_completeness'],
+      [501, 'aifina.holding.perimeter_unavailable'],
+      [403, 'aifina.auth.permission_denied'],
+      [503, 'aifina.transport.unavailable'],
+    ] as const) {
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ code, detail: 'err' }), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await expect(
+        http.readConsolidated(CFO_FULL_A, {
+          postingPeriod: '2026-03',
+          grouping: 'ROLLUP',
+          pageSize: 100,
+          attemptKey: `att_${status}`,
+        }),
+      ).rejects.toMatchObject({ status, code });
+    }
+
+    fetchSpy.mockRestore();
   });
 });

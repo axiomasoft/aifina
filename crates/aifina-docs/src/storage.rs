@@ -21,7 +21,7 @@ use aifina_tax::{
     ports::{Param, TaxStorePort},
 };
 use batch::value_batches;
-pub(crate) use revisions::draft_conflict;
+pub(crate) use revisions::{draft_conflict, save_posted_resources};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -45,7 +45,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
     if key == "docs.workbench.dimensions" {
         return Some("inventory.stock.read");
     }
-    if key == "docs.workbench.journal" {
+    if key == "docs.workbench.journal" || key == crate::workbench::JOURNAL_GROUP {
         return Some("ledger.entry.read");
     }
     matches!(
@@ -55,6 +55,10 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | crate::workbench::DRAFTS
             | crate::workbench::SEARCH
             | crate::workbench::TARGETS
+            | crate::workbench::POSTED_SNAPSHOT
+            | compensation::COMPENSATION_PREFLIGHT
+            | compensation::COMPENSATION_RECOVER
+            | replacement::REPLACEMENT_RESUME
     )
     .then_some("doc.primary.read")
 }
@@ -63,7 +67,9 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
 pub fn command_ability(key: &str) -> Option<&'static str> {
     match key {
         CREATE | SAVE => Some("doc.primary.draft"),
-        POST => Some("doc.primary.post"),
+        POST | compensation::COMPENSATE_STOCK | replacement::COMPLETE_REPLACEMENT => {
+            Some("doc.primary.post")
+        }
         _ => None,
     }
 }
@@ -160,10 +166,10 @@ pub(crate) async fn prepare(
     ))
 }
 
-fn visible(ctx: &TenantCtx, dir: &str) -> bool {
+pub(crate) fn visible(ctx: &TenantCtx, dir: &str) -> bool {
     ctx.visible_direction_ids == "*" || ctx.visible_direction_ids.split(',').any(|d| d == dir)
 }
-fn hidden() -> ProblemDetails {
+pub(crate) fn hidden() -> ProblemDetails {
     ProblemDetails::from_code(
         "aifina.resource.not_found",
         "primary document or referenced dimension unavailable",
@@ -385,7 +391,7 @@ async fn save_children(
 }
 
 type Row = BTreeMap<String, String>;
-fn field<'a>(row: &'a Row, k: &str) -> Result<&'a str, ProblemDetails> {
+pub(crate) fn field<'a>(row: &'a Row, k: &str) -> Result<&'a str, ProblemDetails> {
     row.get(k)
         .map(String::as_str)
         .ok_or_else(|| invalid(format!("missing stored {k}")))
@@ -471,10 +477,28 @@ pub async fn query(
     if key == "docs.workbench.dimensions" {
         return crate::workbench::dimensions(db, ctx).await;
     }
+    if key == compensation::COMPENSATION_RECOVER {
+        let idem = filter_id.ok_or_else(|| invalid("missing compensation idempotency key"))?;
+        return compensation::recover(db, ctx, idem).await;
+    }
+    if key == replacement::REPLACEMENT_RESUME {
+        let idem =
+            filter_id.ok_or_else(|| invalid("missing storno or replacement idempotency key"))?;
+        return replacement::resume(db, ctx, idem).await;
+    }
     let id = DocumentId::parse(filter_id.ok_or_else(|| invalid("missing document id"))?)
         .map_err(invalid)?;
+    if key == compensation::COMPENSATION_PREFLIGHT {
+        return compensation::preflight(db, ctx, &id).await;
+    }
     if key == "docs.workbench.journal" {
         return crate::workbench::journal(db, ctx, &id).await;
+    }
+    if key == crate::workbench::JOURNAL_GROUP {
+        return crate::workbench::journal_group(db, ctx, &id).await;
+    }
+    if key == crate::workbench::POSTED_SNAPSHOT {
+        return crate::workbench::posted_snapshot(db, ctx, &id).await;
     }
     if let Some(book) = key.strip_prefix("studio.posting_preview.") {
         return crate::workbench::preview(db, ctx, &id, &book.to_uppercase()).await;
@@ -499,13 +523,26 @@ pub async fn query(
     })
 }
 
+pub mod compensation;
 mod posting;
 pub mod posting_batch;
 pub mod posting_group_guard;
-pub(crate) use posting::{Post, lock, movements, post};
+mod preview;
+pub mod replacement;
+pub use compensation::{
+    APPROVED_COMPENSATION_METHOD, COMPENSATE_STOCK, COMPENSATION_PREFLIGHT, COMPENSATION_RECOVER,
+    CompensateStockRequest, CompensatedLineResult, LedgerStornoLink, PreflightPosition,
+    StockCompensationPreflight, StockCompensationReceipt, StockCompensationRecovery,
+};
+pub(crate) use posting::{Post, lock, movements, post, preview_movements};
 pub use posting::{SealedPostTarget, post_requiring_sealed_group, require_sealed_group};
 pub use posting_group_guard::{
     AcceptedControlTotals, PostingPolicyMode, PrimaryPostingPolicy, PrimaryPostingRule,
     build_base_posting_group, compute_accepted_control_totals, load_posting_policy,
     verify_mandatory_sealed_group,
+};
+pub(crate) use preview::{posting_preview, verify_preview_token};
+pub use replacement::{
+    COMPLETE_REPLACEMENT, CompleteReplacementRequest, REPLACEMENT_RESUME,
+    ReceiptReplacementReceipt, RecoveredStornoGroup, ReplacementLineResult, ReplacementResumeState,
 };

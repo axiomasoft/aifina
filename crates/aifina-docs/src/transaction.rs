@@ -27,6 +27,12 @@ pub async fn command<T: PrimaryTransaction>(
     v: &str,
     idempotency: &str,
 ) -> Result<String, ProblemDetails> {
+    if key == storage::COMPENSATE_STOCK {
+        return storage::compensation::compensate(tx, ctx, v, idempotency).await;
+    }
+    if key == storage::COMPLETE_REPLACEMENT {
+        return storage::replacement::complete(tx, ctx, v, idempotency).await;
+    }
     let id = if key == storage::POST {
         let post: storage::Post = serde_json::from_str(v).map_err(invalid)?;
         aifina_tax::adapters::dispatch::verify_org(&mut tx.data(), ctx).await?;
@@ -36,16 +42,27 @@ pub async fn command<T: PrimaryTransaction>(
         if date != doc.header.economic_date || currency != doc.header.totals.gross.currency {
             return Err(invalid("ledger date or currency mismatch"));
         }
+        let policy = storage::load_posting_policy(&mut tx.data(), ctx).await?;
+        storage::verify_preview_token(
+            &mut tx.data(),
+            ctx,
+            &doc,
+            post.expected_draft_revision,
+            &policy,
+            &post.resources,
+            post.preview_token.as_deref(),
+        )
+        .await?;
         let binding = crate::workbench::PostBinding::new(&ctx.org_id, idempotency, v, &post)?;
         let moves = storage::movements(&mut tx.data(), ctx, &doc, &post)
             .await
             .map_err(|error| binding.field_error(error))?;
-        let policy = storage::load_posting_policy(&mut tx.data(), ctx).await?;
         let base_group =
             storage::build_base_posting_group(&mut tx.data(), ctx, &doc, date, currency, &policy)
                 .await?;
         tx.post_with_hooks(&post.doc_id, date, currency, base_group, idempotency)
             .await?;
+        storage::save_posted_resources(&mut tx.data(), ctx, &post.doc_id, &post.resources).await?;
         let node = tx.writer_node()?;
         if policy.is_mandatory() {
             let sealed_count = storage::verify_mandatory_sealed_group(

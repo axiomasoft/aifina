@@ -6,15 +6,20 @@ mod proposals;
 
 use super::{AxfBinding, page};
 use crate::axf_compiler::{AxfCompiler, CompiledShell, ShellCommand, ShellPersona, invalid};
-use aifina_core::{BusinessDate, CurrencyCode, OrgId, ProblemDetails, WireMoney};
-pub use profile::owner_cockpit_for_profile;
-pub use proposals::{
-    OwnerActionCenter, ProposalChangeKind, ProposalConsequence, ProposalDecisionGate, ProposalLine,
-    ProposalLineChange, ProposalLineStatus, ProposalPreview, ProposalRevisionDiff, ProposalScope,
+use aifina_core::{
+    ActorKind, BusinessDate, CurrencyCode, OrgId, PaymentId, ProblemDetails, TenantCtx, WireMoney,
 };
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
+
+#[path = "proposal_preview.rs"]
+mod proposal_preview;
+pub use proposal_preview::{
+    PROPOSAL_DECISION_PERMISSION, PROPOSAL_VIEW_PERMISSION, ProposalChangeKind,
+    ProposalConsequence, ProposalDecisionGate, ProposalLine, ProposalLineChange,
+    ProposalLineStatus, ProposalPreview, ProposalRevisionDiff, ProposalScope,
+};
 
 /// Neutral operations and actionable financial exceptions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -350,6 +355,90 @@ pub struct OwnerAnalytics {
     pub comparison: OwnerMeasures,
 }
 
+/// Typed confirmation boundary for the Owner Action Center.
+pub struct OwnerActionCenter;
+
+impl OwnerActionCenter {
+    /// Build a command for the authenticated payment pipeline. Its admission and commit
+    /// guards verify trusted MFA evidence and bind it to the saved order.
+    pub fn confirmed_draft(
+        ctx: &TenantCtx,
+        order: &PaymentId,
+        proof: &HumanActorProof,
+        now: i64,
+        idempotency_key: String,
+    ) -> Result<CommandEnvelope, ProblemDetails> {
+        if ctx.actor_kind != ActorKind::Human
+            || ctx.actor_id != proof.actor_user_id
+            || ctx.session_id != proof.session_id
+            || !proof.is_valid_at(now)
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.auth.ai_execution_forbidden",
+                "A fresh session-bound human confirmation is required",
+            ));
+        }
+        Ok(CommandEnvelope {
+            command_key: "bank.push_payment_order_draft".into(),
+            idempotency_key,
+            payload: json!({"orderId":order,"humanProofToken":proof.proof_token}),
+        })
+    }
+
+    /// Build a view-only proposal preview preserving org, period, basis, proposed rows,
+    /// exclusions and expected impact without emitting any payment or posting command.
+    pub fn preview_proposal(
+        ctx: &TenantCtx,
+        scope: ProposalScope,
+        lines: Vec<ProposalLine>,
+        can_view: bool,
+    ) -> Result<ProposalPreview, ProblemDetails> {
+        proposal_preview::preview_proposal_impl(ctx, scope, lines, can_view)
+    }
+
+    /// Compare a previously viewed proposal revision against the current revision.
+    /// Integrity of both snapshots is recomputed from their rows before diffing.
+    pub fn compare_proposal_revisions(
+        previous: &ProposalPreview,
+        current: &ProposalPreview,
+    ) -> Result<ProposalRevisionDiff, ProblemDetails> {
+        proposal_preview::compare_proposal_revisions_impl(previous, current)
+    }
+
+    /// Guard a proposal approval against stale/tampered revisions, AI actors, cross-org calls
+    /// and missing decision permission without sending money from preview.
+    pub fn guard_proposal_decision(
+        ctx: &TenantCtx,
+        expected_revision_hash: &str,
+        current: &ProposalPreview,
+        can_decide: bool,
+    ) -> Result<ProposalDecisionGate, ProblemDetails> {
+        proposal_preview::guard_proposal_decision_impl(
+            ctx,
+            expected_revision_hash,
+            current,
+            can_decide,
+        )
+    }
+
+    /// Recompute the authoritative preview from raw source lines and verify the decision hash.
+    pub fn guard_proposal_decision_from_source(
+        ctx: &TenantCtx,
+        expected_revision_hash: &str,
+        scope: ProposalScope,
+        current_lines: Vec<ProposalLine>,
+        can_decide: bool,
+    ) -> Result<ProposalDecisionGate, ProblemDetails> {
+        proposal_preview::guard_proposal_decision_from_source_impl(
+            ctx,
+            expected_revision_hash,
+            scope,
+            current_lines,
+            can_decide,
+        )
+    }
+}
+
 /// Resolve the Owner Cockpit from treasury measures and scoped analytics.
 pub fn owner_cockpit_schema(
     compiler: &AxfCompiler<'_>,
@@ -451,5 +540,290 @@ pub fn owner_cockpit_schema(
 }
 
 #[cfg(test)]
-#[path = "owner_cockpit_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn base_cockpit_input(
+        snapshot_id: Option<&str>,
+        first_deficit: Option<(i8, i64)>,
+        minimum: Option<(i8, i64)>,
+        comparison: OwnerComparisonInput,
+    ) -> Result<OwnerCockpitInput, ProblemDetails> {
+        let day = |d| BusinessDate::new(2026, 12, d).map_err(invalid);
+        let rub = |m| WireMoney::new(m, CurrencyCode::RUB);
+        Ok(OwnerCockpitInput {
+            org_id: OrgId::from_parts(1, 0, 10),
+            as_of_day: day(21)?,
+            horizon_days: 30,
+            period_from: day(21)?,
+            period_to: BusinessDate::new(2027, 1, 20).map_err(invalid)?,
+            currency: CurrencyCode::RUB,
+            snapshot_id: snapshot_id.map(str::to_owned),
+            permissions_version: Some("p7".into()),
+            snapshot_unavailable: false,
+            scope_restricted: false,
+            free_cash: rub(42_000_000),
+            tax_reserve: rub(18_000_000),
+            tax_reserve_short: false,
+            profit_mtd: rub(15_000_000),
+            forecast_minimum: rub(-12_000_000),
+            overdue_receivables: rub(0),
+            accounting_red: false,
+            first_deficit: first_deficit
+                .map(|(d, m)| {
+                    Ok::<_, ProblemDetails>(SignalDatedAmount {
+                        day: day(d)?,
+                        balance: rub(m),
+                    })
+                })
+                .transpose()?,
+            minimum: minimum
+                .map(|(d, m)| {
+                    Ok::<_, ProblemDetails>(SignalDatedAmount {
+                        day: day(d)?,
+                        balance: rub(m),
+                    })
+                })
+                .transpose()?,
+            // Intentionally misleading narrative date to prove targets never parse text.
+            narrative_ru: "Условный текст с неверной датой 15 января.".into(),
+            comparison,
+        })
+    }
+
+    fn signal_data<'a>(shell: &'a CompiledShell, id: &str) -> &'a AxfSignalData {
+        match shell.bindings.get(id) {
+            Some(AxfBinding::AxfSignalData(sig)) => sig,
+            _ => panic!("missing AxfSignalData for {id}"),
+        }
+    }
+
+    #[test]
+    fn cockpit_separates_first_deficit_and_minimum_targets_e21() -> Result<(), ProblemDetails> {
+        let compiler = AxfCompiler {
+            persona: ShellPersona::Owner,
+            eligible: &|_| true,
+            pdp: &|_| true,
+            in_budget: &|_| true,
+        };
+        let org = OrgId::from_parts(1, 0, 10);
+        let prior_day = BusinessDate::new(2026, 12, 14).map_err(invalid)?;
+        let rub = |m| WireMoney::new(m, CurrencyCode::RUB);
+        let comparison = OwnerComparisonInput::Available {
+            prior_day,
+            measures: OwnerMeasures {
+                free_cash: rub(48_500_000),
+                tax_reserve: rub(18_000_000),
+                profit_mtd: rub(14_000_000),
+                forecast_minimum: rub(-10_000_000),
+                overdue_receivables: rub(0),
+            },
+        };
+
+        // s7 (E7): same minimum -120 000 on 28 Dec, first deficit -20 000 on 26 Dec.
+        let s7_in = base_cockpit_input(
+            Some("s7"),
+            Some((26, -2_000_000)),
+            Some((28, -12_000_000)),
+            comparison,
+        )?;
+        let s7 = owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &s7_in)?;
+        let s7_min = signal_data(&s7, "forecast_minimum");
+        let s7_details = s7_min.details.as_deref().expect("s7 details");
+        let s7_targets = s7_details
+            .action_targets
+            .as_ref()
+            .expect("s7 action targets");
+        let fg7 = s7_targets.first_gap.as_ref().expect("s7 first gap action");
+        let mn7 = s7_targets.minimum.as_ref().expect("s7 minimum action");
+        assert_eq!(fg7.snapshot_id, "s7");
+        assert_eq!(mn7.snapshot_id, "s7");
+        assert_eq!(fg7.day, BusinessDate::new(2026, 12, 26).map_err(invalid)?);
+        assert_eq!(fg7.label, "Показать платежи на 26 декабря");
+        assert_eq!(mn7.day, BusinessDate::new(2026, 12, 28).map_err(invalid)?);
+        assert_eq!(mn7.label, "Показать платежи на 28 декабря");
+        assert_eq!(fg7.permissions_version.as_deref(), Some("p7"));
+        assert_eq!(mn7.permissions_version.as_deref(), Some("p7"));
+        assert!(fg7.is_first_gap && !mn7.is_first_gap);
+        assert_eq!(s7_details.first_gap.unwrap().balance, rub(-2_000_000));
+        assert_eq!(s7_details.minimum.unwrap().balance, rub(-12_000_000));
+
+        // E10 single-metric delta: 420 000 vs 485 000 = -65 000 RUB only for free_cash.
+        let s7_free = signal_data(&s7, "free_cash")
+            .details
+            .as_deref()
+            .expect("free_cash details");
+        assert_eq!(
+            s7_free.comparison_state,
+            Some(SignalComparisonState::Available {
+                day: prior_day,
+                value: rub(48_500_000),
+                delta: rub(-6_500_000),
+            })
+        );
+
+        // s8 (E6): same minimum -120 000 on 28 Dec, first deficit ALSO 28 Dec.
+        let s8_in = base_cockpit_input(
+            Some("s8"),
+            Some((28, -12_000_000)),
+            Some((28, -12_000_000)),
+            comparison,
+        )?;
+        let s8 = owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &s8_in)?;
+        let s8_targets = signal_data(&s8, "forecast_minimum")
+            .details
+            .as_deref()
+            .expect("s8 details")
+            .action_targets
+            .as_ref()
+            .expect("s8 action targets");
+        let fg8 = s8_targets.first_gap.as_ref().expect("s8 first gap action");
+        let mn8 = s8_targets.minimum.as_ref().expect("s8 minimum action");
+        assert_eq!(fg8.snapshot_id, "s8");
+        assert_eq!(mn8.snapshot_id, "s8");
+        assert_eq!(fg8.day, mn8.day);
+        assert_eq!(fg8.label, "Показать платежи на 28 декабря");
+        assert_eq!(mn8.label, "Показать платежи на 28 декабря");
+
+        // Unavailable snapshot (s7 missing): stop drilldown without substituting s8.
+        let mut missing_s7 = s7_in.clone();
+        missing_s7.snapshot_unavailable = true;
+        let halted =
+            owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &missing_s7)?;
+        let halted_min = signal_data(&halted, "forecast_minimum")
+            .details
+            .as_deref()
+            .expect("halted details");
+        assert_eq!(halted_min.state, Some(SignalState::Unavailable));
+        assert!(halted_min.action_targets.is_none());
+        assert!(halted_min.snapshot_id.is_none());
+
+        // Missing snapshot version (live unlinked): no action targets emitted.
+        let mut no_ver = s7_in;
+        no_ver.snapshot_id = None;
+        let unlinked =
+            owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &no_ver)?;
+        let unlinked_min = signal_data(&unlinked, "forecast_minimum")
+            .details
+            .as_deref()
+            .expect("unlinked details");
+        assert!(unlinked_min.action_targets.is_none());
+        assert!(unlinked_min.snapshot_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cockpit_handles_comparison_currency_role_and_profile_guards_e10()
+    -> Result<(), ProblemDetails> {
+        let org = OrgId::from_parts(1, 0, 10);
+        let compiler = AxfCompiler {
+            persona: ShellPersona::Owner,
+            eligible: &|_| true,
+            pdp: &|_| true,
+            in_budget: &|_| true,
+        };
+
+        // Disabled comparison: no fake zero, explicit reason on wire.
+        let disabled_in = base_cockpit_input(
+            Some("s7"),
+            Some((26, -2_000_000)),
+            Some((28, -12_000_000)),
+            OwnerComparisonInput::Disabled {
+                reason: "comparison_disabled",
+            },
+        )?;
+        let disabled =
+            owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &disabled_in)?;
+        let sig = signal_data(&disabled, "free_cash");
+        let sig_details = sig.details.as_deref().expect("free_cash details");
+        assert!(sig.comparison.is_none());
+        assert_eq!(sig_details.state, Some(SignalState::MissingComparison));
+        assert_eq!(
+            sig_details.comparison_state,
+            Some(SignalComparisonState::Disabled {
+                reason: "comparison_disabled"
+            })
+        );
+        let wire = serde_json::to_value(sig).map_err(invalid)?;
+        assert!(wire.get("comparison").is_none());
+        assert_eq!(wire["comparisonState"]["status"], "disabled");
+
+        // Adding EUR comparison to RUB current fails closed (never sums currencies).
+        let mut eur_in = disabled_in.clone();
+        eur_in.comparison = OwnerComparisonInput::Available {
+            prior_day: BusinessDate::new(2026, 12, 14).map_err(invalid)?,
+            measures: OwnerMeasures {
+                free_cash: WireMoney::new(48_500_000, CurrencyCode::EUR),
+                tax_reserve: WireMoney::new(18_000_000, CurrencyCode::RUB),
+                profit_mtd: WireMoney::new(14_000_000, CurrencyCode::RUB),
+                forecast_minimum: WireMoney::new(-10_000_000, CurrencyCode::RUB),
+                overdue_receivables: WireMoney::new(0, CurrencyCode::RUB),
+            },
+        };
+        assert!(
+            owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &eur_in).is_err()
+        );
+
+        // Restricted direction and hidden PDP node leak no hidden values or comparison sums.
+        let mut restricted_in = disabled_in.clone();
+        restricted_in.scope_restricted = true;
+        restricted_in.comparison = OwnerComparisonInput::Unavailable {
+            reason: "scope_restricted",
+        };
+        let restricted_compiler = AxfCompiler {
+            persona: ShellPersona::Owner,
+            eligible: &|_| true,
+            pdp: &|id| id != "tax_reserve" && id != "tax_reserve_card",
+            in_budget: &|_| true,
+        };
+        let restricted = owner_cockpit_for_profile(
+            &restricted_compiler,
+            &org,
+            Some("signal_targets.v2"),
+            &restricted_in,
+        )?;
+        assert!(!restricted.bindings.contains_key("tax_reserve"));
+        assert!(!restricted.bindings.contains_key("narrative"));
+        let restricted_wire = serde_json::to_string(&restricted).map_err(invalid)?;
+        assert!(!restricted_wire.contains("18000000"));
+        assert_eq!(
+            signal_data(&restricted, "free_cash")
+                .details
+                .as_deref()
+                .expect("restricted details")
+                .state,
+            Some(SignalState::Restricted)
+        );
+
+        // Unknown/unsupported profile preserves compatible read without new action targets.
+        let fallback =
+            owner_cockpit_for_profile(&compiler, &org, Some("unknown.profile.v99"), &disabled_in)?;
+        let fb_min = signal_data(&fallback, "forecast_minimum");
+        assert!(fb_min.details.is_none());
+        assert!(fb_min.comparison.is_none());
+        let fb_wire = serde_json::to_string(&fallback).map_err(invalid)?;
+        assert!(!fb_wire.contains("open_first_gap"));
+        assert!(!fb_wire.contains("open_minimum"));
+        assert!(!fb_wire.contains("cash.open_due"));
+
+        // Invalid period / target date outside period / legacy call path.
+        let mut bad_period = disabled_in.clone();
+        bad_period.period_to = BusinessDate::new(2026, 12, 20).map_err(invalid)?;
+        assert!(
+            owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &bad_period)
+                .is_err()
+        );
+        let mut out_of_window = disabled_in.clone();
+        out_of_window.first_deficit = Some(SignalDatedAmount {
+            day: BusinessDate::new(2027, 2, 1).map_err(invalid)?,
+            balance: WireMoney::new(-2_000_000, CurrencyCode::RUB),
+        });
+        assert!(
+            owner_cockpit_for_profile(&compiler, &org, Some("signal_targets.v2"), &out_of_window)
+                .is_err()
+        );
+        let legacy = owner_cockpit_for_profile(&compiler, &org, Some("legacy.v1"), &disabled_in)?;
+        assert!(signal_data(&legacy, "forecast_minimum").details.is_none());
+        Ok(())
+    }
+}

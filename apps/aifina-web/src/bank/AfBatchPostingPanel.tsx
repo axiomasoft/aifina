@@ -105,7 +105,7 @@ export const AfBatchPostingPanel = defineComponent({
             <div role="alert" data-af-batch-error data-af-batch-error-code={ctrl.errorCode.value}>
               <strong>{ctrl.errorMessage.value}</strong>
               {ctrl.supportRef.value && <span> · Код обращения: {ctrl.supportRef.value}</span>}
-              {pending && (
+              {pending && st !== 'forbidden' && (
                 <button
                   type="button"
                   data-af-batch-recover

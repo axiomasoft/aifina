@@ -351,14 +351,16 @@ it('O8/O13: AxDataGrid deduplicates Enter+blur, isolates two documents, handles 
     await nextTick();
     expect(hostA.querySelector('[data-af-conflict-panel]')).toBeTruthy();
 
-    // Negative: 403 hides rows.
+    // Negative: 403 on a non-conflicted row hides all rows and clears the active conflict panel.
     editMode = 'deny403';
-    setInputValue(a2Input, '270,00');
-    a2Input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    const a1DenyInput = hostA.querySelector<HTMLInputElement>('[data-ui-element-id="row_01J000000000000000000000A1:amount"] input')!;
+    setInputValue(a1DenyInput, '270,00');
+    a1DenyInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
     await Promise.resolve();
     await Promise.resolve();
     await nextTick();
     expect(hostA.querySelectorAll('[role="row"] input')).toHaveLength(0);
+    expect(hostA.querySelector('[data-af-conflict-panel]')).toBeNull();
     expect(hostA.querySelector('[data-af-grid-error]')?.textContent).toContain('Недостаточно прав');
   } finally {
     appA.unmount();

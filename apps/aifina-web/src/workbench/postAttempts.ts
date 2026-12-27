@@ -1,7 +1,7 @@
 // Lightweight client-side tracking for primary document posting attempts.
 // Persists ONLY attempt identity (never document body, amounts, lines, or tokens).
 import {HttpProblem} from '../transport/http';
-import type {Ack, Draft, ReconcileResult} from '../shell/personaTransport';
+import type {Ack, Draft, JournalEntryRef, JournalReadStatus} from '../shell/personaTransport';
 
 export const CMD_RECEIPT_RE = /^cmd_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const STORAGE_PREFIX = 'aifina:pending-posts:';
@@ -19,6 +19,11 @@ export interface PostAttempt {
   readonly journalEntryId: string | null;
   readonly reason: string;
   readonly requestId: string;
+  readonly journalReadStatus?: JournalReadStatus;
+  readonly journalEntries?: readonly JournalEntryRef[];
+  readonly journalPostingGroupId?: string;
+  readonly journalRequestId?: string;
+  readonly journalReason?: string;
 }
 
 interface StoredAttempt {
@@ -38,6 +43,7 @@ function storageKey(orgId: string): string {
 export function isValidPostReceipt(draft: Draft, ack: unknown): ack is Ack {
   if (!ack || typeof ack !== 'object') return false;
   const r = ack as Record<string, unknown>;
+  if (r['foreignReceipt'] === true) return false;
   if (r['aggregateId'] !== draft.id) return false;
   if (typeof r['cmdReceiptId'] !== 'string' || !CMD_RECEIPT_RE.test(r['cmdReceiptId'])) return false;
   if ('orgId' in r && r['orgId'] !== undefined && r['orgId'] !== draft.orgId) return false;
@@ -156,6 +162,10 @@ export function attemptStatusText(attempt: PostAttempt): string {
   if (attempt.state === 'uncertain') {
     return attempt.reason ? `Исход уточняется · ${attempt.reason}` : 'Исход уточняется';
   }
+  if (attempt.journalReadStatus === 'forbidden') return 'Принято · нет доступа к журналу';
+  if (attempt.journalReadStatus === 'unavailable') return 'Принято · журнал недоступен (квитанция сохранена)';
+  if (attempt.journalReadStatus === 'not_found') return 'Принято · проводки обновляются';
+  if (attempt.journalReadStatus === 'found') return 'Принято';
   return attempt.journalEntryId ? 'Принято' : 'Принято · проводки обновляются';
 }
 

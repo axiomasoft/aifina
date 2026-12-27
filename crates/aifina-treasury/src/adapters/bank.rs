@@ -29,23 +29,38 @@ pub mod statement {
     pub const SYNC: &str = "bank.connections.sync";
     /// Create an accounting draft for a settled transaction.
     pub const CATEGORIZE: &str = "bank.transactions.categorize";
+    /// Append a human-authored article revision without creating a draft.
+    pub const ARTICLE_REVISE: &str = "bank.transactions.article.revise";
     /// Scoped statement transaction projection.
     pub const TRANSACTIONS: &str = "bank.transactions";
+    /// Scoped movement history with append-only source provenance.
+    pub const MOVEMENTS: &str = "bank.statements.movements";
     /// Open a durable dispute record bound to a staged source line.
     pub const DISPUTE_OPEN: &str = "bank.statement.dispute.open";
     /// Record an append-only human decision on an existing dispute.
     pub const DISPUTE_DECIDE: &str = "bank.statement.dispute.decide";
     /// Read a dispute record within the caller's organization and role.
     pub const DISPUTE_READ: &str = "bank.statement.dispute";
-    /// Create an immutable selection review snapshot for statement proposals.
+    /// Create an immutable statement selection review snapshot (no drafts/postings).
     pub const SELECTION_REVIEW_CREATE: &str = "bank.statements.selection_review.create";
-    /// Compare a saved selection review snapshot against current proposals.
+    /// Compare a saved selection review snapshot against current proposals and DB rows.
     pub const SELECTION_REVIEW_COMPARE: &str = "bank.statements.selection_review.compare";
-    /// Accept only unchanged candidate rows from a saved selection review snapshot.
-    pub const SELECTION_REVIEW_ACCEPT: &str = "bank.statements.selection_review.accept";
-    /// Read durable accepted/stale/not-started status of a selection acceptance intent.
-    pub const SELECTION_REVIEW_ACCEPT_STATUS: &str =
-        "bank.statements.selection_review.accept.status";
+    /// Accept only unchanged rows from a saved selection review snapshot.
+    pub const SELECTION_ACCEPT: &str = "bank.statements.selection_review.accept";
+    /// Read durable status of a selection acceptance intent.
+    pub const SELECTION_ACCEPT_STATUS: &str = "bank.statements.selection_review.accept.status";
+    /// Hand off accepted statement decisions into the draft posting queue.
+    pub const POSTING_QUEUE_ENQUEUE: &str = "bank.statements.posting_queue.enqueue";
+    /// Read durable draft-link status of a posting queue intent.
+    pub const POSTING_QUEUE_STATUS: &str = "bank.statements.posting_queue.status";
+    /// Post an explicitly confirmed list of queued statement drafts.
+    pub const POSTING_BATCH_POST: &str = "bank.statements.posting_batch.post";
+    /// Read durable status and per-row history of a confirmed posting batch.
+    pub const POSTING_BATCH_STATUS: &str = "bank.statements.posting_batch.status";
+    /// Alias retained for callers referencing the `SELECTION_REVIEW_ACCEPT` name.
+    pub const SELECTION_REVIEW_ACCEPT: &str = SELECTION_ACCEPT;
+    /// Alias retained for callers referencing the `SELECTION_REVIEW_ACCEPT_STATUS` name.
+    pub const SELECTION_REVIEW_ACCEPT_STATUS: &str = SELECTION_ACCEPT_STATUS;
 }
 
 /// Human resolution of a statement incident.
@@ -66,15 +81,18 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         forecast::GENERATE => Some(treasury_requests::CREATE),
         DRAFT => Some("bank.draft.push_unsigned"),
         QR | payment_orders::CREATE => Some("bank.draft.create"),
+        statement::POSTING_BATCH_POST => Some("doc.primary.post"),
         acquiring::RECONCILE
         | statement::CATEGORIZE
+        | statement::ARTICLE_REVISE
         | statement::DISPUTE_DECIDE
+        | statement::SELECTION_REVIEW_CREATE
+        | statement::SELECTION_ACCEPT
+        | statement::POSTING_QUEUE_ENQUEUE
         | RESOLVE_INCIDENT => Some("bank.statement.post"),
         statement::IMPORT
         | statement::SYNC
         | statement::DISPUTE_OPEN
-        | statement::SELECTION_REVIEW_CREATE
-        | statement::SELECTION_REVIEW_ACCEPT
         | NOTICE
         | crate::statement_import::STAGE_FILE_COMMAND
         | crate::statement_import::REQUEST_SYNC_COMMAND
@@ -92,7 +110,10 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         key,
         forecast::VIEW
             | forecast::cockpit::VIEW
+            | forecast::cockpit::DAY_COMPOSITION_VIEW
             | treasury_requests::CALENDAR
+            | treasury_requests::DEFERRAL_LOOKUP
+            | treasury_requests::APPROVAL_QUEUE
             | treasury_requests::LIMITS
             | treasury_requests::HISTORY
             | treasury_requests::PLAN_FACT
@@ -107,9 +128,12 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         CONNECTIONS
             | payment_orders::VIEW
             | statement::TRANSACTIONS
+            | statement::MOVEMENTS
             | statement::DISPUTE_READ
             | statement::SELECTION_REVIEW_COMPARE
-            | statement::SELECTION_REVIEW_ACCEPT_STATUS
+            | statement::SELECTION_ACCEPT_STATUS
+            | statement::POSTING_QUEUE_STATUS
+            | statement::POSTING_BATCH_STATUS
             | acquiring::VIEW
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY

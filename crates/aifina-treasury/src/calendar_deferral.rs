@@ -9,8 +9,7 @@
 use std::collections::BTreeMap;
 
 use aifina_core::{
-    ActorId, BusinessDate, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails,
-    canonicalize_jcs_string,
+    ActorId, BusinessDate, Money, OrgId, PaymentId, PrefixedUlid, ProblemDetails, jcs_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -146,8 +145,8 @@ impl CalendarDeferralService {
             "snapshotId": input.snapshot_id,
             "requestedRemainder": input.requested_remainder,
         });
-        let jcs = canonicalize_jcs_string(&payload).map_err(invalid)?;
-        Ok(format!("jcs:{jcs}"))
+        let digest = jcs_sha256_hex(&payload).map_err(invalid)?;
+        Ok(format!("sha256:{digest}"))
     }
 
     /// Register a deferral request for the treasurer without mutating amounts, calendar, or bank (`B45a`).
@@ -297,6 +296,56 @@ impl CalendarDeferralService {
                 )
                 .with_status(404)
             })
+    }
+}
+
+/// Read-only dated calculation returned when the link to a confirmed forecast snapshot
+/// cannot be verified (`Z140`): carries explicit `is_promise = false` and registers nothing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatedUnverifiedCalculation {
+    /// Fixed status marking an unconfirmed-link calculation without promise.
+    pub status: String,
+    /// Always `false`: no date or balance promise is issued without a verified link.
+    pub is_promise: bool,
+    /// Always `false`: snapshot/obligation link is not confirmed.
+    pub link_confirmed: bool,
+    /// Always `false`: zero deferral requests were registered.
+    pub deferral_registered: bool,
+    /// As-of date observed for the calculation.
+    pub as_of_day: BusinessDate,
+    /// Currently scheduled obligation day (unchanged).
+    pub source_day: BusinessDate,
+    /// Requested target day (informational only; not applied).
+    pub requested_day: BusinessDate,
+    /// Unpaid remainder observed from authoritative storage.
+    pub observed_remainder: Money,
+    /// Calculation timestamp (epoch milliseconds).
+    pub calculated_at_ms: i64,
+    /// Machine-readable reason why the link is unconfirmed.
+    pub reason: String,
+}
+
+/// Build a read-only dated calculation with `is_promise = false` for `Z140` unconfirmed links.
+pub fn unverified_link_calculation(
+    as_of_day: BusinessDate,
+    source_day: BusinessDate,
+    requested_day: BusinessDate,
+    observed_remainder: Money,
+    calculated_at_ms: i64,
+    reason: impl Into<String>,
+) -> DatedUnverifiedCalculation {
+    DatedUnverifiedCalculation {
+        status: "UNVERIFIED_LINK_DATED_CALC".to_owned(),
+        is_promise: false,
+        link_confirmed: false,
+        deferral_registered: false,
+        as_of_day,
+        source_day,
+        requested_day,
+        observed_remainder,
+        calculated_at_ms,
+        reason: reason.into(),
     }
 }
 

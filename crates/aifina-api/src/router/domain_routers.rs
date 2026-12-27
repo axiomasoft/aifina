@@ -57,6 +57,7 @@ pub(super) fn org_and_personas_router() -> OpenApiRouter<Arc<ApiState>> {
             .route("/api/v1/org/switch", post(handle_org_switch))
             .merge(crate::routes::partner::partner_router())
             .merge(crate::routes::personas::personas_router())
+            .merge(crate::routes::admin_access::router())
             .merge(crate::routes::pii_vault::pii_vault_router()),
     )
 }
@@ -106,9 +107,15 @@ pub(super) fn ledger_and_docs_router() -> OpenApiRouter<Arc<ApiState>> {
                 "/api/v1/analytics/query",
                 post(crate::routes::analytics::query),
             )
+            .route(
+                "/api/v1/analytics/logistics-variance",
+                post(crate::routes::analytics::logistics_variance),
+            )
             .merge(crate::adapters::fx::router())
             .merge(crate::adapters::month_close::router())
             .merge(crate::routes::assets::router())
+            .merge(crate::routes::inventory::router())
+            .merge(crate::routes::hr_pii::router())
             .merge(crate::routes::primary_docs::router()),
     )
 }
@@ -132,6 +139,10 @@ pub(super) fn treasury_and_banking_router() -> OpenApiRouter<Arc<ApiState>> {
             .route(
                 "/api/v1/treasury/forecast",
                 get(forecast::read).post(forecast::generate),
+            )
+            .route(
+                "/api/v1/treasury/forecast/day-composition",
+                get(forecast::day_composition),
             )
             .merge(crate::routes::bank_connections::router())
             .merge(crate::routes::bank_payment_orders::router())
@@ -203,10 +214,7 @@ pub(super) fn platform_and_verticals_router() -> OpenApiRouter<Arc<ApiState>> {
                 crate::routes::attendance::PATH,
                 post(crate::routes::attendance::import),
             )
-            .route(
-                crate::routes::sibling_deals::PATH,
-                get(crate::routes::sibling_deals::list).post(crate::routes::sibling_deals::create),
-            )
+            .merge(crate::routes::sibling_deals::router())
             .merge(crate::routes::entitlements::entitlements_router())
             .merge(crate::adapters::metadata::router())
             .merge(crate::routes::ui_schema::router())

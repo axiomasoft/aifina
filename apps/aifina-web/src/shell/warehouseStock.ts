@@ -281,6 +281,232 @@ export function writeWarehouseStockRoute(
   }
 }
 
+export function buildWarehouseStockBalancesPath(
+  req: Pick<WarehouseStockListRequest, 'directionId' | 'warehouseId' | 'cursor' | 'limit'>,
+): string {
+  const params = new URLSearchParams();
+  if (req.directionId) params.set('directionId', req.directionId);
+  if (req.warehouseId) params.set('warehouseId', req.warehouseId);
+  if (req.cursor) params.set('cursor', req.cursor);
+  if (req.limit !== undefined) params.set('limit', String(req.limit));
+  const qs = params.toString();
+  return '/api/v1/inventory/balances' + (qs ? '?' + qs : '');
+}
+
+export function buildStockLotMovesPath(
+  req: Pick<StockLotMovesRequest, 'lotId' | 'directionId' | 'warehouseId' | 'cursor' | 'limit'>,
+): string {
+  const params = new URLSearchParams();
+  if (req.directionId) params.set('directionId', req.directionId);
+  if (req.warehouseId) params.set('warehouseId', req.warehouseId);
+  if (req.cursor) params.set('cursor', req.cursor);
+  if (req.limit !== undefined) params.set('limit', String(req.limit));
+  const qs = params.toString();
+  return `/api/v1/inventory/lots/${encodeURIComponent(req.lotId)}/moves` + (qs ? '?' + qs : '');
+}
+
+function readWireMoney(value: unknown): WireMoney | null {
+  if (!value || typeof value !== 'object') return null;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec['minor'] !== 'string' || typeof rec['currency'] !== 'string') return null;
+  if (parseIntStr(rec['minor']) === null || !rec['currency'].trim()) return null;
+  return {minor: rec['minor'], currency: rec['currency']};
+}
+
+/**
+ * Parses the live `GET /api/v1/inventory/balances` payload from `stock_views::balances`
+ * (either raw JSON or wrapped in `{ data, meta }` SuccessEnvelope).
+ */
+export function parseWarehouseStockResponse(
+  raw: unknown,
+  fallback: {readonly orgId?: string; readonly directionId?: string} = {},
+): WarehouseStockListResponse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const root = raw as Record<string, unknown>;
+  const data = (root['data'] && typeof root['data'] === 'object'
+    ? root['data']
+    : root) as Record<string, unknown>;
+  const orgId = typeof data['orgId'] === 'string' && data['orgId'].trim()
+    ? data['orgId'].trim()
+    : (fallback.orgId ?? '');
+  if (!orgId) return null;
+  const directionId = typeof data['directionId'] === 'string'
+    ? data['directionId'].trim()
+    : (fallback.directionId ?? '');
+  const permissionsVersion = typeof data['permissionsVersion'] === 'string' && data['permissionsVersion'].trim()
+    ? data['permissionsVersion'].trim()
+    : undefined;
+
+  const rawItems = Array.isArray(data['items']) ? data['items'] : [];
+  const labelByWh = new Map<string, string>();
+  const items: WarehouseStockLot[] = [];
+  for (const row of rawItems) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const lotId = typeof r['lotId'] === 'string' ? r['lotId'].trim() : '';
+    const warehouseId = typeof r['warehouseId'] === 'string' ? r['warehouseId'].trim() : '';
+    const cost = readWireMoney(r['cost'] ?? r['currentCost']);
+    const qtyMicro = typeof r['qtyMicro'] === 'string'
+      ? r['qtyMicro']
+      : (typeof r['currentQtyMicro'] === 'string' ? r['currentQtyMicro'] : '');
+    if (!lotId || !warehouseId || !cost || !qtyMicro || parseIntStr(qtyMicro) === null) continue;
+    const whLabel = typeof r['warehouseLabel'] === 'string' && r['warehouseLabel'].trim()
+      ? r['warehouseLabel'].trim()
+      : warehouseId;
+    labelByWh.set(warehouseId, whLabel);
+    const openingQtyRaw = typeof r['openingQtyMicro'] === 'string' && parseIntStr(r['openingQtyMicro']) !== null
+      ? r['openingQtyMicro']
+      : qtyMicro;
+    const openingCost = readWireMoney(r['openingCost']) ?? cost;
+    const discRaw = typeof r['discrepancyQtyMicro'] === 'string' && parseIntStr(r['discrepancyQtyMicro']) !== null
+      ? r['discrepancyQtyMicro']
+      : undefined;
+    items.push({
+      lotId,
+      orgId: typeof r['orgId'] === 'string' && r['orgId'].trim() ? r['orgId'].trim() : orgId,
+      directionId: typeof r['directionId'] === 'string' ? r['directionId'].trim() : directionId,
+      warehouseId,
+      warehouseLabel: whLabel,
+      itemVariantId: typeof r['itemVariantId'] === 'string' && r['itemVariantId'].trim()
+        ? r['itemVariantId'].trim()
+        : (typeof r['itemId'] === 'string' ? r['itemId'].trim() : lotId),
+      itemLabel: typeof r['itemLabel'] === 'string' && r['itemLabel'].trim()
+        ? r['itemLabel'].trim()
+        : (typeof r['itemName'] === 'string' && r['itemName'].trim() ? r['itemName'].trim() : lotId),
+      openingQtyMicro: openingQtyRaw,
+      openingCost,
+      currentQtyMicro: qtyMicro,
+      currentCost: cost,
+      ...(discRaw !== undefined ? {discrepancyQtyMicro: discRaw} : {}),
+      ...(typeof r['asOf'] === 'string' ? {asOf: r['asOf']} : {}),
+    });
+  }
+
+  const rawWhs = Array.isArray(data['allowedWarehouses']) ? data['allowedWarehouses'] : [];
+  const allowedWarehouses: {readonly id: string; readonly label: string}[] = [];
+  for (const entry of rawWhs) {
+    if (typeof entry === 'string' && entry.trim()) {
+      const id = entry.trim();
+      allowedWarehouses.push({id, label: labelByWh.get(id) ?? id});
+    } else if (entry && typeof entry === 'object') {
+      const e = entry as Record<string, unknown>;
+      const id = typeof e['id'] === 'string' ? e['id'].trim() : '';
+      if (id) {
+        const label = typeof e['label'] === 'string' && e['label'].trim() ? e['label'].trim() : (labelByWh.get(id) ?? id);
+        allowedWarehouses.push({id, label});
+      }
+    }
+  }
+
+  return {
+    orgId,
+    directionId,
+    ...(permissionsVersion ? {permissionsVersion} : {}),
+    canReadStock: data['canReadStock'] === true,
+    allowedWarehouses,
+    complete: data['complete'] !== false,
+    nextCursor: typeof data['nextCursor'] === 'string' ? data['nextCursor'] : null,
+    items,
+  };
+}
+
+/**
+ * Parses the live `GET /api/v1/inventory/lots/{lotId}/moves` payload from `stock_views::lot_moves`
+ * (either raw JSON or wrapped in `{ data, meta }` SuccessEnvelope).
+ */
+export function parseStockLotMovesResponse(
+  raw: unknown,
+  fallback: {readonly orgId?: string; readonly directionId?: string; readonly warehouseId?: string; readonly lotId?: string} = {},
+): StockLotMovesResponse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const root = raw as Record<string, unknown>;
+  const data = (root['data'] && typeof root['data'] === 'object'
+    ? root['data']
+    : root) as Record<string, unknown>;
+  const orgId = typeof data['orgId'] === 'string' && data['orgId'].trim()
+    ? data['orgId'].trim()
+    : (fallback.orgId ?? '');
+  const lotId = typeof data['lotId'] === 'string' && data['lotId'].trim()
+    ? data['lotId'].trim()
+    : (fallback.lotId ?? '');
+  const openingQtyMicro = typeof data['openingQtyMicro'] === 'string' ? data['openingQtyMicro'] : '';
+  const openingCost = readWireMoney(data['openingCost']);
+  if (!orgId || !lotId || !openingQtyMicro || parseIntStr(openingQtyMicro) === null || !openingCost) {
+    return null;
+  }
+  const directionId = typeof data['directionId'] === 'string' ? data['directionId'].trim() : (fallback.directionId ?? '');
+  const warehouseId = typeof data['warehouseId'] === 'string' ? data['warehouseId'].trim() : (fallback.warehouseId ?? '');
+  const permissionsVersion = typeof data['permissionsVersion'] === 'string' && data['permissionsVersion'].trim()
+    ? data['permissionsVersion'].trim()
+    : undefined;
+  const canReadBasis = typeof data['canReadSourceBasis'] === 'boolean'
+    ? data['canReadSourceBasis']
+    : (data['canReadBasis'] === true);
+
+  const rawMoves = Array.isArray(data['moves']) ? data['moves'] : [];
+  const moves: StockLotMove[] = [];
+  for (const row of rawMoves) {
+    if (!row || typeof row !== 'object') continue;
+    const m = row as Record<string, unknown>;
+    const moveId = typeof m['moveId'] === 'string' ? m['moveId'].trim() : '';
+    const cost = readWireMoney(m['amount'] ?? m['cost']);
+    if (!moveId || !cost) continue;
+    let direction: 'IN' | 'OUT' = 'OUT';
+    let qtyMicro = '';
+    if (typeof m['qtyDeltaMicro'] === 'string') {
+      const parsedDelta = parseIntStr(m['qtyDeltaMicro']);
+      if (parsedDelta === null) continue;
+      if (parsedDelta < 0n) {
+        direction = 'OUT';
+        qtyMicro = (-parsedDelta).toString();
+      } else {
+        direction = 'IN';
+        qtyMicro = parsedDelta.toString();
+      }
+    } else if (typeof m['qtyMicro'] === 'string' && parseIntStr(m['qtyMicro']) !== null) {
+      direction = m['direction'] === 'IN' ? 'IN' : 'OUT';
+      qtyMicro = m['qtyMicro'];
+    } else {
+      continue;
+    }
+    const status: StockLotMoveStatus =
+      m['status'] === 'CONFIRMED' || m['status'] === 'PENDING' || m['status'] === 'CANCELLED'
+        ? m['status']
+        : (m['confirmed'] === true ? 'CONFIRMED' : 'PENDING');
+    const basisRef = typeof m['sourceDocRef'] === 'string' && m['sourceDocRef'].trim()
+      ? m['sourceDocRef'].trim()
+      : (typeof m['basisDocId'] === 'string' && m['basisDocId'].trim() ? m['basisDocId'].trim() : undefined);
+    moves.push({
+      moveId,
+      lotId: typeof m['lotId'] === 'string' && m['lotId'].trim() ? m['lotId'].trim() : lotId,
+      orgId: typeof m['orgId'] === 'string' && m['orgId'].trim() ? m['orgId'].trim() : orgId,
+      directionId: typeof m['directionId'] === 'string' ? m['directionId'].trim() : directionId,
+      warehouseId: typeof m['warehouseId'] === 'string' && m['warehouseId'].trim() ? m['warehouseId'].trim() : warehouseId,
+      direction,
+      qtyMicro,
+      cost,
+      status,
+      ...(canReadBasis && basisRef ? {basisDocId: basisRef} : {}),
+      occurredOn: typeof m['occurredOn'] === 'string' ? m['occurredOn'] : '',
+    });
+  }
+
+  return {
+    orgId,
+    directionId,
+    warehouseId,
+    lotId,
+    ...(permissionsVersion ? {permissionsVersion} : {}),
+    canReadStock: data['canReadStock'] === true,
+    canReadBasis,
+    openingQtyMicro,
+    openingCost,
+    complete: data['complete'] !== false,
+    nextCursor: typeof data['nextCursor'] === 'string' ? data['nextCursor'] : null,
+    moves,
+  };
+}
+
 export const WarehouseStockPanel = defineComponent({
   name: 'WarehouseStockPanel',
   props: {

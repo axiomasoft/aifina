@@ -3,6 +3,45 @@ import {safeOpaqueRef} from './accessGuard';
 
 export const SEARCH_SCHEMA_V1 = 'aifina.search/v1';
 
+/**
+ * Canonical direction scope matching `canonical_direction_scope` in `aifina-studio`.
+ */
+export function canonicalDirectionScope(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed === '*') return '*';
+  const dirs = new Set<string>();
+  for (const part of trimmed.split(',')) {
+    const p = part.trim();
+    if (p) dirs.add(p);
+  }
+  return Array.from(dirs).sort().join(',');
+}
+
+export type SearchScopeCheckResult = 'ok' | 'missing' | 'mismatch';
+
+export function checkSearchScope(
+  scope: GlobalPaletteScope | null,
+  expected: {
+    orgId: string;
+    role: string;
+    permissionsVersion: string;
+    directionScope?: string;
+  },
+): SearchScopeCheckResult {
+  if (!scope) return 'missing';
+  if (expected.orgId && scope.orgId !== expected.orgId) return 'mismatch';
+  if (expected.role && scope.role !== expected.role) return 'mismatch';
+  if (expected.permissionsVersion && scope.permissionsVersion !== expected.permissionsVersion) {
+    return 'mismatch';
+  }
+  const expectedDir = canonicalDirectionScope(expected.directionScope ?? '');
+  if (expectedDir && canonicalDirectionScope(scope.directionScope) !== expectedDir) {
+    return 'mismatch';
+  }
+  return 'ok';
+}
+
 export type SearchItemKind = 'document' | 'command';
 
 export type GlobalPaletteRequest = {
@@ -25,6 +64,7 @@ export type GlobalPaletteItem = {
   readonly moduleId?: string;
   readonly moduleVersion?: number;
   readonly orgId?: string;
+  readonly directionScope?: string;
 };
 
 export type GlobalPaletteScope = {
@@ -86,6 +126,7 @@ function parseItemV1(raw: unknown): GlobalPaletteItem | null {
       ? moduleVersionRaw
       : undefined;
   const orgId = readStr(raw, 'orgId').trim();
+  const directionScope = canonicalDirectionScope(readStr(raw, 'directionScope'));
   return {
     kind: kindRaw,
     key,
@@ -98,6 +139,7 @@ function parseItemV1(raw: unknown): GlobalPaletteItem | null {
     ...(moduleId ? {moduleId} : {}),
     ...(moduleVersion !== undefined ? {moduleVersion} : {}),
     ...(orgId ? {orgId} : {}),
+    ...(directionScope ? {directionScope} : {}),
   };
 }
 
@@ -201,10 +243,15 @@ export function isSearchTargetAllowed(
     activeRole: string;
     allowedRoles: readonly string[];
     allowedSections: readonly string[];
+    activeDirectionScope?: string;
     isModuleActive?: (moduleId: string, expectedVersion?: number) => boolean;
   },
 ): boolean {
   if (ctx.activeOrg && item.orgId && item.orgId !== ctx.activeOrg) return false;
+  const expectedDir = canonicalDirectionScope(ctx.activeDirectionScope ?? '');
+  if (expectedDir && item.directionScope && canonicalDirectionScope(item.directionScope) !== expectedDir) {
+    return false;
+  }
   if (!ctx.allowedRoles.includes(item.role)) return false;
   if (item.role === ctx.activeRole && ctx.allowedSections.length > 0 && !ctx.allowedSections.includes(item.routeKey)) {
     return false;

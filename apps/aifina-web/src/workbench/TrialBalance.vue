@@ -69,6 +69,7 @@ type SavedOsvAnchor = {
 };
 
 const PAGE_LIMIT = 80;
+const MAX_ALL_PAGES = 25;
 const props = withDefaults(defineProps<{
   pageVersion?: 'v1' | 'v2';
   initialBookCode?: string;
@@ -303,7 +304,7 @@ async function loadNextPage() {
   }
 }
 
-async function loadAllPages(maxPages = 25): Promise<boolean> {
+async function loadAllPages(maxPages = MAX_ALL_PAGES): Promise<boolean> {
   if (busy.value) return false;
   busy.value = true;
   clearFeedback();
@@ -313,6 +314,9 @@ async function loadAllPages(maxPages = 25): Promise<boolean> {
       const env = await fetchOsvPage(nextCursor.value);
       if (!appendPage(env.data, env.meta?.nextCursor ?? null, false)) return false;
       steps += 1;
+    }
+    if (nextCursor.value) {
+      notice.value = `Достигнут предел автозагрузки (${maxPages} страниц). Продолжите кнопкой «Загрузить следующую страницу».`;
     }
     return true;
   } catch (err) {
@@ -373,22 +377,70 @@ async function openDrilldown(row: OsvRow, side: OsvSide) {
   }
 }
 
-function openDocument(line: DrilldownLine) {
-  const anchor = savedAnchor.value;
-  activeDocument.value = {
-    documentId: line.documentId,
-    entryId: line.entryId,
-    ...(line.occurredOn ? {occurredOn: line.occurredOn} : {}),
-    amount: line.amount,
+function parsePrimaryDocHeader(raw: unknown, expectedDocId: string): {
+  documentId: string;
+  occurredOn?: string;
+  amount?: WireMoney;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const root = raw as Record<string, unknown>;
+  const data = root['data'] && typeof root['data'] === 'object' ? root['data'] as Record<string, unknown> : root;
+  const header = data['header'] && typeof data['header'] === 'object' ? data['header'] as Record<string, unknown> : data;
+  const docId = typeof header['id'] === 'string' && header['id'] ? header['id'] : '';
+  if (!docId || docId !== expectedDocId) return null;
+  const occurredOn = typeof header['economic_date'] === 'string'
+    ? header['economic_date']
+    : (typeof header['date'] === 'string' ? header['date'] : undefined);
+  const totals = header['totals'] && typeof header['totals'] === 'object' ? header['totals'] as Record<string, unknown> : null;
+  const rawGross = totals?.['gross'];
+  const amount = rawGross && typeof rawGross === 'object'
+    && typeof (rawGross as Record<string, unknown>)['minor'] === 'string'
+    && typeof (rawGross as Record<string, unknown>)['currency'] === 'string'
+    ? rawGross as WireMoney
+    : undefined;
+  return {
+    documentId: docId,
+    ...(occurredOn ? {occurredOn} : {}),
+    ...(amount ? {amount} : {}),
   };
-  viewMode.value = 'document';
-  if (anchor) {
-    emit('openDocument', line.documentId, {
-      accountId: anchor.accountId,
+}
+
+async function openDocument(line: DrilldownLine) {
+  if (busy.value) return;
+  const anchor = savedAnchor.value;
+  busy.value = true;
+  clearFeedback();
+  try {
+    const raw = await request<unknown>(
+      'docs/primary/' + encodeURIComponent(line.documentId),
+      undefined,
+      undefined,
+      controller.signal,
+    );
+    const parsed = parsePrimaryDocHeader(raw, line.documentId);
+    if (!parsed) {
+      setError('generic', 'Сервер вернул неожиданный ответ документа. Повторите попытку.');
+      return;
+    }
+    activeDocument.value = {
+      documentId: parsed.documentId,
       entryId: line.entryId,
-      bookCode: anchor.bookCode,
-      side: anchor.side,
-    });
+      ...(parsed.occurredOn ? {occurredOn: parsed.occurredOn} : (line.occurredOn ? {occurredOn: line.occurredOn} : {})),
+      amount: parsed.amount ?? line.amount,
+    };
+    viewMode.value = 'document';
+    if (anchor) {
+      emit('openDocument', parsed.documentId, {
+        accountId: anchor.accountId,
+        entryId: line.entryId,
+        bookCode: anchor.bookCode,
+        side: anchor.side,
+      });
+    }
+  } catch (err) {
+    handleQueryError(err);
+  } finally {
+    busy.value = false;
   }
 }
 
@@ -418,7 +470,7 @@ async function returnToOsv() {
     // Re-locate the saved account key across subsequent pages on the verified snapshot.
     let found = rows.value.some(r => r.accountId === anchor.accountId);
     let steps = 1;
-    while (!found && nextCursor.value && steps < 25) {
+    while (!found && nextCursor.value && steps < MAX_ALL_PAGES) {
       const nextEnv = await fetchOsvPage(nextCursor.value);
       if (!appendPage(nextEnv.data, nextEnv.meta?.nextCursor ?? null, false)) {
         return;
@@ -486,6 +538,8 @@ function handleFormInput() {
         <thead>
           <tr>
             <th>Счёт</th>
+            <th v-if="rows.some(r => r.openingDr || r.openingCr)">Нач. сальдо Дт</th>
+            <th v-if="rows.some(r => r.openingDr || r.openingCr)">Нач. сальдо Кт</th>
             <th>Оборот Дт</th>
             <th>Оборот Кт</th>
             <th v-if="rows.some(r => r.closingDr || r.closingCr)">Кон. сальдо Дт</th>
@@ -500,6 +554,12 @@ function handleFormInput() {
             :data-af-osv-highlighted="highlightedAccountId === r.accountId ? 'true' : undefined"
           >
             <td>{{r.accountId}}</td>
+            <td v-if="rows.some(x => x.openingDr || x.openingCr)">
+              {{r.openingDr ? formatMoneyMinor(r.openingDr) : ''}}
+            </td>
+            <td v-if="rows.some(x => x.openingDr || x.openingCr)">
+              {{r.openingCr ? formatMoneyMinor(r.openingCr) : ''}}
+            </td>
             <td>
               <button
                 :ref="el => { if (highlightedAccountId === r.accountId && savedAnchor?.side === 'debit') returnFocusBtn = el as HTMLButtonElement | null; }"
@@ -533,6 +593,8 @@ function handleFormInput() {
         <tfoot v-if="reportMeta?.totals" data-af-osv-totals>
           <tr>
             <th>Итого</th>
+            <th v-if="rows.some(x => x.openingDr || x.openingCr)">{{formatMoneyMinor(reportMeta.totals.openingDr)}}</th>
+            <th v-if="rows.some(x => x.openingDr || x.openingCr)">{{formatMoneyMinor(reportMeta.totals.openingCr)}}</th>
             <th>{{formatMoneyMinor(reportMeta.totals.turnoverDr)}}</th>
             <th>{{formatMoneyMinor(reportMeta.totals.turnoverCr)}}</th>
             <th v-if="rows.some(x => x.closingDr || x.closingCr)">{{formatMoneyMinor(reportMeta.totals.closingDr)}}</th>

@@ -1,6 +1,7 @@
 //! HTTP route modules mounted by `aifina-api`.
 
 pub(crate) mod action_results;
+pub(crate) mod admin_access;
 pub(crate) mod analytics;
 pub(crate) mod assets;
 pub(crate) mod attendance;
@@ -20,6 +21,8 @@ pub(crate) mod construction;
 pub(crate) mod edo;
 pub mod entitlements;
 pub(crate) mod holding;
+pub(crate) mod hr_pii;
+pub(crate) mod inventory;
 pub(crate) mod leases;
 pub(crate) mod licensing_seats;
 pub(crate) mod migration;
@@ -34,6 +37,7 @@ mod procurement_smoke;
 pub mod reghub;
 pub(crate) mod scenario;
 pub(crate) mod sibling_deals;
+pub(crate) mod sibling_revocation;
 pub(crate) mod sibling_saga;
 #[cfg(test)]
 mod sibling_smoke;

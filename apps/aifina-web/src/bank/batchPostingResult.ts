@@ -150,6 +150,10 @@ export interface BatchPostingTransportPort {
       readonly queueIntentKey: string;
       readonly expectedDigest: string;
       readonly acceptedTxIds: readonly string[];
+      readonly acceptIntentKeys?: readonly string[] | undefined;
+      readonly expectedDraftIds?: Readonly<Record<string, string>> | undefined;
+      readonly queueEnabled?: boolean | undefined;
+      readonly queuedAtMs?: number | undefined;
     },
     signal?: AbortSignal,
   ): Promise<PostingBatchSnapshot>;
@@ -452,6 +456,7 @@ export function createBatchPostingController(
     consentDigest.value = '';
     activeGroupId.value = '';
     activeRefusalTxId.value = '';
+    pendingAttempt.value = null;
     noticeMessage.value = '';
     if (permissionVersion) {
       scope.value = { ...scope.value, permissionVersion, canRead: false, canPost: false };
@@ -459,7 +464,7 @@ export function createBatchPostingController(
     status.value = 'forbidden';
     errorCode.value = 'aifina.auth.permission_revoked';
     errorMessage.value = message;
-    writeBatchPostingRoute({ groupId: '', focusKey: '' }, 'replace');
+    writeBatchPostingRoute({ intentKey: '', groupId: '', focusKey: '' }, 'replace');
   };
 
   const applySnapshot = (snap: PostingBatchSnapshot): boolean => {
@@ -784,11 +789,12 @@ export function createBatchPostingController(
   const switchScope = (nextScope: BatchPostingScope): void => {
     const orgChanged = nextScope.orgId !== scope.value.orgId;
     const roleChanged = nextScope.roleId !== scope.value.roleId;
+    const permChanged = nextScope.permissionVersion !== scope.value.permissionVersion;
     activeAbort?.abort();
     activeAbort = null;
     requestSeq++;
     scope.value = nextScope;
-    if (orgChanged || roleChanged || !nextScope.canRead) {
+    if (orgChanged || roleChanged || permChanged || !nextScope.canRead) {
       snapshot.value = null;
       consentDigest.value = '';
       activeGroupId.value = '';
@@ -797,7 +803,11 @@ export function createBatchPostingController(
       focusTargetKey.value = '';
       noticeMessage.value = '';
       status.value = nextScope.canRead ? 'idle' : 'forbidden';
-      errorMessage.value = nextScope.canRead ? '' : 'Доступ к составу компании отсутствует.';
+      errorMessage.value = nextScope.canRead
+        ? permChanged
+          ? 'Версия прав изменилась. Откройте журнал заново.'
+          : ''
+        : 'Доступ к составу компании отсутствует.';
       writeBatchPostingRoute({ intentKey: '', groupId: '', focusKey: '' }, 'replace');
     }
   };

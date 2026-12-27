@@ -208,6 +208,10 @@ export const AfCalendarDeferralPanel = defineComponent({
               )}
               {record.status === 'PENDING_TREASURER' && canDecide && (
                 <div data-af-deferral-treasurer-actions>
+                  <p data-af-deferral-server-guard-note>
+                    Актуальный остаток, переводы в пути и лимиты перепроверяются сервером под
+                    блокировкой при сохранении решения.
+                  </p>
                   <input
                     type="text"
                     data-af-deferral-decision-input
@@ -223,13 +227,14 @@ export const AfCalendarDeferralPanel = defineComponent({
                     onClick={() =>
                       void c.decide({
                         approve: true,
+                        attemptKey: record.attemptKey,
                         decisionReason: decisionText.value,
-                        currentSnapshotId: current?.snapshotId ?? record.snapshotId,
-                        currentRemainder: record.requestedRemainder,
-                        hasInFlightHandoff: false,
-                        rescheduleAllowed: true,
-                        executionLimitOk: true,
-                        monthLimitTransferVerified: true,
+                        ...(current?.snapshotId || record.latestSnapshotId
+                          ? { currentSnapshotId: current?.snapshotId ?? record.latestSnapshotId }
+                          : {}),
+                        ...(record.currentRemainder
+                          ? { currentRemainder: record.currentRemainder }
+                          : {}),
                       })
                     }
                   >
@@ -241,13 +246,14 @@ export const AfCalendarDeferralPanel = defineComponent({
                     onClick={() =>
                       void c.decide({
                         approve: false,
+                        attemptKey: record.attemptKey,
                         decisionReason: decisionText.value,
-                        currentSnapshotId: current?.snapshotId ?? record.snapshotId,
-                        currentRemainder: record.requestedRemainder,
-                        hasInFlightHandoff: false,
-                        rescheduleAllowed: true,
-                        executionLimitOk: true,
-                        monthLimitTransferVerified: true,
+                        ...(current?.snapshotId || record.latestSnapshotId
+                          ? { currentSnapshotId: current?.snapshotId ?? record.latestSnapshotId }
+                          : {}),
+                        ...(record.currentRemainder
+                          ? { currentRemainder: record.currentRemainder }
+                          : {}),
                       })
                     }
                   >

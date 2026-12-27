@@ -10,100 +10,11 @@ import 'queue_helpers.dart';
 import 'supplier_picker.dart';
 import 'unsaved_receipt_form.dart';
 
-export 'queue_helpers.dart' show ChiefWorkbenchSessionState, postAttemptRequestInstance;
+export 'queue_helpers.dart'
+    show ChiefWorkbenchSessionState, PostAttempt, PostAttemptStatus, postAttemptRequestInstance;
 
-enum _PostAttemptStatus { pending, uncertain, posted }
-
-final class _PostAttempt {
-  const _PostAttempt({
-    required this.status,
-    required this.attemptKey,
-    this.cmdReceiptId = '',
-    this.journalEntryId = '',
-    this.postingGroupId = '',
-    this.journalEntries = const <JournalLinkEntry>[],
-    this.selectedBook = '',
-    this.journalOutcome,
-    this.journalLoading = false,
-    this.groupOpened = false,
-    this.supportRef = '',
-    this.errorCode = '',
-    this.note = '',
-    this.reconciling = false,
-  });
-
-  final _PostAttemptStatus status;
-  final String attemptKey;
-  final String cmdReceiptId;
-  final String journalEntryId;
-  final String postingGroupId;
-  final List<JournalLinkEntry> journalEntries;
-  final String selectedBook;
-  final JournalLookupOutcome? journalOutcome;
-  final bool journalLoading;
-  final bool groupOpened;
-  final String supportRef;
-  final String errorCode;
-  final String note;
-  final bool reconciling;
-
-  List<String> get books {
-    final seen = <String>{};
-    final out = <String>[];
-    for (final entry in journalEntries) {
-      if (entry.bookCode.isNotEmpty && seen.add(entry.bookCode)) {
-        out.add(entry.bookCode);
-      }
-    }
-    return out;
-  }
-
-  JournalLinkEntry? get selectedEntry {
-    if (selectedBook.isNotEmpty) {
-      for (final entry in journalEntries) {
-        if (entry.bookCode == selectedBook) return entry;
-      }
-    }
-    if (journalEntryId.isNotEmpty) {
-      for (final entry in journalEntries) {
-        if (entry.entryId == journalEntryId) return entry;
-      }
-    }
-    return journalEntries.isEmpty ? null : journalEntries.first;
-  }
-
-  _PostAttempt copyWith({
-    _PostAttemptStatus? status,
-    String? cmdReceiptId,
-    String? journalEntryId,
-    String? postingGroupId,
-    List<JournalLinkEntry>? journalEntries,
-    String? selectedBook,
-    JournalLookupOutcome? journalOutcome,
-    bool clearJournalOutcome = false,
-    bool? journalLoading,
-    bool? groupOpened,
-    String? supportRef,
-    String? errorCode,
-    String? note,
-    bool? reconciling,
-  }) => _PostAttempt(
-    status: status ?? this.status,
-    attemptKey: attemptKey,
-    cmdReceiptId: cmdReceiptId ?? this.cmdReceiptId,
-    journalEntryId: journalEntryId ?? this.journalEntryId,
-    postingGroupId: postingGroupId ?? this.postingGroupId,
-    journalEntries: journalEntries ?? this.journalEntries,
-    selectedBook: selectedBook ?? this.selectedBook,
-    journalOutcome: clearJournalOutcome ? null : (journalOutcome ?? this.journalOutcome),
-    journalLoading: journalLoading ?? this.journalLoading,
-    groupOpened: groupOpened ?? this.groupOpened,
-    supportRef: supportRef ?? this.supportRef,
-    errorCode: errorCode ?? this.errorCode,
-    note: note ?? this.note,
-    reconciling: reconciling ?? this.reconciling,
-  );
-}
+typedef _PostAttemptStatus = PostAttemptStatus;
+typedef _PostAttempt = PostAttempt;
 
 sealed class _FailedQueueOp {
   const _FailedQueueOp();
@@ -137,6 +48,8 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.period = '',
     this.initialFilter = '',
     this.preferredDocId,
+    this.expectExactDocOnRestore = false,
+    this.restoreBaseReloaded = false,
     this.onFilterChange,
     this.knownSentIds = const <String>{},
     this.sessionState,
@@ -154,6 +67,8 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final String period;
   final String initialFilter;
   final String? preferredDocId;
+  final bool expectExactDocOnRestore;
+  final bool restoreBaseReloaded;
   final ValueChanged<String>? onFilterChange;
   final Set<String> knownSentIds;
   final ChiefWorkbenchSessionState? sessionState;
@@ -169,8 +84,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   ChiefWorkbenchSessionState get _session => widget.sessionState ?? _localSession;
   late List<PersonaJson> queue;
   Set<String> get sent => _session.sentIds;
-  final statuses = <String, String>{};
-  final attempts = <String, _PostAttempt>{};
+  Map<String, String> get statuses => _session.statuses;
+  Map<String, _PostAttempt> get attempts => _session.attempts;
   final host = FocusNode(), date = FocusNode(), number = FocusNode();
   final filterFocus = FocusNode(), detailPaneFocus = FocusNode();
   final _rowFocusNodes = <String, FocusNode>{};
@@ -186,10 +101,18 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   final _supplierName = TextEditingController();
   final _supplierFingerprint = TextEditingController();
 
-  List<PersonaJson> results = [];
-  String? searchedFilter;
-  String selectedId = '', highlightedId = '', _activeTsvKey = '';
-  bool inDetailView = false, palette = false, lookup = false, chord = false;
+  List<PersonaJson> get results => _session.results;
+  set results(List<PersonaJson> value) => _session.results = value;
+  String? get searchedFilter => _session.searchedFilter;
+  set searchedFilter(String? value) => _session.searchedFilter = value;
+  String get selectedId => _session.selectedId;
+  set selectedId(String value) => _session.selectedId = value;
+  String get highlightedId => _session.highlightedId;
+  set highlightedId(String value) => _session.highlightedId = value;
+  bool get inDetailView => _session.inDetailView;
+  set inDetailView(bool value) => _session.inDetailView = value;
+  String _activeTsvKey = '';
+  bool palette = false, lookup = false, chord = false;
   final _focusedLineByDocRev = <String, String>{};
   final _tsvOpenByDocRev = <String, bool>{};
   final _tsvTextByDocRev = <String, String>{};
@@ -198,7 +121,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   Map<String, Set<String>> get _retiredKeysByDoc => _session.retiredKeysByDoc;
   Set<String> get _needsFreshAttempt => _session.needsFreshAttempt;
   final _refreshingAttempt = <String>{};
-  bool loading = false, unsavedOpen = false, hasDraftsArray = false;
+  bool loading = false, hasDraftsArray = false, _queueNeedsBaseRefresh = false;
+  bool get unsavedOpen => _session.unsavedOpen;
+  set unsavedOpen(bool value) => _session.unsavedOpen = value;
   bool supplierPickerOpen = false;
   SupplierAttemptState supplierAttempt = const SupplierAttemptState();
   int supplierEpoch = 0;
@@ -208,11 +133,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   String section = '', error = '', errorSupportRef = '', missingNotice = '';
   QueueErrorKind errorKind = QueueErrorKind.none;
   _FailedQueueOp? lastFailedOp;
-  String filter = '';
-  UnsavedReceiptDraft unsavedDraft = const UnsavedReceiptDraft();
-  final historyBack = <QueueRouteState>[];
-  final historyForward = <QueueRouteState>[];
+  String get filter => _session.filter;
+  set filter(String value) => _session.filter = value;
+  UnsavedReceiptDraft get unsavedDraft => _session.unsavedDraft;
+  set unsavedDraft(UnsavedReceiptDraft value) => _session.unsavedDraft = value;
+  List<QueueRouteState> get historyBack => _session.historyBack;
+  List<QueueRouteState> get historyForward => _session.historyForward;
   int searchEpoch = 0, queueEpoch = 0, _orgEpoch = 0;
+  bool? _lastReportedCanBack;
 
   PersonaJson get screen => widget.page['screen'] as PersonaJson;
   PersonaJson get schema => (screen['document'] as PersonaJson)['schemaJson'] as PersonaJson;
@@ -335,7 +263,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     ++queueEpoch;
     ++searchEpoch;
     loading = false;
-    _clearScopedData(clearUnsaved: true);
+    _clearScopedData(clearUnsaved: true, clearNavigation: true);
+    lastFailedOp = const _FailedRefresh();
     errorKind = QueueErrorKind.auth;
     errorSupportRef = failure == null ? '' : safeQueueSupportRef(failure);
     error = message;
@@ -579,6 +508,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     turnoverZero = rawZero is bool ? rawZero : null;
     final rawCreate = payload['canCreateDraft'];
     canCreateDraft = rawCreate is bool ? rawCreate : null;
+    queueAsOf = '';
     for (final k in const ['asOf', 'updatedAt', 'freshness']) {
       final v = payload[k];
       if (v is String && v.trim().isNotEmpty) {
@@ -622,12 +552,22 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     unsavedDraft = const UnsavedReceiptDraft();
   }
 
-  void _clearScopedData({required bool clearUnsaved, bool clearRetired = false}) {
+  void _clearScopedData({
+    required bool clearUnsaved,
+    bool clearRetired = false,
+    bool clearNavigation = false,
+  }) {
     queue = <PersonaJson>[];
     results = <PersonaJson>[];
     searchedFilter = null;
     selectedId = '';
     highlightedId = '';
+    if (clearNavigation) {
+      filter = '';
+      _filterController.clear();
+      historyBack.clear();
+      historyForward.clear();
+    }
     _activeTsvKey = '';
     _focusedLineByDocRev.clear();
     _tsvOpenByDocRev.clear();
@@ -641,6 +581,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     lookup = false;
     chord = false;
     hasDraftsArray = false;
+    _queueNeedsBaseRefresh = false;
     queueCount = null;
     attentionCount = null;
     queueEmptyConfirmedFlag = null;
@@ -660,11 +601,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
   }
 
+  String? _pendingRestoreMissingDocId;
+  bool _pendingRestoreReloadBase = false;
+
   void _hydrateFromPage(PersonaJson page, {required List<PersonaJson> previous}) {
     if (!matchesExpectedOrg(page, widget.orgId)) {
-      _clearScopedData(clearUnsaved: true);
-      error = 'Контекст компании не совпадает с выбранной областью. Документы не открыты.';
-      errorKind = QueueErrorKind.auth;
+      _revokeAdmission(
+        'Контекст компании не совпадает с выбранной областью. Документы не открыты.',
+      );
       return;
     }
     _syncMeta(page);
@@ -687,19 +631,39 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       }
       return cloneWorkbenchJson(d);
     }).toList();
-    if (queue.isNotEmpty) {
-      final preferred = widget.preferredDocId?.trim() ?? '';
-      if (preferred.isNotEmpty) {
-        final target = queue.where((d) => d['id'] == preferred).firstOrNull;
-        if (target != null) {
-          selectedId = target['id'] as String;
-          highlightedId = selectedId;
-          inDetailView = true;
-          unsavedOpen = false;
-        } else {
-          selectedId = '';
-          inDetailView = false;
+    _pendingRestoreMissingDocId = null;
+    _pendingRestoreReloadBase = false;
+    final preferred = widget.preferredDocId?.trim() ?? '';
+    if (preferred.isNotEmpty) {
+      final target = queue.where((d) => d['id'] == preferred).firstOrNull;
+      if (target != null) {
+        selectedId = target['id'] as String;
+        highlightedId = selectedId;
+        inDetailView = true;
+        unsavedOpen = false;
+        missingNotice = '';
+      } else {
+        selectedId = '';
+        highlightedId = '';
+        inDetailView = false;
+        unsavedOpen = false;
+        if (widget.expectExactDocOnRestore) {
+          final activeFilter = filter.trim();
+          missingNotice =
+              'Документ $preferred больше не найден в очереди. '
+              'Показаны оставшиеся задачи${activeFilter.isNotEmpty ? ' по текущему фильтру' : ''}.';
+          _pendingRestoreMissingDocId = preferred;
+          _pendingRestoreReloadBase = queue.isEmpty && !widget.restoreBaseReloaded;
+          if (_pendingRestoreReloadBase) {
+            _queueNeedsBaseRefresh = true;
+          }
         }
+      }
+    } else if (queue.isNotEmpty) {
+      final stayingInList =
+          !inDetailView && selectedId.isEmpty && (filter.trim().isNotEmpty || searchedFilter != null);
+      if (stayingInList) {
+        unsavedOpen = false;
       } else {
         final keep = queue.where((d) => d['id'] == selectedId).firstOrNull;
         selectedId = (keep ?? queue.first)['id'] as String;
@@ -714,19 +678,121 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _syncTsvControllerForActiveDraft();
   }
 
+  void _scheduleMissingRestoreReloadIfNeeded() {
+    final missingId = _pendingRestoreMissingDocId;
+    if (missingId == null) return;
+    final reloadBase = _pendingRestoreReloadBase;
+    _pendingRestoreMissingDocId = null;
+    _pendingRestoreReloadBase = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_handleMissingPreferredDoc(missingId, reloadBase: reloadBase));
+    });
+  }
+
+  Future<void> _handleMissingPreferredDoc(String docId, {required bool reloadBase}) async {
+    final epoch = ++queueEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
+    final org = widget.orgId;
+    widget.bookmark('');
+    try {
+      if (reloadBase) {
+        final reloaded = await widget.api.load('studio.chief_workbench', '');
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+        if (!matchesExpectedOrg(reloaded, org)) {
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
+          setState(() {
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+            );
+          });
+          return;
+        }
+        if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
+        final baseIncoming = extractQueueDrafts(reloaded)
+            .where((d) => d['id'] != docId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
+            .toList();
+        setState(() {
+          _syncMeta(reloaded);
+          queue = baseIncoming;
+          _queueNeedsBaseRefresh = false;
+        });
+      }
+      final activeFilter = filter.trim();
+      if (activeFilter.isNotEmpty) {
+        final sEpoch = ++searchEpoch;
+        final refreshed = await widget.api.load('studio.palette', filter);
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+        if (!matchesExpectedOrg(refreshed, org)) {
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
+          setState(() {
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+            );
+          });
+          return;
+        }
+        if (epoch != queueEpoch ||
+            sEpoch != searchEpoch ||
+            _session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
+        setState(() {
+          results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
+              .whereType<PersonaJson>()
+              .toList();
+          searchedFilter = activeFilter;
+        });
+      }
+    } catch (e) {
+      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (classifyQueueError(e) == QueueErrorKind.auth) {
+        if (_session.admissionEpoch != startAdmissionEpoch) return;
+        setState(() => _handleReadError(e, const _FailedRefresh()));
+        return;
+      }
+      if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
+      setState(() => _handleReadError(e, const _FailedRefresh()));
+    }
+  }
+
+  void _syncUnsavedControllersFromSession() {
+    final draft = _session.unsavedDraft;
+    if (_unsavedNumber.text != draft.number) _unsavedNumber.text = draft.number;
+    if (_unsavedDate.text != draft.date) _unsavedDate.text = draft.date;
+    if (_unsavedCounterparty.text != draft.counterparty) {
+      _unsavedCounterparty.text = draft.counterparty;
+    }
+    if (_unsavedSum.text != draft.sumText) _unsavedSum.text = draft.sumText;
+    if (_unsavedNote.text != draft.note) _unsavedNote.text = draft.note;
+  }
+
   @override
   void initState() {
     super.initState();
     sent.addAll(widget.knownSentIds);
-    filter = widget.initialFilter;
+    if (widget.initialFilter.isNotEmpty) {
+      filter = widget.initialFilter;
+    }
     _filterController.text = filter;
+    _syncUnsavedControllersFromSession();
+    _session.handleSystemBack = _handleSystemBack;
     queue = <PersonaJson>[];
     _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
+    _scheduleMissingRestoreReloadIfNeeded();
   }
 
   @override
   void didUpdateWidget(DetailSplitDocWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionState != widget.sessionState) {
+      final prev = oldWidget.sessionState ?? _localSession;
+      if (identical(prev.handleSystemBack, _handleSystemBack)) {
+        prev.handleSystemBack = null;
+      }
+      _session.handleSystemBack = _handleSystemBack;
+    }
     if (widget.orgId != oldWidget.orgId) {
       ++_orgEpoch;
       ++queueEpoch;
@@ -744,15 +810,20 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       accessRequestNotice = '';
       lastFailedOp = null;
       loading = false;
-      _clearScopedData(clearUnsaved: true, clearRetired: true);
+      _clearScopedData(clearUnsaved: true, clearRetired: true, clearNavigation: true);
       _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
+      _scheduleMissingRestoreReloadIfNeeded();
       return;
     }
     if (widget.initialFilter != oldWidget.initialFilter && widget.initialFilter != filter) {
       filter = widget.initialFilter;
       _filterController.text = filter;
     }
-    if (widget.page == oldWidget.page && widget.preferredDocId == oldWidget.preferredDocId) return;
+    if (widget.page == oldWidget.page &&
+        widget.preferredDocId == oldWidget.preferredDocId &&
+        widget.expectExactDocOnRestore == oldWidget.expectExactDocOnRestore) {
+      return;
+    }
     ++queueEpoch;
     final previous = queue;
     error = '';
@@ -764,10 +835,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     lookup = false;
     chord = false;
     _hydrateFromPage(widget.page, previous: previous);
+    _scheduleMissingRestoreReloadIfNeeded();
   }
 
   @override
   void dispose() {
+    if (identical(_session.handleSystemBack, _handleSystemBack)) {
+      _session.handleSystemBack = null;
+    }
     ++_orgEpoch;
     ++queueEpoch;
     ++searchEpoch;
@@ -1012,13 +1087,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           errorMessage: '',
         );
       } else if (kind == QueueErrorKind.auth) {
-        ++queueEpoch;
-        ++searchEpoch;
-        loading = false;
-        _clearScopedData(clearUnsaved: true);
-        errorKind = QueueErrorKind.auth;
-        errorSupportRef = ref;
-        error = describeQueueError(failure);
+        _revokeAdmission(describeQueueError(failure), failure: failure);
       } else if (wasWrite &&
           (kind == QueueErrorKind.network ||
               kind == QueueErrorKind.delayed ||
@@ -1043,7 +1112,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final kind = classifyQueueError(failure);
     if (kind == QueueErrorKind.auth) {
       _revokeAdmission(describeQueueError(failure), failure: failure);
-      lastFailedOp = op;
       return;
     }
     errorKind = kind;
@@ -1087,7 +1155,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, _FailedSearch(q)));
@@ -1138,18 +1211,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         var baseIncoming = incoming;
         if (incoming.isEmpty) {
           final reloaded = await widget.api.load('studio.chief_workbench', '');
-          if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+          if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
           if (!matchesExpectedOrg(reloaded, org)) {
-            ++queueEpoch;
-            ++searchEpoch;
+            if (_session.admissionEpoch != startAdmissionEpoch) return;
             setState(() {
-              loading = false;
-              _clearScopedData(clearUnsaved: true);
-              errorKind = QueueErrorKind.auth;
-              error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+              _revokeAdmission(
+                'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+              );
             });
             return;
           }
+          if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
           baseData = reloaded;
           baseIncoming = extractQueueDrafts(reloaded);
         }
@@ -1179,8 +1251,23 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         });
         widget.bookmark('');
         if (activeFilter.isNotEmpty) {
+          final sEpoch = ++searchEpoch;
           final refreshed = await widget.api.load('studio.palette', filter);
-          if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+          if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+          if (!matchesExpectedOrg(refreshed, org)) {
+            if (_session.admissionEpoch != startAdmissionEpoch) return;
+            setState(() {
+              _revokeAdmission(
+                'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+              );
+            });
+            return;
+          }
+          if (epoch != queueEpoch ||
+              sEpoch != searchEpoch ||
+              _session.admissionEpoch != startAdmissionEpoch) {
+            return;
+          }
           setState(() {
             results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
                 .whereType<PersonaJson>()
@@ -1231,7 +1318,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         target.requestFocus();
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, _FailedOpen(docId, label)));
@@ -1287,18 +1379,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       var missing = prevOpenId.isNotEmpty && !nextQueue.any((d) => d['id'] == prevOpenId);
       if (missing && incoming.isNotEmpty) {
         final probe = await widget.api.load('studio.chief_workbench', '=$prevOpenId');
-        if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
         if (!matchesExpectedOrg(probe, org)) {
-          ++queueEpoch;
-          ++searchEpoch;
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
           setState(() {
-            loading = false;
-            _clearScopedData(clearUnsaved: true);
-            errorKind = QueueErrorKind.auth;
-            error = 'Контекст компании не совпадает с выбранной областью. Очередь очищена.';
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Очередь очищена.',
+            );
           });
           return;
         }
+        if (epoch != queueEpoch || _session.admissionEpoch != startAdmissionEpoch) return;
         final probeMatch = extractQueueDrafts(probe)
             .where((d) => d['id'] == prevOpenId && !sent.contains(d['id']) && !attempts.containsKey(d['id']))
             .firstOrNull;
@@ -1311,6 +1402,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       setState(() {
         _syncMeta(data);
         queue = nextQueue;
+        _queueNeedsBaseRefresh = false;
         accessRequestNotice = '';
         if (missing) {
           inDetailView = false;
@@ -1325,8 +1417,23 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       });
       if (missing) widget.bookmark('');
       if (filter.trim().isNotEmpty) {
+        final sEpoch = ++searchEpoch;
         final refreshed = await widget.api.load('studio.palette', filter);
-        if (!mounted || epoch != queueEpoch || widget.orgId != org) return;
+        if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+        if (!matchesExpectedOrg(refreshed, org)) {
+          if (_session.admissionEpoch != startAdmissionEpoch) return;
+          setState(() {
+            _revokeAdmission(
+              'Контекст компании не совпадает с выбранной областью. Поиск очищен.',
+            );
+          });
+          return;
+        }
+        if (epoch != queueEpoch ||
+            sEpoch != searchEpoch ||
+            _session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
         setState(() {
           results = (refreshed['items'] as List<Object?>? ?? const <Object?>[])
               .whereType<PersonaJson>()
@@ -1335,7 +1442,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         });
       }
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, const _FailedRefresh()));
@@ -1374,7 +1486,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         );
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       if (classifyQueueError(e) == QueueErrorKind.auth) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
         setState(() => _handleReadError(e, const _FailedRefresh()));
@@ -1434,6 +1551,19 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     } else {
       unawaited(openDraftById(target.docId, pushHistory: false));
     }
+  }
+
+  bool _handleSystemBack() {
+    if (!mounted || !widget.active) return false;
+    if (historyBack.isNotEmpty) {
+      goBackInHistory();
+      return true;
+    }
+    if (inDetailView) {
+      returnToQueue(pushHistory: false);
+      return true;
+    }
+    return false;
   }
 
   void goBackInHistory() {
@@ -1505,8 +1635,13 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     );
     setState(() {
       queue.removeWhere((item) => item['id'] == id);
+      _queueNeedsBaseRefresh = true;
       statuses[id] = 'PENDING_SERVER_ACK';
-      attempts[id] = _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey);
+      attempts[id] = _PostAttempt(
+        status: _PostAttemptStatus.pending,
+        attemptKey: attemptKey,
+        snapshot: cloneWorkbenchJson(snapshot),
+      );
       lookup = false;
       if (queue.isNotEmpty) {
         selectedId = queue.first['id'] as String;
@@ -1520,6 +1655,96 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     _syncTsvControllerForActiveDraft();
     host.requestFocus();
     unawaited(fetch(last, false));
+    await _sendPostAttempt(
+      id: id,
+      snapshot: snapshot,
+      attemptKey: attemptKey,
+      expectedInstance: expectedInstance,
+      org: org,
+      session: session,
+      startSessionEpoch: startSessionEpoch,
+      startOrgEpoch: startOrgEpoch,
+      startAdmissionEpoch: startAdmissionEpoch,
+      onSentIdRemoved: onSentIdRemoved,
+    );
+  }
+
+  Future<void> _retryPostWithSameKey(String docId) async {
+    final current = attempts[docId];
+    if (current == null ||
+        current.status != _PostAttemptStatus.uncertain ||
+        current.journalOutcome != JournalLookupOutcome.missing ||
+        !current.allowSameKeyRetry ||
+        current.snapshot == null ||
+        current.cmdReceiptId.isNotEmpty ||
+        current.reconciling ||
+        current.journalLoading ||
+        !canPost ||
+        errorKind == QueueErrorKind.auth) {
+      return;
+    }
+    final retired = _retiredKeysByDoc[docId] ?? const <String>{};
+    if (current.attemptKey.isEmpty || retired.contains(current.attemptKey)) return;
+    final org = widget.orgId;
+    final snapshot = cloneWorkbenchJson(current.snapshot!);
+    final snapshotOrg = (snapshot['orgId'] as String?) ?? '';
+    if (org != null && org.isNotEmpty && snapshotOrg.isNotEmpty && snapshotOrg != org) {
+      return;
+    }
+    final session = _session;
+    final startSessionEpoch = session.epoch;
+    final startAdmissionEpoch = session.admissionEpoch;
+    final startOrgEpoch = _orgEpoch;
+    final expectedInstance = postAttemptRequestInstance(
+      orgId: snapshotOrg.isNotEmpty ? snapshotOrg : (org ?? ''),
+      idempotencyKey: current.attemptKey,
+      docId: docId,
+      expectedDraftRevision: snapshot['revision'],
+      resources: snapshot['resources'],
+    );
+    setState(() {
+      statuses[docId] = 'PENDING_SERVER_ACK';
+      attempts[docId] = current.copyWith(
+        status: _PostAttemptStatus.pending,
+        clearJournalOutcome: true,
+        allowSameKeyRetry: false,
+        snapshot: cloneWorkbenchJson(snapshot),
+        note: 'Повторная отправка с тем же ключом операции.',
+      );
+      if (errorKind == QueueErrorKind.network ||
+          errorKind == QueueErrorKind.delayed ||
+          errorKind == QueueErrorKind.server) {
+        error = '';
+        errorSupportRef = '';
+        errorKind = QueueErrorKind.none;
+      }
+    });
+    await _sendPostAttempt(
+      id: docId,
+      snapshot: snapshot,
+      attemptKey: current.attemptKey,
+      expectedInstance: expectedInstance,
+      org: org,
+      session: session,
+      startSessionEpoch: startSessionEpoch,
+      startOrgEpoch: startOrgEpoch,
+      startAdmissionEpoch: startAdmissionEpoch,
+      onSentIdRemoved: widget.onSentIdRemoved,
+    );
+  }
+
+  Future<void> _sendPostAttempt({
+    required String id,
+    required PersonaJson snapshot,
+    required String attemptKey,
+    required String expectedInstance,
+    required String? org,
+    required ChiefWorkbenchSessionState session,
+    required int startSessionEpoch,
+    required int startOrgEpoch,
+    required int startAdmissionEpoch,
+    required ValueChanged<String>? onSentIdRemoved,
+  }) async {
     try {
       final ack = await widget.api.postDraft(snapshot);
       if (session.epoch != startSessionEpoch) return;
@@ -1530,11 +1755,38 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           org.isNotEmpty &&
           ackOrg != org;
       if (!foreignOrg && isValidQueuePostReceipt(ack, id)) {
+        final cmdReceiptId = ack['cmdReceiptId'] as String;
         session.postedIds.add(id);
         session.retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
         session.rejectedDraftsByDoc.remove(id);
         session.lineErrorsByDoc.remove(id);
         session.needsFreshAttempt.remove(id);
+        session.statuses[id] = 'POSTED';
+        session.attempts[id] = (session.attempts[id] ??
+                _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey))
+            .copyWith(
+              status: _PostAttemptStatus.posted,
+              cmdReceiptId: cmdReceiptId,
+              journalLoading: false,
+              clearSnapshot: true,
+              allowSameKeyRetry: false,
+              note: 'Проведение подтверждено квитанцией.',
+            );
+      } else {
+        session.statuses[id] = 'Проверяем результат';
+        session.attempts[id] = (session.attempts[id] ??
+                _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey))
+            .copyWith(
+              status: _PostAttemptStatus.uncertain,
+              journalOutcome: foreignOrg
+                  ? JournalLookupOutcome.orgMismatch
+                  : JournalLookupOutcome.foreignReceipt,
+              clearSnapshot: true,
+              allowSameKeyRetry: false,
+              note: foreignOrg
+                  ? 'Ответ проведения относится к другой компании. Сверьте исход без повтора.'
+                  : 'Получена квитанция другого документа или неверный формат. Повтор не выполнялся.',
+            );
       }
       if (!mounted ||
           widget.orgId != org ||
@@ -1548,37 +1800,26 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           error = foreignOrg
               ? 'Квитанция принадлежит другой компании — повторная отправка заблокирована до сверки.'
               : 'Получена квитанция другой операции — повторная отправка заблокирована до сверки.';
-          statuses[id] = 'Проверяем результат';
-          attempts[id] = attempts[id]!.copyWith(
-            status: _PostAttemptStatus.uncertain,
-            journalOutcome: foreignOrg
-                ? JournalLookupOutcome.orgMismatch
-                : JournalLookupOutcome.foreignReceipt,
-            note: foreignOrg
-                ? 'Ответ проведения относится к другой компании. Сверьте исход без повтора.'
-                : 'Получена квитанция другого документа или неверный формат. Повтор не выполнялся.',
-          );
         });
         return;
       }
-      final cmdReceiptId = ack['cmdReceiptId'] as String;
       setState(() {
-        statuses[id] = 'POSTED';
         _dirtyDraftIds.remove(id);
-        _lineErrors.remove(id);
-        _needsFreshAttempt.remove(id);
-        _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
-        attempts[id] = attempts[id]!.copyWith(
-          status: _PostAttemptStatus.posted,
-          cmdReceiptId: cmdReceiptId,
-          journalLoading: false,
-          note: 'Проведение подтверждено квитанцией.',
-        );
       });
     } catch (e) {
       if (session.epoch != startSessionEpoch) return;
       final kind = classifyQueueError(e);
       if (kind == QueueErrorKind.auth) {
+        if (session.admissionEpoch == startAdmissionEpoch) {
+          session.attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
+          );
+          session.statuses[id] = 'Проверяем результат';
+        }
         if (!mounted ||
             widget.orgId != org ||
             _orgEpoch != startOrgEpoch ||
@@ -1587,14 +1828,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
         setState(() {
           _revokeAdmission(describeQueueError(e), failure: e);
-          attempts[id] = _PostAttempt(
-            status: _PostAttemptStatus.uncertain,
-            attemptKey: attemptKey,
-            supportRef: safeQueueSupportRef(e),
-            errorCode: safeQueueCode(e),
-            note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
-          );
-          statuses[id] = 'Проверяем результат';
         });
         return;
       }
@@ -1602,29 +1835,33 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           kind == QueueErrorKind.delayed ||
           kind == QueueErrorKind.server ||
           _isIdempotencyConflict(e)) {
+        final isConflict = _isIdempotencyConflict(e);
+        if (session.admissionEpoch == startAdmissionEpoch) {
+          session.statuses[id] = 'Проверяем результат';
+          session.attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            snapshot: isConflict ? null : cloneWorkbenchJson(snapshot),
+            allowSameKeyRetry: !isConflict,
+            note: isConflict
+                ? 'Конфликт повторного использования ключа. Исходная попытка сохранена для сверки.'
+                : 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
+          );
+        }
         if (!mounted ||
             widget.orgId != org ||
             _orgEpoch != startOrgEpoch ||
             session.admissionEpoch != startAdmissionEpoch) {
           return;
         }
-        final isConflict = _isIdempotencyConflict(e);
         setState(() {
           errorKind = isConflict ? QueueErrorKind.other : kind;
           errorSupportRef = safeQueueSupportRef(e);
           error = isConflict
               ? 'Конфликт ключа операции — повтор с новым ключом заблокирован до сверки.'
               : describeQueueError(e);
-          statuses[id] = 'Проверяем результат';
-          attempts[id] = _PostAttempt(
-            status: _PostAttemptStatus.uncertain,
-            attemptKey: attemptKey,
-            supportRef: safeQueueSupportRef(e),
-            errorCode: safeQueueCode(e),
-            note: isConflict
-                ? 'Конфликт повторного использования ключа. Исходная попытка сохранена для сверки.'
-                : 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
-          );
         });
         return;
       }
@@ -1634,6 +1871,16 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         expectedInstance: expectedInstance,
       );
       if (!definitive) {
+        if (session.admissionEpoch == startAdmissionEpoch) {
+          session.statuses[id] = 'Проверяем результат';
+          session.attempts[id] = _PostAttempt(
+            status: _PostAttemptStatus.uncertain,
+            attemptKey: attemptKey,
+            supportRef: safeQueueSupportRef(e),
+            errorCode: safeQueueCode(e),
+            note: 'Ответ не является подтверждённым адресным отказом. Повторная отправка заблокирована до сверки.',
+          );
+        }
         if (!mounted ||
             widget.orgId != org ||
             _orgEpoch != startOrgEpoch ||
@@ -1644,14 +1891,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           errorKind = QueueErrorKind.other;
           errorSupportRef = safeQueueSupportRef(e);
           error = 'Неподтверждённый отказ — исходная попытка и ключ сохранены до сверки.';
-          statuses[id] = 'Проверяем результат';
-          attempts[id] = _PostAttempt(
-            status: _PostAttemptStatus.uncertain,
-            attemptKey: attemptKey,
-            supportRef: safeQueueSupportRef(e),
-            errorCode: safeQueueCode(e),
-            note: 'Ответ не является подтверждённым адресным отказом. Повторная отправка заблокирована до сверки.',
-          );
         });
         return;
       }
@@ -1663,7 +1902,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       };
       // Always persist the rejection outcome outside the disposable widget so
       // close-before-response cannot strand the document in sentIds or lose edits.
+      final wasPending = session.statuses[id] == 'PENDING_SERVER_ACK';
       session.sentIds.remove(id);
+      session.attempts.remove(id);
+      session.statuses.remove(id);
       onSentIdRemoved?.call(id);
       session.retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
       session.needsFreshAttempt.add(id);
@@ -1671,9 +1913,6 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         // Scope was revoked while this request was in flight: never restore data
         // or re-enable posting before a newly admitted read, and clear the stale
         // pending attempt marker so a future re-admission can show the doc cleanly.
-        if (mounted && widget.orgId == org && _orgEpoch == startOrgEpoch) {
-          attempts.remove(id);
-        }
         return;
       }
       session.rejectedDraftsByDoc[id] = cloneWorkbenchJson(rotatedDraft);
@@ -1684,8 +1923,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       setState(() {
         error = e.toString();
         errorKind = QueueErrorKind.other;
-        if (statuses[id] == 'PENDING_SERVER_ACK') {
-          attempts.remove(id);
+        if (wasPending) {
           statuses[id] = 'Posting failed';
           queue = [rotatedDraft, ...queue.where((item) => item['id'] != id)].take(3).toList();
           selectedId = id;
@@ -1722,6 +1960,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final isPosted = attempt.status == _PostAttemptStatus.posted;
     final org = widget.orgId;
     final startOrgEpoch = _orgEpoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
     setState(() {
       attempts[docId] = attempt.copyWith(
         journalLoading: isPosted,
@@ -1730,7 +1969,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     });
     try {
       final response = await widget.api.load('studio.journal', docId);
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       final current = attempts[docId];
       if (current == null) return;
       final parsed = parseJournalLookupResponse(
@@ -1750,6 +1994,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             final resolvedGroup = chosen.postingGroupId.isNotEmpty
                 ? chosen.postingGroupId
                 : parsed.postingGroupId;
+            _session.postedIds.add(docId);
+            _session.retiredKeysByDoc.putIfAbsent(docId, () => <String>{}).add(current.attemptKey);
             attempts[docId] = current.copyWith(
               status: _PostAttemptStatus.posted,
               cmdReceiptId: current.cmdReceiptId.isNotEmpty
@@ -1762,6 +2008,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: JournalLookupOutcome.found,
               journalLoading: false,
               reconciling: false,
+              clearSnapshot: true,
+              allowSameKeyRetry: false,
               errorCode: '',
               supportRef: '',
               note: isPosted
@@ -1779,6 +2027,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             }
           case JournalLookupOutcome.missing:
             final receiptConfirmed = !isPosted && parsed.cmdReceiptId.isNotEmpty;
+            if (receiptConfirmed) {
+              _session.postedIds.add(docId);
+              _session.retiredKeysByDoc.putIfAbsent(docId, () => <String>{}).add(current.attemptKey);
+            }
             attempts[docId] = current.copyWith(
               status: receiptConfirmed ? _PostAttemptStatus.posted : current.status,
               cmdReceiptId: current.cmdReceiptId.isNotEmpty
@@ -1787,11 +2039,15 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: JournalLookupOutcome.missing,
               journalLoading: false,
               reconciling: false,
+              clearSnapshot: receiptConfirmed,
+              allowSameKeyRetry: receiptConfirmed ? false : current.allowSameKeyRetry,
               errorCode: '',
               supportRef: '',
               note: receiptConfirmed
                   ? 'Квитанция подтверждена, но запись журнала пока не найдена — повторите только чтение.'
-                  : parsed.message,
+                  : (current.allowSameKeyRetry && current.snapshot != null
+                      ? 'Запись в журнале не найдена. Доступен повтор того же запроса с тем же ключом операции.'
+                      : parsed.message),
             );
             if (receiptConfirmed) {
               statuses[docId] = 'POSTED';
@@ -1811,6 +2067,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               journalOutcome: parsed.outcome,
               journalLoading: false,
               reconciling: false,
+              allowSameKeyRetry: false,
               note: parsed.message,
             );
           case JournalLookupOutcome.failed:
@@ -1825,7 +2082,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
       });
     } catch (e) {
-      if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
       final current = attempts[docId];
       if (current == null) return;
       final classified = classifyJournalReadError(e);
@@ -2058,14 +2320,31 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 ),
               ),
           ],
-          AfButton(
-            key: ValueKey(
-              isUncertain ? 'chief_reconcile_btn_$docId' : 'chief_journal_retry_btn_$docId',
-            ),
-            onPressed: busyRead ? null : () => unawaited(_lookupJournalForAttempt(docId)),
-            child: Text(
-              isUncertain ? 'Проверить результат' : 'Повторить чтение журнала',
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: ValueKey(
+                  isUncertain ? 'chief_reconcile_btn_$docId' : 'chief_journal_retry_btn_$docId',
+                ),
+                onPressed: busyRead ? null : () => unawaited(_lookupJournalForAttempt(docId)),
+                child: Text(
+                  isUncertain ? 'Проверить результат' : 'Повторить чтение журнала',
+                ),
+              ),
+              if (isUncertain &&
+                  attempt.journalOutcome == JournalLookupOutcome.missing &&
+                  attempt.allowSameKeyRetry &&
+                  attempt.snapshot != null &&
+                  attempt.cmdReceiptId.isEmpty &&
+                  canPost)
+                AfButton(
+                  key: ValueKey('chief_retry_same_key_btn_$docId'),
+                  onPressed: busyRead ? null : () => unawaited(_retryPostWithSameKey(docId)),
+                  child: const Text('Повторить с тем же ключом'),
+                ),
+            ],
           ),
         ],
       ),
@@ -2131,11 +2410,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     required String completenessText,
     required bool createAllowed,
   }) {
-    final totalCount = queueCount ?? (hasDraftsArray ? queue.length : null);
+    final confirmedTotalCount = queueCount;
+    final showLoadedOnlyCount = queueCount == null && hasDraftsArray;
     final derivedAttention = queue.any(hasDraftAttention)
         ? queue.where(hasDraftAttention).length
         : null;
-    final totalAttention = attentionCount ?? derivedAttention;
+    final confirmedAttentionCount = attentionCount;
     final isAuthError = errorKind == QueueErrorKind.auth;
     return AfCard(
       key: const ValueKey('chief_queue_panel'),
@@ -2166,13 +2446,21 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                   key: const ValueKey('chief_queue_timestamp'),
                   softWrap: true,
                 ),
-              if (totalCount != null && error.isEmpty)
-                AfBadge('В очереди: $totalCount', key: const ValueKey('chief_queue_count'), role: 'ink'),
-              if (totalAttention != null && error.isEmpty)
+              if (confirmedTotalCount != null && error.isEmpty)
+                AfBadge('В очереди: $confirmedTotalCount', key: const ValueKey('chief_queue_count'), role: 'ink')
+              else if (showLoadedOnlyCount && error.isEmpty)
+                AfBadge('Загружено: ${queue.length}', key: const ValueKey('chief_queue_loaded_count'), role: 'ink'),
+              if (confirmedAttentionCount != null && error.isEmpty)
                 AfBadge(
-                  'Требуют внимания: $totalAttention',
+                  'Требуют внимания: $confirmedAttentionCount',
                   key: const ValueKey('chief_attention_count'),
-                  role: totalAttention > 0 ? 'tax.urgent' : 'ink',
+                  role: confirmedAttentionCount > 0 ? 'tax.urgent' : 'ink',
+                )
+              else if (derivedAttention != null && error.isEmpty)
+                AfBadge(
+                  'С вниманием на странице: $derivedAttention',
+                  key: const ValueKey('chief_attention_loaded_count'),
+                  role: 'tax.urgent',
                 ),
               if (historyBack.isNotEmpty)
                 AfButton(
@@ -2280,7 +2568,11 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               ),
             ),
           if (emptyConfirmed && createAllowed && !unsavedOpen && queueState != QueueState.zeroTurnover)
-            const Text('Очередь пуста. Можно создать локальный черновик поступления.', softWrap: true),
+            const Text(
+              'Очередь пуста. Создать первый документ — локальный черновик поступления.',
+              key: ValueKey('chief_empty_queue_hint'),
+              softWrap: true,
+            ),
           if (accessRequestNotice.isNotEmpty)
             AfCard(
               key: const ValueKey('chief_access_request_notice'),
@@ -2641,6 +2933,16 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     if (!widget.active) return const SizedBox();
     final activeDraft = _currentDraft;
     if (inDetailView && activeDraft != null) widget.bookmark(activeDraft['id'] as String);
+    final canBackNow = historyBack.isNotEmpty || inDetailView;
+    if (_lastReportedCanBack != canBackNow) {
+      _lastReportedCanBack = canBackNow;
+      final cb = _session.onBackAvailabilityChanged;
+      if (cb != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) cb(canBackNow);
+        });
+      }
+    }
     final blockingAttempts = _blockingAttemptsCount;
     final hasFilter = filter.trim().isNotEmpty || searchedFilter != null;
     final isAuthError = errorKind == QueueErrorKind.auth;
@@ -2653,6 +2955,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       queueCount: queueCount,
       queueEmptyConfirmedFlag: queueEmptyConfirmedFlag,
       queueComplete: queueComplete,
+      queueNeedsRefresh: _queueNeedsBaseRefresh,
       visibleQueueCount: queue.length,
       attemptsCount: blockingAttempts,
       hasError: error.isNotEmpty,

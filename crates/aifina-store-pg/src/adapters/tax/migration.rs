@@ -90,7 +90,18 @@ pub async fn migrate(pool: &PgPool) -> Result<(), PgStoreError> {
 );
 CALL axioma.install_paired_force_rls('public', 'bnk_draft_handoff_state', 'org_id', NULL, NULL, false, false, false);
 DROP TRIGGER IF EXISTS trg_worm_bnk_draft_handoff_state_trunc ON public.bnk_draft_handoff_state;
-CREATE TRIGGER trg_worm_bnk_draft_handoff_state_trunc BEFORE TRUNCATE ON public.bnk_draft_handoff_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();\n",
+CREATE TRIGGER trg_worm_bnk_draft_handoff_state_trunc BEFORE TRUNCATE ON public.bnk_draft_handoff_state FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();
+CREATE TABLE IF NOT EXISTS public.bnk_statement_tx_source (
+    org_id TEXT COLLATE \"C\" NOT NULL CHECK (org_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    tx_id TEXT COLLATE \"C\" NOT NULL CHECK (tx_id ~ '^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+    revision BIGINT NOT NULL CHECK (revision >= 1),
+    sources_jcs TEXT COLLATE \"C\" NOT NULL CHECK ((sources_jcs::jsonb IS NOT NULL)),
+    PRIMARY KEY (org_id, tx_id),
+    FOREIGN KEY (org_id, tx_id) REFERENCES bnk_statement_tx (org_id, id) ON DELETE RESTRICT
+);
+CALL axioma.install_paired_force_rls('public', 'bnk_statement_tx_source', 'org_id', NULL, NULL, false, false, false);
+DROP TRIGGER IF EXISTS trg_worm_bnk_statement_tx_source_trunc ON public.bnk_statement_tx_source;
+CREATE TRIGGER trg_worm_bnk_statement_tx_source_trunc BEFORE TRUNCATE ON public.bnk_statement_tx_source FOR EACH STATEMENT EXECUTE FUNCTION axioma.fn_worm_append_only_guard();\n",
     );
     sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&mut *tx)

@@ -395,6 +395,7 @@ final class ExternalAuditorOsvView extends StatelessWidget {
     required this.onOpenHelp,
     required this.onOpenOsvSection,
     this.section = 'trial_balance',
+    this.defaultPeriod = '2026-12',
   });
 
   final ExternalAuditorOsvController controller;
@@ -406,6 +407,7 @@ final class ExternalAuditorOsvView extends StatelessWidget {
   final VoidCallback onOpenHelp;
   final VoidCallback onOpenOsvSection;
   final String section;
+  final String defaultPeriod;
 
   @override
   Widget build(BuildContext context) {
@@ -475,7 +477,7 @@ final class ExternalAuditorOsvView extends StatelessWidget {
                     : () => onGenerate(
                         controller.activePeriod.isNotEmpty
                             ? controller.activePeriod
-                            : '2026-12',
+                            : defaultPeriod,
                       ),
                 child: const Text('Сформировать ОСВ'),
               ),

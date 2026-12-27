@@ -652,6 +652,88 @@ async fn mandatory_profile_k11_standard_receipt_and_partial_accepted_tax_split()
             NOW_MS,
         )?;
         assert!(j_page.data["journalEntryId"].as_str().is_some());
+        let jg_page = tax::query(
+            conn,
+            &ctx1,
+            "docs.workbench.journal_group",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(jg_page.data["orgId"], json!(org1.as_str()));
+        assert!(jg_page.data["postingGroupId"].as_str().is_some());
+        let jg_entries = jg_page.data["entries"].as_array().ok_or("entries array")?;
+        assert!(!jg_entries.is_empty());
+        assert_eq!(
+            jg_entries[0]["journalEntryId"],
+            j_page.data["journalEntryId"]
+        );
+        assert!(jg_entries[0]["bookCode"].as_str().is_some());
+        let mut wrong_dir_ctx = ctx1.clone();
+        wrong_dir_ctx.visible_direction_ids = "dir_none".into();
+        let jg_hidden = tax::query(
+            conn,
+            &wrong_dir_ctx,
+            "docs.workbench.journal_group",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(jg_hidden.data["entries"], json!([]));
+        assert!(jg_hidden.data["journalEntryId"].is_null());
+        let print_page = tax::query(
+            conn,
+            &ctx1,
+            "docs.primary_print",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_1]["warehouseId"],
+            json!(WH_1)
+        );
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_1]["itemVariantId"],
+            json!(SKU_1)
+        );
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_2]["warehouseId"],
+            json!(WH_2)
+        );
+        assert_eq!(
+            print_page.data["renderData"]["resources"][LINE_2]["itemVariantId"],
+            json!(SKU_2)
+        );
+        // Verify docs.workbench.posted_snapshot serves safe resources without primary_print/SBP coupling.
+        let snap_page = tax::query(
+            conn,
+            &ctx1,
+            "docs.workbench.posted_snapshot",
+            &json!({"id": DOC_1}),
+            NOW_MS,
+        )?;
+        assert_eq!(snap_page.data["orgId"], json!(org1.as_str()));
+        assert_eq!(snap_page.data["header"]["id"], json!(DOC_1));
+        assert_eq!(snap_page.data["lines"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_1]["warehouseId"],
+            json!(WH_1)
+        );
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_1]["itemVariantId"],
+            json!(SKU_1)
+        );
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_2]["warehouseId"],
+            json!(WH_2)
+        );
+        assert_eq!(
+            snap_page.data["ext"]["resources"][LINE_2]["itemVariantId"],
+            json!(SKU_2)
+        );
+        assert!(snap_page.data.get("renderData").is_none());
+        assert!(snap_page.data["ext"].get("sbp").is_none());
+        assert!(snap_page.data["ext"].get("payment").is_none());
+        assert!(snap_page.data["ext"].get("signature").is_none());
+        assert!(snap_page.data["ext"].get("original").is_none());
         let p_page = tax::query(
             conn,
             &ctx1,

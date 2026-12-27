@@ -222,10 +222,12 @@ impl CommandBus for AuthzCommandBus {
                 treasury::CREATE
                     | treasury::APPROVE
                     | treasury::BATCH
+                    | treasury::CANCEL
+                    | treasury::PUBLISH
+                    | treasury::REPLACE
                     | treasury::ESCALATION_REJECT
                     | treasury::ESCALATION_REREVIEW
                     | treasury::ESCALATION_CANCEL_REPLACE
-                    | treasury::REPLACE
             ) {
                 Some(self.authz.with_lock(|st| {
                     let principal = st.resolve_verified_principal(ctx).parse().map_err(|_| {

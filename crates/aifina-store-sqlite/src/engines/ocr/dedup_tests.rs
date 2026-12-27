@@ -624,6 +624,9 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
     assert_eq!(rev_info["existingSource"], "EDO");
     assert_eq!(rev_info["incomingSource"], "SCAN");
     assert_eq!(rev_info["existingDocumentId"], doc_r.as_str());
+    assert_eq!(rev_info["candidateDocumentId"], doc_r.as_str());
+    assert_eq!(rev_info["existingRevision"], 1);
+    assert_eq!(rev_info["candidateRevision"], 1);
     assert_eq!(rev_info["attemptKey"], ctx.correlation_id.as_str());
     assert!(rev_info["existingEnvelopeId"].is_string());
     assert!(
@@ -632,6 +635,89 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
             .is_some_and(|p| p.contains("/documents/compare?"))
     );
     drop(tx);
+
+    // Case A2: EDO arrives FIRST on doc_e (rev 3), then SCAN arrives on a DISTINCT doc_s (rev 2).
+    let doc_e = seed_primary_doc(
+        &rev_conn,
+        &ctx,
+        &supplier,
+        "UPD-150-REV2",
+        "2026-12-20",
+        125_000,
+        None,
+    )?;
+    let doc_s = seed_primary_doc(
+        &rev_conn,
+        &ctx,
+        &supplier,
+        "UPD-150-REV2",
+        "2026-12-20",
+        125_000,
+        None,
+    )?;
+    rev_conn.execute(
+        "UPDATE doc_header SET draft_revision=3 WHERE org_id=?1 AND id=?2",
+        rusqlite::params![ctx.org_id.as_str(), doc_e.as_str()],
+    )?;
+    rev_conn.execute(
+        "UPDATE doc_header SET draft_revision=2 WHERE org_id=?1 AND id=?2",
+        rusqlite::params![ctx.org_id.as_str(), doc_s.as_str()],
+    )?;
+    let ctx_rev2 = tenant_ctx(org.clone(), tenant.clone(), "*");
+    enqueue_and_finish(
+        &mut rev_conn,
+        &ctx_rev2,
+        "dlv_rev_02_edo_first",
+        Some("cur-1".into()),
+        Some("cur-2".into()),
+        vec![Envelope {
+            document_id: Some(doc_e.clone()),
+            participant: "2BM-supplier-s".into(),
+            message_id: "msg-rev-2".into(),
+            entity_id: "ent-rev-2".into(),
+            state: "IN_RECEIVED_RAW".into(),
+            custody_refs: vec![blob_ref(b"edo-first-distinct")],
+            occurred_at: None,
+        }],
+    )
+    .await?;
+    let ctx_rev2_scan = tenant_ctx(org.clone(), tenant.clone(), "*");
+    let tx = rev_conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut db = Transaction(&tx);
+    let rev2_err = identify(
+        &mut db,
+        &ctx_rev2_scan,
+        &doc_s,
+        Some(&scan_facts(&supplier, &blob_ref(b"scan-second-distinct"))),
+        None,
+    )
+    .await
+    .expect_err("scan on distinct doc_s after EDO on doc_e must block");
+    assert_eq!(rev2_err.status, 409);
+    assert_eq!(rev2_err.code, "aifina.ocr.possible_duplicate");
+    let rev2_info: Value =
+        serde_json::from_str(rev2_err.instance.as_deref().ok_or("missing review ref")?)?;
+    assert_eq!(rev2_info["existingSource"], "EDO");
+    assert_eq!(rev2_info["incomingSource"], "SCAN");
+    assert_eq!(rev2_info["existingDocumentId"], doc_e.as_str());
+    assert_eq!(rev2_info["candidateDocumentId"], doc_s.as_str());
+    assert_eq!(rev2_info["existingRevision"], 3);
+    assert_eq!(rev2_info["candidateRevision"], 2);
+    assert_eq!(
+        rev2_info["attemptKey"],
+        ctx_rev2_scan.correlation_id.as_str()
+    );
+    let rev2_path = rev2_info["reviewPath"].as_str().unwrap_or_default();
+    assert!(rev2_path.contains(doc_e.as_str()) && rev2_path.contains(doc_s.as_str()));
+    drop(tx);
+    assert_eq!(
+        count_rows(
+            &rev_conn,
+            "SELECT COUNT(*) FROM doc_primary_dedup_idx WHERE org_id=?1 AND document_number='UPD-150-REV2'",
+            &org
+        )?,
+        1
+    );
 
     // Case B: Scan 125000 (1 line) first, then EDO 125001 (1 line) -> 409 with review link.
     let mut diff_conn = setup_db(&ctx, &supplier)?;
@@ -691,6 +777,8 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
     assert_eq!(diff_info["incomingSource"], "EDO");
     assert_eq!(diff_info["existingDocumentId"], scan_125000.as_str());
     assert_eq!(diff_info["candidateDocumentId"], edo_125001.as_str());
+    assert_eq!(diff_info["existingRevision"], 1);
+    assert_eq!(diff_info["candidateRevision"], 1);
     assert_eq!(
         diff_info["existingTotal"],
         json!({"currency":"RUB","minor":"125000"})
@@ -803,5 +891,423 @@ async fn reversed_order_and_one_kopek_diff_block_with_review_ref() -> Res {
         .await
         .expect_err("restricted identify must return 404");
     assert_eq!(denied_id.status, 404);
+    Ok(())
+}
+
+#[tokio::test]
+async fn z148_z149_z150_end_to_end_store_sqlite_trace() -> Res {
+    use crate::adapters::tax;
+    use crate::engines::ocr::{self, pair_resolution::PairResolutionRecord};
+
+    let org = OrgId::generate();
+    let tenant = TenantId::generate();
+    let supplier = PartyId::generate();
+    let ctx = tenant_ctx(org.clone(), tenant.clone(), "*");
+    let mut conn = setup_db(&ctx, &supplier)?;
+    conn.execute_batch(include_str!("../../../sql/sys_outbox.sql"))?;
+
+    // Z148: bind PDF source (proposal 125900), replay under new name, confirm 125000,
+    // record late re-OCR 125900 without overwriting verified value, read back via router.
+    let pdf_bytes = b"%PDF-1.4\nZ148 trace invoice 125000\n%%EOF";
+    let pdf_ref = blob_ref(pdf_bytes);
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let bind_raw = tax::command(
+        &tx,
+        &ctx,
+        ocr::BIND_SOURCE,
+        &json!({
+            "attemptKey": "att_z148_trace_01",
+            "blobRef": pdf_ref,
+            "mimeType": "application/pdf",
+            "fileName": "invoice_d.pdf",
+            "sizeBytes": pdf_bytes.len().to_string(),
+            "supplierPartyId": supplier.as_str(),
+            "proposedTotal": { "minor": "125900", "currency": "RUB" },
+            "readable": true,
+            "clientContractVersion": "1.0"
+        }),
+        "idem_z148_bind_01",
+        1_797_243_000,
+    )?;
+    let bound: Value = serde_json::from_str(&bind_raw)?;
+    let draft_id = bound["draftId"].as_str().ok_or("missing draftId")?;
+    let mut ctx_rename = tenant_ctx(org.clone(), tenant.clone(), "*");
+    let rename_raw = tax::command(
+        &tx,
+        &ctx_rename,
+        ocr::BIND_SOURCE,
+        &json!({
+            "attemptKey": "att_z148_trace_02",
+            "blobRef": pdf_ref,
+            "mimeType": "application/pdf",
+            "fileName": "invoice_d_renamed.pdf",
+            "sizeBytes": pdf_bytes.len().to_string(),
+            "supplierPartyId": supplier.as_str(),
+            "proposedTotal": { "minor": "125900", "currency": "RUB" },
+            "readable": true,
+            "clientContractVersion": "1.0"
+        }),
+        "idem_z148_bind_02",
+        1_797_243_005,
+    )?;
+    let renamed: Value = serde_json::from_str(&rename_raw)?;
+    assert_eq!(renamed["sameBytesReplay"], true);
+    assert_eq!(renamed["draftId"], draft_id);
+    let confirm_raw = tax::command(
+        &tx,
+        &tenant_ctx(org.clone(), tenant.clone(), "*"),
+        ocr::CONFIRM_FIELD,
+        &json!({
+            "draftId": draft_id,
+            "expectedRevision": 1,
+            "fieldName": "gross_total",
+            "page": 1,
+            "proposedValue": "125900",
+            "confirmedValue": "125000"
+        }),
+        "idem_z148_confirm_01",
+        1_797_243_010,
+    )?;
+    let confirmed: Value = serde_json::from_str(&confirm_raw)?;
+    assert_eq!(confirmed["revision"], 2);
+    let reocr_raw = tax::command(
+        &tx,
+        &tenant_ctx(org.clone(), tenant.clone(), "*"),
+        ocr::RECORD_LATE_REOCR,
+        &json!({
+            "draftId": draft_id,
+            "attemptKey": "att_z148_reocr_late",
+            "proposedMinor": "125900",
+            "currency": "RUB"
+        }),
+        "idem_z148_reocr_01",
+        1_797_243_015,
+    )?;
+    let after_reocr: Value = serde_json::from_str(&reocr_raw)?;
+    assert_eq!(
+        after_reocr["verifiedFields"]["gross_total"]["confirmedValue"],
+        "125000"
+    );
+    ctx_rename.correlation_id = CommandReceiptId::generate();
+    let draft_snap = tax::query(
+        &tx,
+        &ctx_rename,
+        ocr::GET_VERIFIED_DRAFT,
+        &json!({ "id": draft_id }),
+        1_797_243_016,
+    )?;
+    assert_eq!(
+        draft_snap.data["verifiedFields"]["gross_total"]["confirmedValue"],
+        "125000"
+    );
+    tx.commit()?;
+    assert_eq!(
+        count_rows(
+            &conn,
+            "SELECT COUNT(*) FROM fin_journal_entry WHERE org_id=?1",
+            &org
+        )?,
+        0
+    );
+
+    // Z149: exact scan (125000, 1 line) -> exact incoming EDO attaches -> replay -> distinct 2nd event.
+    let doc_149 = seed_primary_doc(
+        &conn,
+        &ctx,
+        &supplier,
+        "UPD-149",
+        "2026-12-20",
+        125_000,
+        None,
+    )?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let arr_raw = tax::command(
+        &tx,
+        &tenant_ctx(org.clone(), tenant.clone(), "*"),
+        ocr::EVALUATE_SOURCE_ARRIVAL,
+        &json!({
+            "documentId": doc_149,
+            "source": "SCAN",
+            "blobRef": pdf_ref,
+            "supplierPartyId": supplier.as_str()
+        }),
+        "idem_z149_scan",
+        1_797_243_020,
+    )?;
+    let arr_val: Value = serde_json::from_str(&arr_raw)?;
+    assert_eq!(arr_val["decision"], "distinct");
+    tx.commit()?;
+
+    let edo_orig_ref = blob_ref(b"edo-149-orig-xml");
+    let edo_print_ref = blob_ref(b"edo-149-event-2");
+    for (dlv, expected, next, msg_id, ent_id, blob) in [
+        (
+            "dlv_149_1",
+            None,
+            Some("c1"),
+            "msg-149-1",
+            "ent-149-1",
+            &edo_orig_ref,
+        ),
+        (
+            "dlv_149_r",
+            Some("c1"),
+            Some("c2"),
+            "msg-149-1",
+            "ent-149-1",
+            &edo_orig_ref,
+        ),
+        (
+            "dlv_149_2",
+            Some("c2"),
+            Some("c3"),
+            "msg-149-2",
+            "ent-149-2",
+            &edo_print_ref,
+        ),
+    ] {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let c_ev = tenant_ctx(org.clone(), tenant.clone(), "*");
+        tax::command(
+            &tx,
+            &c_ev,
+            edo_commands::SYNC,
+            &json!({"operatorCode":"DIADOC","boxId":"box-149"}),
+            dlv,
+            1_797_243_021,
+        )?;
+        let mut db = Transaction(&tx);
+        edo_commands::transition(
+            &mut db,
+            &c_ev,
+            dlv,
+            Change::Finish {
+                expected: expected.map(str::to_owned),
+                next: next.map(str::to_owned),
+                events: vec![Envelope {
+                    document_id: Some(doc_149.clone()),
+                    participant: "2BM-supplier-s".into(),
+                    message_id: msg_id.into(),
+                    entity_id: ent_id.into(),
+                    state: "IN_RECEIVED_RAW".into(),
+                    custody_refs: vec![blob.clone()],
+                    occurred_at: None,
+                }],
+                more: false,
+            },
+        )
+        .await?;
+        tx.commit()?;
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let envs = tax::query(
+        &tx,
+        &ctx,
+        edo_commands::ENVELOPES,
+        &json!({}),
+        1_797_243_030,
+    )?;
+    assert_eq!(envs.data.as_array().map(Vec::len), Some(2));
+    drop(tx);
+    assert_eq!(
+        count_rows(
+            &conn,
+            "SELECT COUNT(*) FROM doc_primary_dedup_idx WHERE org_id=?1 AND document_number='UPD-149' AND original_source='EDO'",
+            &org
+        )?,
+        1
+    );
+    assert_eq!(
+        count_rows(
+            &conn,
+            "SELECT COUNT(*) FROM doc_edo_envelope WHERE org_id=?1 AND document_id IN (SELECT id FROM doc_primary_dedup_idx WHERE org_id=?1 AND document_number='UPD-149')",
+            &org
+        )?,
+        2
+    );
+
+    // Z150: reversed order across two distinct DocumentIds (doc_e rev=3, doc_s rev=2) -> 409,
+    // manual resolution via router, confirmed-original override 409, swapped replay, p8 403.
+    let doc_e = seed_primary_doc(
+        &conn,
+        &ctx,
+        &supplier,
+        "UPD-150-TR",
+        "2026-12-20",
+        125_000,
+        None,
+    )?;
+    let doc_s = seed_primary_doc(
+        &conn,
+        &ctx,
+        &supplier,
+        "UPD-150-TR",
+        "2026-12-20",
+        125_000,
+        None,
+    )?;
+    conn.execute(
+        "UPDATE doc_header SET draft_revision=3 WHERE org_id=?1 AND id=?2",
+        rusqlite::params![ctx.org_id.as_str(), doc_e.as_str()],
+    )?;
+    conn.execute(
+        "UPDATE doc_header SET draft_revision=2 WHERE org_id=?1 AND id=?2",
+        rusqlite::params![ctx.org_id.as_str(), doc_s.as_str()],
+    )?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let c_e = tenant_ctx(org.clone(), tenant.clone(), "*");
+    tax::command(
+        &tx,
+        &c_e,
+        edo_commands::SYNC,
+        &json!({"operatorCode":"DIADOC","boxId":"box-149"}),
+        "dlv_150_e",
+        1_797_243_035,
+    )?;
+    let mut db = Transaction(&tx);
+    edo_commands::transition(
+        &mut db,
+        &c_e,
+        "dlv_150_e",
+        Change::Finish {
+            expected: Some("c3".into()),
+            next: Some("c4".into()),
+            events: vec![Envelope {
+                document_id: Some(doc_e.clone()),
+                participant: "2BM-supplier-s".into(),
+                message_id: "msg-150-e".into(),
+                entity_id: "ent-150-e".into(),
+                state: "IN_RECEIVED_RAW".into(),
+                custody_refs: vec![edo_orig_ref],
+                occurred_at: None,
+            }],
+            more: false,
+        },
+    )
+    .await?;
+    tx.commit()?;
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let c_s = tenant_ctx(org.clone(), tenant.clone(), "*");
+    let blocked_raw = tax::command(
+        &tx,
+        &c_s,
+        ocr::EVALUATE_SOURCE_ARRIVAL,
+        &json!({
+            "documentId": doc_s,
+            "source": "SCAN",
+            "blobRef": pdf_ref,
+            "supplierPartyId": supplier.as_str()
+        }),
+        "idem_z150_scan_after_edo",
+        1_797_243_040,
+    )?;
+    let b_info: Value = serde_json::from_str(&blocked_raw)?;
+    assert_eq!(b_info["decision"], "autoMergeStopped");
+    assert_eq!(b_info["reason"], "POSSIBLE_DUPLICATE_HARD_BLOCK");
+    assert_eq!(b_info["existingSource"], "EDO");
+    assert_eq!(b_info["incomingSource"], "SCAN");
+    assert_eq!(b_info["existingTotalMinor"], "125000");
+    assert_eq!(b_info["incomingTotalMinor"], "125000");
+    let b_path = b_info["reviewPath"].as_str().unwrap_or_default();
+    assert!(b_path.contains(doc_e.as_str()) && b_path.contains(doc_s.as_str()));
+    drop(tx);
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let override_err = tax::command(
+        &tx,
+        &tenant_ctx(org.clone(), tenant.clone(), "*"),
+        ocr::RESOLVE_PAIR,
+        &json!({
+            "attemptKey": "att_150_override_bad",
+            "existingDocumentId": doc_e,
+            "expectedExistingRevision": 3,
+            "existingSource": "EDO",
+            "candidateDocumentId": doc_s,
+            "expectedCandidateRevision": 2,
+            "candidateSource": "SCAN",
+            "chosenDocumentId": doc_s,
+            "justification": "Try overriding confirmed EDO original"
+        }),
+        "idem_150_override_bad",
+        1_797_243_045,
+    )
+    .expect_err("overriding confirmed EDO original must fail 409");
+    assert_eq!(override_err.status, 409);
+    assert_eq!(override_err.code, "aifina.ocr.confirmed_original_locked");
+
+    let resolved_raw = tax::command(
+        &tx,
+        &tenant_ctx(org.clone(), tenant.clone(), "*"),
+        ocr::RESOLVE_PAIR,
+        &json!({
+            "attemptKey": "att_150_keep_edo",
+            "existingDocumentId": doc_e,
+            "expectedExistingRevision": 3,
+            "existingSource": "EDO",
+            "candidateDocumentId": doc_s,
+            "expectedCandidateRevision": 2,
+            "candidateSource": "SCAN",
+            "chosenDocumentId": doc_e,
+            "justification": "Confirmed EDO original remains authoritative basis"
+        }),
+        "idem_150_keep_edo",
+        1_797_243_046,
+    )?;
+    tx.commit()?;
+    let resolved: PairResolutionRecord = serde_json::from_str(&resolved_raw)?;
+    assert_eq!(resolved.chosen_doc_id, doc_e);
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let replayed: PairResolutionRecord = serde_json::from_str(&tax::command(
+        &tx,
+        &tenant_ctx(org.clone(), tenant.clone(), "*"),
+        ocr::RESOLVE_PAIR,
+        &json!({
+            "attemptKey": "att_150_keep_edo",
+            "existingDocumentId": doc_s,
+            "expectedExistingRevision": 2,
+            "existingSource": "SCAN",
+            "candidateDocumentId": doc_e,
+            "expectedCandidateRevision": 3,
+            "candidateSource": "EDO",
+            "chosenDocumentId": doc_e,
+            "justification": "Confirmed EDO original remains authoritative basis"
+        }),
+        "idem_150_keep_edo_replay",
+        1_797_243_047,
+    )?)?;
+    assert!(replayed.replayed);
+    assert_eq!(replayed.audit_id, resolved.audit_id);
+
+    let mut revoked = tenant_ctx(org.clone(), tenant, "*");
+    revoked.policy_epoch = 8;
+    let revoked_err = tax::query(
+        &tx,
+        &revoked,
+        ocr::GET_PAIR_RESOLUTION,
+        &json!({ "existingDocumentId": doc_e, "candidateDocumentId": doc_s }),
+        1_797_243_048,
+    )
+    .expect_err("revoked p8 must block pair resolution read");
+    assert_eq!(revoked_err.status, 403);
+    drop(tx);
+
+    assert_eq!(
+        count_rows(
+            &conn,
+            "SELECT COUNT(*) FROM sys_audit_record WHERE org_id=?1 AND action='OCR_PAIR_RESOLVED'",
+            &org
+        )?,
+        1
+    );
+    assert_eq!(
+        count_rows(
+            &conn,
+            "SELECT COUNT(*) FROM fin_journal_entry WHERE org_id=?1",
+            &org
+        )?,
+        0
+    );
     Ok(())
 }

@@ -10,8 +10,10 @@ import {
   WAREHOUSE_SELLERS_INCOMPLETE_NOTE,
   WAREHOUSE_SELLERS_SCREEN_ID,
   WAREHOUSE_SELLERS_SOURCE_UNCONFIGURED_MESSAGE,
+  buildSellerReportListPath,
   buildSellerReportViewPath,
   computeSellerReconciliation,
+  parseSellerReportListResponse,
   parseSellerReportViewResponse,
   type SellerReportListItem,
   type SellerReportListRequest,
@@ -21,6 +23,7 @@ import {
 } from './warehouseSellers';
 import {
   PersonaProblem,
+  personaTransport,
   type Destination,
   type Navigation,
   type Page,
@@ -482,5 +485,77 @@ describe('L53b · warehouse_marketplace sellers & compare_sales (Z219)', () => {
     await flush();
     expect(host2.querySelector('[data-af-seller-report-row]')).toBeNull();
     unmount2();
+  });
+
+  it('wires live HTTP sellers.report.list and sellers.report.get with org guard', async () => {
+    expect(buildSellerReportListPath({cabinetId: CAB_M, limit: 20}))
+      .toBe(`/api/v1/metadata/views/sellers.report.list?filters=${encodeURIComponent(JSON.stringify({cabinetId: CAB_M, limit: 20}))}`);
+
+    const liveList = {
+      data: {
+        orgId: ORG_A,
+        permissionsVersion: 'p7',
+        canRead: true,
+        canIngestStage: true,
+        canPost: false,
+        allowedCabinets: [{id: CAB_M, label: 'WB (cab-m)'}],
+        complete: true,
+        nextCursor: null,
+        items: [{
+          aggregateId: 'rpt_01J00000000000000000000001',
+          orgId: ORG_A,
+          cabinetId: CAB_M,
+          cabinetLabel: 'WB (cab-m)',
+          externalReportId: REP_Z219,
+          postingStatus: 'POSTED',
+          payoutStatus: 'PARTIAL_PAYOUT_IN_TRANSIT',
+          periodStart: '2026-12-01',
+          periodEnd: '2026-12-31',
+        }],
+      },
+      meta: {requestId: 'req_list', policyEpoch: 7, idempotencyReplayed: false},
+    };
+    const parsedList = parseSellerReportListResponse(liveList);
+    expect(parsedList?.canRead).toBe(true);
+    expect(parsedList?.canIngestStage).toBe(true);
+    expect(parsedList?.canPost).toBe(false);
+    expect(parsedList?.items[0]?.externalReportId).toBe(REP_Z219);
+
+    const liveDetail = makeBackendWireZ219({
+      orgId: ORG_A,
+      permissionsVersion: 'p7',
+      canRead: true,
+      canIngestStage: true,
+      canPost: false,
+    });
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/metadata/views/sellers.report.list')) {
+        return new Response(JSON.stringify(liveList), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      if (url.includes('/metadata/views/sellers.report.get')) {
+        return new Response(JSON.stringify(liveDetail), {status: 200, headers: {'Content-Type': 'application/json'}});
+      }
+      return new Response(JSON.stringify({}), {status: 404, headers: {'Content-Type': 'application/json'}});
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const list = await personaTransport.listSellerReports!({orgId: ORG_A, cabinetId: CAB_M, limit: 20});
+      expect(list.items).toHaveLength(1);
+      expect(list.canPost).toBe(false);
+      const rep = await personaTransport.readSellerReport!({orgId: ORG_A, cabinetId: CAB_M, externalReportId: REP_Z219});
+      expect(rep.canIngestStage).toBe(true);
+      expect(rep.canPost).toBe(false);
+      expect(computeSellerReconciliation(rep)?.payoutResidualMinor).toBe('5000');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      await expect(
+        personaTransport.listSellerReports!({orgId: ORG_B, cabinetId: CAB_M, limit: 20}),
+      ).rejects.toMatchObject({status: 403});
+      await expect(
+        personaTransport.readSellerReport!({orgId: ORG_B, cabinetId: CAB_M, externalReportId: REP_Z219}),
+      ).rejects.toMatchObject({status: 403});
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

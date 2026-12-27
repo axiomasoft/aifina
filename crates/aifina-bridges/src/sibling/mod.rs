@@ -6,6 +6,7 @@ mod advance_lock_smoke;
 pub mod attendance;
 pub mod deal;
 mod launch;
+pub mod revocation;
 pub mod saga;
 
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};

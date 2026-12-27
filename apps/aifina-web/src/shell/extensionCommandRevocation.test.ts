@@ -293,4 +293,129 @@ describe('AfPersonaShell disabled extension command removal (L79b / Z245)', () =
     expect(host.textContent).not.toContain('Выполнить М v4');
     expect(host.querySelector('[data-af-global-search-panel]')).toBeNull();
   });
+
+  it('Z245: fails closed on missing extension slot/form and blocks old chord when a different module shifts into the slot', async () => {
+    const keyPair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+    const registry = new ContributionRegistry();
+    const v3 = makeContribution(EXT_V3, 3);
+    const otherModule: Contribution = {
+      moduleId: 'mod_other',
+      generation: 1,
+      extensionUlid: 'ext_01J00000000000000000000009',
+      extensionSlug: 'module.other',
+      trustTier: 'verified',
+      priority: 2,
+      targetSlot: 'nav.extensions.hub',
+      schema: {
+        schemaVersion: 'aifina.ui/v2',
+        schemaId: 'ext.other.form',
+        entityRef: 'doc',
+        revisionId: parsePrefixedUlid('cst_00000000000000000000000009'),
+        title: 'Чужой модуль Н',
+        brandOklch: ['0', '0', '0'],
+        root: {
+          id: 'root_other_1',
+          component: 'AfPage',
+          children: [{id: 'sec_other_1', component: 'AfSection', label: 'Панель Н v1'}],
+        },
+      },
+    };
+
+    registry.applyModuleEpoch(MODULE_M, {generation: 3, state: 'ACTIVE'});
+    await registry.register(v3, await signContribution(v3, keyPair.privateKey), keyPair.publicKey);
+    const emitted: Array<[string, string]> = [];
+
+    const api: PersonaTransport = {
+      shell: vi.fn(async (): Promise<Navigation> => ({
+        active: CHIEF,
+        destinations: [CHIEF],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Север»',
+        permissionsVersion: 'p7',
+      })),
+      activate: vi.fn(async () => {}),
+      screen: vi.fn(async () => makeChiefPage()),
+      search: vi.fn(async () => []),
+      searchV1: vi.fn(async (): Promise<GlobalPalettePage> =>
+        parseSearchV1Response({
+          schemaVersion: SEARCH_SCHEMA_V1,
+          status: 'ok',
+          items: [
+            {
+              kind: 'command',
+              key: 'cmd_m_missing_slot',
+              label: 'Команда без слота',
+              version: 3,
+              role: 'chief_accountant',
+              routeKey: 'primary_docs',
+              screenId: 'ext.m.missing',
+              actionId: 'run_missing',
+              moduleId: MODULE_M,
+              moduleVersion: 3,
+            },
+          ],
+          nextCursor: null,
+          scope: {
+            orgId: ORG_A,
+            role: 'chief_accountant',
+            permissionsVersion: 'p7',
+            directionScope: 'all',
+            snapshotEpoch: 1,
+          },
+        }),
+      ),
+      post: vi.fn(async () => ({aggregateId: DOC_184, cmdReceiptId: 'rcp_184'})),
+    };
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp({
+      render: () =>
+        h(AfPersonaShell, {
+          api,
+          orgId: ORG_A,
+          orgTitle: 'ООО «Север»',
+          registry,
+          onAction: (cmd: string, id: string) => emitted.push([cmd, id]),
+        }),
+    });
+    app.mount(host);
+    cleanups.push(() => {
+      app.unmount();
+      host.remove();
+    });
+    await flush();
+
+    // Missing extension slot/form must fail closed without falling back to navigate().
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-toggle]')?.click();
+    await flush(2);
+    host.querySelector<HTMLFormElement>('.af-global-palette-form')!.dispatchEvent(new Event('submit', {cancelable: true}));
+    await flush(4);
+    const missingRow = host.querySelector<HTMLButtonElement>('[data-af-global-search-row="cmd_m_missing_slot"]');
+    expect(missingRow).not.toBeNull();
+    missingRow!.click();
+    await flush(3);
+    expect(host.querySelector('[data-af-global-search-error]')?.textContent).toContain('Обработчик команды модуля недоступен');
+    expect(host.textContent).not.toContain('Выполнить М v3');
+    expect(emitted).toEqual([]);
+
+    // Bind Alt+Digit1 to M v3, then disable M and register a DIFFERENT module occupying slot 0.
+    host.querySelector<HTMLButtonElement>('[data-af-global-search-close]')?.click();
+    await flush(2);
+    window.dispatchEvent(new KeyboardEvent('keydown', {altKey: true, code: 'Digit1'}));
+    await flush(3);
+    expect(host.textContent).toContain('Выполнить М v3');
+
+    registry.applyModuleEpoch(MODULE_M, {generation: 3, state: 'PARKED'});
+    registry.applyModuleEpoch('mod_other', {generation: 1, state: 'ACTIVE'});
+    await registry.register(otherModule, await signContribution(otherModule, keyPair.privateKey), keyPair.publicKey);
+    await flush(4);
+
+    // Pressing the old Alt+Digit1 chord MUST NOT silently open mod_other.
+    window.dispatchEvent(new KeyboardEvent('keydown', {altKey: true, code: 'Digit1'}));
+    await flush(3);
+    expect(host.textContent).not.toContain('Панель Н v1');
+    expect(host.querySelector('[data-af-extension-notice]')?.textContent).toContain('Команда на этом сочетании изменилась');
+    expect(emitted).toEqual([]);
+  });
 });

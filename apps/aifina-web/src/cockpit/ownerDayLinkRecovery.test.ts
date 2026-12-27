@@ -263,7 +263,7 @@ describe('L10 addressable cash day recovery in Vue (E11, E21, negative transitio
       },
       loadForecastSnapshot: async (q) => {
         forecastReads++;
-        expect(q).toEqual({ asOfDay: '2026-12-21', horizonDays: 30, currency: 'RUB' });
+        expect(q).toEqual({ asOfDay: '2026-12-21', horizonDays: 30, currency: 'RUB', snapshotId: 's7_dec' });
         return current;
       },
     };
@@ -673,7 +673,7 @@ describe('L10 addressable cash day recovery in Vue (E11, E21, negative transitio
     }
   });
 
-  it('matches live Rust CashGapForecastQuery wire contract (no snapshotId in query string)', async () => {
+  it('matches live Rust CashGapForecastReadQuery wire contract (optional snapshotId pin)', async () => {
     const qs = buildForecastQueryString({
       asOfDay: '2026-12-21',
       horizonDays: 30,
@@ -681,6 +681,14 @@ describe('L10 addressable cash day recovery in Vue (E11, E21, negative transitio
     });
     expect(qs).toBe('asOfDay=2026-12-21&horizonDays=30&currency=RUB');
     expect(qs).not.toContain('snapshotId');
+
+    const pinnedQs = buildForecastQueryString({
+      asOfDay: '2026-12-21',
+      horizonDays: 30,
+      currency: 'RUB' as CurrencyCode,
+      snapshotId: 's7_dec',
+    });
+    expect(pinnedQs).toBe('asOfDay=2026-12-21&horizonDays=30&currency=RUB&snapshotId=s7_dec');
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify(makeSnapshotS7Dec()), {
@@ -692,11 +700,11 @@ describe('L10 addressable cash day recovery in Vue (E11, E21, negative transitio
       asOfDay: '2026-12-21',
       horizonDays: 30,
       currency: 'RUB' as CurrencyCode,
+      snapshotId: 's7_dec',
     });
     expect(snap.id).toBe('s7_dec');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const calledUrl = String(fetchSpy.mock.calls[0]?.[0] ?? '');
-    expect(calledUrl).toContain('/api/v1/treasury/forecast?asOfDay=2026-12-21&horizonDays=30&currency=RUB');
-    expect(calledUrl).not.toContain('snapshotId');
+    expect(calledUrl).toContain('/api/v1/treasury/forecast?asOfDay=2026-12-21&horizonDays=30&currency=RUB&snapshotId=s7_dec');
   });
 });

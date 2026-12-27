@@ -67,7 +67,7 @@ pub use pii_vault_runtime::{
     PiiVaultRuntime, RegisteredRkn179Signer, ResolvedPiiVaultStore, ServerPiiVaultStore,
     load_or_init_external_signing_key,
 };
-pub use production::{DelegatedReadGrant, OidcServerConfig, PgServerConfig};
+pub use production::{DelegatedReadGrant, GrantVersionMeta, OidcServerConfig, PgServerConfig};
 pub use router::bff_auth::{
     BFF_CSRF_HEADER_NAME, BFF_SESSION_COOKIE_NAME, BffSessionStore, DistributedAuthEpochCache,
     compute_stepup_binding_digest, parse_host_session_cookie, spawn_auth_epoch_listener,

@@ -22,6 +22,58 @@ pub const SUPPORTED_SCHEMA_VERSION: &str = "aifina.ui/v2";
 /// Supported receipt profile contract version.
 pub const SUPPORTED_CONTRACT_VERSION: &str = "2.0";
 
+/// Canonical form key for primary goods receipts.
+pub const RECEIPT_FORM_KEY: &str = "docs.goods_receipt";
+
+/// Registered posting command constant matching `aifina_docs::storage::POST`.
+pub const RECEIPT_POST_COMMAND: &str = "docs.post_primary";
+
+/// Registered HTTP route recipient matching `aifina_api::routes::primary_docs::POST`.
+pub const RECEIPT_POST_RECIPIENT: &str = "POST /api/v1/docs/primary/{docId}/post";
+
+/// Required read permission matching `aifina_docs::storage::query_ability`.
+pub const RECEIPT_READ_PERMISSION: &str = "doc.primary.read";
+
+/// Required post permission matching `aifina_docs::storage::command_ability`.
+pub const RECEIPT_POST_PERMISSION: &str = "doc.primary.post";
+
+/// Required structural nodes for `docs.goods_receipt`, enforced independently of candidate JSON.
+pub const REQUIRED_RECEIPT_NODES: &[&str] =
+    &["page_root", "posting_toolbar", "header_form", "lines_grid"];
+
+/// Required editable columns in `lines_grid` for `docs.goods_receipt`.
+pub const REQUIRED_RECEIPT_GRID_COLUMNS: &[&str] = &["qty", "price", "amount"];
+
+/// Authoritative field kind lookup shared by HTTP (`aifina-api`) and native (`aifina-client-bridge`).
+/// Returns `None` for any field not admitted by the form profile contract.
+#[must_use]
+pub fn allowed_field_kind(schema_id: &str, field: &str) -> Option<&'static str> {
+    match (schema_id, field) {
+        (RECEIPT_FORM_KEY, "price" | "amount") => Some("money"),
+        (RECEIPT_FORM_KEY, "qty") => Some("qty_scaled_11"),
+        (RECEIPT_FORM_KEY, "warehouse") => Some("ref"),
+        (RECEIPT_FORM_KEY, "description") => Some("text"),
+        ("ledger.manual_memo", "amount") => Some("money"),
+        _ => None,
+    }
+}
+
+/// Validates that `schema_id` is a known profile and `field` is allowed with its contract kind.
+pub fn validate_edit_field(schema_id: &str, field: &str) -> Result<&'static str, ProblemDetails> {
+    if schema_id != RECEIPT_FORM_KEY && schema_id != "ledger.manual_memo" {
+        return Err(
+            ProblemDetails::from_code("aifina.studio.unknown_schema", schema_id).with_status(422),
+        );
+    }
+    allowed_field_kind(schema_id, field).ok_or_else(|| {
+        ProblemDetails::from_code(
+            "aifina.studio.unknown_column",
+            format!("field '{field}' is not allowed for schema '{schema_id}'"),
+        )
+        .with_status(422)
+    })
+}
+
 /// Closed list of `AfField.fieldKind` values supported by this studio contract.
 pub const SUPPORTED_FIELD_KINDS: &[&str] = &[
     "text",
@@ -77,7 +129,7 @@ pub struct FormCapabilities {
 pub struct ActionRecipientSpec {
     /// Command key emitted by the primary toolbar action (e.g. `docs.post_primary`).
     pub command: String,
-    /// Registered backend handler/recipient path (e.g. `command_bus.docs.primary`).
+    /// Registered backend handler/recipient path (e.g. `POST /api/v1/docs/primary/{docId}/post`).
     pub recipient: String,
     /// Permission required to execute the action.
     pub required_permission: String,
@@ -185,10 +237,11 @@ impl ProfileRegistry {
 /// Resolves either the preserved legacy `ledger.manual_memo` or a `docs.goods_receipt` profile.
 ///
 /// Refusal order:
-/// 1. Access permission check (`403 aifina.auth.permission_denied`, safe `decision_ref`, no data leak).
-/// 2. Schema version / required node & field-kind admission (`422 aifina.studio.upgrade_required`).
+/// 1. Read permission check (`403 aifina.auth.permission_denied`, safe `decision_ref`, no data leak).
+/// 2. Schema version, fixed required nodes, capabilities, and field-kind admission (`422 aifina.studio.upgrade_required`).
 /// 3. Action recipient handler check (`501 aifina.studio.handler_not_connected`).
-/// 4. Closed `CatalogGuard` composition validation (`422 axioma.studio.*`).
+/// 4. Post/action permission check (`403 aifina.auth.permission_denied`, safe `decision_ref`, no data leak).
+/// 5. Closed `CatalogGuard` composition validation (`422 axioma.studio.*`).
 pub async fn resolve_profile(
     ctx: &TenantCtx,
     key: &str,
@@ -214,7 +267,7 @@ pub async fn resolve_profile(
             document,
         });
     }
-    if key != "docs.goods_receipt" {
+    if key != RECEIPT_FORM_KEY {
         return Err(
             ProblemDetails::from_code("aifina.studio.unknown_schema", key).with_status(404),
         );
@@ -226,12 +279,9 @@ pub async fn resolve_profile(
             .map_err(|e| internal_invalid(e.to_string()))?,
     };
 
-    // Permission check comes before schema/handler diagnostics so unauthorized callers
+    // Always enforce the canonical read permission first so unauthorized callers
     // never learn document contents, schema extensions, or internal handler topology.
-    let read_perm = schema_json["actionTarget"]["readPermission"]
-        .as_str()
-        .unwrap_or("doc.primary.read");
-    if !permits(read_perm) {
+    if !permits(RECEIPT_READ_PERMISSION) {
         return Err(access_denied_problem(ctx));
     }
 
@@ -240,20 +290,39 @@ pub async fn resolve_profile(
     let action_target: ActionRecipientSpec =
         serde_json::from_value(schema_json["actionTarget"].clone())
             .map_err(|_| handler_not_connected("missing actionTarget recipient"))?;
-    if action_target.command.trim().is_empty()
-        || action_target.recipient.trim().is_empty()
-        || !has_handler(&action_target.command)
-        || !has_handler(&action_target.recipient)
+    if action_target.command != RECEIPT_POST_COMMAND
+        || action_target.recipient != RECEIPT_POST_RECIPIENT
+        || action_target.required_permission != RECEIPT_POST_PERMISSION
+        || action_target.read_permission != RECEIPT_READ_PERMISSION
     {
+        return Err(upgrade_required(
+            "actionTarget does not match canonical docs.post_primary contract",
+        ));
+    }
+    if !has_handler(&action_target.command) || !has_handler(&action_target.recipient) {
         return Err(handler_not_connected(&format!(
             "action handler not connected: {}",
             action_target.command
         )));
     }
+    // Enforce action permission separately from read permission with zero data/topology leak.
+    if !permits(&action_target.required_permission) {
+        return Err(access_denied_problem(ctx));
+    }
 
     let capabilities: FormCapabilities =
         serde_json::from_value(schema_json["capabilities"].clone())
             .map_err(|e| upgrade_required(&format!("invalid capabilities contract: {e}")))?;
+    if capabilities.draft_preview_only
+        || !capabilities.multi_row_edit
+        || !capabilities.explicit_currency
+        || !capabilities.line_id_anchoring
+        || !capabilities.major_unit_input
+    {
+        return Err(upgrade_required(
+            "primary goods receipt capabilities cannot be downgraded or truncated",
+        ));
+    }
 
     let document = UiSchemaDocument {
         form_key: key.to_owned(),
@@ -289,6 +358,16 @@ fn validate_version_and_kinds(schema_json: &Value) -> Result<(), ProblemDetails>
             "unsupported contractVersion '{contract_ver}'; expected '{SUPPORTED_CONTRACT_VERSION}'"
         )));
     }
+    if schema_json["schemaId"].as_str() != Some(RECEIPT_FORM_KEY) {
+        return Err(upgrade_required("schemaId must be 'docs.goods_receipt'"));
+    }
+    if schema_json["formKind"].as_str() != Some("primary_document")
+        || schema_json["minorUnitsOnly"].as_bool() != Some(false)
+    {
+        return Err(upgrade_required(
+            "primary receipt must declare formKind='primary_document' and minorUnitsOnly=false",
+        ));
+    }
     let supported_fields: BTreeSet<&str> = SUPPORTED_FIELD_KINDS.iter().copied().collect();
     let supported_cols: BTreeSet<&str> = SUPPORTED_COLUMN_KINDS.iter().copied().collect();
     if let Some(declared) = schema_json["supportedFieldKinds"].as_array() {
@@ -302,10 +381,21 @@ fn validate_version_and_kinds(schema_json: &Value) -> Result<(), ProblemDetails>
         }
     }
     let mut node_ids = BTreeSet::new();
+    let mut has_post_action = false;
+    let mut grid_editable_cols = BTreeSet::new();
     let mut pending = vec![&schema_json["root"]];
     while let Some(node) = pending.pop() {
-        if let Some(id) = node["id"].as_str() {
+        let node_id = node["id"].as_str();
+        if let Some(id) = node_id {
             node_ids.insert(id);
+        }
+        if node_id == Some("posting_toolbar")
+            && node["component"] == "AfToolbar"
+            && let Some(actions) = node["actions"].as_array()
+        {
+            has_post_action = actions
+                .iter()
+                .any(|a| a["command"].as_str() == Some(RECEIPT_POST_COMMAND));
         }
         if node["component"] == "AfField" {
             let kind = node["fieldKind"].as_str().unwrap_or_default();
@@ -325,20 +415,53 @@ fn validate_version_and_kinds(schema_json: &Value) -> Result<(), ProblemDetails>
                         "unsupported AfDataGrid column kind '{kind}'"
                     )));
                 }
+                if node_id == Some("lines_grid")
+                    && col["editable"].as_bool() == Some(true)
+                    && let Some(key) = col["key"].as_str()
+                {
+                    grid_editable_cols.insert(key);
+                }
             }
         }
         if let Some(children) = node["children"].as_array() {
             pending.extend(children);
         }
     }
+    // Enforce mandatory structure independently of the candidate's own `requiredNodes` list.
+    for required_id in REQUIRED_RECEIPT_NODES {
+        if !node_ids.contains(required_id) {
+            return Err(upgrade_required(&format!(
+                "mandatory receipt node '{required_id}' missing from schema"
+            )));
+        }
+    }
     if let Some(required) = schema_json["requiredNodes"].as_array() {
-        for item in required {
-            let id = item.as_str().unwrap_or_default();
+        let declared: BTreeSet<&str> = required.iter().filter_map(Value::as_str).collect();
+        for required_id in REQUIRED_RECEIPT_NODES {
+            if !declared.contains(required_id) {
+                return Err(upgrade_required(&format!(
+                    "requiredNodes omits mandatory receipt node '{required_id}'"
+                )));
+            }
+        }
+        for id in declared {
             if !node_ids.contains(id) {
                 return Err(upgrade_required(&format!(
                     "required node '{id}' missing from schema"
                 )));
             }
+        }
+    }
+    if !has_post_action {
+        return Err(upgrade_required(
+            "posting_toolbar must declare action command 'docs.post_primary'",
+        ));
+    }
+    for col in REQUIRED_RECEIPT_GRID_COLUMNS {
+        if !grid_editable_cols.contains(col) {
+            return Err(upgrade_required(&format!(
+                "lines_grid must declare editable column '{col}'"
+            )));
         }
     }
     Ok(())

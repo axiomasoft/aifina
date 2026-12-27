@@ -51,6 +51,13 @@ impl AuthzSemanticQuery {
 
         let (snap, fail_ins, fail_cmt) = self.authz.with_lock(|st| {
             let mut snap = compile_snapshot_locked(st, ctx, now_secs)?;
+            if snap.active_persona.is_admin_role() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.auth.permission_denied",
+                    "Administrative personas cannot access financial ledger reports",
+                )
+                .with_status(403));
+            }
             if !ctx.read_sensitive {
                 snap.read_sensitive = false;
             }

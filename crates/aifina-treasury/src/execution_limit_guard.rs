@@ -414,6 +414,15 @@ impl ExecutionLimitGuard {
             .map(|(k, m)| (k.as_str(), *m))
     }
 
+    /// Return all confirmed `(statement_row_id, amount)` debits settled against `attempt_key`.
+    pub fn settled_debits(&self, attempt_key: &str) -> Vec<(String, Money)> {
+        self.debit_allocations
+            .iter()
+            .filter(|(_, (owner, _))| owner == attempt_key)
+            .map(|(row_id, (_, amount))| (row_id.clone(), *amount))
+            .collect()
+    }
+
     /// Settle one confirmed bank debit against both the request and execution reserves.
     ///
     /// - Replaying the same `statement_row_id` for the same attempt with the same `amount`

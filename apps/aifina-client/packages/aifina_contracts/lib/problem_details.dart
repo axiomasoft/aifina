@@ -42,6 +42,7 @@ final class ProblemDetails implements Exception {
     this.instance = '',
     this.traceId = '',
     this.fieldErrors = const <FieldViolationDto>[],
+    this.rawBody = const <String, Object?>{},
   });
 
   final String type;
@@ -54,9 +55,16 @@ final class ProblemDetails implements Exception {
   final String instance;
   final String traceId;
   final List<FieldViolationDto> fieldErrors;
+  /// Original parsed response envelope (e.g. T07 `PasteRejection` fields) preserved
+  /// across transport exceptions without altering `toJson()` wire serialization.
+  final Map<String, Object?> rawBody;
 
   factory ProblemDetails.fromJson(Map<String, Object?> json) {
-    final Object? rawErrors = json['fieldErrors'] ?? json['field_errors'] ?? json['violations'];
+    final Object? nestedProblem = json['problem'];
+    final Map<String, Object?> base =
+        nestedProblem is Map<String, Object?> ? nestedProblem : json;
+    final Object? rawErrors =
+        base['fieldErrors'] ?? base['field_errors'] ?? base['violations'];
     final List<FieldViolationDto> parsedErrors = <FieldViolationDto>[];
     if (rawErrors is List<Object?>) {
       for (final Object? item in rawErrors) {
@@ -65,17 +73,25 @@ final class ProblemDetails implements Exception {
         }
       }
     }
+    final int status = json['status'] is int
+        ? json['status']! as int
+        : base['status'] is int
+            ? base['status']! as int
+            : 500;
     return ProblemDetails(
-      type: _text(json['type'] ?? 'urn:aifina:problem:unknown:error'),
-      code: _text(json['code'] ?? 'aifina.unknown.error'),
-      status: json['status'] is int ? json['status']! as int : 500,
-      title: _text(json['title'] ?? 'Error'),
-      detail: _text(json['detail'] ?? ''),
-      hint: json['hint'] is String ? json['hint'] as String? : null,
-      retryable: json['retryable'] == true,
-      instance: _text(json['instance'] ?? ''),
-      traceId: _text(json['traceId'] ?? json['trace_id'] ?? json['correlationId'] ?? ''),
+      type: _text(base['type'] ?? 'urn:aifina:problem:unknown:error'),
+      code: _text(base['code'] ?? 'aifina.unknown.error'),
+      status: status,
+      title: _text(base['title'] ?? 'Error'),
+      detail: _text(base['detail'] ?? ''),
+      hint: base['hint'] is String ? base['hint'] as String? : null,
+      retryable: base['retryable'] == true,
+      instance: _text(base['instance'] ?? ''),
+      traceId: _text(
+        base['traceId'] ?? base['trace_id'] ?? base['correlationId'] ?? '',
+      ),
       fieldErrors: parsedErrors,
+      rawBody: Map<String, Object?>.unmodifiable(json),
     );
   }
 

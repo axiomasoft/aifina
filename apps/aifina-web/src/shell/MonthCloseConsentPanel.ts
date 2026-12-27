@@ -25,6 +25,7 @@ export const MonthCloseConsentPanel = defineComponent({
     selectedRun: {type: Object as PropType<McRunRecord | null>, default: null},
     historyStatus: {type: String as PropType<'idle' | 'loading' | 'ready' | 'missing' | 'forbidden' | 'error'>, required: true},
     historyError: {type: String, default: ''},
+    draftError: {type: String, default: ''},
     ackRuleCode: {type: String, default: 'MC-36'},
     activeActorId: {type: String, default: ''},
     hasBlockingFinding: {type: Boolean, default: false},
@@ -34,6 +35,7 @@ export const MonthCloseConsentPanel = defineComponent({
     onCheckReceipt: {type: Function as PropType<() => void>, required: true},
     onLoadHistory: {type: Function as PropType<() => void>, required: true},
     onSelectRun: {type: Function as PropType<(runId: string) => void>, required: true},
+    onOpenDecision: {type: Function as PropType<(runId: string) => void>, default: undefined},
     onBackToReadiness: {type: Function as PropType<() => void>, default: undefined},
   },
   setup(props) {
@@ -64,6 +66,9 @@ export const MonthCloseConsentPanel = defineComponent({
           ]),
           props.caps.readOnlyReason
             ? h('p', {role: 'note', 'data-af-mc-role-note': '', style: 'margin:0'}, props.caps.readOnlyReason)
+            : null,
+          props.draftError
+            ? h('p', {role: 'alert', 'data-af-mc-draft-error': '', style: 'margin:0'}, props.draftError)
             : null,
           draft
             ? h(
@@ -308,6 +313,19 @@ export const MonthCloseConsentPanel = defineComponent({
                             {style: 'margin:0;font-size:.85rem'},
                             `Проводки: ${props.selectedRun.emittedEntryIds.join(', ')}`,
                           )
+                        : null,
+                      props.onOpenDecision
+                        ? h('div', {style: 'margin-top:4px'}, [
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                'data-af-mc-open-decision': props.selectedRun.id,
+                                onClick: () => props.onOpenDecision?.(props.selectedRun!.id),
+                              },
+                              'Разобрать позднюю часть (D1)',
+                            ),
+                          ])
                         : null,
                     ],
                   )

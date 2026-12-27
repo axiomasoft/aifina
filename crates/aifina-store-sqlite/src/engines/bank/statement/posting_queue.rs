@@ -25,9 +25,9 @@ const QUEUE_LINK_PREFIX: &str = "post_queue_link:";
 const QUEUE_RECORD_KIND: &str = "STATEMENT_POSTING_QUEUE";
 const QUEUE_LINK_KIND: &str = "STATEMENT_POSTING_QUEUE_LINK";
 /// Command key for handing off accepted statement decisions into the draft posting queue.
-pub(crate) const POSTING_QUEUE_COMMAND: &str = "bank.statements.posting_queue.enqueue";
+pub(crate) use aifina_treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE as POSTING_QUEUE_COMMAND;
 /// Query key for reading durable draft-link queue status within caller scope.
-pub(crate) const READ_POSTING_QUEUE_QUERY: &str = "bank.statements.posting_queue.status";
+pub(crate) use aifina_treasury::adapters::bank::statement::POSTING_QUEUE_STATUS as READ_POSTING_QUEUE_QUERY;
 /// Contract version emitted by posting queue records.
 pub(crate) const POSTING_QUEUE_VERSION: u32 = 1;
 
@@ -178,6 +178,76 @@ fn check_queue_enabled(enabled: Option<bool>) -> Result<(), ProblemDetails> {
 
 fn link_conflict(msg: &str) -> ProblemDetails {
     conflict("aifina.bank.document_link_conflict", msg)
+}
+
+fn revoked(detail: impl std::fmt::Display) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.auth.permission_revoked", detail.to_string()).with_status(403)
+}
+
+async fn load_org_fence(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+) -> Result<String, ProblemDetails> {
+    let row = optional_row(
+        db,
+        "SELECT write_fence_state, CAST(placement_epoch AS TEXT) AS placement_epoch
+         FROM core_organization
+         WHERE id=$1 AND (tenant_account_id=$2 OR tenant_account_id IS NULL)",
+        vec![ctx.org_id.as_str().into(), ctx.tenant_id.as_str().into()],
+    )
+    .await?
+    .ok_or_else(|| revoked("Organization inaccessible or revoked"))?;
+    let state = row
+        .get("write_fence_state")
+        .ok_or_else(|| revoked("Organization write_fence_state missing"))?;
+    if state != "ACTIVE" {
+        return Err(revoked(format!("Organization write fence is {state}")));
+    }
+    row.get("placement_epoch")
+        .cloned()
+        .ok_or_else(|| revoked("Organization placement_epoch missing"))
+}
+
+async fn verify_live_row_authority(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    connection_id: &PaymentId,
+    tx_id: &PrefixedUlid,
+    initial_placement_epoch: &str,
+    intent_key: &str,
+) -> Result<(), ProblemDetails> {
+    require_ability(ctx, "bank.statement.post", true)?;
+    let current_epoch = load_org_fence(db, ctx).await?;
+    if current_epoch != initial_placement_epoch {
+        return Err(revoked("Organization placement epoch changed mid-batch"));
+    }
+    let tx_ok = optional_row(
+        db,
+        "SELECT t.id
+         FROM bnk_statement_tx t
+         JOIN bnk_account a ON a.org_id=t.org_id AND a.id=t.account_id
+         JOIN bnk_connection c ON c.org_id=a.org_id AND c.id=a.connection_id
+         WHERE t.org_id=$1 AND t.id=$2 AND a.connection_id=$3",
+        vec![
+            ctx.org_id.as_str().into(),
+            tx_id.as_str().into(),
+            connection_id.as_str().into(),
+        ],
+    )
+    .await?;
+    if tx_ok.is_none() {
+        return Err(revoked(
+            "Statement account or bank connection access revoked mid-batch",
+        ));
+    }
+    if let Some(latest) = load_queue_raw(db, ctx, intent_key).await?
+        && ctx.policy_epoch < latest.policy_epoch
+    {
+        return Err(revoked(
+            "Posting queue was resumed under a newer policy epoch",
+        ));
+    }
+    Ok(())
 }
 
 fn recompute_summary(record: &mut PostingQueueRecord) -> Result<(), ProblemDetails> {
@@ -494,11 +564,15 @@ where
     .map_err(invalid)?;
 
     let org = ctx.org_id.as_str();
+    let initial_placement_epoch = load_org_fence(db, ctx).await?;
     let existing = load_queue_raw(db, ctx, intent).await?;
+    let mut epoch_bumped = false;
     let (mut record, mut inserted) = match existing {
         Some(mut rec) => {
             if rec.org_id != org || ctx.policy_epoch < rec.policy_epoch {
-                return Err(forbidden("Posting queue record is outside caller scope"));
+                return Err(revoked(
+                    "Posting queue record is outside caller scope or superseded by a newer policy epoch",
+                ));
             }
             if rec.intent_digest != intent_digest {
                 return Err(conflict(
@@ -525,6 +599,12 @@ where
             if rec.open_count == 0 && rec.stopped_reason.is_none() {
                 rec.replayed = true;
                 return Ok(rec);
+            }
+            if ctx.policy_epoch > rec.policy_epoch {
+                rec.policy_epoch = ctx.policy_epoch;
+                rec.actor_id = ctx.actor_id.as_str().to_owned();
+                rec.role_id = ctx.active_role_id.clone();
+                epoch_bumped = true;
             }
             rec.replayed = false;
             rec.stopped_reason = None;
@@ -593,7 +673,16 @@ where
             continue;
         }
         let tx_id = record.items[idx].tx_id.clone();
-        if let Err(err) = check_row_authority(processed_missing, &tx_id) {
+        let live_auth = verify_live_row_authority(
+            db,
+            ctx,
+            &connection_id,
+            &tx_id,
+            &initial_placement_epoch,
+            intent,
+        )
+        .await;
+        if let Err(err) = live_auth.and_then(|()| check_row_authority(processed_missing, &tx_id)) {
             let reason = err.code.clone();
             for rem in &mut record.items[idx..] {
                 if rem.status != QueueItemStatus::Linked {
@@ -697,14 +786,24 @@ where
         recompute_summary(&mut record)?;
         persist_queue(db, &record, !inserted).await?;
         inserted = true;
+        epoch_bumped = false;
     }
 
-    if !inserted {
+    if !inserted || epoch_bumped {
         record.last_confirmed_version += 1;
         recompute_summary(&mut record)?;
-        persist_queue(db, &record, true).await?;
+        persist_queue(db, &record, !inserted).await?;
     }
     Ok(record)
+}
+
+/// Hand off accepted decisions using live database authority checks before every row.
+pub(crate) async fn handoff_accepted_to_queue_live(
+    db: &mut impl StatementStore,
+    ctx: &TenantCtx,
+    req: &EnqueuePostingQueueRequest,
+) -> Result<PostingQueueRecord, ProblemDetails> {
+    handoff_accepted_to_queue_with_guard(db, ctx, req, |_, _| Ok(())).await
 }
 
 /// Read the durable posting queue record for an intent key within caller scope.
@@ -727,7 +826,9 @@ pub(crate) async fn read_posting_queue_status(
         .await?
         .ok_or_else(|| forbidden("Posting queue record not found in caller organization"))?;
     if ctx.org_id.as_str() != rec.org_id || ctx.policy_epoch < rec.policy_epoch {
-        return Err(forbidden("Posting queue record is outside caller scope"));
+        return Err(revoked(
+            "Posting queue record is outside caller scope or superseded by a newer policy epoch",
+        ));
     }
     Ok(rec)
 }
@@ -739,7 +840,7 @@ pub(crate) async fn enqueue_command(
     raw: &str,
 ) -> Result<String, ProblemDetails> {
     let req: EnqueuePostingQueueRequest = serde_json::from_str(raw).map_err(invalid)?;
-    let record = handoff_accepted_to_queue_with_guard(db, ctx, &req, |_, _| Ok(())).await?;
+    let record = handoff_accepted_to_queue_live(db, ctx, &req).await?;
     encode(&record)
 }
 

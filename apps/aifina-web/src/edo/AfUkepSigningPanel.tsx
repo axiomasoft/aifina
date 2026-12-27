@@ -86,7 +86,7 @@ export const AfUkepSigningPanel = defineComponent({
                   Открыть сохранённый черновик ({ctrl.draftPath.value})
                 </button>
               )}
-              {pending && (
+              {pending && st !== 'forbidden' && (
                 <button
                   type="button"
                   data-af-ukep-check-receipt

@@ -263,6 +263,12 @@ pub(crate) async fn get_order(
             {
                 obj.insert("handoff".into(), val);
             }
+            if let Some(balances) = guard.budget_balances_for_order(&c.tenant_ctx.org_id, &id)
+                && let Some(obj) = page.data.as_object_mut()
+                && let Ok(val) = serde_json::to_value(balances)
+            {
+                obj.insert("budgetBalances".into(), val);
+            }
         }
     }
     query_response(&c, result)

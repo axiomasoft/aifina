@@ -430,10 +430,19 @@ where
                 | aifina_treasury::adapters::sql::treasury_requests::BATCH
                 | aifina_treasury::adapters::sql::treasury_requests::MANAGE
                 | aifina_treasury::adapters::sql::treasury_requests::PUBLISH
+                | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_REQUEST
+                | aifina_treasury::adapters::sql::treasury_requests::DEFERRAL_DECIDE
                 | aifina_treasury::adapters::sql::forecast::GENERATE
                 | aifina_treasury::adapters::bank::acquiring::RECONCILE
                 | aifina_treasury::adapters::bank::statement::IMPORT
                 | aifina_treasury::adapters::bank::statement::CATEGORIZE
+                | aifina_treasury::adapters::bank::statement::ARTICLE_REVISE
+                | aifina_treasury::adapters::bank::statement::DISPUTE_OPEN
+                | aifina_treasury::adapters::bank::statement::DISPUTE_DECIDE
+                | aifina_treasury::adapters::bank::statement::SELECTION_REVIEW_CREATE
+                | aifina_treasury::adapters::bank::statement::SELECTION_ACCEPT
+                | aifina_treasury::adapters::bank::statement::POSTING_QUEUE_ENQUEUE
+                | aifina_treasury::adapters::bank::statement::POSTING_BATCH_POST
                 | aifina_treasury::statement_import::STAGE_FILE_COMMAND
                 | aifina_treasury::statement_import::ACCEPT_COMMAND
         ) {
@@ -441,6 +450,7 @@ where
             .data
             .get("closeRunId")
             .or_else(|| receipt.data.get("aggregateId"))
+            .or_else(|| receipt.data.get("disputeId"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned)
             .or(object_id);

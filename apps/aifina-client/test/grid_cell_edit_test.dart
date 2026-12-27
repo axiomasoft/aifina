@@ -7,6 +7,7 @@ import 'package:aifina_client/src/ui_schema/af_form_renderer.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:two_dimensional_scrollables/two_dimensional_scrollables.dart';
 
 const _rowA1 = 'row_01J00000000000000000000011';
 const _rowA2 = 'row_01J00000000000000000000012';
@@ -150,7 +151,7 @@ void main() {
     await t.tap(find.byKey(const ValueKey('grid-discard-paste')));
     await t.pumpAndSettle();
 
-    // Required empty cell rejected with row/field message and liveRegion.
+    // Required empty cell rejected with row/field message and liveRegion, keeping editor open & focused.
     await t.tap(find.text('0,00 RUB'));
     await t.pump(const Duration(milliseconds: 400));
     await t.pumpAndSettle();
@@ -161,9 +162,30 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pumpAndSettle();
     expect(sent.length, countBeforeBad);
+    expect(find.byType(EditableText), findsOneWidget);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
     expect(find.byKey(const ValueKey('grid-warning')), findsOneWidget);
     expect(find.textContaining('обязательное значение'), findsOneWidget);
     expect(find.textContaining('Сумма'), findsWidgets);
+
+    // Tab on required empty cell also keeps editor open & focused without advancing.
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pumpAndSettle();
+    expect(sent.length, countBeforeBad);
+    expect(find.byType(EditableText), findsOneWidget);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+
+    // Blur on required empty cell keeps editor open & focused; fixing sends once.
+    t.widget<EditableText>(find.byType(EditableText)).focusNode.unfocus();
+    await t.pumpAndSettle();
+    expect(sent.length, countBeforeBad);
+    expect(find.byType(EditableText), findsOneWidget);
+    await t.enterText(find.byType(EditableText), '100');
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(sent.length, countBeforeBad + 1);
+    expect(sent.last['tsv'], '100');
+    expect(find.text('100,00 RUB'), findsOneWidget);
 
     // Missing currency fails closed instead of silently defaulting to EUR.
     final noCurrencySent = <Json>[];
@@ -204,8 +226,8 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pumpAndSettle();
     expect(noCurrencySent, isEmpty);
-    expect(find.byKey(const ValueKey('grid-warning')), findsOneWidget);
-    expect(find.textContaining('валюта'), findsOneWidget);
+    expect(find.byKey(const ValueKey('grid-recovery-panel')), findsOneWidget);
+    expect(find.textContaining('валюта'), findsWidgets);
   });
 
   testWidgets('O2/O8: AfFormRenderer rejects missing currency, isolates two docs, deduplicates Enter+blur, reads exact patch path', (t) async {
@@ -216,6 +238,7 @@ void main() {
     // Missing currency never falls back to EUR.
     await t.pumpWidget(
       AfFormRenderer(
+        key: const ValueKey('form-missing-currency'),
         schema: _moneyFormSchema(revisionId: 'cst_01J00000000000000000000001'),
         edit: (q) async {
           sentA.add(q);
@@ -301,6 +324,7 @@ void main() {
     // Patch with paths that omits target path fails closed instead of showing total.
     await t.pumpWidget(
       AfFormRenderer(
+        key: const ValueKey('form-omit-target'),
         schema: _moneyFormSchema(
           revisionId: 'cst_01J00000000000000000000013',
           currency: 'RUB',
@@ -319,6 +343,100 @@ void main() {
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
     expect(find.textContaining('Ответ не содержит поле /rows/$_docA/amount'), findsOneWidget);
+
+    // Initial empty required money field rejects Enter and keeps focus even when text == confirmed == ''.
+    final reqSent = <Json>[];
+    await t.pumpWidget(
+      AfFormRenderer(
+        key: const ValueKey('form-required-empty'),
+        schema: _moneyFormSchema(
+          revisionId: 'cst_01J00000000000000000000014',
+          currency: 'RUB',
+          rowId: _docA,
+          requiredField: true,
+        ),
+        edit: (q) async {
+          reqSent.add(q);
+          return {
+            'ackClientOpId': q['clientOpId'],
+            'patch': [
+              {'path': '/rows/$_docA/amount', 'value': _money('10000')},
+            ],
+          };
+        },
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byType(EditableText));
+    await t.pumpAndSettle();
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pumpAndSettle();
+    expect(reqSent, isEmpty);
+    expect(find.textContaining('обязательное значение'), findsOneWidget);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+
+    // Esc during in-flight request does NOT drop the accepted receipt.
+    final escSuccess = Completer<Json>();
+    final escSent = <Json>[];
+    await t.pumpWidget(
+      AfFormRenderer(
+        key: const ValueKey('form-esc-success'),
+        schema: _moneyFormSchema(
+          revisionId: 'cst_01J00000000000000000000015',
+          currency: 'RUB',
+          rowId: _docA,
+        ),
+        edit: (q) {
+          escSent.add(q);
+          return escSuccess.future;
+        },
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), '24050');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pump();
+    expect(escSent.length, 1);
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, '');
+    escSuccess.complete({
+      'ackClientOpId': escSent.single['clientOpId'],
+      'patch': [
+        {'path': '/rows/$_docA/amount', 'value': _money('24050')},
+      ],
+    });
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, '24050');
+
+    // Esc during in-flight request that later fails surfaces error and preserves confirmed value.
+    final escFail = Completer<Json>();
+    final escFailSent = <Json>[];
+    await t.pumpWidget(
+      AfFormRenderer(
+        key: const ValueKey('form-esc-fail'),
+        schema: _moneyFormSchema(
+          revisionId: 'cst_01J00000000000000000000016',
+          currency: 'RUB',
+          rowId: _docA,
+        ),
+        edit: (q) {
+          escFailSent.add(q);
+          return escFail.future;
+        },
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), '99999');
+    await t.testTextInput.receiveAction(TextInputAction.done);
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    escFail.completeError(const FormatException('Отклонено сервером'));
+    await t.pumpAndSettle();
+    expect(escFailSent.length, 1);
+    expect(find.textContaining('Отклонено сервером'), findsOneWidget);
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, '');
   });
 
   testWidgets('O8: AxDataGrid deduplicates Enter+blur, reads a2.amount when total comes first, and keeps cursor on a2', (t) async {
@@ -405,13 +523,14 @@ void main() {
     expect(selectedA1, findsNothing);
   });
 
-  testWidgets('O13: F2 -> К -> F4 -> Esc -> button select keeps editor, blocks shell hotkey, and returns focus on narrow screen', (t) async {
+  testWidgets('O13: F2 -> К -> F4 -> Esc -> button select uses typed ref contract, handles 422, blocks Shift+R, and returns focus on narrow screen', (t) async {
     await t.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => t.binding.setSurfaceSize(null));
 
     final shellCommands = <String>[];
     final sent = <Json>[];
-    var warehouse = 'Склад №1';
+    var warehouseRef = {'ref': 'wh_1', 'label': 'Склад №1'};
+    var rejectNextRef = false;
     await t.pumpWidget(
       AfAppRoot(
         home: AfPage(
@@ -421,10 +540,12 @@ void main() {
               final inTextInput = ctx != null &&
                   (ctx.widget is EditableText ||
                       ctx.findAncestorWidgetOfExactType<EditableText>() != null);
+              final keys = HardwareKeyboard.instance;
               if (!inTextInput &&
                   event is KeyDownEvent &&
-                  (event.character == 'К' || event.character == 'к')) {
-                shellCommands.add('triggered');
+                  keys.isShiftPressed &&
+                  event.physicalKey == PhysicalKeyboardKey.keyR) {
+                shellCommands.add('correction');
                 return KeyEventResult.handled;
               }
               return KeyEventResult.ignored;
@@ -436,11 +557,11 @@ void main() {
                 {
                   'key': 'warehouse',
                   'title': 'Склад',
-                  'kind': 'text',
+                  'kind': 'ref',
                   'editable': true,
                   'options': [
-                    {'label': 'Склад Центральный', 'value': 'Склад Центральный'},
-                    {'label': 'Склад Северный', 'value': 'Склад Северный'},
+                    {'label': 'Склад Центральный', 'value': 'wh_central'},
+                    {'label': 'Склад Северный', 'value': 'wh_north'},
                   ],
                 },
                 {'key': 'amount', 'title': 'Сумма', 'editable': true},
@@ -451,14 +572,14 @@ void main() {
                   {
                     'rowId': _rowA1,
                     'cells': {
-                      'warehouse': {'text': 'Склад А'},
+                      'warehouse': {'ref': 'wh_a', 'label': 'Склад А'},
                       'amount': _money('10000'),
                     },
                   },
                   {
                     'rowId': _rowA2,
                     'cells': {
-                      'warehouse': {'text': warehouse},
+                      'warehouse': warehouseRef,
                       'amount': _money('20000'),
                     },
                   },
@@ -466,11 +587,31 @@ void main() {
               ),
               edit: (q) async {
                 sent.add(q);
-                warehouse = q['tsv'] as String;
+                if (q['kind'] == 'PasteTsvRange') {
+                  throw const ProblemDetails(
+                    type: 'urn:aifina:problem:studio:invalid_range',
+                    code: 'aifina.studio.invalid_range',
+                    status: 422,
+                    title: 'Invalid range',
+                    detail: 'PasteTsvRange не поддерживает текстовые ссылки',
+                  );
+                }
+                if (rejectNextRef) {
+                  rejectNextRef = false;
+                  throw const ProblemDetails(
+                    type: 'urn:aifina:problem:studio:invalid_ref',
+                    code: 'aifina.studio.invalid_ref',
+                    status: 422,
+                    title: 'Invalid ref',
+                    detail: 'Склад временно закрыт',
+                  );
+                }
+                final val = q['value'] as Json;
+                warehouseRef = {'ref': val['ref'] as String, 'label': val['label'] as String};
                 return {
                   'ackClientOpId': q['clientOpId'],
                   'patch': [
-                    {'path': '/rows/$_rowA2/warehouse', 'value': {'text': warehouse}},
+                    {'path': '/rows/$_rowA2/warehouse', 'value': warehouseRef},
                   ],
                 };
               },
@@ -486,7 +627,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     await t.pumpAndSettle();
 
-    // F2 -> type 'К' (must focus real EditableText and NOT trigger shell command!).
+    // F2 -> type 'К' via Shift+R (must focus real EditableText and NOT trigger shell command!).
     await t.sendKeyEvent(LogicalKeyboardKey.f2);
     await t.pumpAndSettle();
     final primaryCtx = FocusManager.instance.primaryFocus?.context;
@@ -496,10 +637,20 @@ void main() {
               primaryCtx.findAncestorWidgetOfExactType<EditableText>() != null),
       isTrue,
     );
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await t.sendKeyEvent(LogicalKeyboardKey.keyR, character: 'К');
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await t.enterText(find.byType(EditableText), 'К');
     await t.pumpAndSettle();
     expect(shellCommands, isEmpty);
+    expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, 'К');
+
+    // Free-form text that matches no ref option fails closed without sending PasteTsvRange.
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+    expect(sent, isEmpty);
+    expect(find.byKey(const ValueKey('grid-warning')), findsOneWidget);
+    expect(find.textContaining('F4'), findsOneWidget);
     expect(t.widget<EditableText>(find.byType(EditableText)).controller.text, 'К');
 
     // F4 opens picker while keeping editor draft intact.
@@ -516,14 +667,31 @@ void main() {
     expect(editorAfterEsc.controller.text, 'К');
     expect(editorAfterEsc.focusNode.hasFocus, isTrue);
 
-    // Reopen picker with F4 and choose warehouse by button.
+    // Negative 422 response from live ref contract preserves editor/warning and restores focus.
+    rejectNextRef = true;
     await t.sendKeyEvent(LogicalKeyboardKey.f4);
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('grid-picker-option-Склад Центральный')));
+    await t.tap(find.byKey(const ValueKey('grid-picker-option-wh_central')));
+    await t.pumpAndSettle();
+    expect(sent.length, 1);
+    expect(sent.single['kind'], isNull);
+    expect(sent.single['field'], 'warehouse');
+    expect(sent.single['value'], {'ref': 'wh_central', 'label': 'Склад Центральный'});
+    expect(find.textContaining('Склад временно закрыт'), findsOneWidget);
+    expect(find.byType(EditableText), findsOneWidget);
+    expect(t.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+
+    // Reopen picker with F4 and choose warehouse by button -> succeeds with typed ref contract.
+    await t.sendKeyEvent(LogicalKeyboardKey.f4);
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('grid-picker-option-wh_central')));
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('grid-picker-panel')), findsNothing);
-    expect(sent.single['rows'], [_rowA2]);
-    expect(sent.single['tsv'], 'Склад Центральный');
+    expect(sent.length, 2);
+    expect(sent.last['kind'], isNull);
+    expect(sent.last['rowId'], _rowA2);
+    expect(sent.last['field'], 'warehouse');
+    expect(sent.last['value'], {'ref': 'wh_central', 'label': 'Склад Центральный'});
     expect(find.text('Склад Центральный'), findsOneWidget);
 
     // Narrow screen: open picker on F4 and return via explicit back button.
@@ -543,7 +711,7 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(find.byType(EditableText), findsNothing);
-    expect(sent.length, 1);
+    expect(sent.length, 2);
     expect(
       find.ancestor(
         of: find.text('Склад Центральный'),
@@ -551,59 +719,49 @@ void main() {
       ),
       findsOneWidget,
     );
+    // Outside EditableText, Shift+R DOES reach the shell shortcut handler.
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyR, character: 'К');
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pumpAndSettle();
+    expect(shellCommands, ['correction']);
   });
 
-  testWidgets('Row disappearing before commit refuses to write to neighboring row', (t) async {
+  testWidgets('Row disappearing while dirty editor is open refuses to write to neighboring row and preserves draft', (t) async {
     await t.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => t.binding.setSurfaceSize(null));
 
     final sent = <Json>[];
-    final key = GlobalKey();
     var dropFirstRow = false;
     await t.pumpWidget(
-      StatefulBuilder(
-        builder: (context, setState) => AfAppRoot(
-          home: AfPage(
-            body: Column(
-              children: [
-                AfButton(
-                  key: const ValueKey('reload-drop'),
-                  onPressed: () {
-                    dropFirstRow = true;
-                    setState(() {});
+      AfAppRoot(
+        home: AfPage(
+          body: AxDataGrid(
+            initialFilters: const {'currency': 'RUB'},
+            compact: false,
+            columns: const [
+              {'key': 'amount', 'title': 'Сумма', 'editable': true},
+            ],
+            fetch: (q) async => _gridWindow(
+              epoch: q['queryEpoch'] as int,
+              rows: [
+                if (!dropFirstRow)
+                  {
+                    'rowId': _rowA1,
+                    'revision': 'rev-1',
+                    'cells': {'amount': _money('10000')},
                   },
-                  child: const Text('Reload'),
-                ),
-                AxDataGrid(
-                  key: key,
-                  initialFilters: dropFirstRow
-                      ? const {'currency': 'RUB', 'accountId': 'acc_reload'}
-                      : const {'currency': 'RUB'},
-                  compact: true,
-                  columns: const [
-                    {'key': 'amount', 'title': 'Сумма', 'editable': true},
-                  ],
-                  fetch: (q) async => _gridWindow(
-                    epoch: q['queryEpoch'] as int,
-                    rows: [
-                      if (!dropFirstRow)
-                        {
-                          'rowId': _rowA1,
-                          'cells': {'amount': _money('10000')},
-                        },
-                      {
-                        'rowId': _rowA2,
-                        'cells': {'amount': _money('20000')},
-                      },
-                    ],
-                  ),
-                  edit: (q) async {
-                    sent.add(q);
-                    return {'ackClientOpId': q['clientOpId'], 'patch': []};
-                  },
-                ),
+                {
+                  'rowId': _rowA2,
+                  'revision': 'rev-1',
+                  'cells': {'amount': _money('20000')},
+                },
               ],
             ),
+            edit: (q) async {
+              sent.add(q);
+              return {'ackClientOpId': q['clientOpId'], 'patch': []};
+            },
           ),
         ),
       ),
@@ -614,14 +772,129 @@ void main() {
     await t.pumpAndSettle();
     await t.sendKeyEvent(LogicalKeyboardKey.f2);
     await t.pumpAndSettle();
-    await t.enterText(find.byType(EditableText), '150,00');
-    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.enterText(
+      find.descendant(
+        of: find.byType(TableView),
+        matching: find.byType(EditableText),
+      ),
+      '150,00',
+    );
+
+    // Drop row A1 WITHOUT pressing Esc, then trigger Apply filters while dirty editor is open.
+    dropFirstRow = true;
+    await t.tap(find.text('Apply filters'));
     await t.pumpAndSettle();
 
-    // Reload drops row A1; subsequent state must show only row A2 with zero writes to A2.
-    await t.tap(find.byKey(const ValueKey('reload-drop')));
-    await t.pumpAndSettle();
     expect(sent, isEmpty);
+    expect(find.byKey(const ValueKey('grid-row-status-panel')), findsOneWidget);
+    expect(find.textContaining('150,00'), findsOneWidget);
     expect(find.text('200,00 RUB'), findsOneWidget);
+  });
+
+  testWidgets('Two documents with identical schema re-read independently without cross-bleed', (t) async {
+    await t.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+
+    final store = <String, String>{_docA: '10000', _docB: '700'};
+    final reads = <String>[];
+    final writes = <Json>[];
+
+    Widget buildGrid(String docId, String rowId) => AxDataGrid(
+      key: ValueKey('doc-grid-$docId'),
+      initialFilters: {'currency': 'RUB', 'accountId': docId},
+      compact: true,
+      columns: const [
+        {'key': 'amount', 'title': 'Сумма', 'editable': true},
+      ],
+      fetch: (q) async {
+        reads.add(docId);
+        return _gridWindow(
+          epoch: q['queryEpoch'] as int,
+          rows: [
+            {
+              'rowId': rowId,
+              'revision': 'rev-1',
+              'cells': {'amount': _money(store[docId]!)},
+            },
+          ],
+        );
+      },
+      edit: (q) async {
+        writes.add({'docId': docId, ...q});
+        store[docId] = q['tsv'] == '240,50' ? '24050' : '900';
+        return {
+          'ackClientOpId': q['clientOpId'],
+          'revision': 'rev-2',
+          'patch': [
+            {'path': '/rows/$rowId/amount', 'value': _money(store[docId]!)},
+          ],
+        };
+      },
+    );
+
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfPage(
+          body: Column(
+            children: [
+              Expanded(child: buildGrid(_docA, _rowA1)),
+              Expanded(child: buildGrid(_docB, _rowA2)),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    await t.tap(find.text('100,00 RUB'));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.f2);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), '240,50');
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+
+    await t.tap(find.text('7,00 RUB'));
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.f2);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), '9,00');
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pumpAndSettle();
+
+    expect(writes.length, 2);
+    expect(store[_docA], '24050');
+    expect(store[_docB], '900');
+
+    // Independently re-read both documents from backing store.
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfPage(
+          body: Column(
+            children: [
+              Expanded(
+                child: KeyedSubtree(
+                  key: const ValueKey('reread-a'),
+                  child: buildGrid(_docA, _rowA1),
+                ),
+              ),
+              Expanded(
+                child: KeyedSubtree(
+                  key: const ValueKey('reread-b'),
+                  child: buildGrid(_docB, _rowA2),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('240,50 RUB'), findsOneWidget);
+    expect(find.text('9,00 RUB'), findsOneWidget);
+    expect(reads.where((d) => d == _docA).length, greaterThanOrEqualTo(2));
+    expect(reads.where((d) => d == _docB).length, greaterThanOrEqualTo(2));
   });
 }

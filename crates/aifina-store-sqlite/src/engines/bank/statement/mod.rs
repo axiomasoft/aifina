@@ -1,5 +1,6 @@
 //! Bank command and query adapters shared by the PostgreSQL and standalone writers.
 pub(crate) mod accept;
+pub(crate) mod article;
 mod balance;
 pub(crate) mod dispute;
 mod draft;
@@ -85,6 +86,16 @@ pub trait StatementStore:
         id: &PrefixedUlid,
     ) -> impl std::future::Future<
         Output = Result<Option<aifina_treasury::dedup::StatementRow>, ProblemDetails>,
+    > + Send;
+    /// Commit a document-linked posting group inside this active transaction.
+    fn commit_posting_group_tx(
+        &mut self,
+        ctx: &TenantCtx,
+        group: aifina_ledger::domain::journal::PostingGroup,
+        key: &str,
+        now: i64,
+    ) -> impl std::future::Future<
+        Output = Result<aifina_ledger::domain::journal::sealed::SealedGroup, ProblemDetails>,
     > + Send;
 }
 
@@ -351,20 +362,74 @@ async fn merge(
     Ok(receipt)
 }
 
-/// Project the authenticated organization's transactions using canonical money.
+/// Project the authenticated organization's transactions using canonical money and B30 draft links.
 pub(crate) async fn transactions(
-    db: &mut impl TaxStorePort,
+    db: &mut impl StatementStore,
     ctx: &TenantCtx,
 ) -> Result<String, ProblemDetails> {
     crate::engines::bank::storage::scope(db, ctx).await?;
     let list = rows::load(db, ctx, "", vec![ctx.org_id.as_str().into()]).await?;
-    encode(&list.iter().map(view).collect::<Vec<_>>())
+    let has_drafts = db.has_table("doc_draft_entry").await?;
+    let has_jobs = db.has_table("bnk_sync_job").await?;
+    let articles = if has_jobs {
+        article::load_all(db, ctx.org_id.as_str()).await?
+    } else {
+        BTreeMap::new()
+    };
+    let mut items = Vec::with_capacity(list.len());
+    for row in &list {
+        let draft_link = if has_drafts {
+            draft::read_draft_link(db, ctx.org_id.as_str(), row.id.as_str()).await?
+        } else {
+            None
+        };
+        let history = articles.get(row.id.as_str());
+        items.push(view(row, draft_link.as_ref(), history));
+    }
+    encode(&items)
 }
 
 // The statement wire shape is a host projection: aifina-treasury is a strict domain crate
 // (lint L10 forbids untyped JSON in its public signatures), so it lives next to its only caller.
-fn view(row: &aifina_treasury::dedup::StatementRow) -> serde_json::Value {
-    serde_json::json!({"id":row.id,"accountId":row.scope.account,"entry":row.entry,"expired":row.expired,"journalEntryId":row.journal_entry_id})
+fn view(
+    row: &aifina_treasury::dedup::StatementRow,
+    draft_link: Option<&draft::DraftLink>,
+    article_history: Option<&article::ArticleHistory>,
+) -> serde_json::Value {
+    let link = draft_link.map(|link| {
+        let mut obj = serde_json::json!({
+            "draftId": link.draft_id,
+            "statementTxId": row.id,
+            "status": link.status,
+            "revision": link.revision,
+            "journalEntryId": link.journal_entry_id,
+            "accountCode": link
+                .proposed_fields
+                .get("accountCode")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        });
+        if let Some(contract_id) = link
+            .proposed_fields
+            .get("contractId")
+            .filter(|v| !v.is_null())
+        {
+            obj["contractId"] = contract_id.clone();
+        }
+        obj
+    });
+    let article_version = article_history.map_or(0, |h| h.current_version);
+    let article_revisions = article_history.map_or(&[][..], |h| h.revisions.as_slice());
+    serde_json::json!({
+        "id": row.id,
+        "accountId": row.scope.account,
+        "entry": row.entry,
+        "expired": row.expired,
+        "journalEntryId": row.journal_entry_id,
+        "draftLink": link,
+        "articleVersion": article_version,
+        "articleRevisions": article_revisions,
+    })
 }
 
 pub use aifina_treasury::adapters::bank::check_close;

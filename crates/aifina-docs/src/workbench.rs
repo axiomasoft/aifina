@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const DRAFTS: &str = "docs.workbench.drafts";
 pub(crate) const SEARCH: &str = "docs.workbench.search";
+pub(crate) const JOURNAL_GROUP: &str = "docs.workbench.journal_group";
+pub(crate) const POSTED_SNAPSHOT: &str = "docs.workbench.posted_snapshot";
 
 pub(crate) async fn page(
     db: &mut impl TaxStorePort,
@@ -47,20 +49,25 @@ pub(crate) async fn page(
     } else {
         term.trim_start_matches('=').to_owned()
     };
+    let fetch_limit = if search { 3 } else { 4 };
     let sql=format!("SELECT d.id,d.economic_date,CAST(d.draft_revision AS TEXT) AS revision,CAST(d.ext AS TEXT) AS ext
       FROM doc_header d JOIN doc_primary_header h ON h.org_id=d.org_id AND h.id=d.id
       WHERE d.org_id=$1 AND d.status='DRAFT' AND ($2='*' OR replace(',' || $2 || ',', ',' || d.direction_id || ',', '') <> ',' || $2 || ',')
-        AND {predicate} ORDER BY d.id LIMIT 3");
-    let rows = db
+        AND {predicate} ORDER BY d.id LIMIT {fetch_limit}");
+    let mut rows = db
         .rows(
             &sql,
             vec![
                 ctx.org_id.as_str().into(),
                 ctx.visible_direction_ids.clone().into(),
-                filter.into(),
+                filter.clone().into(),
             ],
         )
         .await?;
+    let has_more = !search && rows.len() > 3;
+    if has_more {
+        rows.truncate(3);
+    }
     let mut items = Vec::new();
     for row in rows {
         let get = |key: &str| row.get(key).ok_or_else(|| invalid(key));
@@ -91,10 +98,54 @@ pub(crate) async fn page(
           "revision":revision,"cmdId":cmd,"idempotencyKey":format!("post-{cmd}")}),
         );
     }
-    Ok(QueryPage {
-        data: json!({"items":items}),
-        next_cursor: None,
-    })
+    if search {
+        return Ok(QueryPage {
+            data: json!({"items":items}),
+            next_cursor: None,
+        });
+    }
+    let unfiltered = term.is_empty();
+    let mut data = json!({"items": items});
+    if unfiltered {
+        let count_rows = db
+            .rows(
+                "SELECT CAST(COUNT(*) AS TEXT) AS total
+                 FROM doc_header d JOIN doc_primary_header h ON h.org_id=d.org_id AND h.id=d.id
+                 WHERE d.org_id=$1 AND d.status='DRAFT'
+                   AND ($2='*' OR replace(',' || $2 || ',', ',' || d.direction_id || ',', '') <> ',' || $2 || ',')",
+                vec![
+                    ctx.org_id.as_str().into(),
+                    ctx.visible_direction_ids.clone().into(),
+                ],
+            )
+            .await?;
+        let total: i64 = count_rows
+            .first()
+            .and_then(|r| r.get("total"))
+            .ok_or_else(|| invalid("draft count missing"))?
+            .parse()
+            .map_err(invalid)?;
+        let total_u64 = u64::try_from(total).map_err(invalid)?;
+        let complete = !has_more && usize::try_from(total_u64).ok() == Some(items.len());
+        let empty_confirmed = complete && total_u64 == 0 && items.is_empty();
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("queueCount".into(), json!(total_u64));
+            obj.insert("queueComplete".into(), json!(complete));
+            obj.insert("queueEmptyConfirmed".into(), json!(empty_confirmed));
+        }
+    } else if let Some(obj) = data.as_object_mut() {
+        obj.insert("queueComplete".into(), json!(false));
+        obj.insert("queueEmptyConfirmed".into(), json!(false));
+    }
+    let next_cursor = if has_more {
+        items
+            .last()
+            .and_then(|item| item["id"].as_str())
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    Ok(QueryPage { data, next_cursor })
 }
 
 /// Look up a committed ledger reference for the visible, posted aggregate.
@@ -110,6 +161,109 @@ pub(crate) async fn journal(
       ORDER BY e.id LIMIT 1",vec![ctx.org_id.as_str().into(),id.as_str().into(),ctx.visible_direction_ids.clone().into(),i64::from(ctx.read_sensitive).into()]).await?;
     Ok(QueryPage {
         data: json!({"journalEntryId":rows.first().and_then(|r|r.get("id"))}),
+        next_cursor: None,
+    })
+}
+
+/// Look up every sealed ledger entry (all linked books) for the visible, posted aggregate.
+pub(crate) async fn journal_group(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &DocumentId,
+) -> Result<QueryPage, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let rows = db
+        .rows(
+            "SELECT e.id, e.book_code, e.posting_group_id
+             FROM doc_header d
+             JOIN fin_journal_entry e ON e.org_id=d.org_id AND e.document_id=d.id
+             JOIN fin_entry_seal s ON s.org_id=e.org_id AND s.entry_id=e.id
+             WHERE d.org_id=$1 AND d.id=$2 AND d.status='POSTED' AND $3='*' AND (NOT e.is_sensitive_entry OR $4=1)
+             ORDER BY e.id",
+            vec![
+                ctx.org_id.as_str().into(),
+                id.as_str().into(),
+                ctx.visible_direction_ids.clone().into(),
+                i64::from(ctx.read_sensitive).into(),
+            ],
+        )
+        .await?;
+    let entries: Vec<Value> = rows
+        .iter()
+        .filter_map(|r| {
+            let entry_id = r.get("id")?;
+            let book_code = r.get("book_code");
+            let posting_group_id = r.get("posting_group_id");
+            Some(json!({
+                "journalEntryId": entry_id,
+                "bookCode": book_code,
+                "postingGroupId": posting_group_id,
+                "orgId": ctx.org_id,
+            }))
+        })
+        .collect();
+    let first_entry_id = entries
+        .first()
+        .and_then(|v| v.get("journalEntryId"))
+        .and_then(Value::as_str);
+    let posting_group_id = entries
+        .first()
+        .and_then(|v| v.get("postingGroupId"))
+        .and_then(Value::as_str);
+    Ok(QueryPage {
+        data: json!({
+            "orgId": ctx.org_id,
+            "postingGroupId": posting_group_id,
+            "journalEntryId": first_entry_id,
+            "entries": entries,
+        }),
+        next_cursor: None,
+    })
+}
+
+/// Read a posted document with safe reconciliation metadata (`resources`, `sellerTitle`)
+/// without invoking `primary_print` or changing the strict `GET /api/v1/docs/primary/{docId}` contract.
+pub(crate) async fn posted_snapshot(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &DocumentId,
+) -> Result<QueryPage, ProblemDetails> {
+    verify_org(db, ctx).await?;
+    let rows = db
+        .rows(
+            "SELECT direction_id, CAST(draft_revision AS TEXT) AS revision, CAST(ext AS TEXT) AS ext \
+             FROM doc_header WHERE org_id=$1 AND id=$2 AND status='POSTED'",
+            vec![ctx.org_id.as_str().into(), id.as_str().into()],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .filter(|r| crate::storage::visible(ctx, r.get("direction_id").map_or("", String::as_str)))
+        .ok_or_else(crate::storage::hidden)?;
+    let revision: i64 = crate::storage::field(row, "revision")?
+        .parse()
+        .map_err(invalid)?;
+    let ext: Value = serde_json::from_str(crate::storage::field(row, "ext")?).map_err(invalid)?;
+    let doc = crate::storage::load(db, ctx, id).await?;
+    let mut data = serde_json::to_value(doc).map_err(invalid)?;
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("orgId".into(), json!(ctx.org_id));
+        obj.insert("revision".into(), json!(revision));
+        if let Some(ext_obj) = ext.as_object() {
+            let mut projected = serde_json::Map::new();
+            if let Some(res) = ext_obj.get("resources").filter(|v| v.is_object()) {
+                projected.insert("resources".into(), res.clone());
+            }
+            if let Some(seller) = ext_obj.get("sellerTitle").filter(|v| v.is_object()) {
+                projected.insert("sellerTitle".into(), seller.clone());
+            }
+            if !projected.is_empty() {
+                obj.insert("ext".into(), Value::Object(projected));
+            }
+        }
+    }
+    Ok(QueryPage {
+        data,
         next_cursor: None,
     })
 }
@@ -130,6 +284,15 @@ pub(crate) async fn dimensions(
 }
 
 pub(crate) async fn preview(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    id: &DocumentId,
+    book: &str,
+) -> Result<QueryPage, ProblemDetails> {
+    crate::storage::posting_preview(db, ctx, id, book).await
+}
+
+pub(crate) async fn posted_preview(
     db: &mut impl TaxStorePort,
     ctx: &TenantCtx,
     id: &DocumentId,
@@ -280,7 +443,15 @@ impl Edit {
         if d["idempotencyKey"] != key {
             return Err(invalid("wrong workbench key"));
         }
-        let payload = json!({"docId":d["id"], "expectedDraftRevision":d["revision"],"resources":d["resources"]});
+        let mut payload = json!({"docId":d["id"], "expectedDraftRevision":d["revision"],"resources":d["resources"]});
+        if let Some(tok) = d
+            .get("previewToken")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("previewToken".into(), json!(tok));
+        }
         let body = canonicalize_jcs_string(&payload).map_err(invalid)?;
         let post: crate::storage::Post = serde_json::from_str(&body).map_err(invalid)?;
         if post.expected_draft_revision < 0 {

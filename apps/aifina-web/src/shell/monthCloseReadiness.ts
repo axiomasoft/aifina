@@ -49,7 +49,7 @@ const SAFE_INT_RE = /^-?\d+$/;
 export type McFindingSeverity = 'BLOCKING' | 'WARNING';
 export type McFindingSourceKind = 'LEDGER_PRECHECK' | 'COPILOT_PREDICATE' | 'SIGNED_PACK_RULE';
 export type McSourceFilter = 'all' | 'ledger' | 'copilot' | 'unmapped';
-export type McTab = 'readiness' | 'consent' | 'history';
+export type McTab = 'readiness' | 'consent' | 'history' | 'decision';
 export type McReadinessStatus =
   | 'idle'
   | 'unconfigured'
@@ -148,6 +148,8 @@ export type McReadinessSnapshot = {
   readonly postingPeriod: string;
   readonly checkVersion: string;
   readonly policyVersion?: string;
+  readonly reconciliationDigest?: string;
+  readonly financialFingerprint?: string;
   readonly sliceId?: string;
   readonly permissionsVersion?: string;
   readonly passed: boolean;
@@ -206,6 +208,10 @@ export type MonthCloseDrilldownRequest = {
   readonly objectId: string;
   readonly candidateId?: string;
   readonly position?: number;
+  readonly originConfirmed?: boolean;
+  readonly sourceCode?: string;
+  readonly displayCode?: string;
+  readonly checkVersion?: string;
 };
 
 export type MonthCloseExportRequest = {
@@ -214,6 +220,8 @@ export type MonthCloseExportRequest = {
   readonly postingPeriod: string;
   readonly checkVersion: string;
   readonly format: 'pdf' | 'xlsx';
+  readonly currency?: string;
+  readonly pinnedWatermark?: string;
 };
 
 export type MonthCloseRouteState = {
@@ -226,6 +234,7 @@ export type MonthCloseRouteState = {
   readonly findingKey: string;
   readonly pos: number | null;
   readonly runId: string;
+  readonly partKey: string;
 };
 
 export type McRefValidationResult =
@@ -483,11 +492,19 @@ export function normalizeFindingItem(
 ): {readonly item: McFindingItem | null; readonly rejectedStatus?: number; readonly rejectedMessage?: string} {
   const rec = asRecord(raw);
   if (!rec) return {item: null};
-  const ruleCode = typeof rec['ruleCode'] === 'string' ? rec['ruleCode'] : '';
-  const objectRef = typeof rec['objectRef'] === 'string' ? rec['objectRef'] : '';
+  const rawRuleCode =
+    typeof rec['ruleCode'] === 'string' && rec['ruleCode']
+      ? rec['ruleCode']
+      : rec['rule_code'];
+  const ruleCode = typeof rawRuleCode === 'string' ? rawRuleCode : '';
+  const rawObjectRef =
+    typeof rec['objectRef'] === 'string' && rec['objectRef']
+      ? rec['objectRef']
+      : rec['object_ref'];
+  const objectRef = typeof rawObjectRef === 'string' ? rawObjectRef : '';
   const message = typeof rec['message'] === 'string' ? rec['message'] : '';
   const severity: McFindingSeverity = rec['severity'] === 'WARNING' ? 'WARNING' : 'BLOCKING';
-  const ref = parseFindingRef(rec['findingRef']);
+  const ref = parseFindingRef(rec['findingRef'] ?? rec['finding_ref']);
   const candidatesRaw = Array.isArray(rec['candidates']) ? rec['candidates'] : [];
   const candidates: McCandidateItem[] = [];
   for (const c of candidatesRaw) {
@@ -701,6 +718,12 @@ export function parsePreflightPayload(
       postingPeriod: respPeriod,
       checkVersion,
       ...(typeof envData['policyVersion'] === 'string' ? {policyVersion: envData['policyVersion']} : {}),
+      ...(typeof (envData['reconciliationDigest'] ?? envData['readinessSnapshotDigest']) === 'string'
+        ? {reconciliationDigest: (envData['reconciliationDigest'] ?? envData['readinessSnapshotDigest']) as string}
+        : {}),
+      ...(typeof envData['financialFingerprint'] === 'string'
+        ? {financialFingerprint: envData['financialFingerprint']}
+        : {}),
       ...(typeof envData['sliceId'] === 'string' ? {sliceId: envData['sliceId']} : {}),
       ...(typeof envData['permissionsVersion'] === 'string'
         ? {permissionsVersion: envData['permissionsVersion']}
@@ -730,7 +753,10 @@ export function readMonthCloseRoute(
   const rawPeriod = (params.get('period') ?? '').trim();
   const period = SAFE_PERIOD_RE.test(rawPeriod) ? rawPeriod : '';
   const rawTab = (params.get('mcTab') ?? '').trim();
-  const tab: McTab = rawTab === 'consent' || rawTab === 'history' ? rawTab : 'readiness';
+  const tab: McTab =
+    rawTab === 'consent' || rawTab === 'history' || rawTab === 'decision'
+      ? rawTab
+      : 'readiness';
   const rawFilter = (params.get('mcFilter') ?? '').trim();
   const filter: McSourceFilter =
     rawFilter === 'ledger' || rawFilter === 'copilot' || rawFilter === 'unmapped'
@@ -742,6 +768,8 @@ export function readMonthCloseRoute(
   const posNum = /^\d{1,6}$/.test(rawPos) ? Number.parseInt(rawPos, 10) : null;
   const rawRun = (params.get('mcRun') ?? '').trim();
   const runId = SAFE_ID_RE.test(rawRun) ? rawRun : '';
+  const rawPart = (params.get('mcPart') ?? '').trim();
+  const partKey = SAFE_ID_RE.test(rawPart) ? rawPart : '';
   return {
     section,
     book,
@@ -752,6 +780,7 @@ export function readMonthCloseRoute(
     findingKey: rawFinding,
     pos: posNum,
     runId,
+    partKey,
   };
 }
 
@@ -778,6 +807,7 @@ export function writeMonthCloseRoute(
   if ('findingKey' in next) setParam('mcFinding', (next.findingKey ?? '').trim().slice(0, 240));
   if ('pos' in next) setParam('mcPos', next.pos !== null && next.pos !== undefined && next.pos >= 0 ? String(next.pos) : '');
   if ('runId' in next) setParam('mcRun', next.runId && SAFE_ID_RE.test(next.runId) ? next.runId : '');
+  if ('partKey' in next) setParam('mcPart', next.partKey && SAFE_ID_RE.test(next.partKey) ? next.partKey : '');
   if (changed) {
     const target = `${url.pathname}${url.search}${url.hash}`;
     if (mode === 'push') window.history.pushState({afMonthClose: next.findingKey ?? ''}, '', target);

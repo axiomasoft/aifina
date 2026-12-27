@@ -4,6 +4,7 @@ import {parseIntStr, type WireMoney} from './warehouseStock';
 
 export const WAREHOUSE_SELLERS_SCREEN_ID = 'aifina.warehouse_marketplace.sellers';
 export const WAREHOUSE_SELLERS_ACTION_ID = 'compare_sales';
+export const SELLERS_REPORT_LIST_VIEW_KEY = 'sellers.report.list';
 export const SELLERS_REPORT_VIEW_KEY = 'sellers.report.get';
 export const WAREHOUSE_SELLERS_SOURCE_UNCONFIGURED_MESSAGE =
   'Источник списка кабинетов и отчётов площадок не подключён. Оболочка раздела возвращает section_page; сервер поддерживает только точечное чтение sellers.report.get по паре cabinetId + externalReportId.';
@@ -27,6 +28,14 @@ const SAFE_SECTION_RE = /^[a-z0-9_]{1,48}$/;
 
 const SERVICE_OPS = new Set(['LOGISTICS', 'STORAGE', 'ACQUIRING', 'PENALTY', 'CHARGEBACK', 'CARRY_FORWARD']);
 const TRANSFER_OPS = new Set(['TRANSFER', 'WAREHOUSE_TRANSFER', 'FBO_TRANSFER', 'STOCK_TRANSFER']);
+
+export function buildSellerReportListPath(req: Pick<SellerReportListRequest, 'cabinetId' | 'cursor' | 'limit'> = {}): string {
+  const filters: Record<string, unknown> = {};
+  if (req.cabinetId) filters['cabinetId'] = req.cabinetId;
+  if (req.cursor) filters['cursor'] = req.cursor;
+  if (req.limit !== undefined) filters['limit'] = req.limit;
+  return `/api/v1/metadata/views/${SELLERS_REPORT_LIST_VIEW_KEY}?filters=${encodeURIComponent(JSON.stringify(filters))}`;
+}
 
 export function buildSellerReportViewPath(cabinetId: string, externalReportId: string): string {
   const filters = JSON.stringify({cabinetId, externalReportId});
@@ -161,6 +170,79 @@ export function isTransferLine(line: Pick<SellerReportLine, 'operation'>): boole
 }
 
 /**
+ * Parses the live `GET /api/v1/metadata/views/sellers.report.list` payload (either
+ * wrapped in `{ data, meta }` SuccessEnvelope or raw `seller_reports::list()` JSON).
+ */
+export function parseSellerReportListResponse(
+  raw: unknown,
+  fallbackOrgId = '',
+): SellerReportListResponse | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const root = raw as Record<string, unknown>;
+  const data = (root['data'] && typeof root['data'] === 'object'
+    ? root['data']
+    : root) as Record<string, unknown>;
+  const meta = (root['meta'] && typeof root['meta'] === 'object'
+    ? root['meta']
+    : null) as Record<string, unknown> | null;
+  const orgId = typeof data['orgId'] === 'string' && data['orgId'].trim()
+    ? data['orgId'].trim()
+    : fallbackOrgId;
+  if (!orgId) return null;
+  const permissionsVersion = typeof data['permissionsVersion'] === 'string' && data['permissionsVersion'].trim()
+    ? data['permissionsVersion'].trim()
+    : (typeof meta?.['policyEpoch'] === 'number' && Number.isInteger(meta['policyEpoch']) && meta['policyEpoch'] >= 0
+      ? `p${meta['policyEpoch']}`
+      : undefined);
+
+  const rawCabs = Array.isArray(data['allowedCabinets']) ? data['allowedCabinets'] : [];
+  const allowedCabinets: {readonly id: string; readonly label: string}[] = [];
+  for (const row of rawCabs) {
+    if (!row || typeof row !== 'object') continue;
+    const c = row as Record<string, unknown>;
+    const id = typeof c['id'] === 'string' ? c['id'].trim() : '';
+    if (!id) continue;
+    const label = typeof c['label'] === 'string' && c['label'].trim() ? c['label'].trim() : id;
+    allowedCabinets.push({id, label});
+  }
+
+  const rawItems = Array.isArray(data['items']) ? data['items'] : [];
+  const items: SellerReportListItem[] = [];
+  for (const row of rawItems) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const aggregateId = typeof r['aggregateId'] === 'string' ? r['aggregateId'].trim() : '';
+    const cabinetId = typeof r['cabinetId'] === 'string' ? r['cabinetId'].trim() : '';
+    const externalReportId = typeof r['externalReportId'] === 'string' ? r['externalReportId'].trim() : '';
+    if (!aggregateId || !cabinetId || !externalReportId) continue;
+    const rowOrgId = typeof r['orgId'] === 'string' && r['orgId'].trim() ? r['orgId'].trim() : orgId;
+    items.push({
+      aggregateId,
+      orgId: rowOrgId,
+      cabinetId,
+      cabinetLabel: typeof r['cabinetLabel'] === 'string' && r['cabinetLabel'].trim() ? r['cabinetLabel'].trim() : cabinetId,
+      externalReportId,
+      postingStatus: typeof r['postingStatus'] === 'string' ? r['postingStatus'] : 'INGESTED',
+      payoutStatus: typeof r['payoutStatus'] === 'string' ? r['payoutStatus'] : 'AWAITING_RECEIPT',
+      ...(typeof r['periodStart'] === 'string' ? {periodStart: r['periodStart']} : {}),
+      ...(typeof r['periodEnd'] === 'string' ? {periodEnd: r['periodEnd']} : {}),
+    });
+  }
+
+  return {
+    orgId,
+    ...(permissionsVersion ? {permissionsVersion} : {}),
+    canRead: data['canRead'] === true,
+    canIngestStage: data['canIngestStage'] === true,
+    canPost: data['canPost'] === true,
+    allowedCabinets,
+    complete: data['complete'] !== false,
+    nextCursor: typeof data['nextCursor'] === 'string' ? data['nextCursor'] : null,
+    items,
+  };
+}
+
+/**
  * Parses the live `GET /api/v1/metadata/views/sellers.report.get` payload (either
  * wrapped in `{ data, meta }` SuccessEnvelope or raw `seller_reports::summary()` JSON).
  */
@@ -181,6 +263,9 @@ export function parseSellerReportViewResponse(
   const data = (root['data'] && typeof root['data'] === 'object'
     ? root['data']
     : root) as Record<string, unknown>;
+  const meta = (root['meta'] && typeof root['meta'] === 'object'
+    ? root['meta']
+    : null) as Record<string, unknown> | null;
   const aggregateId = typeof data['aggregateId'] === 'string' ? data['aggregateId'] : '';
   const postingStatus = typeof data['postingStatus'] === 'string' ? data['postingStatus'] : '';
   const controlForPay = readWireMoney(data['controlForPay']);
@@ -241,10 +326,16 @@ export function parseSellerReportViewResponse(
   const period = (data['period'] && typeof data['period'] === 'object'
     ? data['period']
     : null) as Record<string, unknown> | null;
+  const orgId = typeof data['orgId'] === 'string' && data['orgId'].trim() ? data['orgId'].trim() : ctx.orgId;
+  const permissionsVersion = typeof data['permissionsVersion'] === 'string' && data['permissionsVersion'].trim()
+    ? data['permissionsVersion'].trim()
+    : (typeof meta?.['policyEpoch'] === 'number' && Number.isInteger(meta['policyEpoch']) && meta['policyEpoch'] >= 0
+      ? `p${meta['policyEpoch']}`
+      : ctx.permissionsVersion);
 
   return {
     aggregateId,
-    orgId: ctx.orgId,
+    orgId,
     cabinetId: ctx.cabinetId,
     externalReportId: ctx.externalReportId,
     postingStatus,
@@ -260,10 +351,10 @@ export function parseSellerReportViewResponse(
     complete: Boolean(data['complete']),
     lines,
     payout: {expected, settled, residual, status: payoutStatus, evidence},
-    ...(ctx.permissionsVersion ? {permissionsVersion: ctx.permissionsVersion} : {}),
-    canRead: ctx.canRead,
-    canIngestStage: ctx.canIngestStage,
-    canPost: ctx.canPost,
+    ...(permissionsVersion ? {permissionsVersion} : {}),
+    canRead: typeof data['canRead'] === 'boolean' ? data['canRead'] : ctx.canRead,
+    canIngestStage: typeof data['canIngestStage'] === 'boolean' ? data['canIngestStage'] : ctx.canIngestStage,
+    canPost: typeof data['canPost'] === 'boolean' ? data['canPost'] : ctx.canPost,
   };
 }
 

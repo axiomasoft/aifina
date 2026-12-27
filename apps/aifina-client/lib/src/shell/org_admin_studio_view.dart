@@ -386,9 +386,15 @@ final class OrgAdminStudioController {
         _notice = res.sandbox.mode == OrgStudioSandboxMode.revoked
             ? kOrgStudioRevokedMsg
             : kOrgStudioProdRefusedMsg;
-        _items = _items
-            .map((e) => e.identityKey == res.sandbox.identityKey ? res.sandbox : e)
-            .toList(growable: false);
+        if (res.sandbox.mode == OrgStudioSandboxMode.revoked) {
+          _items = _items
+              .where((e) => e.identityKey != res.sandbox.identityKey)
+              .toList(growable: false);
+        } else {
+          _items = _items
+              .map((e) => e.identityKey == res.sandbox.identityKey ? res.sandbox : e)
+              .toList(growable: false);
+        }
         onChanged();
         return;
       }
@@ -399,17 +405,17 @@ final class OrgAdminStudioController {
         return;
       }
       final isAuth = e is ProblemDetails && (e.status == 401 || e.status == 403);
-      _opened = null;
       if (isAuth) {
         final keepSample = _canChooseSample;
+        _wipe(keepSamplePermission: keepSample);
         _notice = kOrgStudioRevokedMsg;
         _errorMessage = kOrgStudioRevokedMsg;
         _supportRef = e.traceId;
-        _canChooseSample = keepSample;
         _status = OrgStudioStatus.forbidden;
         onChanged();
         return;
       }
+      _opened = null;
       _notice = kOrgStudioRevokedMsg;
       _errorMessage = e is ProblemDetails ? e.detail : 'Не удалось открыть песочницу.';
       _supportRef = e is ProblemDetails ? e.traceId : '';

@@ -91,50 +91,109 @@ pub async fn resolve(
     } else {
         key
     };
-    if !local && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
+    let local_allowed =
+        local && matches!(screen, "studio.owner_cockpit" | "studio.chief_workbench");
+    if !local_allowed && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
         return Err(denied());
     }
     if let Some(d) = destination(key).filter(|d| d.screen_key == key) {
+        if matches!(key, "org_admin" | "instance_admin") {
+            return admin_section_page(&d, ctx, &permits);
+        }
         return section_page(&d);
     }
+    let read_page = async |view: &str, filters: Value| {
+        query
+            .execute(
+                ctx,
+                QueryRequest {
+                    view_key: view.into(),
+                    filters,
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .await
+    };
     let read = async |view: &str, filters: Value| {
-        Ok::<_, ProblemDetails>(
-            query
-                .execute(
-                    ctx,
-                    QueryRequest {
-                        view_key: view.into(),
-                        filters,
-                        cursor: None,
-                        limit: 3,
-                    },
-                )
-                .await?
-                .data,
-        )
+        Ok::<_, ProblemDetails>(read_page(view, filters).await?.data)
     };
     let payload = match key {
         "studio.owner_cockpit"
             if permits("treasury.calendar.read") && permits("report.mgmt.read") =>
         {
-            let screen = read(
+            let has_tax_read = permits("tax.register.read");
+            let mut screen = read(
                 key,
                 json!({"asOfDay":day,"confirmation":permits("bank.draft.push_signed")}),
             )
             .await?;
-            Ok(json!({"screen":screen}))
+            if !has_tax_read {
+                strip_owner_tax_block(&mut screen);
+            }
+            Ok(json!({
+                "screen": screen,
+                "orgId": ctx.org_id,
+                "permissionsVersion": format!("p{}", ctx.policy_epoch),
+                "taxRegisterAllowed": has_tax_read,
+                "navigation": {
+                    "screenId": "aifina.owner.cockpit",
+                    "routeKey": "cockpit",
+                    "primary": {
+                        "actionId": "open_risk",
+                        "label": "Показать причину",
+                        "scope": "view_or_prepare",
+                    },
+                    "whenEmpty": "Проверить источники данных",
+                },
+            }))
         }
         "studio.journal" if permits("ledger.entry.read") => {
-            read("docs.workbench.journal", json!({"id":term})).await
+            let mut page = read("docs.workbench.journal", json!({"id":term})).await?;
+            match read("docs.workbench.journal_group", json!({"id":term})).await {
+                Ok(group) => {
+                    if let (Some(obj), Some(g_obj)) = (page.as_object_mut(), group.as_object()) {
+                        if let Some(entries) = g_obj.get("entries") {
+                            obj.insert("entries".into(), entries.clone());
+                        }
+                        if let Some(pg) = g_obj.get("postingGroupId").filter(|v| !v.is_null()) {
+                            obj.insert("postingGroupId".into(), pg.clone());
+                        }
+                        if let Some(org) = g_obj.get("orgId") {
+                            obj.insert("orgId".into(), org.clone());
+                        }
+                    }
+                }
+                Err(e) if matches!(e.status, 401 | 403) => return Err(e),
+                Err(_) => {}
+            }
+            if page["journalEntryId"].is_string() && permits("doc.primary.read") {
+                match read("docs.workbench.posted_snapshot", json!({"id":term})).await {
+                    Ok(snapshot) => {
+                        if let Some(obj) = page.as_object_mut() {
+                            obj.insert("draft".into(), snapshot);
+                        }
+                    }
+                    Err(e) if matches!(e.status, 401 | 403) => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            Ok(page)
         }
         "studio.palette" if permits("doc.primary.read") => {
             read("docs.workbench.search", json!({"id":term})).await
         }
         "studio.chief_workbench" if permits("doc.primary.read") => {
             let post = permits("doc.primary.post");
+            let can_create_draft = permits("doc.primary.draft");
             let mgmt = permits("report.mgmt.read");
             let rsbu = permits("report.statutory.read");
-            let mut drafts = read("docs.workbench.drafts", json!({"id":term})).await?;
+            let drafts_page = read_page("docs.workbench.drafts", json!({"id":term})).await?;
+            let next_cursor = drafts_page.next_cursor;
+            let mut drafts = drafts_page.data;
+            let queue_count = drafts.get("queueCount").and_then(Value::as_u64);
+            let queue_complete = drafts.get("queueComplete").and_then(Value::as_bool);
+            let queue_empty_confirmed = drafts.get("queueEmptyConfirmed").and_then(Value::as_bool);
             if let Some(items) = drafts["items"].as_array_mut() {
                 for draft in items {
                     for (allowed, view, node) in [
@@ -164,9 +223,43 @@ pub async fn resolve(
                     _ => true,
                 },
             };
-            Ok(
-                json!({"screen":chief_workbench_schema(&compiler)?,"drafts":drafts["items"],"dimensions":choices}),
-            )
+            let mut page = json!({
+                "screen": chief_workbench_schema(&compiler)?,
+                "drafts": drafts["items"],
+                "dimensions": choices,
+                "orgId": ctx.org_id,
+                "permissionsVersion": format!("p{}", ctx.policy_epoch),
+                "canCreateDraft": can_create_draft,
+                "navigation": {
+                    "screenId": "aifina.chief_accountant.primary_docs",
+                    "routeKey": "primary_docs",
+                    "primary": {
+                        "actionId": "new_receipt",
+                        "label": "Создать поступление",
+                        "scope": "view_or_prepare",
+                    },
+                    "whenEmpty": "Создать первый документ",
+                },
+                "sectionEndpoints": {
+                    "assets_stock": "/api/v1/assets/explain-balance",
+                },
+            });
+            // Forward queue completeness and continuation cursor strictly from the store query.
+            if let Some(obj) = page.as_object_mut() {
+                if let Some(cursor) = next_cursor {
+                    obj.insert("nextCursor".into(), json!(cursor));
+                }
+                if let Some(count) = queue_count {
+                    obj.insert("queueCount".into(), json!(count));
+                }
+                if let Some(complete) = queue_complete {
+                    obj.insert("queueComplete".into(), json!(complete));
+                }
+                if let Some(empty) = queue_empty_confirmed {
+                    obj.insert("queueEmptyConfirmed".into(), json!(empty));
+                }
+            }
+            Ok(page)
         }
         _ => Err(denied()),
     }?;
@@ -184,6 +277,119 @@ impl PersonaPage {
             words,
         )
     }
+}
+
+fn strip_owner_tax_block(screen: &mut Value) {
+    if let Some(bindings) = screen.get_mut("bindings").and_then(Value::as_object_mut) {
+        bindings.remove("tax_reserve");
+    }
+    if let Some(children) = screen
+        .pointer_mut("/document/schemaJson/root/children")
+        .and_then(Value::as_array_mut)
+    {
+        for section in children {
+            if let Some(cards) = section.get_mut("children").and_then(Value::as_array_mut) {
+                cards.retain(|card| {
+                    card.get("id").and_then(Value::as_str) != Some("tax_reserve_card")
+                });
+            }
+        }
+    }
+}
+
+fn admin_section_ability(role: &str, section: &str) -> Option<&'static str> {
+    match (role, section) {
+        ("org_admin", "roles") | ("instance_admin", "roles") => Some("authz.role.read"),
+        ("org_admin", "plugins") | ("instance_admin", "plugins") => Some("plugin.catalog.read"),
+        ("org_admin", "studio") => Some("studio.package.read"),
+        ("org_admin", "org_settings") => Some("org.profile.read"),
+        ("instance_admin", "licensing") | ("instance_admin", "system") => Some("lic.envelope.read"),
+        _ => None,
+    }
+}
+
+fn admin_section_page(
+    d: &Destination,
+    ctx: &TenantCtx,
+    permits: &impl Fn(&str) -> bool,
+) -> Result<PersonaPage, ProblemDetails> {
+    let permitted: Vec<&'static str> = d
+        .nav_sections
+        .iter()
+        .copied()
+        .filter(|sec| admin_section_ability(d.role, sec).is_some_and(permits))
+        .collect();
+    if permitted.is_empty() {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "No permitted administrative sections for active assignment",
+        )
+        .with_status(403));
+    }
+    let scope_kind = if d.role == "instance_admin" {
+        "instance"
+    } else {
+        "org"
+    };
+    let sections: Vec<_> = permitted
+        .iter()
+        .map(|name| {
+            json!({
+                "component": "AfSection",
+                "id": name,
+                "title": name,
+                "children": [{
+                    "component": "AfField",
+                    "id": format!("{name}_state"),
+                    "fieldKind": "text",
+                    "readOnly": true,
+                    "label": format!("{scope_kind}:{name}"),
+                }]
+            })
+        })
+        .collect();
+    let mut section_endpoints = serde_json::Map::new();
+    for name in &permitted {
+        let endpoint = match *name {
+            "roles" => "/api/v1/roles",
+            "plugins" => "/api/v1/plugins",
+            "studio" => "/api/v1/studio/sandboxes",
+            _ => continue,
+        };
+        section_endpoints.insert((*name).to_owned(), json!(endpoint));
+    }
+    let schema = json!({
+        "schemaVersion": "aifina.ui/v2",
+        "schemaId": d.screen_key,
+        "title": d.title,
+        "root": {
+            "component": "AfPage",
+            "id": "page_root",
+            "children": sections,
+        }
+    });
+    super::ux::validate(&schema, d.nav_sections, false, &[])?;
+    let document = aifina_ports::UiSchemaDocument {
+        form_key: d.screen_key.into(),
+        version: 1,
+        schema_sha256: aifina_core::jcs_sha256_hex(&schema).map_err(crate::domain::invalid)?,
+        schema_json: schema,
+    };
+    crate::domain::catalog_guard::CatalogGuard::from_schema()
+        .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
+        .validate_renderer_document(&document)?;
+    Ok(PersonaPage(json!({
+        "screen": { "document": document },
+        "scope": {
+            "scopeKind": scope_kind,
+            "orgId": if scope_kind == "org" { ctx.org_id.as_str() } else { "" },
+            "role": d.role,
+            "permittedSections": permitted,
+            "sectionEndpoints": section_endpoints,
+            "financialData": false,
+            "permissionsVersion": format!("p{}", ctx.policy_epoch),
+        }
+    })))
 }
 
 pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetails> {
@@ -205,5 +411,19 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
     crate::domain::catalog_guard::CatalogGuard::from_schema()
         .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
         .validate_renderer_document(&document)?;
-    Ok(PersonaPage(json!({"screen":{"document":document}})))
+    let section_endpoints = match d.role {
+        "warehouse_marketplace" => json!({
+            "stock": "/api/v1/inventory/balances",
+            "movements": "/api/v1/inventory/lots/{lotId}/moves",
+        }),
+        "hr_payroll" => json!({
+            "pii_cards": "/api/v1/hr/employees",
+            "open_employee": "/api/v1/hr/employees/{employeeId}",
+        }),
+        _ => json!({}),
+    };
+    Ok(PersonaPage(json!({
+        "screen": {"document": document},
+        "sectionEndpoints": section_endpoints,
+    })))
 }

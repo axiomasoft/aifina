@@ -386,6 +386,8 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('extension_panel_mod_m_v4')), findsOneWidget);
       expect(find.text('Результат M v4'), findsOneWidget);
+      // Fail-closed slot fallback rendered when Linux bwrap sandbox is unavailable.
+      expect(find.byKey(const ValueKey('extension_slot_sandbox_unavailable')), findsOneWidget);
       expect(invokedVersions, <String>['v3:$_extV3', 'v4:$_extV4:assigned']);
 
       // 5. Verify 1365 / 1366 / 1367 px resize preserves active panel without lastDraft substitution.
@@ -401,11 +403,13 @@ void main() {
       expect(find.byKey(const ValueKey('shell_wide_rail')), findsOneWidget);
       expect(find.byKey(const ValueKey('extension_panel_mod_m_v4')), findsOneWidget);
 
-      // 6. System back closes extension panel and restores focus cleanly.
+      // 6. System back (Escape) closes extension panel AND clears extension recipient/result state.
       await t.sendKeyDownEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
       await t.sendKeyUpEvent(LogicalKeyboardKey.escape, physicalKey: PhysicalKeyboardKey.escape);
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('extension_panel_mod_m_v4')), findsNothing);
+      expect(find.text('Результат M v4'), findsNothing);
+      expect(find.byKey(const ValueKey('extension_slot_sandbox_unavailable')), findsNothing);
 
       // 7. Re-open v4, then collapse app (inactive -> hidden -> paused) with a held resume screen
       //    so we prove the very first frame hides pages and extension panel until re-verification.

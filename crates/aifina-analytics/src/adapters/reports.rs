@@ -205,13 +205,15 @@ impl Report {
         {
             return Err(invalid("inconsistent watermark"));
         }
-        Ok(Self {
+        let report = Self {
             after: plan.after,
             request: q,
             f,
             pin,
             token,
-        })
+        };
+        statement::validate_osv_v2_compile(&report)?;
+        Ok(report)
     }
     /// Whether `reports.osv` uses cursor-paged snapshot reads (`pageVersion: "v2"`).
     pub(super) fn osv_paged(&self) -> bool {
@@ -361,6 +363,7 @@ impl Projection {
         if p.request.view_key == "reports.reconciliation" {
             statement::validate_reconciliation(p, &snapshot)?;
         }
+        statement::validate_osv_cursor_if_paged(ctx, p, &snapshot)?;
         let totals = management::supports(&p.request.view_key)
             .then(|| management::Totals::new(p))
             .transpose()?;

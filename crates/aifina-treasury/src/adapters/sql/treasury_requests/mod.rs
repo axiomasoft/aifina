@@ -2,6 +2,9 @@
 mod budget;
 mod budget_plan_fact;
 mod budget_publish;
+mod deferral;
+mod deferral_decision;
+mod deferral_guards;
 mod escalation;
 mod lifecycle;
 mod projection;
@@ -40,6 +43,8 @@ pub const MANAGE: &str = "treasury.bdds_limit.manage";
 pub const PUBLISH: &str = "treasury.bdds_limit.publish";
 /// Calendar projection in day, organization and account order.
 pub const CALENDAR: &str = "treasury.calendar";
+/// Approval queue and decision history projection (includes DRAFT, BEC_HOLD, ESCALATED_CFO).
+pub const APPROVAL_QUEUE: &str = "treasury.approval_queue";
 /// Immutable facts for the approval authorization barrier.
 pub const BINDING: &str = "treasury.payment_request.binding";
 /// Budget commitments and expenditure.
@@ -136,6 +141,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         }
         SETTLE => Some("bank.statement.post"),
         BATCH => Some("bank.draft.create"),
+        DEFERRAL_REQUEST | DEFERRAL_DECIDE => Some(READ),
         _ => None,
     }
 }
@@ -169,6 +175,8 @@ pub async fn command(
         BATCH => lifecycle::batch(db, ctx, raw, now).await,
         MANAGE => budget::manage(db, ctx, raw).await,
         PUBLISH => budget_publish::publish(db, ctx, raw, now).await,
+        DEFERRAL_REQUEST => deferral::request(db, ctx, raw, now).await,
+        DEFERRAL_DECIDE => deferral_decision::decide(db, ctx, raw, now).await,
         CREATE => create(db, ctx, raw, now).await,
         APPROVE => approve(db, ctx, raw, now).await,
         _ => Err(invalid("Unknown treasury operation")),
@@ -573,6 +581,13 @@ async fn approve(
 
 pub use budget_plan_fact::{FactBasis, VarianceSign, org_local_date_and_month};
 pub use budget_publish::{SUPPORTED_BUDGET_SCHEMA_VERSION, plan_fact_for_period};
+pub use deferral::{
+    DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_GRANT_KEY_PREFIX,
+    DEFERRAL_LOOKUP, DEFERRAL_REQUEST, DeferralAccessContext,
+};
+pub use deferral_decision::{
+    DEFERRAL_DECIDE, DEFERRAL_HISTORY_KEY_PREFIX, DEFERRAL_POLICY_KEY_PREFIX,
+};
 pub use escalation::{ESCALATION_CANCEL_REPLACE, ESCALATION_REJECT, ESCALATION_REREVIEW};
-pub use projection::query;
+pub use projection::{approval_queue, query};
 pub use replacement::{REPLACE, REPLACEMENT_ENABLED, lineage_for_source};

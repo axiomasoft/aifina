@@ -17,6 +17,7 @@ export type UkepSignViewStatus =
   | 'idle'
   | 'loading'
   | 'ready'
+  | 'read_only'
   | 'no_signer_device'
   | 'signing'
   | 'cancelled'
@@ -124,6 +125,23 @@ export interface UkepPendingAttempt {
   readonly recordedAtMs: number;
 }
 
+/** One-time signing challenge matching `aifina_ports::OneTimeSignChallenge`. */
+export interface UkepSignChallenge {
+  readonly challengeId: string;
+  readonly jwsCompact: string;
+  readonly issuedAtEpochSeconds: number;
+  readonly ttlSeconds: number;
+}
+
+/** Optional intent binding matching `routes/ukep/device.rs::IntentBinding`. */
+export interface UkepIntentBinding {
+  readonly documentRevision: string;
+  readonly recipient: string;
+  readonly title: string;
+  readonly mandateVersion: string;
+  readonly amount: MoneyDto;
+}
+
 /** Hardware/SKZI signing device port (returns no certs in clean browser). */
 export interface UkepDevicePort {
   probeAvailable(): Promise<boolean>;
@@ -132,7 +150,18 @@ export interface UkepDevicePort {
     readonly envelopeId: string;
     readonly certThumbprint: string;
     readonly signingIntentJws: string;
-  }): Promise<{ readonly status: 'signed'; readonly cmsBytes: string } | { readonly status: 'cancelled' }>;
+    readonly challenge?: UkepSignChallenge | undefined;
+    readonly payloadB64?: string | undefined;
+  }): Promise<
+    | {
+        readonly status: 'signed';
+        readonly cmsBytes: string;
+        readonly cmsByteArray?: readonly number[] | undefined;
+        readonly signedAtEpochSeconds?: number | undefined;
+        readonly signingApproval?: string | undefined;
+      }
+    | { readonly status: 'cancelled' }
+  >;
 }
 
 /** Backend transport port aligned with `ukep.rs` and `action_results.rs`. */
@@ -148,6 +177,9 @@ export interface UkepTransportPort {
       readonly certThumbprint: string;
       readonly documentRevision: string;
       readonly mandateVersion: string;
+      readonly recipient?: string | undefined;
+      readonly title?: string | undefined;
+      readonly amount?: MoneyDto | undefined;
       readonly attemptKey: string;
       readonly clientVersion: string;
     },
@@ -155,6 +187,9 @@ export interface UkepTransportPort {
   ): Promise<{
     readonly signingIntentJws: string;
     readonly expiresAtSecs: number;
+    readonly challenge?: UkepSignChallenge | undefined;
+    readonly payloadB64?: string | undefined;
+    readonly binding?: UkepIntentBinding | undefined;
     readonly context: UkepSigningContext;
   }>;
   submitSignature(
@@ -164,6 +199,11 @@ export interface UkepTransportPort {
       readonly certThumbprint: string;
       readonly signingIntentJws: string;
       readonly cmsBytes: string;
+      readonly cmsByteArray?: readonly number[] | undefined;
+      readonly challenge?: UkepSignChallenge | undefined;
+      readonly binding?: UkepIntentBinding | undefined;
+      readonly signedAtEpochSeconds?: number | undefined;
+      readonly signingApproval?: string | undefined;
       readonly attemptKey: string;
       readonly clientVersion: string;
     },
@@ -423,6 +463,7 @@ export function createUkepSigningController(
     receipt.value = null;
     signatureStatus.value = 'none';
     confirmedSignatureCount.value = 0;
+    pendingAttempt.value = null;
     draftPath.value = keptDraft;
     if (permissionVersion) {
       scope.value = { ...scope.value, permissionVersion, canRead: false, canSign: false };
@@ -430,6 +471,7 @@ export function createUkepSigningController(
     status.value = 'forbidden';
     errorCode.value = 'aifina.auth.permission_revoked';
     errorMessage.value = message;
+    writeUkepSignRoute({ envelopeId: '', attemptKey: '', focusKey: '' }, 'replace');
   };
 
   const applyReceipt = (rec: UkepReceiptRecord): boolean => {
@@ -512,6 +554,15 @@ export function createUkepSigningController(
       deliveryStatus.value = ctx.deliveryStatus;
       writeUkepSignRoute({ section: 'edo', envelopeId: cleanEnv }, 'replace');
 
+      if (!compat.writeAllowed) {
+        // Compatible read-only client (0.9): show document context & receipt reads, block writes.
+        certificates.value = [];
+        status.value = 'read_only';
+        noticeMessage.value =
+          compat.actionPrompt ?? 'Доступно только чтение прежнего результата.';
+        return true;
+      }
+
       if (ctx.prepareDisabled || rollbackMode.value) {
         certificates.value = [];
         status.value = 'unavailable';
@@ -543,11 +594,7 @@ export function createUkepSigningController(
           'Не найдено действующих сертификатов подписи. Черновик сохранён.';
         return false;
       }
-      status.value = compat.writeAllowed ? 'ready' : 'incompatible';
-      if (!compat.writeAllowed) {
-        noticeMessage.value =
-          compat.actionPrompt ?? 'Доступно только чтение прежнего результата.';
-      }
+      status.value = 'ready';
       return true;
     } catch (err) {
       if (!isCurrent(seq, expectedOrg, expectedPerm)) return false;
@@ -663,6 +710,9 @@ export function createUkepSigningController(
           certThumbprint: cert,
           documentRevision: ctx.documentRevision,
           mandateVersion: ctx.mandateVersion,
+          recipient: ctx.recipient,
+          title: ctx.documentTitle,
+          amount: ctx.amount,
           attemptKey,
           clientVersion: scope.value.clientVersion,
         },
@@ -680,6 +730,8 @@ export function createUkepSigningController(
         envelopeId: ctx.envelopeId,
         certThumbprint: cert,
         signingIntentJws: prepared.signingIntentJws,
+        ...(prepared.challenge ? { challenge: prepared.challenge } : {}),
+        ...(prepared.payloadB64 ? { payloadB64: prepared.payloadB64 } : {}),
       });
       if (!isCurrent(seq, expectedOrg, expectedPerm)) return false;
       if (signed.status === 'cancelled') {
@@ -705,6 +757,13 @@ export function createUkepSigningController(
           certThumbprint: cert,
           signingIntentJws: prepared.signingIntentJws,
           cmsBytes: signed.cmsBytes,
+          ...(signed.cmsByteArray ? { cmsByteArray: signed.cmsByteArray } : {}),
+          ...(prepared.challenge ? { challenge: prepared.challenge } : {}),
+          ...(prepared.binding ? { binding: prepared.binding } : {}),
+          ...(signed.signedAtEpochSeconds !== undefined
+            ? { signedAtEpochSeconds: signed.signedAtEpochSeconds }
+            : {}),
+          ...(signed.signingApproval ? { signingApproval: signed.signingApproval } : {}),
           attemptKey,
           clientVersion: scope.value.clientVersion,
         },
@@ -858,12 +917,13 @@ export function createUkepSigningController(
   const switchScope = (nextScope: UkepReviewScope): void => {
     const orgChanged = nextScope.orgId !== scope.value.orgId;
     const roleChanged = nextScope.roleId !== scope.value.roleId;
+    const permChanged = nextScope.permissionVersion !== scope.value.permissionVersion;
     activeAbort?.abort();
     activeAbort = null;
     requestSeq++;
     scope.value = nextScope;
     compatibilityMode.value = evaluateUkepClientCompatibility(nextScope.clientVersion).mode;
-    if (orgChanged || roleChanged || !nextScope.canRead) {
+    if (orgChanged || roleChanged || permChanged || !nextScope.canRead) {
       context.value = null;
       certificates.value = [];
       selectedCertThumbprint.value = '';
@@ -875,7 +935,11 @@ export function createUkepSigningController(
       draftPath.value = '';
       noticeMessage.value = '';
       status.value = nextScope.canRead ? 'idle' : 'forbidden';
-      errorMessage.value = nextScope.canRead ? '' : 'Доступ к документам компании отсутствует.';
+      errorMessage.value = nextScope.canRead
+        ? permChanged
+          ? 'Версия прав изменилась. Откройте документ заново.'
+          : ''
+        : 'Доступ к документам компании отсутствует.';
       writeUkepSignRoute({ envelopeId: '', attemptKey: '', focusKey: '' }, 'replace');
     }
   };

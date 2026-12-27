@@ -190,6 +190,172 @@ export interface UiSchemaV2 {
   readonly root: UiNodeBase & { readonly component: 'AfPage' };
 }
 
+export const F1_CONTRACT_VERSION = 'v1' as const;
+export const F1_UI_SCHEMA_VERSION = 'aifina.ui/v2' as const;
+export const F1_MAX_PAGE_LIMIT = 50;
+
+export const SIBLING_INVOICE_ALLOWED_FIELDS: ReadonlySet<string> = new Set([
+  'invoiceId',
+  'number',
+  'date',
+  'status',
+  'totalGross',
+  'paid',
+  'balance',
+  'currency',
+  'version',
+  'revision',
+  'snapshot',
+  'allowedActions',
+]);
+
+export const SIBLING_INVOICE_READ_ACTIONS: ReadonlySet<string> = new Set([
+  'view',
+  'open',
+  'pdf',
+]);
+
+export const F1_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
+  'command',
+  'commands',
+  'edit',
+  'mutation',
+  'mutations',
+  'patch',
+  'changes',
+  'draft',
+  'draftid',
+  'formsessionid',
+  'sessionid',
+  'manualmemo',
+  'ledger.manual_memo',
+  'operations',
+  'op',
+  'action',
+]);
+
+export interface SiblingInvoiceScreenV2 {
+  readonly schema: 'aifina.ui/v2';
+  readonly catalogVersion: 'aifina.ui/v2';
+  readonly version: string;
+  readonly orgId: string;
+  readonly role: string;
+  readonly revision: string;
+  readonly fields: readonly string[];
+  readonly allowedActions: readonly string[];
+}
+
+export function assertNoF1ForbiddenPayload(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoF1ForbiddenPayload(item);
+    return;
+  }
+  if (typeof value !== 'object' || value === null) return;
+  for (const [k, v] of Object.entries(value)) {
+    if (F1_FORBIDDEN_KEYS.has(k.toLowerCase())) {
+      throw new Error(`FORBIDDEN_F1_KEY:${k}`);
+    }
+    if (k === 'schemaId' && v === 'ledger.manual_memo') {
+      throw new Error('FORBIDDEN_F1_MANUAL_MEMO');
+    }
+    assertNoF1ForbiddenPayload(v);
+  }
+}
+
+const UUIDV7_TARGET_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const INVOICE_TARGET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export interface F1InvoiceOpenTarget {
+  readonly kind: 'invoice';
+  readonly dealUuid: string;
+  readonly invoiceId: string;
+  readonly orgId: string;
+  readonly role: string;
+  readonly snapshot: string;
+  readonly revision: string;
+  readonly version: 'v1';
+}
+
+export function createF1InvoiceOpenTarget(
+  input: Omit<F1InvoiceOpenTarget, 'kind'>,
+): F1InvoiceOpenTarget {
+  assertNoF1ForbiddenPayload(input);
+  if (!UUIDV7_TARGET_RE.test(input.dealUuid)) {
+    throw new Error('INVALID_F1_DEAL_TARGET');
+  }
+  if (!INVOICE_TARGET_ID_RE.test(input.invoiceId)) {
+    throw new Error('INVALID_F1_INVOICE_TARGET');
+  }
+  if (!input.orgId || !input.role || !input.snapshot || !input.revision) {
+    throw new Error('MISSING_F1_TARGET_SCOPE');
+  }
+  if (input.version !== F1_CONTRACT_VERSION) {
+    throw new Error('UNSUPPORTED_F1_TARGET_VERSION');
+  }
+  return Object.freeze({
+    kind: 'invoice',
+    dealUuid: input.dealUuid,
+    invoiceId: input.invoiceId,
+    orgId: input.orgId,
+    role: input.role,
+    snapshot: input.snapshot,
+    revision: input.revision,
+    version: F1_CONTRACT_VERSION,
+  });
+}
+
+const SIBLING_INVOICE_SCREEN_KEYS: ReadonlySet<string> = new Set([
+  'schema',
+  'catalogVersion',
+  'version',
+  'orgId',
+  'role',
+  'revision',
+  'fields',
+  'allowedActions',
+]);
+
+export function validateSiblingInvoiceScreenV2(raw: unknown): SiblingInvoiceScreenV2 {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  assertNoF1ForbiddenPayload(raw);
+  const rec = raw as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (!SIBLING_INVOICE_SCREEN_KEYS.has(key)) {
+      throw new Error(`FORBIDDEN_INVOICE_SCREEN_KEY:${key}`);
+    }
+  }
+  if (rec['schema'] !== F1_UI_SCHEMA_VERSION || rec['catalogVersion'] !== F1_UI_SCHEMA_VERSION) {
+    throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  if (rec['version'] !== F1_CONTRACT_VERSION) {
+    throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
+  }
+  for (const key of ['orgId', 'role', 'revision'] as const) {
+    if (typeof rec[key] !== 'string' || !rec[key]) {
+      throw new Error(`MISSING_SCREEN_FIELD:${key}`);
+    }
+  }
+  const fields = rec['fields'];
+  const actions = rec['allowedActions'];
+  if (!Array.isArray(fields) || !fields.every((f) => typeof f === 'string' && SIBLING_INVOICE_ALLOWED_FIELDS.has(f))) {
+    throw new Error('FORBIDDEN_INVOICE_FIELD');
+  }
+  if (!Array.isArray(actions) || !actions.every((a) => typeof a === 'string' && SIBLING_INVOICE_READ_ACTIONS.has(a))) {
+    throw new Error('FORBIDDEN_WRITE_ACTION');
+  }
+  return rec as unknown as SiblingInvoiceScreenV2;
+}
+
+export function validateF1UiSchemaV2(schema: UiSchemaV2): void {
+  validateUiSchemaCatalog(schema);
+  if (schema.schemaId === 'ledger.manual_memo' || schema.entityRef === 'ledger.manual_memo') {
+    throw new Error('FORBIDDEN_F1_MANUAL_MEMO');
+  }
+  assertNoF1ForbiddenPayload(schema);
+}
+
 export function validateUiSchemaCatalog(schema: UiSchemaV2): void {
   if (schema.schemaVersion !== 'aifina.ui/v2') {
     throw new Error('UNSUPPORTED_UI_SCHEMA_VERSION');
@@ -240,9 +406,24 @@ export class AifinaApiClient {
     const res = await this.request(`/api/v1/ui/screens/${encodeURIComponent(schemaId)}`, {
       headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}),
     });
+    if (!res.ok) {
+      throw new Error(`UI_SCHEMA_FETCH_FAILED:${res.status}`);
+    }
     const schema = (await res.json()) as UiSchemaV2;
     validateUiSchemaCatalog(schema);
     return schema;
+  }
+
+  async fetchSiblingInvoiceScreenV2(signal?: AbortSignal): Promise<SiblingInvoiceScreenV2> {
+    const res = await this.request(
+      `/api/v1/seams/sibling/screens/invoice?version=${encodeURIComponent('aifina.ui/v2')}`,
+      { headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}) },
+    );
+    if (!res.ok) {
+      throw new Error(`SIBLING_INVOICE_SCHEMA_FAILED:${res.status}`);
+    }
+    const raw = (await res.json()) as unknown;
+    return validateSiblingInvoiceScreenV2(raw);
   }
 
   async dispatchCommand<TResp>(

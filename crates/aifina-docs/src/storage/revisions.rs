@@ -2,12 +2,54 @@
 use super::{field, load, visible};
 use crate::{invalid, model::PrimaryDocument};
 use aifina_core::{
-    PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx, canonicalize_jcs_string,
+    DocumentId, PrefixedUlid, ProblemDetails, ProblemViolation, TenantCtx, canonicalize_jcs_string,
 };
 use aifina_ledger::domain::{balance::Resource, documents::revision_conflict};
 use aifina_tax::ports::TaxStorePort;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Persist committed line `resources` into `doc_header.ext` inside the posting transaction
+/// before `status` transitions from `DRAFT` to `POSTED`, preserving existing metadata keys.
+pub(crate) async fn save_posted_resources(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    doc_id: &DocumentId,
+    resources: &BTreeMap<PrefixedUlid, Resource>,
+) -> Result<(), ProblemDetails> {
+    let rows = db
+        .rows(
+            "SELECT CAST(ext AS TEXT) AS ext FROM doc_header WHERE org_id=$1 AND id=$2 AND status='DRAFT'",
+            vec![ctx.org_id.as_str().into(), doc_id.as_str().into()],
+        )
+        .await?;
+    let Some(row) = rows.first() else {
+        return Err(revision_conflict());
+    };
+    let mut ext: Value = serde_json::from_str(field(row, "ext")?).map_err(invalid)?;
+    let obj = ext
+        .as_object_mut()
+        .ok_or_else(|| invalid("doc_header.ext must be a JSON object"))?;
+    obj.insert(
+        "resources".into(),
+        serde_json::to_value(resources).map_err(invalid)?,
+    );
+    let updated_ext = canonicalize_jcs_string(&ext).map_err(invalid)?;
+    let count = db
+        .execute(
+            "UPDATE doc_header SET ext=$3 WHERE org_id=$1 AND id=$2 AND status='DRAFT'",
+            vec![
+                ctx.org_id.as_str().into(),
+                doc_id.as_str().into(),
+                updated_ext.into(),
+            ],
+        )
+        .await?;
+    if count != 1 {
+        return Err(revision_conflict());
+    }
+    Ok(())
+}
 
 /// Ensure `doc_header.ext.resources` stays bijectively aligned with `doc.lines` during draft replacement.
 /// Rejects orphaned or missing resource mappings with 422 BEFORE modifying any child rows.

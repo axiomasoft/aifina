@@ -28,7 +28,7 @@
   },
   "actionTarget": {
     "command": "docs.post_primary",
-    "recipient": "command_bus.docs.primary",
+    "recipient": "POST /api/v1/docs/primary/{docId}/post",
     "requiredPermission": "doc.primary.post",
     "readPermission": "doc.primary.read"
   },

@@ -658,7 +658,7 @@ pub async fn resolve_search_v1(
     let mut items = Vec::new();
     let mut doc_next_cursor: Option<String> = None;
     let mut doc_phase_done = !can_read_docs;
-    let mut cmd_after: Option<(String, String, String)> = None;
+    let mut cmd_after: Option<String> = None;
 
     if let Some(ref cur) = cursor {
         match cur.phase {
@@ -667,29 +667,35 @@ pub async fn resolve_search_v1(
             }
             CursorPhase::Command => {
                 doc_phase_done = true;
-                cmd_after = Some((String::new(), String::new(), cur.last_key.clone()));
+                if cur.last_kind == SearchItemKind::Command {
+                    cmd_after = Some(cur.last_key.clone());
+                }
             }
         }
     }
 
     if can_read_docs && !doc_phase_done {
-        let mut filter = serde_json::Map::new();
-        filter.insert("schemaVersion".into(), json!(SEARCH_SCHEMA_V1));
-        filter.insert("query".into(), json!(req.query));
-        filter.insert("kinds".into(), json!(["document"]));
-        filter.insert("limit".into(), json!(limit));
+        let mut raw_req = serde_json::Map::new();
+        raw_req.insert("schemaVersion".into(), json!(SEARCH_SCHEMA_V1));
+        raw_req.insert("query".into(), json!(req.query));
+        raw_req.insert("kinds".into(), json!(["document"]));
+        raw_req.insert("limit".into(), json!(limit));
         if let Some(doc_cur) = cursor.as_ref().and_then(|c| c.doc_cursor.clone()) {
-            filter.insert("cursor".into(), json!(doc_cur));
+            raw_req.insert("cursor".into(), json!(doc_cur));
         }
         if let Some(statuses) = &req.statuses {
-            filter.insert("statuses".into(), json!(statuses));
+            raw_req.insert("statuses".into(), json!(statuses));
         }
         if let Some(doc_kinds) = &req.doc_kinds {
-            filter.insert("docKinds".into(), json!(doc_kinds));
+            raw_req.insert("docKinds".into(), json!(doc_kinds));
         }
         if let Some(fields) = &req.fields {
-            filter.insert("fields".into(), json!(fields));
+            raw_req.insert("fields".into(), json!(fields));
         }
+        let encoded_req =
+            canonicalize_jcs_string(&Value::Object(raw_req)).map_err(crate::domain::invalid)?;
+        let mut filter = serde_json::Map::new();
+        filter.insert("id".into(), Value::String(encoded_req));
         let page = query
             .execute(
                 ctx,
@@ -744,11 +750,10 @@ pub async fn resolve_search_v1(
                 doc_cursor: Some(doc_cur.clone()),
             })?);
         }
-    } else if want_cmds && doc_phase_done && items.len() < limit {
-        let remaining = limit - items.len();
+    } else if want_cmds && doc_phase_done {
         let all_cmds = matching_commands(ctx, &needle, host, &permits);
         let filtered: Vec<_> = match cmd_after {
-            Some((_, _, ref last_key)) => {
+            Some(ref last_key) => {
                 let start = all_cmds
                     .iter()
                     .position(|c| &c.key == last_key)
@@ -757,9 +762,34 @@ pub async fn resolve_search_v1(
             }
             None => all_cmds,
         };
-        let has_more_cmds = filtered.len() > remaining;
-        items.extend(filtered.into_iter().take(remaining));
-        if has_more_cmds && let Some(last) = items.last() {
+        if items.len() < limit {
+            let remaining = limit - items.len();
+            let has_more_cmds = filtered.len() > remaining;
+            items.extend(filtered.into_iter().take(remaining));
+            if has_more_cmds && let Some(last) = items.last() {
+                next_cursor = Some(encode_cursor(&StudioCursorPayload {
+                    v: 1,
+                    org_id: ctx.org_id.as_str().to_owned(),
+                    actor_id: ctx.actor_id.as_str().to_owned(),
+                    session_id: ctx.session_id.as_str().to_owned(),
+                    role: ctx.active_role_id.clone(),
+                    permissions_version: perm_ver.clone(),
+                    staff_epoch: ctx.staff_epoch,
+                    read_sensitive: ctx.read_sensitive,
+                    direction_scope: dir_scope.clone(),
+                    context_epoch: host.context_epoch,
+                    module_epoch_hash: module_hash,
+                    query_hash,
+                    kinds,
+                    phase: CursorPhase::Command,
+                    last_kind: SearchItemKind::Command,
+                    last_key: last.key.clone(),
+                    doc_cursor: None,
+                })?);
+            }
+        } else if !filtered.is_empty()
+            && let Some(last) = items.last()
+        {
             next_cursor = Some(encode_cursor(&StudioCursorPayload {
                 v: 1,
                 org_id: ctx.org_id.as_str().to_owned(),
@@ -775,7 +805,7 @@ pub async fn resolve_search_v1(
                 query_hash,
                 kinds,
                 phase: CursorPhase::Command,
-                last_kind: SearchItemKind::Command,
+                last_kind: SearchItemKind::Document,
                 last_key: last.key.clone(),
                 doc_cursor: None,
             })?);

@@ -15,6 +15,9 @@ import 'dart:io' show IOException;
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import '../transport/client_version_compat.dart';
+
+export '../transport/client_version_compat.dart';
 
 final RegExp _kIsoDayRe = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 
@@ -22,7 +25,8 @@ final RegExp _kIsoDayRe = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
 enum DeferralStatus {
   pendingTreasurer('PENDING_TREASURER', 'Ожидает решения казначея'),
   approved('APPROVED', 'Перенос согласован'),
-  rejected('REJECTED', 'Перенос отклонён');
+  rejected('REJECTED', 'Перенос отклонён'),
+  unverifiedLink('UNVERIFIED_LINK_DATED_CALC', 'Датированный расчёт без обещания');
 
   const DeferralStatus(this.wire, this.label);
   final String wire;
@@ -31,6 +35,7 @@ enum DeferralStatus {
   static DeferralStatus parse(Object? raw) => switch (raw?.toString()) {
     'APPROVED' => DeferralStatus.approved,
     'REJECTED' => DeferralStatus.rejected,
+    'UNVERIFIED_LINK_DATED_CALC' => DeferralStatus.unverifiedLink,
     _ => DeferralStatus.pendingTreasurer,
   };
 }
@@ -94,6 +99,9 @@ final class DeferralRecordDto {
     this.decidedBy = '',
     this.decisionReason = '',
     this.dateHistory = const <DeferralDateHistoryEntry>[],
+    this.linkConfirmed = true,
+    this.isPromise = false,
+    this.deferralRegistered = true,
   });
 
   factory DeferralRecordDto.fromJson(PersonaJson json) {
@@ -106,24 +114,36 @@ final class DeferralRecordDto {
         }
       }
     }
+    final status = DeferralStatus.parse(json['status']);
+    final linkConfirmed = json['linkConfirmed'] is bool ? json['linkConfirmed'] as bool : true;
+    final isPromise = json['isPromise'] is bool ? json['isPromise'] as bool : false;
+    final deferralRegistered = json['deferralRegistered'] is bool
+        ? json['deferralRegistered'] as bool
+        : status != DeferralStatus.unverifiedLink;
+    final rawRemainder = json['requestedRemainder'] ?? json['observedRemainder'];
     return DeferralRecordDto(
       deferralId: (json['deferralId'] ?? '').toString(),
       attemptKey: (json['attemptKey'] ?? '').toString(),
       orgId: (json['orgId'] ?? '').toString(),
       obligationId: (json['obligationId'] ?? '').toString(),
-      originalDay: (json['originalDay'] ?? '').toString(),
+      originalDay: (json['originalDay'] ?? json['sourceDay'] ?? '').toString(),
       requestedDay: (json['requestedDay'] ?? '').toString(),
-      effectiveDay: (json['effectiveDay'] ?? '').toString(),
+      effectiveDay: (json['effectiveDay'] ?? json['sourceDay'] ?? '').toString(),
       revision: (json['revision'] as int?) ?? 1,
       reason: (json['reason'] ?? '').toString(),
-      snapshotId: (json['snapshotId'] ?? '').toString(),
-      requestedRemainder: MoneyDto.fromJson(json['requestedRemainder'] as PersonaJson),
+      snapshotId: (json['snapshotId'] ?? json['latestSnapshotId'] ?? '').toString(),
+      requestedRemainder: rawRemainder is PersonaJson
+          ? MoneyDto.fromJson(rawRemainder)
+          : MoneyDto.fromJson(<String, Object?>{'minor': '0', 'currency': 'RUB'}),
       requestedBy: (json['requestedBy'] ?? '').toString(),
       decidedBy: (json['decidedBy'] ?? '').toString(),
       decisionReason: (json['decisionReason'] ?? '').toString(),
-      status: DeferralStatus.parse(json['status']),
+      status: status,
       policyEpoch: (json['policyEpoch'] as int?) ?? 0,
       dateHistory: List<DeferralDateHistoryEntry>.unmodifiable(history),
+      linkConfirmed: linkConfirmed,
+      isPromise: isPromise,
+      deferralRegistered: deferralRegistered,
     );
   }
 
@@ -144,6 +164,9 @@ final class DeferralRecordDto {
   final DeferralStatus status;
   final int policyEpoch;
   final List<DeferralDateHistoryEntry> dateHistory;
+  final bool linkConfirmed;
+  final bool isPromise;
+  final bool deferralRegistered;
 }
 
 /// Dated series summary before/after a deferral decision (`Z125` vs `Z139`).
@@ -206,7 +229,125 @@ abstract interface class CalendarDeferralTransport {
     required String decisionReason,
     required String currentSnapshotId,
     required MoneyDto currentRemainder,
+    String attemptKey = '',
   });
+}
+
+/// Live HTTP transport adapter calling `aifina-api` routes in
+/// `crates/aifina-api/src/routes/treasury.rs` (`DEFERRAL_REQUEST`, `DEFERRAL_LOOKUP`, `DEFERRAL_DECIDE`).
+final class HttpCalendarDeferralTransport implements CalendarDeferralTransport {
+  const HttpCalendarDeferralTransport(
+    this._api, {
+    String Function()? clientVersionProvider,
+  }) : _clientVersionProvider = clientVersionProvider;
+
+  final CalendarDeferralApi _api;
+  final String Function()? _clientVersionProvider;
+
+  String? get _clientVersion {
+    final v = _clientVersionProvider?.call().trim() ?? '';
+    return v.isEmpty ? null : v;
+  }
+
+  PersonaJson? _unwrapObject(PersonaJson envelope) {
+    final raw = envelope['data'];
+    if (raw == null) return null;
+    if (raw is PersonaJson) return raw;
+    return envelope;
+  }
+
+  @override
+  Future<DeferralRecordDto> registerRequest({
+    required String orgId,
+    required String attemptKey,
+    required String obligationId,
+    required String sourceDay,
+    required String requestedDay,
+    required String reason,
+    required String snapshotId,
+    required MoneyDto requestedRemainder,
+  }) async {
+    final reply = await _api.requestCalendarDeferral(
+      <String, Object?>{
+        'attemptKey': attemptKey,
+        'obligationId': obligationId,
+        'sourceDay': sourceDay,
+        'requestedDay': requestedDay,
+        'reason': reason,
+        'snapshotId': snapshotId,
+        'requestedRemainder': requestedRemainder.toJson(),
+      },
+      idempotencyKey: attemptKey,
+      clientVersion: _clientVersion,
+    );
+    final data = _unwrapObject(reply);
+    if (data == null) {
+      throw const FormatException('Empty response from POST /api/v1/treasury/deferrals');
+    }
+    return DeferralRecordDto.fromJson(data);
+  }
+
+  @override
+  Future<DeferralRecordDto?> lookupByAttemptKey({
+    required String orgId,
+    required String attemptKey,
+  }) async {
+    final reply = await _api.lookupCalendarDeferral(attemptKey, clientVersion: _clientVersion);
+    final data = _unwrapObject(reply);
+    if (data == null) return null;
+    return DeferralRecordDto.fromJson(data);
+  }
+
+  @override
+  Future<DeferralDecisionResult> decideDeferral({
+    required String orgId,
+    required String deferralId,
+    required bool approve,
+    required String decisionReason,
+    required String currentSnapshotId,
+    required MoneyDto currentRemainder,
+    String attemptKey = '',
+  }) async {
+    final effectiveKey = attemptKey.trim().isNotEmpty ? attemptKey.trim() : deferralId;
+    final reply = await _api.decideCalendarDeferral(
+      <String, Object?>{
+        'attemptKey': effectiveKey,
+        'approve': approve,
+        'decisionReason': decisionReason,
+      },
+      idempotencyKey: 'decide_${effectiveKey}_${approve ? 'approve' : 'reject'}',
+      clientVersion: _clientVersion,
+    );
+    final data = _unwrapObject(reply);
+    if (data == null) {
+      throw const FormatException('Empty response from POST /api/v1/treasury/deferrals/decide');
+    }
+    final record = DeferralRecordDto.fromJson(data);
+    final rawCal = data['calendar'];
+    DeferralSeriesSummary? updated;
+    if (rawCal is PersonaJson) {
+      final rawFirstNegClosing = rawCal['firstNegativeClosing'];
+      final rawMinClosing = rawCal['minClosing'];
+      final rawPaidR = rawCal['paidRPreserved'] ?? data['paidRPreserved'];
+      final currency = record.requestedRemainder.currency;
+      final minClosing = rawMinClosing is PersonaJson
+          ? MoneyDto.fromJson(rawMinClosing)
+          : MoneyDto.fromJson(<String, Object?>{'minor': '0', 'currency': currency});
+      final firstNegClosing = rawFirstNegClosing is PersonaJson
+          ? MoneyDto.fromJson(rawFirstNegClosing)
+          : MoneyDto.fromJson(<String, Object?>{'minor': '0', 'currency': currency});
+      updated = DeferralSeriesSummary(
+        snapshotId: record.snapshotId.isNotEmpty ? record.snapshotId : currentSnapshotId,
+        openingCash: MoneyDto.fromJson(<String, Object?>{'minor': '0', 'currency': currency}),
+        firstNegativeDay: (rawCal['firstNegativeDay'] ?? '').toString(),
+        firstNegativeClosing: firstNegClosing,
+        minDay: (rawCal['minDay'] ?? '').toString(),
+        minClosing: minClosing,
+        paidRPreserved: rawPaidR is PersonaJson ? MoneyDto.fromJson(rawPaidR) : null,
+      );
+    }
+    return DeferralDecisionResult(record: record, updatedSeries: updated);
+  }
 }
 
 enum DeferralPanelStage {
@@ -246,6 +387,10 @@ class CalendarDeferralController extends ChangeNotifier {
   String snapshotId = '';
   MoneyDto? requestedRemainder;
   String lastConfirmedVersion = '';
+  String clientVersion = '1.0';
+  ClientCompatibilityDecision compatibility = evaluateClientVersionCompatibility('1.0');
+  bool incompatibleReadOnly = false;
+  String? compatibilityPrompt;
 
   String draftRequestedDay = '';
   String draftReason = '';
@@ -279,13 +424,25 @@ class CalendarDeferralController extends ChangeNotifier {
     required String nextRole,
     String nextPermissionsVersion = '',
     bool nextBasisLinkConfirmed = true,
+    String? nextClientVersion,
   }) {
     final orgChanged = nextOrgId != orgId;
     final roleChanged = nextRole != role;
     final permChanged = nextPermissionsVersion != permissionsVersion;
+    var compatChanged = false;
+    if (nextClientVersion != null && nextClientVersion.trim().isNotEmpty) {
+      final trimmed = nextClientVersion.trim();
+      if (trimmed != clientVersion) {
+        clientVersion = trimmed;
+        compatibility = evaluateClientVersionCompatibility(trimmed);
+        incompatibleReadOnly = compatibility.blocksWrite;
+        compatibilityPrompt = compatibility.actionPrompt;
+        compatChanged = true;
+      }
+    }
     basisLinkConfirmed = nextBasisLinkConfirmed;
 
-    if (!orgChanged && !roleChanged && !permChanged) return;
+    if (!orgChanged && !roleChanged && !permChanged && !compatChanged) return;
     _scopeGeneration++;
     orgId = nextOrgId;
     role = nextRole;
@@ -448,6 +605,13 @@ class CalendarDeferralController extends ChangeNotifier {
   /// Submits a read-only deferral request to the provider.
   /// Never shifts the due date before an explicit treasurer approval.
   Future<void> submitRequest(CalendarDeferralTransport transport) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      stage = DeferralPanelStage.error;
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      notifyListeners();
+      return;
+    }
     if (busy || pendingUnknownOutcome || !allowNewRequest || missingObligationBlocked) return;
     final targetDay = draftRequestedDay.trim();
     final reason = draftReason.trim();
@@ -492,6 +656,16 @@ class CalendarDeferralController extends ChangeNotifier {
         requestedRemainder: remainder,
       );
       if (gen != _scopeGeneration) return; // Discard late response from prior scope.
+      if (!record.linkConfirmed || !record.deferralRegistered) {
+        basisLinkConfirmed = false;
+        activeRequest = null;
+        pendingUnknownOutcome = false;
+        lastConfirmedVersion = record.snapshotId.isNotEmpty ? record.snapshotId : lastConfirmedVersion;
+        stage = allowNewRequest ? DeferralPanelStage.drafting : DeferralPanelStage.idle;
+        notifyListeners();
+        return;
+      }
+      basisLinkConfirmed = true;
       _recordUpsert(record);
       activeRequest = record;
       lastConfirmedVersion = record.snapshotId;
@@ -561,6 +735,13 @@ class CalendarDeferralController extends ChangeNotifier {
     required MoneyDto currentRemainder,
     String? reasonOverride,
   }) async {
+    if (incompatibleReadOnly || compatibility.blocksWrite) {
+      stage = DeferralPanelStage.error;
+      errorCode = 'aifina.contract.incompatible_version';
+      errorMessage = compatibilityPrompt ?? kIncompatibleClientVersionPrompt;
+      notifyListeners();
+      return;
+    }
     final current = activeRequest;
     if (current == null || busy) return;
     final reason = (reasonOverride ?? draftDecisionReason).trim();
@@ -588,6 +769,7 @@ class CalendarDeferralController extends ChangeNotifier {
         decisionReason: reason,
         currentSnapshotId: currentSnapshotId,
         currentRemainder: currentRemainder,
+        attemptKey: current.attemptKey,
       );
       if (gen != _scopeGeneration) return;
       _recordUpsert(result.record);
@@ -657,6 +839,15 @@ class CalendarDeferralController extends ChangeNotifier {
         updatedSeries = null;
         errorMessage = 'Нет права на действие или основание. Дата и сумма не изменены.';
         stage = DeferralPanelStage.forbidden;
+        notifyListeners();
+        return;
+      }
+      if (failure.status == 426 || failure.code == 'aifina.contract.incompatible_version') {
+        incompatibleReadOnly = true;
+        compatibilityPrompt = kIncompatibleClientVersionPrompt;
+        errorCode = failure.code.isNotEmpty ? failure.code : 'aifina.contract.incompatible_version';
+        errorMessage = kIncompatibleClientVersionPrompt;
+        stage = DeferralPanelStage.error;
         notifyListeners();
         return;
       }

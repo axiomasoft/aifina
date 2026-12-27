@@ -1,9 +1,24 @@
-import { defineComponent, nextTick, watch, type PropType } from 'vue';
+import { defineComponent, nextTick, ref, watch, type PropType } from 'vue';
 import {
   formatOcrMoney,
+  type OcrIntakeRequest,
   type OcrMatchReviewController,
+  type OcrSourceKind,
 } from './ocrMatchReview';
 import type { CurrencyCode } from '../transport/apiClient';
+
+async function sha256Hex(file: File): Promise<string> {
+  const bytes = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function inferSourceKind(file: File): OcrSourceKind {
+  if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+    return 'pdf';
+  }
+  return 'photo';
+}
 
 export const AfOcrMatchPanel = defineComponent({
   name: 'AfOcrMatchPanel',
@@ -20,13 +35,44 @@ export const AfOcrMatchPanel = defineComponent({
       type: Function as PropType<(path: string) => void>,
       default: undefined,
     },
+    onUploadReplacementFile: {
+      type: Function as PropType<(file: File) => Promise<Pick<OcrIntakeRequest, 'filename' | 'sourceKind' | 'sourceBlobRef' | 'contentDigestSha256'>>>,
+      default: undefined,
+    },
   },
   setup(props) {
+    const replaceInputRef = ref<HTMLInputElement | null>(null);
     const focusByKey = async (key: string): Promise<void> => {
       if (!key) return;
       await nextTick();
       const el = document.querySelector<HTMLElement>(`[data-af-ocr-focus="${CSS.escape(key)}"]`);
       el?.focus();
+    };
+
+    const handleReplacementPicked = async (event: Event): Promise<void> => {
+      const input = event.target as HTMLInputElement | null;
+      const file = input?.files?.[0];
+      if (!file) return;
+      const attemptKey = `replace-${props.controller.draft.value?.draftId ?? 'upload'}-${Date.now()}`;
+      try {
+        const prepared = props.onUploadReplacementFile
+          ? await props.onUploadReplacementFile(file)
+          : await (async () => {
+              const digest = await sha256Hex(file);
+              return {
+                filename: file.name,
+                sourceKind: inferSourceKind(file),
+                sourceBlobRef: `vault://sha256/${digest}`,
+                contentDigestSha256: digest,
+              };
+            })();
+        await props.controller.replaceUnreadableFile({
+          ...prepared,
+          attemptKey,
+        });
+      } finally {
+        if (input) input.value = '';
+      }
     };
 
     watch(
@@ -90,24 +136,26 @@ export const AfOcrMatchPanel = defineComponent({
               <strong>{ctrl.errorMessage.value}</strong>
               {ctrl.supportRef.value && <span> · Код обращения: {ctrl.supportRef.value}</span>}
               {st === 'ocr_error' && (
-                <button
-                  type="button"
-                  data-af-ocr-focus="upload:replace"
-                  data-af-ocr-replace
-                  onClick={() =>
-                    void ctrl.replaceUnreadableFile({
-                      filename: 'replacement.pdf',
-                      sourceKind: 'pdf',
-                      sourceBlobRef: 'vault://sha256/replacement',
-                      contentDigestSha256: 'replacement',
-                      attemptKey: `replace-${Date.now()}`,
-                    })
-                  }
-                >
-                  Заменить файл
-                </button>
+                <>
+                  <input
+                    ref={replaceInputRef}
+                    type="file"
+                    accept="application/pdf,image/*"
+                    data-af-ocr-replace-input
+                    style="display:none"
+                    onChange={(e) => void handleReplacementPicked(e)}
+                  />
+                  <button
+                    type="button"
+                    data-af-ocr-focus="upload:replace"
+                    data-af-ocr-replace
+                    onClick={() => replaceInputRef.value?.click()}
+                  >
+                    Заменить файл
+                  </button>
+                </>
               )}
-              {pending && (
+              {pending && st !== 'forbidden' && (
                 <button
                   type="button"
                   data-af-ocr-recover

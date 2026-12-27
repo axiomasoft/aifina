@@ -5,6 +5,21 @@ import '../transport/aifina_transport.dart';
 const String kSearchSchemaV1 = 'aifina.search/v1';
 const int kGlobalPalettePageSize = 3;
 
+/// Canonical direction scope matching `canonical_direction_scope` in `aifina-studio`.
+String canonicalDirectionScope(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  if (trimmed == '*') return '*';
+  final dirs = trimmed
+      .split(',')
+      .map((part) => part.trim())
+      .where((part) => part.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort();
+  return dirs.join(',');
+}
+
 enum GlobalPaletteItemKind { document, command, legacyDraft }
 
 enum GlobalPaletteStatus {
@@ -306,6 +321,7 @@ final class GlobalPaletteSession {
   String _activeRole = '';
   String _activePermissionsVersion = '';
   String _activeModuleEpoch = '';
+  String _activeDirectionScope = '';
   String _query = '';
   List<GlobalPaletteItem> _items = <GlobalPaletteItem>[];
   String? _nextCursor;
@@ -322,6 +338,7 @@ final class GlobalPaletteSession {
   String get activeRole => _activeRole;
   String get activePermissionsVersion => _activePermissionsVersion;
   String get activeModuleEpoch => _activeModuleEpoch;
+  String get activeDirectionScope => _activeDirectionScope;
   String get query => _query;
   List<GlobalPaletteItem> get items => List<GlobalPaletteItem>.unmodifiable(_items);
   String? get nextCursor => _nextCursor;
@@ -344,13 +361,14 @@ final class GlobalPaletteSession {
     _isLegacyLimited = false;
   }
 
-  /// Switch organization, role, permissions version, or module epoch.
+  /// Switch organization, role, permissions version, module epoch, or direction scope.
   /// Always bumps `contextEpoch` (fencing late responses even across `A -> B -> A`).
   void switchContext({
     required String orgId,
     required String role,
     required String permissionsVersion,
     required String moduleEpoch,
+    String directionScope = '',
   }) {
     _contextEpoch++;
     _requestSeq++;
@@ -358,7 +376,19 @@ final class GlobalPaletteSession {
     _activeRole = role;
     _activePermissionsVersion = permissionsVersion;
     _activeModuleEpoch = moduleEpoch;
+    _activeDirectionScope = canonicalDirectionScope(directionScope);
     _wipeResultsAndQuery();
+  }
+
+  /// Update direction scope; wipes query, results, cursors, and selection immediately.
+  void updateDirectionScope(String nextDirectionScope) {
+    final canonical = canonicalDirectionScope(nextDirectionScope);
+    if (_activeDirectionScope == canonical) return;
+    _contextEpoch++;
+    _requestSeq++;
+    _activeDirectionScope = canonical;
+    _wipeResultsAndQuery();
+    _notice = 'Выбранное направление изменилось. Повторите поиск.';
   }
 
   /// Update module generation (`v3 -> v4` or disabled); invalidates cursors and late replies.
@@ -468,6 +498,7 @@ final class GlobalPaletteSession {
     required String expectedOrgId,
     required String expectedRole,
     required String expectedPermissionsVersion,
+    String expectedDirectionScope = '',
   }) {
     if (!_isTicketCurrent(ticket)) return false;
     if (ticket.isContinuation && ticket.cursorUsed == null) return false;
@@ -500,7 +531,10 @@ final class GlobalPaletteSession {
       final roleMismatch = expectedRole.isNotEmpty && scope.role != expectedRole;
       final permMismatch = expectedPermissionsVersion.isNotEmpty &&
           scope.permissionsVersion != expectedPermissionsVersion;
-      if (orgMismatch || roleMismatch || permMismatch) {
+      final expectedDir = canonicalDirectionScope(expectedDirectionScope);
+      final dirMismatch = expectedDir.isNotEmpty &&
+          canonicalDirectionScope(scope.directionScope) != expectedDir;
+      if (orgMismatch || roleMismatch || permMismatch || dirMismatch) {
         // Drop foreign/stale-scope payload without mutating newer valid state.
         return false;
       }

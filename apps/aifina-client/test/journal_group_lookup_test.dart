@@ -139,6 +139,73 @@ void main() {
     expect(forbidden.errorCode, 'aifina.auth.permission_denied');
     expect(forbidden.supportRef, 'trace-f');
 
+    // Interrupted POST reconcile: matching idempotencyKey validates distinct cmdReceiptId.
+    final reconciledAfterDrop = parseJournalLookupResponse(
+      {
+        'orgId': _orgA,
+        'idempotencyKey': 'post-$_cmdId',
+        'cmdReceiptId': _receiptId,
+        'postingGroupId': _groupId,
+        'entries': [
+          {'entryId': _entryRsbu, 'bookCode': 'RSBU', 'postingGroupId': _groupId},
+          {'entryId': _entryMgmt, 'bookCode': 'MGMT', 'postingGroupId': _groupId},
+        ],
+      },
+      expectedOrgId: _orgA,
+      attemptKey: 'post-$_cmdId',
+    );
+    expect(reconciledAfterDrop.outcome, JournalLookupOutcome.found);
+    expect(reconciledAfterDrop.cmdReceiptId, _receiptId);
+    expect(reconciledAfterDrop.postingGroupId, _groupId);
+    expect(reconciledAfterDrop.books, ['RSBU', 'MGMT']);
+
+    // Foreign idempotencyKey with valid cmdReceiptId is still rejected.
+    final foreignIdemp = parseJournalLookupResponse(
+      {
+        'orgId': _orgA,
+        'idempotencyKey': 'post-cmd_01J9Z8K4M2N6P8Q0R2S4T6V8ZZ',
+        'cmdReceiptId': _receiptId,
+        'postingGroupId': _groupId,
+        'entries': [
+          {'entryId': _entryForeign, 'bookCode': 'RSBU', 'postingGroupId': _groupId},
+        ],
+      },
+      expectedOrgId: _orgA,
+      attemptKey: 'post-$_cmdId',
+    );
+    expect(foreignIdemp.outcome, JournalLookupOutcome.foreignReceipt);
+
+    // Matching idempotencyKey with malformed cmdReceiptId is rejected.
+    final badReceiptWithIdemp = parseJournalLookupResponse(
+      {
+        'orgId': _orgA,
+        'idempotencyKey': 'post-$_cmdId',
+        'cmdReceiptId': 'not-a-receipt',
+        'entries': [
+          {'entryId': _entryForeign, 'bookCode': 'RSBU'},
+        ],
+      },
+      expectedOrgId: _orgA,
+      attemptKey: 'post-$_cmdId',
+    );
+    expect(badReceiptWithIdemp.outcome, JournalLookupOutcome.foreignReceipt);
+
+    // Known expectedCmdReceiptId still rejects a different cmdReceiptId even if idempotencyKey matches.
+    final mismatchedKnownReceipt = parseJournalLookupResponse(
+      {
+        'orgId': _orgA,
+        'idempotencyKey': 'post-$_cmdId',
+        'cmdReceiptId': _foreignReceiptId,
+        'entries': [
+          {'entryId': _entryForeign, 'bookCode': 'RSBU'},
+        ],
+      },
+      expectedOrgId: _orgA,
+      attemptKey: 'post-$_cmdId',
+      expectedCmdReceiptId: _receiptId,
+    );
+    expect(mismatchedKnownReceipt.outcome, JournalLookupOutcome.foreignReceipt);
+
     // Foreign receipt rejected even when journalEntryId is present.
     final foreign = parseJournalLookupResponse(
       {'journalEntryId': _entryForeign, 'cmdReceiptId': _foreignReceiptId},
@@ -492,6 +559,197 @@ void main() {
     expect(find.byKey(const ValueKey('chief_attempt_posted_$_docId')), findsNothing);
     expect(find.textContaining(_entryRsbu), findsNothing);
     expect(find.textContaining(_groupId), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('K9 reconcile after commit drop accepts matching idempotencyKey with distinct cmdReceiptId and opens multi-book group', (t) async {
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    var journalStep = 0;
+    final api = _FakeJournalTransport(
+      onPost: (_) async => throw const ProblemDetails(
+        type: 'urn:aifina:problem:network:timeout',
+        code: 'aifina.network.timeout',
+        status: 504,
+        title: 'Timeout',
+        detail: 'dropped after commit',
+        traceId: 'req-drop-commit',
+        retryable: true,
+      ),
+      onLoad: (screen, term) async {
+        if (screen == 'studio.journal' && term == _docId) {
+          journalStep++;
+          if (journalStep == 1) {
+            return {
+              'orgId': _orgA,
+              'idempotencyKey': 'post-cmd_01J9Z8K4M2N6P8Q0R2S4T6V8ZZ',
+              'cmdReceiptId': _receiptId,
+              'postingGroupId': _groupId,
+              'entries': [
+                {'entryId': _entryForeign, 'bookCode': 'RSBU', 'postingGroupId': _groupId},
+              ],
+            };
+          }
+          return {
+            'orgId': _orgA,
+            'idempotencyKey': 'post-$_cmdId',
+            'cmdReceiptId': _receiptId,
+            'postingGroupId': _groupId,
+            'entries': [
+              {'entryId': _entryRsbu, 'bookCode': 'RSBU', 'postingGroupId': _groupId},
+              {'entryId': _entryMgmt, 'bookCode': 'MGMT', 'postingGroupId': _groupId},
+            ],
+          };
+        }
+        return {'orgId': _orgA, 'screen': _chiefScreen(), 'drafts': <PersonaJson>[]};
+      },
+    );
+
+    final page = <String, Object?>{
+      'orgId': _orgA,
+      'screen': _chiefScreen(),
+      'drafts': [_receipt34050()],
+      'queueCount': 1,
+    };
+
+    await _pump(t, page: page, api: api, bookmark: (_) {});
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_attempt_uncertain_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
+
+    // Foreign idempotencyKey is rejected and never exposes retry-same-key.
+    await t.tap(find.byKey(const ValueKey('chief_reconcile_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_journal_foreign_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
+    expect(find.textContaining(_entryForeign), findsNothing);
+
+    // Matching idempotencyKey + distinct cmdReceiptId recovers POSTED and group without re-POST.
+    await t.tap(find.byKey(const ValueKey('chief_reconcile_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_attempt_posted_$_docId')), findsOneWidget);
+    expect(find.text('Квитанция · $_receiptId'), findsOneWidget);
+    expect(find.text('Группа проводок · $_groupId'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_book_select_${_docId}_RSBU')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_book_select_${_docId}_MGMT')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('K9 drop before accept allows retry with same attemptKey only after verified missing; blocked on 403 and 409', (t) async {
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final sentDrafts = <PersonaJson>[];
+    var journalStep = 0;
+
+    final api = _FakeJournalTransport(
+      onPost: (draft) async {
+        sentDrafts.add(Map<String, Object?>.from(draft));
+        if (sentDrafts.length == 1) {
+          throw const ProblemDetails(
+            type: 'urn:aifina:problem:network:timeout',
+            code: 'aifina.network.timeout',
+            status: 504,
+            title: 'Timeout',
+            detail: 'dropped before accept',
+            traceId: 'req-drop-before',
+            retryable: true,
+          );
+        }
+        return {'aggregateId': draft['id'], 'cmdReceiptId': _receiptId, 'orgId': draft['orgId']};
+      },
+      onLoad: (screen, term) async {
+        if (screen == 'studio.journal' && term == _docId) {
+          journalStep++;
+          if (journalStep == 1) {
+            throw const ProblemDetails(
+              type: 'urn:aifina:problem:forbidden',
+              code: 'aifina.auth.permission_denied',
+              status: 403,
+              title: 'Forbidden',
+              detail: 'denied',
+              traceId: 'req-k9-403',
+              retryable: false,
+            );
+          }
+          if (journalStep == 2) {
+            return {'journalEntryId': null};
+          }
+          return {'journalEntryId': _entryRsbu};
+        }
+        return {'orgId': _orgA, 'screen': _chiefScreen(), 'drafts': <PersonaJson>[]};
+      },
+    );
+
+    final page = <String, Object?>{
+      'orgId': _orgA,
+      'screen': _chiefScreen(),
+      'drafts': [_receipt34050()],
+      'queueCount': 1,
+    };
+
+    await _pump(t, page: page, api: api, bookmark: (_) {});
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_attempt_uncertain_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
+
+    // 403 on reconcile does NOT enable same-key retry.
+    await t.tap(find.byKey(const ValueKey('chief_reconcile_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_journal_forbidden_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
+
+    // Verified missing (`{"journalEntryId": null}`) unlocks retry with the exact same attemptKey.
+    await t.tap(find.byKey(const ValueKey('chief_reconcile_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_journal_missing_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(api.postCalls, 2);
+    expect(sentDrafts[1]['id'], sentDrafts[0]['id']);
+    expect(sentDrafts[1]['revision'], sentDrafts[0]['revision']);
+    expect(sentDrafts[1]['cmdId'], sentDrafts[0]['cmdId']);
+    expect(sentDrafts[1]['idempotencyKey'], sentDrafts[0]['idempotencyKey']);
+    expect(find.byKey(const ValueKey('chief_attempt_posted_$_docId')), findsOneWidget);
+    expect(find.text('Квитанция · $_receiptId'), findsOneWidget);
+    expect(find.text('$_docId POSTED $_entryRsbu'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
+
+    // Negative check: 409 idempotency conflict never unlocks same-key retry even after missing.
+    final apiConflict = _FakeJournalTransport(
+      onPost: (_) async => throw const ProblemDetails(
+        type: 'urn:aifina:problem:conflict',
+        code: 'aifina.idempotency.payload_mismatch',
+        status: 409,
+        title: 'Conflict',
+        detail: 'key reused',
+        traceId: 'req-k9-409',
+        retryable: false,
+      ),
+      onLoad: (screen, term) async {
+        if (screen == 'studio.journal' && term == _docId) {
+          return {'journalEntryId': null};
+        }
+        return {'orgId': _orgA, 'screen': _chiefScreen(), 'drafts': <PersonaJson>[]};
+      },
+    );
+    await t.pumpWidget(const SizedBox());
+    await _pump(t, page: page, api: apiConflict, bookmark: (_) {});
+    await t.tap(find.text('Post document'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('chief_reconcile_btn_$_docId')));
+    await t.pumpAndSettle();
+    expect(apiConflict.postCalls, 1);
+    expect(find.byKey(const ValueKey('chief_journal_missing_$_docId')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chief_retry_same_key_btn_$_docId')), findsNothing);
     expect(t.takeException(), isNull);
   });
 }

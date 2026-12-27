@@ -326,6 +326,11 @@ pub enum SubmitStatus {
         /// In-flight attempt that must settle first.
         waiting_for: PrefixedUlid,
     },
+    /// Identical attempt key and payload already in flight, queued, or committed; no extra send created.
+    Deduplicated {
+        /// Existing attempt key recognized without re-enqueueing.
+        attempt_key: PrefixedUlid,
+    },
 }
 
 /// Authoritative acknowledgement for an applied ordered edit.
@@ -468,7 +473,8 @@ impl OrderedEditQueue {
         self.conflict.as_ref()
     }
 
-    /// Submit an edit; queues behind an active in-flight operation rather than racing.
+    /// Submit an edit; deduplicates identical keys across in-flight, queued, and committed
+    /// entries, rejects conflicting key reuse, and queues unique edits behind an active send.
     pub fn submit(
         &mut self,
         attempt_key: PrefixedUlid,
@@ -482,6 +488,42 @@ impl OrderedEditQueue {
                 "edit currency does not match document currency",
             )
             .with_status(422));
+        }
+        // Check duplicate attempt key BEFORE queueing or checking conflict (T06-02).
+        if let Some(prev) = self.committed.get(&attempt_key) {
+            return if prev.change == change {
+                Ok(SubmitStatus::Deduplicated { attempt_key })
+            } else {
+                Err(ProblemDetails::from_code(
+                    "aifina.studio.stale_edit",
+                    "attempt key already committed with different change",
+                )
+                .with_status(409))
+            };
+        }
+        if let Some(active) = &self.in_flight
+            && active.dispatch.attempt_key == attempt_key
+        {
+            return if active.dispatch.change == change {
+                Ok(SubmitStatus::Deduplicated { attempt_key })
+            } else {
+                Err(ProblemDetails::from_code(
+                    "aifina.studio.stale_edit",
+                    "attempt key already in flight with different change",
+                )
+                .with_status(409))
+            };
+        }
+        if let Some((_, existing_change)) = self.queued.iter().find(|(k, _)| k == &attempt_key) {
+            return if existing_change == &change {
+                Ok(SubmitStatus::Deduplicated { attempt_key })
+            } else {
+                Err(ProblemDetails::from_code(
+                    "aifina.studio.stale_edit",
+                    "attempt key already queued with different change",
+                )
+                .with_status(409))
+            };
         }
         if self.conflict.is_some() {
             return Err(ProblemDetails::from_code(
@@ -524,10 +566,20 @@ impl OrderedEditQueue {
 
     /// Confirm or reconcile the in-flight operation. Replays of an already-committed
     /// `attempt_key` are idempotent no-ops and never advance the working revision twice.
+    /// Verifies exact payload match, currency, and checked revision increment (T06-01, T06-03).
     pub fn confirm_in_flight(
         &mut self,
         ack: OrderedEditAck,
     ) -> Result<Option<OrderedDispatch>, ProblemDetails> {
+        if let OrderedEditChange::Price(p) = ack.change
+            && p.currency != self.currency
+        {
+            return Err(ProblemDetails::from_code(
+                "aifina.studio.currency_mismatch",
+                "acknowledgement currency does not match document currency",
+            )
+            .with_status(422));
+        }
         if let Some(prev) = self.committed.get(&ack.attempt_key) {
             return if prev == &ack {
                 Ok(None)
@@ -543,14 +595,19 @@ impl OrderedEditQueue {
             ProblemDetails::from_code("aifina.studio.stale_edit", "no matching in-flight edit")
                 .with_status(409)
         })?;
+        let next_revision = ack.base_revision.checked_add(1).ok_or_else(|| {
+            ProblemDetails::from_code("aifina.studio.invalid_session", "working revision overflow")
+                .with_status(409)
+        })?;
         if active.dispatch.attempt_key != ack.attempt_key
             || active.dispatch.expected_revision != ack.base_revision
             || active.dispatch.recalc_gen != ack.recalc_gen
-            || ack.applied_revision != ack.base_revision.saturating_add(1)
+            || active.dispatch.change != ack.change
+            || ack.applied_revision != next_revision
         {
             return Err(ProblemDetails::from_code(
                 "aifina.studio.stale_edit",
-                "acknowledgement does not match in-flight revision or generation",
+                "acknowledgement does not match in-flight payload, revision, or generation",
             )
             .with_status(409));
         }
@@ -567,6 +624,85 @@ impl OrderedEditQueue {
         self.committed.insert(ack.attempt_key.clone(), ack);
         self.in_flight = None;
         self.try_dispatch_next()
+    }
+
+    /// Reconcile the in-flight operation directly from a real `/api/v1/ui/form-preview` JSON receipt
+    /// (`documentId`, `ackClientOpId`, `revision`/`sequence`, `cascadeGen`, `patch`, `total`) (T06-04).
+    pub fn confirm_from_owner_receipt(
+        &mut self,
+        receipt: &serde_json::Value,
+    ) -> Result<Option<OrderedDispatch>, ProblemDetails> {
+        let invalid =
+            |msg: &str| ProblemDetails::from_code("aifina.studio.stale_edit", msg).with_status(409);
+        let doc_id = receipt["documentId"]
+            .as_str()
+            .ok_or_else(|| invalid("receipt missing documentId"))?;
+        if doc_id != self.document_id.as_str() {
+            return Err(invalid("receipt documentId does not match queue owner"));
+        }
+        let op_str = receipt["ackClientOpId"]
+            .as_str()
+            .ok_or_else(|| invalid("receipt missing ackClientOpId"))?;
+        let attempt_key = PrefixedUlid::parse(op_str)
+            .map_err(|e| invalid(&format!("invalid ackClientOpId: {e}")))?;
+        let applied_revision = receipt["revision"]
+            .as_u64()
+            .or_else(|| receipt["sequence"].as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| invalid("receipt missing valid revision/sequence"))?;
+        let recalc_gen = receipt["cascadeGen"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| invalid("receipt missing valid cascadeGen"))?;
+        let expected_field = match self.in_flight.as_ref() {
+            Some(active) => match active.dispatch.change {
+                OrderedEditChange::Price(_) => "price",
+                OrderedEditChange::Quantity(_) => "qty",
+            },
+            None => match self.committed.get(&attempt_key) {
+                Some(prev) => match prev.change {
+                    OrderedEditChange::Price(_) => "price",
+                    OrderedEditChange::Quantity(_) => "qty",
+                },
+                None => return Err(invalid("no matching in-flight or committed edit")),
+            },
+        };
+        let expected_path = format!("/rows/{}/{expected_field}", self.row_id);
+        let patch_entry = receipt["patch"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p["path"].as_str() == Some(&expected_path))
+            })
+            .ok_or_else(|| invalid("receipt patch missing addressed row/field entry"))?;
+        let change = if expected_field == "price" {
+            let money: aifina_core::Money = serde_json::from_value(patch_entry["value"].clone())
+                .map_err(|e| invalid(&format!("invalid receipt price: {e}")))?;
+            OrderedEditChange::Price(money)
+        } else {
+            let raw = patch_entry["value"]
+                .as_str()
+                .ok_or_else(|| invalid("invalid receipt qty"))?;
+            let qty = raw
+                .parse::<i128>()
+                .map(aifina_core::QtyScaled11)
+                .map_err(|e| invalid(&format!("invalid receipt qty: {e}")))?;
+            OrderedEditChange::Quantity(qty)
+        };
+        let base_revision = if let Some(prev) = self.committed.get(&attempt_key) {
+            prev.base_revision
+        } else {
+            applied_revision
+                .checked_sub(1)
+                .ok_or_else(|| invalid("receipt applied_revision cannot be 0"))?
+        };
+        self.confirm_in_flight(OrderedEditAck {
+            attempt_key,
+            base_revision,
+            applied_revision,
+            recalc_gen,
+            change,
+        })
     }
 
     /// Record a foreign price change before a queued edit dispatches. Clears prior consent
@@ -623,17 +759,18 @@ impl OrderedEditQueue {
         Ok(Some(self.dispatch(attempt_key, change)?))
     }
 
-    /// Reject any delayed recalculation belonging to an earlier generation or revision.
+    /// Reject any recalculation whose generation or revision does not exactly match
+    /// the current accepted state (rejects both stale past and unknown future generations, T06-03).
     pub fn apply_delayed_recalc(
         &mut self,
         recalc_gen: u32,
         base_revision: u32,
         computed_total: aifina_core::Money,
     ) -> Result<(), ProblemDetails> {
-        if recalc_gen < self.recalc_gen || base_revision != self.working_revision {
+        if recalc_gen != self.recalc_gen || base_revision != self.working_revision {
             return Err(ProblemDetails::from_code(
                 "aifina.studio.stale_recalc",
-                "late recalculation result superseded by newer revision or generation",
+                "recalculation generation or revision does not match current document state",
             )
             .with_status(409));
         }
@@ -809,6 +946,13 @@ mod ordered_edit_tests {
             .ok_or("late recalc was accepted")?;
         assert_eq!(stale.code, "aifina.studio.stale_recalc");
         assert_eq!(stale.status, 409);
+        // T06-03: Unknown future generation (gen 3, rev 9) must also be rejected!
+        let future = queue_a
+            .apply_delayed_recalc(3, 9, rub(999_999)?)
+            .err()
+            .ok_or("future recalc generation was accepted")?;
+        assert_eq!(future.code, "aifina.studio.stale_recalc");
+        assert_eq!(future.status, 409);
         assert_eq!(queue_a.snapshot().price, price);
         assert_eq!(queue_a.snapshot().line_total, rub(625_000)?);
 
@@ -818,6 +962,230 @@ mod ordered_edit_tests {
             (snap_b.row_id, snap_b.working_revision, snap_b.line_total),
             (row_b, 3, rub(1_000)?)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn t06_rejects_mismatched_ack_duplicate_keys_and_revision_overflow() -> Result<(), String> {
+        let doc_a = ulid("doc", 1)?;
+        let row_a = ulid("row", 11)?;
+        let qty = QtyScaled11(1_250_000_000_000);
+        let op1 = ulid("cmd", 1)?;
+        let op2 = ulid("cmd", 2)?;
+        let op3 = ulid("cmd", 3)?;
+        let mut queue = OrderedEditQueue::new(
+            doc_a.clone(),
+            row_a.clone(),
+            4,
+            7,
+            QtyScaled11(100_000_000_000),
+            rub(10_000)?,
+        )
+        .map_err(|e| e.detail)?;
+
+        queue
+            .submit(op1.clone(), OrderedEditChange::Quantity(qty))
+            .map_err(|e| e.detail)?;
+
+        // T06-02: Duplicate identical submit while in flight deduplicates without queueing.
+        assert_eq!(
+            queue
+                .submit(op1.clone(), OrderedEditChange::Quantity(qty))
+                .map_err(|e| e.detail)?,
+            SubmitStatus::Deduplicated {
+                attempt_key: op1.clone(),
+            }
+        );
+        // T06-02: Duplicate conflicting submit returns 409 without jamming queue.
+        let dup_conflict = queue
+            .submit(op1.clone(), OrderedEditChange::Price(rub(50_000)?))
+            .err()
+            .ok_or("conflicting duplicate in-flight key accepted")?;
+        assert_eq!(dup_conflict.status, 409);
+
+        // Queue op2 cleanly and deduplicate op2 while queued.
+        assert_eq!(
+            queue
+                .submit(op2.clone(), OrderedEditChange::Price(rub(50_000)?))
+                .map_err(|e| e.detail)?,
+            SubmitStatus::Queued {
+                position: 1,
+                waiting_for: op1.clone(),
+            }
+        );
+        assert_eq!(
+            queue
+                .submit(op2.clone(), OrderedEditChange::Price(rub(50_000)?))
+                .map_err(|e| e.detail)?,
+            SubmitStatus::Deduplicated {
+                attempt_key: op2.clone(),
+            }
+        );
+        let dup_queued_conflict = queue
+            .submit(op2.clone(), OrderedEditChange::Price(rub(99_000)?))
+            .err()
+            .ok_or("conflicting duplicate queued key accepted")?;
+        assert_eq!(dup_queued_conflict.status, 409);
+
+        // T06-01: Ack substituting Price (or foreign currency) for Quantity must be rejected.
+        let usd = Money::new(50_000, CurrencyCode::USD).map_err(|e| e.to_string())?;
+        let wrong_currency = queue
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op1.clone(),
+                base_revision: 7,
+                applied_revision: 8,
+                recalc_gen: 1,
+                change: OrderedEditChange::Price(usd),
+            })
+            .err()
+            .ok_or("wrong currency ack accepted")?;
+        assert_eq!(wrong_currency.status, 422);
+        let wrong_payload = queue
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op1.clone(),
+                base_revision: 7,
+                applied_revision: 8,
+                recalc_gen: 1,
+                change: OrderedEditChange::Price(rub(50_000)?),
+            })
+            .err()
+            .ok_or("mismatched payload ack accepted")?;
+        assert_eq!(wrong_payload.status, 409);
+        assert_eq!(queue.snapshot().working_revision, 7);
+        assert_eq!(queue.snapshot().price, rub(10_000)?);
+
+        // Real ack for op1 succeeds and dispatches op2; op3 continues cleanly after op2.
+        let d2 = queue
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op1.clone(),
+                base_revision: 7,
+                applied_revision: 8,
+                recalc_gen: 1,
+                change: OrderedEditChange::Quantity(qty),
+            })
+            .map_err(|e| e.detail)?
+            .ok_or("op2 did not dispatch")?;
+        assert_eq!((d2.attempt_key, d2.expected_revision), (op2.clone(), 8));
+        // Duplicate submit of already-committed op1 deduplicates without re-enqueueing.
+        assert_eq!(
+            queue
+                .submit(op1, OrderedEditChange::Quantity(qty))
+                .map_err(|e| e.detail)?,
+            SubmitStatus::Deduplicated {
+                attempt_key: ulid("cmd", 1)?,
+            }
+        );
+        queue
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: op2,
+                base_revision: 8,
+                applied_revision: 9,
+                recalc_gen: 2,
+                change: OrderedEditChange::Price(rub(50_000)?),
+            })
+            .map_err(|e| e.detail)?;
+        let d3 = match queue
+            .submit(op3, OrderedEditChange::Price(rub(60_000)?))
+            .map_err(|e| e.detail)?
+        {
+            SubmitStatus::Dispatched(d) => d,
+            other => return Err(format!("expected op3 dispatched, got {other:?}")),
+        };
+        assert_eq!((d3.expected_revision, d3.recalc_gen), (9, 3));
+
+        // T06-03: u32::MAX -> u32::MAX confirmation must fail without wraparound/saturating accept.
+        let mut max_queue = OrderedEditQueue::new(doc_a, row_a, 1, u32::MAX, qty, rub(10_000)?)
+            .map_err(|e| e.detail)?;
+        let max_op = ulid("cmd", 99)?;
+        max_queue
+            .submit(max_op.clone(), OrderedEditChange::Price(rub(20_000)?))
+            .map_err(|e| e.detail)?;
+        let overflow = max_queue
+            .confirm_in_flight(OrderedEditAck {
+                attempt_key: max_op,
+                base_revision: u32::MAX,
+                applied_revision: u32::MAX,
+                recalc_gen: 1,
+                change: OrderedEditChange::Price(rub(20_000)?),
+            })
+            .err()
+            .ok_or("u32::MAX -> u32::MAX revision ack accepted")?;
+        assert_eq!(overflow.status, 409);
+        Ok(())
+    }
+
+    #[test]
+    fn t06_reconciles_from_real_owner_receipt_and_matches_legacy_draft_parity() -> Result<(), String>
+    {
+        let doc_a = ulid("doc", 1)?;
+        let row_a = ulid("row", 11)?;
+        let op1 = ulid("cmd", 1)?;
+        let mut queue = OrderedEditQueue::new(
+            doc_a.clone(),
+            row_a.clone(),
+            1,
+            7,
+            QtyScaled11(100_000_000_000),
+            rub(10_000)?,
+        )
+        .map_err(|e| e.detail)?;
+        queue
+            .submit(op1.clone(), OrderedEditChange::Price(rub(24_050)?))
+            .map_err(|e| e.detail)?;
+        queue.mark_unknown_outcome(&op1).map_err(|e| e.detail)?;
+
+        // Real `/api/v1/ui/form-preview` HTTP receipt JSON shape.
+        let receipt = serde_json::json!({
+            "ackClientOpId": op1.to_string(),
+            "documentId": doc_a.to_string(),
+            "instanceId": "tab-a",
+            "schemaId": "docs.goods_receipt",
+            "sequence": 8,
+            "revision": 8,
+            "cascadeGen": 1,
+            "patch": [
+                { "op": "replace", "path": format!("/rows/{row_a}/amount"), "value": { "minor": "999", "currency": "RUB" } },
+                { "op": "replace", "path": format!("/rows/{row_a}/price"), "value": { "minor": "24050", "currency": "RUB" } }
+            ],
+            "total": { "minor": "24050", "currency": "RUB" }
+        });
+        let mut wrong_doc = receipt.clone();
+        wrong_doc["documentId"] = serde_json::json!("doc_01J00000000000000000000099");
+        assert!(queue.confirm_from_owner_receipt(&wrong_doc).is_err());
+
+        queue
+            .confirm_from_owner_receipt(&receipt)
+            .map_err(|e| e.detail)?;
+        assert_eq!(queue.snapshot().working_revision, 8);
+        assert_eq!(queue.snapshot().price, rub(24_050)?);
+        assert!(!queue.snapshot().unknown_outcome_pending);
+        // Replay of the same owner receipt is an idempotent no-op.
+        assert!(
+            queue
+                .confirm_from_owner_receipt(&receipt)
+                .map_err(|e| e.detail)?
+                .is_none()
+        );
+        assert_eq!(queue.snapshot().working_revision, 8);
+
+        // Parity check: legacy DraftState::edit vs OrderedEditQueue on the exact same input.
+        let draft = DraftState::default();
+        let legacy_receipt = draft
+            .edit(serde_json::json!({
+                "rowId": row_a.to_string(),
+                "field": "price",
+                "value": { "currency": "RUB", "minor": "24050" },
+                "clientOpId": op1.to_string(),
+            }))
+            .map_err(|e| e.detail)?;
+        assert_eq!(legacy_receipt.ack_client_op_id, op1);
+        let patch_json =
+            serde_json::to_value(&legacy_receipt.patch[0]).map_err(|e| e.to_string())?;
+        assert_eq!(
+            patch_json["value"],
+            serde_json::json!({"currency": "RUB", "minor": "24050"})
+        );
+        assert_eq!(queue.snapshot().price, rub(24_050)?);
         Ok(())
     }
 

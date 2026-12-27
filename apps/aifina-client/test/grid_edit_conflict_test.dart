@@ -312,24 +312,28 @@ void main() {
     expect(find.text('10,00 RUB'), findsOneWidget);
     expect(find.text('20,00 RUB'), findsOneWidget);
 
-    // Focus moved to the error correction field and full raw text is preserved.
-    final correctionEditor = t.widget<EditableText>(
-      find.descendant(
-        of: find.byKey(const ValueKey('grid-recovery-panel')),
-        matching: find.byType(EditableText),
-      ),
+    // Focus moved to the targeted error cell editor while full raw TSV is preserved.
+    final cellFixFinder = find.descendant(
+      of: find.byKey(const ValueKey('grid-cell-fix-/rows/$_row2/price')),
+      matching: find.byType(EditableText),
     );
-    expect(correctionEditor.controller.text, '100,00\nbad!');
-    expect(correctionEditor.focusNode.hasFocus, isTrue);
+    final cellFixEditor = t.widget<EditableText>(cellFixFinder);
+    expect(cellFixEditor.controller.text, 'bad!');
+    expect(cellFixEditor.focusNode.hasFocus, isTrue);
+    final fullTsvFinder = find.descendant(
+      of: find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith('grid-correction-'),
+      ),
+      matching: find.byType(EditableText),
+    );
+    expect(t.widget<EditableText>(fullTsvFinder).controller.text, '100,00\nbad!');
 
-    // Fix row 2 and submit -> server responds 409 Conflict (rev-1 -> rev-2).
-    await t.enterText(
-      find.descendant(
-        of: find.byKey(const ValueKey('grid-recovery-panel')),
-        matching: find.byType(EditableText),
-      ),
-      '100,00\n250,50',
-    );
+    // Fix ONLY row 2 cell and submit -> server responds 409 Conflict (rev-1 -> rev-2).
+    await t.enterText(cellFixFinder, '250,50');
+    await t.pumpAndSettle();
+    expect(t.widget<EditableText>(fullTsvFinder).controller.text, '100,00\n250,50');
     await t.tap(find.byKey(const ValueKey('grid-retry-paste')));
     await t.pumpAndSettle();
 

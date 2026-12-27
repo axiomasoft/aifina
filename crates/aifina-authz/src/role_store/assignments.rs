@@ -236,4 +236,46 @@ impl PersonaRoleRegistry {
             ),
         ))
     }
+
+    /// Lists role definitions visible in either organization scope or installation scope.
+    /// Organization scope never returns `instance_admin` or foreign custom roles; installation
+    /// scope returns only `instance_admin`.
+    #[must_use]
+    pub fn list_roles_for_scope(&self, org_id: &OrgId, instance_scope: bool) -> Vec<&RoleRecord> {
+        self.roles
+            .values()
+            .filter(|role| {
+                if instance_scope {
+                    role.default_persona == PersonaId::InstanceAdmin
+                        && role.org_id.as_ref().is_none_or(|o| o == org_id)
+                } else {
+                    role.default_persona != PersonaId::InstanceAdmin
+                        && role.org_id.as_ref().is_none_or(|o| o == org_id)
+                }
+            })
+            .collect()
+    }
+
+    /// Lists role assignments scoped strictly to `org_id` and separated between organization
+    /// assignments and installation-admin assignments.
+    #[must_use]
+    pub fn list_assignments_for_scope(
+        &self,
+        org_id: &OrgId,
+        instance_scope: bool,
+    ) -> Vec<&UserRoleAssignment> {
+        self.assignments
+            .iter()
+            .filter(|a| {
+                if &a.org_id != org_id {
+                    return false;
+                }
+                let is_instance_role = self
+                    .roles
+                    .get(&a.role_id)
+                    .is_some_and(|r| r.default_persona == PersonaId::InstanceAdmin);
+                is_instance_role == instance_scope
+            })
+            .collect()
+    }
 }

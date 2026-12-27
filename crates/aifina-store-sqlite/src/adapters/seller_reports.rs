@@ -6,6 +6,8 @@ mod eaeu_tests;
 #[cfg(any(test, feature = "posting-test-fixtures"))]
 #[path = "../../tests/seller_reports/gateway.rs"]
 pub mod gateway;
+mod list;
+pub(super) use list::{LIST, list};
 mod payout;
 mod reward_period;
 mod rows;

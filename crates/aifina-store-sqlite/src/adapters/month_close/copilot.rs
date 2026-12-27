@@ -14,9 +14,29 @@ pub fn findings(
     live: PrecheckFacts,
     bytes: Option<&[u8]>,
 ) -> Result<serde_json::Value, ProblemDetails> {
-    let report = month_close::findings(period, currency, sd, live, bytes, |archive| {
-        aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files)
-    })?;
+    findings_with_scope(period, "", "", currency, sd, live, bytes)
+}
+
+/// Evaluate controls with explicit `(org_id, book_code)` scope so v2 finding references stay confirmed.
+pub fn findings_with_scope(
+    period: &str,
+    org_id: &str,
+    book_code: &str,
+    currency: CurrencyCode,
+    sd: MonthCloseStageData,
+    live: PrecheckFacts,
+    bytes: Option<&[u8]>,
+) -> Result<serde_json::Value, ProblemDetails> {
+    let report = month_close::findings_with_scope(
+        period,
+        org_id,
+        book_code,
+        currency,
+        sd,
+        live,
+        bytes,
+        |archive| aifina_tax_host::atcp_archive::read_pack(archive).map(|pack| pack.files),
+    )?;
     serde_json::to_value(report).map_err(|e| {
         ProblemDetails::from_code("aifina.copilot.invalid_month_close_inputs", e.to_string())
             .with_status(422)

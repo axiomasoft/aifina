@@ -1,5 +1,5 @@
 use super::*;
-mod wire;
+pub(crate) mod wire;
 
 pub(super) async fn authenticate_and_verify_persona(
     state: &ApiState,

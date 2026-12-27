@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
+import {createApp} from 'vue';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
   parseJournalLookupResponse,
   classifyJournalReadError,
   personaTransport,
   type Draft,
+  type Page,
+  type PersonaTransport,
 } from './personaTransport';
 import {HttpProblem} from '../transport/http';
+import {DetailSplitDocWorkbench} from '../workbench/DetailSplitDocWorkbench';
+import {isValidPostReceipt} from '../workbench/postAttempts';
+import fixture from '../generated/schemas/dual_persona.json';
 
 const DOC_1 = 'doc_01J00000000000000000000001';
 const ORG_1 = 'org_01J00000000000000000000001';
@@ -253,5 +259,116 @@ describe('F11b journal read separation and multi-book scoping (K9, K12)', () => 
       status: 403,
       requestId: 'req_rec_403',
     });
+  });
+
+  it('wires journalReadStatus, multi-book entries, retry-read-only, forbidden+requestId, and foreignReceipt rejection in DetailSplitDocWorkbench', async () => {
+    const draft: Draft = {
+      ...makeDraft(),
+      resources: {
+        ln_1: {scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_1'},
+        ln_2: {scopeKind: 'STOCK_SKU', warehouseId: 'wh_1', itemVariantId: 'sku_2'},
+      },
+    };
+    expect(isValidPostReceipt(draft, {
+      aggregateId: DOC_1,
+      cmdReceiptId: CMD_1,
+      orgId: ORG_1,
+      revision: 1,
+      foreignReceipt: true,
+    })).toBe(false);
+
+    const post = vi.fn<PersonaTransport['post']>(async () => ({
+      aggregateId: DOC_1,
+      cmdReceiptId: CMD_1,
+      orgId: ORG_1,
+      revision: 1,
+      journalReadStatus: 'unavailable',
+      journalEntries: [],
+      journalRequestId: 'req_wb_503',
+      journalReason: 'Ответ журнала потерян.',
+    }));
+    const readJournalGroup = vi.fn<NonNullable<PersonaTransport['readJournalGroup']>>(async () => ({
+      status: 'found',
+      postingGroupId: GRP_1,
+      cmdReceiptId: CMD_1,
+      journalEntryId: JRN_RSBU,
+      entries: [
+        {journalEntryId: JRN_RSBU, bookCode: 'RSBU', postingGroupId: GRP_1, orgId: ORG_1},
+        {journalEntryId: JRN_MGMT, bookCode: 'MGMT', postingGroupId: GRP_1, orgId: ORG_1},
+      ],
+    }));
+    const page: Page = {
+      orgId: ORG_1,
+      screen: structuredClone(fixture.chiefAccountant) as unknown as Page['screen'],
+      drafts: [draft],
+      queueCount: 1,
+    };
+    const api: PersonaTransport = {
+      shell: async () => ({active: {role: 'chief_accountant', title: 'Главбух', screenKey: 'studio.chief_workbench'}, destinations: [], orgId: ORG_1}),
+      activate: async () => {},
+      screen: async () => page,
+      search: async () => [],
+      post,
+      readJournalGroup,
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(DetailSplitDocWorkbench, {
+      page,
+      api,
+      active: true,
+      orgId: ORG_1,
+      bookmark: () => {},
+    });
+    app.mount(host);
+    try {
+      const postBtn = await vi.waitFor(() => {
+        const btn = Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Post document');
+        expect(btn).toBeTruthy();
+        return btn!;
+      });
+      postBtn.click();
+      await vi.waitFor(() => {
+        const art = host.querySelector(`[data-af-attempt-doc="${DOC_1}"]`);
+        expect(art?.getAttribute('data-af-attempt-state')).toBe('posted');
+        expect(art?.getAttribute('data-af-journal-read-status')).toBe('unavailable');
+        expect(art?.textContent).toContain(CMD_1);
+        expect(art?.textContent).toContain('req_wb_503');
+      });
+      expect(post).toHaveBeenCalledTimes(1);
+
+      // Retry ONLY journal read; POST count stays 1 and multi-book group renders!
+      host.querySelector<HTMLButtonElement>(`[data-af-retry-journal-read="${DOC_1}"]`)!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector(`[data-af-journal-group="${GRP_1}"]`)).toBeTruthy();
+      });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(readJournalGroup).toHaveBeenCalledTimes(1);
+      expect(readJournalGroup).toHaveBeenCalledWith(DOC_1, {
+        expectedOrgId: ORG_1,
+        expectedReceiptId: CMD_1,
+      });
+      expect(host.querySelector(`[data-af-journal-entry="${JRN_RSBU}"]`)?.textContent).toContain('RSBU');
+      expect(host.querySelector(`[data-af-journal-entry="${JRN_MGMT}"]`)?.textContent).toContain('MGMT');
+
+      // Now simulate 403 on journal read — receipt remains intact, forbidden alert shows requestId.
+      readJournalGroup.mockResolvedValueOnce({
+        status: 'forbidden',
+        entries: [],
+        journalEntryId: null,
+        requestId: 'req_wb_403',
+        errorCode: 'aifina.authz.forbidden',
+        reason: 'Нет полномочий для чтения журнала.',
+      });
+      host.querySelector<HTMLButtonElement>(`[data-af-attempt-doc="${DOC_1}"] button`)!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-journal-forbidden="1"]')?.textContent).toContain('req_wb_403');
+      });
+      expect(host.querySelector(`[data-af-post-receipt="${CMD_1}"]`)).toBeTruthy();
+      expect(host.querySelector('[data-af-journal-not-found="1"]')).toBeNull();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 });

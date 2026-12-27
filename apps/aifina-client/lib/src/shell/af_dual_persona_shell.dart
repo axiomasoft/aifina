@@ -3,13 +3,49 @@ import 'dart:io' show IOException;
 
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:ulid/ulid.dart';
 
 import '../ai_chat/chat_drawer.dart';
+import '../bank/bank_draft_action_controller.dart';
+import '../bank/bank_draft_action_view.dart';
+import '../bank/bank_history_controller.dart';
+import '../bank/bank_history_http_source.dart';
+import '../bank/bank_history_view.dart';
+import '../bank/bank_settlement_controller.dart';
+import '../bank/bank_settlement_view.dart';
 import '../bank/bank_statement_import_controller.dart';
 import '../bank/bank_statement_import_view.dart';
+import '../bank/batch_posting_controller.dart';
+import '../bank/batch_posting_view.dart';
+import '../bank/budget_plan_fact_controller.dart';
+import '../bank/budget_plan_fact_http_source.dart';
+import '../bank/budget_plan_fact_view.dart';
+import '../bank/bulk_decision_controller.dart';
+import '../bank/bulk_decision_view.dart';
+import '../bank/payment_order_handoff_controller.dart';
+import '../bank/payment_order_handoff_view.dart';
+import '../docs/af_ocr_match_panel.dart';
+import '../docs/edo_history_controller.dart';
+import '../docs/edo_history_http_source.dart';
+import '../docs/edo_history_view.dart';
+import '../docs/ocr_review_controller.dart';
+import '../docs/ocr_review_sources.dart';
+import '../docs/ukep_signing_controller.dart';
+import '../docs/ukep_signing_http_source.dart';
+import '../docs/ukep_signing_view.dart';
+import '../holding/holding_consolidation_controller.dart';
+import '../holding/holding_consolidation_models.dart';
+import '../holding/holding_consolidation_sources.dart';
+import '../holding/holding_consolidation_view.dart';
+import '../cockpit/af_calendar_deferral_panel.dart';
 import '../cockpit/af_owner_cockpit_view.dart';
+import '../cockpit/calendar_deferral_controller.dart';
 import '../extensions/af_webview_sep1865_slot.dart';
+import '../webview/af_webview_slot.dart';
 import '../grid/grid_edit_session.dart';
+import '../treasury/af_payment_approval_panel.dart';
+import '../treasury/live_payment_approval_transport.dart';
+import '../treasury/payment_approval_controller.dart';
 import '../ui_schema/af_form_renderer.dart';
 import '../routes/migration_wizard_slot.dart';
 import '../workbench/detail_split_doc_workbench.dart';
@@ -22,8 +58,15 @@ import 'instance_admin_plugins_view.dart';
 import 'org_admin_plugins_view.dart';
 import 'org_admin_studio_view.dart';
 import 'owner_navigation.dart';
+import 'assets_stock_explain_view.dart';
+import 'role_views_http_sources.dart';
 import 'warehouse_stock_view.dart';
+import 'hr_orders_view.dart';
 import 'hr_pii_cards_view.dart';
+import 'month_close_consent_controller.dart';
+import 'month_close_consent_view.dart';
+import 'month_close_decision_controller.dart';
+import 'month_close_decision_view.dart';
 import 'month_close_readiness_controller.dart';
 import 'month_close_readiness_view.dart';
 
@@ -35,9 +78,16 @@ const _kSectionLabels = <String, String>{
   'approvals': 'Согласования',
   'ledger': 'Учёт',
   'primary_docs': 'Документы',
+  'ocr_review': 'Распознавание и совпадение',
   'edo': 'Электронные документы',
   'statements': 'Выписки',
   'bank_statements': 'Выписки',
+  'treasury': 'Казначейство',
+  'payment_drafts': 'Передача поручений',
+  'requests': 'Заявки на платёж',
+  'calendar': 'Календарь',
+  'bdds': 'БДДС',
+  'consolidation': 'Группа компаний',
   'assets_stock': 'Активы и склад',
   'close': 'Закрытие месяца',
   'reports': 'Отчёты',
@@ -54,7 +104,7 @@ const _kSectionLabels = <String, String>{
   'movements': 'Движения',
   'stocktakes': 'Инвентаризация',
   'sellers': 'Площадки',
-  'hr_orders': 'Кадровые приказы',
+  'hr_orders': 'Кадровые документы',
   'timesheets': 'Табели',
   'payroll_runs': 'Расчёт зарплаты',
   'pii_cards': 'Сотрудники',
@@ -106,6 +156,12 @@ String _safeSupportRef(Object failure) {
   return '';
 }
 
+/// Public sanitized problem code helper reused by pre-menu launch views.
+String safeProblemCode(Object failure) => _safeCode(failure);
+
+/// Public sanitized support reference (`traceId`) helper reused by pre-menu launch views.
+String safeSupportRef(Object failure) => _safeSupportRef(failure);
+
 bool _isAuthFailure(Object failure) {
   if (failure is! ProblemDetails) return false;
   return failure.status == 401 ||
@@ -126,6 +182,23 @@ bool _isNetworkFailure(Object failure) {
         failure.code.contains('network') ||
         failure.code.contains('timeout') ||
         failure.code.contains('unavailable');
+  }
+  return false;
+}
+
+/// Treats network drops, timeouts, and malformed 2xx/0/408/429/5xx write responses
+/// (such as HTTP 200 invalid JSON) as unknown outcomes that must keep the attempt key.
+bool _isUnknownOutcomeFailure(Object failure) {
+  if (_isNetworkFailure(failure)) return true;
+  if (failure is FormatException) return true;
+  if (failure is ProblemDetails &&
+      !_isAuthFailure(failure) &&
+      failure.code == 'aifina.client.invalid_response') {
+    return (failure.status >= 200 && failure.status < 300) ||
+        failure.status == 0 ||
+        failure.status == 408 ||
+        failure.status == 429 ||
+        failure.status >= 500;
   }
   return false;
 }
@@ -289,8 +362,11 @@ final class CorrectionSourceContext {
     this.allowedFallbackPeriod = '',
     this.canReverse = true,
     this.initialMode,
+    this.partialEmissions,
+    this.buildPartialPayload,
     this.checkSourceState,
     this.onRefreshSource,
+    this.onRefreshSourceAsync,
     this.onEscalate,
   });
 
@@ -305,8 +381,11 @@ final class CorrectionSourceContext {
   final String allowedFallbackPeriod;
   final bool canReverse;
   final CorrectionReversalMode? initialMode;
+  final List<PersonaJson>? partialEmissions;
+  final List<PersonaJson>? Function(String deltaMinor, String currency)? buildPartialPayload;
   final CorrectionSourceChecker? checkSourceState;
   final VoidCallback? onRefreshSource;
+  final Future<bool> Function()? onRefreshSourceAsync;
   final ValueChanged<String>? onEscalate;
 }
 
@@ -455,17 +534,83 @@ class AfDualPersonaShell extends StatefulWidget {
     this.moduleEpoch = '',
     this.extensionCommands = const <ExtensionCommandEntry>[],
     this.extensionSlotController,
+    this.linuxBwrapSandboxAvailable = false,
     this.orgPluginsSource,
     this.orgStudioSource,
     this.instanceId,
     this.instancePluginsSource,
     this.auditorOsvSource,
     this.warehouseStockSource,
+    this.assetsStockSource,
+    this.hrOrdersSource,
     this.hrPiiSource,
     this.monthCloseSource,
+    this.monthCloseConsentSource,
+    this.monthCloseDecisionSource,
+    this.monthCloseClientVersion = kMcClientVersion,
+    this.monthCloseActorId = '',
+    this.allowMonthCloseWrite = true,
+    this.monthCloseCanAckOverride,
+    this.monthCloseCanRunOverride,
     this.bankStatementsSource,
     this.bankFilePicker,
+    this.onBankRequestAccess,
     this.bankAllowNewSubmission = true,
+    this.bankHistorySource,
+    this.bankHistorySnapshotStore,
+    this.bankAllowHistoryEditing = true,
+    this.bankShowHistoryInitially = false,
+    this.bulkDecisionSource,
+    this.bankBulkDecisionSnapshotStore,
+    this.bankBulkDecisionCanDecide,
+    this.bankBulkDecisionCanQueue,
+    this.bankShowProposalsInitially = false,
+    this.batchPostingSource,
+    this.bankBatchPostingCanPost,
+    this.bankBatchPostingEnabled = true,
+    this.bankClientVersion = '1.0',
+    this.bankShowPostingInitially = false,
+    this.onOpenPostingGroup,
+    this.onOpenMoneyMovements,
+    this.bankDraftSource,
+    this.bankAllowDraftCreation = true,
+    this.bankCanCreateDraft = true,
+    this.onOpenDraftDocument,
+    this.bankSettlementSource,
+    this.bankAllowSettlementMatching = true,
+    this.bankCanSettleDebit = true,
+    this.onOpenTreasuryCalendar,
+    this.paymentOrderHandoffSource,
+    this.allowDraftHandoff = true,
+    this.isAssistantActor = false,
+    this.onPaymentReconcilePoll,
+    this.budgetPlanFactSource,
+    this.holdingConsolidationSource,
+    this.holdingClientVersion = '1.0',
+    this.holdingAllowedDirections = const <String>[],
+    this.holdingCanRead = true,
+    this.allowBudgetPublish = true,
+    this.budgetClientVersion = '1.0',
+    this.allowedBudgetPeriods = const <String>[],
+    this.canPublishBudget = true,
+    this.ukepSigningSource,
+    this.ukepDevice,
+    this.allowUkepSigning = true,
+    this.ukepClientVersion = '1.0',
+    this.canSignUkep = true,
+    this.edoHistorySource,
+    this.allowEdoSend = true,
+    this.edoClientVersion = '1.0',
+    this.ocrReviewSource,
+    this.allowOcrUpload = true,
+    this.onPickOcrUpload,
+    this.calendarDeferralTransport,
+    this.allowDeferralRequest = true,
+    this.canActAsTreasurer = false,
+    this.reconciliationBasis,
+    this.onOpenBasis,
+    this.paymentApprovalSource,
+    this.paymentApprovalAllowConfirm = true,
     this.initialSection,
     this.directionId = '',
     this.warehouseId = '',
@@ -477,17 +622,83 @@ class AfDualPersonaShell extends StatefulWidget {
   final String moduleEpoch;
   final List<ExtensionCommandEntry> extensionCommands;
   final AfWebViewSlotController? extensionSlotController;
+  final bool linuxBwrapSandboxAvailable;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final ExternalAuditorOsvDataSource? auditorOsvSource;
   final WarehouseStockDataSource? warehouseStockSource;
+  final AssetsStockExplainDataSource? assetsStockSource;
+  final HrOrdersDataSource? hrOrdersSource;
   final HrPiiCardsDataSource? hrPiiSource;
   final MonthCloseReadinessDataSource? monthCloseSource;
+  final MonthCloseConsentDataSource? monthCloseConsentSource;
+  final MonthCloseDecisionDataSource? monthCloseDecisionSource;
+  final String monthCloseClientVersion;
+  final String monthCloseActorId;
+  final bool allowMonthCloseWrite;
+  final bool? monthCloseCanAckOverride;
+  final bool? monthCloseCanRunOverride;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
+  final VoidCallback? onBankRequestAccess;
   final bool bankAllowNewSubmission;
+  final BankHistoryDataSource? bankHistorySource;
+  final PrimaryDocHandoffStore? bankHistorySnapshotStore;
+  final bool bankAllowHistoryEditing;
+  final bool bankShowHistoryInitially;
+  final BulkDecisionDataSource? bulkDecisionSource;
+  final PrimaryDocHandoffStore? bankBulkDecisionSnapshotStore;
+  final bool? bankBulkDecisionCanDecide;
+  final bool? bankBulkDecisionCanQueue;
+  final bool bankShowProposalsInitially;
+  final BatchPostingDataSource? batchPostingSource;
+  final bool? bankBatchPostingCanPost;
+  final bool bankBatchPostingEnabled;
+  final String bankClientVersion;
+  final bool bankShowPostingInitially;
+  final ValueChanged<String>? onOpenPostingGroup;
+  final VoidCallback? onOpenMoneyMovements;
+  final BankDraftActionDataSource? bankDraftSource;
+  final bool bankAllowDraftCreation;
+  final bool bankCanCreateDraft;
+  final ValueChanged<BankDraftLink>? onOpenDraftDocument;
+  final BankSettlementDataSource? bankSettlementSource;
+  final bool bankAllowSettlementMatching;
+  final bool bankCanSettleDebit;
+  final ValueChanged<BankPaymentRequestSummary>? onOpenTreasuryCalendar;
+  final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
+  final bool allowDraftHandoff;
+  final bool isAssistantActor;
+  final PersonaJson Function(PaymentOrderDetail detail, String attemptKey)? onPaymentReconcilePoll;
+  final BudgetPlanFactDataSource? budgetPlanFactSource;
+  final HoldingConsolidationDataSource? holdingConsolidationSource;
+  final String holdingClientVersion;
+  final List<String> holdingAllowedDirections;
+  final bool holdingCanRead;
+  final bool allowBudgetPublish;
+  final String budgetClientVersion;
+  final List<String> allowedBudgetPeriods;
+  final bool canPublishBudget;
+  final UkepSigningDataSource? ukepSigningSource;
+  final UkepDevicePort? ukepDevice;
+  final bool allowUkepSigning;
+  final String ukepClientVersion;
+  final bool canSignUkep;
+  final EdoHistoryDataSource? edoHistorySource;
+  final bool allowEdoSend;
+  final String edoClientVersion;
+  final OcrReviewDataSource? ocrReviewSource;
+  final bool allowOcrUpload;
+  final Future<OcrUploadPick?> Function()? onPickOcrUpload;
+  final CalendarDeferralTransport? calendarDeferralTransport;
+  final bool allowDeferralRequest;
+  final bool canActAsTreasurer;
+  final OwnerBankReconciliationBasis? reconciliationBasis;
+  final ValueChanged<OwnerDayFlowLine>? onOpenBasis;
+  final PaymentApprovalTransport? paymentApprovalSource;
+  final bool paymentApprovalAllowConfirm;
   final String? initialSection;
   final String directionId;
   final String warehouseId;
@@ -518,11 +729,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, FocusNode> _instancePluginRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _auditorOsvRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _warehouseStockRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _hrOrderRowFocusNodes = <String, FocusNode>{};
+  final FocusNode _hrNewOrderFocus = FocusNode(debugLabel: 'hr_new_order');
+  final TextEditingController _hrOrderDateController = TextEditingController();
+  final TextEditingController _hrOrderDurationController =
+      TextEditingController(text: '1000');
   final Map<String, FocusNode> _hrPiiRowFocusNodes = <String, FocusNode>{};
   final Map<String, FocusNode> _monthCloseRowFocusNodes = <String, FocusNode>{};
   final TextEditingController _monthCloseFilterController = TextEditingController();
+  final TextEditingController _monthCloseAckReasonController = TextEditingController();
+  final TextEditingController _monthCloseDecisionReasonController = TextEditingController();
+  final FocusNode _monthCloseConsentTabFocus = FocusNode(debugLabel: 'mc_consent_tab');
+  final FocusNode _monthCloseDecisionTabFocus = FocusNode(debugLabel: 'mc_decision_tab');
   final MonthCloseReadinessController _monthCloseController =
       MonthCloseReadinessController();
+  final MonthCloseConsentController _monthCloseConsentController =
+      MonthCloseConsentController();
+  final MonthCloseDecisionController _monthCloseDecisionController =
+      MonthCloseDecisionController();
+  McSectionTab _monthCloseTab = McSectionTab.readiness;
+  int _monthCloseIntentSeq = 0;
+  int _monthCloseD1Seq = 0;
+  int _monthClosePostSeq = 0;
   final GlobalPaletteSession _paletteSession = GlobalPaletteSession();
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
@@ -530,12 +758,352 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       InstanceAdminPluginsController();
   final ExternalAuditorOsvController _auditorOsvController = ExternalAuditorOsvController();
   final WarehouseStockController _warehouseStockController = WarehouseStockController();
+  final AssetsStockExplainController _assetsStockController = AssetsStockExplainController();
+  final HrOrdersController _hrOrdersController = HrOrdersController();
   final HrPiiCardsController _hrPiiController = HrPiiCardsController();
   final BankStatementImportController _bankImportController = BankStatementImportController();
+  final BankHistoryController _bankHistoryController = BankHistoryController();
+  final BankDraftActionController _bankDraftController = BankDraftActionController();
+  final BankSettlementController _bankSettlementController = BankSettlementController();
+  final BulkDecisionController _bulkDecisionController = BulkDecisionController();
+  final BatchPostingController _batchPostingController = BatchPostingController();
+  late final PaymentApprovalController _paymentApprovalController =
+      PaymentApprovalController(clock: widget.clock);
+  String? _paymentApprovalAutoLoadKey;
+  final TextEditingController _bankAttemptSearchController = TextEditingController();
+  final TextEditingController _bankArticleCodeController = TextEditingController();
+  final TextEditingController _bankArticleLabelController = TextEditingController();
+  final TextEditingController _bankArticleReasonController = TextEditingController();
+  final TextEditingController _bankDisputeTargetTxController = TextEditingController();
+  final TextEditingController _bankDisputeEvidenceController = TextEditingController();
+  final TextEditingController _bulkCriterionController =
+      TextEditingController(text: 'Однозначная статья');
+  final TextEditingController _bulkAcceptIntentController = TextEditingController();
+  final TextEditingController _bulkQueueIntentController = TextEditingController();
+  final TextEditingController _batchPostingIntentController = TextEditingController();
+  final TextEditingController _batchPostingQueueIntentController = TextEditingController();
+  final Map<String, FocusNode> _bankHistoryRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _bulkRowFocusNodes = <String, FocusNode>{};
+  final Map<String, FocusNode> _batchRowFocusNodes = <String, FocusNode>{};
+  bool _showBankHistory = false;
+  bool _showBankProposals = false;
+  bool _showBankPosting = false;
+  bool _bankHistoryInitialized = false;
+  bool _bulkProposalsInitialized = false;
+  bool _batchPostingInitialized = false;
+  BankHistoryDataSource? _derivedBankHistorySource;
+  BankDraftActionDataSource? _derivedBankDraftSource;
+  BankSettlementDataSource? _derivedBankSettlementSource;
+  BulkDecisionDataSource? _derivedBulkDecisionSource;
+  BatchPostingDataSource? _derivedBatchPostingSource;
+  PersonaTransport? _derivedBankHistoryApi;
+
+  void _ensureDerivedBankHistorySources() {
+    final api = widget.api;
+    if (api is BankStatementsV2Api && !identical(_derivedBankHistoryApi, api)) {
+      _derivedBankHistoryApi = api;
+      final v2 = api as BankStatementsV2Api;
+      _derivedBankHistorySource = HttpBankHistoryDataSource.fromPersonaTransport(v2);
+      _derivedBankDraftSource = HttpBankDraftActionDataSource.fromPersonaTransport(v2);
+      _derivedBankSettlementSource = HttpBankSettlementDataSource.fromPersonaTransport(v2);
+      _derivedBulkDecisionSource = HttpBulkDecisionDataSource.fromPersonaTransport(
+        v2,
+        clientVersionProvider: () => widget.bankClientVersion,
+      );
+      _derivedBatchPostingSource = HttpBatchPostingDataSource.fromPersonaTransport(
+        v2,
+        clientVersionProvider: () => widget.bankClientVersion,
+      );
+    }
+  }
+
+  BatchPostingDataSource? get _effectiveBatchPostingSource {
+    if (widget.batchPostingSource != null) return widget.batchPostingSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBatchPostingSource;
+  }
+
+  FocusNode _batchRowFocus(String txId) => _batchRowFocusNodes.putIfAbsent(
+        txId,
+        () => FocusNode(debugLabel: 'batch_posting_row_$txId'),
+      );
+
+  BulkDecisionDataSource? get _effectiveBulkDecisionSource {
+    if (widget.bulkDecisionSource != null) return widget.bulkDecisionSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBulkDecisionSource;
+  }
+
+  FocusNode _bulkRowFocus(String txId) => _bulkRowFocusNodes.putIfAbsent(
+        txId,
+        () => FocusNode(debugLabel: 'bulk_decision_row_$txId'),
+      );
+
+  BankHistoryDataSource? get _effectiveBankHistorySource {
+    if (widget.bankHistorySource != null) return widget.bankHistorySource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBankHistorySource;
+  }
+
+  BankDraftActionDataSource? get _effectiveBankDraftSource {
+    if (widget.bankDraftSource != null) return widget.bankDraftSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBankDraftSource;
+  }
+
+  BankSettlementDataSource? get _effectiveBankSettlementSource {
+    if (widget.bankSettlementSource != null) return widget.bankSettlementSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBankSettlementSource;
+  }
+
+  FocusNode _bankHistoryRowFocus(String txId) => _bankHistoryRowFocusNodes.putIfAbsent(
+        txId,
+        () => FocusNode(debugLabel: 'bank_history_row_$txId'),
+      );
+  BankStatementImportDataSource? _derivedBankSource;
+  PersonaTransport? _derivedBankApi;
+
+  BankStatementImportDataSource? get _effectiveBankStatementsSource {
+    if (widget.bankStatementsSource != null) return widget.bankStatementsSource;
+    final api = widget.api;
+    if (api is BankStatementsV2Api) {
+      if (!identical(_derivedBankApi, api)) {
+        _derivedBankApi = api;
+        _derivedBankSource = HttpBankStatementImportDataSource.fromPersonaTransport(
+          api as BankStatementsV2Api,
+        );
+      }
+      return _derivedBankSource;
+    }
+    return null;
+  }
   final FocusNode _bankFileBtnFocus = FocusNode(debugLabel: 'bank_import_file_btn');
   final FocusNode _bankSyncBtnFocus = FocusNode(debugLabel: 'bank_import_sync_btn');
+  final PaymentOrderHandoffController _paymentHandoffController =
+      PaymentOrderHandoffController();
+  final TextEditingController _paymentProofController = TextEditingController();
+  final Map<String, FocusNode> _paymentHandoffRowFocusNodes = <String, FocusNode>{};
+  PaymentOrderHandoffDataSource? _derivedPaymentHandoffSource;
+  PersonaTransport? _derivedPaymentHandoffApi;
+
+  PaymentOrderHandoffDataSource? get _effectivePaymentHandoffSource {
+    if (widget.paymentOrderHandoffSource != null) return widget.paymentOrderHandoffSource;
+    final api = widget.api;
+    if (api is BankPaymentOrderHandoffApi) {
+      if (!identical(_derivedPaymentHandoffApi, api)) {
+        _derivedPaymentHandoffApi = api;
+        _derivedPaymentHandoffSource = HttpPaymentOrderHandoffDataSource(
+          api as BankPaymentOrderHandoffApi,
+        );
+      }
+      return _derivedPaymentHandoffSource;
+    }
+    return null;
+  }
+
+  FocusNode _paymentRowFocus(String orderId) => _paymentHandoffRowFocusNodes.putIfAbsent(
+    orderId,
+    () => FocusNode(debugLabel: 'payment_handoff_row_$orderId'),
+  );
+  late final BudgetPlanFactController _budgetPlanFactController =
+      BudgetPlanFactController(clock: widget.clock);
+  BudgetPlanFactDataSource? _derivedBudgetPlanFactSource;
+  PersonaTransport? _derivedBudgetPlanFactApi;
+
+  BudgetPlanFactDataSource? get _effectiveBudgetPlanFactSource {
+    if (widget.budgetPlanFactSource != null) return widget.budgetPlanFactSource;
+    final api = widget.api;
+    if (api is BudgetPlanFactApi) {
+      if (!identical(_derivedBudgetPlanFactApi, api)) {
+        _derivedBudgetPlanFactApi = api;
+        _derivedBudgetPlanFactSource = HttpBudgetPlanFactDataSource(
+          api as BudgetPlanFactApi,
+          clientVersionProvider: () => widget.budgetClientVersion,
+        );
+      }
+      return _derivedBudgetPlanFactSource;
+    }
+    return null;
+  }
+  late final HoldingConsolidationController _holdingConsolidationController =
+      HoldingConsolidationController(clock: widget.clock);
+  final Map<String, FocusNode> _holdingRowFocusNodes = <String, FocusNode>{};
+  HoldingConsolidationDataSource? _derivedHoldingSource;
+  PersonaTransport? _derivedHoldingApi;
+
+  HoldingConsolidationDataSource? get _effectiveHoldingSource {
+    if (widget.holdingConsolidationSource != null) {
+      return widget.holdingConsolidationSource;
+    }
+    final api = widget.api;
+    if (api is HoldingConsolidatedApi) {
+      if (!identical(_derivedHoldingApi, api)) {
+        _derivedHoldingApi = api;
+        _derivedHoldingSource = HttpHoldingConsolidationDataSource(
+          api as HoldingConsolidatedApi,
+        );
+      }
+      return _derivedHoldingSource;
+    }
+    if (api is NativePersonaTransport) {
+      if (!identical(_derivedHoldingApi, api)) {
+        _derivedHoldingApi = api;
+        _derivedHoldingSource = NativeHoldingConsolidationDataSource.fromNativeTransport(api);
+      }
+      return _derivedHoldingSource;
+    }
+    return null;
+  }
+
+  FocusNode _holdingRowFocus(String lineId) => _holdingRowFocusNodes.putIfAbsent(
+    lineId,
+    () => FocusNode(debugLabel: 'holding_row_$lineId'),
+  );
+  late final CalendarDeferralController _deferralController = CalendarDeferralController(
+    orgId: widget.orgId ?? '',
+    role: active,
+    allowNewRequest: widget.allowDeferralRequest,
+  );
+  final Map<String, FocusNode> _deferralRowFocusNodes = <String, FocusNode>{};
+  CalendarDeferralTransport? _derivedDeferralTransport;
+  PersonaTransport? _derivedDeferralApi;
+
+  CalendarDeferralTransport? get _effectiveDeferralTransport {
+    if (widget.calendarDeferralTransport != null) {
+      return widget.calendarDeferralTransport;
+    }
+    final api = widget.api;
+    if (api is CalendarDeferralApi) {
+      if (!identical(_derivedDeferralApi, api)) {
+        _derivedDeferralApi = api;
+        _derivedDeferralTransport = HttpCalendarDeferralTransport(
+          api as CalendarDeferralApi,
+        );
+      }
+      return _derivedDeferralTransport;
+    }
+    return null;
+  }
+
+  FocusNode _deferralRowFocus(String obligationId) => _deferralRowFocusNodes.putIfAbsent(
+    obligationId,
+    () => FocusNode(debugLabel: 'deferral_row_$obligationId'),
+  );
+  final TextEditingController _budgetPeriodController = TextEditingController();
+  final TextEditingController _budgetPlanMinorController = TextEditingController();
+  final TextEditingController _budgetBasisController = TextEditingController();
+  final TextEditingController _budgetExecutionMinorController = TextEditingController();
+  final Map<String, FocusNode> _budgetRowFocusNodes = <String, FocusNode>{};
+
+  FocusNode _budgetRowFocus(String key) => _budgetRowFocusNodes.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'budget_row_$key'),
+  );
+  late final UkepSigningController _ukepSigningController =
+      UkepSigningController(clock: widget.clock);
+  UkepSigningDataSource? _derivedUkepSigningSource;
+  PersonaTransport? _derivedUkepSigningApi;
+  String _edoSubsection = 'sign';
+  final Map<String, FocusNode> _ukepRowFocusNodes = <String, FocusNode>{};
+
+  UkepSigningDataSource? get _effectiveUkepSigningSource {
+    if (widget.ukepSigningSource != null) return widget.ukepSigningSource;
+    final api = widget.api;
+    if (api is UkepSigningApi) {
+      if (!identical(_derivedUkepSigningApi, api)) {
+        _derivedUkepSigningApi = api;
+        _derivedUkepSigningSource = HttpUkepSigningDataSource(
+          api as UkepSigningApi,
+          clientVersionProvider: () => widget.ukepClientVersion,
+        );
+      }
+      return _derivedUkepSigningSource;
+    }
+    return null;
+  }
+
+  FocusNode _ukepRowFocus(String key) => _ukepRowFocusNodes.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'ukep_row_$key'),
+  );
+  late final EdoHistoryController _edoHistoryController =
+      EdoHistoryController(clock: widget.clock);
+  EdoHistoryDataSource? _derivedEdoHistorySource;
+  PersonaTransport? _derivedEdoHistoryApi;
+  late final TextEditingController _edoReplyReasonController =
+      TextEditingController();
+  int _edoReplySeq = 0;
+  final Map<String, FocusNode> _edoRowFocusNodes = <String, FocusNode>{};
+
+  EdoHistoryDataSource? get _effectiveEdoHistorySource {
+    if (widget.edoHistorySource != null) return widget.edoHistorySource;
+    final api = widget.api;
+    if (api is EdoHistoryApi) {
+      if (!identical(_derivedEdoHistoryApi, api)) {
+        _derivedEdoHistoryApi = api;
+        _derivedEdoHistorySource = HttpEdoHistoryDataSource(
+          api as EdoHistoryApi,
+          clientVersionProvider: () => widget.edoClientVersion,
+          clock: widget.clock,
+        );
+      }
+      return _derivedEdoHistorySource;
+    }
+    return null;
+  }
+
+  FocusNode _edoRowFocus(String key) => _edoRowFocusNodes.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'edo_row_$key'),
+  );
+
+  bool _isEdoHistorySection(String name) =>
+      name == 'edo_history' ||
+      name == 'edo_match' ||
+      (name == 'edo' &&
+          _effectiveEdoHistorySource != null &&
+          _effectiveUkepSigningSource == null);
+
+  bool _hasEdoSectionContent(String name) =>
+      (_isEdoHistorySection(name) && _effectiveEdoHistorySource != null) ||
+      (name == 'edo' &&
+          (_effectiveUkepSigningSource != null || _effectiveEdoHistorySource != null));
+
+  late final OcrReviewController _ocrReviewController =
+      OcrReviewController(allowUpload: widget.allowOcrUpload);
+  OcrReviewDataSource? _derivedOcrSource;
+  PersonaTransport? _derivedOcrApi;
+  int _ocrAttemptSeq = 0;
+  OcrUploadPick? _lastOcrUploadPick;
+
+  OcrReviewDataSource? get _effectiveOcrSource {
+    if (widget.ocrReviewSource != null) return widget.ocrReviewSource;
+    final api = widget.api;
+    if (api is NativePersonaTransport) {
+      if (!identical(_derivedOcrApi, api)) {
+        _derivedOcrApi = api;
+        _derivedOcrSource = FrbOcrReviewDataSource.fromNativeTransport(
+          api,
+          permissionsVersion: _permissionsVersion.isNotEmpty ? _permissionsVersion : 'p7',
+        );
+      }
+      return _derivedOcrSource;
+    }
+    return null;
+  }
+
+  bool _isOcrReviewSection(String name) =>
+      name == 'ocr_review' ||
+      (name == 'primary_docs' &&
+          active != 'chief_accountant' &&
+          active != 'external_auditor' &&
+          active != 'owner' &&
+          _effectiveOcrSource != null);
   String _openedFromPaletteKey = '';
   String _palettePreferredDocId = '';
+  String _restoreExpectedDocId = '';
+  bool _restoreBaseAlreadyReloaded = false;
   ExtensionCommandRecipient? _activeExtensionRecipient;
   int _extensionInvocationEpoch = 0;
   bool _extensionLoading = false;
@@ -550,10 +1118,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Map<String, String> _roleSelectedDays = <String, String>{};
   final Map<String, String> _roleOriginSignals = <String, String>{};
   final Map<String, OwnerDayDrilldownTarget?> _roleDayTargets = <String, OwnerDayDrilldownTarget?>{};
+  final Map<String, String> _rolePermissionsVersions = <String, String>{};
   final Map<String, List<OwnerNavBackEntry>> _roleBackStacks = <String, List<OwnerNavBackEntry>>{};
   final Map<String, _RoleCorrectionSlot> _roleCorrections = <String, _RoleCorrectionSlot>{};
   final Set<String> _chiefSentIds = <String>{};
   final ChiefWorkbenchSessionState _chiefSession = ChiefWorkbenchSessionState();
+  final ValueNotifier<bool> _chiefCanGoBack = ValueNotifier<bool>(false);
   PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
@@ -563,15 +1133,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final FocusNode _switchStayBtnFocus = FocusNode(debugLabel: 'switch_confirm_stay_btn');
   final GlobalKey _chiefWorkbenchKey = GlobalKey(debugLabel: 'chief_doc_workbench');
   int _contextEpoch = 0;
-  int _orgContextEpoch = 0;
   int _dayRequestEpoch = 0;
   bool _showAllowedWorkspaces = false;
   bool _switchSaving = false;
   bool _switchReconciling = false;
   bool _correctionDirty = false;
   bool _correctionSubmitting = false;
-  bool _correctionReconciling = false;
-  String _correctionResult = '';
   bool _appPaused = false;
   bool _resumeVerificationPending = false;
   bool _protectedViewLocked = false;
@@ -583,7 +1150,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String _suspendedPendingSourceRole = '';
   String _lastDraftOrgId = '';
   String _lastDraftRole = '';
+  String _correctionRole = '';
+  String _correctionAcceptedReceiptId = '';
+  String _correctionAcceptedAggId = '';
   String _correctionAttemptKey = '';
+  String _correctionResult = '';
+  bool _correctionBusy = false;
+  bool _correctionReconciling = false;
 
   int _nowUtcMs() => (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
 
@@ -721,6 +1294,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   FocusNode _ownerRowFocusNode(String id) =>
       _ownerRowFocusNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'owner_row_$id'));
 
+  bool get _hasBlockingPendingAction =>
+      _lastAction?.status == _ActionStatus.pending ||
+      _lastAction?.status == _ActionStatus.uncertain;
+
+  bool get _hasUnsavedWorkbenchDraft =>
+      active == 'chief_accountant' && _chiefSession.hasUnsavedDraft;
+
   bool get _hasUnsavedCorrectionDraft {
     final hasText =
         _correctionEntry.trim().isNotEmpty ||
@@ -754,6 +1334,51 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
     }
     return _ownerPrimaryFocus;
+  }
+
+  bool _isDayCompatibleWithPeriod(String day, String activePeriod) {
+    final d = day.trim();
+    final p = activePeriod.trim();
+    if (d.isEmpty || p.isEmpty) return true;
+    if (RegExp(r'^\d{4}-\d{2}$').hasMatch(p)) {
+      return d.startsWith('$p-');
+    }
+    return true;
+  }
+
+  bool _isDayTargetCompatible(OwnerDayDrilldownTarget target) {
+    if (!_isDayCompatibleWithPeriod(target.day, period)) return false;
+    if (_snapshotId.isNotEmpty &&
+        target.snapshotId.isNotEmpty &&
+        target.snapshotId != _snapshotId) {
+      return false;
+    }
+    if (_currency.isNotEmpty &&
+        target.currency.isNotEmpty &&
+        target.currency != _currency) {
+      return false;
+    }
+    if (_permissionsVersion.isNotEmpty &&
+        target.permissionsVersion.isNotEmpty &&
+        target.permissionsVersion != _permissionsVersion) {
+      return false;
+    }
+    return true;
+  }
+
+  OwnerNavBackEntry _sanitizeBackEntry(OwnerNavBackEntry entry) {
+    final dayOk = _isDayCompatibleWithPeriod(entry.selectedDay, period);
+    final target = entry.dayTarget;
+    final targetOk = target == null || _isDayTargetCompatible(target);
+    if (dayOk && targetOk) return entry;
+    return OwnerNavBackEntry(
+      section: entry.section,
+      filter: entry.filter,
+      originSignalId: targetOk ? entry.originSignalId : '',
+      selectedDay: dayOk ? entry.selectedDay : '',
+      selectedRowId: entry.selectedRowId,
+      dayTarget: targetOk ? target : null,
+    );
   }
 
   void focusTarget(String target) {
@@ -794,6 +1419,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     ownerSearchController.dispose();
     _paletteQueryController.dispose();
     _paletteQueryFocus.dispose();
+    _chiefCanGoBack.dispose();
     for (final node in _orgPluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -814,6 +1440,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _warehouseStockRowFocusNodes.clear();
+    for (final node in _hrOrderRowFocusNodes.values) {
+      node.dispose();
+    }
+    _hrOrderRowFocusNodes.clear();
+    _hrNewOrderFocus.dispose();
+    _hrOrderDateController.dispose();
+    _hrOrderDurationController.dispose();
     for (final node in _hrPiiRowFocusNodes.values) {
       node.dispose();
     }
@@ -823,8 +1456,73 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     _monthCloseRowFocusNodes.clear();
     _monthCloseFilterController.dispose();
+    _monthCloseAckReasonController.dispose();
+    _monthCloseDecisionReasonController.dispose();
+    _monthCloseConsentTabFocus.dispose();
+    _monthCloseDecisionTabFocus.dispose();
+    _monthCloseConsentController.dispose();
+    _monthCloseDecisionController.dispose();
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
+    _bankAttemptSearchController.dispose();
+    _bankArticleCodeController.dispose();
+    _bankArticleLabelController.dispose();
+    _bankArticleReasonController.dispose();
+    _bankDisputeTargetTxController.dispose();
+    _bankDisputeEvidenceController.dispose();
+    _bulkCriterionController.dispose();
+    _bulkAcceptIntentController.dispose();
+    _bulkQueueIntentController.dispose();
+    _batchPostingIntentController.dispose();
+    _batchPostingQueueIntentController.dispose();
+    for (final node in _bankHistoryRowFocusNodes.values) {
+      node.dispose();
+    }
+    _bankHistoryRowFocusNodes.clear();
+    for (final node in _bulkRowFocusNodes.values) {
+      node.dispose();
+    }
+    _bulkRowFocusNodes.clear();
+    for (final node in _batchRowFocusNodes.values) {
+      node.dispose();
+    }
+    _batchRowFocusNodes.clear();
+    _paymentProofController.dispose();
+    for (final node in _paymentHandoffRowFocusNodes.values) {
+      node.dispose();
+    }
+    _paymentHandoffRowFocusNodes.clear();
+    _budgetPlanFactController.dispose();
+    _holdingConsolidationController.dispose();
+    for (final node in _holdingRowFocusNodes.values) {
+      node.dispose();
+    }
+    _holdingRowFocusNodes.clear();
+    _deferralController.dispose();
+    for (final node in _deferralRowFocusNodes.values) {
+      node.dispose();
+    }
+    _deferralRowFocusNodes.clear();
+    _budgetPeriodController.dispose();
+    _budgetPlanMinorController.dispose();
+    _budgetBasisController.dispose();
+    _budgetExecutionMinorController.dispose();
+    for (final node in _budgetRowFocusNodes.values) {
+      node.dispose();
+    }
+    _budgetRowFocusNodes.clear();
+    _ukepSigningController.dispose();
+    for (final node in _ukepRowFocusNodes.values) {
+      node.dispose();
+    }
+    _ukepRowFocusNodes.clear();
+    _edoHistoryController.dispose();
+    _edoReplyReasonController.dispose();
+    for (final node in _edoRowFocusNodes.values) {
+      node.dispose();
+    }
+    _edoRowFocusNodes.clear();
+    _ocrReviewController.dispose();
     _globalSearchToggleFocus.dispose();
     _clearPaletteRowFocusNodes();
     for (final node in _signalFocusNodes.values) {
@@ -835,6 +1533,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       node.dispose();
     }
     _ownerRowFocusNodes.clear();
+    _paymentApprovalController.dispose();
     super.dispose();
   }
 
@@ -843,19 +1542,30 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   String active = '', error = '', errorSupportRef = '';
   String lastDraft = '', panel = '', _panelReturnTo = '', section = '';
   String _correctionEntry = '', _correctionDate = '', _correctionReason = '';
+  bool _openedCorrectionFromInspector = false;
   CorrectionDraftState _correctionDraftState = const CorrectionDraftState();
   String _transientNotice = '';
   String orgTitle = '', period = '', freshness = '', selectedDay = '';
   String _snapshotId = '', _asOfDay = '', _currency = '', _permissionsVersion = '';
+  Set<String> _effectiveAbilities = <String>{};
   int _horizonDays = 30;
   String _originSignalId = '', _dayError = '', _dayErrorSupportRef = '';
   OwnerDayDrilldownTarget? _activeDayTarget;
   OwnerCashDaySnapshot? _daySnapshot;
-  bool _dayLoading = false, _daySnapshotMismatch = false, _dayMissingInSnapshot = false, _dayAuthDenied = false;
+  bool _dayLoading = false,
+      _daySnapshotMismatch = false,
+      _daySnapshotMissing = false,
+      _dayMissingInSnapshot = false,
+      _dayAuthDenied = false;
   List<String> rail = [], help = [];
   List<OwnerRouteKey> ownerAllowedKeys = const <OwnerRouteKey>[OwnerRouteKey.cockpit];
   OwnerRouteKey ownerActiveKey = OwnerRouteKey.cockpit;
   String ownerFilter = '', ownerSearchQuery = '', ownerNavNotice = '', _ownerSelectedRowId = '';
+  String _pendingRefusedOwnerRoute = '';
+  String _ownerActionUnavailableLabel = '', _ownerActionUnavailableReason = '';
+  OwnerApprovalsSourceState _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+  String _ownerApprovalsError = '', _ownerApprovalsSupportRef = '';
+  int _ownerApprovalsRequestEpoch = 0;
   List<OwnerNavBackEntry> ownerBackStack = <OwnerNavBackEntry>[];
   List<PersonaJson> ownerApprovals = <PersonaJson>[];
   bool busy = true, account = false, railCollapsed = false, menuOpen = false, contextMismatch = false;
@@ -1034,15 +1744,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void _syncPaletteContext() {
     final org = widget.orgId ?? '';
     final mod = widget.moduleEpoch;
+    final dir = canonicalDirectionScope(widget.directionId);
     if (_paletteSession.activeOrgId != org ||
         _paletteSession.activeRole != active ||
         _paletteSession.activePermissionsVersion != _permissionsVersion ||
-        _paletteSession.activeModuleEpoch != mod) {
+        _paletteSession.activeModuleEpoch != mod ||
+        _paletteSession.activeDirectionScope != dir) {
       _paletteSession.switchContext(
         orgId: org,
         role: active,
         permissionsVersion: _permissionsVersion,
         moduleEpoch: mod,
+        directionScope: dir,
       );
       _paletteQueryController.clear();
       _openedFromPaletteKey = '';
@@ -1114,6 +1827,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final reqRole = active;
     final reqPerm = _permissionsVersion;
     final reqMod = widget.moduleEpoch;
+    final reqDir = canonicalDirectionScope(widget.directionId);
     setState(() {
       if (keepOpenError != null && keepOpenError.isNotEmpty) {
         _paletteSession.markOpenRejected(keepOpenError);
@@ -1131,6 +1845,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           active != reqRole ||
           _permissionsVersion != reqPerm ||
           widget.moduleEpoch != reqMod ||
+          canonicalDirectionScope(widget.directionId) != reqDir ||
           _isProtectedViewClosed) {
         return;
       }
@@ -1161,6 +1876,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           expectedOrgId: reqOrg,
           expectedRole: reqRole,
           expectedPermissionsVersion: reqPerm,
+          expectedDirectionScope: reqDir,
         );
         if (accepted && keepOpenError != null && keepOpenError.isNotEmpty) {
           _paletteSession.markOpenRejected(keepOpenError);
@@ -1174,7 +1890,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           reqEpoch != _contextEpoch ||
           (widget.orgId ?? '') != reqOrg ||
           active != reqRole ||
-          widget.moduleEpoch != reqMod) {
+          widget.moduleEpoch != reqMod ||
+          canonicalDirectionScope(widget.directionId) != reqDir) {
         return;
       }
       if (_isAuthFailure(e)) {
@@ -1280,6 +1997,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final reqOrg = widget.orgId ?? '';
     final reqRole = active;
     final reqPerm = _permissionsVersion;
+    final reqDir = canonicalDirectionScope(widget.directionId);
     try {
       final page = await widget.api.load(screenKey, '=${item.key}');
       if (!mounted ||
@@ -1287,6 +2005,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           (widget.orgId ?? '') != reqOrg ||
           active != reqRole ||
           _permissionsVersion != reqPerm ||
+          canonicalDirectionScope(widget.directionId) != reqDir ||
           _isProtectedViewClosed) {
         return;
       }
@@ -1316,6 +2035,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         lastDraft = '';
         _lastDraftOrgId = '';
         _lastDraftRole = '';
+        _restoreExpectedDocId = '';
+        _restoreBaseAlreadyReloaded = false;
         _palettePreferredDocId = item.key;
         _openedFromPaletteKey = item.key;
         pages[active] = page;
@@ -1328,7 +2049,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
       _restoreFocusNode(contentFocus);
     } catch (e) {
-      if (!mounted || reqEpoch != _contextEpoch || (widget.orgId ?? '') != reqOrg) return;
+      if (!mounted ||
+          reqEpoch != _contextEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          canonicalDirectionScope(widget.directionId) != reqDir) return;
       if (_isAuthFailure(e)) {
         _paletteSession.clearOnRevocationOrPause();
         _paletteQueryController.clear();
@@ -1384,6 +2108,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } else {
       panel = '';
       _panelReturnTo = '';
+      _openedCorrectionFromInspector = false;
+      _ownerActionUnavailableLabel = '';
+      _ownerActionUnavailableReason = '';
       final restoreTarget = _panelOriginFocus;
       _panelOriginFocus = null;
       _restoreFocusNode(restoreTarget);
@@ -1392,9 +2119,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _closeTopPanel() {
     if (panel.isEmpty) return;
+    final closingExtension = panel == 'extension';
     if (_panelReturnTo.isNotEmpty) {
       final backPanel = _panelReturnTo;
       setState(() {
+        if (closingExtension) _clearExtensionState();
         _panelReturnTo = '';
         panel = backPanel;
       });
@@ -1404,7 +2133,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
       return;
     }
-    setState(() => _setPanel(''));
+    setState(() {
+      if (closingExtension) _clearExtensionState();
+      _setPanel('');
+    });
   }
 
   void toggle(String value) {
@@ -1561,25 +2293,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _applyCorrectionSlot(slot);
   }
 
-  void _updateRoleCorrectionSlot(
-    String role,
-    _RoleCorrectionSlot Function(_RoleCorrectionSlot current) update,
-  ) {
-    if (active == role) {
-      final next = update(_snapshotCurrentCorrection());
-      _roleCorrections[role] = next;
-      _applyCorrectionSlot(next);
-    } else {
-      final current = _roleCorrections[role] ?? const _RoleCorrectionSlot();
-      _roleCorrections[role] = update(current);
-    }
-  }
-
   void _saveCurrentRoleState() {
     if (active.isEmpty) return;
     _saveCurrentRoleCorrection();
     if (period.isNotEmpty) _rolePeriods[active] = period;
-    if (active == 'owner') {
+    if (active == 'owner' && ownerAllowedKeys.isNotEmpty) {
       _roleFilters[active] = ownerFilter;
       _roleSelectedRows[active] = _ownerSelectedRowId;
       _roleSections[active] = ownerActiveKey;
@@ -1594,6 +2312,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _roleOriginSignals.remove(active);
       }
       _roleDayTargets[active] = _activeDayTarget;
+      if (_permissionsVersion.isNotEmpty) {
+        _rolePermissionsVersions[active] = _permissionsVersion;
+      } else {
+        _rolePermissionsVersions.remove(active);
+      }
       _roleBackStacks[active] = List<OwnerNavBackEntry>.from(ownerBackStack);
     }
   }
@@ -1610,16 +2333,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     lastDraft = '';
     _lastDraftOrgId = '';
     _lastDraftRole = '';
+    _restoreExpectedDocId = '';
+    _restoreBaseAlreadyReloaded = false;
     panel = '';
     _panelReturnTo = '';
     _panelOriginFocus = null;
     _menuOriginFocus = null;
     _switchConfirmOriginFocus = null;
-    _resetVisibleCorrectionFields(preserveReceipt: preserveReceipt);
-    _roleCorrections.clear();
+    _correctionEntry = '';
+    _correctionDate = '';
+    _correctionReason = '';
+    _correctionRole = '';
+    _openedCorrectionFromInspector = false;
     if (!preserveReceipt) {
-      ++_orgContextEpoch;
+      _correctionAttemptKey = '';
+      _correctionAcceptedReceiptId = '';
+      _correctionAcceptedAggId = '';
+      _correctionResult = '';
     }
+    _correctionBusy = false;
+    _correctionReconciling = false;
+    _correctionDraftState = const CorrectionDraftState();
+    _transientNotice = '';
     section = '';
     orgTitle = '';
     period = '';
@@ -1629,6 +2364,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _asOfDay = '';
     _currency = '';
     _permissionsVersion = '';
+    _effectiveAbilities = <String>{};
     _horizonDays = 30;
     _assignmentExpiresAtUtcMs = null;
     _serverClockOffsetMs = 0;
@@ -1664,12 +2400,27 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       permissionsVersion: '',
       expiresAtUtcMs: null,
     );
+    _paymentApprovalAutoLoadKey = null;
+    _paymentApprovalController.clearOnRevocation(preserveAttemptKey: preserveReceipt);
     _warehouseStockController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       directionId: widget.directionId,
       warehouseId: widget.warehouseId,
       permissionsVersion: '',
     );
+    _assetsStockController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      directionId: widget.directionId,
+      warehouseId: widget.warehouseId,
+      permissionsVersion: '',
+    );
+    _hrOrdersController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _hrOrderDateController.clear();
+    _hrOrderDurationController.text = '1000';
     _hrPiiController.clearOnContextChange(
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
@@ -1679,8 +2430,40 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       period: '',
       permissionsVersion: '',
     );
+    _monthCloseConsentController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _monthCloseDecisionController.clearOnContextChange(
+      orgId: widget.orgId ?? '',
+      period: '',
+      permissionsVersion: '',
+    );
+    _monthCloseTab = McSectionTab.readiness;
+    _monthCloseAckReasonController.clear();
+    _monthCloseDecisionReasonController.clear();
     _monthCloseFilterController.clear();
+    _holdingConsolidationController.clearOnRevocation();
+    _ocrReviewController.resetForScope(
+      orgId: widget.orgId ?? '',
+      role: '',
+      permissionsVersion: '',
+    );
+    _lastOcrUploadPick = null;
+    _deferralController.syncScope(
+      nextOrgId: widget.orgId ?? '',
+      nextRole: '',
+      nextPermissionsVersion: '',
+    );
     ownerNavNotice = '';
+    _pendingRefusedOwnerRoute = '';
+    _ownerActionUnavailableLabel = '';
+    _ownerActionUnavailableReason = '';
+    _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+    _ownerApprovalsError = '';
+    _ownerApprovalsSupportRef = '';
+    ++_ownerApprovalsRequestEpoch;
     _ownerSelectedRowId = '';
     _roleFilters.clear();
     _roleSelectedRows.clear();
@@ -1689,6 +2472,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _roleSelectedDays.clear();
     _roleOriginSignals.clear();
     _roleDayTargets.clear();
+    _rolePermissionsVersions.clear();
     _roleBackStacks.clear();
     _chiefSentIds.clear();
     _chiefSession.clear();
@@ -1715,6 +2499,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _daySnapshot = null;
     _dayLoading = false;
     _daySnapshotMismatch = false;
+    _daySnapshotMissing = false;
     _dayMissingInSnapshot = false;
     _dayAuthDenied = false;
     _dayError = '';
@@ -1753,6 +2538,18 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (_readContextString(source, const ['permissionsVersion']) ??
         _readContextString(opCtx, const ['permissionsVersion']) case final String v) {
       _permissionsVersion = v;
+    }
+    final rawAbilities = source['abilities'] ??
+        source['effectiveAbilities'] ??
+        source['abilityKeys'] ??
+        opCtx?['abilities'] ??
+        opCtx?['effectiveAbilities'] ??
+        opCtx?['abilityKeys'];
+    if (rawAbilities is List<Object?>) {
+      _effectiveAbilities = rawAbilities
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toSet();
     }
     final rawHorizon = source['horizonDays'] ?? rawForecast?['horizonDays'];
     if (rawHorizon is int && (rawHorizon == 30 || rawHorizon == 90)) {
@@ -1814,7 +2611,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _closeTopPanel();
       } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
         _returnToGlobalPalette();
-      } else if (active == 'chief_accountant' &&
+      } else if ((active == 'chief_accountant' || active == 'cfo') &&
+          section == 'close' &&
+          _monthCloseTab != McSectionTab.readiness) {
+        _returnFromMonthCloseConsent();
+      } else if ((active == 'chief_accountant' || active == 'cfo') &&
           section == 'close' &&
           _monthCloseController.drilldownStatus != McDrilldownStatus.none) {
         _closeMonthCloseDrilldown();
@@ -1881,14 +2682,57 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _chiefSession.onBackAvailabilityChanged = (value) {
+      if (mounted && _chiefCanGoBack.value != value) {
+        _chiefCanGoBack.value = value;
+      }
+    };
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleHardwareEscape);
+    _bankHistoryController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      allowHistoryEditing: widget.bankAllowHistoryEditing,
+    );
+    _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    _syncBulkDecisionContext();
+    _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
+    if (_bankHistoryController.attemptKeySearch.isNotEmpty) {
+      _bankAttemptSearchController.text = _bankHistoryController.attemptKeySearch;
+    }
     open();
   }
 
   @override
   void didUpdateWidget(AfDualPersonaShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.allowDeferralRequest != oldWidget.allowDeferralRequest) {
+      _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+    }
+    if (widget.holdingCanRead != oldWidget.holdingCanRead ||
+        !_sameHoldingDirections(
+          widget.holdingAllowedDirections,
+          oldWidget.holdingAllowedDirections,
+        ) ||
+        widget.holdingClientVersion != oldWidget.holdingClientVersion) {
+      _syncHoldingContext(notify: false);
+    }
+    if (widget.bankHistorySnapshotStore != oldWidget.bankHistorySnapshotStore) {
+      _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    }
+    if (widget.bankBulkDecisionSnapshotStore != oldWidget.bankBulkDecisionSnapshotStore) {
+      _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
+    }
+    if (widget.bankBulkDecisionCanDecide != oldWidget.bankBulkDecisionCanDecide ||
+        widget.bankBulkDecisionCanQueue != oldWidget.bankBulkDecisionCanQueue ||
+        widget.bankClientVersion != oldWidget.bankClientVersion) {
+      _syncBulkDecisionContext();
+    }
+    if (widget.bankBatchPostingCanPost != oldWidget.bankBatchPostingCanPost ||
+        widget.bankBatchPostingEnabled != oldWidget.bankBatchPostingEnabled ||
+        widget.bankClientVersion != oldWidget.bankClientVersion) {
+      _syncBatchPostingContext();
+    }
     if (widget.api != oldWidget.api ||
         widget.orgId != oldWidget.orgId ||
         widget.instanceId != oldWidget.instanceId) {
@@ -1900,7 +2744,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } else if (widget.directionId != oldWidget.directionId ||
         widget.warehouseId != oldWidget.warehouseId) {
       setState(() {
+        if (widget.directionId != oldWidget.directionId) {
+          _paletteSession.updateDirectionScope(widget.directionId);
+          _paletteQueryController.clear();
+          _openedFromPaletteKey = '';
+          _palettePreferredDocId = '';
+        }
         _warehouseStockController.clearOnContextChange(
+          orgId: widget.orgId ?? '',
+          directionId: widget.directionId,
+          warehouseId: widget.warehouseId,
+          permissionsVersion: _permissionsVersion,
+        );
+        _assetsStockController.clearOnContextChange(
           orgId: widget.orgId ?? '',
           directionId: widget.directionId,
           warehouseId: widget.warehouseId,
@@ -1909,6 +2765,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
       if (active == 'warehouse_marketplace' && section == 'stock') {
         _loadWarehouseStock();
+      } else if (active == 'chief_accountant' && section == 'assets_stock') {
+        _loadAssetsStock();
       }
     } else if (widget.moduleEpoch != oldWidget.moduleEpoch ||
         widget.extensionCommands != oldWidget.extensionCommands) {
@@ -1938,8 +2796,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (parsed.filter.isNotEmpty) ownerFilter = parsed.filter;
       return;
     }
+    if (ownerAllowedKeys.isEmpty) {
+      section = '';
+      _pendingRefusedOwnerRoute = rawRoute;
+      ownerNavNotice =
+          'Раздел «${parsed.section}» недоступен: для текущей роли нет разрешённых разделов.';
+      return;
+    }
     final resolved = resolveOwnerRoute(parsed.section);
     if (resolved != null && ownerAllowedKeys.contains(resolved.routeKey)) {
+      _pendingRefusedOwnerRoute = '';
       _goToOwnerSection(
         resolved.routeKey,
         filter: parsed.filter.isNotEmpty ? parsed.filter : resolved.filter,
@@ -1952,15 +2818,129 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         : ownerAllowedKeys.first;
     ownerActiveKey = fallback;
     section = fallback.key;
+    _pendingRefusedOwnerRoute = rawRoute;
     ownerNavNotice =
         'Раздел «${parsed.section}» недоступен для текущей роли. Показан последний разрешённый раздел.';
+  }
+
+  void _retryRefusedOwnerRoute() {
+    final pending = _pendingRefusedOwnerRoute;
+    if (pending.isEmpty) return;
+    unawaited(_reloadShellAndRetryRoute(pending));
+  }
+
+  Future<void> _reloadShellAndRetryRoute(String routeToRetry) async {
+    final hadRoute = routeToRetry;
+    final prevAllowed = ownerAllowedKeys.isNotEmpty;
+    final prevSection = ownerActiveKey;
+    final prevFilter = ownerFilter;
+    final prevSignal = _originSignalId;
+    final prevDay = selectedDay;
+    final prevRow = _ownerSelectedRowId;
+    final prevTarget = _activeDayTarget;
+    final prevBack = List<OwnerNavBackEntry>.from(ownerBackStack);
+    await open(notifyStart: false);
+    if (!mounted || active != 'owner') return;
+    setState(() {
+      if (prevAllowed && ownerAllowedKeys.contains(prevSection)) {
+        final alreadyOnTarget = ownerActiveKey != prevSection || ownerFilter != prevFilter;
+        if (alreadyOnTarget &&
+            (prevBack.isEmpty || prevBack.last.section != prevSection || prevBack.last.filter != prevFilter)) {
+          ownerBackStack = [
+            ...prevBack,
+            OwnerNavBackEntry(
+              section: prevSection,
+              filter: prevFilter,
+              originSignalId: prevSignal,
+              selectedDay: prevDay,
+              selectedRowId: prevRow,
+              dayTarget: prevTarget,
+            ),
+          ];
+        }
+      }
+      _applyOwnerRouteInput(hadRoute, recordBack: true);
+    });
+    if (ownerNavNotice.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || active != 'owner' || ownerAllowedKeys.isEmpty) return;
+        ownerHeadingFocus.requestFocus();
+      });
+    }
+  }
+
+  Future<void> _loadOwnerApprovals(int contextEpoch) async {
+    final api = widget.api;
+    final approvalsApi = api is OwnerApprovalsApi ? api as OwnerApprovalsApi : null;
+    if (approvalsApi == null) {
+      if (!mounted || contextEpoch != _contextEpoch || active != 'owner') return;
+      setState(() {
+        ownerApprovals = const <PersonaJson>[];
+        _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+        _ownerApprovalsError = '';
+        _ownerApprovalsSupportRef = '';
+      });
+      return;
+    }
+    final reqEpoch = ++_ownerApprovalsRequestEpoch;
+    final reqOrg = widget.orgId ?? '';
+    setState(() {
+      _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+      _ownerApprovalsError = '';
+      _ownerApprovalsSupportRef = '';
+    });
+    try {
+      final raw = await approvalsApi.loadApprovals();
+      if (!mounted ||
+          contextEpoch != _contextEpoch ||
+          reqEpoch != _ownerApprovalsRequestEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != 'owner') {
+        return;
+      }
+      final list = extractApprovalsPayload(raw);
+      if (list == null) {
+        setState(() {
+          ownerApprovals = const <PersonaJson>[];
+          _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+          _ownerApprovalsError = 'aifina.client.invalid_response';
+          _ownerApprovalsSupportRef = '';
+        });
+        return;
+      }
+      setState(() {
+        ownerApprovals = list;
+        _ownerApprovalsState = OwnerApprovalsSourceState.available;
+        _ownerApprovalsError = '';
+        _ownerApprovalsSupportRef = '';
+      });
+    } catch (e) {
+      if (!mounted ||
+          contextEpoch != _contextEpoch ||
+          reqEpoch != _ownerApprovalsRequestEpoch ||
+          (widget.orgId ?? '') != reqOrg ||
+          active != 'owner') {
+        return;
+      }
+      final authDenied = _isAuthFailure(e);
+      setState(() {
+        ownerApprovals = const <PersonaJson>[];
+        _ownerApprovalsState = authDenied
+            ? OwnerApprovalsSourceState.denied
+            : OwnerApprovalsSourceState.unavailable;
+        _ownerApprovalsError = _message(e);
+        _ownerApprovalsSupportRef = _safeSupportRef(e);
+      });
+    }
   }
 
   void _requestRoleSwitch(PersonaJson destination) {
     if (busy || _switchSaving || _switchReconciling || _isSwitchConfirmActive) return;
     final targetRole = destination['role'] as String?;
     if (targetRole == null || targetRole == active) return;
-    if (_hasUnsavedCorrectionDraft) {
+    if (_hasBlockingPendingAction ||
+        _hasUnsavedCorrectionDraft ||
+        _hasUnsavedWorkbenchDraft) {
       _switchConfirmOriginFocus = FocusManager.instance.primaryFocus;
       setState(() => _pendingRoleSwitch = destination);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1980,34 +2960,117 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       !busy &&
       !_switchSaving &&
       !_switchReconciling &&
-      _lastAction?.status != _ActionStatus.pending &&
-      _lastAction?.status != _ActionStatus.uncertain &&
+      !_hasBlockingPendingAction &&
       widget.orgId != null &&
       widget.orgId!.isNotEmpty &&
       _correctionEntry.trim().isNotEmpty &&
       _correctionDate.trim().isNotEmpty &&
       _correctionReason.trim().isNotEmpty;
 
-  bool _isJournalReceiptConfirmed(
+  Future<PersonaJson> _readReconciliationResult({
+    required String attemptKey,
+    required String entryId,
+  }) async {
+    final api = widget.api;
+    if (api is ActionResultApi) {
+      return (api as ActionResultApi).readActionResult(
+        attemptKey,
+        commandKey: 'ledger.red_storno',
+      );
+    }
+    return api.load('studio.journal', entryId.isNotEmpty ? entryId : attemptKey);
+  }
+
+  ({_ActionStatus status, String receiptRef, String note}) _evaluateReconciliation(
     PersonaJson response, {
     required String attemptKey,
     String expectedAggId = '',
     String expectedReceiptId = '',
   }) {
+    if (response['envelopeKind'] == 'action_result') {
+      final respOrg = response['orgId'];
+      final respRole = response['role'];
+      final respKey = response['attemptKey'];
+      final orgOk = widget.orgId == null ||
+          widget.orgId!.isEmpty ||
+          respOrg == null ||
+          respOrg == widget.orgId;
+      final roleOk = active.isEmpty || respRole == null || respRole == active;
+      final keyOk = respKey == attemptKey;
+      if (!orgOk || !roleOk || !keyOk) {
+        return (
+          status: _ActionStatus.uncertain,
+          receiptRef: expectedReceiptId.isNotEmpty ? expectedReceiptId : expectedAggId,
+          note: 'Ответ сверки не соответствует текущей компании, роли или ключу — повтор не выполнялся.',
+        );
+      }
+      final result = response['result'];
+      final effects = response['effects'];
+      final rawReceipt = response['receiptId'];
+      final safeReceipt = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      final rawObj = response['objectId'];
+      final safeObj = rawObj is String ? _safeRef(rawObj) : '';
+      if (result == 'accepted' && effects == 1 && safeReceipt.isNotEmpty) {
+        return (
+          status: _ActionStatus.committed,
+          receiptRef: safeReceipt,
+          note: safeObj.isNotEmpty ? 'Объект · $safeObj' : '',
+        );
+      }
+      if (result == 'rejected_no_effect' && effects == 0) {
+        return (
+          status: _ActionStatus.rejected,
+          receiptRef: '',
+          note: 'Операция отклонена без предметного эффекта.',
+        );
+      }
+      return (
+        status: _ActionStatus.uncertain,
+        receiptRef: expectedReceiptId.isNotEmpty ? expectedReceiptId : expectedAggId,
+        note: 'Исход операции не подтверждён (result=${result ?? 'unknown'}, effects=${effects ?? 'unknown'}) — повтор не выполнялся.',
+      );
+    }
     final respKey = response['cmdReceiptId'];
     final respIdem = response['idempotencyKey'];
     final respJournal = response['journalEntryId'];
     final respAgg = response['aggregateId'];
-    final hasRef = (respJournal is String && _safeRef(respJournal).isNotEmpty) ||
-        (respAgg is String && _safeRef(respAgg).isNotEmpty) ||
-        (respKey is String && _safeRef(respKey).isNotEmpty);
-    if (!hasRef) return false;
-    if (respKey == attemptKey || respIdem == attemptKey) return true;
-    if (expectedReceiptId.isNotEmpty && respKey == expectedReceiptId) return true;
-    if (expectedAggId.isNotEmpty && (respJournal == expectedAggId || respAgg == expectedAggId)) {
-      return true;
+    final safeJournal = respJournal is String ? _safeRef(respJournal) : '';
+    final safeAgg = respAgg is String ? _safeRef(respAgg) : '';
+    final safeKey = respKey is String ? _safeRef(respKey) : '';
+    final hasRef = safeJournal.isNotEmpty || safeAgg.isNotEmpty || safeKey.isNotEmpty;
+    final matched = hasRef &&
+        (respKey == attemptKey ||
+            respIdem == attemptKey ||
+            (expectedReceiptId.isNotEmpty && respKey == expectedReceiptId) ||
+            (expectedAggId.isNotEmpty &&
+                (respJournal == expectedAggId || respAgg == expectedAggId)));
+    if (matched) {
+      return (
+        status: _ActionStatus.committed,
+        receiptRef: safeJournal.isNotEmpty
+            ? safeJournal
+            : (safeKey.isNotEmpty ? safeKey : safeAgg),
+        note: '',
+      );
     }
-    return false;
+    return (
+      status: _ActionStatus.uncertain,
+      receiptRef: expectedReceiptId.isNotEmpty ? expectedReceiptId : expectedAggId,
+      note: 'Сверка квитанции по ключу недоступна (studio.journal возвращает только journalEntryId); повтор не выполнялся.',
+    );
+  }
+
+  void _clearCorrectionDraftFields() {
+    _correctionEntry = '';
+    _correctionDate = '';
+    _correctionReason = '';
+    _correctionRole = '';
+    _openedCorrectionFromInspector = false;
+    _correctionAttemptKey = '';
+    _correctionAcceptedReceiptId = '';
+    _correctionAcceptedAggId = '';
+    _correctionResult = '';
+    _correctionDraftState = const CorrectionDraftState();
   }
 
   Future<void> _saveAndSwitchRole() async {
@@ -2020,6 +3083,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final entryId = _correctionEntry.trim();
     final occurredOn = _correctionDate.trim();
     final reasonText = _correctionReason.trim();
+    _correctionRole = active;
     setState(() {
       _switchSaving = true;
       _lastAction = _LastActionState(
@@ -2029,6 +3093,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
       _transientNotice = '';
     });
+    String aggId = '';
+    String receiptId = '';
     try {
       final response = await widget.api.migrationOperation(
         {'write': true, 'key': 'ledger.red_storno'},
@@ -2038,10 +3104,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
       if (!mounted || epoch != _contextEpoch) return;
       final data = response['data'];
-      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
-      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      final rawAgg = response['aggregateId'] ??
+          (data is PersonaJson ? (data['aggregateId'] ?? data['stornoEntryId'] ?? data['entryId']) : null);
+      final meta = response['meta'];
+      final rawReceipt = response['cmdReceiptId'] ??
+          (meta is PersonaJson ? meta['cmdReceiptId'] : null) ??
+          (data is PersonaJson ? data['cmdReceiptId'] : null);
+      aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
       if (aggId.isEmpty && receiptId.isEmpty) {
         setState(() {
           _lastAction = _LastActionState(
@@ -2054,53 +3124,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         });
         return;
       }
-      // Mandatory re-read before switching roles (L17a #2).
-      final reread = await widget.api.load('studio.journal', entryId.isNotEmpty ? entryId : attemptKey);
-      if (!mounted || epoch != _contextEpoch) return;
-      if (!_isJournalReceiptConfirmed(
-        reread,
-        attemptKey: attemptKey,
-        expectedAggId: aggId,
-        expectedReceiptId: receiptId,
-      )) {
-        setState(() {
-          _lastAction = _LastActionState(
-            goal: 'Исправление записи (сторно)',
-            status: _ActionStatus.uncertain,
-            attemptKey: attemptKey,
-            receiptRef: receiptId.isNotEmpty ? receiptId : aggId,
-            note: 'Повторное чтение не подтвердило квитанцию — повтор и переход не выполнялись.',
-          );
-          _transientNotice = 'Проверяем результат · $attemptKey. Повторное чтение не подтверждено — переход удержан.';
-        });
-        return;
-      }
-      final verifiedRef = (reread['journalEntryId'] is String && _safeRef(reread['journalEntryId'] as String).isNotEmpty)
-          ? _safeRef(reread['journalEntryId'] as String)
-          : (receiptId.isNotEmpty ? receiptId : aggId);
-      setState(() {
-        _lastAction = _LastActionState(
-          goal: 'Исправление записи (сторно)',
-          status: _ActionStatus.committed,
-          attemptKey: attemptKey,
-          receiptRef: verifiedRef,
-        );
-        _correctionEntry = '';
-        _correctionDate = '';
-        _correctionReason = '';
-        _correctionAttemptKey = '';
-        _correctionDraftState = const CorrectionDraftState();
-        _correctionDirty = false;
-        _correctionResult = 'Сторно · $verifiedRef';
-        _pendingRoleSwitch = null;
-        _switchConfirmOriginFocus = null;
-        panel = '';
-        _panelReturnTo = '';
-        _panelOriginFocus = null;
-        _transientNotice = 'Исправление подтверждено и перечитано ($verifiedRef).';
-      });
-      _saveCurrentRoleState();
-      await select(target, true);
+      _correctionAcceptedReceiptId = receiptId;
+      _correctionAcceptedAggId = aggId;
     } catch (e) {
       if (!mounted || epoch != _contextEpoch) return;
       if (_isAuthFailure(e)) {
@@ -2109,7 +3134,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       final code = _safeCode(e);
       final ref = _safeSupportRef(e);
-      if (_isNetworkFailure(e)) {
+      if (_isUnknownOutcomeFailure(e)) {
         setState(() {
           _lastAction = _LastActionState(
             goal: 'Исправление записи (сторно)',
@@ -2124,6 +3149,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       } else {
         setState(() {
           _correctionAttemptKey = '';
+          _correctionAcceptedReceiptId = '';
+          _correctionAcceptedAggId = '';
           _lastAction = _LastActionState(
             goal: 'Исправление записи (сторно)',
             status: _ActionStatus.rejected,
@@ -2136,8 +3163,94 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               : 'Исправление отклонено. Переход отменён.';
         });
       }
-    } finally {
       if (mounted && epoch == _contextEpoch) setState(() => _switchSaving = false);
+      return;
+    }
+
+    // Write is ALREADY ACCEPTED — re-read errors MUST NEVER downgrade to rejected
+    // or clear `_correctionAttemptKey` (L17A-02).
+    final fallbackReceiptRef = receiptId.isNotEmpty ? receiptId : aggId;
+    try {
+      final reread = await _readReconciliationResult(
+        attemptKey: attemptKey,
+        entryId: entryId,
+      );
+      if (!mounted || epoch != _contextEpoch) return;
+      final verdict = _evaluateReconciliation(
+        reread,
+        attemptKey: attemptKey,
+        expectedAggId: aggId,
+        expectedReceiptId: receiptId,
+      );
+      if (verdict.status != _ActionStatus.committed) {
+        setState(() {
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            receiptRef: fallbackReceiptRef,
+            note: verdict.note.isNotEmpty
+                ? verdict.note
+                : 'Повторное чтение не подтвердило квитанцию — повтор и переход не выполнялись.',
+          );
+          _transientNotice = 'Проверяем результат · $attemptKey. Команда принята, повторное чтение не подтверждено — переход удержан.';
+        });
+        return;
+      }
+      final verifiedRef = verdict.receiptRef.isNotEmpty ? verdict.receiptRef : fallbackReceiptRef;
+      _saveCurrentRoleState();
+      setState(() {
+        _switchSaving = false;
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.committed,
+          attemptKey: attemptKey,
+          receiptRef: verifiedRef,
+        );
+        _clearCorrectionDraftFields();
+        _pendingRoleSwitch = null;
+        panel = '';
+        _panelReturnTo = '';
+        _panelOriginFocus = null;
+        _transientNotice = 'Исправление подтверждено и перечитано ($verifiedRef).';
+      });
+      await select(target, true);
+    } catch (e) {
+      if (!mounted || epoch != _contextEpoch) return;
+      if (_isAuthFailure(e)) {
+        setState(() {
+          _switchSaving = false;
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            receiptRef: fallbackReceiptRef,
+            errorCode: _safeCode(e),
+            supportRef: _safeSupportRef(e),
+            note: 'Команда принята, но повторное чтение отклонено по правам. Повтор не выполнялся.',
+          );
+        });
+        await _handleRevocation(epoch, e);
+        return;
+      }
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      setState(() {
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.uncertain,
+          attemptKey: attemptKey,
+          receiptRef: fallbackReceiptRef,
+          errorCode: code,
+          supportRef: ref,
+          note: 'Команда принята ($fallbackReceiptRef), но повторное чтение не удалось. Ключ сохранён — повтор отправки заблокирован.',
+        );
+        _transientNotice = 'Проверяем результат · $attemptKey. Команда принята, но чтение не удалось — повтор не выполнялся.';
+      });
+    } finally {
+      if (mounted && epoch == _contextEpoch && _switchSaving) {
+        setState(() => _switchSaving = false);
+      }
     }
   }
 
@@ -2156,31 +3269,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     setState(() => _switchReconciling = true);
     try {
       final entryId = _correctionEntry.trim();
-      final response = await widget.api.load('studio.journal', entryId.isNotEmpty ? entryId : current.attemptKey);
+      final response = await _readReconciliationResult(
+        attemptKey: current.attemptKey,
+        entryId: entryId,
+      );
       if (!mounted || epoch != _contextEpoch) return;
-      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
-          response['idempotencyKey'] == current.attemptKey;
-      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
-      final rawReceipt = response['cmdReceiptId'];
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
-          ? _safeRef(rawReceipt)
-          : aggId;
-      if (matchedKey && receiptRef.isNotEmpty) {
+      final verdict = _evaluateReconciliation(
+        response,
+        attemptKey: current.attemptKey,
+        expectedAggId: _correctionAcceptedAggId,
+        expectedReceiptId: _correctionAcceptedReceiptId.isNotEmpty
+            ? _correctionAcceptedReceiptId
+            : current.receiptRef,
+      );
+      if (verdict.status == _ActionStatus.committed) {
+        _saveCurrentRoleState();
+        final receiptRef = verdict.receiptRef.isNotEmpty ? verdict.receiptRef : current.receiptRef;
         setState(() {
+          _switchReconciling = false;
           _lastAction = _LastActionState(
             goal: current.goal,
             status: _ActionStatus.committed,
             attemptKey: current.attemptKey,
             receiptRef: receiptRef,
           );
-          _correctionEntry = '';
-          _correctionDate = '';
-          _correctionReason = '';
-          _correctionAttemptKey = '';
-          _correctionDraftState = const CorrectionDraftState();
-          _correctionDirty = false;
-          _correctionResult = 'Квитанция подтверждена · $receiptRef';
+          _clearCorrectionDraftFields();
           _pendingRoleSwitch = null;
           _switchConfirmOriginFocus = null;
           panel = '';
@@ -2190,24 +3303,522 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         });
         _saveCurrentRoleState();
         await select(target, true);
+      } else if (verdict.status == _ActionStatus.rejected) {
+        setState(() {
+          _correctionAttemptKey = '';
+          _correctionAcceptedReceiptId = '';
+          _correctionAcceptedAggId = '';
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.rejected,
+            attemptKey: current.attemptKey,
+            note: verdict.note,
+          );
+          _transientNotice = verdict.note.isNotEmpty
+              ? verdict.note
+              : 'Операция отклонена без эффекта.';
+        });
       } else {
         setState(() {
           _transientNotice =
-              'Проверяем результат · ${current.attemptKey}. Сверка квитанции по ключу недоступна — повтор не выполнялся.';
+              'Проверяем результат · ${current.attemptKey}. ${verdict.note}';
         });
       }
     } catch (e) {
       if (!mounted || epoch != _contextEpoch) return;
       if (_isAuthFailure(e)) {
+        setState(() => _switchReconciling = false);
         await _handleRevocation(epoch, e);
         return;
       }
+      final incompatible = e is ProblemDetails && e.status == 422;
+      final notFound = e is ProblemDetails && e.status == 404;
       setState(() {
-        _transientNotice =
-            'Проверяем результат · ${current.attemptKey}. Нет связи — повтор не выполнялся.';
+        _transientNotice = incompatible
+            ? 'Проверяем результат · ${current.attemptKey}. Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : notFound
+            ? 'Проверяем результат · ${current.attemptKey}. Запись о попытке не найдена — повтор не выполнялся.'
+            : 'Проверяем результат · ${current.attemptKey}. Нет связи — повтор не выполнялся.';
       });
     } finally {
-      if (mounted && epoch == _contextEpoch) setState(() => _switchReconciling = false);
+      if (mounted && epoch == _contextEpoch && _switchReconciling) {
+        setState(() => _switchReconciling = false);
+      }
+    }
+  }
+
+  /// Live read-only pre-check against `studio.shell` for inspector-opened corrections.
+  Future<CorrectionSourceCheck> _defaultCheckCorrectionSourceState(
+    String entryId,
+    String? expectedVersion,
+  ) async {
+    if (contextMismatch || _isProtectedViewClosed || active.isEmpty) {
+      return const CorrectionSourceCheck.forbidden(
+        reason: 'Контекст компании или полномочия не подтверждены.',
+      );
+    }
+    if (snapshotOffline) {
+      return const CorrectionSourceCheck.staleVersion(
+        reason: 'Нет актуального снимка — повторите проверку после восстановления связи.',
+      );
+    }
+    final expectedOrg = widget.orgId ?? '';
+    if (expectedOrg.isEmpty) {
+      return const CorrectionSourceCheck.forbidden(
+        reason: 'Компания не выбрана — исправление недоступно.',
+      );
+    }
+    final epoch = _contextEpoch;
+    try {
+      final resp = await widget.api.load('studio.shell');
+      if (!mounted || epoch != _contextEpoch) {
+        return const CorrectionSourceCheck.staleVersion(
+          reason: 'Контекст изменился во время проверки. Сравните заново.',
+        );
+      }
+      final respOrg = resp['orgId'];
+      if (respOrg is String && respOrg.isNotEmpty && respOrg != expectedOrg) {
+        setState(() => contextMismatch = true);
+        return const CorrectionSourceCheck.forbidden(
+          reason: 'Организация ответа не совпадает с выбранной компанией.',
+        );
+      }
+      final nextFreshness = resp['freshness'] is String ? (resp['freshness'] as String) : '';
+      if (expectedVersion != null &&
+          expectedVersion.isNotEmpty &&
+          nextFreshness.isNotEmpty &&
+          nextFreshness != expectedVersion) {
+        return CorrectionSourceCheck.staleVersion(currentVersion: nextFreshness);
+      }
+      final nextPeriod = resp['period'] is String ? (resp['period'] as String) : '';
+      if (period.isNotEmpty && nextPeriod.isNotEmpty && nextPeriod != period) {
+        return CorrectionSourceCheck.periodClosed(
+          periodLabel: period,
+          allowedFallbackPeriod: nextPeriod,
+        );
+      }
+      return CorrectionSourceCheck.ok(
+        currentVersion: nextFreshness.isNotEmpty ? nextFreshness : expectedVersion,
+      );
+    } catch (e) {
+      if (_isAuthFailure(e)) {
+        return CorrectionSourceCheck.forbidden(
+          requestId: _safeSupportRef(e),
+          reason: 'Полномочия на исправление отозваны.',
+        );
+      }
+      final code = _safeCode(e).toLowerCase();
+      if (code.contains('period')) {
+        return CorrectionSourceCheck.periodClosed(
+          periodLabel: period,
+          allowedFallbackPeriod: widget.correctionSource?.allowedFallbackPeriod ?? '',
+          requestId: _safeSupportRef(e),
+        );
+      }
+      if (e is ProblemDetails && (e.status == 409 || code.contains('stale') || code.contains('version'))) {
+        return CorrectionSourceCheck.staleVersion(
+          requestId: _safeSupportRef(e),
+          reason: 'Версия исходной группы изменилась. Сравните заново.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  /// Fail-closed async source reload invoked by "Сравнить заново".
+  Future<bool> _refreshCorrectionSourceAsync() async {
+    final expectedOrg = widget.orgId ?? '';
+    if (expectedOrg.isEmpty || _isProtectedViewClosed) return false;
+    final epoch = _contextEpoch;
+    try {
+      final resp = await widget.api.load('studio.shell');
+      if (!mounted || epoch != _contextEpoch || (widget.orgId ?? '') != expectedOrg) {
+        return false;
+      }
+      final respOrg = resp['orgId'];
+      if (respOrg is String && respOrg.isNotEmpty && respOrg != expectedOrg) {
+        setState(() => contextMismatch = true);
+        return false;
+      }
+      final nextFreshness = resp['freshness'] is String ? (resp['freshness'] as String) : '';
+      final nextPeriod = resp['period'] is String ? (resp['period'] as String) : '';
+      setState(() {
+        if (nextFreshness.isNotEmpty) freshness = nextFreshness;
+        if (nextPeriod.isNotEmpty) period = nextPeriod;
+        snapshotOffline = false;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _handleCorrectionEscalate(String reason) {
+    final label = switch (reason) {
+      'authority_revoked' => 'Передано решение: отзыв полномочий',
+      'period_closed' => 'Передано решение: закрытый период',
+      'version_conflict' => 'Передано решение: конфликт версий',
+      _ => 'Передано решение по исправлению',
+    };
+    setState(() {
+      _lastAction = _LastActionState(
+        goal: 'Эскалация исправления',
+        status: _ActionStatus.rejected,
+        attemptKey: _correctionEntry.isNotEmpty ? _correctionEntry : 'correction',
+        note: label,
+      );
+      _transientNotice = label;
+    });
+    _closeTopPanel();
+  }
+
+  /// Shell-owned submission of `ledger.red_storno` so unmounting `CorrectionPanel`
+  /// while a write is in flight never drops the response or permits a duplicate POST.
+  Future<void> _submitCorrectionFromPanel({
+    required String entry,
+    required String date,
+    required String reason,
+    required String attemptKey,
+    CorrectionReversalMode? mode,
+    List<PersonaJson>? partial,
+  }) async {
+    final activeStatus = _lastAction?.status;
+    if (_correctionBusy ||
+        _correctionReconciling ||
+        activeStatus == _ActionStatus.pending ||
+        activeStatus == _ActionStatus.uncertain) {
+      return;
+    }
+    if (mode == CorrectionReversalMode.partial && (partial == null || partial.isEmpty)) {
+      setState(() {
+        _correctionEntry = entry;
+        _correctionDate = date;
+        _correctionReason = reason;
+        _correctionRole = active;
+        _correctionDraftState = CorrectionDraftState(
+          entry: entry,
+          date: date,
+          reason: reason,
+          mode: mode,
+          proposedAmountText: _correctionDraftState.proposedAmountText,
+          review: false,
+          restriction: CorrectionRestrictionKind.validation,
+          errorMessage:
+              'Для частичного исправления требуется подготовленный состав строк (partial[]). '
+              'Отправка полного сторно заблокирована — передайте расчёт или выберите «Полное сторно».',
+          fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+        );
+      });
+      return;
+    }
+    final org = widget.orgId;
+    if (org == null || org.isEmpty) {
+      setState(() => _correctionResult = 'Компания не выбрана — исправление недоступно.');
+      return;
+    }
+    final epoch = _contextEpoch;
+    final reqRole = active;
+    final reqOrg = org;
+    _correctionEntry = entry;
+    _correctionDate = date;
+    _correctionReason = reason;
+    _correctionRole = reqRole;
+    _correctionAttemptKey = attemptKey;
+    setState(() {
+      _correctionBusy = true;
+      _correctionResult = 'Проверяем результат · $attemptKey';
+      _correctionDraftState = CorrectionDraftState(
+        entry: entry,
+        date: date,
+        reason: reason,
+        mode: mode ?? _correctionDraftState.mode,
+        proposedAmountText: _correctionDraftState.proposedAmountText,
+        review: _correctionDraftState.review,
+        restriction: CorrectionRestrictionKind.none,
+        errorMessage: '',
+        supportRef: '',
+        fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+        staleVersion: null,
+      );
+      _lastAction = _LastActionState(
+        goal: 'Исправление записи (сторно)',
+        status: _ActionStatus.pending,
+        attemptKey: attemptKey,
+      );
+    });
+    try {
+      // Strictly match ReverseCommand (deny_unknown_fields on backend).
+      final PersonaJson payload = <String, Object?>{
+        'entryId': entry,
+        'occurredOn': date,
+        'reason': reason,
+        if (mode == CorrectionReversalMode.partial && partial != null && partial.isNotEmpty)
+          ...<String, Object?>{
+            'mode': 'red_negative',
+            'partial': partial,
+          },
+      };
+      final response = await widget.api.migrationOperation(
+        {'write': true, 'key': 'ledger.red_storno'},
+        payload,
+        org,
+        attemptKey,
+      );
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final data = response['data'];
+      final rawAgg = response['aggregateId'] ??
+          (data is PersonaJson ? (data['aggregateId'] ?? data['stornoEntryId'] ?? data['entryId']) : null);
+      final meta = response['meta'];
+      final rawReceipt = response['cmdReceiptId'] ??
+          (meta is PersonaJson ? meta['cmdReceiptId'] : null) ??
+          (data is PersonaJson ? data['cmdReceiptId'] : null);
+      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
+      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
+      if (aggId.isEmpty && receiptId.isEmpty) {
+        setState(() {
+          _correctionAttemptKey = attemptKey;
+          _correctionResult = 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.';
+          _correctionDraftState = CorrectionDraftState(
+            entry: _correctionEntry,
+            date: _correctionDate,
+            reason: _correctionReason,
+            mode: _correctionDraftState.mode,
+            proposedAmountText: _correctionDraftState.proposedAmountText,
+            review: _correctionDraftState.review,
+            restriction: CorrectionRestrictionKind.uncertain,
+            errorMessage: 'Неполная квитанция. Сверьте результат без повтора.',
+            fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+          );
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            note: 'Неполная квитанция. Сверьте результат без повтора.',
+          );
+          _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+        });
+        return;
+      }
+      final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
+      setState(() {
+        _correctionEntry = '';
+        _correctionDate = '';
+        _correctionReason = '';
+        _correctionAttemptKey = '';
+        _correctionDraftState = const CorrectionDraftState();
+        _correctionResult = aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef';
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.committed,
+          attemptKey: attemptKey,
+          receiptRef: receiptRef,
+        );
+        _transientNotice = 'Исправление подтверждено ($receiptRef).';
+      });
+    } catch (e) {
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      if (_isUnknownOutcomeFailure(e)) {
+        final malformed = e is FormatException || (e is ProblemDetails && e.code == 'aifina.client.invalid_response');
+        final note = malformed
+            ? 'Ответ повреждён — операция могла сохраниться. Сверьте квитанцию без повтора.'
+            : 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.';
+        setState(() {
+          _correctionAttemptKey = attemptKey;
+          _correctionResult =
+              'Проверяем результат · $attemptKey${code.isNotEmpty ? ' · $code' : ''}$refSuffix. '
+              'Повторная отправка не выполнялась.';
+          _correctionDraftState = CorrectionDraftState(
+            entry: _correctionEntry,
+            date: _correctionDate,
+            reason: _correctionReason,
+            mode: _correctionDraftState.mode,
+            proposedAmountText: _correctionDraftState.proposedAmountText,
+            review: _correctionDraftState.review,
+            restriction: CorrectionRestrictionKind.uncertain,
+            errorMessage: note,
+            supportRef: ref,
+            fallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
+          );
+          _lastAction = _LastActionState(
+            goal: 'Исправление записи (сторно)',
+            status: _ActionStatus.uncertain,
+            attemptKey: attemptKey,
+            errorCode: code,
+            supportRef: ref,
+            note: note,
+          );
+          _transientNotice = malformed
+              ? 'Повреждённый ответ сервера. Статус операции проверяется.'
+              : 'Связь оборвана при отправке. Статус операции проверяется.';
+        });
+        return;
+      }
+      final status = e is ProblemDetails ? e.status : 0;
+      final lowerCode = code.toLowerCase();
+      CorrectionRestrictionKind nextKind = CorrectionRestrictionKind.validation;
+      String nextMsg = '';
+      String? fallback;
+      if (_isAuthFailure(e)) {
+        nextKind = CorrectionRestrictionKind.forbidden;
+        nextMsg = 'Полномочия на исправление отозваны. Передайте решение руководителю.';
+      } else if (lowerCode.contains('period')) {
+        nextKind = CorrectionRestrictionKind.periodClosed;
+        fallback = widget.correctionSource?.allowedFallbackPeriod ?? '';
+        final label = widget.correctionSource?.periodLabel ?? '';
+        nextMsg = label.isNotEmpty
+            ? 'Период $label закрыт для исправления.'
+            : 'Период закрыт для исправления.';
+      } else if (status == 409 ||
+          lowerCode.contains('stale') ||
+          lowerCode.contains('version') ||
+          lowerCode.contains('conflict')) {
+        nextKind = CorrectionRestrictionKind.staleVersion;
+        nextMsg = 'Обнаружена более новая версия или конкурирующее сторно. Сравните заново.';
+      }
+      setState(() {
+        _correctionAttemptKey = '';
+        _correctionResult = code.isNotEmpty
+            ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
+            : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix';
+        _correctionDraftState = CorrectionDraftState(
+          entry: _correctionEntry,
+          date: _correctionDate,
+          reason: _correctionReason,
+          mode: _correctionDraftState.mode,
+          proposedAmountText: _correctionDraftState.proposedAmountText,
+          review: false,
+          restriction: nextKind,
+          errorMessage: nextMsg,
+          supportRef: ref,
+          fallbackPeriodHint: fallback ?? _correctionDraftState.fallbackPeriodHint,
+        );
+        _lastAction = _LastActionState(
+          goal: 'Исправление записи (сторно)',
+          status: _ActionStatus.rejected,
+          attemptKey: attemptKey,
+          errorCode: code,
+          supportRef: ref,
+        );
+        _transientNotice = code.isNotEmpty
+            ? 'Исправление отклонено · $code.'
+            : 'Исправление отклонено.';
+      });
+    } finally {
+      if (mounted && epoch == _contextEpoch) {
+        setState(() => _correctionBusy = false);
+      }
+    }
+  }
+
+  /// Shell-owned read-only reconciliation for an uncertain `ledger.red_storno` attempt.
+  Future<void> _reconcileCorrectionFromPanel() async {
+    final current = _lastAction;
+    if (_correctionReconciling ||
+        _correctionBusy ||
+        current == null ||
+        current.status != _ActionStatus.uncertain) {
+      return;
+    }
+    final epoch = _contextEpoch;
+    final reqRole = active;
+    final reqOrg = widget.orgId ?? '';
+    final lookupTerm = _correctionEntry.trim().isNotEmpty ? _correctionEntry.trim() : current.attemptKey;
+    setState(() => _correctionReconciling = true);
+    try {
+      final response = await _readReconciliationResult(
+        attemptKey: current.attemptKey,
+        entryId: lookupTerm,
+      );
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final verdict = _evaluateReconciliation(
+        response,
+        attemptKey: current.attemptKey,
+        expectedAggId: _correctionAcceptedAggId,
+        expectedReceiptId: _correctionAcceptedReceiptId.isNotEmpty
+            ? _correctionAcceptedReceiptId
+            : current.receiptRef,
+      );
+      if (verdict.status == _ActionStatus.committed) {
+        final receiptRef = verdict.receiptRef.isNotEmpty ? verdict.receiptRef : current.receiptRef;
+        setState(() {
+          _clearCorrectionDraftFields();
+          _correctionResult = 'Квитанция подтверждена · $receiptRef';
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.committed,
+            attemptKey: current.attemptKey,
+            receiptRef: receiptRef,
+          );
+          _transientNotice = 'Исправление подтверждено ($receiptRef).';
+        });
+      } else if (verdict.status == _ActionStatus.rejected) {
+        setState(() {
+          _correctionAttemptKey = '';
+          _correctionAcceptedReceiptId = '';
+          _correctionAcceptedAggId = '';
+          _correctionResult = verdict.note;
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.rejected,
+            attemptKey: current.attemptKey,
+            note: verdict.note,
+          );
+          _transientNotice = verdict.note;
+        });
+      } else {
+        setState(() {
+          _correctionResult =
+              'Проверяем результат · ${current.attemptKey}. ${verdict.note}';
+          _lastAction = _LastActionState(
+            goal: current.goal,
+            status: _ActionStatus.uncertain,
+            attemptKey: current.attemptKey,
+            receiptRef: verdict.receiptRef,
+            errorCode: current.errorCode,
+            supportRef: current.supportRef,
+            note: verdict.note,
+          );
+        });
+      }
+    } catch (e) {
+      if (!mounted || epoch != _contextEpoch || active != reqRole || (widget.orgId ?? '') != reqOrg) {
+        return;
+      }
+      final code = _safeCode(e);
+      final ref = _safeSupportRef(e);
+      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      final incompatible = e is ProblemDetails && e.status == 422;
+      setState(() {
+        _correctionResult = incompatible
+            ? 'Проверяем результат · ${current.attemptKey}${code.isNotEmpty ? ' · $code' : ''}$refSuffix. '
+                'Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : code.isNotEmpty
+            ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
+            : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.';
+        _lastAction = _LastActionState(
+          goal: current.goal,
+          status: _ActionStatus.uncertain,
+          attemptKey: current.attemptKey,
+          errorCode: code.isNotEmpty ? code : current.errorCode,
+          supportRef: ref.isNotEmpty ? ref : current.supportRef,
+          note: incompatible
+              ? 'Контракт чтения studio.journal не поддерживает сверку по ключу команды (ожидается API квитанций поставщика); повтор не выполнялся.'
+              : 'Сверка не завершена; повтор не выполнялся.',
+        );
+      });
+    } finally {
+      if (mounted && epoch == _contextEpoch) {
+        setState(() => _correctionReconciling = false);
+      }
     }
   }
 
@@ -2223,20 +3834,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       return;
     }
-    final hasPendingAction =
-        _lastAction?.status == _ActionStatus.pending ||
-        _lastAction?.status == _ActionStatus.uncertain;
-    if (hasPendingAction) return;
+    if (_hasBlockingPendingAction) return;
+    _saveCurrentRoleState();
     setState(() {
       _pendingRoleSwitch = null;
       _switchConfirmOriginFocus = null;
-      _correctionEntry = '';
-      _correctionDate = '';
-      _correctionReason = '';
-      _correctionAttemptKey = '';
-      _correctionDraftState = const CorrectionDraftState();
-      _correctionDirty = false;
-      _correctionResult = '';
+      _clearCorrectionDraftFields();
+      if (_hasUnsavedWorkbenchDraft) {
+        _chiefSession.clearUnsavedDraft();
+      }
       panel = '';
       _panelReturnTo = '';
       _panelOriginFocus = null;
@@ -2245,296 +3851,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     unawaited(select(target, true));
   }
 
-  Future<void> _submitCorrectionFromPanel({
-    required String entryId,
-    required String occurredOn,
-    required String reasonText,
-    required String attemptKey,
-    required String goal,
-    required String fallbackPeriod,
-    required String periodLabel,
-  }) async {
-    if (_isSwitchConfirmActive ||
-        _correctionSubmitting ||
-        _correctionReconciling ||
-        _lastAction?.status == _ActionStatus.pending ||
-        _lastAction?.status == _ActionStatus.uncertain) {
-      return;
-    }
-    final org = widget.orgId;
-    if (org == null || org.isEmpty) {
-      setState(() => _correctionResult = 'Компания не выбрана — исправление недоступно.');
-      return;
-    }
-    final originRole = active;
-    final orgEpoch = _orgContextEpoch;
-    setState(() {
-      _correctionEntry = entryId;
-      _correctionDate = occurredOn;
-      _correctionReason = reasonText;
-      _correctionAttemptKey = attemptKey;
-      _correctionDirty = false;
-      _correctionSubmitting = true;
-      _correctionResult = 'Проверяем результат · $attemptKey';
-      _lastAction = _LastActionState(
-        goal: goal,
-        status: _ActionStatus.pending,
-        attemptKey: attemptKey,
-      );
-      _roleCorrections[originRole] = _snapshotCurrentCorrection();
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || panel != 'correction') return;
-      final pf = FocusManager.instance.primaryFocus;
-      if (pf == null || pf == FocusManager.instance.rootScope) {
-        panelScopeFocus.requestFocus();
-      }
-    });
-    try {
-      // Strictly match ReverseCommand (deny_unknown_fields on backend).
-      final response = await widget.api.migrationOperation(
-        {'write': true, 'key': 'ledger.red_storno'},
-        {'entryId': entryId, 'occurredOn': occurredOn, 'reason': reasonText},
-        org,
-        attemptKey,
-      );
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final data = response['data'];
-      final rawAgg = response['aggregateId'] ?? (data is PersonaJson ? data['aggregateId'] : null);
-      final rawReceipt = response['cmdReceiptId'] ?? (data is PersonaJson ? data['cmdReceiptId'] : null);
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptId = rawReceipt is String ? _safeRef(rawReceipt) : '';
-      if (aggId.isEmpty && receiptId.isEmpty) {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              submitting: false,
-              attemptKey: attemptKey,
-              result: 'Проверяем результат · $attemptKey. Неполная квитанция — повтор не выполнялся.',
-              transientNotice: 'Неполная квитанция при отправке. Статус операции проверяется.',
-              draftState: s.draftState.copyWith(
-                restriction: CorrectionRestrictionKind.uncertain,
-                errorMessage: 'Неполная квитанция. Сверьте результат без повтора.',
-              ),
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.uncertain,
-                attemptKey: attemptKey,
-                note: 'Неполная квитанция. Сверьте результат без повтора.',
-              ),
-            ),
-          );
-        });
-        return;
-      }
-      final receiptRef = receiptId.isNotEmpty ? receiptId : aggId;
-      setState(() {
-        _updateRoleCorrectionSlot(
-          originRole,
-          (s) => s.copyWith(
-            submitting: false,
-            entry: '',
-            date: '',
-            reason: '',
-            attemptKey: '',
-            dirty: false,
-            draftState: const CorrectionDraftState(),
-            result: aggId.isNotEmpty ? 'Сторно · $aggId' : 'Сторно · $receiptRef',
-            transientNotice: 'Исправление подтверждено ($receiptRef).',
-            lastAction: _LastActionState(
-              goal: goal,
-              status: _ActionStatus.committed,
-              attemptKey: attemptKey,
-              receiptRef: receiptRef,
-            ),
-          ),
-        );
-      });
-    } catch (e) {
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final code = _safeCode(e);
-      final ref = _safeSupportRef(e);
-      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-      if (_isNetworkFailure(e)) {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              submitting: false,
-              attemptKey: attemptKey,
-              result:
-                  'Проверяем результат · $attemptKey$refSuffix. '
-                  'Ответ оборван — повторная отправка не выполнялась.',
-              transientNotice: 'Связь оборвана при отправке. Статус операции проверяется.',
-              draftState: s.draftState.copyWith(
-                restriction: CorrectionRestrictionKind.uncertain,
-                errorMessage: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
-                supportRef: ref,
-              ),
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.uncertain,
-                attemptKey: attemptKey,
-                errorCode: code,
-                supportRef: ref,
-                note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
-              ),
-            ),
-          );
-        });
-        return;
-      }
-      final status = e is ProblemDetails ? e.status : 0;
-      final lowerCode = code.toLowerCase();
-      CorrectionRestrictionKind nextKind = CorrectionRestrictionKind.validation;
-      String nextMsg = '';
-      String? fallback;
-      if (_isAuthFailure(e)) {
-        nextKind = CorrectionRestrictionKind.forbidden;
-        nextMsg = 'Полномочия на исправление отозваны. Передайте решение руководителю.';
-      } else if (lowerCode.contains('period')) {
-        nextKind = CorrectionRestrictionKind.periodClosed;
-        fallback = fallbackPeriod;
-        nextMsg = periodLabel.isNotEmpty
-            ? 'Период $periodLabel закрыт для исправления.'
-            : 'Период закрыт для исправления.';
-      } else if (status == 409 ||
-          lowerCode.contains('stale') ||
-          lowerCode.contains('version') ||
-          lowerCode.contains('conflict')) {
-        nextKind = CorrectionRestrictionKind.staleVersion;
-        nextMsg = 'Обнаружена более новая версия или конкурирующее сторно. Сравните заново.';
-      }
-      setState(() {
-        _updateRoleCorrectionSlot(
-          originRole,
-          (s) => s.copyWith(
-            submitting: false,
-            attemptKey: '',
-            draftState: s.draftState.copyWith(
-              review: false,
-              restriction: nextMsg.isNotEmpty ? nextKind : s.draftState.restriction,
-              errorMessage: nextMsg.isNotEmpty ? nextMsg : s.draftState.errorMessage,
-              supportRef: ref,
-              fallbackPeriodHint: fallback ?? s.draftState.fallbackPeriodHint,
-            ),
-            result: code.isNotEmpty
-                ? 'Отклонено · $code$refSuffix. Проверьте права или период.'
-                : 'Проверьте период или обратитесь к главному бухгалтеру$refSuffix',
-            transientNotice: code.isNotEmpty
-                ? 'Исправление отклонено · $code.'
-                : 'Исправление отклонено.',
-            lastAction: _LastActionState(
-              goal: goal,
-              status: _ActionStatus.rejected,
-              attemptKey: attemptKey,
-              errorCode: code,
-              supportRef: ref,
-            ),
-          ),
-        );
-      });
-    }
-  }
-
-  Future<void> _reconcileCorrectionFromPanel({
-    required String entryId,
-    required String goal,
-  }) async {
-    final current = _lastAction;
-    if (_correctionReconciling ||
-        _correctionSubmitting ||
-        current == null ||
-        (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
-      return;
-    }
-    final originRole = active;
-    final orgEpoch = _orgContextEpoch;
-    setState(() {
-      _correctionReconciling = true;
-      _roleCorrections[originRole] = _snapshotCurrentCorrection();
-    });
-    try {
-      final response = await widget.api.load(
-        'studio.journal',
-        entryId.isNotEmpty ? entryId : current.attemptKey,
-      );
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final matchedKey = response['cmdReceiptId'] == current.attemptKey ||
-          response['idempotencyKey'] == current.attemptKey;
-      final rawAgg = response['aggregateId'] ?? response['journalEntryId'];
-      final rawReceipt = response['cmdReceiptId'];
-      final aggId = rawAgg is String ? _safeRef(rawAgg) : '';
-      final receiptRef = rawReceipt is String && _safeRef(rawReceipt).isNotEmpty
-          ? _safeRef(rawReceipt)
-          : aggId;
-      if (matchedKey && receiptRef.isNotEmpty) {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              reconciling: false,
-              attemptKey: '',
-              dirty: false,
-              draftState: const CorrectionDraftState(),
-              result: 'Квитанция подтверждена · $receiptRef',
-              transientNotice: 'Исправление подтверждено ($receiptRef).',
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.committed,
-                attemptKey: current.attemptKey,
-                receiptRef: receiptRef,
-              ),
-            ),
-          );
-        });
-      } else {
-        setState(() {
-          _updateRoleCorrectionSlot(
-            originRole,
-            (s) => s.copyWith(
-              reconciling: false,
-              result:
-                  'Проверяем результат · ${current.attemptKey}. '
-                  'Связь восстановлена, но сверка квитанции по ключу недоступна — повтор не выполнялся.',
-              lastAction: _LastActionState(
-                goal: goal,
-                status: _ActionStatus.uncertain,
-                attemptKey: current.attemptKey,
-                supportRef: current.supportRef,
-                note: 'Связь восстановлена, автоматическая сверка квитанции недоступна; повтор не выполнялся.',
-              ),
-            ),
-          );
-        });
-      }
-    } catch (e) {
-      if (!mounted || orgEpoch != _orgContextEpoch) return;
-      final code = _safeCode(e);
-      final ref = _safeSupportRef(e);
-      final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-      setState(() {
-        _updateRoleCorrectionSlot(
-          originRole,
-          (s) => s.copyWith(
-            reconciling: false,
-            result: code.isNotEmpty
-                ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
-                : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.',
-            lastAction: _LastActionState(
-              goal: goal,
-              status: _ActionStatus.uncertain,
-              attemptKey: current.attemptKey,
-              errorCode: code.isNotEmpty ? code : current.errorCode,
-              supportRef: ref.isNotEmpty ? ref : current.supportRef,
-              note: 'Сверка не завершена; повтор не выполнялся.',
-            ),
-          ),
-        );
-      });
-    }
-  }
 
   void _goToOwnerSection(
     OwnerRouteKey nextKey, {
@@ -2542,7 +3858,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     bool recordBack = true,
     bool closeMenu = false,
   }) {
-    if (!ownerAllowedKeys.contains(nextKey)) {
+    if (ownerAllowedKeys.isEmpty || !ownerAllowedKeys.contains(nextKey)) {
       ownerNavNotice = 'Раздел «${_sectionLabel(nextKey.key)}» недоступен для текущей роли.';
       return;
     }
@@ -2579,6 +3895,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     section = nextKey.key;
     ownerNavNotice = '';
+    _pendingRefusedOwnerRoute = '';
     chat?.epoch++;
     if (closeMenu) menuOpen = false;
   }
@@ -2588,6 +3905,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final prev = ownerBackStack.last;
     final returnSignal = prev.originSignalId.isNotEmpty ? prev.originSignalId : _originSignalId;
     final returnRowId = prev.selectedRowId;
+    OwnerDayDrilldownTarget? targetToReload;
     setState(() {
       ++_dayRequestEpoch;
       ownerBackStack = ownerBackStack.sublist(0, ownerBackStack.length - 1);
@@ -2606,19 +3924,31 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
       section = prev.section.key;
       if (prev.selectedDay.isNotEmpty) selectedDay = prev.selectedDay;
-      _activeDayTarget = prev.dayTarget;
-      if (prev.section == OwnerRouteKey.cockpit) {
-        _dayLoading = false;
-        _dayError = '';
-        _dayErrorSupportRef = '';
-        _daySnapshotMismatch = false;
-        _dayMissingInSnapshot = false;
-        _dayAuthDenied = false;
-        _daySnapshot = null;
+      _dayLoading = false;
+      _dayError = '';
+      _dayErrorSupportRef = '';
+      _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
+      _dayMissingInSnapshot = false;
+      _dayAuthDenied = false;
+      _daySnapshot = null;
+      if (prev.section == OwnerRouteKey.cash && ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
+        final restored = prev.dayTarget;
+        if (restored != null && _isDayTargetCompatible(restored)) {
+          _activeDayTarget = restored;
+          targetToReload = restored;
+        } else {
+          _activeDayTarget = null;
+        }
+      } else {
+        _activeDayTarget = prev.dayTarget;
       }
       ownerNavNotice = '';
       chat?.epoch++;
     });
+    if (targetToReload != null) {
+      unawaited(_loadDaySnapshot(targetToReload!));
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (returnRowId.isNotEmpty) {
@@ -2667,6 +3997,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     )['forecast_minimum'];
     if (targets == null || targets.isEmpty) return null;
     for (final target in targets) {
+      if (target.kind == 'first_gap') return target;
+    }
+    for (final target in targets) {
       if (target.kind == 'minimum') return target;
     }
     return targets.first;
@@ -2675,6 +4008,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void _openOwnerDay(OwnerDayDrilldownTarget target, {bool openInspector = false}) {
     if (!ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
       setState(() {
+        _clearDayDrilldown(clearOrigin: true);
         ownerNavNotice = 'Раздел «Деньги» недоступен для текущей роли.';
       });
       return;
@@ -2715,6 +4049,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
     });
@@ -2735,6 +4070,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (forecastApi == null && embeddedForecast == null) {
       return;
     }
+    if (target.snapshotId.isEmpty) {
+      if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
+      setState(() {
+        _dayLoading = false;
+        _daySnapshot = null;
+        _daySnapshotMismatch = true;
+        _daySnapshotMissing = false;
+        _dayMissingInSnapshot = false;
+        _dayAuthDenied = false;
+        _dayError = 'Отсутствует проверяемая версия снимка. Раскрытие остановлено до полного обновления.';
+        _dayErrorSupportRef = '';
+      });
+      return;
+    }
     final queryAsOf = target.asOfDay.isNotEmpty ? target.asOfDay : _asOfDay;
     final queryCurrency = target.currency.isNotEmpty ? target.currency : _currency;
     if (forecastApi != null && (queryAsOf.isEmpty || queryCurrency.isEmpty)) {
@@ -2742,6 +4091,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() {
         _dayLoading = false;
         _daySnapshot = null;
+        _daySnapshotMismatch = false;
+        _daySnapshotMissing = false;
+        _dayMissingInSnapshot = false;
+        _dayAuthDenied = false;
         _dayError = 'Недостаточно параметров снимка (дата расчёта или валюта) для чтения платежей.';
       });
       return;
@@ -2752,6 +4105,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
     });
@@ -2761,7 +4115,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               asOfDay: queryAsOf,
               currency: queryCurrency,
               horizonDays: target.horizonDays,
-              expectedSnapshotId: target.snapshotId.isNotEmpty ? target.snapshotId : null,
+              expectedSnapshotId: target.snapshotId,
             )
           : embeddedForecast!;
       if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
@@ -2780,6 +4134,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         setState(() {
           _daySnapshot = null;
           _daySnapshotMismatch = true;
+          _daySnapshotMissing = false;
           _dayError = mismatch;
         });
         return;
@@ -2787,6 +4142,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (snap.findDay(target.day) == null) {
         setState(() {
           _daySnapshot = null;
+          _daySnapshotMissing = false;
           _dayMissingInSnapshot = true;
           _dayError =
               'Выбранная дата ${formatDayShortRu(target.day)} (${target.day}) отсутствует в снимке ${snap.id}. '
@@ -2797,6 +4153,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       setState(() {
         _daySnapshot = snap;
         _daySnapshotMismatch = false;
+        _daySnapshotMissing = false;
         _dayMissingInSnapshot = false;
         _dayAuthDenied = false;
         _dayError = '';
@@ -2805,10 +4162,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } catch (e) {
       if (!mounted || contextEpoch != _contextEpoch || reqEpoch != _dayRequestEpoch) return;
       final authDenied = _isAuthFailure(e);
+      final snapshotMissing = !authDenied &&
+          e is ProblemDetails &&
+          (e.status == 404 || e.code == 'aifina.treasury.forecast_missing');
       setState(() {
         _daySnapshot = null;
         _dayAuthDenied = authDenied;
-        _dayError = e is FormatException ? e.message : _message(e);
+        _daySnapshotMissing = snapshotMissing;
+        _daySnapshotMismatch = false;
+        _dayMissingInSnapshot = false;
+        _dayError = snapshotMissing
+            ? 'Снимок ${target.snapshotId} недоступен (${_message(e)}). '
+                'Раскрытие остановлено до полного обновления.'
+            : (e is FormatException ? e.message : _message(e));
         _dayErrorSupportRef = _safeSupportRef(e);
       });
     } finally {
@@ -2854,6 +4220,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _dayError = '';
       _dayErrorSupportRef = '';
       _daySnapshotMismatch = false;
+      _daySnapshotMissing = false;
       _dayMissingInSnapshot = false;
       _dayAuthDenied = false;
       _daySnapshot = null;
@@ -2880,7 +4247,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       unawaited(_loadDaySnapshot(target));
       return;
     }
-    if (selectedDay.isNotEmpty && _asOfDay.isNotEmpty && _currency.isNotEmpty) {
+    if (selectedDay.isNotEmpty &&
+        _snapshotId.isNotEmpty &&
+        _asOfDay.isNotEmpty &&
+        _currency.isNotEmpty) {
       final fallbackTarget = OwnerDayDrilldownTarget(
         signalId: _originSignalId.isNotEmpty ? _originSignalId : 'forecast_minimum',
         day: selectedDay,
@@ -2900,7 +4270,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _asOfDay = '';
       _currency = '';
       _permissionsVersion = '';
+    _effectiveAbilities = <String>{};
       _horizonDays = 30;
+      if (active.isNotEmpty) {
+        _roleSelectedDays.remove(active);
+        _roleOriginSignals.remove(active);
+        _roleDayTargets.remove(active);
+        _rolePermissionsVersions.remove(active);
+      }
       _clearDayDrilldown(clearOrigin: false);
     });
     unawaited(open(notifyStart: false));
@@ -2916,6 +4293,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     setState(() {
       ownerNavNotice = 'Раздел «$q» не найден или недоступен для текущей роли.';
+      _pendingRefusedOwnerRoute = q;
     });
   }
 
@@ -2932,6 +4310,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _executeOwnerPrimary() {
+    if (ownerAllowedKeys.isEmpty) return;
     final item = ownerNavByKey(ownerActiveKey);
     switch (item.routeKey) {
       case OwnerRouteKey.cockpit:
@@ -2946,22 +4325,45 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           });
         }
       case OwnerRouteKey.cash:
+        final screen = pages[active]?['screen'] as PersonaJson?;
+        final hasForecastRecipient =
+            widget.api is ForecastSnapshotApi || screen?['forecast'] is PersonaJson;
+        final hasDay = selectedDay.isNotEmpty;
         setState(() {
-          if (selectedDay.isEmpty) ownerFilter = 'due';
+          if (hasForecastRecipient && hasDay) {
+            _ownerActionUnavailableLabel = '';
+            _ownerActionUnavailableReason = '';
+          } else {
+            _ownerActionUnavailableLabel = ownerPrimaryLabel(item, selectedDay);
+            _ownerActionUnavailableReason = !hasDay
+                ? 'Дата платежей не выбрана в текущем снимке. Выберите дату в прогнозе или вернитесь к разделу «Деньги».'
+                : 'Получатель списка платежей на дату не подключён в текущем профиле. Показаны только данные снимка.';
+          }
           _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
-        if (widget.api is ForecastSnapshotApi && selectedDay.isNotEmpty) {
+        if (hasForecastRecipient && hasDay) {
           _refreshActiveDay();
         }
       case OwnerRouteKey.taxes:
         setState(() {
-          ownerFilter = 'calendar';
+          _ownerActionUnavailableLabel = item.primary.label;
+          _ownerActionUnavailableReason =
+              'Подтверждённый налоговый календарь компании и карточка ближайшего обязательства не подключены в текущем профиле. Справочные дни 5 / 25 / 28 не заменяют обязательство.';
           _setPanel('inspector', origin: _ownerInspectorOrigin());
         });
       case OwnerRouteKey.pnl:
-        setState(() => _setPanel('inspector', origin: _ownerInspectorOrigin()));
+        setState(() {
+          _ownerActionUnavailableLabel = item.primary.label;
+          _ownerActionUnavailableReason =
+              'Получатель детализации прибыли по статьям и направлениям не подключён в текущем профиле.';
+          _setPanel('inspector', origin: _ownerInspectorOrigin());
+        });
       case OwnerRouteKey.approvals:
-        setState(() => _setPanel('review', origin: _ownerInspectorOrigin()));
+        setState(() {
+          _ownerActionUnavailableLabel = '';
+          _ownerActionUnavailableReason = '';
+          _setPanel('review', origin: _ownerInspectorOrigin());
+        });
     }
   }
 
@@ -2979,7 +4381,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   Future<void> _handleRevocation(int epoch, Object failure) async {
     if (!mounted || epoch != _contextEpoch) return;
     final nextEpoch = ++_contextEpoch;
-    ++_orgContextEpoch;
     _clearSuspendedReconcile();
     final msg = _message(failure);
     final ref = _safeSupportRef(failure);
@@ -3115,6 +4516,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   Future<void> select(PersonaJson d, bool switchRole) async {
     if (switchRole && busy) return;
+    if (switchRole && active.isNotEmpty && _hasBlockingPendingAction) {
+      setState(() => _pendingRoleSwitch = d);
+      return;
+    }
     await _selectWithEpoch(d, switchRole, switchRole ? ++_contextEpoch : _contextEpoch);
   }
 
@@ -3125,8 +4530,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final prevRail = List<String>.from(rail);
     final prevSection = section;
     final prevPanel = panel;
-    final prevChat = chat;
+    ChatSession? prevChat = chat;
     final prevPeriod = period;
+    final prevPermissionsVersion = _permissionsVersion;
     final prevSelectedDay = selectedDay;
     final prevOriginSignal = _originSignalId;
     final prevDayTarget = _activeDayTarget;
@@ -3139,8 +4545,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _saveCurrentRoleState();
     }
     if (!hadSnapshot) {
-      chat?.dispose();
+      final toDispose = chat;
       chat = null;
+      prevChat = null;
+      toDispose?.dispose();
     }
     var activated = !switchRole;
     void resetSelection() {
@@ -3157,6 +4565,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _showAllowedWorkspaces = false;
       error = '';
       errorSupportRef = '';
+      _paletteSession.clearOnRevocationOrPause();
+      _paletteQueryController.clear();
+      _openedFromPaletteKey = '';
+      _palettePreferredDocId = '';
     }
     if (notifyStart) {
       setState(() {
@@ -3176,8 +4588,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         await widget.api.activate(targetRole);
         if (!mounted || epoch != _contextEpoch) return;
         activated = true;
-        prevChat?.dispose();
-        if (identical(chat, prevChat)) chat = null;
+        final toDispose = prevChat;
+        prevChat = null;
+        if (identical(chat, toDispose)) chat = null;
+        toDispose?.dispose();
         // Drop ALL cached role pages immediately once the switch is accepted so no stale
         // page from `pages` can ever appear while `load` is delayed or after app resume.
         pages.clear();
@@ -3191,7 +4605,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         }
       }
       final scopedLastDraft = _lastDraftForRole(targetRole);
-      final page = await widget.api.load(
+      var page = await widget.api.load(
         d['screenKey'] as String,
         scopedLastDraft.isNotEmpty ? '=$scopedLastDraft' : '',
       );
@@ -3203,6 +4617,34 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       )) {
         setState(_rejectOrgMismatch);
         return;
+      }
+      var reloadedBaseAfterMissing = false;
+      if (targetRole == 'chief_accountant' &&
+          scopedLastDraft.isNotEmpty &&
+          extractQueueDrafts(page).isEmpty) {
+        final basePage = await widget.api.load(d['screenKey'] as String, '');
+        if (!mounted || epoch != _contextEpoch) return;
+        if (!_matchesExpectedOrg(
+          basePage,
+          expectedRole: targetRole,
+          expectedPermissionsVersion: switchRole ? null : _permissionsVersion,
+        )) {
+          setState(_rejectOrgMismatch);
+          return;
+        }
+        final baseDrafts = extractQueueDrafts(basePage);
+        final remaining = baseDrafts
+            .where((item) => item['id'] != scopedLastDraft)
+            .toList(growable: false);
+        page = <String, Object?>{
+          ...basePage,
+          'drafts': remaining,
+          if (remaining.isEmpty && baseDrafts.isNotEmpty) ...{
+            'queueEmptyConfirmed': false,
+            'queueComplete': false,
+          },
+        };
+        reloadedBaseAfterMissing = true;
       }
       final screen = page['screen'] as PersonaJson;
       _applyClockAndExpiry(page);
@@ -3221,6 +4663,25 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _resumeVerificationPending = false;
       _showAllowedWorkspaces = false;
       active = targetRole;
+      _deferralController.syncScope(
+        nextOrgId: widget.orgId ?? '',
+        nextRole: active,
+        nextPermissionsVersion: _permissionsVersion,
+      );
+      if (active == 'chief_accountant' && scopedLastDraft.isNotEmpty) {
+        _restoreExpectedDocId = scopedLastDraft;
+        _restoreBaseAlreadyReloaded = reloadedBaseAfterMissing;
+        final restoredPresent = extractQueueDrafts(page)
+            .any((item) => item['id'] == scopedLastDraft);
+        if (!restoredPresent) {
+          lastDraft = '';
+          _lastDraftOrgId = '';
+          _lastDraftRole = '';
+        }
+      } else if (active == 'chief_accountant') {
+        _restoreExpectedDocId = '';
+        _restoreBaseAlreadyReloaded = false;
+      }
       pages[active] = page;
       if (switchRole) {
         _restoreRoleCorrection(active);
@@ -3235,53 +4696,145 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         () => mounted && panel == 'assistant',
         focusTarget,
       );
-      final rawNavSections = d['navSections'] as List<Object?>?;
+      final pageNavSections = page['navSections'] as List<Object?>?;
+      final rawNavSections = pageNavSections ?? (d['navSections'] as List<Object?>?);
       rail = (rawNavSections ?? []).cast<String>();
       if (rail.isNotEmpty) section = rail.first;
       if (active == 'owner') {
         ownerAllowedKeys = resolveAllowedOwnerKeys(rawNavSections?.cast<String>());
-        final savedSection = _roleSections[active];
-        ownerActiveKey = savedSection != null && ownerAllowedKeys.contains(savedSection)
-            ? savedSection
-            : ownerAllowedKeys.first;
-        ownerFilter = _roleFilters[active] ?? '';
-        _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
-        final savedBack = _roleBackStacks[active];
-        ownerBackStack = savedBack != null
-            ? savedBack.where((e) => ownerAllowedKeys.contains(e.section)).toList()
-            : <OwnerNavBackEntry>[];
-        ownerNavNotice = '';
-        final savedPeriod = _rolePeriods[active];
-        if (serverPeriod == null && savedPeriod != null && savedPeriod.isNotEmpty) {
-          period = savedPeriod;
-        } else if (period.isNotEmpty) {
-          _rolePeriods[active] = period;
-        }
-        if (ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
-          final savedDay = _roleSelectedDays[active];
-          if (selectedDay.isEmpty && savedDay != null && savedDay.isNotEmpty) {
-            selectedDay = savedDay;
+        _ownerActionUnavailableLabel = '';
+        _ownerActionUnavailableReason = '';
+        _pendingRefusedOwnerRoute = '';
+        if (ownerAllowedKeys.isEmpty) {
+          ownerFilter = '';
+          _ownerSelectedRowId = '';
+          ownerBackStack = <OwnerNavBackEntry>[];
+          ownerApprovals = const <PersonaJson>[];
+          _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+          _ownerApprovalsError = '';
+          _ownerApprovalsSupportRef = '';
+          selectedDay = '';
+          _clearDayDrilldown(clearOrigin: true);
+          section = '';
+          final initialRoute = widget.initialOwnerRoute ??
+              _readContextString(page, const ['initialSection', 'section', 'route']);
+          if (initialRoute != null && initialRoute.isNotEmpty) {
+            _applyOwnerRouteInput(initialRoute, recordBack: false);
+          } else {
+            ownerNavNotice =
+                'Для текущей роли нет разрешённых разделов руководителя (deny_unresolved). Обратитесь к администратору или повторите вход.';
           }
-          final savedSignal = _roleOriginSignals[active];
-          if (savedSignal != null && savedSignal.isNotEmpty) {
-            _originSignalId = savedSignal;
+        } else {
+          final savedSection = _roleSections[active];
+          ownerActiveKey = savedSection != null && ownerAllowedKeys.contains(savedSection)
+              ? savedSection
+              : ownerAllowedKeys.first;
+          ownerFilter = _roleFilters[active] ?? '';
+          _ownerSelectedRowId = _roleSelectedRows[active] ?? '';
+          final savedBack = _roleBackStacks[active];
+          final savedPeriod = _rolePeriods[active];
+          final savedPermVersion = _rolePermissionsVersions[active];
+          final periodChanged = serverPeriod != null &&
+              savedPeriod != null &&
+              savedPeriod.isNotEmpty &&
+              serverPeriod != savedPeriod;
+          final permChanged = (savedPermVersion != null &&
+                  savedPermVersion.isNotEmpty &&
+                  _permissionsVersion.isNotEmpty &&
+                  savedPermVersion != _permissionsVersion) ||
+              (!switchRole &&
+                  prevPermissionsVersion.isNotEmpty &&
+                  _permissionsVersion.isNotEmpty &&
+                  prevPermissionsVersion != _permissionsVersion);
+          if (serverPeriod == null && savedPeriod != null && savedPeriod.isNotEmpty) {
+            period = savedPeriod;
+          } else if (period.isNotEmpty) {
+            _rolePeriods[active] = period;
           }
-          final savedTarget = _roleDayTargets[active];
-          if (savedTarget != null) {
-            _activeDayTarget = savedTarget;
+          if (_permissionsVersion.isNotEmpty) {
+            _rolePermissionsVersions[active] = _permissionsVersion;
+          }
+          if (periodChanged || permChanged) {
+            _roleSelectedDays.remove(active);
+            _roleOriginSignals.remove(active);
+            _roleDayTargets.remove(active);
+            if (permChanged) {
+              _clearDayDrilldown(clearOrigin: true);
+            }
+          }
+          ownerBackStack = savedBack != null
+              ? savedBack
+                  .where((e) => ownerAllowedKeys.contains(e.section) && !(permChanged && e.section == OwnerRouteKey.cash))
+                  .map(_sanitizeBackEntry)
+                  .toList()
+              : <OwnerNavBackEntry>[];
+          ownerNavNotice = '';
+          if (ownerAllowedKeys.contains(OwnerRouteKey.cash)) {
+            if (!_isDayCompatibleWithPeriod(selectedDay, period)) {
+              selectedDay = '';
+              _clearDayDrilldown(clearOrigin: true);
+            } else if (!switchRole && _activeDayTarget != null && !_isDayTargetCompatible(_activeDayTarget!)) {
+              _clearDayDrilldown(clearOrigin: true);
+            }
+            if (!periodChanged && !permChanged) {
+              final savedDay = _roleSelectedDays[active];
+              if (selectedDay.isEmpty &&
+                  savedDay != null &&
+                  savedDay.isNotEmpty &&
+                  _isDayCompatibleWithPeriod(savedDay, period)) {
+                selectedDay = savedDay;
+              }
+              final savedTarget = _roleDayTargets[active];
+              if (savedTarget != null && _isDayTargetCompatible(savedTarget)) {
+                _activeDayTarget = savedTarget;
+                final savedSignal = _roleOriginSignals[active];
+                if (savedSignal != null && savedSignal.isNotEmpty) {
+                  _originSignalId = savedSignal;
+                }
+              } else if (savedTarget != null) {
+                _roleDayTargets.remove(active);
+                _roleOriginSignals.remove(active);
+              } else {
+                final savedSignal = _roleOriginSignals[active];
+                if (savedSignal != null && savedSignal.isNotEmpty && selectedDay.isNotEmpty) {
+                  _originSignalId = savedSignal;
+                }
+              }
+            }
+          } else {
+            selectedDay = '';
+            _clearDayDrilldown(clearOrigin: true);
+            _roleSelectedDays.remove(active);
+            _roleOriginSignals.remove(active);
+            _roleDayTargets.remove(active);
+            _rolePermissionsVersions.remove(active);
+          }
+          final embeddedApprovals = extractApprovalsPayload(page);
+          if (embeddedApprovals != null) {
+            ownerApprovals = embeddedApprovals;
+            _ownerApprovalsState = OwnerApprovalsSourceState.available;
+            _ownerApprovalsError = '';
+            _ownerApprovalsSupportRef = '';
+          } else if (widget.api is OwnerApprovalsApi) {
+            ownerApprovals = const <PersonaJson>[];
+            _ownerApprovalsState = OwnerApprovalsSourceState.unknown;
+            _ownerApprovalsError = '';
+            _ownerApprovalsSupportRef = '';
+            unawaited(_loadOwnerApprovals(epoch));
+          } else {
+            ownerApprovals = const <PersonaJson>[];
+            _ownerApprovalsState = OwnerApprovalsSourceState.unavailable;
+            _ownerApprovalsError = '';
+            _ownerApprovalsSupportRef = '';
+          }
+          section = ownerActiveKey.key;
+          final initialRoute = widget.initialOwnerRoute ??
+              _readContextString(page, const ['initialSection', 'section', 'route']);
+          if (initialRoute != null && initialRoute.isNotEmpty) {
+            _applyOwnerRouteInput(initialRoute, recordBack: false);
           }
         }
-        final rawApprovals = page['approvals'];
-        ownerApprovals = rawApprovals is List<Object?>
-            ? rawApprovals.whereType<PersonaJson>().toList(growable: false)
-            : const <PersonaJson>[];
-        section = ownerActiveKey.key;
-        final initialRoute = widget.initialOwnerRoute ??
-            _readContextString(page, const ['initialSection', 'section', 'route']);
-        if (initialRoute != null && initialRoute.isNotEmpty) {
-          _applyOwnerRouteInput(initialRoute, recordBack: false);
-        }
-        if (switchRole) {
+        if (switchRole && ownerAllowedKeys.isNotEmpty) {
           final restoreRowId = _ownerSelectedRowId;
           final restoreSignalId = _originSignalId;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3314,16 +4867,42 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           final initSec = _readContextString(page, const ['initialSection', 'section', 'route']);
           if (initSec != null && rail.contains(initSec)) {
             section = initSec;
+          } else if (rail.contains('system')) {
+            section = 'system';
           }
         } else if (widget.initialSection != null && rail.contains(widget.initialSection)) {
           section = widget.initialSection!;
         }
-        if (_isBankStatementsSection(section) && widget.bankStatementsSource != null) {
+        if (_isBankStatementsSection(section) &&
+            (_effectiveBankStatementsSource != null || _effectiveBankHistorySource != null)) {
           _bindAndLoadBankStatements();
-        } else if (active == 'chief_accountant' &&
-            section == 'close' &&
-            widget.monthCloseSource != null) {
-          _loadMonthCloseReadiness();
+        } else if (_isPaymentHandoffSection(section) && _effectivePaymentHandoffSource != null) {
+          _bindAndLoadPaymentHandoff();
+        } else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null) {
+          _bindAndLoadBudgetPlanFact();
+        } else if (section == 'consolidation' && _effectiveHoldingSource != null) {
+          _syncHoldingContext();
+        } else if (_isEdoHistorySection(section) && _effectiveEdoHistorySource != null) {
+          _bindAndLoadEdoHistory();
+        } else if (_isOcrReviewSection(section) && _effectiveOcrSource != null) {
+          _syncOcrReviewContext();
+        } else if (section == 'edo' && _effectiveUkepSigningSource != null) {
+          if (_edoSubsection == 'history' && _effectiveEdoHistorySource != null) {
+            _bindAndLoadEdoHistory();
+          } else {
+            _bindAndLoadUkepSigning();
+          }
+        } else if (active == 'hr_payroll' && section == 'hr_orders' && rail.contains('hr_orders')) {
+          _loadHrOrders();
+        } else if (active == 'hr_payroll' && !rail.contains('hr_orders')) {
+          if (section == 'hr_orders') section = '';
+          _hrOrdersController.clearOnRevocation(code: 'aifina.auth.permission_denied');
+        } else if ((active == 'chief_accountant' || active == 'cfo') &&
+            section == 'close') {
+          _syncMonthCloseConsentContext();
+          if (widget.monthCloseSource != null) {
+            _loadMonthCloseReadiness();
+          }
         }
         _ownerSelectedRowId = '';
         if (serverPeriod == null) {
@@ -3360,8 +4939,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           snapshotOffline = true;
         } else {
           if (hadSnapshot && !activated) {
-            prevChat?.dispose();
-            if (identical(chat, prevChat)) chat = null;
+            final toDispose = prevChat;
+            prevChat = null;
+            if (identical(chat, toDispose)) chat = null;
+            toDispose?.dispose();
           }
           _clearContext(preserveReceipt: _lastAction != null);
           _protectedViewLocked = true;
@@ -3470,7 +5051,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (active.isNotEmpty && !account && !_isProtectedViewClosed)
         AfButton(
           key: const ValueKey('shell_correction_toggle'),
-          onPressed: () => toggle('correction'),
+          onPressed: () {
+            if (panel != 'correction') _openedCorrectionFromInspector = false;
+            toggle('correction');
+          },
           child: const Text('Исправление'),
         ),
       AfButton(key: const ValueKey('shell_help_toggle'), onPressed: () => toggle('help'), child: const Text('?')),
@@ -3507,8 +5091,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     closeMenu: closeOnSelect,
                   );
                 } else {
-                  section = name;
-                  chat?.epoch++;
+                  if (ownerAllowedKeys.isNotEmpty) {
+                    final fallback = ownerAllowedKeys.contains(ownerActiveKey)
+                        ? ownerActiveKey
+                        : ownerAllowedKeys.first;
+                    ownerActiveKey = fallback;
+                    section = fallback.key;
+                  } else {
+                    section = '';
+                  }
+                  _pendingRefusedOwnerRoute = name;
                   if (closeOnSelect) menuOpen = false;
                   ownerNavNotice = rail.contains(name)
                       ? 'Назначение раздела «${_sectionLabel(name, role: active)}» не зарегистрировано в реестре владельца. Показан последний разрешённый раздел.'
@@ -3530,12 +5122,34 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _loadAuditorOsv();
             } else if (active == 'warehouse_marketplace' && name == 'stock') {
               _loadWarehouseStock();
+            } else if (active == 'chief_accountant' && name == 'assets_stock') {
+              _loadAssetsStock();
+            } else if (active == 'hr_payroll' && name == 'hr_orders' && rail.contains('hr_orders')) {
+              _loadHrOrders();
             } else if (active == 'hr_payroll' && name == 'pii_cards') {
               _loadHrEmployees();
             } else if (_isBankStatementsSection(name)) {
               _bindAndLoadBankStatements();
-            } else if (active == 'chief_accountant' && name == 'close') {
-              if (_monthCloseController.status == McReadinessStatus.idle) {
+            } else if (_isPaymentHandoffSection(name)) {
+              _bindAndLoadPaymentHandoff();
+            } else if (active == 'cfo' && name == 'bdds' && _effectiveBudgetPlanFactSource != null) {
+              _bindAndLoadBudgetPlanFact();
+            } else if (name == 'consolidation' && _effectiveHoldingSource != null) {
+              _syncHoldingContext();
+            } else if (_isEdoHistorySection(name) && _effectiveEdoHistorySource != null) {
+              _bindAndLoadEdoHistory();
+            } else if (_isOcrReviewSection(name) && _effectiveOcrSource != null) {
+              _syncOcrReviewContext();
+            } else if (name == 'edo' && _effectiveUkepSigningSource != null) {
+              if (_edoSubsection == 'history' && _effectiveEdoHistorySource != null) {
+                _bindAndLoadEdoHistory();
+              } else {
+                _bindAndLoadUkepSigning();
+              }
+            } else if ((active == 'chief_accountant' || active == 'cfo') && name == 'close') {
+              _syncMonthCloseConsentContext();
+              if (_monthCloseController.status == McReadinessStatus.idle &&
+                  widget.monthCloseSource != null) {
                 _loadMonthCloseReadiness();
               }
             }
@@ -3678,7 +5292,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final targetTitle = target['title'] is String ? target['title'] as String : (target['role']?.toString() ?? '');
     final isUncertain = _lastAction?.status == _ActionStatus.uncertain;
     final isPending = _lastAction?.status == _ActionStatus.pending;
-    final holdSwitch = isUncertain || isPending;
+    final isCorrectionDraft = _hasUnsavedCorrectionDraft;
+    final isWorkbenchDraft = !isUncertain && !isPending && !isCorrectionDraft && _hasUnsavedWorkbenchDraft;
     return FocusScope(
       node: _switchConfirmScopeFocus,
       autofocus: true,
@@ -3698,8 +5313,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                holdSwitch
+                isUncertain || isPending
                     ? 'Исход сохранения проверяется (${_lastAction!.attemptKey}). Переход на роль «$targetTitle» удержан до сверки квитанции.'
+                    : isWorkbenchDraft
+                    ? 'Есть несохранённый черновик поступления. Переход на роль «$targetTitle» закроет форму. Остаться или перейти без сохранения?'
                     : 'Есть несохранённая правка. Сохранить, остаться или перейти на роль «$targetTitle» без сохранения?',
                 softWrap: true,
               ),
@@ -3710,21 +5327,21 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 onPressed: _switchSaving || _switchReconciling ? null : () => _confirmRoleSwitch(discard: false),
                 child: const Text('Остаться'),
               ),
-              if (isUncertain || (isPending && !_correctionSubmitting))
+              if (isUncertain)
                 AfButton(
                   key: const ValueKey('shell_switch_reconcile_btn'),
                   primary: true,
                   onPressed: _switchReconciling ? null : () => unawaited(_reconcilePendingSwitch()),
                   child: Text(_switchReconciling ? 'Сверка…' : 'Сверить результат'),
                 )
-              else if (!isPending)
+              else if (isCorrectionDraft && !isPending)
                 AfButton(
                   key: const ValueKey('shell_switch_save_and_continue_btn'),
                   primary: true,
                   onPressed: _canSaveCorrectionBeforeSwitch ? () => unawaited(_saveAndSwitchRole()) : null,
                   child: Text(_switchSaving ? 'Сохранение…' : 'Сохранить и перейти'),
                 ),
-              if (!holdSwitch)
+              if (!isUncertain && !isPending)
                 AfButton(
                   key: const ValueKey('shell_switch_discard_btn'),
                   onPressed: _switchSaving ? null : () => _confirmRoleSwitch(discard: true),
@@ -3822,6 +5439,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             loading: _extensionLoading,
             resultText: _extensionResultText,
             errorText: _extensionErrorText,
+            slotWidget: AfWebViewBridgeValidator.canMountSlot(
+              isThirdPartyMarketplace: false,
+              linuxBwrapSandboxAvailable: widget.linuxBwrapSandboxAvailable,
+            )
+                ? AfWebViewSlot(
+                    key: ValueKey('extension_webview_slot_${_activeExtensionRecipient!.identityKey}'),
+                    extension: _activeExtensionRecipient!.extensionId,
+                    resource:
+                        'aifina-ext://${_activeExtensionRecipient!.extensionId}/${_activeExtensionRecipient!.commandId}',
+                    height: 240,
+                  )
+                : const AfCard(
+                    key: ValueKey('extension_slot_sandbox_unavailable'),
+                    child: Text(
+                      'Изолированный слот расширения недоступен без подтверждённой песочницы платформы.',
+                      softWrap: true,
+                    ),
+                  ),
             onClose: () {
               setState(() {
                 _clearExtensionState();
@@ -3834,34 +5469,67 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     'correction' => CorrectionPanel(
       widget.api,
       widget.orgId,
-      lastAction: _lastAction,
-      initialEntry: _correctionEntry.isNotEmpty
-          ? _correctionEntry
-          : (widget.correctionSource?.entryId ?? ''),
-      initialDate: _correctionDate,
-      initialReason: _correctionReason,
-      initialAttemptKey: _correctionAttemptKey,
-      sourceVersion: widget.correctionSource?.sourceVersion,
+      lastAction: (_correctionRole.isEmpty || _correctionRole == active) ? _lastAction : null,
+      externalBusy: _correctionBusy,
+      externalReconciling: _correctionReconciling,
+      externalResult: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionResult : '',
+      onSubmitCorrection: _submitCorrectionFromPanel,
+      onReconcileCorrection: _reconcileCorrectionFromPanel,
+      initialEntry: (_correctionRole.isEmpty || _correctionRole == active)
+          ? (_correctionEntry.isNotEmpty
+              ? _correctionEntry
+              : (widget.correctionSource?.entryId ?? ''))
+          : '',
+      initialDate: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionDate : '',
+      initialReason: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionReason : '',
+      initialAttemptKey: (_correctionRole.isEmpty || _correctionRole == active) ? _correctionAttemptKey : '',
+      sourceVersion: widget.correctionSource?.sourceVersion ??
+          (_openedCorrectionFromInspector && freshness.isNotEmpty ? freshness : null),
       sourceCurrency: widget.correctionSource?.sourceCurrency ?? 'RUB',
       originalTotalMinor: widget.correctionSource?.originalTotalMinor,
       originalLineMinor: widget.correctionSource?.originalLineMinor,
       proposedLineMinor: widget.correctionSource?.proposedLineMinor,
       periodClosed: widget.correctionSource?.periodClosed ?? false,
-      periodLabel: widget.correctionSource?.periodLabel ?? '',
+      periodLabel: (widget.correctionSource?.periodLabel.isNotEmpty ?? false)
+          ? widget.correctionSource!.periodLabel
+          : period,
       allowedFallbackPeriod: widget.correctionSource?.allowedFallbackPeriod ?? '',
-      canReverse: widget.correctionSource?.canReverse ?? true,
-      initialMode: _correctionDraftState.mode ?? widget.correctionSource?.initialMode,
-      initialProposedAmountText: _correctionDraftState.proposedAmountText,
-      initialReview: _correctionDraftState.review,
-      initialRestriction: _correctionDraftState.restriction,
-      initialErrorMessage: _correctionDraftState.errorMessage,
-      initialSupportRef: _correctionDraftState.supportRef,
-      initialFallbackPeriodHint: _correctionDraftState.fallbackPeriodHint,
-      initialStaleVersion: _correctionDraftState.staleVersion,
-      checkSourceState: widget.correctionSource?.checkSourceState,
+      canReverse: widget.correctionSource?.canReverse ??
+          (!_isProtectedViewClosed && !contextMismatch && !snapshotOffline),
+      initialMode: (_correctionRole.isEmpty || _correctionRole == active)
+          ? (_correctionDraftState.mode ?? widget.correctionSource?.initialMode)
+          : widget.correctionSource?.initialMode,
+      initialProposedAmountText: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.proposedAmountText
+          : '',
+      initialReview: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.review
+          : false,
+      initialRestriction: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.restriction
+          : CorrectionRestrictionKind.none,
+      initialErrorMessage: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.errorMessage
+          : '',
+      initialSupportRef: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.supportRef
+          : '',
+      initialFallbackPeriodHint: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.fallbackPeriodHint
+          : '',
+      initialStaleVersion: (_correctionRole.isEmpty || _correctionRole == active)
+          ? _correctionDraftState.staleVersion
+          : null,
+      partialEmissions: widget.correctionSource?.partialEmissions,
+      buildPartialPayload: widget.correctionSource?.buildPartialPayload,
+      checkSourceState: widget.correctionSource?.checkSourceState ??
+          (_openedCorrectionFromInspector ? _defaultCheckCorrectionSourceState : null),
       onRefreshSource: widget.correctionSource?.onRefreshSource,
-      onEscalate: widget.correctionSource?.onEscalate,
+      onRefreshSourceAsync: widget.correctionSource?.onRefreshSourceAsync ??
+          (widget.correctionSource?.onRefreshSource == null ? _refreshCorrectionSourceAsync : null),
+      onEscalate: widget.correctionSource?.onEscalate ?? _handleCorrectionEscalate,
       onStateChanged: (nextState) {
+        _correctionRole = active;
         _correctionDraftState = nextState;
         _correctionEntry = nextState.entry;
         _correctionDate = nextState.date;
@@ -3872,36 +5540,32 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       },
       onAttemptKeyChanged: (nextKey) => _correctionAttemptKey = nextKey,
       onDraftChanged: (entry, date, reason) {
+        _correctionRole = active;
         _correctionEntry = entry;
         _correctionDate = date;
         _correctionReason = reason;
         _correctionDirty =
             entry.trim().isNotEmpty || date.trim().isNotEmpty || reason.trim().isNotEmpty;
       },
-      externalSubmitting: _correctionSubmitting,
-      externalReconciling: _correctionReconciling,
-      externalResult: _correctionResult,
-      onSubmitCorrection: _submitCorrectionFromPanel,
-      onReconcileCorrection: _reconcileCorrectionFromPanel,
       onCancel: _closeTopPanel,
       onActionChanged: (next) {
         if (!mounted) return;
         setState(() {
           _lastAction = next;
-          if (next?.status == _ActionStatus.uncertain) {
+          if (next?.status == _ActionStatus.pending ||
+              next?.status == _ActionStatus.uncertain) {
+            _correctionRole = active;
             _correctionAttemptKey = next!.attemptKey;
-            _correctionDirty = false;
-            _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+            if (next.status == _ActionStatus.uncertain) {
+              _transientNotice = 'Связь оборвана при отправке. Статус операции проверяется.';
+            }
           } else if (next?.status == _ActionStatus.committed) {
-            _correctionEntry = '';
-            _correctionDate = '';
-            _correctionReason = '';
-            _correctionAttemptKey = '';
-            _correctionDirty = false;
-            _correctionDraftState = const CorrectionDraftState();
+            _clearCorrectionDraftFields();
             _transientNotice = 'Исправление подтверждено (${next!.receiptRef}).';
           } else if (next?.status == _ActionStatus.rejected) {
             _correctionAttemptKey = '';
+            _correctionAcceptedReceiptId = '';
+            _correctionAcceptedAggId = '';
             _transientNotice = next!.errorCode.isNotEmpty
                 ? 'Исправление отклонено · ${next.errorCode}.'
                 : 'Исправление отклонено.';
@@ -3912,12 +5576,19 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     'review' => OwnerApprovalReviewCard(
       approvals: ownerApprovals,
       whenEmpty: ownerNavByKey(OwnerRouteKey.approvals).whenEmpty,
+      approvalsState: _ownerApprovalsState,
+      approvalsError: _ownerApprovalsError,
+      approvalsSupportRef: _ownerApprovalsSupportRef,
+      onRetryApprovals: widget.api is OwnerApprovalsApi
+          ? () => unawaited(_loadOwnerApprovals(_contextEpoch))
+          : null,
+      onReturn: _closeTopPanel,
     ),
     _ => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(section.isEmpty ? '' : _sectionLabel(section), softWrap: true),
-        if (selectedDay.isNotEmpty)
+        if (selectedDay.isNotEmpty && _ownerActionUnavailableLabel.isEmpty)
           Text('День · $selectedDay', key: const ValueKey('shell_inspector_day'), softWrap: true),
         if (active == 'owner' && ownerFilter.isNotEmpty)
           Text('Фильтр · ${ownerFilterLabel(ownerFilter)}', softWrap: true),
@@ -3932,12 +5603,25 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             ),
             AfButton(
               key: const ValueKey('inspector_correction_btn'),
-              onPressed: () => setState(() => _setPanel('correction', pushReturn: true)),
+              onPressed: () => setState(() {
+                _openedCorrectionFromInspector = true;
+                _setPanel('correction', pushReturn: true);
+              }),
               child: const Text('Сравнить и исправить'),
             ),
           ],
         ),
-        if (active == 'owner' &&
+        if (active == 'owner' && _ownerActionUnavailableLabel.isNotEmpty)
+          OwnerActionUnavailableCard(
+            actionLabel: _ownerActionUnavailableLabel,
+            reason: _ownerActionUnavailableReason,
+            returnLabel: ownerAllowedKeys.isNotEmpty
+                ? 'Вернуться к «${ownerNavByKey(ownerActiveKey).label}»'
+                : 'Закрыть',
+            onReturn: _closeTopPanel,
+          )
+        else if (active == 'owner' &&
+            ownerAllowedKeys.contains(OwnerRouteKey.cash) &&
             (_activeDayTarget != null || _dayLoading || _dayError.isNotEmpty || _daySnapshot != null))
           AfOwnerDayPaymentsView(
             keyPrefix: 'owner_inspector_day',
@@ -3948,15 +5632,24 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             error: _dayError,
             errorSupportRef: _dayErrorSupportRef,
             snapshotMismatch: _daySnapshotMismatch,
+            snapshotMissing: _daySnapshotMissing,
             dayMissing: _dayMissingInSnapshot,
             authDenied: _dayAuthDenied,
             originPeriod: period,
+            reconciliationBasis: widget.reconciliationBasis,
+            lastConfirmedVersion: _deferralController.lastConfirmedVersion,
+            allowDeferralRequest: _canShowDeferralRequest,
+            onOpenBasis: widget.onOpenBasis,
+            onRequestDeferral: _openDeferralForFlow,
+            rowFocusNodes: _currentDeferralRowFocusNodes(),
+            deferralSlot: _buildDeferralSlot(),
             onRefreshDay: _refreshActiveDay,
             onRefreshAll: _refreshAllOwner,
             onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
-          ),
-        for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
-          AfDisclosure(title: Text(tab), children: [Text(_activeLastDraft.isEmpty ? 'Документ не выбран' : _activeLastDraft)]),
+          )
+        else if (active != 'owner')
+          for (final tab in ['Учёт', 'Связи', 'Предприятие', 'Файлы и аудит'])
+            AfDisclosure(title: Text(tab), children: [Text(_activeLastDraft.isEmpty ? 'Документ не выбран' : _activeLastDraft)]),
       ],
     ),
   };
@@ -4079,6 +5772,97 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  FocusNode _hrOrderRowFocus(String orderId) =>
+      _hrOrderRowFocusNodes.putIfAbsent(
+        orderId,
+        () => FocusNode(debugLabel: 'hr_order_$orderId'),
+      );
+
+  void _loadHrOrders({bool loadMore = false}) {
+    if (active != 'hr_payroll' ||
+        !rail.contains('hr_orders') ||
+        _isProtectedViewClosed) {
+      return;
+    }
+    unawaited(
+      _hrOrdersController.loadOrders(
+        widget.hrOrdersSource,
+        orgId: widget.orgId ?? '',
+        period: period,
+        permissionsVersion: _permissionsVersion,
+        employeeId: _hrOrdersController.selectedEmployeeId,
+        contractId: _hrOrdersController.selectedContractId,
+        loadMore: loadMore,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  void _closeHrOrderPanel() {
+    final mode = _hrOrdersController.panelMode;
+    final orderId = _hrOrdersController.focusReturnOrderId;
+    final target = mode == HrOrderPanelMode.detail && orderId.isNotEmpty
+        ? _hrOrderRowFocusNodes[orderId]
+        : _hrNewOrderFocus;
+    setState(() => _hrOrdersController.closePanel());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _restoreFocusNode(target, fallback: contentFocus);
+    });
+  }
+
+  Widget _hrOrdersView() => HrOrdersView(
+    controller: _hrOrdersController,
+    newOrderFocus: _hrNewOrderFocus,
+    rowFocusFor: _hrOrderRowFocus,
+    effectiveDateController: _hrOrderDateController,
+    durationController: _hrOrderDurationController,
+    onEffectiveDateChanged: (v) => setState(() => _hrOrdersController.updateDraftDate(v)),
+    onDurationChanged: (v) => setState(() => _hrOrdersController.updateDraftDuration(v)),
+    onReload: _loadHrOrders,
+    onLoadMore: () => _loadHrOrders(loadMore: true),
+    onOpenPrepare: () => setState(() {
+      _hrOrdersController.openPreparePanel();
+      if (_hrOrderDateController.text.isEmpty &&
+          _hrOrdersController.draftEffectiveDate.isNotEmpty) {
+        _hrOrderDateController.text = _hrOrdersController.draftEffectiveDate;
+      }
+      if (_hrOrderDurationController.text.isEmpty) {
+        _hrOrderDurationController.text = _hrOrdersController.draftDurationDaysMilli;
+      }
+    }),
+    onSelectContract: (contract) => setState(() => _hrOrdersController.selectContract(contract)),
+    onSubmitPrepare: () {
+      unawaited(
+        _hrOrdersController.submitPrepareOrder(
+          widget.hrOrdersSource,
+          orgId: widget.orgId ?? '',
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onRereadPending: () {
+      unawaited(
+        _hrOrdersController.rereadPendingOrder(
+          widget.hrOrdersSource,
+          orgId: widget.orgId ?? '',
+          orderId: _hrOrdersController.draftOrderId,
+          permissionsVersion: _permissionsVersion,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    },
+    onOpenOrder: (order) => setState(() => _hrOrdersController.openOrderDetail(order)),
+    onClosePanel: _closeHrOrderPanel,
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
+
   FocusNode _hrPiiRowFocus(String employeeId) =>
       _hrPiiRowFocusNodes.putIfAbsent(
         employeeId,
@@ -4147,6 +5931,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
     },
     onCloseCard: _closeHrCard,
+    onOpenHrOrders: rail.contains('hr_orders')
+        ? () {
+            if (active != 'hr_payroll' || !rail.contains('hr_orders')) return;
+            setState(() {
+              section = 'hr_orders';
+              chat?.epoch++;
+            });
+            _loadHrOrders();
+          }
+        : null,
     onOpenPiiSection: () {
       setState(() {
         section = 'pii_cards';
@@ -4199,12 +5993,54 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       role: active,
       allowNewSubmission: widget.bankAllowNewSubmission,
     );
+    _syncBankHistoryContext();
+    if (!_bankHistoryInitialized && widget.bankShowHistoryInitially) {
+      _bankHistoryInitialized = true;
+      _showBankHistory = true;
+    }
+    if (!_bulkProposalsInitialized && widget.bankShowProposalsInitially) {
+      _bulkProposalsInitialized = true;
+      _showBankProposals = true;
+    }
+    if (!_batchPostingInitialized && widget.bankShowPostingInitially) {
+      _batchPostingInitialized = true;
+      _showBankPosting = true;
+    }
+    final source = _effectiveBankStatementsSource;
     if (_bankImportController.accounts.isEmpty &&
         !_bankImportController.hasPendingOutcome &&
-        widget.bankStatementsSource != null) {
+        source != null) {
       unawaited(
         _bankImportController.loadAccounts(
-          widget.bankStatementsSource,
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
+    final historySource = _effectiveBankHistorySource;
+    if (historySource != null &&
+        _bankHistoryController.items.isEmpty &&
+        !_bankHistoryController.loading &&
+        !_bankHistoryController.accessDenied) {
+      unawaited(
+        _bankHistoryController.loadMovements(
+          historySource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
+    final settlementSource = _effectiveBankSettlementSource;
+    if (settlementSource != null &&
+        _bankSettlementController.requests.isEmpty &&
+        !_bankSettlementController.busy &&
+        !_bankSettlementController.accessDenied) {
+      unawaited(
+        _bankSettlementController.loadRequests(
+          settlementSource,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4213,19 +6049,256 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
   }
 
-  Widget _bankStatementsView() {
+  bool _isPaymentApprovalSection(String sec) =>
+      sec == 'treasury' || sec == 'approvals' || sec == 'bdds';
+
+  PaymentApprovalTransport? _resolvePaymentApprovalSource() =>
+      widget.paymentApprovalSource ?? tryCreateLivePaymentApprovalTransport(widget.api);
+
+  void _schedulePaymentApprovalAutoLoad(PaymentApprovalTransport src, int epoch) {
+    final org = widget.orgId ?? '';
+    final loadKey = '$org|$active|$epoch|$section';
+    if (_paymentApprovalAutoLoadKey == loadKey) return;
+    if (_paymentApprovalController.pendingUnknownOutcome) return;
+    if (_paymentApprovalController.busy) return;
+    _paymentApprovalAutoLoadKey = loadKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_paymentApprovalAutoLoadKey != loadKey) return;
+      if (_paymentApprovalController.pendingUnknownOutcome) return;
+      unawaited(_paymentApprovalController.loadQueue(src));
+    });
+  }
+
+  Widget _paymentApprovalView(PaymentApprovalTransport src) {
+    final epoch = int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    _paymentApprovalController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: epoch,
+      allowConfirm: widget.paymentApprovalAllowConfirm,
+      notify: false,
+    );
+    _schedulePaymentApprovalAutoLoad(src, epoch);
+    return AfPaymentApprovalPanel(
+      controller: _paymentApprovalController,
+      onRefresh: () => unawaited(_paymentApprovalController.loadQueue(src)),
+      onApprove: () => unawaited(_paymentApprovalController.approveSelected(src)),
+      onReject: () => unawaited(_paymentApprovalController.rejectSelected(src)),
+      onReReview: () => unawaited(
+        _paymentApprovalController.reReviewSelected(
+          src,
+          expectedBudgetRevisionNo: _paymentApprovalController.activeBudgetRevisionNo,
+        ),
+      ),
+      onSubmitReplacement: () {
+        if (_paymentApprovalController.selectedRequest == null) return;
+        unawaited(
+          _paymentApprovalController.submitReplacement(
+            src,
+            newRequestId: 'pay_${Ulid().toString().toUpperCase()}',
+          ),
+        );
+      },
+      onRecoverByKey: () => unawaited(_paymentApprovalController.recoverByAttemptKey(src)),
+    );
+  }
+
+  void _syncBankHistoryContext() {
+    final org = widget.orgId ?? '';
+    _bankHistoryController.bindContext(
+      orgId: org,
+      role: active,
+      allowHistoryEditing: widget.bankAllowHistoryEditing,
+    );
+    if (widget.bankHistorySnapshotStore != null) {
+      _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+      if (_bankAttemptSearchController.text != _bankHistoryController.attemptKeySearch &&
+          _bankAttemptSearchController.text.isEmpty) {
+        _bankAttemptSearchController.text = _bankHistoryController.attemptKeySearch;
+      }
+    }
+    _bankDraftController.bindContext(
+      orgId: org,
+      role: active,
+      allowDraftCreation: widget.bankAllowDraftCreation,
+      canCreateForRole: widget.bankCanCreateDraft &&
+          active != 'readonly_auditor' &&
+          active != 'bank_treasury_operator',
+    );
+    _bankSettlementController.bindContext(
+      orgId: org,
+      role: active,
+      allowNewMatching: widget.bankAllowSettlementMatching,
+      canSettleForRole: widget.bankCanSettleDebit && active != 'readonly_auditor',
+    );
+    _syncBulkDecisionContext();
+  }
+
+  bool get _derivedCanDecideBank =>
+      _effectiveAbilities.isNotEmpty
+          ? _effectiveAbilities.contains('bank.statement.post')
+          : (active == 'owner' ||
+              active == 'chief_accountant' ||
+              active == 'primary_accountant' ||
+              active == 'bank_treasury_operator');
+
+  bool get _derivedCanQueueBank =>
+      _effectiveAbilities.isNotEmpty
+          ? _effectiveAbilities.contains('bank.statement.post')
+          : (active == 'owner' ||
+              active == 'chief_accountant' ||
+              active == 'primary_accountant' ||
+              active == 'bank_treasury_operator');
+
+  bool get _derivedCanPostBatch =>
+      _effectiveAbilities.isNotEmpty
+          ? _effectiveAbilities.contains('doc.primary.post')
+          : (active == 'owner' ||
+              active == 'chief_accountant' ||
+              active == 'primary_accountant');
+
+  void _syncBulkDecisionContext() {
+    _bulkDecisionController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canDecideForRole: widget.bankBulkDecisionCanDecide ?? _derivedCanDecideBank,
+      canQueueForRole: widget.bankBulkDecisionCanQueue ?? _derivedCanQueueBank,
+      clientVersion: widget.bankClientVersion,
+    );
+    if (widget.bankBulkDecisionSnapshotStore != null) {
+      _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
+    }
+    _syncBatchPostingContext();
+  }
+
+  void _syncBatchPostingContext() {
+    _batchPostingController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canPostForRole: widget.bankBatchPostingCanPost ?? _derivedCanPostBatch,
+      postingEnabled: widget.bankBatchPostingEnabled,
+      clientVersion: widget.bankClientVersion,
+    );
+  }
+
+  Future<void> _createBulkReviewSnapshot() async {
+    _syncBulkDecisionContext();
+    final bulkSource = _effectiveBulkDecisionSource;
+    if (bulkSource == null || _bulkDecisionController.busy || _bulkDecisionController.accessDenied) {
+      return;
+    }
+    final importSource = _effectiveBankStatementsSource;
+    if (_bankImportController.accounts.isEmpty && importSource != null && !_bankImportController.busy) {
+      await _bankImportController.loadAccounts(
+        importSource,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+    }
+    final historySource = _effectiveBankHistorySource;
+    if (_bankHistoryController.items.isEmpty &&
+        historySource != null &&
+        !_bankHistoryController.loading &&
+        !_bankHistoryController.accessDenied) {
+      await _bankHistoryController.loadMovements(
+        historySource,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+    }
+    if (!mounted) return;
+    final selectedAcc = _bankImportController.selectedAccount ??
+        (_bankImportController.accounts.isNotEmpty ? _bankImportController.accounts.first : null);
+    final accountId = _bankHistoryController.accountId.isNotEmpty
+        ? _bankHistoryController.accountId
+        : (selectedAcc?.accountId ?? '');
+    final connectionId = selectedAcc?.connectionId ?? '';
+    final periodStart = _bankHistoryController.periodStart.isNotEmpty
+        ? _bankHistoryController.periodStart
+        : _bankImportController.periodStart;
+    final periodEnd = _bankHistoryController.periodEnd.isNotEmpty
+        ? _bankHistoryController.periodEnd
+        : _bankImportController.periodEnd;
+    if (connectionId.isEmpty || accountId.isEmpty) {
+      _bulkDecisionController.errorCode = 'aifina.bank.missing_account_scope';
+      _bulkDecisionController.errorMessage =
+          'Выберите счёт выписки и загрузите операции для формирования предложений.';
+      if (mounted) setState(() {});
+      return;
+    }
+    final criterion = _bulkCriterionController.text.trim().isNotEmpty
+        ? _bulkCriterionController.text.trim()
+        : 'Однозначная статья';
+    await _bulkDecisionController.createReview(
+      bulkSource,
+      connectionId: connectionId,
+      accountId: accountId,
+      periodStart: periodStart,
+      periodEnd: periodEnd,
+      criterion: criterion,
+      proposals: buildBulkProposalsFromMovements(_bankHistoryController.items),
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  Future<void> _loadBatchQueueForConfirmation({
+    required String queueIntentKey,
+    bool allowReconfirm = false,
+  }) async {
+    _syncBatchPostingContext();
+    final queueSource = _effectiveBulkDecisionSource;
+    if (queueSource == null) {
+      _batchPostingController.errorCode = 'aifina.bank.source_unconfigured';
+      _batchPostingController.errorMessage = 'Источник очереди проведения недоступен.';
+      if (mounted) setState(() {});
+      return;
+    }
+    final priorKey = allowReconfirm ? _batchPostingController.batchRecord?.intentKey : null;
+    await _batchPostingController.loadQueueForConfirmation(
+      queueSource,
+      queueIntentKey: queueIntentKey,
+      priorBatchIntentKey: priorKey,
+      allowReconfirm: allowReconfirm,
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  Widget _bankStatementsView({bool isWide = true}) {
     _bankImportController.bindContext(
       orgId: widget.orgId ?? '',
       role: active,
       allowNewSubmission: widget.bankAllowNewSubmission,
     );
-    return BankStatementImportView(
+    _syncBankHistoryContext();
+    if (!_bankHistoryInitialized && widget.bankShowHistoryInitially) {
+      _bankHistoryInitialized = true;
+      _showBankHistory = true;
+    }
+    if (!_bulkProposalsInitialized && widget.bankShowProposalsInitially) {
+      _bulkProposalsInitialized = true;
+      _showBankProposals = true;
+    }
+    if (!_batchPostingInitialized && widget.bankShowPostingInitially) {
+      _batchPostingInitialized = true;
+      _showBankPosting = true;
+    }
+    final source = _effectiveBankStatementsSource;
+    final importWidget = BankStatementImportView(
       controller: _bankImportController,
       fileButtonFocus: _bankFileBtnFocus,
       syncButtonFocus: _bankSyncBtnFocus,
       onReloadAccounts: () => unawaited(
         _bankImportController.loadAccounts(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4240,7 +6313,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       onUploadFile: () => unawaited(
         _bankImportController
             .pickAndStageFile(
-              widget.bankStatementsSource,
+              source,
               widget.bankFilePicker,
               onChanged: () {
                 if (mounted) setState(() {});
@@ -4252,7 +6325,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onRequestSync: () => unawaited(
         _bankImportController.requestBankSync(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4279,7 +6352,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       },
       onAcceptSelected: () => unawaited(
         _bankImportController.acceptSelected(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4287,7 +6360,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onRecoverByIntent: () => unawaited(
         _bankImportController.recoverByIntent(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4295,7 +6368,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onOpenUnprocessed: () => unawaited(
         _bankImportController.openUnprocessed(
-          widget.bankStatementsSource,
+          source,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -4306,8 +6379,1228 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           if (mounted) setState(() {});
         },
       ),
+      onRequestAccess: () {
+        _bankImportController.requestAccess(
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        );
+        widget.onBankRequestAccess?.call();
+      },
+    );
+    final historySource = _effectiveBankHistorySource;
+    final draftSource = _effectiveBankDraftSource;
+    final settlementSource = _effectiveBankSettlementSource;
+    final bulkSource = _effectiveBulkDecisionSource;
+    final batchSource = _effectiveBatchPostingSource;
+    if (historySource == null && bulkSource == null && batchSource == null) {
+      return importWidget;
+    }
+    final openMoneyMovements = widget.onOpenMoneyMovements ??
+        () => setState(() {
+              section = 'cash';
+            });
+    final openDraftDoc = widget.onOpenDraftDocument ??
+        (_) => setState(() {
+              section = 'primary_docs';
+            });
+    final openCalendar = widget.onOpenTreasuryCalendar ??
+        (_) => setState(() {
+              section = 'treasury';
+            });
+    final historyWidget = historySource == null
+        ? const AfCard(
+            key: ValueKey('bank_history_no_transport'),
+            child: Text('Подключение к истории выписок недоступно.'),
+          )
+        : BankHistoryView(
+      controller: _bankHistoryController,
+      attemptSearchController: _bankAttemptSearchController,
+      articleCodeController: _bankArticleCodeController,
+      articleLabelController: _bankArticleLabelController,
+      articleReasonController: _bankArticleReasonController,
+      disputeTargetTxController: _bankDisputeTargetTxController,
+      disputeEvidenceController: _bankDisputeEvidenceController,
+      rowFocusFor: _bankHistoryRowFocus,
+      isWide: isWide,
+      onOpenMoneyMovements: openMoneyMovements,
+      onRequestAccess: widget.onBankRequestAccess,
+      onReload: () => unawaited(
+        _bankHistoryController.loadMovements(
+          historySource,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onLoadMore: () => unawaited(
+        _bankHistoryController.loadMovements(
+          historySource,
+          appendPage: true,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onSelectRow: (txId) => _bankHistoryController.selectRow(
+        txId,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onCloseInspector: () {
+        final prevId = _bankHistoryController.focusedTxId;
+        _bankHistoryController.clearSelection(
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        );
+        if (prevId.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _restoreFocusNode(_bankHistoryRowFocus(prevId));
+          });
+        }
+      },
+      onSwitchTab: (tab) => _bankHistoryController.setTab(
+        tab,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onSearchChanged: (q) => _bankHistoryController.setAttemptKeySearch(
+        q,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onRereadMovement: (txId) => unawaited(
+        _bankHistoryController.rereadMovement(
+          historySource,
+          txId: txId,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onSaveArticleRevision: (movement, code, label, reason) => unawaited(
+        _bankHistoryController.saveArticleRevision(
+          historySource,
+          txId: movement.id,
+          expectedVersion: movement.version,
+          articleCode: code,
+          articleLabel: label,
+          reason: reason,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onStageLocalProposal: (movement, proposedArticle, proposedPurpose, proposedAmountMinor) =>
+          _bankHistoryController.stageLocalProposal(
+        movement: movement,
+        proposedArticle: proposedArticle,
+        proposedPurpose: proposedPurpose,
+        proposedAmountMinor: proposedAmountMinor,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onDecideDispute: (movement, decisionKind, evidenceRef, {targetTxId}) => unawaited(
+        _bankHistoryController.decideDispute(
+          historySource,
+          movement: movement,
+          decisionKind: decisionKind,
+          targetTxId: (targetTxId != null && targetTxId.isNotEmpty) ? targetTxId : null,
+          bankEvidenceRef: (evidenceRef != null && evidenceRef.isNotEmpty) ? evidenceRef : null,
+          reason: 'Решение оператора из истории',
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      extraInspectorActions: (movement) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (draftSource != null)
+            BankDraftActionSection(
+              controller: _bankDraftController,
+              movement: movement,
+              onCreateDraft: () => unawaited(
+                _bankDraftController
+                    .createDraftForTx(
+                      draftSource,
+                      txId: movement.id,
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    )
+                    .then((link) {
+                      if (link != null && mounted) {
+                        _bankHistoryController.applyDraftLink(
+                          movement.id,
+                          link,
+                          onChanged: () {
+                            if (mounted) setState(() {});
+                          },
+                        );
+                      }
+                    }),
+              ),
+              onRereadLink: () => unawaited(
+                _bankDraftController
+                    .rereadDraftLink(
+                      draftSource,
+                      txId: movement.id,
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    )
+                    .then((link) {
+                      if (link != null && mounted) {
+                        _bankHistoryController.applyDraftLink(
+                          movement.id,
+                          link,
+                          onChanged: () {
+                            if (mounted) setState(() {});
+                          },
+                        );
+                      }
+                    }),
+              ),
+              onOpenDraft: openDraftDoc,
+            ),
+          if (settlementSource != null) ...[
+            const SizedBox(height: 8),
+            BankSettlementSection(
+              controller: _bankSettlementController,
+              movement: movement,
+              onSelectRequest: (reqId) => _bankSettlementController.selectRequest(
+                reqId,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+              onSettle: (req) => unawaited(
+                _bankSettlementController.settle(
+                  settlementSource,
+                  movement: movement,
+                  request: req,
+                  onChanged: () {
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ),
+              onRecover: () => unawaited(
+                _bankSettlementController.recoverAllocation(
+                  settlementSource,
+                  onChanged: () {
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ),
+              onOpenCalendar: openCalendar,
+            ),
+          ],
+        ],
+      ),
+    );
+    final proposalsWidget = bulkSource == null
+        ? const AfCard(
+            key: ValueKey('bulk_decision_no_transport'),
+            child: Text('Подключение к серверу предложений недоступно.'),
+          )
+        : BulkDecisionView(
+            controller: _bulkDecisionController,
+            isWide: isWide,
+            rowFocusFor: _bulkRowFocus,
+            criterionController: _bulkCriterionController,
+            acceptIntentController: _bulkAcceptIntentController,
+            queueIntentController: _bulkQueueIntentController,
+            onCreateReview: () => unawaited(_createBulkReviewSnapshot()),
+            onToggleRow: (txId) => _bulkDecisionController.toggleCandidate(
+              txId,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onSelectRow: (txId) => _bulkDecisionController.focusRow(
+              txId,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onCloseDetail: () {
+              final prevId = _bulkDecisionController.focusedTxId;
+              _bulkDecisionController.clearFocus(
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              );
+              if (prevId.isNotEmpty) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _restoreFocusNode(_bulkRowFocus(prevId));
+                });
+              }
+            },
+            onSwitchView: (view) => _bulkDecisionController.setSubView(
+              view,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onCompare: () => unawaited(
+              _bulkDecisionController.compareCurrent(
+                bulkSource,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onReselectUnchanged: () => _bulkDecisionController.explicitlyReselectUnchanged(
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onConfirm: () => unawaited(
+              _bulkDecisionController.confirmSelection(
+                bulkSource,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onHandoffQueue: () => unawaited(
+              _bulkDecisionController.handoffToPostingQueue(
+                bulkSource,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onRereadQueue: (key) => unawaited(
+              _bulkDecisionController.rereadPostingQueue(
+                bulkSource,
+                intentKey: key,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onRestoreAccept: (key) => unawaited(
+              _bulkDecisionController.restoreAcceptFromHistory(
+                bulkSource,
+                intentKey: key,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onReviewDriftedRow: (drifted) {
+              setState(() {
+                _showBankProposals = false;
+                _showBankHistory = true;
+              });
+              _bankHistoryController.selectRow(
+                drifted.txId,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              );
+            },
+            onRequestAccess: widget.onBankRequestAccess,
+          );
+    final postingWidget = batchSource == null
+        ? const AfCard(
+            key: ValueKey('batch_posting_no_transport'),
+            child: Text('Подключение к серверу проведения недоступно.'),
+          )
+        : BatchPostingView(
+            controller: _batchPostingController,
+            isWide: isWide,
+            rowFocusFor: _batchRowFocus,
+            intentController: _batchPostingIntentController,
+            queueIntentController: _batchPostingQueueIntentController,
+            onLoadQueue: (key) => unawaited(
+              _loadBatchQueueForConfirmation(queueIntentKey: key),
+            ),
+            onReconfirmUpdatedQueue: () {
+              final queueKey = _batchPostingQueueIntentController.text.trim().isNotEmpty
+                  ? _batchPostingQueueIntentController.text.trim()
+                  : (_batchPostingController.batchRecord?.queueIntentKey ??
+                      _bulkDecisionController.lastQueueIntentKey);
+              if (queueKey.isNotEmpty) {
+                _batchPostingQueueIntentController.text = queueKey;
+                unawaited(
+                  _loadBatchQueueForConfirmation(
+                    queueIntentKey: queueKey,
+                    allowReconfirm: true,
+                  ),
+                );
+              }
+            },
+            onReadHistory: (key) => unawaited(
+              _batchPostingController.readHistory(
+                batchSource,
+                intentKey: key,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            onPostBatch: () {
+              if (_batchPostingController.pendingQueueRecord != null &&
+                  _batchPostingController.pendingConfirmedItems.isNotEmpty) {
+                unawaited(
+                  _batchPostingController.postConfirmedBatch(
+                    batchSource,
+                    queueIntentKey: _batchPostingController.pendingQueueIntentKey,
+                    priorBatchIntentKey: _batchPostingController.pendingPriorBatchIntentKey,
+                    confirmedItems: _batchPostingController.pendingConfirmedItems,
+                    confirmedDigest: _batchPostingController.pendingConfirmedDigest,
+                    onChanged: () {
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                );
+                return;
+              }
+              final rec = _batchPostingController.batchRecord;
+              if (rec == null) return;
+              unawaited(
+                _batchPostingController.postConfirmedBatch(
+                  batchSource,
+                  queueIntentKey: rec.queueIntentKey,
+                  confirmedItems: rec.rows.map((r) => r.toConfirmedItem()).toList(growable: false),
+                  confirmedDigest: rec.confirmedDigest,
+                  onChanged: () {
+                    if (mounted) setState(() {});
+                  },
+                ),
+              );
+            },
+            onFilterChanged: (f) => _batchPostingController.setFilter(
+              f,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onSelectRow: (txId) => _batchPostingController.focusRow(
+              txId,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            ),
+            onCloseDetail: () {
+              final prevId = _batchPostingController.focusedTxId;
+              _batchPostingController.clearFocus(
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              );
+              if (prevId.isNotEmpty) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _restoreFocusNode(_batchRowFocus(prevId));
+                });
+              }
+            },
+            onOpenPostingGroup: widget.onOpenPostingGroup,
+            onRequestAccess: widget.onBankRequestAccess,
+          );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AfButton(
+              key: const ValueKey('bank_mode_import_btn'),
+              selected: !_showBankHistory && !_showBankProposals && !_showBankPosting,
+              onPressed: () => setState(() {
+                _showBankHistory = false;
+                _showBankProposals = false;
+                _showBankPosting = false;
+              }),
+              child: const Text('Импорт'),
+            ),
+            AfButton(
+              key: const ValueKey('bank_mode_history_btn'),
+              selected: _showBankHistory && !_showBankProposals && !_showBankPosting,
+              onPressed: () => setState(() {
+                _showBankProposals = false;
+                _showBankPosting = false;
+                _showBankHistory = true;
+                if (historySource != null &&
+                    _bankHistoryController.items.isEmpty &&
+                    !_bankHistoryController.loading) {
+                  unawaited(
+                    _bankHistoryController.loadMovements(
+                      historySource,
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                  );
+                }
+              }),
+              child: const Text('История'),
+            ),
+            AfButton(
+              key: const ValueKey('bank_mode_proposals_btn'),
+              selected: _showBankProposals && !_showBankPosting,
+              onPressed: () {
+                setState(() {
+                  _showBankPosting = false;
+                  _showBankProposals = true;
+                  _syncBulkDecisionContext();
+                });
+                if (_bulkDecisionController.snapshot == null &&
+                    !_bulkDecisionController.busy &&
+                    !_bulkDecisionController.accessDenied) {
+                  unawaited(_createBulkReviewSnapshot());
+                }
+              },
+              child: const Text('Предложения'),
+            ),
+            AfButton(
+              key: const ValueKey('bank_mode_posting_btn'),
+              selected: _showBankPosting,
+              onPressed: () {
+                setState(() {
+                  _showBankProposals = false;
+                  _showBankPosting = true;
+                  _syncBatchPostingContext();
+                  if (_batchPostingQueueIntentController.text.trim().isEmpty &&
+                      _bulkDecisionController.lastQueueIntentKey.isNotEmpty) {
+                    _batchPostingQueueIntentController.text =
+                        _bulkDecisionController.lastQueueIntentKey;
+                  }
+                });
+                final qKey = _batchPostingQueueIntentController.text.trim();
+                if (qKey.isNotEmpty &&
+                    _batchPostingController.pendingQueueRecord == null &&
+                    _batchPostingController.batchRecord == null &&
+                    !_batchPostingController.busy &&
+                    !_batchPostingController.accessDenied) {
+                  unawaited(_loadBatchQueueForConfirmation(queueIntentKey: qKey));
+                }
+              },
+              child: const Text('Ожидают подтверждения'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_showBankPosting)
+          postingWidget
+        else if (_showBankProposals)
+          proposalsWidget
+        else if (_showBankHistory)
+          historyWidget
+        else
+          importWidget,
+      ],
     );
   }
+
+  bool _isPaymentHandoffSection(String name) =>
+      name == 'treasury' || name == 'payment_drafts' || name == 'requests';
+
+  int _parsePolicyEpoch() =>
+      int.tryParse(_permissionsVersion.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  void _syncPaymentHandoffContext() {
+    final prevOrg = _paymentHandoffController.orgId;
+    final prevRole = _paymentHandoffController.activeRole;
+    final prevEpoch = _paymentHandoffController.policyEpoch;
+    final prevAssistant = _paymentHandoffController.isAssistantActor;
+    final nextEpoch = _parsePolicyEpoch();
+    _paymentHandoffController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      isAssistantActor: widget.isAssistantActor,
+      policyEpoch: nextEpoch,
+      allowDraftHandoff: widget.allowDraftHandoff,
+    );
+    final contextReset = (prevOrg.isNotEmpty && prevOrg != (widget.orgId ?? '')) ||
+        (prevRole.isNotEmpty && prevRole != active) ||
+        (prevEpoch > 0 && nextEpoch > 0 && prevEpoch != nextEpoch) ||
+        (!prevAssistant && _paymentHandoffController.isAssistantActor);
+    if (contextReset && _paymentProofController.text.isNotEmpty) {
+      _paymentProofController.clear();
+    }
+  }
+
+  void _bindAndLoadPaymentHandoff() {
+    _syncPaymentHandoffContext();
+    final source = _effectivePaymentHandoffSource;
+    if (_paymentHandoffController.orders.isEmpty &&
+        !_paymentHandoffController.hasUnknownOutcome &&
+        source != null) {
+      unawaited(
+        _paymentHandoffController.loadOrders(
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+    }
+  }
+
+  Widget _paymentOrderHandoffView({required bool isWide}) {
+    _syncPaymentHandoffContext();
+    final source = _effectivePaymentHandoffSource;
+    for (final item in _paymentHandoffController.orders) {
+      _paymentRowFocus(item.orderId);
+    }
+    return PaymentOrderHandoffView(
+      controller: _paymentHandoffController,
+      isWide: isWide,
+      rowFocusNodes: _paymentHandoffRowFocusNodes,
+      proofController: _paymentProofController,
+      onReloadOrders: () => unawaited(
+        _paymentHandoffController.loadOrders(
+          source,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onSelectOrder: (orderId) => unawaited(
+        _paymentHandoffController.openOrder(
+          source,
+          orderId,
+          openDetailPane: true,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onBackToList: () {
+        final returnId = _paymentHandoffController.selectedOrderId;
+        _paymentHandoffController.backToList(
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        );
+        if (returnId.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _restoreFocusNode(_paymentRowFocus(returnId));
+          });
+        }
+      },
+      onPushDraft: () => unawaited(
+        _paymentHandoffController
+            .submitUnsignedDraft(
+              source,
+              humanProofToken: _paymentProofController.text,
+              onChanged: () {
+                if (mounted) setState(() {});
+              },
+            )
+            .then((ok) {
+              if ((ok || _paymentHandoffController.accessDenied) && mounted) {
+                _paymentProofController.clear();
+              }
+            }),
+      ),
+      onAttemptCancel: () => _paymentHandoffController.attemptCancel(
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onReconcile: () {
+        final detail = _paymentHandoffController.detail;
+        if (detail == null) return;
+        final attemptKey = _paymentHandoffController.activeAttemptKey.isNotEmpty
+            ? _paymentHandoffController.activeAttemptKey
+            : (detail.handoff?.attemptKey ?? '');
+        final nowMs = (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+        final poll = widget.onPaymentReconcilePoll?.call(detail, attemptKey) ??
+            <String, Object?>{
+              'status': 'NO_RESULT',
+              'eventId': 'poll-$attemptKey-$nowMs',
+              'observedAtMs': nowMs,
+            };
+        unawaited(
+          _paymentHandoffController.reconcileStatus(
+            source,
+            poll: poll,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          ),
+        );
+      },
+      onSelectTab: (tab) => _paymentHandoffController.setTab(
+        tab,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onProofChanged: (v) => _paymentHandoffController.setProofDraft(v),
+    );
+  }
+
+  void _syncBudgetPlanFactContext() {
+    _budgetPlanFactController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      clientVersion: widget.budgetClientVersion,
+      canRead: active == 'cfo',
+      canPublish: widget.canPublishBudget && active == 'cfo',
+      allowBudgetPublish: widget.allowBudgetPublish,
+      allowedPeriods: widget.allowedBudgetPeriods,
+    );
+  }
+
+  void _bindAndLoadBudgetPlanFact() {
+    _syncBudgetPlanFactContext();
+    final source = _effectiveBudgetPlanFactSource;
+    if (source != null &&
+        _budgetPlanFactController.limits.isEmpty &&
+        !_budgetPlanFactController.hasUnknownOutcome) {
+      unawaited(_budgetPlanFactController.loadWorkspace(source));
+    }
+  }
+
+  Widget _budgetPlanFactView({required bool isWide}) {
+    _syncBudgetPlanFactContext();
+    final source = _effectiveBudgetPlanFactSource;
+    for (final item in _budgetPlanFactController.limits) {
+      _budgetRowFocus(item.limitId);
+    }
+    for (final rev in _budgetPlanFactController.history?.revisions ?? const <BudgetPlanRevision>[]) {
+      _budgetRowFocus(rev.revisionId);
+    }
+    return ListenableBuilder(
+      listenable: _budgetPlanFactController,
+      builder: (context, _) => BudgetPlanFactView(
+        controller: _budgetPlanFactController,
+        isWide: isWide,
+        rowFocusNodes: _budgetRowFocusNodes,
+        planMinorController: _budgetPlanMinorController,
+        basisController: _budgetBasisController,
+        periodController: _budgetPeriodController,
+        executionMinorController: _budgetExecutionMinorController,
+        onReload: () => unawaited(_budgetPlanFactController.loadWorkspace(source)),
+        onSelectLimit: (limitId) => unawaited(
+          _budgetPlanFactController.selectLimit(source, limitId, openDetailPane: !isWide),
+        ),
+        onSelectPeriod: (p) => unawaited(_budgetPlanFactController.selectPeriod(source, p)),
+        onSelectRevision: (rev) => unawaited(
+          _budgetPlanFactController.selectRevision(source, rev, openDetailPane: !isWide),
+        ),
+        onSelectTab: (tab) => _budgetPlanFactController.setTab(tab),
+        onBackToList: () {
+          final retKey = _budgetPlanFactController.returnRowId.isNotEmpty
+              ? _budgetPlanFactController.returnRowId
+              : _budgetPlanFactController.selectedLimitId;
+          _budgetPlanFactController.backToList();
+          if (retKey.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final node = _budgetRowFocusNodes[retKey];
+              if (mounted && node != null && node.context != null) {
+                node.requestFocus();
+              }
+            });
+          }
+        },
+        onOpenPublishForm: () {
+          final c = _budgetPlanFactController;
+          c.openPublishForm();
+          if (_budgetPeriodController.text.trim().isEmpty) {
+            _budgetPeriodController.text = c.draftTargetPeriod;
+          }
+        },
+        onClosePublishForm: () => _budgetPlanFactController.closePublishForm(),
+        onPublish: () {
+          final c = _budgetPlanFactController;
+          c.setDraftFields(
+            targetPeriod: _budgetPeriodController.text.trim(),
+            planMinorText: _budgetPlanMinorController.text,
+            basisRef: _budgetBasisController.text,
+            executionMinorText: _budgetExecutionMinorController.text,
+          );
+          final nextRev = (c.history?.activeRevisionNo ?? 0) + 1;
+          final rawPeriod = _budgetPeriodController.text.trim();
+          final month = rawPeriod.isNotEmpty
+              ? rawPeriod
+              : (c.draftTargetPeriod.trim().isNotEmpty
+                  ? c.draftTargetPeriod.trim()
+                  : (c.selectedPeriod.isNotEmpty ? c.selectedPeriod : '2026-12'));
+          final parts = month.split('-');
+          final yr = int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 2026;
+          final mo = int.tryParse(parts.length > 1 ? parts[1] : '') ?? 12;
+          final safeMo = mo.clamp(1, 12);
+          final lastDay = DateTime.utc(yr, safeMo + 1, 0).day.toString().padLeft(2, '0');
+          final revId = 'brv_${Ulid().toString().toUpperCase()}';
+          final opId = 'bop_${Ulid().toString().toUpperCase()}';
+          final attemptKey = 'bud_${c.selectedLimitId}_${month}_v$nextRev';
+          unawaited(
+            c
+                .publishRevision(
+                  source,
+                  revisionId: revId,
+                  operationId: opId,
+                  periodMonth: month,
+                  periodStartDay: '$month-01',
+                  periodEndDay: '$month-$lastDay',
+                  attemptKey: attemptKey,
+                )
+                .then((ok) {
+              if (ok && mounted) {
+                _budgetPeriodController.clear();
+                _budgetPlanMinorController.clear();
+                _budgetBasisController.clear();
+                _budgetExecutionMinorController.clear();
+              }
+            }),
+          );
+        },
+        onRecoverByKey: () => unawaited(_budgetPlanFactController.recoverByAttemptKey(source)),
+        onPolicyChanged: (p) {
+          _budgetPlanFactController.setDraftFields(policy: p);
+          if (mounted) setState(() {});
+        },
+        onExecutionPolicyChanged: (p) {
+          _budgetPlanFactController.setDraftFields(executionPolicy: p);
+          if (mounted) setState(() {});
+        },
+        onDraftChanged: () => _budgetPlanFactController.setDraftFields(
+          targetPeriod: _budgetPeriodController.text.trim(),
+          planMinorText: _budgetPlanMinorController.text,
+          basisRef: _budgetBasisController.text,
+          executionMinorText: _budgetExecutionMinorController.text,
+        ),
+      ),
+    );
+  }
+
+  bool _sameHoldingDirections(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _syncHoldingContext({bool notify = true}) {
+    final canReadRole =
+        widget.holdingCanRead &&
+        (active == 'cfo' ||
+            active == 'owner' ||
+            active == 'chief_accountant' ||
+            active == 'external_auditor' ||
+            active == 'standalone_owner');
+    _holdingConsolidationController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canRead: canReadRole,
+      allowedDirections: widget.holdingAllowedDirections,
+      clientVersion: widget.holdingClientVersion,
+      period: period.isNotEmpty ? period : null,
+      asOfDate: _asOfDay.isNotEmpty ? _asOfDay : null,
+      notify: notify,
+    );
+  }
+
+  void _moveHoldingRowFocus(int delta) {
+    final rows = _holdingConsolidationController.envelope?.rows;
+    if (rows == null || rows.isEmpty) return;
+    final currentId = _holdingConsolidationController.activeLineId;
+    var idx = rows.indexWhere((r) => r.lineId == currentId);
+    if (idx < 0) {
+      idx = delta >= 0 ? 0 : rows.length - 1;
+    } else {
+      idx = (idx + delta).clamp(0, rows.length - 1);
+    }
+    final targetId = rows[idx].lineId;
+    _holdingConsolidationController.openLineDetail(targetId, isNarrow: false);
+    _restoreFocusNode(_holdingRowFocus(targetId));
+  }
+
+  Widget _holdingConsolidationView({required bool isWide}) {
+    _syncHoldingContext(notify: false);
+    final source = _effectiveHoldingSource;
+    final rows = _holdingConsolidationController.envelope?.rows ?? const <HoldingDetailRow>[];
+    for (final row in rows) {
+      _holdingRowFocus(row.lineId);
+    }
+    return ListenableBuilder(
+      listenable: _holdingConsolidationController,
+      builder: (context, _) => HoldingConsolidationView(
+        controller: _holdingConsolidationController,
+        isWide: isWide,
+        rowFocusNodes: _holdingRowFocusNodes,
+        onShowComposition: () {
+          if (source != null) {
+            unawaited(_holdingConsolidationController.openComposition(source));
+          }
+        },
+        onNewSnapshot: () {
+          if (source != null) {
+            unawaited(_holdingConsolidationController.refreshNewSnapshot(source));
+          }
+        },
+        onNextPage: () {
+          if (source != null) {
+            unawaited(_holdingConsolidationController.loadNextPage(source));
+          }
+        },
+        onDirectionSelected: (dir) =>
+            unawaited(_holdingConsolidationController.setDirection(source, dir)),
+        onPageSizeSelected: (size) =>
+            unawaited(_holdingConsolidationController.setPageSize(source, size)),
+        onOpenLine: (lineId) =>
+            _holdingConsolidationController.openLineDetail(lineId, isNarrow: !isWide),
+        onOpenPair: (pairId, fromLineId) => _holdingConsolidationController.openPair(
+          pairId,
+          fromLineId: fromLineId,
+          isNarrow: !isWide,
+        ),
+        onReturnToLine: (lineId) {
+          final target = _holdingConsolidationController.returnToLine(
+            lineId,
+            isNarrow: !isWide,
+          );
+          if (target.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _restoreFocusNode(_holdingRowFocus(target));
+            });
+          }
+        },
+        onBack: () {
+          final target = _holdingConsolidationController.backFromNarrowDetail();
+          if (target.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _restoreFocusNode(_holdingRowFocus(target));
+            });
+          }
+        },
+        onRollback: _holdingConsolidationController.applyRollback,
+        onMoveFocus: _moveHoldingRowFocus,
+      ),
+    );
+  }
+
+  void _syncUkepSigningContext() {
+    _ukepSigningController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      clientVersion: widget.ukepClientVersion,
+      canRead: active != 'external_auditor',
+      canSign: widget.canSignUkep && active != 'external_auditor',
+      allowUkepSigning: widget.allowUkepSigning,
+    );
+  }
+
+  void _bindAndLoadUkepSigning() {
+    _syncUkepSigningContext();
+    final source = _effectiveUkepSigningSource;
+    if (source != null &&
+        _ukepSigningController.envelopes.isEmpty &&
+        !_ukepSigningController.hasPendingRecovery) {
+      unawaited(_ukepSigningController.loadWorkspace(source, widget.ukepDevice));
+    }
+  }
+
+  Widget _ukepSigningView({required bool isWide}) {
+    _syncUkepSigningContext();
+    final source = _effectiveUkepSigningSource;
+    for (final env in _ukepSigningController.envelopes) {
+      _ukepRowFocus(env.envelopeId);
+    }
+    return ListenableBuilder(
+      listenable: _ukepSigningController,
+      builder: (context, _) => UkepSigningView(
+        controller: _ukepSigningController,
+        isWide: isWide,
+        rowFocusNodes: _ukepRowFocusNodes,
+        onReload: () => unawaited(_ukepSigningController.loadWorkspace(source, widget.ukepDevice)),
+        onSelectEnvelope: (id) => unawaited(
+          _ukepSigningController.selectEnvelope(source, widget.ukepDevice, id, openDetailPane: !isWide),
+        ),
+        onSelectCert: (thumb) => _ukepSigningController.selectCertificate(thumb),
+        onSign: () {
+          final c = _ukepSigningController;
+          final nowMs = (widget.clock?.call() ?? DateTime.now()).millisecondsSinceEpoch;
+          final key = 'ukep_${c.selectedEnvelopeId}_${c.selectedCertThumbprint}_$nowMs';
+          unawaited(c.startAndSubmitSigning(source, widget.ukepDevice, attemptKey: key));
+        },
+        onRecoverReceipt: () => unawaited(_ukepSigningController.recoverReceipt(source)),
+        onOpenDraft: () => _ukepSigningController.openSavedDraft(),
+        onOpenArtifact: (mode) => _ukepSigningController.openArtifact(mode),
+        onBackToList: () {
+          final retId = _ukepSigningController.returnRowId.isNotEmpty
+              ? _ukepSigningController.returnRowId
+              : _ukepSigningController.selectedEnvelopeId;
+          _ukepSigningController.backToList();
+          if (retId.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final node = _ukepRowFocusNodes[retId];
+              if (mounted && node != null && node.context != null) {
+                node.requestFocus();
+              }
+            });
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _edoCombinedSectionView({required bool isWide}) {
+    final hasSign = _effectiveUkepSigningSource != null;
+    final hasHistory = _effectiveEdoHistorySource != null;
+    final activeSub = (!hasHistory || (_edoSubsection != 'history' && hasSign))
+        ? 'sign'
+        : 'history';
+    if (!hasHistory) return _ukepSigningView(isWide: isWide);
+    if (!hasSign) return _edoHistoryView(isWide: isWide);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AfCard(
+          key: const ValueKey('edo_subsection_switcher'),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AfButton(
+                key: const ValueKey('edo_subsection_sign_btn'),
+                primary: activeSub == 'sign',
+                onPressed: () {
+                  if (_edoSubsection == 'sign') return;
+                  setState(() => _edoSubsection = 'sign');
+                  _bindAndLoadUkepSigning();
+                },
+                child: const Text('Подписать'),
+              ),
+              AfButton(
+                key: const ValueKey('edo_subsection_history_btn'),
+                primary: activeSub == 'history',
+                onPressed: () {
+                  if (_edoSubsection == 'history') return;
+                  setState(() => _edoSubsection = 'history');
+                  _bindAndLoadEdoHistory();
+                },
+                child: const Text('Сопоставить / История обмена'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (activeSub == 'history')
+          _edoHistoryView(isWide: isWide)
+        else
+          _ukepSigningView(isWide: isWide),
+      ],
+    );
+  }
+
+  void _syncEdoHistoryContext() {
+    _edoHistoryController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      policyEpoch: _parsePolicyEpoch(),
+      canRead: active != 'external_auditor',
+      allowEdoSend: widget.allowEdoSend,
+      clientVersion: widget.edoClientVersion,
+    );
+  }
+
+  void _bindAndLoadEdoHistory() {
+    _syncEdoHistoryContext();
+    final source = _effectiveEdoHistorySource;
+    if (source != null &&
+        _edoHistoryController.envelopes.isEmpty &&
+        !_edoHistoryController.hasPendingQueueCheck) {
+      unawaited(_edoHistoryController.loadHistory(source));
+    }
+  }
+
+  Widget _edoHistoryView({required bool isWide}) {
+    _syncEdoHistoryContext();
+    final source = _effectiveEdoHistorySource;
+    for (final env in _edoHistoryController.envelopes) {
+      _edoRowFocus(env.envelopeId);
+    }
+    if (_edoReplyReasonController.text != _edoHistoryController.replyReason) {
+      _edoReplyReasonController.value = TextEditingValue(
+        text: _edoHistoryController.replyReason,
+        selection: TextSelection.collapsed(
+          offset: _edoHistoryController.replyReason.length,
+        ),
+      );
+    }
+    return ListenableBuilder(
+      listenable: _edoHistoryController,
+      builder: (context, _) => EdoHistoryView(
+        controller: _edoHistoryController,
+        isWide: isWide,
+        rowFocusNodes: _edoRowFocusNodes,
+        onReload: () => unawaited(_edoHistoryController.loadHistory(source)),
+        onCheckConnection: () => unawaited(_edoHistoryController.checkConnection(source)),
+        onSelectEnvelope: (id) => _edoHistoryController.selectEnvelope(id, openDetailPane: !isWide),
+        onSelectTab: (tab) => _edoHistoryController.setTab(tab),
+        onBackToList: () {
+          final retId = _edoHistoryController.returnRowId.isNotEmpty
+              ? _edoHistoryController.returnRowId
+              : _edoHistoryController.selectedEnvelopeId;
+          _edoHistoryController.backToList();
+          if (retId.isNotEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final node = _edoRowFocusNodes[retId];
+              if (mounted && node != null && node.context != null) {
+                node.requestFocus();
+              }
+            });
+          }
+        },
+        onOpenArtifact: (kind) => _edoHistoryController.openArtifact(kind),
+        onCheckQueue: () => unawaited(_edoHistoryController.checkDeliveryQueue(source)),
+        onOpenCorrection: () => _edoHistoryController.openAuthorizedCorrection(),
+        replyReasonController: _edoReplyReasonController,
+        onReplyReasonChanged: _edoHistoryController.setReplyReason,
+        onSendReply: () {
+          final env = _edoHistoryController.selectedEnvelope;
+          if (env == null) return;
+          final nowMs = (widget.clock ?? DateTime.now)().millisecondsSinceEpoch;
+          final key = 'edo_reply_${env.envelopeId}_${nowMs}_${++_edoReplySeq}';
+          unawaited(
+            _edoHistoryController.sendReply(
+              source,
+              envelopeId: env.envelopeId,
+              attemptKey: key,
+              reasonText: _edoReplyReasonController.text.trim(),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _syncOcrReviewContext() {
+    _ocrReviewController.setRollbackAllowUpload(widget.allowOcrUpload);
+    final effectivePerm = _permissionsVersion.isNotEmpty
+        ? _permissionsVersion
+        : _ocrReviewController.permissionsVersion;
+    _ocrReviewController.resetForScope(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: effectivePerm,
+    );
+    final src = _effectiveOcrSource;
+    if (src is FrbOcrReviewDataSource && _permissionsVersion.isNotEmpty) {
+      src.permissionsVersion = _permissionsVersion;
+    }
+  }
+
+  String _nextOcrAttemptKey(String op) => 'ocr_${op}_${++_ocrAttemptSeq}';
+
+  Future<void> _triggerOcrUpload({bool replace = false}) async {
+    _syncOcrReviewContext();
+    final source = _effectiveOcrSource;
+    if (source == null) return;
+    OcrUploadPick? pick;
+    final picker = widget.onPickOcrUpload;
+    if (picker != null) {
+      pick = await picker();
+      if (!mounted) return;
+      if (pick == null) return;
+      _lastOcrUploadPick = pick;
+    } else if (replace && _lastOcrUploadPick != null) {
+      pick = _lastOcrUploadPick;
+    }
+    if (pick == null) {
+      _ocrReviewController.uploadError = 'Выберите файл для распознавания.';
+      _ocrReviewController.stage = OcrPanelStage.error;
+      setState(() {});
+      return;
+    }
+    if (source is FrbOcrReviewDataSource) {
+      source.setPendingUploadMeta(
+        sizeBytes: pick.sizeBytes,
+        proposedTotal: pick.proposedTotal,
+        readable: pick.readable,
+        supplierPartyId: pick.supplierPartyId,
+        sourceBytesBase64: pick.sourceBytesBase64,
+      );
+    }
+    await _ocrReviewController.upload(
+      source: source,
+      fileName: pick.fileName,
+      sha256Hex: pick.sha256Hex,
+      mimeType: pick.mimeType,
+      newAttemptKey: _nextOcrAttemptKey(replace ? 'replace' : 'upload'),
+      replaceDocId: replace ? _ocrReviewController.snapshot?.docId : null,
+    );
+  }
+
+  Widget _ocrReviewView({required bool isWide}) {
+    _syncOcrReviewContext();
+    final source = _effectiveOcrSource;
+    if (source == null) return const SizedBox.shrink();
+    return AfOcrMatchPanel(
+      controller: _ocrReviewController,
+      isWide: isWide,
+      onUpload: () => unawaited(_triggerOcrUpload()),
+      onReplaceFile: () => unawaited(_triggerOcrUpload(replace: true)),
+      onSaveCorrection: () => unawaited(
+        _ocrReviewController.saveCorrection(
+          source: source,
+          newAttemptKey: _nextOcrAttemptKey('save'),
+        ),
+      ),
+      onRecover: () => unawaited(_ocrReviewController.recover(source: source)),
+      onOpenMatch: () => unawaited(_ocrReviewController.openMatchComparison(source: source)),
+      onConfirmBasis: () => unawaited(
+        _ocrReviewController.confirmMatchBasis(
+          source: source,
+          newAttemptKey: _nextOcrAttemptKey('basis'),
+        ),
+      ),
+      onPost: () => unawaited(
+        _ocrReviewController.post(
+          source: source,
+          newAttemptKey: _nextOcrAttemptKey('post'),
+        ),
+      ),
+      onRefresh: () => unawaited(_ocrReviewController.refreshDocument(source: source)),
+      onBackToList: active == 'chief_accountant'
+          ? () => setState(() {
+                section = 'primary_docs';
+                chat?.epoch++;
+              })
+          : null,
+    );
+  }
+
+  void _loadAssetsStock({String? warehouseId}) {
+    if (active != 'chief_accountant' || _isProtectedViewClosed) return;
+    unawaited(
+      _assetsStockController.explainBalance(
+        widget.assetsStockSource,
+        orgId: widget.orgId ?? '',
+        directionId: widget.directionId,
+        warehouseId: warehouseId ?? widget.warehouseId,
+        permissionsVersion: _permissionsVersion,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _assetsStockView() => AssetsStockExplainView(
+    controller: _assetsStockController,
+    onExplain: () => _loadAssetsStock(),
+    onSelectWarehouse: (whId) => _loadAssetsStock(warehouseId: whId),
+    onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+  );
 
   Widget _warehouseStockView() => WarehouseStockView(
     controller: _warehouseStockController,
@@ -4367,6 +7660,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       controller: _auditorOsvController,
       nowUtcMs: nowMs,
       section: section.isEmpty ? 'trial_balance' : section,
+      defaultPeriod: period.isNotEmpty ? period : '2026-12',
       rowFocusFor: _auditorOsvRowFocus,
       onGenerate: (p) => _loadAuditorOsv(targetPeriod: p),
       onLoadMore: () => _loadAuditorOsv(loadMore: true),
@@ -4462,13 +7756,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       );
 
   void _loadMonthCloseReadiness() {
-    if (active != 'chief_accountant' || _isProtectedViewClosed) return;
-    final p = period.isNotEmpty ? period : '2026-12';
+    if ((active != 'chief_accountant' && active != 'cfo') || _isProtectedViewClosed) return;
     unawaited(
       _monthCloseController.loadReadiness(
         widget.monthCloseSource,
         orgId: widget.orgId ?? '',
-        period: p,
+        period: period,
         permissionsVersion: _permissionsVersion,
         onChanged: () {
           if (mounted) setState(() {});
@@ -4477,14 +7770,267 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
+  void _syncMonthCloseConsentContext() {
+    _monthCloseConsentController.bindContext(
+      orgId: widget.orgId ?? '',
+      actorId: widget.monthCloseActorId.isNotEmpty ? widget.monthCloseActorId : 'actor_$active',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+      bookCode: _monthCloseController.bookCode,
+      postingPeriod: period.isNotEmpty ? period : _monthCloseController.postingPeriod,
+      clientVersion: widget.monthCloseClientVersion,
+      allowWrite: widget.allowMonthCloseWrite,
+      canAckOverride: widget.monthCloseCanAckOverride,
+      canRunOverride: widget.monthCloseCanRunOverride,
+    );
+  }
+
+  void _openMonthCloseConsentTab() {
+    _syncMonthCloseConsentContext();
+    setState(() => _monthCloseTab = McSectionTab.consent);
+    if (_monthCloseConsentController.draft == null && widget.monthCloseConsentSource != null) {
+      unawaited(_monthCloseConsentController.loadConsent(widget.monthCloseConsentSource));
+    }
+  }
+
+  void _syncMonthCloseDecisionContext() {
+    _monthCloseDecisionController.bindContext(
+      orgId: widget.orgId ?? '',
+      actorId: widget.monthCloseActorId.isNotEmpty ? widget.monthCloseActorId : 'actor_$active',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+      bookCode: _monthCloseController.bookCode,
+      postingPeriod: period.isNotEmpty ? period : _monthCloseController.postingPeriod,
+      clientVersion: widget.monthCloseClientVersion,
+    );
+  }
+
+  void _openMonthCloseDecisionTab() {
+    _syncMonthCloseDecisionContext();
+    setState(() => _monthCloseTab = McSectionTab.history);
+    if (_monthCloseDecisionController.latePart == null &&
+        widget.monthCloseDecisionSource != null) {
+      unawaited(
+        _monthCloseDecisionController.loadLatePart(
+          widget.monthCloseDecisionSource,
+          sourceRunId: _monthCloseDecisionController.activeRunId,
+          externalPartKey: 'S',
+        ),
+      );
+    }
+  }
+
+  void _returnFromMonthCloseConsent() {
+    final focus = _monthCloseTab == McSectionTab.history
+        ? _monthCloseDecisionTabFocus
+        : _monthCloseConsentTabFocus;
+    setState(() => _monthCloseTab = McSectionTab.readiness);
+    _restoreFocusNode(focus, fallback: contentFocus);
+  }
+
+  String _nextMonthCloseIntentKey() {
+    final existing = _monthCloseConsentController.rememberedIntentKey;
+    if (existing.isNotEmpty &&
+        _monthCloseConsentController.attempt?.status == McAttemptStatus.unknownOutcome) {
+      return existing;
+    }
+    _monthCloseIntentSeq++;
+    return 'mc-${_monthCloseController.postingPeriod}-C$_monthCloseIntentSeq';
+  }
+
+  Widget _monthCloseSectionView({required bool isWide}) {
+    if (widget.monthCloseConsentSource == null && widget.monthCloseDecisionSource == null) {
+      return _monthCloseView(isWide: isWide);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AfButton(
+              key: const ValueKey('mc_tab_readiness_btn'),
+              primary: _monthCloseTab == McSectionTab.readiness,
+              onPressed: _returnFromMonthCloseConsent,
+              child: const Text('Готовность'),
+            ),
+            if (widget.monthCloseConsentSource != null)
+              AfButton(
+                key: const ValueKey('mc_tab_consent_btn'),
+                focusNode: _monthCloseConsentTabFocus,
+                primary: _monthCloseTab == McSectionTab.consent,
+                onPressed: _openMonthCloseConsentTab,
+                child: const Text('Подтверждение'),
+              ),
+            if (widget.monthCloseDecisionSource != null)
+              AfButton(
+                key: const ValueKey('mc_tab_decision_btn'),
+                focusNode: _monthCloseDecisionTabFocus,
+                primary: _monthCloseTab == McSectionTab.history,
+                onPressed: _openMonthCloseDecisionTab,
+                child: const Text('Решения / Сравнение'),
+              ),
+          ],
+        ),
+        if (_monthCloseTab == McSectionTab.readiness)
+          _monthCloseView(isWide: isWide)
+        else if (_monthCloseTab == McSectionTab.history)
+          ListenableBuilder(
+            listenable: _monthCloseDecisionController,
+            builder: (_, _) => MonthCloseDecisionView(
+              isWideOverride: isWide,
+              controller: _monthCloseDecisionController,
+              reasonController: _monthCloseDecisionReasonController,
+              onSelectOption: _monthCloseDecisionController.selectOption,
+              onRecordD1: () {
+                _syncMonthCloseDecisionContext();
+                final prev = _monthCloseDecisionController.attemptFor(McStepKind.decisionD1);
+                if (prev != null &&
+                    prev.status == McStepStatus.unknownOutcome &&
+                    prev.frozenBody != null) {
+                  unawaited(
+                    _monthCloseDecisionController.retryDecisionD1(
+                      widget.monthCloseDecisionSource,
+                    ),
+                  );
+                  return;
+                }
+                final key = (prev?.status == McStepStatus.unknownOutcome)
+                    ? prev!.intentKey
+                    : 'd1-${++_monthCloseD1Seq}';
+                unawaited(
+                  _monthCloseDecisionController.recordDecisionD1(
+                    widget.monthCloseDecisionSource,
+                    intentKey: key,
+                    reason: _monthCloseDecisionReasonController.text,
+                  ),
+                );
+              },
+              onRetryD1: () => unawaited(
+                _monthCloseDecisionController.retryDecisionD1(widget.monthCloseDecisionSource),
+              ),
+              onPostByD1: () {
+                _syncMonthCloseDecisionContext();
+                final prev = _monthCloseDecisionController.attemptFor(McStepKind.postPart);
+                if (prev != null &&
+                    prev.status == McStepStatus.unknownOutcome &&
+                    prev.frozenBody != null) {
+                  unawaited(
+                    _monthCloseDecisionController.retryPostLatePart(
+                      widget.monthCloseDecisionSource,
+                    ),
+                  );
+                  return;
+                }
+                final key = (prev?.status == McStepStatus.unknownOutcome)
+                    ? prev!.intentKey
+                    : 'p1-${++_monthClosePostSeq}';
+                unawaited(
+                  _monthCloseDecisionController.postLatePartByDecision(
+                    widget.monthCloseDecisionSource,
+                    postingIntentKey: key,
+                    reason: _monthCloseDecisionReasonController.text,
+                  ),
+                );
+              },
+              onRetryPost: () => unawaited(
+                _monthCloseDecisionController.retryPostLatePart(widget.monthCloseDecisionSource),
+              ),
+              onRecalculateC2: () {
+                _syncMonthCloseDecisionContext();
+                final prev = _monthCloseDecisionController.attemptFor(McStepKind.recloseC2);
+                if (prev != null &&
+                    prev.status == McStepStatus.unknownOutcome &&
+                    prev.frozenBody != null) {
+                  unawaited(
+                    _monthCloseDecisionController.retryRecloseC2(widget.monthCloseDecisionSource),
+                  );
+                  return;
+                }
+                final key = (prev?.status == McStepStatus.unknownOutcome)
+                    ? prev!.intentKey
+                    : 'c2-${++_monthCloseIntentSeq}';
+                unawaited(
+                  _monthCloseDecisionController.recalculateC2(
+                    widget.monthCloseDecisionSource,
+                    intentKey: key,
+                    expectedPredecessorRunId: _monthCloseDecisionController.activeRunId,
+                    body: <String, Object?>{
+                      'expectedPredecessorRunId': _monthCloseDecisionController.activeRunId,
+                      'linkedPartKey': _monthCloseDecisionController.latePart?.externalPartKey ?? '',
+                    },
+                  ),
+                );
+              },
+              onRetryC2: () => unawaited(
+                _monthCloseDecisionController.retryRecloseC2(widget.monthCloseDecisionSource),
+              ),
+              onReconcileStep: (step) => unawaited(
+                _monthCloseDecisionController.reconcileStepReceipt(
+                  widget.monthCloseDecisionSource,
+                  step: step,
+                  commandKey: switch (step) {
+                    McStepKind.decisionD1 => kMcLateDateCmd,
+                    McStepKind.postPart => kMcLatePostCmd,
+                    McStepKind.recloseC2 => kMcRecloseCmd,
+                    McStepKind.reopenPeriod => 'ledger.period.reopen',
+                  },
+                ),
+              ),
+              onBack: _returnFromMonthCloseConsent,
+            ),
+          )
+        else
+          ListenableBuilder(
+            listenable: _monthCloseConsentController,
+            builder: (_, _) => MonthCloseConsentView(
+              isWideOverride: isWide,
+              controller: _monthCloseConsentController,
+              ackReasonController: _monthCloseAckReasonController,
+              onRefreshDraft: () {
+                _syncMonthCloseConsentContext();
+                unawaited(_monthCloseConsentController.loadConsent(widget.monthCloseConsentSource));
+              },
+              onAcknowledgeWarning: (exceptionId) {
+                _monthCloseConsentController.acknowledgeWarning(
+                  exceptionId: exceptionId,
+                  reason: _monthCloseAckReasonController.text,
+                  nowMs: (widget.clock?.call() ?? DateTime.now()).millisecondsSinceEpoch,
+                );
+              },
+              onConfirmClose: () {
+                _syncMonthCloseConsentContext();
+                unawaited(
+                  _monthCloseConsentController.confirmAndSubmit(
+                    widget.monthCloseConsentSource,
+                    intentKey: _nextMonthCloseIntentKey(),
+                  ),
+                );
+              },
+              onRetrySameKey: () => unawaited(
+                _monthCloseConsentController.retryPendingWithSameKey(widget.monthCloseConsentSource),
+              ),
+              onReconcileReceipt: () => unawaited(
+                _monthCloseConsentController.reconcileByReceiptKey(widget.monthCloseConsentSource),
+              ),
+              onOpenHistory: () {
+                _syncMonthCloseConsentContext();
+                unawaited(_monthCloseConsentController.loadRunHistory(widget.monthCloseConsentSource));
+              },
+              onBackToReadiness: _returnFromMonthCloseConsent,
+            ),
+          ),
+      ],
+    );
+  }
+
   void _closeMonthCloseDrilldown() {
     final key = _monthCloseController.selectedFindingKey;
     final rowNode = key.isNotEmpty ? _monthCloseRowFocusNodes[key] : null;
     setState(() => _monthCloseController.closeDrilldown());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _restoreFocusNode(rowNode, fallback: contentFocus);
-    });
+    _restoreFocusNode(rowNode, fallback: contentFocus);
   }
 
   Widget _monthCloseView({required bool isWide}) => MonthCloseReadinessView(
@@ -4563,7 +8109,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ? 0
         : active == 'owner'
         ? 1
-        : active == 'chief_accountant'
+        : active == 'chief_accountant' &&
+                !_hasEdoSectionContent(section) &&
+                !_isBankStatementsSection(section) &&
+                !(_isOcrReviewSection(section) && _effectiveOcrSource != null)
         ? 2
         : 3,
     children: [
@@ -4574,42 +8123,128 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : _ownerSectionView()
       else
         const SizedBox(),
-      if (active == 'chief_accountant' && pages['chief_accountant'] != null)
+      if (active == 'chief_accountant' &&
+          pages['chief_accountant'] != null &&
+          !_hasEdoSectionContent(section) &&
+          !_isBankStatementsSection(section) &&
+          !(_isOcrReviewSection(section) && _effectiveOcrSource != null))
         ExcludeFocus(
           excluding: account,
           child: IndexedStack(
-            index: section == 'close' ? 1 : 0,
+            index: section == 'close'
+                ? 1
+                : section == 'assets_stock'
+                ? 2
+                : 0,
             children: [
-              DetailSplitDocWorkbench(
-                key: _chiefWorkbenchKey,
-                postTarget: postTarget,
-                page: pages['chief_accountant']!,
-                api: widget.api,
-                orgId: widget.orgId,
-                orgTitle: orgTitle,
-                period: period,
-                preferredDocId:
-                    _palettePreferredDocId.isNotEmpty ? _palettePreferredDocId : null,
-                knownSentIds: _chiefSentIds,
-                sessionState: _chiefSession,
-                onSentIdAdded: (id) => _chiefSentIds.add(id),
-                onSentIdRemoved: (id) => _chiefSentIds.remove(id),
-                bookmark: (id) {
-                  if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
-                  if (id.isEmpty) {
-                    lastDraft = '';
-                    _lastDraftOrgId = '';
-                    _lastDraftRole = '';
-                  } else {
-                    lastDraft = id;
-                    _lastDraftOrgId = widget.orgId ?? '';
-                    _lastDraftRole = 'chief_accountant';
-                  }
-                },
-                active: !account && section != 'close',
-              ),
+              if (_effectiveOcrSource != null)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        AfButton(
+                          key: const ValueKey('shell_open_ocr_review_btn'),
+                          onPressed: () {
+                            setState(() {
+                              section = 'ocr_review';
+                              chat?.epoch++;
+                            });
+                            _syncOcrReviewContext();
+                          },
+                          child: const Text('Документы → Загрузить'),
+                        ),
+                      ],
+                    ),
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: DetailSplitDocWorkbench(
+                        key: _chiefWorkbenchKey,
+                        postTarget: postTarget,
+                        page: pages['chief_accountant']!,
+                        api: widget.api,
+                        orgId: widget.orgId,
+                        orgTitle: orgTitle,
+                        period: period,
+                        preferredDocId: _palettePreferredDocId.isNotEmpty
+                            ? _palettePreferredDocId
+                            : (_restoreExpectedDocId.isNotEmpty ? _restoreExpectedDocId : null),
+                        expectExactDocOnRestore:
+                            _palettePreferredDocId.isEmpty && _restoreExpectedDocId.isNotEmpty,
+                        restoreBaseReloaded:
+                            _palettePreferredDocId.isEmpty &&
+                            _restoreExpectedDocId.isNotEmpty &&
+                            _restoreBaseAlreadyReloaded,
+                        knownSentIds: _chiefSentIds,
+                        sessionState: _chiefSession,
+                        onSentIdAdded: (id) => _chiefSentIds.add(id),
+                        onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                        bookmark: (id) {
+                          if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
+                          if (id.isEmpty) {
+                            lastDraft = '';
+                            _lastDraftOrgId = '';
+                            _lastDraftRole = '';
+                            _restoreExpectedDocId = '';
+                            _restoreBaseAlreadyReloaded = false;
+                          } else {
+                            lastDraft = id;
+                            _lastDraftOrgId = widget.orgId ?? '';
+                            _lastDraftRole = 'chief_accountant';
+                          }
+                        },
+                        active: !account && section != 'close' && section != 'assets_stock',
+                      ),
+                    ),
+                  ],
+                )
+              else
+                DetailSplitDocWorkbench(
+                  key: _chiefWorkbenchKey,
+                  postTarget: postTarget,
+                  page: pages['chief_accountant']!,
+                  api: widget.api,
+                  orgId: widget.orgId,
+                  orgTitle: orgTitle,
+                  period: period,
+                  preferredDocId: _palettePreferredDocId.isNotEmpty
+                      ? _palettePreferredDocId
+                      : (_restoreExpectedDocId.isNotEmpty ? _restoreExpectedDocId : null),
+                  expectExactDocOnRestore:
+                      _palettePreferredDocId.isEmpty && _restoreExpectedDocId.isNotEmpty,
+                  restoreBaseReloaded:
+                      _palettePreferredDocId.isEmpty &&
+                      _restoreExpectedDocId.isNotEmpty &&
+                      _restoreBaseAlreadyReloaded,
+                  knownSentIds: _chiefSentIds,
+                  sessionState: _chiefSession,
+                  onSentIdAdded: (id) => _chiefSentIds.add(id),
+                  onSentIdRemoved: (id) => _chiefSentIds.remove(id),
+                  bookmark: (id) {
+                    if (active != 'chief_accountant' || account || _isProtectedViewClosed) return;
+                    if (id.isEmpty) {
+                      lastDraft = '';
+                      _lastDraftOrgId = '';
+                      _lastDraftRole = '';
+                      _restoreExpectedDocId = '';
+                      _restoreBaseAlreadyReloaded = false;
+                    } else {
+                      lastDraft = id;
+                      _lastDraftOrgId = widget.orgId ?? '';
+                      _lastDraftRole = 'chief_accountant';
+                    }
+                  },
+                  active: !account && section != 'close' && section != 'assets_stock',
+                ),
               if (section == 'close')
-                SingleChildScrollView(child: _monthCloseView(isWide: wrapOwnerScroll))
+                SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
+              else
+                const SizedBox.shrink(),
+              if (section == 'assets_stock')
+                SingleChildScrollView(child: _assetsStockView())
               else
                 const SizedBox.shrink(),
             ],
@@ -4635,13 +8270,52 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : _warehouseStockView()
       else if (active == 'hr_payroll')
         wrapOwnerScroll
-            ? SingleChildScrollView(child: _hrPiiView())
-            : _hrPiiView()
+            ? SingleChildScrollView(
+                child: section == 'hr_orders' && rail.contains('hr_orders')
+                    ? _hrOrdersView()
+                    : _hrPiiView(),
+              )
+            : (section == 'hr_orders' && rail.contains('hr_orders')
+                ? _hrOrdersView()
+                : _hrPiiView())
       else if (_isBankStatementsSection(section) &&
-          (active == 'bank_treasury_operator' || active == 'primary_accountant'))
+          (active == 'bank_treasury_operator' ||
+              active == 'primary_accountant' ||
+              active == 'chief_accountant'))
         wrapOwnerScroll
-            ? SingleChildScrollView(child: _bankStatementsView())
-            : _bankStatementsView()
+            ? SingleChildScrollView(child: _bankStatementsView(isWide: true))
+            : SingleChildScrollView(child: _bankStatementsView(isWide: false))
+      else if (_isPaymentHandoffSection(section) &&
+          (active == 'cfo' || active == 'bank_treasury_operator'))
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _paymentOrderHandoffView(isWide: true))
+            : SingleChildScrollView(child: _paymentOrderHandoffView(isWide: false))
+      else if (section == 'close' && active == 'cfo')
+        SingleChildScrollView(child: _monthCloseSectionView(isWide: wrapOwnerScroll))
+      else if (section == 'bdds' && active == 'cfo' && _effectiveBudgetPlanFactSource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _budgetPlanFactView(isWide: true))
+            : SingleChildScrollView(child: _budgetPlanFactView(isWide: false))
+      else if ((active == 'cfo' || active == 'owner') &&
+          _isPaymentApprovalSection(section) &&
+          _resolvePaymentApprovalSource() != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _paymentApprovalView(_resolvePaymentApprovalSource()!))
+            : _paymentApprovalView(_resolvePaymentApprovalSource()!)
+      else if (section == 'consolidation' && _effectiveHoldingSource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _holdingConsolidationView(isWide: true))
+            : SingleChildScrollView(child: _holdingConsolidationView(isWide: false))
+      else if (_isEdoHistorySection(section) && _effectiveEdoHistorySource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _edoHistoryView(isWide: true))
+            : SingleChildScrollView(child: _edoHistoryView(isWide: false))
+      else if (_isOcrReviewSection(section) && _effectiveOcrSource != null)
+        SingleChildScrollView(child: _ocrReviewView(isWide: wrapOwnerScroll))
+      else if (section == 'edo' && _effectiveUkepSigningSource != null)
+        wrapOwnerScroll
+            ? SingleChildScrollView(child: _edoCombinedSectionView(isWide: true))
+            : SingleChildScrollView(child: _edoCombinedSectionView(isWide: false))
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
@@ -4654,9 +8328,29 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   );
   }
 
-  Widget _ownerSectionView() => AfOwnerSectionView(
+  Widget _ownerSectionView() {
+    if (ownerAllowedKeys.isEmpty) {
+      return OwnerNoAllowedSectionsCard(
+        notice: ownerNavNotice.isNotEmpty
+            ? ownerNavNotice
+            : 'Для текущей роли нет разрешённых разделов руководителя (deny_unresolved).',
+        onRetry: () => unawaited(open(notifyStart: true)),
+        onOpenHelp: () => setState(() => _setPanel('help', pushReturn: panel.isNotEmpty)),
+        pendingRefusedRoute: _pendingRefusedOwnerRoute,
+        onRetryRoute: _pendingRefusedOwnerRoute.isNotEmpty ? _retryRefusedOwnerRoute : null,
+      );
+    }
+    return AfOwnerSectionView(
     screen: pages[active]!['screen'] as PersonaJson,
     approvals: ownerApprovals,
+    approvalsState: _ownerApprovalsState,
+    approvalsError: _ownerApprovalsError,
+    approvalsSupportRef: _ownerApprovalsSupportRef,
+    onRetryApprovals: widget.api is OwnerApprovalsApi
+        ? () => unawaited(_loadOwnerApprovals(_contextEpoch))
+        : null,
+    pendingRefusedRoute: _pendingRefusedOwnerRoute,
+    onRetryRoute: _pendingRefusedOwnerRoute.isNotEmpty ? _retryRefusedOwnerRoute : null,
     activeKey: ownerActiveKey,
     filter: ownerFilter,
     activeDay: selectedDay,
@@ -4678,7 +8372,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       if (active.isNotEmpty) _roleSelectedRows[active] = '';
     }),
     onPrimary: _executeOwnerPrimary,
-    onRecover: () => setState(() => ownerNavNotice = ''),
+    onRecover: () => setState(() {
+      ownerNavNotice = '';
+      _pendingRefusedOwnerRoute = '';
+    }),
     snapshotId: _snapshotId,
     asOfDay: _asOfDay,
     currency: _currency,
@@ -4691,6 +8388,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     dayError: _dayError,
     dayErrorSupportRef: _dayErrorSupportRef,
     daySnapshotMismatch: _daySnapshotMismatch,
+    daySnapshotMissing: _daySnapshotMissing,
     dayMissingInSnapshot: _dayMissingInSnapshot,
     dayAuthDenied: _dayAuthDenied,
     originPeriod: period,
@@ -4711,7 +8409,164 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     onRefreshDay: _refreshActiveDay,
     onRefreshAll: _refreshAllOwner,
     onBackToSignal: ownerBackStack.isNotEmpty ? _backToOriginSignal : null,
+    reconciliationBasis: widget.reconciliationBasis,
+    lastConfirmedVersion: _deferralController.lastConfirmedVersion,
+    allowDeferralRequest: _canShowDeferralRequest,
+    onOpenBasis: widget.onOpenBasis,
+    onRequestDeferral: _openDeferralForFlow,
+    deferralRowFocusNodes: _currentDeferralRowFocusNodes(),
+    deferralSlot: _buildDeferralSlot(),
   );
+  }
+
+  bool get _canShowDeferralRequest =>
+      widget.allowDeferralRequest && _effectiveDeferralTransport != null;
+
+  bool get _canActAsTreasurer =>
+      widget.canActAsTreasurer ||
+      active == 'cfo' ||
+      active == 'finance' ||
+      active == 'treasurer';
+
+  Map<String, FocusNode> _currentDeferralRowFocusNodes() {
+    final snap = _daySnapshot;
+    if (snap == null || selectedDay.isEmpty) return _deferralRowFocusNodes;
+    for (final line in snap.flowsForDay(selectedDay)) {
+      if (line.sourceId.isNotEmpty) {
+        _deferralRowFocus(line.sourceId);
+      }
+    }
+    return _deferralRowFocusNodes;
+  }
+
+  DeferralSeriesSummary? _seriesFromDaySnapshot(OwnerCashDaySnapshot? snap) {
+    if (snap == null) return null;
+    final firstNegDay = snap.firstGapP50Day;
+    final firstNegPoint = firstNegDay.isNotEmpty ? snap.findDay(firstNegDay) : null;
+    return DeferralSeriesSummary(
+      snapshotId: snap.id,
+      openingCash: snap.freeCashB0,
+      firstNegativeDay: firstNegDay,
+      firstNegativeClosing: firstNegPoint?.p50 ?? snap.minBalanceP50,
+      minDay: snap.minimumP50Day,
+      minClosing: snap.minBalanceP50,
+    );
+  }
+
+  void _openDeferralForFlow(OwnerDayFlowLine flow) {
+    _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+    _deferralController.syncScope(
+      nextOrgId: widget.orgId ?? '',
+      nextRole: active,
+      nextPermissionsVersion: _permissionsVersion,
+    );
+    final snap = _daySnapshot;
+    final availableIds = snap == null || selectedDay.isEmpty
+        ? null
+        : snap
+            .flowsForDay(selectedDay)
+            .map((l) => l.sourceId)
+            .where((id) => id.isNotEmpty)
+            .toSet();
+    final absMinor = flow.amount.minorString.startsWith('-')
+        ? flow.amount.minorString.substring(1)
+        : flow.amount.minorString;
+    final remainder = MoneyDto.fromJson(<String, Object?>{
+      'minor': absMinor,
+      'currency': flow.amount.currency,
+    });
+    final oblId = flow.sourceId;
+    if (oblId.isNotEmpty) {
+      _deferralRowFocus(oblId);
+    }
+    setState(() {
+      _deferralController.openDraft(
+        obligationId: oblId,
+        sourceDay: selectedDay.isNotEmpty ? selectedDay : flow.day,
+        requestedRemainder: remainder,
+        snapshotId: snap?.id ?? _snapshotId,
+        baselineSeries: _seriesFromDaySnapshot(snap),
+        availableObligationIds: availableIds,
+      );
+    });
+  }
+
+  Widget? _buildDeferralSlot() {
+    final transport = _effectiveDeferralTransport;
+    if (transport == null) return null;
+    return AfCalendarDeferralPanel(
+      controller: _deferralController,
+      canActAsTreasurer: _canActAsTreasurer,
+      onSubmitRequest: () {
+        _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+        _deferralController.syncScope(
+          nextOrgId: widget.orgId ?? '',
+          nextRole: active,
+          nextPermissionsVersion: _permissionsVersion,
+        );
+        unawaited(_deferralController.submitRequest(transport));
+      },
+      onRecoverByKey: () {
+        _deferralController.syncScope(
+          nextOrgId: widget.orgId ?? '',
+          nextRole: active,
+          nextPermissionsVersion: _permissionsVersion,
+        );
+        unawaited(_deferralController.recoverByAttemptKey(transport));
+      },
+      onRequestAccess: () => setState(() {
+        ownerNavNotice = 'Обращение к казначею отправлено.';
+      }),
+      onRefreshSeries: () {
+        _refreshAllOwner();
+        final snap = _daySnapshot;
+        final rem = _deferralController.requestedRemainder;
+        if (snap != null && rem != null) {
+          _deferralController.applyRefreshedSeries(
+            nextSnapshotId: snap.id,
+            nextRemainder: rem,
+            nextBaseline: _seriesFromDaySnapshot(snap),
+          );
+        }
+      },
+      onTreasurerReject: () {
+        final rem = _deferralController.requestedRemainder;
+        if (rem == null) return;
+        unawaited(
+          _deferralController.decide(
+            transport,
+            approve: false,
+            currentSnapshotId: _daySnapshot?.id ?? _deferralController.snapshotId,
+            currentRemainder: rem,
+          ),
+        );
+      },
+      onTreasurerApprove: () {
+        final rem = _deferralController.requestedRemainder;
+        if (rem == null) return;
+        unawaited(
+          _deferralController.decide(
+            transport,
+            approve: true,
+            currentSnapshotId: _daySnapshot?.id ?? _deferralController.snapshotId,
+            currentRemainder: rem,
+          ),
+        );
+      },
+      onBackToRow: () {
+        final oblId = _deferralController.activeObligationId;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final node = _deferralRowFocusNodes[oblId];
+          if (node != null && node.context != null) {
+            node.requestFocus();
+          } else {
+            ownerHeadingFocus.requestFocus();
+          }
+        });
+      },
+    );
+  }
 
   Widget _contentFocusArea({required bool wrapOwnerScroll}) => ListenableBuilder(
     listenable: contentFocus,
@@ -4733,52 +8588,10 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         if (mounted && _isAssignmentExpired()) _handleAssignmentExpiry();
       });
     }
-    final canHandleBack = _isSwitchConfirmActive ||
-        menuOpen ||
-        panel.isNotEmpty ||
-        (active == 'warehouse_marketplace' &&
-            _warehouseStockController.hasMovesOpen &&
-            !_isProtectedViewClosed) ||
-        (active == 'hr_payroll' &&
-            _hrPiiController.hasCardOpen &&
-            !_isProtectedViewClosed) ||
-        (active == 'chief_accountant' &&
-            section == 'close' &&
-            _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
-            !_isProtectedViewClosed) ||
-        (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
-    return AfAppRoot(
-      home: AfPage(
-        body: PopScope(
-          canPop: !canHandleBack,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
-            if (_isSwitchConfirmActive) {
-              if (!_switchSaving && !_switchReconciling) {
-                _confirmRoleSwitch(discard: false);
-              }
-            } else if (menuOpen) {
-              _closeMenu();
-            } else if (panel.isNotEmpty) {
-              _closeTopPanel();
-            } else if (active == 'warehouse_marketplace' &&
-                _warehouseStockController.hasMovesOpen &&
-                !_isProtectedViewClosed) {
-              _closeWarehouseMoves();
-            } else if (active == 'hr_payroll' &&
-                _hrPiiController.hasCardOpen &&
-                !_isProtectedViewClosed) {
-              _closeHrCard();
-            } else if (active == 'chief_accountant' &&
-                section == 'close' &&
-                _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
-                !_isProtectedViewClosed) {
-              _closeMonthCloseDrilldown();
-            } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
-              _returnToGlobalPalette();
-            }
-          },
-          child: SafeArea(
+    final canHandleOwnerBack = active == 'owner' &&
+        ownerBackStack.isNotEmpty &&
+        !_isProtectedViewClosed;
+    final shellBody = SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final width = constraints.maxWidth.isFinite ? constraints.maxWidth : MediaQuery.sizeOf(context).width;
@@ -4916,7 +8729,83 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               );
             },
           ),
-        ),
+    );
+    return AfAppRoot(
+      home: AfPage(
+        body: ValueListenableBuilder<bool>(
+          valueListenable: _chiefCanGoBack,
+          child: shellBody,
+          builder: (_, chiefCanBack, child) {
+            final canHandleChiefBack = active == 'chief_accountant' &&
+                section != 'close' &&
+                section != 'assets_stock' &&
+                !_isProtectedViewClosed &&
+                (chiefCanBack || _chiefSession.historyBack.isNotEmpty || _chiefSession.inDetailView);
+            final canHandleBack = menuOpen ||
+                panel.isNotEmpty ||
+                (active == 'warehouse_marketplace' &&
+                    _warehouseStockController.hasMovesOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'hr_payroll' &&
+                    section == 'hr_orders' &&
+                    rail.contains('hr_orders') &&
+                    _hrOrdersController.hasDetailOpen &&
+                    !_isProtectedViewClosed) ||
+                (active == 'hr_payroll' &&
+                    _hrPiiController.hasCardOpen &&
+                    !_isProtectedViewClosed) ||
+                ((active == 'chief_accountant' || active == 'cfo') &&
+                    section == 'close' &&
+                    (_monthCloseTab != McSectionTab.readiness ||
+                        _monthCloseController.drilldownStatus != McDrilldownStatus.none) &&
+                    !_isProtectedViewClosed) ||
+                canHandleChiefBack ||
+                canHandleOwnerBack ||
+                (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
+            return PopScope(
+              canPop: !canHandleBack,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (menuOpen) {
+                  _closeMenu();
+                } else if (panel.isNotEmpty) {
+                  _closeTopPanel();
+                } else if (active == 'warehouse_marketplace' &&
+                    _warehouseStockController.hasMovesOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeWarehouseMoves();
+                } else if (active == 'hr_payroll' &&
+                    section == 'hr_orders' &&
+                    rail.contains('hr_orders') &&
+                    _hrOrdersController.hasDetailOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeHrOrderPanel();
+                } else if (active == 'hr_payroll' &&
+                    _hrPiiController.hasCardOpen &&
+                    !_isProtectedViewClosed) {
+                  _closeHrCard();
+                } else if ((active == 'chief_accountant' || active == 'cfo') &&
+                    section == 'close' &&
+                    _monthCloseTab != McSectionTab.readiness &&
+                    !_isProtectedViewClosed) {
+                  _returnFromMonthCloseConsent();
+                } else if ((active == 'chief_accountant' || active == 'cfo') &&
+                    section == 'close' &&
+                    _monthCloseController.drilldownStatus != McDrilldownStatus.none &&
+                    !_isProtectedViewClosed) {
+                  _closeMonthCloseDrilldown();
+                } else if (canHandleChiefBack &&
+                    (_chiefSession.handleSystemBack?.call() ?? false)) {
+                  return;
+                } else if (canHandleOwnerBack) {
+                  _ownerGoBack();
+                } else if (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed) {
+                  _returnToGlobalPalette();
+                }
+              },
+              child: child!,
+            );
+          },
         ),
       ),
     );
@@ -4978,6 +8867,16 @@ class OnboardingChecklist extends StatelessWidget{
     Text('Роль · $role'),Text('${account?"✓":"○"} Открыть карточку'),Text('${reviewed?"✓":"○"} Проверить документ')]);
 }
 
+typedef CorrectionSubmitCallback =
+    Future<void> Function({
+      required String entry,
+      required String date,
+      required String reason,
+      required String attemptKey,
+      CorrectionReversalMode? mode,
+      List<PersonaJson>? partial,
+    });
+
 class CorrectionPanel extends StatefulWidget {
   const CorrectionPanel(
     this.api,
@@ -5004,16 +8903,19 @@ class CorrectionPanel extends StatefulWidget {
     this.initialSupportRef = '',
     this.initialFallbackPeriodHint = '',
     this.initialStaleVersion,
+    this.partialEmissions,
+    this.buildPartialPayload,
     this.checkSourceState,
     this.onStateChanged,
     this.onRefreshSource,
+    this.onRefreshSourceAsync,
     this.onEscalate,
     this.onAttemptKeyChanged,
     this.onDraftChanged,
     this.onCancel,
-    this.externalSubmitting = false,
+    this.externalBusy = false,
     this.externalReconciling = false,
-    this.externalResult = '',
+    this.externalResult,
     this.onSubmitCorrection,
     this.onReconcileCorrection,
     _LastActionState? lastAction,
@@ -5043,29 +8945,21 @@ class CorrectionPanel extends StatefulWidget {
   final String initialSupportRef;
   final String initialFallbackPeriodHint;
   final String? initialStaleVersion;
+  final List<PersonaJson>? partialEmissions;
+  final List<PersonaJson>? Function(String deltaMinor, String currency)? buildPartialPayload;
   final CorrectionSourceChecker? checkSourceState;
   final ValueChanged<CorrectionDraftState>? onStateChanged;
   final VoidCallback? onRefreshSource;
+  final Future<bool> Function()? onRefreshSourceAsync;
   final ValueChanged<String>? onEscalate;
   final ValueChanged<String>? onAttemptKeyChanged;
   final void Function(String entry, String date, String reason)? onDraftChanged;
   final VoidCallback? onCancel;
-  final bool externalSubmitting;
+  final bool externalBusy;
   final bool externalReconciling;
-  final String externalResult;
-  final Future<void> Function({
-    required String entryId,
-    required String occurredOn,
-    required String reasonText,
-    required String attemptKey,
-    required String goal,
-    required String fallbackPeriod,
-    required String periodLabel,
-  })? onSubmitCorrection;
-  final Future<void> Function({
-    required String entryId,
-    required String goal,
-  })? onReconcileCorrection;
+  final String? externalResult;
+  final CorrectionSubmitCallback? onSubmitCorrection;
+  final Future<void> Function()? onReconcileCorrection;
   final _LastActionState? _lastAction;
   final ValueChanged<_LastActionState?>? _onActionChanged;
   @override
@@ -5093,12 +8987,10 @@ class _Correction extends State<CorrectionPanel> {
 
   _LastActionState? get _currentAction => widget._lastAction ?? _localAction;
 
-  bool get _hasUncertainAttempt =>
-      _currentAction?.status == _ActionStatus.uncertain ||
-      _currentAction?.status == _ActionStatus.pending;
-
-  bool get _effectiveBusy => busy || widget.externalSubmitting;
-  bool get _effectiveReconciling => reconciling || widget.externalReconciling;
+  bool get _hasUnresolvedAttempt {
+    final st = _currentAction?.status;
+    return st == _ActionStatus.pending || st == _ActionStatus.uncertain;
+  }
 
   String get _currency =>
       _kIsoCurrencyRe.hasMatch(widget.sourceCurrency) ? widget.sourceCurrency : 'RUB';
@@ -5192,8 +9084,8 @@ class _Correction extends State<CorrectionPanel> {
     } else if (widget.initialAttemptKey.isNotEmpty) {
       key = widget.initialAttemptKey;
     }
-    if (widget.externalResult.isNotEmpty) {
-      result = widget.externalResult;
+    if ((widget.externalResult ?? '').isNotEmpty) {
+      result = widget.externalResult!;
     }
   }
 
@@ -5207,32 +9099,34 @@ class _Correction extends State<CorrectionPanel> {
     } else if (widget.initialAttemptKey != oldWidget.initialAttemptKey) {
       key = widget.initialAttemptKey;
     }
-    if (widget.externalResult != oldWidget.externalResult && widget.externalResult.isNotEmpty) {
-      result = widget.externalResult;
-    }
-    if (widget.initialRestriction != oldWidget.initialRestriction) {
-      _restriction = widget.initialRestriction;
-    }
-    if (widget.initialErrorMessage != oldWidget.initialErrorMessage) {
-      _errorMessage = widget.initialErrorMessage;
-    }
-    if (widget.initialSupportRef != oldWidget.initialSupportRef) {
-      _supportRef = widget.initialSupportRef;
-    }
-    if (widget.initialEntry != oldWidget.initialEntry && widget.initialEntry.isEmpty && prior?.status == _ActionStatus.committed) {
-      entry = '';
-      date = '';
-      reason = '';
-      _entryCtrl.text = '';
-      _dateCtrl.text = '';
-      _reasonCtrl.text = '';
-      _review = false;
+    if (widget.onSubmitCorrection != null) {
+      if (oldWidget._lastAction?.status != _ActionStatus.committed &&
+          prior?.status == _ActionStatus.committed) {
+        _review = false;
+        key = '';
+        _restriction = CorrectionRestrictionKind.none;
+        _errorMessage = '';
+        _supportRef = '';
+        _staleVersion = null;
+      } else if (oldWidget.initialRestriction != widget.initialRestriction ||
+          oldWidget.initialErrorMessage != widget.initialErrorMessage ||
+          oldWidget.initialSupportRef != widget.initialSupportRef ||
+          oldWidget.initialReview != widget.initialReview ||
+          oldWidget.initialFallbackPeriodHint != widget.initialFallbackPeriodHint ||
+          oldWidget.initialStaleVersion != widget.initialStaleVersion) {
+        _restriction = widget.initialRestriction;
+        _errorMessage = widget.initialErrorMessage;
+        _supportRef = widget.initialSupportRef;
+        _review = widget.initialReview;
+        _fallbackPeriodHint = widget.initialFallbackPeriodHint;
+        _staleVersion = widget.initialStaleVersion;
+      }
     }
     if ((widget.proposedLineMinor != oldWidget.proposedLineMinor ||
             widget.originalLineMinor != oldWidget.originalLineMinor ||
             widget.sourceCurrency != oldWidget.sourceCurrency) &&
         !_review &&
-        !_hasUncertainAttempt) {
+        !_hasUnresolvedAttempt) {
       final seedMinor = _parseCanonicalMinor(widget.proposedLineMinor) ??
           _parseCanonicalMinor(widget.originalLineMinor);
       if (seedMinor != null) {
@@ -5305,7 +9199,7 @@ class _Correction extends State<CorrectionPanel> {
   }
 
   void _clearRestriction({bool allowFromHardProp = false}) {
-    if (_hasUncertainAttempt) return;
+    if (_hasUnresolvedAttempt) return;
     if (!allowFromHardProp &&
         (_restriction == CorrectionRestrictionKind.staleVersion ||
             (_restriction == CorrectionRestrictionKind.forbidden && !widget.canReverse) ||
@@ -5320,14 +9214,53 @@ class _Correction extends State<CorrectionPanel> {
   }
 
   void _selectMode(CorrectionReversalMode next) {
-    if (_review || busy || reconciling || _hasUncertainAttempt) return;
+    if (_review || busy || widget.externalBusy || reconciling || widget.externalReconciling || _hasUnresolvedAttempt) return;
     setState(() {
       _mode = next;
       _clearRestriction();
     });
   }
 
-  void _resetForRecompare() {
+  Future<void> _resetForRecompare() async {
+    final asyncRefresh = widget.onRefreshSourceAsync;
+    if (asyncRefresh != null) {
+      if (busy) return;
+      setState(() => busy = true);
+      bool ok = false;
+      try {
+        ok = await asyncRefresh();
+      } catch (_) {
+        ok = false;
+      } finally {
+        if (mounted) {
+          setState(() {
+            busy = false;
+            if (ok) {
+              _review = false;
+              _setKey('');
+              _restriction = CorrectionRestrictionKind.none;
+              _errorMessage = '';
+              _supportRef = '';
+              _staleVersion = null;
+            } else {
+              _errorMessage =
+                  'Не удалось перечитать актуальную версию. Блокировка сохранена — повторите обновление.';
+            }
+            _emitState();
+          });
+        }
+      }
+      return;
+    }
+    final syncRefresh = widget.onRefreshSource;
+    if (syncRefresh == null) {
+      setState(() {
+        _errorMessage =
+            'Источник перечитывания версии недоступен. Обновите экран перед повторным исправлением.';
+        _emitState();
+      });
+      return;
+    }
     setState(() {
       _review = false;
       _setKey('');
@@ -5337,7 +9270,7 @@ class _Correction extends State<CorrectionPanel> {
       _staleVersion = null;
       _emitState();
     });
-    widget.onRefreshSource?.call();
+    syncRefresh();
   }
 
   Future<bool> _runPreCheck() async {
@@ -5423,8 +9356,10 @@ class _Correction extends State<CorrectionPanel> {
 
   Future<void> correct() async {
     if (busy ||
+        widget.externalBusy ||
         reconciling ||
-        _hasUncertainAttempt ||
+        widget.externalReconciling ||
+        _hasUnresolvedAttempt ||
         _effectiveForbidden ||
         _effectivePeriodClosed ||
         _effectiveStale) {
@@ -5486,17 +9421,37 @@ class _Correction extends State<CorrectionPanel> {
         return;
       }
     }
+    List<PersonaJson>? resolvedPartial;
+    if (_hasComparison && _mode == CorrectionReversalMode.partial) {
+      final resolvedDelta = _deltaMinor?.toString() ?? '0';
+      resolvedPartial = widget.buildPartialPayload != null
+          ? widget.buildPartialPayload!(resolvedDelta, _currency)
+          : widget.partialEmissions;
+      if (resolvedPartial == null || resolvedPartial.isEmpty) {
+        setState(() {
+          _review = false;
+          _setKey('');
+          busy = false;
+          _setRestriction(
+            CorrectionRestrictionKind.validation,
+            'Для частичного исправления требуется подготовленный состав строк (partial[]). '
+            'Отправка полного сторно заблокирована — передайте расчёт или выберите «Полное сторно».',
+          );
+        });
+        return;
+      }
+    }
     if (key.isEmpty) _setKey(operationId());
     final attemptKey = key;
     if (widget.onSubmitCorrection != null) {
+      busy = false;
       await widget.onSubmitCorrection!(
-        entryId: entry,
-        occurredOn: date,
-        reasonText: reason,
+        entry: entry,
+        date: date,
+        reason: reason,
         attemptKey: attemptKey,
-        goal: _goal,
-        fallbackPeriod: widget.allowedFallbackPeriod,
-        periodLabel: widget.periodLabel,
+        mode: _mode,
+        partial: resolvedPartial,
       );
       return;
     }
@@ -5507,9 +9462,21 @@ class _Correction extends State<CorrectionPanel> {
     });
     try {
       // Strictly match ReverseCommand (deny_unknown_fields on backend).
+      final PersonaJson payload = <String, Object?>{
+        'entryId': entry,
+        'occurredOn': date,
+        'reason': reason,
+        if (_mode == CorrectionReversalMode.partial &&
+            resolvedPartial != null &&
+            resolvedPartial.isNotEmpty)
+          ...<String, Object?>{
+            'mode': 'red_negative',
+            'partial': resolvedPartial,
+          },
+      };
       final response = await widget.api.migrationOperation(
         {'write': true, 'key': 'ledger.red_storno'},
-        {'entryId': entry, 'occurredOn': date, 'reason': reason},
+        payload,
         widget.org!,
         attemptKey,
       );
@@ -5568,14 +9535,18 @@ class _Correction extends State<CorrectionPanel> {
     final code = _safeCode(e);
     final ref = _safeSupportRef(e);
     final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
-    if (!isPreCheck && _isNetworkFailure(e)) {
+    if (!isPreCheck && _isUnknownOutcomeFailure(e)) {
+      final malformed = e is FormatException || (e is ProblemDetails && e.code == 'aifina.client.invalid_response');
+      final note = malformed
+          ? 'Ответ повреждён — операция могла сохраниться. Сверьте квитанцию без повтора.'
+          : 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.';
       setState(() {
         result =
             'Проверяем результат · $attemptKey$refSuffix. '
-            'Ответ оборван — повторная отправка не выполнялась.';
+            'Повторная отправка не выполнялась.';
         _setRestriction(
           CorrectionRestrictionKind.uncertain,
-          'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+          note,
           supportRef: ref,
         );
         _setAction(
@@ -5585,7 +9556,7 @@ class _Correction extends State<CorrectionPanel> {
             attemptKey: attemptKey,
             errorCode: code,
             supportRef: ref,
-            note: 'Ответ оборван. Сверьте квитанцию после восстановления связи без повтора.',
+            note: note,
           ),
         );
       });
@@ -5641,15 +9612,17 @@ class _Correction extends State<CorrectionPanel> {
   }
 
   Future<void> reconcile() async {
-    final current = _currentAction;
-    if (_effectiveReconciling ||
-        _effectiveBusy ||
-        current == null ||
-        (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
+    if (widget.onReconcileCorrection != null) {
+      await widget.onReconcileCorrection!();
       return;
     }
-    if (widget.onReconcileCorrection != null) {
-      await widget.onReconcileCorrection!(entryId: entry, goal: _goal);
+    final current = _currentAction;
+    if (reconciling ||
+        widget.externalReconciling ||
+        busy ||
+        widget.externalBusy ||
+        current == null ||
+        (current.status != _ActionStatus.uncertain && current.status != _ActionStatus.pending)) {
       return;
     }
     setState(() => reconciling = true);
@@ -5703,8 +9676,12 @@ class _Correction extends State<CorrectionPanel> {
       final code = _safeCode(e);
       final ref = _safeSupportRef(e);
       final refSuffix = ref.isNotEmpty ? ' · Код обращения · $ref' : '';
+      final incompatible = e is ProblemDetails && e.status == 422;
       setState(() {
-        result = code.isNotEmpty
+        result = incompatible
+            ? 'Проверяем результат · ${current.attemptKey}${code.isNotEmpty ? ' · $code' : ''}$refSuffix. '
+                'Контракт чтения studio.journal требует DocumentId и не поддерживает сверку по ключу команды — повтор не выполнялся.'
+            : code.isNotEmpty
             ? 'Проверяем результат · ${current.attemptKey} · $code$refSuffix. Повтор не выполнялся.'
             : 'Проверяем результат · ${current.attemptKey}$refSuffix. Нет связи — повтор не выполнялся.';
         _setAction(
@@ -5714,7 +9691,9 @@ class _Correction extends State<CorrectionPanel> {
             attemptKey: current.attemptKey,
             errorCode: code.isNotEmpty ? code : current.errorCode,
             supportRef: ref.isNotEmpty ? ref : current.supportRef,
-            note: 'Сверка не завершена; повтор не выполнялся.',
+            note: incompatible
+                ? 'Контракт чтения studio.journal не поддерживает сверку по ключу команды (ожидается API квитанций поставщика); повтор не выполнялся.'
+                : 'Сверка не завершена; повтор не выполнялся.',
           ),
         );
       });
@@ -5726,7 +9705,9 @@ class _Correction extends State<CorrectionPanel> {
   @override
   Widget build(BuildContext context) {
     final current = _currentAction;
-    final locked = _effectiveBusy || _effectiveReconciling || _hasUncertainAttempt;
+    final isReconciling = reconciling || widget.externalReconciling;
+    final locked = busy || widget.externalBusy || isReconciling || _hasUnresolvedAttempt;
+    final displayResult = widget.externalResult ?? result;
     final fieldsLocked = locked || _review;
     final lineBefore = _lineBefore;
     final lineAfter = _parsedLineAfter;
@@ -5774,7 +9755,7 @@ class _Correction extends State<CorrectionPanel> {
           label: 'Было · номер записи',
           onChanged: (v) => setState(() {
             entry = v;
-            if (!_hasUncertainAttempt) _setKey('');
+            if (!_hasUnresolvedAttempt) _setKey('');
             _notifyDraft();
           }),
         ),
@@ -5784,7 +9765,7 @@ class _Correction extends State<CorrectionPanel> {
           label: 'Дата исправления',
           onChanged: (v) => setState(() {
             date = v;
-            if (!_hasUncertainAttempt) _setKey('');
+            if (!_hasUnresolvedAttempt) _setKey('');
             if (_restriction == CorrectionRestrictionKind.periodClosed && !widget.periodClosed) {
               _clearRestriction(allowFromHardProp: true);
             }
@@ -5797,7 +9778,7 @@ class _Correction extends State<CorrectionPanel> {
           label: 'Причина',
           onChanged: (v) => setState(() {
             reason = v;
-            if (!_hasUncertainAttempt) _setKey('');
+            if (!_hasUnresolvedAttempt) _setKey('');
             if (_restriction == CorrectionRestrictionKind.validation) {
               _clearRestriction(allowFromHardProp: true);
             }
@@ -5812,7 +9793,7 @@ class _Correction extends State<CorrectionPanel> {
             label: 'Новая сумма позиции ($_currency)',
             onChanged: (v) => setState(() {
               _proposedAmountText = v;
-              if (!_hasUncertainAttempt) _setKey('');
+              if (!_hasUnresolvedAttempt) _setKey('');
               if (_restriction == CorrectionRestrictionKind.validation) {
                 _clearRestriction(allowFromHardProp: true);
               }
@@ -5920,10 +9901,10 @@ class _Correction extends State<CorrectionPanel> {
         ),
         if (current != null &&
             (current.status == _ActionStatus.uncertain ||
-                (current.status == _ActionStatus.pending && !_effectiveBusy)))
+                (current.status == _ActionStatus.pending && !(busy || widget.externalBusy))))
           AfButton(
             key: const ValueKey('correction_reconcile_btn'),
-            onPressed: _effectiveReconciling ? null : reconcile,
+            onPressed: isReconciling ? null : reconcile,
             child: const Text('Сверить результат'),
           ),
         if (current != null)
@@ -5943,7 +9924,7 @@ class _Correction extends State<CorrectionPanel> {
               ],
             ),
           ),
-        if (result.isNotEmpty) Text(result, softWrap: true),
+        if (displayResult.isNotEmpty) Text(displayResult, softWrap: true),
       ],
     );
   }
