@@ -109,12 +109,29 @@ pub(crate) async fn generate(
     }
     dispatch_idempotent_command(s, c, COMPILE_COMMAND, StatusCode::CREATED, Clone::clone).await
 }
-#[utoipa::path(post,path="/api/v1/tax/returns/{returnId}/submit", operation_id="tax_return_submit",tag="tax",params(("returnId"=String,Path)),request_body=Object,responses((status=201,description="Signed submission queued"),(status=403,description="Interactive approval required")))]
+pub(crate) fn ensure_return_submit_enabled(state: &ApiState) -> Result<(), ProblemDetails> {
+    if state
+        .return_submit_enabled
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Ok(());
+    }
+    Err(ProblemDetails::from_code(
+        "aifina.tax.return_submit_disabled",
+        "return submission is closed; Q2 receipt lookup remains available",
+    )
+    .with_status(503))
+}
+
+#[utoipa::path(post,path="/api/v1/tax/returns/{returnId}/submit", operation_id="tax_return_submit",tag="tax",params(("returnId"=String,Path)),request_body=Object,responses((status=201,description="Signed submission queued"),(status=403,description="Interactive approval required"),(status=503,description="Return submission closed")))]
 pub(crate) async fn submit(
     State(s): State<Arc<ApiState>>,
     Extension(mut c): Extension<PipelineRequestContext>,
     Path(id): Path<TaxId>,
 ) -> Response {
+    if let Err(problem) = ensure_return_submit_enabled(&s) {
+        return jcs_problem_response(&problem);
+    }
     if let Err(e) = bind(&mut c, "returnId", id) {
         return jcs_problem_response(&e);
     }

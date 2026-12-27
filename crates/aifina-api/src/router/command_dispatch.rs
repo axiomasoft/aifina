@@ -410,6 +410,7 @@ where
     let (effective_status, frozen_jcs, object_id) = if logical_cmd == aifina_docs::storage::POST
         || logical_cmd == "ledger.month_close.run"
         || logical_cmd == crate::routes::tax_returns::COMPILE_COMMAND
+        || logical_cmd == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
         || aifina_migration::opening::command(logical_cmd)
         || aifina_assets::adapters::sql::command_ability(logical_cmd).is_some()
         || matches!(

@@ -688,6 +688,23 @@ pub(crate) async fn handle_get_action_result(
                 }
                 env.insert("retryAllowed".into(), json!(false));
                 env.insert("cancelAllowed".into(), json!(false));
+            } else if record.command_key
+                == aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
+            {
+                // Enqueue acceptance never implies operator receipt or final filing confirmation (J20/J21c).
+                env.insert("result".into(), json!("queued"));
+                env.insert("deliveryConfirmed".into(), json!(false));
+                env.insert("operatorVerified".into(), json!(false));
+                env.insert("retryAllowed".into(), json!(false));
+                env.insert("cancelAllowed".into(), json!(false));
+                if let Some(sub_id) = cached_data
+                    .as_ref()
+                    .and_then(|v| v.get("aggregateId"))
+                    .and_then(Value::as_str)
+                    .or(record.object_id.as_deref())
+                {
+                    env.insert("submissionId".into(), json!(sub_id));
+                }
             } else {
                 env.insert("result".into(), json!("accepted"));
             }

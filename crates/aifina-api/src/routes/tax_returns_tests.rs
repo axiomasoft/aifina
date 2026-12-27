@@ -564,3 +564,286 @@ async fn compile_return_separates_incomplete_refusal_recovery_spoof_and_rollback
 
     Ok(())
 }
+
+struct StubPrepareQuery {
+    return_id: TaxId,
+}
+
+impl aifina_ports::SemanticQuery for StubPrepareQuery {
+    fn execute<'a>(
+        &'a self,
+        _ctx: &'a TenantCtx,
+        req: aifina_ports::QueryRequest,
+    ) -> BoxFuture<'a, Result<aifina_ports::QueryPage, ProblemDetails>> {
+        let return_id = self.return_id.clone();
+        Box::pin(async move {
+            assert_eq!(req.view_key, "ru.tks.prepare");
+            Ok(aifina_ports::QueryPage {
+                data: json!({
+                    "aggregateId": return_id,
+                    "formKnd": "1151001",
+                    "formVersion": "5.11",
+                    "xmlB64": "PHJldHVybi8+",
+                    "digestToSign": "0".repeat(64)
+                }),
+                next_cursor: None,
+            })
+        })
+    }
+}
+
+struct StubSubmitBus {
+    calls: Arc<AtomicUsize>,
+    submission_id: TaxId,
+}
+
+impl CommandBus for StubSubmitBus {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a TenantCtx,
+        cmd: CommandEnvelope,
+    ) -> BoxFuture<'a, Result<CommandReceipt, ProblemDetails>> {
+        let calls = Arc::clone(&self.calls);
+        let sub_id = self.submission_id.clone();
+        Box::pin(async move {
+            assert_eq!(
+                cmd.command_key,
+                aifina_store_pg::adapters::ru_tks::submission_orchestrator::SUBMIT
+            );
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(CommandReceipt {
+                cmd_receipt_id: ctx.correlation_id.clone(),
+                status_code: 201,
+                data: json!({
+                    "aggregateId": sub_id,
+                    "status": "QUEUED"
+                }),
+                idempotency_replayed: false,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn submit_verifies_url_body_binding_factor_recovery_and_close() -> TestResult {
+    use aifina_authz::TrustedMfaEvidence;
+    use aifina_ports::HumanActorProof;
+    use aifina_store_pg::adapters::ru_tks::approval;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let org_a = OrgId::generate();
+    let tenant_a = TenantId::generate();
+    let actor = ActorId::generate();
+    let r2_id = TaxId::generate();
+    let other_id = TaxId::generate();
+    let s2_id = TaxId::generate();
+    let now = jiff::Timestamp::now().as_second();
+
+    let mut state = ApiState::new(
+        ApiConfig::default(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    state.command_bus = Arc::new(StubSubmitBus {
+        calls: Arc::clone(&calls),
+        submission_id: s2_id.clone(),
+    });
+    state.semantic_query = Arc::new(StubPrepareQuery {
+        return_id: r2_id.clone(),
+    });
+    grant(
+        &state,
+        &org_a,
+        &actor,
+        PersonaId::ChiefAccountant,
+        "g-chief-sub",
+    )?;
+    let sess_1 = session(
+        tenant_a.clone(),
+        org_a.clone(),
+        actor.clone(),
+        PersonaId::ChiefAccountant,
+    );
+    let sess_2 = session(
+        tenant_a.clone(),
+        org_a.clone(),
+        actor.clone(),
+        PersonaId::ChiefAccountant,
+    );
+    let ctx_1 = TenantCtx {
+        tenant_id: tenant_a.clone(),
+        org_id: org_a.clone(),
+        actor_id: actor.clone(),
+        actor_kind: ActorKind::Human,
+        session_id: sess_1.session_id.clone(),
+        active_role_id: PersonaId::ChiefAccountant.as_str().into(),
+        policy_epoch: 1,
+        staff_epoch: 1,
+        correlation_id: aifina_core::CommandReceiptId::generate(),
+        visible_direction_ids: "*".into(),
+        read_sensitive: false,
+        operational_unit_id: None,
+        scope_attrs: Default::default(),
+    };
+    state.register_bearer_session("tok-sub-1", sess_1.clone());
+    state.register_bearer_session("tok-sub-2", sess_2);
+
+    let url = format!("/api/v1/tax/returns/{r2_id}/submit");
+    let body = json!({
+        "returnId": r2_id,
+        "submissionId": s2_id,
+        "authorityCode": "7701",
+        "signatureB64": "AwQ="
+    });
+    let post_submit =
+        |tok: &str, key: &str, proof: Option<&str>, payload: &Value| -> TestResult<Request<Body>> {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri(&url)
+                .header("Authorization", format!("Bearer {tok}"))
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", key);
+            if let Some(p) = proof {
+                b = b.header("X-Human-Actor-Proof", p);
+            }
+            Ok(b.body(Body::from(serde_json::to_vec(payload)?))?)
+        };
+
+    let digest = approval::operation(&ctx_1, &body, now)?;
+    let valid_token = format!("opk-j21c.{digest}");
+    let expired_token = format!("opk-exp.{digest}");
+    let bad_suffix_token = format!("opk-bad.{}", "0".repeat(64));
+
+    let register = |st: &ApiState, token: String, issued: i64, max_age: i64| -> TestResult {
+        st.register_payment_proof(
+            HumanActorProof {
+                actor_user_id: actor.clone(),
+                session_id: sess_1.session_id.clone(),
+                proof_token: token,
+                issued_at_epoch_seconds: issued,
+                max_age_seconds: max_age,
+            },
+            TrustedMfaEvidence {
+                actor_user_id: actor.clone(),
+                session_id: sess_1.session_id.clone(),
+                issued_at_epoch_seconds: issued,
+                factor_kind: "webauthn_passkey".into(),
+                verified: true,
+                payment_scope: None,
+                bound_operation: Some(approval::ABILITY.into()),
+                bound_account: None,
+                bound_amount_minor: None,
+            },
+        )?;
+        Ok(())
+    };
+    register(&state, valid_token.clone(), now, 120)?;
+    register(&state, expired_token.clone(), now - 300, 60)?;
+    register(&state, bad_suffix_token.clone(), now, 120)?;
+
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Mismatched returnId in URL vs body rejected before factor verification.
+    let mut mismatch = body.clone();
+    mismatch["returnId"] = json!(other_id);
+    let (st_mm, _, err_mm) = send(
+        &app,
+        post_submit(
+            "tok-sub-1",
+            "j21c-mismatch-0001",
+            Some(&valid_token),
+            &mismatch,
+        )?,
+    )
+    .await?;
+    assert_eq!(st_mm, StatusCode::BAD_REQUEST, "{err_mm}");
+    assert_eq!(err_mm["code"], "aifina.validation.invalid_payload");
+
+    // 2. Missing proof, tampered suffix, and expired factor all fail with 403 and 0 dispatches.
+    for (key, tok) in [
+        ("j21c-missing-0001", None),
+        ("j21c-suffix-0001", Some(bad_suffix_token.as_str())),
+        ("j21c-expired-0001", Some(expired_token.as_str())),
+    ] {
+        let (st_den, _, err_den) = send(&app, post_submit("tok-sub-1", key, tok, &body)?).await?;
+        assert_eq!(st_den, StatusCode::FORBIDDEN, "key={key} err={err_den}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 3. Valid registered approval queues S2 once (offline preflight; live SKZI skipped).
+    let (st_ok, _, ok) = send(
+        &app,
+        post_submit(
+            "tok-sub-1",
+            "Q2-j21c-submit-0001",
+            Some(&valid_token),
+            &body,
+        )?,
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::CREATED, "{ok}");
+    assert_eq!(ok["data"]["aggregateId"], s2_id.as_str());
+    assert_eq!(ok["data"]["status"], "QUEUED");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 4. Mutated body on same Q2 fails without re-dispatch.
+    let mut mutated = body.clone();
+    mutated["authorityCode"] = json!("7702");
+    let (st_mut, _, _) = send(
+        &app,
+        post_submit(
+            "tok-sub-1",
+            "Q2-j21c-submit-0001",
+            Some(&valid_token),
+            &mutated,
+        )?,
+    )
+    .await?;
+    assert!(
+        matches!(
+            st_mut,
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY
+        ),
+        "unexpected mutated status: {st_mut}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 5. After lost response and expired MFA factor, NEW session reads Q2 without fresh MFA.
+    state.authz.with_lock(|s| {
+        s.trusted_mfa.remove(&valid_token);
+        Ok(())
+    })?;
+    let t0 = Instant::now();
+    let (st_rec, _, rec) = send(&app, get_result("tok-sub-2", "Q2-j21c-submit-0001")?).await?;
+    assert!(t0.elapsed().as_millis() < 5_000);
+    assert_eq!(st_rec, StatusCode::OK, "{rec}");
+    assert_eq!(rec["result"], "queued");
+    assert_eq!(rec["deliveryConfirmed"], false);
+    assert_eq!(rec["operatorVerified"], false);
+    assert_eq!(rec["submissionId"], s2_id.as_str());
+    assert_eq!(rec["effects"], 1);
+
+    // 6. Rollback gate: even with a fresh valid factor, closing submit returns 503 while Q2 lookup stays 200.
+    let closed_token = format!("opk-closed.{digest}");
+    register(&state, closed_token.clone(), now, 120)?;
+    state.return_submit_enabled.store(false, Ordering::Release);
+    let (st_cl, _, err_cl) = send(
+        &app,
+        post_submit(
+            "tok-sub-1",
+            "Q2-j21c-submit-0002",
+            Some(&closed_token),
+            &body,
+        )?,
+    )
+    .await?;
+    assert_eq!(st_cl, StatusCode::SERVICE_UNAVAILABLE, "{err_cl}");
+    assert_eq!(err_cl["code"], "aifina.tax.return_submit_disabled");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let (st_rec2, _, rec2) = send(&app, get_result("tok-sub-2", "Q2-j21c-submit-0001")?).await?;
+    assert_eq!(st_rec2, StatusCode::OK, "{rec2}");
+    assert_eq!(rec2["submissionId"], s2_id.as_str());
+
+    Ok(())
+}

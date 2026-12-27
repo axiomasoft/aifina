@@ -256,6 +256,8 @@ pub struct ApiState {
     pub regcontent_apply_enabled: AtomicBool,
     /// Rollback gate for creating new return versions on `POST /api/v1/tax/returns/generate`; replay and stored reads remain available when `false`.
     pub return_create_enabled: AtomicBool,
+    /// Rollback gate for `POST /api/v1/tax/returns/{returnId}/submit`; `Q2` receipt lookup remains available when `false`.
+    pub return_submit_enabled: AtomicBool,
     pg_tx_slow_hold: Mutex<Option<(String, u32)>>,
     active_slow_org_pg_tx: AtomicUsize,
     peak_slow_org_pg_tx: AtomicUsize,
