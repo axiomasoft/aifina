@@ -10,6 +10,8 @@ import {
 export const TAX_EXPORT_VIEW_KEY = 'ru.tks.export';
 export const TAX_PREPARE_VIEW_KEY = 'ru.tks.prepare';
 export const TAX_OUTBOX_VIEW_KEY = 'ru.tks.outbox';
+export const TAX_OUTBOX_PAGE_VIEW_KEY = 'ru.tks.outbox.page';
+export const TAX_HISTORY_PATH = '/api/v1/tax/returns/history';
 export const TAX_FILING_CLIENT_VERSION = '1.0';
 
 export const TAX_MSG_FORBIDDEN = 'Доступ к декларации или выгрузке отозван. Детали и незавершённый файл скрыты.';
@@ -33,6 +35,20 @@ export const TAX_MSG_BAD_AUTHORITY = 'Код налогового органа �
 export const TAX_MSG_MISSING_HUMAN_PROOF = 'Требуется действующее подтверждение подписанта (HumanActorProof). Очередь не изменена.';
 export const TAX_MSG_INVALID_RESPONSE = 'Ответ сервера не соответствует контракту декларации.';
 export const TAX_MSG_QUEUED_ONLY = 'Принято в очередь (QUEUED). Внешняя передача и приём оператором НЕ подтверждены.';
+export const TAX_MSG_RECEIPTS_READ_ONLY =
+  'Поиск квитанций выполнен без исходящей отправки и без повторной подписи.';
+export const TAX_MSG_INCOMPLETE_TAIL =
+  'Ответ списка исходящих неполон (курсор не продвинут или нет nextCursor). Хвост очереди не отброшен — повторите чтение.';
+export const TAX_MSG_HISTORY_SIDE_EFFECT =
+  'Ответ истории нарушает контракт чтения (обнаружен признак отправки или требования подписи).';
+export const TAX_MSG_EMPTY_HISTORY_UNCERTAIN =
+  'Ответ поиска пуст. Неопределённость по отправлению сохраняется — не повторяйте отправку, выполните сверку позже.';
+export const TAX_MSG_CONFLICT_HOLD =
+  'Обнаружено противоречие в квитанциях (CONFLICT_HOLD). Требуется ручной разбор дежурным.';
+export const TAX_MSG_SENT_RECONCILE =
+  'Статус SENT — исход у оператора неизвестен. Требуется сверка без повторной отправки.';
+export const TAX_MSG_SELECTOR_REQUIRED =
+  'Укажите хотя бы один идентификатор поиска: ключ Q2, отправление S2 или версию R2.';
 
 export type TaxFilingTab = 'export' | 'sign' | 'submit' | 'receipts';
 export type TaxReturnStatus = 'DRAFT' | 'READY_FOR_SIGN' | 'FILED_LOCKED' | 'REJECTED';
@@ -193,6 +209,171 @@ export type TaxReturnReceiptLookup = Readonly<{
   code: string;
 }>;
 
+export type TaxChannelNoticeKind =
+  | 'none'
+  | 'operator_unconfigured'
+  | 'queued_waiting'
+  | 'sent_needs_reconcile'
+  | 'clarification_requested'
+  | 'conflict_hold'
+  | 'accepted'
+  | 'rejected';
+
+export type TaxReceiptStageEvent = Readonly<{
+  id: string;
+  messageId: string;
+  stage: string;
+  evidenceStatus: string;
+  schemaVersion: number | null;
+  evidenceSha256: string;
+  evidenceRef: string;
+  sourceKind: string;
+  reasonCode: string;
+  occurredAtMs: number | null;
+  recordedAtMs: number | null;
+}>;
+
+export type TaxReceiptDiscrepancy = Readonly<{
+  id: string;
+  discrepancyKind: string;
+  originalAttemptKey: string;
+  existingTerminalStage: string;
+  incomingStage: string;
+  messageId: string;
+  detail: string;
+  recordedAtMs: number | null;
+}>;
+
+export type TaxReceiptHistoryItem = Readonly<{
+  attemptKey: string;
+  submissionId: string;
+  returnId: string;
+  fnsAuthorityCode: string;
+  formKnd: string;
+  artifactSha256: string;
+  docflowId: string;
+  operatorName: string;
+  operatorDocflowId: string;
+  rawState: string;
+  confirmedTerminalStage: string | null;
+  evidenceStatus: string;
+  needsReconciliation: boolean;
+  outboxStatus: string;
+  updatedAtMs: number | null;
+  confirmedEventCount: number;
+  legacyEventCount: number;
+  discrepancyCount: number;
+  events: readonly TaxReceiptStageEvent[];
+  discrepancies: readonly TaxReceiptDiscrepancy[];
+}>;
+
+export type TaxReceiptHistoryResult = Readonly<{
+  items: readonly TaxReceiptHistoryItem[];
+  checkedAtMs: number | null;
+  outboundTriggered: boolean;
+  signingRequired: boolean;
+}>;
+
+export type TaxOutboxRow = Readonly<{
+  id: string;
+  snapshotId: string;
+  artifactSha256: string;
+  state: string;
+  operatorName: string;
+  operatorDocflowId: string;
+}>;
+
+export type TaxOutboxPageResult = Readonly<{
+  items: readonly TaxOutboxRow[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  complete: boolean;
+  requestedLimit: number;
+}>;
+
+export type TaxPreviousReceiptPointer = Readonly<{
+  attemptKey: string;
+  submissionId: string;
+  returnId: string;
+}>;
+
+export function isReceiptRejected(item: TaxReceiptHistoryItem): boolean {
+  return item.confirmedTerminalStage === 'REJECTED' || item.rawState === 'REJECTED';
+}
+
+export function hasReceiptConflict(item: TaxReceiptHistoryItem): boolean {
+  return (
+    item.evidenceStatus === 'CONFLICT_HOLD' ||
+    item.discrepancyCount > 0 ||
+    item.discrepancies.length > 0
+  );
+}
+
+export function classifyTaxChannelNotice(item: TaxReceiptHistoryItem): TaxChannelNoticeKind {
+  if (hasReceiptConflict(item)) return 'conflict_hold';
+  if (item.confirmedTerminalStage === 'REJECTED') return 'rejected';
+  if (item.confirmedTerminalStage === 'ACCEPTED') return 'accepted';
+  if (
+    item.rawState === 'CLARIFICATION_REQUESTED' ||
+    item.events.some((ev) => ev.stage === 'CLARIFICATION_REQUESTED')
+  ) {
+    return 'clarification_requested';
+  }
+  if (item.needsReconciliation || item.rawState === 'SENT') return 'sent_needs_reconcile';
+  if (item.rawState === 'OPERATOR_UNCONFIGURED') return 'operator_unconfigured';
+  if (item.rawState === 'QUEUED') return 'queued_waiting';
+  return 'none';
+}
+
+export function taxChannelNoticeLabel(kind: TaxChannelNoticeKind): string {
+  switch (kind) {
+    case 'operator_unconfigured':
+      return 'Не настроен канал оператора — ответственный: администратор организации';
+    case 'queued_waiting':
+      return 'В очереди (QUEUED) — внешняя передача ещё не подтверждена';
+    case 'sent_needs_reconcile':
+      return 'Передано в канал (SENT) — нужна сверка, повтор запрещён';
+    case 'clarification_requested':
+      return 'Запрос уточнения — требуется ответ уполномоченного сотрудника';
+    case 'conflict_hold':
+      return 'Конфликт квитанций — передано на ручной разбор';
+    case 'accepted':
+      return 'Принято (конечная квитанция ACCEPTED)';
+    case 'rejected':
+      return 'Отказ (конечная квитанция REJECTED) — откройте отчёт для отдельного исправления';
+    case 'none':
+      return 'Статус зафиксирован без подтверждённого итога';
+  }
+}
+
+export function taxChannelResponsibleLabel(kind: TaxChannelNoticeKind): string {
+  switch (kind) {
+    case 'operator_unconfigured':
+      return 'Администратор организации';
+    case 'conflict_hold':
+    case 'sent_needs_reconcile':
+      return 'Дежурный по обмену ТКС';
+    case 'clarification_requested':
+      return 'Главный бухгалтер';
+    case 'rejected':
+      return 'Главный бухгалтер (исправление)';
+    case 'accepted':
+      return 'Завершено';
+    case 'queued_waiting':
+    case 'none':
+      return 'Ожидание оператора';
+  }
+}
+
+export function formatTaxCheckedAt(epochMs: number | null): string {
+  if (epochMs === null || !Number.isFinite(epochMs) || epochMs <= 0) return '—';
+  try {
+    return new Date(epochMs).toISOString();
+  } catch {
+    return '—';
+  }
+}
+
 export type TaxReturnPendingSubmission = Readonly<{
   attemptKey: string;
   submissionId: string;
@@ -307,6 +488,19 @@ export interface TaxReturnFilingPort {
     input: { scope: TaxReturnScope; attemptKey: string },
     signal?: AbortSignal,
   ): Promise<TaxReturnReceiptLookup>;
+  lookupHistory?(
+    input: {
+      scope: TaxReturnScope;
+      attemptKey?: string;
+      submissionId?: string;
+      returnId?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<TaxReceiptHistoryResult>;
+  loadOutboxPage?(
+    input: { scope: TaxReturnScope; afterId?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<TaxOutboxPageResult>;
 }
 
 export interface TaxReturnSignerPort {

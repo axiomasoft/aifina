@@ -1,6 +1,16 @@
 import { defineComponent, nextTick, watch, type PropType } from 'vue';
 import type { TaxReturnFilingController } from './taxReturnFiling';
-import { formatTaxMoney, generateTaxId, type TaxFilingTab } from './taxReturnTypes';
+import {
+  classifyTaxChannelNotice,
+  formatTaxCheckedAt,
+  formatTaxMoney,
+  generateTaxId,
+  hasReceiptConflict,
+  isReceiptRejected,
+  taxChannelNoticeLabel,
+  taxChannelResponsibleLabel,
+  type TaxFilingTab,
+} from './taxReturnTypes';
 
 const TAB_LABELS: readonly { key: TaxFilingTab; label: string }[] = [
   { key: 'export', label: 'Выгрузка и сверка' },
@@ -143,6 +153,18 @@ export const AfTaxReturnFilingPanel = defineComponent({
 
           {tab === 'export' && (
             <div data-af-tax-view="export">
+              {ctrl.receipts.previousReceipt.value && (
+                <p data-af-tax-prev-receipt-banner>
+                  Прежняя квитанция: {ctrl.receipts.previousReceipt.value.submissionId || ctrl.receipts.previousReceipt.value.attemptKey}{' '}
+                  <button
+                    type="button"
+                    data-af-tax-return-prev-receipt
+                    onClick={() => void ctrl.returnToPreviousReceipt()}
+                  >
+                    Вернуться к прежней квитанции
+                  </button>
+                </p>
+              )}
               <div>
                 <label>
                   Фильтр версий{' '}
@@ -450,6 +472,207 @@ export const AfTaxReturnFilingPanel = defineComponent({
                   <dd data-af-tax-lookup-effects>{lookup.effects}</dd>
                 </dl>
               )}
+
+              <section data-af-tax-history-section aria-label="Поиск отправки и конечной квитанции">
+                <h3>Поиск истории отправок (только чтение)</h3>
+                <div>
+                  <label>
+                    Ключ попытки (Q2){' '}
+                    <input
+                      type="text"
+                      data-af-tax-history-attempt-input
+                      value={ctrl.receipts.queryAttemptKey.value}
+                      onInput={(e) => ctrl.receipts.setQuery({ attemptKey: (e.target as HTMLInputElement).value })}
+                      placeholder="Q2-..."
+                    />
+                  </label>{' '}
+                  <label>
+                    Отправление (S2){' '}
+                    <input
+                      type="text"
+                      data-af-tax-history-sub-input
+                      value={ctrl.receipts.querySubmissionId.value}
+                      onInput={(e) => ctrl.receipts.setQuery({ submissionId: (e.target as HTMLInputElement).value })}
+                      placeholder="tax_..."
+                    />
+                  </label>{' '}
+                  <label>
+                    Версия отчёта (R2){' '}
+                    <input
+                      type="text"
+                      data-af-tax-history-return-input
+                      value={ctrl.receipts.queryReturnId.value}
+                      onInput={(e) => ctrl.receipts.setQuery({ returnId: (e.target as HTMLInputElement).value })}
+                      placeholder="tax_..."
+                    />
+                  </label>{' '}
+                  <button
+                    type="button"
+                    data-af-tax-history-search-btn
+                    onClick={() => void ctrl.receipts.lookupHistory()}
+                  >
+                    Найти квитанции
+                  </button>
+                </div>
+
+                {ctrl.receipts.historyCheckedAtMs.value !== null && (
+                  <p data-af-tax-history-checked-at>
+                    Время проверки: {formatTaxCheckedAt(ctrl.receipts.historyCheckedAtMs.value)}
+                  </p>
+                )}
+                {ctrl.receipts.historyNotice.value && (
+                  <p role="status" data-af-tax-history-notice data-af-tax-history-status={ctrl.receipts.historyStatus.value}>
+                    {ctrl.receipts.historyNotice.value}
+                  </p>
+                )}
+                {ctrl.receipts.historyError.value && (
+                  <p role="alert" data-af-tax-history-error data-af-tax-history-error-code={ctrl.receipts.historyErrorCode.value}>
+                    {ctrl.receipts.historyError.value}
+                  </p>
+                )}
+
+                {ctrl.receipts.historyItems.value.map((item) => {
+                  const noticeKind = classifyTaxChannelNotice(item);
+                  const rejected = isReceiptRejected(item);
+                  const conflict = hasReceiptConflict(item);
+                  return (
+                    <article
+                      key={`${item.submissionId}:${item.returnId}`}
+                      data-af-tax-history-item={item.submissionId}
+                      data-af-tax-history-return={item.returnId}
+                      data-af-tax-channel-notice={noticeKind}
+                      data-af-tax-conflict={conflict ? 'true' : 'false'}
+                    >
+                      <h4>
+                        {item.returnId} · {item.submissionId} · {item.rawState}
+                      </h4>
+                      <p data-af-tax-channel-badge={item.submissionId}>
+                        {taxChannelNoticeLabel(noticeKind)}
+                      </p>
+                      <p data-af-tax-responsible={item.submissionId}>
+                        Ответственный: {taxChannelResponsibleLabel(noticeKind)}
+                      </p>
+                      <dl>
+                        <dt>Ключ команды</dt>
+                        <dd data-af-tax-item-attempt={item.submissionId}>{item.attemptKey || '—'}</dd>
+                        <dt>Оператор / документооборот</dt>
+                        <dd>
+                          {item.operatorName || 'не настроен'} / {item.operatorDocflowId || '—'}
+                        </dd>
+                        <dt>Хэш файла</dt>
+                        <dd data-af-tax-item-sha={item.submissionId}>{item.artifactSha256 || '—'}</dd>
+                        <dt>Конечный итог</dt>
+                        <dd data-af-tax-item-terminal={item.submissionId}>
+                          {item.confirmedTerminalStage || 'Ожидает подтверждения'}
+                        </dd>
+                        <dt>Статус доказательства</dt>
+                        <dd data-af-tax-item-evidence={item.submissionId}>{item.evidenceStatus || '—'}</dd>
+                      </dl>
+
+                      {item.events.length > 0 && (
+                        <ol data-af-tax-item-events={item.submissionId}>
+                          {item.events.map((ev) => (
+                            <li key={ev.id || `${ev.stage}-${ev.messageId}`} data-af-tax-event-stage={ev.stage}>
+                              {ev.stage} · {ev.evidenceStatus}
+                              {ev.reasonCode ? ` · причина: ${ev.reasonCode}` : ''}
+                              {ev.occurredAtMs !== null ? ` · ${formatTaxCheckedAt(ev.occurredAtMs)}` : ''}
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+
+                      {item.discrepancies.length > 0 && (
+                        <ul data-af-tax-item-discrepancies={item.submissionId}>
+                          {item.discrepancies.map((d) => (
+                            <li key={d.id || `${d.discrepancyKind}-${d.messageId}`}>
+                              {d.discrepancyKind}: {d.existingTerminalStage || '—'} vs {d.incomingStage}
+                              {d.detail ? ` — ${d.detail}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {rejected && (
+                        <div data-af-tax-rejected-actions={item.submissionId}>
+                          <button
+                            type="button"
+                            data-af-tax-open-rejected-return={item.submissionId}
+                            onClick={() => ctrl.openRejectedReturn(item)}
+                          >
+                            Открыть отчёт и основание ({item.returnId})
+                          </button>{' '}
+                          <button
+                            type="button"
+                            data-af-tax-start-correction={item.submissionId}
+                            disabled={!ctrl.isWriteAllowed.value}
+                            onClick={() => ctrl.startCorrectionFromRejected(item)}
+                          >
+                            Создать исправление с новым ключом
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </section>
+
+              <section data-af-tax-outbox-section aria-label="Постраничный список исходящих отправок">
+                <h3>Исходящие отправки (ключевая пагинация)</h3>
+                <div>
+                  <button
+                    type="button"
+                    data-af-tax-outbox-load
+                    onClick={() => void ctrl.receipts.loadOutboxPage({ reset: true, limit: 100 })}
+                  >
+                    Загрузить исходящие
+                  </button>{' '}
+                  {ctrl.receipts.outboxHasMore.value && (
+                    <button
+                      type="button"
+                      data-af-tax-outbox-next
+                      disabled={ctrl.receipts.outboxLoading.value}
+                      onClick={() => void ctrl.receipts.loadOutboxPage({ limit: 100 })}
+                    >
+                      Загрузить следующую страницу
+                    </button>
+                  )}
+                </div>
+                <p data-af-tax-outbox-count>
+                  Всего уникальных дел: {ctrl.receipts.outboxUniqueCount.value}
+                </p>
+                {ctrl.receipts.outboxTailIncomplete.value && (
+                  <p role="alert" data-af-tax-tail-incomplete data-af-tax-outbox-error-code={ctrl.receipts.outboxErrorCode.value}>
+                    {ctrl.receipts.outboxError.value}
+                  </p>
+                )}
+                {!ctrl.receipts.outboxTailIncomplete.value && ctrl.receipts.outboxError.value && (
+                  <p role="alert" data-af-tax-outbox-error data-af-tax-outbox-error-code={ctrl.receipts.outboxErrorCode.value}>
+                    {ctrl.receipts.outboxError.value}
+                  </p>
+                )}
+                {ctrl.receipts.outboxLoadedOnce.value &&
+                  ctrl.receipts.outboxRows.value.length === 0 &&
+                  !ctrl.receipts.outboxTailIncomplete.value && (
+                    <p role="status" data-af-tax-outbox-empty>
+                      Очередь исходящих пуста.
+                    </p>
+                  )}
+                {ctrl.receipts.outboxRows.value.length > 0 && (
+                  <ul data-af-tax-outbox-list>
+                    {ctrl.receipts.outboxRows.value.map((row) => (
+                      <li key={row.id} data-af-tax-outbox-row={row.id} data-af-tax-outbox-state={row.state}>
+                        <button
+                          type="button"
+                          data-af-tax-outbox-open={row.id}
+                          onClick={() => void ctrl.openOutboxItem(row)}
+                        >
+                          {row.id} · {row.snapshotId || '—'} · {row.state}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
             </div>
           )}
         </section>

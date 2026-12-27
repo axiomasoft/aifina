@@ -1,20 +1,29 @@
 import { isJsonContentType, readRequestId } from '../transport/http';
 import {
   TAX_EXPORT_VIEW_KEY,
+  TAX_HISTORY_PATH,
   TAX_MSG_ARCHIVE_DENIED,
   TAX_MSG_BINDING_MISMATCH,
   TAX_MSG_FORBIDDEN,
+  TAX_MSG_HISTORY_SIDE_EFFECT,
   TAX_MSG_INVALID_RESPONSE,
   TAX_MSG_NO_SIGNER,
   TAX_MSG_ORG_MISMATCH,
   TAX_MSG_SUBMIT_DISABLED,
   TAX_MSG_UNKNOWN_OUTCOME,
+  TAX_OUTBOX_PAGE_VIEW_KEY,
   TAX_OUTBOX_VIEW_KEY,
   TAX_PREPARE_VIEW_KEY,
   TaxFilingProblem,
   isSha256Hex,
   isTaxId,
   parseOptionalMoney,
+  type TaxOutboxPageResult,
+  type TaxOutboxRow,
+  type TaxReceiptDiscrepancy,
+  type TaxReceiptHistoryItem,
+  type TaxReceiptHistoryResult,
+  type TaxReceiptStageEvent,
   type TaxReturnArchiveSummary,
   type TaxReturnControlIssue,
   type TaxReturnExportArtifact,
@@ -240,8 +249,87 @@ function parseExportArtifact(
   };
 }
 
+function optInt(rec: Record<string, unknown>, key: string): number | null {
+  const val = rec[key];
+  return typeof val === 'number' && Number.isInteger(val) ? val : null;
+}
+
+function parseHistoryEvent(raw: unknown): TaxReceiptStageEvent | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  return {
+    id: str(rec, 'id'),
+    messageId: str(rec, 'messageId'),
+    stage: str(rec, 'stage'),
+    evidenceStatus: str(rec, 'evidenceStatus'),
+    schemaVersion: optInt(rec, 'schemaVersion'),
+    evidenceSha256: str(rec, 'evidenceSha256'),
+    evidenceRef: str(rec, 'evidenceRef'),
+    sourceKind: str(rec, 'sourceKind'),
+    reasonCode: str(rec, 'reasonCode'),
+    occurredAtMs: optInt(rec, 'occurredAtMs'),
+    recordedAtMs: optInt(rec, 'recordedAtMs'),
+  };
+}
+
+function parseHistoryDiscrepancy(raw: unknown): TaxReceiptDiscrepancy | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  return {
+    id: str(rec, 'id'),
+    discrepancyKind: str(rec, 'discrepancyKind'),
+    originalAttemptKey: str(rec, 'originalAttemptKey'),
+    existingTerminalStage: str(rec, 'existingTerminalStage'),
+    incomingStage: str(rec, 'incomingStage'),
+    messageId: str(rec, 'messageId'),
+    detail: str(rec, 'detail'),
+    recordedAtMs: optInt(rec, 'recordedAtMs'),
+  };
+}
+
+function parseHistoryItem(raw: unknown, expectedOrg: string, supportRef: string): TaxReceiptHistoryItem | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  assertOrg(expectedOrg, str(rec, 'orgId'), supportRef);
+  const rawEvents = Array.isArray(rec['events']) ? rec['events'] : [];
+  const rawDisc = Array.isArray(rec['discrepancies']) ? rec['discrepancies'] : [];
+  const events: TaxReceiptStageEvent[] = [];
+  for (const ev of rawEvents) {
+    const parsed = parseHistoryEvent(ev);
+    if (parsed) events.push(parsed);
+  }
+  const discrepancies: TaxReceiptDiscrepancy[] = [];
+  for (const disc of rawDisc) {
+    const parsed = parseHistoryDiscrepancy(disc);
+    if (parsed) discrepancies.push(parsed);
+  }
+  const term = str(rec, 'confirmedTerminalStage');
+  return {
+    attemptKey: str(rec, 'attemptKey'),
+    submissionId: str(rec, 'submissionId'),
+    returnId: str(rec, 'returnId'),
+    fnsAuthorityCode: str(rec, 'fnsAuthorityCode'),
+    formKnd: str(rec, 'formKnd'),
+    artifactSha256: str(rec, 'artifactSha256'),
+    docflowId: str(rec, 'docflowId'),
+    operatorName: str(rec, 'operatorName'),
+    operatorDocflowId: str(rec, 'operatorDocflowId'),
+    rawState: str(rec, 'rawState'),
+    confirmedTerminalStage: term || null,
+    evidenceStatus: str(rec, 'evidenceStatus'),
+    needsReconciliation: rec['needsReconciliation'] === true,
+    outboxStatus: str(rec, 'outboxStatus'),
+    updatedAtMs: optInt(rec, 'updatedAtMs'),
+    confirmedEventCount: optInt(rec, 'confirmedEventCount') ?? 0,
+    legacyEventCount: optInt(rec, 'legacyEventCount') ?? 0,
+    discrepancyCount: optInt(rec, 'discrepancyCount') ?? discrepancies.length,
+    events,
+    discrepancies,
+  };
+}
+
 /**
- * Live HTTP adapter over real `crates/aifina-api` endpoints (`J28b`, `J29b`, `J29d`).
+ * Live HTTP adapter over real `crates/aifina-api` endpoints (`J28b`, `J29b`, `J29d`, `J30b`).
  * Zero local mock/simulation fallback.
  */
 export function createHttpTaxReturnFilingPort(opts: {
@@ -558,6 +646,126 @@ export function createHttpTaxReturnFilingPort(opts: {
         receiptId: str(rec, 'receiptId'),
         effects: typeof rawEffects === 'number' && Number.isInteger(rawEffects) ? rawEffects : 0,
         code: str(rec, 'code'),
+      };
+    },
+
+    async lookupHistory({ scope, attemptKey, submissionId, returnId }, signal): Promise<TaxReceiptHistoryResult> {
+      const params = new URLSearchParams();
+      if (attemptKey?.trim()) params.set('attemptKey', attemptKey.trim());
+      if (submissionId?.trim()) params.set('submissionId', submissionId.trim());
+      if (returnId?.trim()) params.set('returnId', returnId.trim());
+      const qs = params.toString();
+      const res = await request(`${TAX_HISTORY_PATH}${qs ? `?${qs}` : ''}`, {
+        method: 'GET',
+        headers: buildHeaders(scope),
+        ...(signal ? { signal } : {}),
+      });
+      if (res.status === 404) {
+        return {
+          items: [],
+          checkedAtMs: null,
+          outboundTriggered: false,
+          signingRequired: false,
+        };
+      }
+      const { json, requestId } = await readJsonResponse(res, 'Не удалось загрузить историю квитанций.');
+      const { data } = unwrapEnvelope(json);
+      const rec = asRecord(data);
+      if (!rec) {
+        throw new TaxFilingProblem({
+          message: TAX_MSG_INVALID_RESPONSE,
+          status: 502,
+          code: 'aifina.client.invalid_response',
+          supportRef: requestId,
+        });
+      }
+      assertOrg(scope.orgId, str(rec, 'orgId'), requestId);
+      const outboundTriggered = rec['outboundTriggered'] === true;
+      const signingRequired = rec['signingRequired'] === true;
+      if (outboundTriggered || signingRequired) {
+        throw new TaxFilingProblem({
+          message: TAX_MSG_HISTORY_SIDE_EFFECT,
+          status: 502,
+          code: 'aifina.tks.read_side_effect',
+          supportRef: requestId,
+        });
+      }
+      const rawItems = rec['items'];
+      if (!Array.isArray(rawItems)) {
+        throw new TaxFilingProblem({
+          message: TAX_MSG_INVALID_RESPONSE,
+          status: 502,
+          code: 'aifina.client.invalid_response',
+          supportRef: requestId,
+        });
+      }
+      const items: TaxReceiptHistoryItem[] = [];
+      for (const entry of rawItems) {
+        const parsed = parseHistoryItem(entry, scope.orgId, requestId);
+        if (parsed) items.push(parsed);
+      }
+      return {
+        items,
+        checkedAtMs: optInt(rec, 'checkedAtMs'),
+        outboundTriggered: false,
+        signingRequired: false,
+      };
+    },
+
+    async loadOutboxPage({ scope, afterId, limit = 100 }, signal): Promise<TaxOutboxPageResult> {
+      const filters: Record<string, string | number> = { limit };
+      if (afterId?.trim()) filters['afterId'] = afterId.trim();
+      const url = `/api/v1/metadata/views/${TAX_OUTBOX_PAGE_VIEW_KEY}?filters=${encodeURIComponent(JSON.stringify(filters))}`;
+      const res = await request(url, {
+        method: 'GET',
+        headers: buildHeaders(scope),
+        ...(signal ? { signal } : {}),
+      });
+      const { json, requestId } = await readJsonResponse(res, 'Не удалось загрузить страницу исходящих отправок.');
+      const { data } = unwrapEnvelope(json);
+      const rec = asRecord(data);
+      if (!rec) {
+        throw new TaxFilingProblem({
+          message: TAX_MSG_INVALID_RESPONSE,
+          status: 502,
+          code: 'aifina.client.invalid_response',
+          supportRef: requestId,
+        });
+      }
+      assertOrg(scope.orgId, str(rec, 'orgId'), requestId);
+      const rawItems = rec['items'];
+      if (!Array.isArray(rawItems)) {
+        throw new TaxFilingProblem({
+          message: TAX_MSG_INVALID_RESPONSE,
+          status: 502,
+          code: 'aifina.client.invalid_response',
+          supportRef: requestId,
+        });
+      }
+      const items: TaxOutboxRow[] = [];
+      for (const entry of rawItems) {
+        const row = asRecord(entry);
+        if (!row) continue;
+        assertOrg(scope.orgId, str(row, 'orgId'), requestId);
+        const id = str(row, 'id');
+        if (!id) continue;
+        items.push({
+          id,
+          snapshotId: str(row, 'snapshot_id', 'snapshotId'),
+          artifactSha256: str(row, 'artifact_sha256', 'artifactSha256'),
+          state: str(row, 'state'),
+          operatorName: str(row, 'operator_name', 'operatorName'),
+          operatorDocflowId: str(row, 'operator_docflow_id', 'operatorDocflowId'),
+        });
+      }
+      const rawCursor = rec['nextCursor'];
+      const nextCursor = typeof rawCursor === 'string' && rawCursor.trim() ? rawCursor.trim() : null;
+      return {
+        items,
+        nextCursor,
+        hasMore: rec['hasMore'] === true,
+        complete: rec['complete'] === true,
+        requestedLimit: optInt(rec, 'requestedLimit') ?? limit,
       };
     },
   };

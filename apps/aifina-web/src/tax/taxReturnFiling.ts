@@ -1,4 +1,5 @@
 import { computed, ref, shallowRef } from 'vue';
+import { createTaxReturnReceiptsState } from './taxReturnReceipts';
 import {
   TAX_FILING_CLIENT_VERSION,
   TAX_MSG_ARCHIVE_DENIED,
@@ -22,6 +23,7 @@ import {
   TAX_MSG_SUBMIT_DISABLED,
   TAX_MSG_UNKNOWN_OUTCOME,
   TaxFilingProblem,
+  generateTaxId,
   isAuthorityCode,
   isClientReadAllowed,
   isClientWriteAllowed,
@@ -30,6 +32,8 @@ import {
   writeTaxFilingRoute,
   type TaxFailureKind,
   type TaxFilingTab,
+  type TaxOutboxRow,
+  type TaxReceiptHistoryItem,
   type TaxReturnArchiveSummary,
   type TaxReturnCertificate,
   type TaxReturnControlIssue,
@@ -169,6 +173,12 @@ export function createTaxReturnFilingController(opts: {
   let abortCtrl: AbortController | null = null;
   let signerRef = opts.signer;
 
+  const receipts = createTaxReturnReceiptsState({
+    port: opts.port,
+    getScope: () => scope.value,
+    onSyncRoute: (mode) => syncRoute(mode),
+  });
+
   const isReadAllowed = computed(() => isClientReadAllowed(scope.value.clientVersion || TAX_FILING_CLIENT_VERSION));
   const isWriteAllowed = computed(() => isClientWriteAllowed(scope.value.clientVersion || TAX_FILING_CLIENT_VERSION));
 
@@ -226,6 +236,7 @@ export function createTaxReturnFilingController(opts: {
     archiveError.value = '';
     activeDrilldown.value = null;
     clearSigningState(false);
+    receipts.clearAll(keepPendingPointer);
     if (!keepPendingPointer) {
       snapshots.value = [];
       receiptLookup.value = null;
@@ -1046,6 +1057,109 @@ export function createTaxReturnFilingController(opts: {
     } else if (route.view === 'export' && route.returnId) {
       await exportSelectedReturn({ returnId: route.returnId });
     }
+    if (route.view === 'receipts' && (route.attemptKey || route.submissionId || route.returnId)) {
+      receipts.setQuery({
+        attemptKey: route.attemptKey,
+        submissionId: route.submissionId,
+        returnId: route.returnId,
+      });
+      if (opts.port.lookupHistory) {
+        await receipts.lookupHistory({
+          ...(route.attemptKey ? { attemptKey: route.attemptKey } : {}),
+          ...(route.submissionId ? { submissionId: route.submissionId } : {}),
+          ...(route.returnId ? { returnId: route.returnId } : {}),
+          preserveUncertainty: true,
+        });
+      }
+    }
+  }
+
+  function openRejectedReturn(item: TaxReceiptHistoryItem): void {
+    if (!scope.value.canRead || scope.value.sessionExpired) {
+      failureKind.value = 'forbidden';
+      errorMessage.value = TAX_MSG_FORBIDDEN;
+      return;
+    }
+    receipts.rememberPreviousReceipt(item);
+    selectedReturnId.value = item.returnId;
+    activeTab.value = 'export';
+    const snap = snapshots.value.find((s) => s.returnId === item.returnId);
+    const firstBasis = snap?.registers[0] ?? null;
+    activeDrilldown.value = firstBasis;
+    focusTargetKey.value = firstBasis ? `drill:${firstBasis.id}` : `row:${item.returnId}`;
+    clearError();
+    notice.value = `Открыт отклонённый отчёт ${item.returnId}. Прежняя квитанция ${item.submissionId} сохранена для возврата.`;
+    syncRoute('push');
+  }
+
+  function startCorrectionFromRejected(
+    item: TaxReceiptHistoryItem,
+    input?: { correctionReturnId?: string; attemptKey?: string; submissionId?: string },
+  ): { attemptKey: string; submissionId: string; returnId: string } | null {
+    if (!isWriteAllowed.value) {
+      failureKind.value = 'incompatible_client';
+      errorCode.value = 'aifina.contract.incompatible_version';
+      errorMessage.value = TAX_MSG_OLD_CLIENT;
+      return null;
+    }
+    if (!scope.value.canRead || scope.value.sessionExpired) {
+      failureKind.value = 'forbidden';
+      errorMessage.value = TAX_MSG_FORBIDDEN;
+      return null;
+    }
+    receipts.rememberPreviousReceipt(item);
+    const newAttemptKey = (input?.attemptKey ?? `corr-${clockMs()}-${item.returnId.slice(-4)}`).trim();
+    const newSubmissionId = (input?.submissionId ?? generateTaxId()).trim();
+    const targetReturnId = (input?.correctionReturnId ?? '').trim();
+    // Do NOT mutate R2/S2 receipt history — start a separate correction draft with fresh keys.
+    clearSigningState(false);
+    pendingSubmission.value = null;
+    receiptLookup.value = null;
+    lastAttemptKey.value = newAttemptKey;
+    lastSubmissionId.value = newSubmissionId;
+    if (targetReturnId) {
+      selectedReturnId.value = targetReturnId;
+    }
+    activeTab.value = 'export';
+    clearError();
+    notice.value = `Подготовлен новый черновик исправления с ключом ${newAttemptKey} и отправлением ${newSubmissionId}. Прежняя версия ${item.returnId} (${item.submissionId}) не изменена.`;
+    syncRoute('push');
+    return { attemptKey: newAttemptKey, submissionId: newSubmissionId, returnId: targetReturnId || item.returnId };
+  }
+
+  async function returnToPreviousReceipt(): Promise<boolean> {
+    const prev = receipts.previousReceipt.value;
+    if (!prev) return false;
+    activeTab.value = 'receipts';
+    activeDrilldown.value = null;
+    syncRoute('push');
+    if (opts.port.lookupHistory) {
+      return await receipts.lookupHistory({
+        ...(prev.attemptKey ? { attemptKey: prev.attemptKey } : {}),
+        ...(prev.submissionId ? { submissionId: prev.submissionId } : {}),
+        ...(prev.returnId ? { returnId: prev.returnId } : {}),
+        preserveUncertainty: true,
+      });
+    }
+    if (prev.attemptKey) {
+      return await lookupReceiptByKey(prev.attemptKey);
+    }
+    return false;
+  }
+
+  async function openOutboxItem(row: TaxOutboxRow): Promise<boolean> {
+    activeTab.value = 'receipts';
+    receipts.setQuery({
+      attemptKey: '',
+      submissionId: row.id,
+      returnId: row.snapshotId,
+    });
+    if (!opts.port.lookupHistory) return false;
+    return await receipts.lookupHistory({
+      submissionId: row.id,
+      ...(row.snapshotId ? { returnId: row.snapshotId } : {}),
+      preserveUncertainty: true,
+    });
   }
 
   return {
@@ -1101,5 +1215,10 @@ export function createTaxReturnFilingController(opts: {
     lookupReceiptByKey,
     restoreFromRoute,
     clearSensitiveDetails,
+    receipts,
+    openRejectedReturn,
+    startCorrectionFromRejected,
+    returnToPreviousReceipt,
+    openOutboxItem,
   };
 }
