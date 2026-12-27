@@ -60,6 +60,7 @@ export const AfCalendarDeferralPanel = defineComponent({
           ref={rootRef}
           class="af-calendar-deferral-panel"
           data-af-deferral-panel
+          data-af-screen-id="aifina.cfo.treasury"
           data-af-deferral-phase={phase}
           aria-label="Перенос срока платежа"
         >
@@ -76,6 +77,20 @@ export const AfCalendarDeferralPanel = defineComponent({
               </button>
             )}
           </header>
+
+          {!draft && !record && !baseline && !current && !pending && props.permissions.canViewDay && (
+            <div role="status" data-af-deferral-empty>
+              <p>Нет выбранной даты или остатка обязательства для разбора.</p>
+              <button
+                type="button"
+                data-af-deferral-select-date
+                data-af-action-id="open_day"
+                onClick={() => void c.refreshSeries()}
+              >
+                Выбрать дату
+              </button>
+            </div>
+          )}
 
           {c.basisWarning.value && (
             <p role="status" data-af-deferral-unconfirmed-link>
@@ -310,6 +325,7 @@ export const AfCalendarDeferralPanel = defineComponent({
                     <button
                       type="button"
                       data-af-deferral-row={item.attemptKey}
+                      data-af-action-id="open_day"
                       onClick={() => void c.recoverByAttemptKey(item.attemptKey)}
                     >
                       {item.attemptKey} · {formatDeferralStatusRu(item.status)} ·{' '}
