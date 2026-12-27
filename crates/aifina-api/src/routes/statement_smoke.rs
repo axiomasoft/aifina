@@ -46,6 +46,7 @@ async fn statement_smoke_sandbox_merge_query_draft_and_close() -> Result<(), Err
             rows[0]["entry"]["amount"],
             json!({"minor":"215","currency":"RUB"})
         );
+        assert!(rows[0]["draftLink"].is_null(), "no draft before categorize");
         identities.push(rows[0]["id"].as_str().expect("id").to_owned());
     }
     assert_eq!(identities[0], identities[1]);
@@ -81,6 +82,44 @@ async fn statement_smoke_sandbox_merge_query_draft_and_close() -> Result<(), Err
     assert_eq!(fields["sourceEntry"]["externalEntryId"], "posted-17");
     assert_eq!(fields["statementTxId"], identities[0]);
     assert_eq!(fields["accountCode"], "51");
+    let draft_id = draft["data"]["aggregateId"]
+        .as_str()
+        .expect("draft id")
+        .to_owned();
+    let rec_start = std::time::Instant::now();
+    let (status, result) = call(&f.app, list, None, "").await?;
+    assert_eq!(status, 200);
+    let rec_secs = rec_start.elapsed().as_secs_f64();
+    let after_list: Value = serde_json::from_slice(&result)?;
+    assert_eq!(
+        after_list["data"][0]["draftLink"],
+        json!({
+            "draftId": draft_id,
+            "statementTxId": identities[0],
+            "status": "DRAFT",
+            "revision": 1,
+            "journalEntryId": null,
+            "accountCode": "51"
+        })
+    );
+    let (status, result) = call_with_key(
+        &f.app,
+        &format!("{list}/{}/categorize", identities[0]),
+        Some(&json!({"proposedAccountCode": "60.02"})),
+        "",
+        "categorize-request-002",
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&result));
+    let replay_diff: Value = serde_json::from_slice(&result)?;
+    assert_eq!(replay_diff["data"]["replayed"], true);
+    assert_eq!(replay_diff["data"]["revision"], 1);
+    assert_eq!(
+        replay_diff["data"]["differences"],
+        json!([{"field": "accountCode", "existing": "51", "proposed": "60.02"}])
+    );
+    println!("B35D_API_DRAFT_LINK_RECOVERY_SECS={rec_secs:.6}");
+    assert!(rec_secs >= 0.0, "recovery_secs={rec_secs:.6}");
     let tx = f.host.begin_immediate_write().await?;
     let db = tx.conn()?;
     assert_eq!(

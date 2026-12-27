@@ -556,4 +556,74 @@ describe('B35d Vue draft link action, conflict diff, recovery, and rollback (Z11
     expect(parseBankDraftLink({ draftId: 'd1', statementTxId: 'pay_r', status: 'DRAFT', revision: '2' })?.revision).toBe(2);
     expect(parseBankDraftLink({ draftId: 'd1', statementTxId: 'pay_r', status: 'DRAFT', revision: 0 })).toBeNull();
   });
+
+  it('B35D-03 regression: initial 401/403 in refreshRow returns forbidden state instead of null', async () => {
+    const ctrl = createBankDraftController({
+      initialScope: SCOPE_A_ACC,
+      client: {
+        async refreshRowAndLink() {
+          throw Object.assign(new Error('Forbidden'), { status: 403, code: 'aifina.auth.forbidden' });
+        },
+        async categorizeDraft() {
+          throw new Error('must not be called');
+        },
+      },
+    });
+    const res = await ctrl.refreshRow('pay_r');
+    expect(res).not.toBeNull();
+    expect(res.status).toBe('forbidden');
+    expect(res.txId).toBe('pay_r');
+    expect(res.draftLink).toBeNull();
+    expect(ctrl.isAccessDenied()).toBe(true);
+  });
+
+  it('B35D-02 contract: httpBankDraftClient sends proposedAccountCode without duplicate txId and parses draftLink', async () => {
+    const spy = vi.spyOn(bff, 'request');
+    spy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: {
+            aggregateId: 'doc_1',
+            draft: { statementTxId: 'pay_r', bankAccountId: 'acc_s', accountCode: '51' },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await httpBankDraftClient.categorizeDraft('pay_r', 'idem-prop-1', undefined, '60.02');
+    expect(spy).toHaveBeenCalledWith(
+      '/api/v1/bank/transactions/pay_r/categorize',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ proposedAccountCode: '60.02' }),
+      }),
+    );
+
+    spy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'pay_r',
+              accountId: 'acc_s',
+              entry: { amount: { minor: '7000000', currency: 'RUB' } },
+              expired: false,
+              journalEntryId: null,
+              draftLink: {
+                draftId: 'doc_1',
+                statementTxId: 'pay_r',
+                status: 'DRAFT',
+                revision: 1,
+                journalEntryId: null,
+                accountCode: '51',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const list = await httpBankDraftClient.listTransactions();
+    expect(list[0]?.draftLink?.draftId).toBe('doc_1');
+  });
 });

@@ -200,6 +200,12 @@ import {
 } from './monthCloseConsent';
 import {MonthCloseConsentPanel} from './MonthCloseConsentPanel';
 import {AfBudgetRequestReviewPanel} from '../bank/AfBudgetRequestReviewPanel';
+import {AfBankHistoryPanel} from '../bank/AfBankHistoryPanel';
+import {AfBankSettlementPanel} from '../bank/AfBankSettlementPanel';
+import {useBankHistoryShell} from '../bank/useBankHistoryShell';
+import type {BankHistoryLoader,ScopeSignature} from '../bank/bankHistory';
+import type {BankDraftClient} from '../bank/bankDraftAction';
+import type {BankSettlementClient,PaymentRequestBasis,SettlementMovementFact} from '../bank/bankSettlement';
 import {
   createBudgetRequestReviewController,
   readReviewRoute,
@@ -215,7 +221,7 @@ type Workspace=Page & {
   catalogue?:Catalogue; directives?:Directive[]; cancelledDirectiveIds?:string[]; toolbarSlot?:string;
   approvals?:Handoff[];signingIntent?:SigningIntentEnvelope;formSession?:string};
 type Panel='inspector'|'chat'|'review'|'reverse'|'';
-const props=defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined}>();
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined}>(),{bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -3748,6 +3754,64 @@ watch([budgetReviewActive,activeOrg],([isActive])=>{
     }
   })();
 });
+const bankStatementsActive=computed(()=>Boolean(
+  active.value
+  && active.value.role!=='owner'
+  && (section.value==='statements' || section.value==='bank_statements')
+  && active.value.navSections?.includes(section.value),
+));
+const bankHistoryScope=computed<ScopeSignature>(()=>({
+  orgId:activeOrg.value||'',
+  roleId:active.value?.role??'',
+  policyEpoch:epoch.value,
+}));
+const bankCanCreateDraftRole=computed(()=>{
+  const role=active.value?.role??'';
+  return !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value
+    && (role==='chief_accountant' || role==='primary_accountant' || role==='bank_treasury_operator' || role==='cfo');
+});
+const bankCanSettleRole=computed(()=>{
+  const role=active.value?.role??'';
+  return !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value
+    && (role==='bank_treasury_operator' || role==='cfo');
+});
+const bankHistoryShell=useBankHistoryShell({
+  scope:bankHistoryScope,
+  active:bankStatementsActive,
+  canCreateDraftRole:bankCanCreateDraftRole,
+  canSettleRole:bankCanSettleRole,
+  allowEditing:computed(()=>props.bankAllowEditing??true),
+  allowDraftCreation:computed(()=>props.bankAllowDraftCreation??true),
+  allowSettlementMatching:computed(()=>props.bankAllowSettlementMatching??true),
+  historyLoader:props.bankHistoryLoader,
+  draftClient:props.bankDraftClient,
+  settlementClient:props.bankSettlementClient,
+  initialSettlementBasis:props.bankSettlementBasis,
+  nowMs:props.clock,
+  onNavigateDocument:props.onNavigateBankDocument,
+});
+watch(()=>props.bankSettlementBasis,next=>{
+  if(!next)return;
+  bankHistoryShell.settlementMovement.value=next.movement;
+  bankHistoryShell.settlementRequest.value=next.request;
+});
+watch(bankHistoryScope,(next,prev)=>{
+  if(prev && (next.orgId!==prev.orgId || next.roleId!==prev.roleId)){
+    bankHistoryShell.applyScopeChange(next);
+  }
+});
+watch([bankStatementsActive,activeOrg,protectedViewLocked,errorIsAuth,mismatch],([isActive,_org,locked,authErr,orgMismatch])=>{
+  if(!isActive)return;
+  if(locked||authErr||orgMismatch){
+    bankHistoryShell.applyScopeChange(bankHistoryScope.value);
+    return;
+  }
+  if(bankHistoryShell.scopeChanged.value || bankHistoryShell.accessDenied.value){
+    void bankHistoryShell.restoreAfterRegrant(bankHistoryScope.value);
+  } else {
+    void bankHistoryShell.loadHistory({}, {pushRoute:false});
+  }
+});
 watch([section,domain],()=>{epoch.value++;},{flush:'sync'});
 async function deliver(kind:string,target:string,id:string){
   if(kind==='ui.open_report'&&target==='studio.journal'){
@@ -5886,6 +5950,9 @@ function onPopState(){
       resetMonthCloseState(false);
     }
   }
+  if(bankStatementsActive.value){
+    void bankHistoryShell.syncFromRoute();
+  }
   if(active.value?.role==='owner'){
     const allowed=ownerAllowedKeys.value;
     const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
@@ -6589,6 +6656,76 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :scope="budgetReviewScope"
           :show-approval-actions="props.showBudgetReviewApprovalActions ?? true"
         />
+        <section v-else-if="page && bankStatementsActive" class="af-bank-workspace" data-af-bank-statements-workspace>
+          <nav class="workspace-nav" aria-label="Разделы выписок">
+            <button type="button" data-af-bank-tab="history" :aria-pressed="bankHistoryShell.subView.value==='history'" @click="bankHistoryShell.backToSource()">История</button>
+            <button type="button" data-af-bank-tab="exceptions" :aria-pressed="bankHistoryShell.subView.value==='exceptions'" @click="void bankHistoryShell.openExceptions()">Исключения ({{bankHistoryShell.unprocessed.value.length}})</button>
+            <button type="button" data-af-bank-tab="settlement" :aria-pressed="bankHistoryShell.subView.value==='settlement'" @click="bankHistoryShell.openSettlement()">Сопоставить с заявкой</button>
+            <span v-if="bankHistoryShell.lastRecoverySeconds.value!==null" data-af-bank-recovery-seconds>
+              Восстановление: {{bankHistoryShell.lastRecoverySeconds.value.toFixed(3)}} с
+            </span>
+          </nav>
+          <div v-if="bankHistoryShell.subView.value==='exceptions'" role="region" aria-label="Отчёт об исключениях" data-af-bank-exceptions-view>
+            <h2>Необработанные позиции и исключения</h2>
+            <ul v-if="bankHistoryShell.unprocessed.value.length">
+              <li v-for="(item, idx) in bankHistoryShell.unprocessed.value" :key="`${item.position}-${idx}`" :data-af-bank-exception-item="item.position">
+                Позиция {{item.position}} · причина: {{item.reason}} · действие: {{item.actionHint}}
+              </li>
+            </ul>
+            <p v-else role="status" data-af-bank-exceptions-empty>Необработанных позиций нет.</p>
+            <button type="button" data-af-bank-exceptions-back @click="bankHistoryShell.backToSource()">Вернуться к исходнику</button>
+          </div>
+          <div v-else-if="bankHistoryShell.subView.value==='calendar' && bankHistoryShell.calendarTarget.value" role="region" data-af-bank-calendar-target>
+            <h2>Платёжный календарь · {{bankHistoryShell.calendarTarget.value.plannedDay}}</h2>
+            <p>Заявка: {{bankHistoryShell.calendarTarget.value.requestId}}</p>
+            <p v-if="bankHistoryShell.settlementAttempt.value?.calendarProjection" data-af-bank-calendar-outstanding>
+              Остаток: {{bankHistoryShell.settlementAttempt.value.calendarProjection.outstandingMinor}} {{bankHistoryShell.settlementAttempt.value.calendarProjection.currency}} (отток {{bankHistoryShell.settlementAttempt.value.calendarProjection.cashOutflowMinor}})
+            </p>
+            <button type="button" data-af-bank-calendar-back @click="bankHistoryShell.openSettlement()">Назад к зачёту</button>
+          </div>
+          <div v-else-if="bankHistoryShell.subView.value==='service_basis' && bankHistoryShell.serviceBasisRef.value" role="region" data-af-bank-service-basis-view>
+            <h2>Основание услуги</h2>
+            <p data-af-bank-service-basis-ref>{{bankHistoryShell.serviceBasisRef.value}}</p>
+            <button type="button" data-af-bank-service-basis-back @click="bankHistoryShell.openSettlement()">Назад к зачёту</button>
+          </div>
+          <AfBankSettlementPanel
+            v-else-if="bankHistoryShell.subView.value==='settlement'"
+            :movement="bankHistoryShell.settlementMovement.value"
+            :request="bankHistoryShell.settlementRequest.value"
+            :attempt="bankHistoryShell.settlementAttempt.value"
+            :can-settle="bankCanSettleRole"
+            :allow-settlement-matching="props.bankAllowSettlementMatching ?? true"
+            :access-denied="bankHistoryShell.accessDenied.value"
+            :scope-changed="bankHistoryShell.scopeChanged.value"
+            :on-match-with-request="(mv,req)=>void bankHistoryShell.matchWithRequest(mv,req)"
+            :on-recover-by-intent="(txId,key)=>void bankHistoryShell.recoverSettlementByIntent(txId,key)"
+            :on-open-calendar="(reqId,day)=>bankHistoryShell.openCalendar(reqId,day)"
+            :on-open-service-basis="refId=>bankHistoryShell.openServiceBasis(refId)"
+          />
+          <AfBankHistoryPanel
+            v-else
+            :page="bankHistoryShell.page.value"
+            :selected-row="bankHistoryShell.selectedRow.value"
+            :conflict="bankHistoryShell.conflict.value"
+            :draft-link="bankHistoryShell.draftLink.value"
+            :draft-attempt="bankHistoryShell.draftAttempt.value"
+            :allow-draft-creation="props.bankAllowDraftCreation ?? true"
+            :can-create-draft="bankCanCreateDraftRole"
+            :access-denied="bankHistoryShell.accessDenied.value"
+            :scope-changed="bankHistoryShell.scopeChanged.value"
+            :allow-editing="props.bankAllowEditing ?? true"
+            :search-intent-key="bankHistoryShell.searchIntentKey.value"
+            :on-search-intent="key=>void bankHistoryShell.searchByIntent(key)"
+            :on-select-row="row=>bankHistoryShell.selectRow(row)"
+            :on-load-next-page="cursor=>void bankHistoryShell.loadNextPage(cursor)"
+            :on-save-category-proposal="(txId,cat)=>void bankHistoryShell.saveCategoryProposal(txId,cat)"
+            :on-create-draft="row=>void bankHistoryShell.createDraft(row)"
+            :on-recover-draft-link="row=>void bankHistoryShell.recoverDraftLink(row)"
+            :on-open-draft-document="(row,link,href)=>bankHistoryShell.openDraftDocument(row,link,href)"
+            :on-back-to-source="()=>bankHistoryShell.backToSource()"
+            :on-open-exceptions="()=>void bankHistoryShell.openExceptions()"
+          />
+        </section>
         <OrgAdminPluginsPanel
           v-else-if="page && active?.role==='org_admin' && section==='plugins'"
           :status="adminPluginsStatus"
@@ -6914,7 +7051,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         <DetailSplitDocWorkbench v-if="chief" ref="workbenchRef" :page="chief" :api="workbenchApi" :org-id="activeOrg"
           :org-title="activeOrgTitle" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !extension"
           :bookmark="bookmarkDoc"/>
       </div>
       <div v-if="page && active" v-show="panel==='chat'" role="complementary" aria-label="chat" class="chat">

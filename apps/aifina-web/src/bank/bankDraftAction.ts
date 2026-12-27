@@ -124,6 +124,7 @@ export interface BankDraftClient {
     txId: string,
     idempotencyKey: string,
     signal?: AbortSignal,
+    proposedAccountCode?: string,
   ): Promise<CategorizeDraftResponse>;
 }
 
@@ -330,7 +331,11 @@ export const httpBankDraftClient: Pick<BankDraftClient, 'categorizeDraft'> & {
     return items;
   },
 
-  async categorizeDraft(txId, idempotencyKey, signal) {
+  async categorizeDraft(txId, idempotencyKey, signal, proposedAccountCode) {
+    const payload =
+      proposedAccountCode && proposedAccountCode.trim()
+        ? JSON.stringify({ proposedAccountCode: proposedAccountCode.trim() })
+        : '{}';
     const init: RequestInit = {
       method: 'POST',
       headers: {
@@ -339,7 +344,7 @@ export const httpBankDraftClient: Pick<BankDraftClient, 'categorizeDraft'> & {
         'Idempotency-Key': idempotencyKey,
       },
       // Backend `bind_path` injects `txId` and rejects duplicate `txId` in body with 422.
-      body: '{}',
+      body: payload,
       credentials: 'same-origin',
     };
     if (signal) init.signal = signal;
@@ -688,7 +693,23 @@ export function createBankDraftController(opts: BankDraftControllerOptions) {
       }
       if (isAuthError(err)) {
         markAccessRevoked(true);
-        return getAttempt(txId)!;
+        return getAttempt(txId) ?? {
+          txId,
+          orgId: scope.orgId,
+          idempotencyKey: '',
+          expectedVersion: 0,
+          status: 'forbidden',
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          draftLink: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: readCode(err) || 'aifina.auth.forbidden',
+          errorMessage: DRAFT_READONLY_NOTICE,
+          supportRef: readSupportRef(err),
+          recoveryMs: null,
+        };
       }
       const prev = attemptsByTx.get(txId);
       const code = readCode(err) || (isNetworkOrTransientError(err) ? 'aifina.infra.unavailable' : 'aifina.bank.error');
@@ -1055,7 +1076,13 @@ export function createBankDraftController(opts: BankDraftControllerOptions) {
     });
 
     try {
-      const created = await opts.client.categorizeDraft(row.txId, idempotencyKey, optsCreate.signal);
+      const proposedAccountCode = proposalsByTx.get(row.txId)?.category?.trim() || undefined;
+      const created = await opts.client.categorizeDraft(
+        row.txId,
+        idempotencyKey,
+        optsCreate.signal,
+        proposedAccountCode,
+      );
       if (startEpoch !== scopeEpoch || reqScope.orgId !== scope.orgId) {
         return getAttempt(row.txId) ?? {
           txId: row.txId,

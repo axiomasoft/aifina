@@ -1,4 +1,7 @@
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
+import { bff } from '../transport/bffClient';
+import { HttpProblem, isJsonContentType, readRequestId } from '../transport/http';
+import { parseWireJson } from '../money/wireMoney';
 
 export interface MovementSourceRef {
   readonly sourceKind: 'FILE' | 'API_POLL';
@@ -256,3 +259,312 @@ export function writeBankHistoryRoute(
 export function normalizeKeyboardSearch(raw: string): string {
   return raw.trim();
 }
+
+export interface UnprocessedStatementItem {
+  readonly position: number;
+  readonly reason: string;
+  readonly actionHint: string;
+}
+
+export interface BankHistoryLoader {
+  loadPage(
+    params: {
+      accountId: string;
+      day: string;
+      cursor: string;
+      filter: string;
+      intentKey: string;
+    },
+    scope: ScopeSignature,
+    signal?: AbortSignal,
+  ): Promise<{
+    page: BankHistoryPage;
+    unprocessed: readonly UnprocessedStatementItem[];
+  }>;
+  readUnprocessed?(
+    intentKey: string,
+    scope: ScopeSignature,
+    signal?: AbortSignal,
+  ): Promise<readonly UnprocessedStatementItem[]>;
+  saveCategoryProposal?(
+    txId: string,
+    proposedAccountCode: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    aggregateId: string;
+    revision: number;
+    status: string;
+    replayed: boolean;
+    differences: ReadonlyArray<{ field: string; existing: unknown; proposed: unknown }>;
+  }>;
+}
+
+function isRecordObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null;
+}
+
+function readWireMoney(raw: unknown): MoneyDto | null {
+  if (!isRecordObj(raw)) return null;
+  const minor = typeof raw['minor'] === 'string' ? raw['minor'].trim() : '';
+  const currency = typeof raw['currency'] === 'string' ? raw['currency'].trim() : '';
+  if (!minor || !/^-?\d+$/.test(minor) || !currency) return null;
+  return {
+    minor: minor as MoneyDto['minor'],
+    currency: currency as CurrencyCode,
+  };
+}
+
+function mapTransactionWireToHistoryRow(
+  entry: Record<string, unknown>,
+  orgId: string,
+): HistoryMovementRow | null {
+  const txId = typeof entry['id'] === 'string' ? entry['id'].trim() : '';
+  const accountId = typeof entry['accountId'] === 'string' ? entry['accountId'].trim() : '';
+  const rawEntry = isRecordObj(entry['entry']) ? entry['entry'] : null;
+  if (!txId || !accountId || !rawEntry) return null;
+  const amount = readWireMoney(rawEntry['amount']);
+  if (!amount) return null;
+  const bookingDate = typeof rawEntry['bookingDate'] === 'string' ? rawEntry['bookingDate'] : '';
+  const statusRaw = typeof rawEntry['status'] === 'string' ? rawEntry['status'] : 'PENDING_REVIEW';
+  const status: HistoryMovementRow['status'] =
+    statusRaw === 'POSTED_SETTLED'
+      ? 'POSTED_SETTLED'
+      : statusRaw === 'DUPLICATE'
+        ? 'DUPLICATE'
+        : statusRaw === 'REJECTED'
+          ? 'REJECTED'
+          : 'PENDING_REVIEW';
+  const draftLink = isRecordObj(entry['draftLink']) ? entry['draftLink'] : null;
+  const draftRevision =
+    draftLink && (typeof draftLink['revision'] === 'number' || typeof draftLink['revision'] === 'string')
+      ? Math.max(1, Number(draftLink['revision']) || 1)
+      : 1;
+  const category =
+    draftLink && typeof draftLink['accountCode'] === 'string' && draftLink['accountCode'].trim()
+      ? draftLink['accountCode'].trim()
+      : '—';
+  const externalEntryId =
+    typeof rawEntry['externalEntryId'] === 'string' ? rawEntry['externalEntryId'] : '';
+  const sbpTrxId =
+    typeof rawEntry['sbpTrxId'] === 'string' && rawEntry['sbpTrxId'].trim()
+      ? rawEntry['sbpTrxId'].trim()
+      : null;
+  const journalEntryId =
+    typeof entry['journalEntryId'] === 'string' && entry['journalEntryId'].trim()
+      ? entry['journalEntryId'].trim()
+      : null;
+  const draftId =
+    draftLink && typeof draftLink['draftId'] === 'string' && draftLink['draftId'].trim()
+      ? draftLink['draftId'].trim()
+      : null;
+  return {
+    txId,
+    orgId,
+    accountId,
+    bookingDate,
+    amount,
+    isCredit: rawEntry['isCredit'] === true,
+    status,
+    category,
+    documentLink: draftId ? `/documents/drafts/${encodeURIComponent(draftId)}?sourceTx=${encodeURIComponent(txId)}` : journalEntryId,
+    version: draftRevision,
+    lastAuthor: draftLink ? 'core' : 'bank_import',
+    periodClosed: entry['periodClosed'] === true,
+    sources: [
+      {
+        sourceKind: 'API_POLL',
+        sourceRefId: txId,
+        sourceSha256: typeof rawEntry['econFpSha256'] === 'string' ? rawEntry['econFpSha256'] : '',
+        lineIndex: typeof rawEntry['occurrenceSeq'] === 'number' ? rawEntry['occurrenceSeq'] : 0,
+        externalEntryId,
+        sbpTrxId,
+        bookingDate,
+        isCredit: rawEntry['isCredit'] === true,
+        amountMinor: amount.minor,
+        currency: amount.currency,
+        replay: false,
+      },
+    ],
+    categoryHistory: draftLink
+      ? [
+          {
+            version: draftRevision,
+            category,
+            author: 'core',
+            confirmed: true,
+          },
+        ]
+      : [],
+  };
+}
+
+/**
+ * Sums amounts strictly per currency using BigInt minor units (zero floating-point math).
+ */
+export function sumHistoryTotalsByCurrency(
+  rows: readonly HistoryMovementRow[],
+): Record<string, MoneyDto> {
+  const acc = new Map<CurrencyCode, bigint>();
+  for (const row of rows) {
+    const prev = acc.get(row.amount.currency) ?? 0n;
+    acc.set(row.amount.currency, prev + BigInt(row.amount.minor));
+  }
+  const result: Record<string, MoneyDto> = {};
+  for (const [currency, total] of acc.entries()) {
+    result[currency] = {
+      minor: total.toString() as MoneyDto['minor'],
+      currency,
+    };
+  }
+  return result;
+}
+
+/**
+ * Live HTTP adapter matching `crates/aifina-api`:
+ * - `GET /api/v1/bank/transactions` (`routes/bank_statements.rs` & `statement/mod.rs`)
+ * - `GET /api/v2/bank/statements/attempts/{intentKey}/unprocessed?contractVersion=2.0`
+ * - `POST /api/v1/bank/transactions/{txId}/categorize` (body `{ proposedAccountCode }`, no duplicate `txId`)
+ */
+export const httpBankHistoryClient: BankHistoryLoader = {
+  async loadPage(params, scope, signal) {
+    const init: RequestInit = {
+      method: 'GET',
+      headers: { 'AiFina-Version': '2026-10-01' },
+      credentials: 'same-origin',
+    };
+    if (signal) init.signal = signal;
+    const response = await bff.request('/api/v1/bank/transactions', init);
+    if (!isJsonContentType(response.headers.get('content-type'))) {
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    const parsed = parseWireJson(await response.text());
+    const data = isRecordObj(parsed) && Array.isArray(parsed['data']) ? parsed['data'] : null;
+    if (!data) {
+      throw new Error('Malformed bank transactions response');
+    }
+    const allRows: HistoryMovementRow[] = [];
+    for (const raw of data) {
+      if (!isRecordObj(raw)) continue;
+      const mapped = mapTransactionWireToHistoryRow(raw, scope.orgId);
+      if (!mapped) continue;
+      if (params.accountId && mapped.accountId !== params.accountId) continue;
+      if (params.day && mapped.bookingDate !== params.day) continue;
+      if (
+        params.filter &&
+        !mapped.category.toLowerCase().includes(params.filter.toLowerCase()) &&
+        !mapped.txId.toLowerCase().includes(params.filter.toLowerCase())
+      ) {
+        continue;
+      }
+      allRows.push(mapped);
+    }
+    let added = 0;
+    let duplicate = 0;
+    let pending = 0;
+    let rejected = 0;
+    for (const row of allRows) {
+      if (row.status === 'POSTED_SETTLED') added++;
+      else if (row.status === 'DUPLICATE') duplicate++;
+      else if (row.status === 'PENDING_REVIEW') pending++;
+      else rejected++;
+    }
+    const unprocessed = params.intentKey
+      ? await httpBankHistoryClient.readUnprocessed?.(params.intentKey, scope, signal) ?? []
+      : [];
+    return {
+      page: {
+        items: allRows,
+        nextCursor: null,
+        complete: true,
+        scope,
+        totalsByCurrency: sumHistoryTotalsByCurrency(allRows),
+        counts: { added, duplicate, pending, rejected },
+        coverageOpen: pending > 0,
+      },
+      unprocessed,
+    };
+  },
+
+  async readUnprocessed(intentKey, _scope, signal) {
+    const clean = intentKey.trim();
+    if (!clean) return [];
+    const init: RequestInit = {
+      method: 'GET',
+      headers: { 'AiFina-Version': '2026-10-01' },
+      credentials: 'same-origin',
+    };
+    if (signal) init.signal = signal;
+    const response = await bff.request(
+      `/api/v2/bank/statements/attempts/${encodeURIComponent(clean)}/unprocessed?contractVersion=2.0`,
+      init,
+    );
+    if (response.status === 404) return [];
+    if (!isJsonContentType(response.headers.get('content-type'))) {
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    const parsed = parseWireJson(await response.text());
+    const env = isRecordObj(parsed) && 'data' in parsed ? parsed['data'] : parsed;
+    const list =
+      Array.isArray(env)
+        ? env
+        : isRecordObj(env) && Array.isArray(env['items'])
+          ? env['items']
+          : isRecordObj(env) && Array.isArray(env['unprocessed'])
+            ? env['unprocessed']
+            : [];
+    const result: UnprocessedStatementItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!isRecordObj(item)) continue;
+      result.push({
+        position: typeof item['position'] === 'number' ? item['position'] : i,
+        reason: typeof item['reason'] === 'string' ? item['reason'] : 'pending_review',
+        actionHint: typeof item['actionHint'] === 'string' ? item['actionHint'] : 'inspect',
+      });
+    }
+    return result;
+  },
+
+  async saveCategoryProposal(txId, proposedAccountCode, idempotencyKey, signal) {
+    const init: RequestInit = {
+      method: 'POST',
+      headers: {
+        'AiFina-Version': '2026-10-01',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({ proposedAccountCode: proposedAccountCode.trim() }),
+      credentials: 'same-origin',
+    };
+    if (signal) init.signal = signal;
+    const response = await bff.request(
+      `/api/v1/bank/transactions/${encodeURIComponent(txId)}/categorize`,
+      init,
+    );
+    if (!isJsonContentType(response.headers.get('content-type'))) {
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    const parsed = parseWireJson(await response.text());
+    const env = isRecordObj(parsed) && isRecordObj(parsed['data']) ? parsed['data'] : parsed;
+    if (!isRecordObj(env)) throw new Error('Malformed categorize proposal response');
+    const diffsRaw = Array.isArray(env['differences']) ? env['differences'] : [];
+    const differences: Array<{ field: string; existing: unknown; proposed: unknown }> = [];
+    for (const d of diffsRaw) {
+      if (isRecordObj(d) && typeof d['field'] === 'string') {
+        differences.push({
+          field: d['field'],
+          existing: d['existing'],
+          proposed: d['proposed'],
+        });
+      }
+    }
+    return {
+      aggregateId: typeof env['aggregateId'] === 'string' ? env['aggregateId'] : '',
+      revision: typeof env['revision'] === 'number' ? env['revision'] : Number(env['revision']) || 1,
+      status: typeof env['status'] === 'string' ? env['status'] : 'DRAFT',
+      replayed: env['replayed'] === true,
+      differences,
+    };
+  },
+};
