@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod cel;
 pub mod entry_kind;
 pub mod pack;
+pub mod pack_impact;
 pub mod pack_pinning;
 pub mod posting_rules;
 pub mod quote;

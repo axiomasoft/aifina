@@ -7,7 +7,10 @@ use crate::{
         evidence::SignedEvidence,
         trust::{BundleMetadata, TrustState},
     },
-    domain::pack::Archive,
+    domain::{
+        pack::Archive,
+        pack_impact::{UpdateEntitlement, classify_subscription},
+    },
     ports::{Param, TaxStorePort, contracts::InstallRequest},
 };
 use aifina_core::{ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
@@ -15,16 +18,16 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use semver::{Version, VersionReq};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-/// Whether this organization may acquire a new pack on the named channel.
-pub async fn subscribed(
+/// Structured update-channel entitlement evaluated independently of norm applicability.
+pub async fn subscription_entitlement(
     db: &mut impl TaxStorePort,
     org: &str,
     channel: &str,
     now: i64,
-) -> Result<bool, ProblemDetails> {
+) -> Result<UpdateEntitlement, ProblemDetails> {
     let rows=db.rows("SELECT s.signed_envelope_jcs FROM lic_scope_state s JOIN lic_org_scope_binding b ON b.scope_key=s.scope_key WHERE b.org_id=$1 AND NOT s.tamper_detected",vec![org.into()]).await?;
     let Some(row) = rows.first() else {
-        return Ok(false);
+        return Ok(UpdateEntitlement::MissingSubscription);
     };
     let env: serde_json::Value =
         serde_json::from_str(field(row, "signed_envelope_jcs")?).map_err(missing)?;
@@ -33,11 +36,30 @@ pub async fn subscribed(
         .as_str()
         .ok_or_else(|| missing("subscription cutoff"))?
         .parse::<jiff::Timestamp>()
-        .map_err(missing)?;
-    Ok(until.as_millisecond() >= now
-        && plane["channels"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(channel))))
+        .map_err(missing)?
+        .as_millisecond();
+    let channels: Option<Vec<String>> = plane["channels"].as_array().map(|a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    });
+    Ok(classify_subscription(
+        Some(until),
+        channels.as_deref(),
+        channel,
+        now,
+    ))
+}
+/// Whether this organization may acquire a new pack on the named channel.
+pub async fn subscribed(
+    db: &mut impl TaxStorePort,
+    org: &str,
+    channel: &str,
+    now: i64,
+) -> Result<bool, ProblemDetails> {
+    Ok(subscription_entitlement(db, org, channel, now)
+        .await?
+        .is_entitled())
 }
 /// Import one external target on the command's current writer transaction.
 pub async fn install(
@@ -148,23 +170,56 @@ pub(super) async fn install_import(
             outcome: "NoopAlreadyInstalled".into(),
         });
     }
-    if !subscribed(db, org, &manifest.channel, now).await? {
-        return Err(ProblemDetails::from_code(
-            "aifina.tax.subscription_expired",
-            "pack updates expired",
-        )
-        .with_status(403));
+    if let Some(refusal) = subscription_entitlement(db, org, &manifest.channel, now)
+        .await?
+        .refusal_problem()
+    {
+        return Err(refusal);
     }
     let data = match manifest.pack_kind.as_str() {
         "regional_overlay" => {
-            let parent=one(db,"SELECT id,semver,manifest_jcs,pack_data_jcs,content_sha256 FROM tax_pack_install WHERE org_id=$1 AND pack_code=$2 AND status='ACTIVE'",vec![org.into(),manifest.parent_base_pack_id.as_deref().ok_or_else(||missing("missing parent"))?.into()]).await?;
+            let parent_code = manifest.parent_base_pack_id.as_deref().ok_or_else(|| {
+                ProblemDetails::from_code("aifina.tax.overlay_parent_missing", "missing parent")
+                    .with_status(422)
+            })?;
+            let parent_rows = db
+                .rows(
+                    "SELECT id,semver,manifest_jcs,pack_data_jcs,content_sha256 FROM tax_pack_install WHERE org_id=$1 AND pack_code=$2 AND status='ACTIVE'",
+                    vec![org.into(), parent_code.into()],
+                )
+                .await?;
+            let parent = parent_rows.into_iter().next().ok_or_else(|| {
+                ProblemDetails::from_code(
+                    "aifina.tax.overlay_parent_missing",
+                    format!("active parent pack `{parent_code}` not found"),
+                )
+                .with_status(422)
+            })?;
             let base: crate::domain::pack::Manifest =
                 serde_json::from_str(field(&parent, "manifest_jcs")?).map_err(missing)?;
-            if base.pack_kind != "federal_base"
-                || base.jurisdiction != manifest.jurisdiction
-                || manifest.wasm_module_sha256.is_some()
-            {
-                return Err(missing("incompatible overlay base or component"));
+            if base.pack_kind != "federal_base" {
+                return Err(ProblemDetails::from_code(
+                    "aifina.tax.overlay_parent_invalid",
+                    "overlay parent must be a federal_base pack",
+                )
+                .with_status(422));
+            }
+            if base.jurisdiction != manifest.jurisdiction {
+                return Err(ProblemDetails::from_code(
+                    "aifina.tax.pack_scope_mismatch",
+                    format!(
+                        "overlay jurisdiction `{}` does not match parent `{}`",
+                        manifest.jurisdiction, base.jurisdiction
+                    ),
+                )
+                .with_status(422));
+            }
+            if manifest.wasm_module_sha256.is_some() {
+                return Err(ProblemDetails::from_code(
+                    "aifina.tax.overlay_component_forbidden",
+                    "regional overlay must not attach a companion component",
+                )
+                .with_status(422));
             }
             let req = manifest
                 .parent_base_version_range

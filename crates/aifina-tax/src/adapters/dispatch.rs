@@ -26,9 +26,18 @@ pub fn command_ability(k: &str) -> Option<&'static str> {
 pub fn query_ability(k: &str) -> Option<&'static str> {
     matches!(
         k,
-        "tax.quote" | "tax.evaluate_thresholds" | "tax.amendment_proposals"
+        "tax.quote"
+            | "tax.evaluate_thresholds"
+            | "tax.amendment_proposals"
+            | "tax.preview_pack_impact"
     )
     .then_some("tax.register.read")
+}
+/// Authorize read-only pack impact preview for either reader (`tax.register.read`) or
+/// regulatory content administrator (`tax.regcontent.manage`).
+pub fn authorize_preview(ctx: &TenantCtx, standalone: bool) -> Result<(), ProblemDetails> {
+    authorize(ctx, Some("tax.register.read"), standalone)
+        .or_else(|_| authorize(ctx, Some("tax.regcontent.manage"), standalone))
 }
 /// Check the verified active role on direct transports before touching tenant facts.
 pub fn authorize(
@@ -241,6 +250,9 @@ pub async fn query(
         }
         "tax.evaluate_thresholds" => canonicalize_jcs_string(
             &thresholds::evaluate(db, ctx, thresholds::as_of(payload)?).await?,
+        ),
+        "tax.preview_pack_impact" => canonicalize_jcs_string(
+            &super::pack_impact::preview_pack_impact(db, ctx, &parse(payload)?).await?,
         ),
         _ => return Err(missing("unknown tax view")),
     }

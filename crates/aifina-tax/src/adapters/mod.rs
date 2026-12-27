@@ -6,6 +6,7 @@ mod filing_batch;
 pub mod filing_bundle;
 pub mod install;
 mod intervals;
+pub mod pack_impact;
 pub mod pack_pins;
 pub mod precheck;
 mod regcloud;

@@ -44,21 +44,25 @@ pub(super) async fn supersede(
         let from = BusinessDate::parse(field(&old, "valid_from")?).map_err(missing)?;
         let to = old
             .get("valid_to")
+            .filter(|s| !s.is_empty())
             .map(|s| BusinessDate::parse(s))
             .transpose()
             .map_err(missing)?;
+        let Some(split) =
+            crate::domain::pack_impact::split_interval(from, to, rule.valid_from, rule.valid_to)
+        else {
+            continue;
+        };
         db.execute(
             "UPDATE tax_rule SET superseded_at=$4,superseded_by_id=$3 WHERE org_id=$1 AND id=$2",
             vec![org.into(), old_id.into(), id.as_str().into(), now.into()],
         )
         .await?;
-        if from < rule.valid_from {
-            retain(db, org, old_id, from, Some(rule.valid_from), now).await?;
+        if let Some(left) = split.retained_before {
+            retain(db, org, old_id, left.valid_from, left.valid_to, now).await?;
         }
-        if let Some(end) = rule.valid_to
-            && to.is_none_or(|t| t > end)
-        {
-            retain(db, org, old_id, end, to, now).await?;
+        if let Some(right) = split.retained_after {
+            retain(db, org, old_id, right.valid_from, right.valid_to, now).await?;
         }
     }
     Ok(())
