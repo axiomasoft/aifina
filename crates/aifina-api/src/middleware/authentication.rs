@@ -21,7 +21,11 @@ pub(super) async fn authenticate_and_verify_persona(
     {
         aifina_store_sqlite::adapters::sibling::admit_unsigned_command(&key)?;
     }
-    if path.starts_with("/api/v1/seams/") {
+    // Read-only KS-2 financial result lookup (`C68c`) uses Sibling / Bearer / BFF auth
+    // (never `wire_seam:{kid}` service context, so `doc.primary.read` and `policy_epoch` apply).
+    let is_construction_ks_lookup =
+        parts.method == Method::GET && path == crate::routes::construction::KS_PACKAGE_LOOKUP_PATH;
+    if path.starts_with("/api/v1/seams/") && !is_construction_ks_lookup {
         let ctx =
             wire::authenticate(state, parts, path, raw_body, correlation_id, now_secs).await?;
         return Ok((ctx, None, None));

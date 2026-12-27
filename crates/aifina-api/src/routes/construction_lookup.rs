@@ -168,7 +168,21 @@ pub(crate) async fn ks_package_lookup(
         );
     }
 
-    // 3. Require doc.primary.read before touching SemanticQuery.
+    // 3. Verify live policy epoch before touching authz or SemanticQuery.
+    let live_epoch = state
+        .explicit_policy_epoch(&ctx.org_id)
+        .unwrap_or(ctx.policy_epoch);
+    if ctx.policy_epoch != live_epoch {
+        return problem_response(
+            StatusCode::CONFLICT,
+            "aifina.auth.policy_epoch_stale",
+            "policy epoch changed before lookup; re-read the act",
+            &format!("policy-epoch-{live_epoch}"),
+            &return_target,
+        );
+    }
+
+    // 4. Require doc.primary.read before touching SemanticQuery.
     let now = current_epoch_secs(&state);
     match state
         .authz
@@ -195,7 +209,7 @@ pub(crate) async fn ks_package_lookup(
         }
     }
 
-    // 4. Read-only SemanticQuery lookup (never calls POST ks_packages or CommandBus).
+    // 5. Read-only SemanticQuery lookup (never calls POST ks_packages or CommandBus).
     let filters = json!({
         "contractUuid": q.contract_uuid,
         "stageNumber": q.stage_number,
@@ -227,6 +241,20 @@ pub(crate) async fn ks_package_lookup(
             );
         }
     };
+
+    // Re-check live policy epoch after async query so a mid-flight epoch bump hides old results.
+    let post_epoch = state
+        .explicit_policy_epoch(&ctx.org_id)
+        .unwrap_or(ctx.policy_epoch);
+    if ctx.policy_epoch != post_epoch {
+        return problem_response(
+            StatusCode::CONFLICT,
+            "aifina.auth.policy_epoch_stale",
+            "policy epoch changed during lookup; re-read the act",
+            &format!("policy-epoch-{post_epoch}"),
+            &return_target,
+        );
+    }
 
     let empty = Vec::new();
     let rows = page
