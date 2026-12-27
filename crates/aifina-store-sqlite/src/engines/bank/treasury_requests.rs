@@ -8,8 +8,8 @@ pub use aifina_treasury::adapters::sql::treasury_requests::{
     APPROVE, AUTHORIZATION, ApprovalContext, BATCH, BINDING, CALENDAR, CANCEL, CREATE,
     DEFERRAL_ATTEMPT_KEY_PREFIX, DEFERRAL_AUTHORIZATION, DEFERRAL_DECIDE,
     DEFERRAL_GRANT_KEY_PREFIX, DEFERRAL_HISTORY_KEY_PREFIX, DEFERRAL_LOOKUP,
-    DEFERRAL_POLICY_KEY_PREFIX, DEFERRAL_REQUEST, DeferralAccessContext, LIMITS, MANAGE,
-    PREFLIGHT_DIR, READ, SETTLE, TreasurySqlHost, command_ability, query,
+    DEFERRAL_POLICY_KEY_PREFIX, DEFERRAL_REQUEST, DeferralAccessContext, HISTORY, LIMITS, MANAGE,
+    PLAN_FACT, PREFLIGHT_DIR, PUBLISH, READ, SETTLE, TreasurySqlHost, command_ability, query,
 };
 use aifina_treasury::dedup::StatementRow;
 use serde_json::Value;
@@ -116,7 +116,10 @@ pub(super) async fn command(
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
-    let rules = if matches!(key, MANAGE | CANCEL | DEFERRAL_REQUEST | DEFERRAL_DECIDE) {
+    let rules = if matches!(
+        key,
+        MANAGE | PUBLISH | CANCEL | DEFERRAL_REQUEST | DEFERRAL_DECIDE
+    ) {
         PaymentRules::bundled()
     } else {
         PaymentRules::active(db, ctx).await

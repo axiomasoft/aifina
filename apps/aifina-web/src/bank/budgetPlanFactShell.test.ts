@@ -8,6 +8,7 @@ import {
   BDDS_LIMITS_PATH,
   BDDS_PUBLISH_PATH,
   createHttpBudgetPlanFactTransport,
+  deriveDeterministicPrefixedUlid,
 } from './budgetPlanFactHttp';
 import { createBudgetPlanFactController } from './budgetPlanFact';
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
@@ -16,6 +17,9 @@ import fixture from '../generated/schemas/dual_persona.json';
 const ORG_A = 'org_01J00000000000000000000001';
 const ORG_B = 'org_01J00000000000000000000002';
 const LIMIT_Q = 'lim_01J0000000000000000000000Q';
+const DIR_MAIN = 'dir_01J00000000000000000000001';
+const ART_OPEX = 'art_01J00000000000000000000001';
+const PREFIXED_ULID_RE = /^[a-z]{3,4}_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const RUB = 'RUB' as CurrencyCode;
 const rub = (minor: string): MoneyDto => ({ minor: minor as MoneyDto['minor'], currency: RUB });
 
@@ -38,10 +42,15 @@ function makeCfoPage(orgId = ORG_A): Page {
   };
 }
 
-function startLoopbackPlanServer(opts: { empty?: boolean; dropNextPublish?: boolean } = {}) {
+function startLoopbackPlanServer(opts: {
+  empty?: boolean;
+  dropNextPublish?: boolean;
+  flatActionResult?: boolean;
+} = {}) {
   let dropNextPublish = opts.dropNextPublish ?? false;
   const revisions: Array<Record<string, unknown>> = [];
   const byAttempt = new Map<string, Record<string, unknown>>();
+  const publishBodies: Array<Record<string, unknown>> = [];
 
   if (!opts.empty) {
     const dec = {
@@ -103,10 +112,52 @@ function startLoopbackPlanServer(opts: { empty?: boolean; dropNextPublish?: bool
 
     if (req.method === 'POST' && url.pathname === BDDS_PUBLISH_PATH) {
       const body = JSON.parse(rawBody) as Record<string, unknown>;
+      publishBodies.push(body);
+      // Mirror real `aifina-api` boundary-arg guard and Idempotency-Key validation.
+      if ('policyEpoch' in body || 'orgId' in body || 'actorId' in body) {
+        sendJson(400, {
+          code: 'aifina.validation.boundary_arg_forbidden',
+          detail: 'forbidden boundary context field in client payload',
+        });
+        return;
+      }
+      const idemHeader = String(req.headers['idempotency-key'] ?? '');
+      if (idemHeader.length < 16 || idemHeader.length > 128) {
+        sendJson(400, {
+          code: 'aifina.idempotency.key_missing',
+          detail: 'Idempotency-Key must be 16..=128 printable ASCII chars',
+        });
+        return;
+      }
+      // Mirror real `budget_publish::PublishInput` PrefixedUlid + prefix validation.
+      for (const field of ['id', 'revisionId', 'operationId', 'directionId', 'articleId'] as const) {
+        const val = String(body[field] ?? '');
+        if (!PREFIXED_ULID_RE.test(val)) {
+          sendJson(422, { code: 'aifina.validation.invalid_payload', detail: `invalid PrefixedUlid for ${field}: ${val}` });
+          return;
+        }
+      }
+      if (!String(body['revisionId']).startsWith('brv_')) {
+        sendJson(422, { code: 'aifina.validation.invalid_payload', detail: 'revisionId must use prefix brv_' });
+        return;
+      }
+      if (!String(body['operationId']).startsWith('bop_')) {
+        sendJson(422, { code: 'aifina.validation.invalid_payload', detail: 'operationId must use prefix bop_' });
+        return;
+      }
       const attemptKey = String(body['attemptKey'] ?? '');
+      if (attemptKey.trim().length < 8 || attemptKey.trim().length > 128) {
+        sendJson(422, { code: 'aifina.validation.invalid_payload', detail: 'attemptKey must be 8..=128 chars' });
+        return;
+      }
+      const existing = byAttempt.get(attemptKey);
+      if (existing) {
+        sendJson(201, { data: { ...existing, idempotencyReplayed: true } });
+        return;
+      }
       const saved = {
         orgId: orgHeader,
-        revisionId: `brv_${attemptKey}`,
+        revisionId: body['revisionId'],
         revisionNo: revisions.length + 1,
         periodMonth: body['periodMonth'],
         articleId: body['articleId'],
@@ -142,6 +193,19 @@ function startLoopbackPlanServer(opts: { empty?: boolean; dropNextPublish?: bool
         sendJson(404, { code: 'aifina.action.not_found', detail: 'not found' });
         return;
       }
+      if (opts.flatActionResult) {
+        // Mirror real `crates/aifina-api/src/routes/action_results.rs` flat B38 envelope.
+        sendJson(200, {
+          contractVersion: '1',
+          envelopeKind: 'action_result',
+          orgId: found['orgId'],
+          attemptKey: key,
+          result: 'accepted',
+          effects: 1,
+          idempotencyReplayed: true,
+        });
+        return;
+      }
       // Deliberately return the record's true orgId so client-side fail-closed guard is tested too.
       sendJson(200, { data: { contractVersion: '1', orgId: found['orgId'], attemptKey: key, result: found } });
       return;
@@ -154,6 +218,7 @@ function startLoopbackPlanServer(opts: { empty?: boolean; dropNextPublish?: bool
     baseUrl: string;
     revisions: Array<Record<string, unknown>>;
     byAttempt: Map<string, Record<string, unknown>>;
+    publishBodies: Array<Record<string, unknown>>;
     close: () => Promise<void>;
   }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -163,6 +228,7 @@ function startLoopbackPlanServer(opts: { empty?: boolean; dropNextPublish?: bool
         baseUrl: `http://127.0.0.1:${port}`,
         revisions,
         byAttempt,
+        publishBodies,
         close: () => new Promise<void>((res) => server.close(() => res())),
       });
     });
@@ -226,12 +292,13 @@ function nodeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Respon
 
 describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02)', () => {
   it('mounts AfBudgetPlanFactPanel in AfPersonaShell for cfo bdds, enables publish on empty DB, recovers 503 via real HTTP', async () => {
-    const srv = await startLoopbackPlanServer({ empty: true, dropNextPublish: true });
+    const srv = await startLoopbackPlanServer({ empty: true, dropNextPublish: true, flatActionResult: true });
     cleanup.push(srv.close);
 
     const transport = createHttpBudgetPlanFactTransport({
       baseUrl: srv.baseUrl,
       limitId: () => LIMIT_Q,
+      directionId: () => DIR_MAIN,
       fetchFn: nodeFetch,
     });
 
@@ -263,9 +330,11 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
       budgetPlanFactTransport: transport,
       budgetPlanFactAllowedPeriods: ['2026-12', '2027-01'],
       budgetPlanFactPublishDraft: () => ({
-        attemptKey: 'att_jan_v2_loop',
+        attemptKey: 'att_jan_v2_loop_01',
         period: '2027-01',
-        articleId: LIMIT_Q,
+        limitId: LIMIT_Q,
+        directionId: DIR_MAIN,
+        articleId: ART_OPEX,
         articleTitle: 'Статья Q',
         expectedVersionNo: 0,
         planAmount: rub('12000000'),
@@ -302,6 +371,14 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
 
     expect(host.querySelector('[data-af-plan-unknown-outcome]')).not.toBeNull();
     expect(srv.revisions.length).toBe(1);
+    expect(srv.publishBodies.length).toBe(1);
+    const sent = srv.publishBodies[0]!;
+    expect(sent['id']).toBe(LIMIT_Q);
+    expect(sent['directionId']).toBe(DIR_MAIN);
+    expect(sent['articleId']).toBe(ART_OPEX);
+    expect(String(sent['revisionId'])).toMatch(/^brv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    expect(String(sent['operationId'])).toMatch(/^bop_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    expect('policyEpoch' in sent).toBe(false);
 
     const t0 = performance.now();
     host.querySelector<HTMLButtonElement>('[data-af-plan-recover]')!.click();
@@ -318,8 +395,110 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
         recovery_secs_real_http: recoverySecs,
         effects_count: srv.revisions.length,
         empty_db_publish_visible: true,
+        revision_id_valid_ulid: true,
+        operation_id_valid_ulid: true,
+        flat_action_result_recovered: true,
       }),
     );
+  });
+
+  it('derives deterministic PrefixedUlid IDs on retry and rejects invalid IDs before sending (B47B-HTTP-01)', async () => {
+    const srv = await startLoopbackPlanServer({ empty: true });
+    cleanup.push(srv.close);
+
+    const revA = await deriveDeterministicPrefixedUlid('brv', `${ORG_A}:pub_2027_01_0001`);
+    const revB = await deriveDeterministicPrefixedUlid('brv', `${ORG_A}:pub_2027_01_0001`);
+    const revOtherOrg = await deriveDeterministicPrefixedUlid('brv', `${ORG_B}:pub_2027_01_0001`);
+    const opA = await deriveDeterministicPrefixedUlid('bop', `${ORG_A}:pub_2027_01_0001`);
+    expect(revA).toBe(revB);
+    expect(revA).not.toBe(revOtherOrg);
+    expect(revA).toMatch(/^brv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    expect(opA).toMatch(/^bop_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+
+    const transport = createHttpBudgetPlanFactTransport({
+      baseUrl: srv.baseUrl,
+      limitId: () => LIMIT_Q,
+      directionId: () => DIR_MAIN,
+      fetchFn: nodeFetch,
+    });
+    const scope = {
+      orgId: ORG_A,
+      actorId: 'usr_cfo_a',
+      roleId: 'cfo',
+      canRead: true,
+      canPublish: true,
+      policyEpoch: 7,
+      allowedPeriods: ['2027-01'],
+      clientVersion: '1.0',
+    };
+    const draft = {
+      attemptKey: 'pub_2027_01_0001',
+      period: '2027-01',
+      limitId: LIMIT_Q,
+      directionId: DIR_MAIN,
+      articleId: ART_OPEX,
+      articleTitle: 'OpEx',
+      expectedVersionNo: 0,
+      planAmount: rub('12000000'),
+      requestPolicy: 'SIGNAL' as const,
+      executionPolicy: 'BLOCKING_ESCALATE' as const,
+      basisSummary: 'retry test',
+      validFrom: '2027-01-01',
+      validTo: '2027-01-31',
+    };
+    const first = await transport.publishRevision(scope, draft);
+    const second = await transport.publishRevision(scope, draft);
+    expect(first.revisionId).toBe(revA);
+    expect(second.revisionId).toBe(revA);
+    expect(srv.publishBodies.length).toBe(2);
+    expect(srv.publishBodies[0]!['revisionId']).toBe(srv.publishBodies[1]!['revisionId']);
+    expect(srv.publishBodies[0]!['operationId']).toBe(srv.publishBodies[1]!['operationId']);
+    expect(srv.revisions.length).toBe(1);
+
+    await expect(
+      transport.publishRevision(scope, { ...draft, articleId: 'not_a_ulid' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: 'aifina.validation.invalid_payload',
+      retryable: false,
+    });
+    // Must fail fast client-side without emitting a malformed HTTP request.
+    expect(srv.publishBodies.length).toBe(2);
+  });
+
+  it('rejects cross-org flat action result fail-closed (B47B-HTTP-01)', async () => {
+    const srv = await startLoopbackPlanServer({ empty: false, flatActionResult: true });
+    cleanup.push(srv.close);
+
+    srv.byAttempt.set('att_foreign_flat', {
+      orgId: ORG_B,
+      revisionId: 'brv_01J00000000000000000000009',
+      attemptKey: 'att_foreign_flat',
+    });
+
+    const ctrl = createBudgetPlanFactController(
+      createHttpBudgetPlanFactTransport({
+        baseUrl: srv.baseUrl,
+        limitId: () => LIMIT_Q,
+        fetchFn: nodeFetch,
+      }),
+      {
+        orgId: ORG_A,
+        actorId: 'usr_cfo_a',
+        roleId: 'cfo',
+        canRead: true,
+        canPublish: true,
+        policyEpoch: 7,
+        allowedPeriods: ['2026-12'],
+        clientVersion: '1.0',
+      },
+    );
+
+    const result = await ctrl.recoverByAttemptKey('att_foreign_flat');
+    expect(result).toBeNull();
+    expect(ctrl.phase.value).toBe('denied');
+    expect(ctrl.activeRevision.value).toBeNull();
+    expect(ctrl.focusReturnKey.value).toBe('');
   });
 
   it('rejects cross-org recovered revision fail-closed (B47B-02)', async () => {

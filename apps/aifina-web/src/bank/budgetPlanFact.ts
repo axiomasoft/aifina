@@ -63,6 +63,8 @@ export interface PlanFactScope {
 export interface PublishPlanInput {
   readonly attemptKey: string;
   readonly period: string;
+  readonly limitId?: string | undefined;
+  readonly directionId?: string | undefined;
   readonly articleId: string;
   readonly articleTitle: string;
   readonly expectedVersionNo: number;

@@ -621,3 +621,424 @@ async fn treasury_deferral_http_request_lookup_decide_and_authz() -> Result<(), 
 
     Ok(())
 }
+
+async fn bearer_call_with_version(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<&Value>,
+    idem_key: Option<&str>,
+    client_version: Option<&str>,
+) -> Result<(u16, Option<String>, Vec<u8>), Error> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .header("AiFina-Version", "2026-10-01");
+    if let Some(key) = idem_key {
+        builder = builder.header("Idempotency-Key", key);
+    }
+    if let Some(ver) = client_version {
+        builder = builder.header("X-Aifina-Client-Version", ver);
+    }
+    let req = builder.body(Body::from(
+        body.map(canonicalize_jcs_bytes)
+            .transpose()?
+            .unwrap_or_default(),
+    ))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status().as_u16();
+    let replayed = resp
+        .headers()
+        .get("X-Idempotency-Replayed")
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+    Ok((status, replayed, bytes))
+}
+
+#[tokio::test]
+async fn treasury_budget_publish_history_plan_fact_and_recovery_http() -> Result<(), Error> {
+    let f = setup_schema(true, true).await?;
+    let cfo = persona_session(&f, PersonaId::Cfo)?;
+    let reader = persona_session(&f, PersonaId::BankTreasuryOperator)?;
+    let other_cfo = persona_session(&f, PersonaId::Cfo)?;
+    let cfo_id = cfo.actor_id.clone();
+    f.state.register_bearer_session("cfo", cfo);
+    f.state.register_bearer_session("reader", reader);
+    f.state.register_bearer_session("other_cfo", other_cfo);
+
+    let dir = PrefixedUlid::generate("dir")?;
+    let art = PrefixedUlid::generate("art")?;
+    let lim = PrefixedUlid::generate("lim")?;
+    let rev_v1 = PrefixedUlid::generate("brv")?;
+    let op_v1 = PrefixedUlid::generate("bop")?;
+    let rev_v2 = PrefixedUlid::generate("brv")?;
+    let op_v2 = PrefixedUlid::generate("bop")?;
+    let rev_bad = PrefixedUlid::generate("brv")?;
+    let op_bad = PrefixedUlid::generate("bop")?;
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(
+            false,
+        )?)?;
+        let org = f.org.as_str();
+        db.execute(
+            "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Main','main',TRUE,'/')",
+            [org, dir.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO ref_article(org_id,id,created_at,name,name_sort_key,is_active,parent_path,is_sensitive,article_kind,nu_deductible_mode) VALUES(?1,?2,1,'OpEx','opex',TRUE,'/',FALSE,'CF_OP','DEDUCTIBLE_100')",
+            [org, art.as_str()],
+        )?;
+        tx.commit()?;
+    }
+
+    let dec_attempt = "pub_http_dec_2026_001";
+    let dec_body = json!({
+        "id": lim,
+        "revisionId": rev_v1,
+        "operationId": op_v1,
+        "directionId": dir,
+        "articleId": art,
+        "periodMonth": "2026-12",
+        "periodStartDay": "2026-12-01",
+        "periodEndDay": "2026-12-31",
+        "limit": {"minor": "10000000", "currency": "RUB"},
+        "policy": "SIGNAL",
+        "executionLimit": {"minor": "10000000", "currency": "RUB"},
+        "executionPolicy": "BLOCKING_ESCALATE",
+        "basisRef": "Утверждение декабря v1",
+        "expectedRevisionNo": Value::Null,
+        "attemptKey": dec_attempt,
+        "schemaVersion": 1
+    });
+
+    // 0. Negative: client-supplied policyEpoch is rejected at the API boundary -> 400.
+    let mut epoch_body = dec_body.clone();
+    epoch_body["policyEpoch"] = json!(1);
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&epoch_body),
+        Some("pub-boundary-epoch-01"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw)?["code"],
+        "aifina.validation.boundary_arg_forbidden"
+    );
+
+    // 1. Negative: role without treasury.bdds_limit.manage -> 403.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "reader",
+        Some(&dec_body),
+        Some("pub-reader-forbidden-01"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&raw));
+
+    // 2. Negative: invalid PrefixedUlid values (regression guard for B47B-HTTP-01) -> 422.
+    let mut invalid_id_body = dec_body.clone();
+    invalid_id_body["revisionId"] = json!("brv_pub_2027_01_001");
+    invalid_id_body["operationId"] = json!("bop_pub_2027_01_001");
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&invalid_id_body),
+        Some("pub-invalid-ulid-01"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 422, "{}", String::from_utf8_lossy(&raw));
+
+    // 3. Negative: old client v0.9 cannot publish -> 426.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&dec_body),
+        Some("pub-old-client-01"),
+        Some("0.9"),
+    )
+    .await?;
+    assert_eq!(status, 426, "{}", String::from_utf8_lossy(&raw));
+
+    // 4. CFO publishes Dec v1 -> 201 (exercises authz_cqrs ApprovalContext for treasury::PUBLISH).
+    let (status, replayed, raw1) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&dec_body),
+        Some(dec_attempt),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw1));
+    assert_eq!(replayed.as_deref(), Some("false"));
+    let pub1: Value = serde_json::from_slice(&raw1)?;
+    let d1 = &pub1["data"];
+    assert_eq!(d1["orgId"], f.org.as_str());
+    assert_eq!(d1["limitId"], lim.as_str());
+    assert_eq!(d1["revisionId"], rev_v1.as_str());
+    assert_eq!(d1["revisionNo"], 1);
+    assert_eq!(d1["periodMonth"], "2026-12");
+    assert_eq!(
+        d1["planLimit"],
+        json!({"minor":"10000000","currency":"RUB"})
+    );
+    assert_eq!(d1["policy"], "SIGNAL");
+    assert_eq!(d1["executionPolicy"], "BLOCKING_ESCALATE");
+    assert_eq!(d1["authorPrincipalId"], cfo_id.as_str());
+    assert_eq!(d1["result"], "published");
+    assert_eq!(d1["effects"], 1);
+
+    // 5. Idempotent replay with same Idempotency-Key -> byte-for-byte identical response.
+    let (status, replayed, raw2) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&dec_body),
+        Some(dec_attempt),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw2));
+    assert_eq!(replayed.as_deref(), Some("true"));
+    assert_eq!(raw1, raw2);
+
+    // 6. Publish Jan v2 with expectedRevisionNo=1 -> 201.
+    let jan_attempt = "pub_http_jan_2027_002";
+    let jan_body = json!({
+        "id": lim,
+        "revisionId": rev_v2,
+        "operationId": op_v2,
+        "directionId": dir,
+        "articleId": art,
+        "periodMonth": "2027-01",
+        "periodStartDay": "2027-01-01",
+        "periodEndDay": "2027-01-31",
+        "limit": {"minor": "12000000", "currency": "RUB"},
+        "policy": "BLOCKING_ESCALATE",
+        "executionLimit": {"minor": "12000000", "currency": "RUB"},
+        "executionPolicy": "BLOCKING_ESCALATE",
+        "basisRef": "Утверждение января v2",
+        "expectedRevisionNo": 1,
+        "attemptKey": jan_attempt,
+        "schemaVersion": 1
+    });
+    let (status, replayed, raw_jan) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&jan_body),
+        Some(jan_attempt),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw_jan));
+    assert_eq!(replayed.as_deref(), Some("false"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw_jan)?["data"]["revisionNo"],
+        2
+    );
+
+    // 7. Optimistic concurrency conflict: stale expectedRevisionNo=1 under new key -> 409.
+    let mut stale_body = jan_body.clone();
+    stale_body["revisionId"] = json!(rev_bad);
+    stale_body["operationId"] = json!(op_bad);
+    stale_body["attemptKey"] = json!("pub_http_stale_003");
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&stale_body),
+        Some("pub_http_stale_003"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw)?["code"],
+        "aifina.treasury.budget_revision_conflict"
+    );
+
+    // 8. Payload mismatch: reusing dec_attempt with modified limit under new Idempotency-Key -> 409.
+    let mut mismatch_body = dec_body.clone();
+    mismatch_body["limit"] = json!({"minor": "15000000", "currency": "RUB"});
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/bdds-limits/publish",
+        "cfo",
+        Some(&mismatch_body),
+        Some("pub_http_mismatch_004"),
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&raw)?["code"],
+        "aifina.idempotency.payload_mismatch"
+    );
+
+    // 9. GET /api/v1/treasury/bdds-limits/{limitId}/history returns both revisions + counters.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/history?schemaVersion=1&periodMonth=2026-12"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let hist: Value = serde_json::from_slice(&raw)?;
+    let hd = &hist["data"];
+    assert_eq!(hd["activeRevisionNo"], 2);
+    assert_eq!(hd["revisions"].as_array().map(Vec::len), Some(2));
+    assert_eq!(hd["revisions"][0]["authorPrincipalId"], cfo_id.as_str());
+    assert_eq!(hd["revisions"][0]["periodMonth"], "2026-12");
+    assert_eq!(hd["revisions"][1]["periodMonth"], "2027-01");
+    assert_eq!(hd["operations"].as_array().map(Vec::len), Some(2));
+
+    // 10. GET /api/v1/treasury/bdds-limits/{limitId}/plan-fact for Dec v1 and unpublished Feb.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/bdds-limits/{lim}/plan-fact?schemaVersion=1&periodMonth=2026-12&revisionNo=1"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let pf: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(pf["data"]["planStatus"], "published");
+    assert_eq!(
+        pf["data"]["plan"],
+        json!({"minor":"10000000","currency":"RUB"})
+    );
+    assert_eq!(pf["data"]["selectedRevision"]["revisionNo"], 1);
+    assert_eq!(
+        pf["data"]["selectedRevision"]["authorPrincipalId"],
+        cfo_id.as_str()
+    );
+
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!(
+            "/api/v1/treasury/bdds-limits/{lim}/plan-fact?schemaVersion=1&periodMonth=2027-02"
+        ),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let pf_empty: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(pf_empty["data"]["planStatus"], "no_plan");
+    assert_eq!(pf_empty["data"]["plan"], Value::Null);
+
+    // 11. Recovery via GET /api/v1/actions/{attemptKey}/result (B46b/Z155 compatibility checks).
+    let (status, replayed, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/actions/{jan_attempt}/result?clientVersion=1.0"),
+        "cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(replayed.as_deref(), Some("true"));
+    let rec: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(rec["contractVersion"], "1");
+    assert_eq!(rec["orgId"], f.org.as_str());
+    assert_eq!(rec["result"], "accepted");
+    assert_eq!(rec["effects"], 1);
+
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/actions/{jan_attempt}/result?clientVersion=0.9"),
+        "cfo",
+        None,
+        None,
+        Some("0.9"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let rec_old: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(rec_old["compatibility"]["writeAllowed"], false);
+    assert_eq!(rec_old["compatibility"]["readAllowed"], true);
+
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/actions/{jan_attempt}/result?clientVersion=0.5"),
+        "cfo",
+        None,
+        None,
+        Some("0.5"),
+    )
+    .await?;
+    assert_eq!(status, 426, "{}", String::from_utf8_lossy(&raw));
+
+    // Different actor cannot read the original CFO attempt recovery record.
+    let (status, _, raw) = bearer_call_with_version(
+        &f.app,
+        "GET",
+        &format!("/api/v1/actions/{jan_attempt}/result?clientVersion=1.0"),
+        "other_cfo",
+        None,
+        None,
+        Some("1.0"),
+    )
+    .await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&raw));
+
+    // 12. Verify persisted revision and operation counts.
+    let tx = f.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM trs_budget_revision WHERE org_id=?1 AND limit_id=?2",
+            [f.org.as_str(), lim.as_str()],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM trs_budget_operation_log WHERE org_id=?1 AND limit_id=?2",
+            [f.org.as_str(), lim.as_str()],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
+    Ok(())
+}

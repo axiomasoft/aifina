@@ -1,5 +1,5 @@
 import { parseWireJson } from '../money/wireMoney';
-import { parseMoneyDto, type CurrencyCode, type MoneyDto } from '../transport/apiClient';
+import { parseMoneyDto, parsePrefixedUlid, type CurrencyCode, type MoneyDto, type PrefixedUlid } from '../transport/apiClient';
 import { bff } from '../transport/bffClient';
 import { canonicalBody } from '../transport/canonicalBody';
 import { HttpProblem, isJsonContentType, readRequestId } from '../transport/http';
@@ -16,6 +16,44 @@ export const BDDS_LIMITS_PATH = '/api/v1/treasury/bdds-limits';
 export const BDDS_PUBLISH_PATH = '/api/v1/treasury/bdds-limits/publish';
 export const ACTION_RESULT_PATH_PREFIX = '/api/v1/actions/';
 export const PLAN_FACT_API_VERSION = '2026-10-01';
+
+const CROCKFORD_B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/**
+ * Derives a deterministic, wire-valid `PrefixedUlid` (`<prefix>_<26 Crockford Base32>`)
+ * from a domain-separated SHA-256 digest so retries of the same `attemptKey` emit identical IDs.
+ */
+export async function deriveDeterministicPrefixedUlid(
+  prefix: 'brv' | 'bop',
+  seed: string,
+): Promise<PrefixedUlid> {
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${prefix}:${seed}`)),
+  );
+  let value = 0n;
+  for (let i = 0; i < 16; i += 1) {
+    value = (value << 8n) | BigInt(bytes[i]!);
+  }
+  const chars: string[] = new Array(26);
+  for (let i = 25; i >= 0; i -= 1) {
+    chars[i] = CROCKFORD_B32[Number(value & 31n)]!;
+    value >>= 5n;
+  }
+  return parsePrefixedUlid(`${prefix}_${chars.join('')}`);
+}
+
+function requireValidUlid(raw: string, fieldName: string): PrefixedUlid {
+  try {
+    return parsePrefixedUlid(raw.trim());
+  } catch {
+    throw {
+      status: 422,
+      code: 'aifina.validation.invalid_payload',
+      message: `Поле ${fieldName} должно быть корректным PrefixedUlid.`,
+      retryable: false,
+    } satisfies PlanFactProblem;
+  }
+}
 
 function unwrapEnvelope(raw: unknown): unknown {
   if (typeof raw === 'object' && raw !== null && 'data' in raw) {
@@ -177,6 +215,7 @@ function parseRevision(
 export interface HttpBudgetPlanFactTransportOptions {
   baseUrl?: string;
   limitId?: () => string;
+  directionId?: () => string;
   fetchFn?: typeof fetch;
 }
 
@@ -262,12 +301,26 @@ export function createHttpBudgetPlanFactTransport(
     },
 
     async publishRevision(scope: PlanFactScope, input: PublishPlanInput): Promise<BudgetPlanRevision> {
+      const limitId = requireValidUlid(
+        input.limitId?.trim() || opts.limitId?.()?.trim() || input.articleId,
+        'id',
+      );
+      const directionId = requireValidUlid(
+        input.directionId?.trim() || opts.directionId?.()?.trim() || input.articleId,
+        'directionId',
+      );
+      const articleId = requireValidUlid(input.articleId, 'articleId');
+      const seed = `${scope.orgId}:${input.attemptKey.trim()}`;
+      const [revisionId, operationId] = await Promise.all([
+        deriveDeterministicPrefixedUlid('brv', seed),
+        deriveDeterministicPrefixedUlid('bop', seed),
+      ]);
       const payload = {
-        id: input.articleId,
-        revisionId: `brv_${input.attemptKey}`,
-        operationId: `bop_${input.attemptKey}`,
-        directionId: input.articleId,
-        articleId: input.articleId,
+        id: limitId,
+        revisionId,
+        operationId,
+        directionId,
+        articleId,
         periodMonth: input.period,
         periodStartDay: input.validFrom,
         periodEndDay: input.validTo,
@@ -279,7 +332,6 @@ export function createHttpBudgetPlanFactTransport(
         expectedRevisionNo: input.expectedVersionNo > 0 ? input.expectedVersionNo : null,
         attemptKey: input.attemptKey,
         schemaVersion: 1,
-        policyEpoch: scope.policyEpoch,
       };
       const res = await doFetch(joinUrl(baseUrl, BDDS_PUBLISH_PATH), {
         method: 'POST',
@@ -291,7 +343,7 @@ export function createHttpBudgetPlanFactTransport(
         credentials: 'same-origin',
       });
       const data = await readJsonResponse(res, 'aifina.treasury.budget_publish_failed');
-      return parseRevision(data, scope.orgId, input.articleId, input.planAmount.currency);
+      return parseRevision(data, scope.orgId, limitId, input.planAmount.currency);
     },
 
     async lookupByAttemptKey(
@@ -330,6 +382,13 @@ export function createHttpBudgetPlanFactTransport(
         );
       }
       // Fallback: reload history for configured limitId and match attemptKey.
+      if (resultOrg && resultOrg !== scope.orgId) {
+        throw parseProblem(
+          403,
+          { code: 'aifina.auth.permission_denied', detail: 'Публикация относится к другой организации.' },
+          'aifina.treasury.budget_lookup_failed',
+        );
+      }
       const loaded = await this.loadRevisions(scope);
       return loaded.revisions.find((r) => r.attemptKey === attemptKey) ?? null;
     },
