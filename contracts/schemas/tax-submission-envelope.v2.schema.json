@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://axiomasoft.dev/schemas/aifina/tax-submission-envelope.v2.schema.json",
+  "title": "AiFina Tax Submission Envelope & Receipt Chain Contract v2",
+  "description": "Versioned contract binding one command attempt key (Q2), one submissionId (S2), one immutable return snapshot (R2), exact artifact digest, signer identity, authority/mandate, recipient authority, and multi-stage receipt chain without inferring delivery from queued operator labels. All IDs are prefixed ULIDs; RFC 8785 JCS canonicalization is mandatory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "envelopeKind",
+    "orgId",
+    "attemptKey",
+    "submissionId",
+    "returnId",
+    "authorityCode",
+    "artifactSha256",
+    "formKnd",
+    "policyEpoch"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2"
+    },
+    "envelopeKind": {
+      "enum": [
+        "submission_intent",
+        "submission_queued_receipt",
+        "docflow_stage_event",
+        "unknown_outcome_lookup",
+        "compatibility_probe"
+      ]
+    },
+    "orgId": { "$ref": "#/$defs/orgId" },
+    "attemptKey": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "description": "Client-assigned Idempotency-Key (Q2) scoped to (orgId, commandKey, attemptKey)."
+    },
+    "submissionId": { "$ref": "#/$defs/taxId" },
+    "returnId": { "$ref": "#/$defs/taxId" },
+    "authorityCode": {
+      "type": "string",
+      "pattern": "^[0-9]{4}$"
+    },
+    "formKnd": {
+      "type": "string",
+      "pattern": "^[0-9]{7}$"
+    },
+    "artifactSha256": { "$ref": "#/$defs/sha256Hex" },
+    "payloadStreebog256": { "$ref": "#/$defs/sha256Hex" },
+    "approvalDigest": { "$ref": "#/$defs/sha256Hex" },
+    "approvalIssuedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "signerCertThumbprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40,64}$"
+    },
+    "mandateGuid": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "policyEpoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "state": {
+      "enum": [
+        "QUEUED",
+        "SENT",
+        "DELIVERED_OPERATOR",
+        "RECEIVED_FNS",
+        "CLARIFICATION_REQUESTED",
+        "ACCEPTED",
+        "REJECTED"
+      ]
+    },
+    "deliveryConfirmed": {
+      "type": "boolean"
+    },
+    "operatorVerified": {
+      "type": "boolean"
+    },
+    "operatorName": {
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
+    "operatorDocflowId": {
+      "type": ["string", "null"],
+      "maxLength": 128
+    },
+    "externalReceiptId": {
+      "type": ["string", "null"],
+      "maxLength": 128
+    },
+    "occurredAtMs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reason": {
+      "type": ["string", "null"],
+      "maxLength": 512
+    },
+    "allowedAction": {
+      "enum": ["none", "lookup_only", "manual_reconcile", "amend_new_version"]
+    },
+    "clientVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "idempotencyReplayed": {
+      "type": "boolean"
+    },
+    "controlConflict": {
+      "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "envelopeKind": { "const": "submission_queued_receipt" } },
+        "required": ["envelopeKind"]
+      },
+      "then": {
+        "properties": {
+          "state": { "const": "QUEUED" },
+          "deliveryConfirmed": { "const": false },
+          "operatorVerified": { "const": false }
+        },
+        "required": ["state", "deliveryConfirmed", "operatorVerified"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelopeKind": { "const": "unknown_outcome_lookup" },
+          "state": { "const": "SENT" }
+        },
+        "required": ["envelopeKind", "state"]
+      },
+      "then": {
+        "properties": {
+          "allowedAction": { "const": "lookup_only" },
+          "deliveryConfirmed": { "const": false }
+        },
+        "required": ["allowedAction", "deliveryConfirmed"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "envelopeKind": { "const": "submission_intent" } },
+        "required": ["envelopeKind"]
+      },
+      "then": {
+        "required": [
+          "payloadStreebog256",
+          "approvalDigest",
+          "approvalIssuedAt",
+          "signerCertThumbprint"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "orgId": {
+      "type": "string",
+      "pattern": "^org_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "taxId": {
+      "type": "string",
+      "pattern": "^tax_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
