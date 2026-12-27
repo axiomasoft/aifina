@@ -1,18 +1,15 @@
 //! Real SQLite tests for B55a posting queue handoff (Z122, Z145, Z147, rollback, posted guard).
+//! Exercises the real `tax::command` / `tax::query` bus, live DB mid-batch revocation, and stale-tab
+//! `policy_epoch` rejection.
 use super::{
     EnqueuePostingQueueRequest, POSTING_QUEUE_COMMAND, PostingQueueRecord, QueueItemStatus,
     READ_POSTING_QUEUE_QUERY, handoff_accepted_to_queue_with_guard,
 };
 use crate::adapters::tax::{self, transaction::Transaction as SqlTx};
-use crate::engines::bank::{
-    statement::{
-        Account, draft, merge,
-        selection_accept::{AcceptSelectionReviewRequest, accept_selection_review_with_guard},
-        selection_review::{
-            CreateSelectionReviewRequest, RowProposalInput, create_selection_review,
-        },
-    },
-    storage,
+use crate::engines::bank::statement::{
+    Account, draft, merge,
+    selection_accept::{AcceptSelectionReviewRequest, accept_selection_review_with_guard},
+    selection_review::{CreateSelectionReviewRequest, RowProposalInput, create_selection_review},
 };
 use aifina_core::{
     AccountId, ActorId, BusinessDate, CommandReceiptId, CurrencyCode, DateRange, DocumentId, Money,
@@ -22,6 +19,7 @@ use aifina_ports::{BankStatementEntryStatus, RawBankStatementBatch, RawBankState
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 type Err = Box<dyn std::error::Error>;
 type TestResult = Result<(), Err>;
@@ -44,6 +42,12 @@ fn make_ctx(org: &OrgId, role: &str, actor_n: u64, policy_epoch: u64) -> Result<
         "visibleDirectionIds": "*",
         "readSensitive": true
     }))?)
+}
+
+fn next_ctx(base: &TenantCtx) -> TenantCtx {
+    let mut ctx = base.clone();
+    ctx.correlation_id = CommandReceiptId::generate();
+    ctx
 }
 
 async fn setup_rows(
@@ -266,61 +270,68 @@ async fn z122_handoff_preserves_edited_draft_isolates_u_and_allows_readonly_hist
     .await?;
     tx.commit()?;
 
-    // Negative: read-only role cannot enqueue posting queue handoff.
-    let payload = serde_json::to_string(&json!({
+    // Verify CommandBus/SemanticQuery capability registration (B55A-01).
+    assert_eq!(
+        aifina_treasury::adapters::bank::command_ability(POSTING_QUEUE_COMMAND),
+        Some("bank.statement.post")
+    );
+    assert_eq!(
+        aifina_treasury::adapters::bank::query_ability(READ_POSTING_QUEUE_QUERY),
+        Some("bank.statement.read")
+    );
+
+    // Negative: read-only role cannot enqueue posting queue handoff via tax::command.
+    let payload = json!({
         "intentKey": "pq_z122",
         "acceptIntentKeys": ["acc_z122"],
         "queuedAtMs": 1_766_300_002_000i64
-    }))?;
+    });
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &auditor,
             POSTING_QUEUE_COMMAND,
             &payload,
-            "pq_z122",
+            "pq_z122_ro",
             1_766_300_002_000,
         )
-        .await
         .expect_err("read-only role must not enqueue drafts");
         assert_eq!(err.status, 403);
     }
 
-    // Negative: cannot attach excluded U into posting queue.
+    // Negative: cannot attach excluded U into posting queue via tax::command.
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &acct,
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z122_bad_u",
                 "acceptIntentKeys": ["acc_z122"],
                 "selectedTxIds": [u_id],
                 "queuedAtMs": 1_766_300_002_000i64
-            }))?,
+            }),
             "pq_z122_bad_u",
             1_766_300_002_000,
         )
-        .await
         .expect_err("excluded row U must not enter posting queue");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.bank.selection_attach_forbidden");
     }
 
-    // Accountant hands off R; preserves edited draft 76.09 (rev 2), leaves U unlinked, 0 postings.
+    // Accountant hands off R via tax::command; preserves edited draft 76.09 (rev 2), leaves U unlinked, 0 postings.
     let queued: PostingQueueRecord = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw = storage::enqueue(
-            &mut SqlTx(&tx),
-            &acct,
+        let raw = tax::command(
+            &tx,
+            &next_ctx(&acct),
             POSTING_QUEUE_COMMAND,
             &payload,
-            "pq_z122",
+            "pq_z122_1",
             1_766_300_002_000,
-        )
-        .await?;
+        )?;
         tx.commit()?;
         serde_json::from_str(&raw)?
     };
@@ -341,18 +352,17 @@ async fn z122_handoff_preserves_edited_draft_isolates_u_and_allows_readonly_hist
     assert_eq!(queued.open_exclusions[0].tx_id, u_id);
     assert_eq!(side_effects(&conn)?, (1, 0, 0));
 
-    // Replay returns the exact same draft link without creating new effects.
+    // Replay via tax::command returns the exact same draft link without creating new effects.
     let replay: PostingQueueRecord = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw = storage::enqueue(
-            &mut SqlTx(&tx),
-            &acct,
+        let raw = tax::command(
+            &tx,
+            &next_ctx(&acct),
             POSTING_QUEUE_COMMAND,
             &payload,
-            "pq_z122",
+            "pq_z122_2",
             1_766_300_003_000,
-        )
-        .await?;
+        )?;
         tx.commit()?;
         serde_json::from_str(&raw)?
     };
@@ -360,18 +370,16 @@ async fn z122_handoff_preserves_edited_draft_isolates_u_and_allows_readonly_hist
     assert_eq!(replay.items[0].draft_id, queued.items[0].draft_id);
     assert_eq!(side_effects(&conn)?, (1, 0, 0));
 
-    // Read-only role CAN read the saved queue history without write command ability.
+    // Read-only role CAN read the saved queue history via tax::query without write command ability.
     let read_back: PostingQueueRecord = {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw = storage::query(
-            &mut SqlTx(&tx),
+        let page = tax::query(
+            &conn,
             &auditor,
             READ_POSTING_QUEUE_QUERY,
-            &json!({"intentKey": "pq_z122"}).to_string(),
-        )
-        .await?;
-        tx.commit()?;
-        serde_json::from_str(&raw)?
+            &json!({"intentKey": "pq_z122"}),
+            1_766_300_003_500,
+        )?;
+        serde_json::from_value(page.data)?
     };
     assert_eq!(read_back.linked_count, 1);
     assert_eq!(read_back.items[0].tx_id, r_id);
@@ -519,16 +527,14 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     assert_eq!(side_effects(&conn)?, (1, 0, 0));
 
     let reread_one: PostingQueueRecord = {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw = storage::query(
-            &mut SqlTx(&tx),
+        let page = tax::query(
+            &conn,
             &acct_v7,
             READ_POSTING_QUEUE_QUERY,
-            &json!({"intentKey": "pq_z145"}).to_string(),
-        )
-        .await?;
-        tx.commit()?;
-        serde_json::from_str(&raw)?
+            &json!({"intentKey": "pq_z145"}),
+            1_766_300_004_100,
+        )?;
+        serde_json::from_value(page.data)?
     };
     assert_eq!(reread_one.linked_count, 1);
     assert_eq!(reread_one.open_count, 46);
@@ -544,24 +550,35 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
         .clone()
         .ok_or("missing first draft_id")?;
 
-    // Z147: Resume missing items, revoke role at item 12 (1 + 11 = 12 linked, 35 open).
-    let mid_stop = {
+    // Z147 (live production path via tax::command, B55A-02): freeze org write fence inside SQLite
+    // right after the 12th doc_draft_entry insert so enqueue_command stops mid-batch with no test hook.
+    conn.execute_batch(
+        "CREATE TRIGGER trg_z147_freeze_at_12
+         AFTER INSERT ON doc_draft_entry
+         WHEN (SELECT COUNT(*) FROM doc_draft_entry) = 12
+         BEGIN
+             UPDATE core_organization SET write_fence_state = 'DRAINING_FREEZE' WHERE id = NEW.org_id;
+         END;",
+    )?;
+    let mid_stop: PostingQueueRecord = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rec = handoff_accepted_to_queue_with_guard(&mut SqlTx(&tx), &acct_v7, &req, |i, _| {
-            if i == 11 {
-                Err(ProblemDetails::from_code(
-                    "aifina.auth.permission_revoked",
-                    "Role revoked mid-batch",
-                )
-                .with_status(403))
-            } else {
-                Ok(())
-            }
-        })
-        .await?;
+        let raw = tax::command(
+            &tx,
+            &next_ctx(&acct_v7),
+            POSTING_QUEUE_COMMAND,
+            &json!({
+                "intentKey": "pq_z145",
+                "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
+                "queueEnabled": true,
+                "queuedAtMs": 1_766_300_004_000i64
+            }),
+            "pq_z145_mid",
+            1_766_300_004_200,
+        )?;
         tx.commit()?;
-        rec
+        serde_json::from_str(&raw)?
     };
+    conn.execute_batch("DROP TRIGGER trg_z147_freeze_at_12;")?;
     assert_eq!(mid_stop.linked_count, 12);
     assert_eq!(mid_stop.open_count, 35);
     assert_eq!(
@@ -570,41 +587,48 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     );
     assert_eq!(side_effects(&conn)?, (12, 0, 0));
 
-    // Foreign org cannot read org A's queue.
+    // Foreign org cannot read org A's queue via tax::query.
     {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::query(
-            &mut SqlTx(&tx),
+        let err = tax::query(
+            &conn,
             &org_b_acct,
             READ_POSTING_QUEUE_QUERY,
-            &json!({"intentKey": "pq_z145"}).to_string(),
+            &json!({"intentKey": "pq_z145"}),
+            1_766_300_004_300,
         )
-        .await
         .expect_err("org B must not read org A posting queue");
         assert_eq!(err.status, 403);
     }
 
-    // Resume from new device/epoch (v8): completes ONLY the missing 35 rows -> 47 distinct drafts.
+    // Re-admit org A and resume from new device/epoch (p8) via tax::command:
+    // completes ONLY the missing 35 rows -> 47 distinct drafts and raises policy_epoch to 8.
+    conn.execute(
+        "UPDATE core_organization SET write_fence_state = 'ACTIVE' WHERE id = ?1",
+        params![org_a.as_str()],
+    )?;
+    let recovery_started = Instant::now();
     let done: PostingQueueRecord = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw = storage::enqueue(
-            &mut SqlTx(&tx),
-            &acct_v8,
+        let raw = tax::command(
+            &tx,
+            &next_ctx(&acct_v8),
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z145",
                 "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
                 "queueEnabled": true,
                 "queuedAtMs": 1_766_300_004_000i64
-            }))?,
-            "pq_z145",
-            1_766_300_004_000,
-        )
-        .await?;
+            }),
+            "pq_z145_resume_v8",
+            1_766_300_004_400,
+        )?;
         tx.commit()?;
         serde_json::from_str(&raw)?
     };
+    let recovery_elapsed_s = recovery_started.elapsed().as_secs_f64();
+    println!("B55A_RECOVERY_SECONDS={recovery_elapsed_s:.6}");
     assert!(!done.replayed);
+    assert_eq!(done.policy_epoch, 8);
     assert_eq!(done.linked_count, 47);
     assert_eq!(done.open_count, 0);
     assert_eq!(done.stopped_reason, None);
@@ -621,6 +645,39 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     assert_eq!(distinct_drafts.len(), 47);
     assert_eq!(side_effects(&conn)?, (47, 0, 0));
 
+    // Z147 old-tab rejection: stale session p7 cannot replay or read queue resumed under p8.
+    {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let err = tax::command(
+            &tx,
+            &next_ctx(&acct_v7),
+            POSTING_QUEUE_COMMAND,
+            &json!({
+                "intentKey": "pq_z145",
+                "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
+                "queueEnabled": true,
+                "queuedAtMs": 1_766_300_004_500i64
+            }),
+            "pq_z145_stale_v7",
+            1_766_300_004_500,
+        )
+        .expect_err("stale tab p7 must be rejected after p8 resume");
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "aifina.auth.permission_revoked");
+    }
+    {
+        let err = tax::query(
+            &conn,
+            &acct_v7,
+            READ_POSTING_QUEUE_QUERY,
+            &json!({"intentKey": "pq_z145"}),
+            1_766_300_004_600,
+        )
+        .expect_err("stale tab p7 must not read queue resumed under p8");
+        assert_eq!(err.status, 403);
+        assert_eq!(err.code, "aifina.auth.permission_revoked");
+    }
+
     // Confirm drifted row 46 carries accepted_article=26.01 in the queue link.
     let row_46 = done
         .items
@@ -630,23 +687,22 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     assert_eq!(row_46.accepted_article, "26.01");
     assert_eq!(row_46.document_status.as_deref(), Some("DRAFT"));
 
-    // Replay returns replayed=true with zero additional writes.
+    // Replay via tax::command returns replayed=true with zero additional writes.
     let replay: PostingQueueRecord = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let raw = storage::enqueue(
-            &mut SqlTx(&tx),
-            &acct_v8,
+        let raw = tax::command(
+            &tx,
+            &next_ctx(&acct_v8),
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z145",
                 "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
                 "queueEnabled": true,
                 "queuedAtMs": 1_766_300_005_000i64
-            }))?,
-            "pq_z145",
+            }),
+            "pq_z145_replay_v8",
             1_766_300_005_000,
-        )
-        .await?;
+        )?;
         tx.commit()?;
         serde_json::from_str(&raw)?
     };
@@ -658,21 +714,20 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     let fake_doc = DocumentId::generate();
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &acct_v8,
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z145",
                 "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
                 "expectedDraftIds": { first_tx_id.as_str(): fake_doc.as_str() },
                 "queueEnabled": true,
                 "queuedAtMs": 1_766_300_006_000i64
-            }))?,
-            "pq_z145",
+            }),
+            "pq_z145_tamper",
             1_766_300_006_000,
         )
-        .await
         .expect_err("tampered document key under same intentKey must fail");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
@@ -681,21 +736,20 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     // Z147 negative: new intentKey trying to replace locked document key -> 409 document_link_conflict.
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &acct_v8,
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z147_swap",
                 "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
                 "expectedDraftIds": { first_tx_id.as_str(): fake_doc.as_str() },
                 "queueEnabled": true,
                 "queuedAtMs": 1_766_300_006_000i64
-            }))?,
+            }),
             "pq_z147_swap",
             1_766_300_006_000,
         )
-        .await
         .expect_err("replacing locked draft key must fail closed");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.bank.document_link_conflict");
@@ -704,32 +758,32 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     // Rollback switch: disabling queue handler refuses writes while keeping history readable.
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &acct_v8,
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z145_disabled",
                 "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
                 "queueEnabled": false,
                 "queuedAtMs": 1_766_300_007_000i64
-            }))?,
+            }),
             "pq_z145_disabled",
             1_766_300_007_000,
         )
-        .await
         .expect_err("disabled queue handler must refuse writes");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.bank.posting_queue_disabled");
+        drop(tx);
 
-        let still_readable = storage::query(
-            &mut SqlTx(&tx),
+        let page = tax::query(
+            &conn,
             &acct_v8,
             READ_POSTING_QUEUE_QUERY,
-            &json!({"intentKey": "pq_z145"}).to_string(),
-        )
-        .await?;
-        let parsed: PostingQueueRecord = serde_json::from_str(&still_readable)?;
+            &json!({"intentKey": "pq_z145"}),
+            1_766_300_007_100,
+        )?;
+        let parsed: PostingQueueRecord = serde_json::from_value(page.data)?;
         assert_eq!(parsed.linked_count, 47);
     }
 
@@ -741,20 +795,19 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     )?;
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &acct_v8,
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_z145",
                 "acceptIntentKeys": ["acc_z144_1", "acc_z145_last"],
                 "queueEnabled": true,
                 "queuedAtMs": 1_766_300_008_000i64
-            }))?,
-            "pq_z145",
+            }),
+            "pq_z145_oob_swap",
             1_766_300_008_000,
         )
-        .await
         .expect_err("out-of-band draft replacement must fail closed");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.bank.document_link_conflict");
@@ -766,21 +819,20 @@ async fn z145_z147_handoff_47_unique_drafts_resume_revoke_swap_and_rollback() ->
     )?;
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let err = storage::enqueue(
-            &mut SqlTx(&tx),
+        let err = tax::command(
+            &tx,
             &acct_v8,
             POSTING_QUEUE_COMMAND,
-            &serde_json::to_string(&json!({
+            &json!({
                 "intentKey": "pq_after_posted",
                 "acceptIntentKeys": ["acc_z144_1"],
                 "selectedTxIds": [first_tx_id],
                 "queueEnabled": true,
                 "queuedAtMs": 1_766_300_009_000i64
-            }))?,
+            }),
             "pq_after_posted",
             1_766_300_009_000,
         )
-        .await
         .expect_err("already-posted document must not be replaced or re-queued");
         assert_eq!(err.status, 409);
         assert_eq!(err.code, "aifina.bank.draft_already_posted");

@@ -37,6 +37,10 @@ pub mod statement {
     pub const DISPUTE_DECIDE: &str = "bank.statement.dispute.decide";
     /// Read a dispute record within the caller's organization and role.
     pub const DISPUTE_READ: &str = "bank.statement.dispute";
+    /// Hand off accepted statement decisions into the draft posting queue.
+    pub const POSTING_QUEUE_ENQUEUE: &str = "bank.statements.posting_queue.enqueue";
+    /// Read durable draft-link status of a posting queue intent.
+    pub const POSTING_QUEUE_STATUS: &str = "bank.statements.posting_queue.status";
 }
 
 /// Human resolution of a statement incident.
@@ -60,6 +64,7 @@ pub fn command_ability(key: &str) -> Option<&'static str> {
         acquiring::RECONCILE
         | statement::CATEGORIZE
         | statement::DISPUTE_DECIDE
+        | statement::POSTING_QUEUE_ENQUEUE
         | RESOLVE_INCIDENT => Some("bank.statement.post"),
         statement::IMPORT
         | statement::SYNC
@@ -99,6 +104,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
             | payment_orders::VIEW
             | statement::TRANSACTIONS
             | statement::DISPUTE_READ
+            | statement::POSTING_QUEUE_STATUS
             | acquiring::VIEW
             | crate::statement_import::READ_ATTEMPT_QUERY
             | crate::statement_import::LOOKUP_BY_INTENT_QUERY
