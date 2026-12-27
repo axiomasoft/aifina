@@ -325,6 +325,20 @@ import {
   type UkepTransportPort,
 } from '../edo/ukepSigning';
 import {httpUkepTransport} from '../edo/ukepSigningHttp';
+import {AfEdoHistoryPanel} from '../edo/AfEdoHistoryPanel';
+import {
+  createEdoHistoryController,
+  type EdoHistoryScope,
+  type EdoHistoryTransportPort,
+} from '../edo/edoHistory';
+import {httpEdoHistoryTransport} from '../edo/edoHistoryHttp';
+import {AfBulkDecisionPanel} from '../bank/AfBulkDecisionPanel';
+import {
+  createBulkDecisionController,
+  type BulkDecisionScope,
+  type BulkDecisionTransportPort,
+} from '../bank/bulkDecision';
+import {httpBulkDecisionTransport} from '../bank/bulkDecisionHttp';
 import {AfBatchPostingPanel} from '../bank/AfBatchPostingPanel';
 import {
   createBatchPostingController,
@@ -363,7 +377,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -4173,6 +4187,52 @@ const batchPostingCtrl=createBatchPostingController({
   initialScope:buildBatchPostingScope(),
   ...(props.clock?{clockMs:props.clock}:{}),
 });
+function buildBulkDecisionScope(overrideOrgId?:string):BulkDecisionScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasSection=Boolean(active.value?.navSections?.includes('approvals')||active.value?.navSections?.includes('statements')||active.value?.navSections?.includes('bank_statements'));
+  const canAccept=hasSection && !locked && (role==='chief_accountant' || role==='bank_treasury_operator');
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    sessionExpired:protectedViewLocked.value,
+    canRead:hasSection && !locked,
+    canAccept,
+    canEnqueue:canAccept && role==='bank_treasury_operator',
+  };
+}
+const bulkDecisionOpen=ref(false);
+const bulkDecisionActive=computed(()=>
+  bulkDecisionOpen.value && (section.value==='approvals' || section.value==='statements' || section.value==='bank_statements'));
+const bulkDecisionCtrl=createBulkDecisionController({
+  transport:props.bulkDecisionTransport ?? httpBulkDecisionTransport(),
+  initialScope:buildBulkDecisionScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+function buildEdoHistoryScope(overrideOrgId?:string):EdoHistoryScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasEdo=Boolean(active.value?.navSections?.includes('edo'));
+  const canReply=hasEdo && !locked && (role==='chief_accountant' || role==='primary_accountant');
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    sessionExpired:protectedViewLocked.value,
+    canRead:hasEdo && !locked,
+    canReply,
+    sendEnabled:props.edoSendEnabled!==false,
+  };
+}
+const edoHistoryOpen=ref(false);
+const edoHistoryCtrl=createEdoHistoryController({
+  transport:props.edoHistoryTransport ?? httpEdoHistoryTransport({clientVersion:props.ukepClientVersion ?? '1.0'}),
+  initialScope:buildEdoHistoryScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
 watch(
   ()=>[
     activeOrg.value,
@@ -4185,16 +4245,21 @@ watch(
     errorIsAuth.value,
     mismatch.value,
     props.ukepClientVersion,
+    props.edoSendEnabled,
   ] as const,
   ()=>{
     ocrMatchCtrl.switchScope(buildOcrMatchScope());
     ukepCtrl.switchScope(buildUkepScope());
+    edoHistoryCtrl.switchScope(buildEdoHistoryScope());
+    bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
     batchPostingCtrl.switchScope(buildBatchPostingScope());
   },
 );
 onBeforeUnmount(()=>{
   ocrMatchCtrl.dispose();
   ukepCtrl.dispose();
+  edoHistoryCtrl.dispose();
+  bulkDecisionCtrl.dispose();
   batchPostingCtrl.dispose();
 });
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
@@ -9727,34 +9792,48 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-reconcile-step="step=>void reconcileDecisionStep(step)"
           :on-back="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:'',partKey:''},'push');}"
         />
-        <AfBankStatementImportPanel
-          v-else-if="page && bankStatementsActive"
-          :session="bankImport.session"
-          :accounts="bankImport.accounts.value"
-          :selected-account-id="bankImport.selectedAccountId.value"
-          :manual-account20="bankImport.manualAccount20.value"
-          :missing-account-notice="bankImport.missingAccountNotice.value"
-          :attempt="bankImport.attempt.value"
-          :receipt="bankImport.receipt.value"
-          :unprocessed="bankImport.unprocessed.value"
-          :error-message="bankImport.errorMessage.value"
-          :error-code="bankImport.errorCode.value"
-          :auth-denied="bankImport.authDenied.value"
-          :access-requested="bankImport.accessRequested.value"
-          :allow-new-submission="bankImport.allowNewSubmission.value"
-          :busy="bankImport.busy.value"
-          :on-select-account="bankImport.selectAccount"
-          :on-update-manual-account20="bankImport.setManualAccount20"
-          :on-file-picked="file=>void bankImport.stagePickedFile(file)"
-          :on-request-sync="()=>void bankImport.requestSync()"
-          :on-recover-by-intent="key=>void bankImport.recoverByIntent(key)"
-          :on-toggle-line="bankImport.toggleLine"
-          :on-accept-selected="()=>void bankImport.acceptSelected()"
-          :on-cancel-preview="bankImport.cancelPreview"
-          :on-open-unprocessed="()=>void bankImport.openUnprocessed()"
-          :on-back-to-accounts="bankImport.backToAccounts"
-          :on-request-access="bankImport.requestAccess"
-        />
+        <template v-else-if="page && bankStatementsActive">
+          <AfBankStatementImportPanel
+            :session="bankImport.session"
+            :accounts="bankImport.accounts.value"
+            :selected-account-id="bankImport.selectedAccountId.value"
+            :manual-account20="bankImport.manualAccount20.value"
+            :missing-account-notice="bankImport.missingAccountNotice.value"
+            :attempt="bankImport.attempt.value"
+            :receipt="bankImport.receipt.value"
+            :unprocessed="bankImport.unprocessed.value"
+            :error-message="bankImport.errorMessage.value"
+            :error-code="bankImport.errorCode.value"
+            :auth-denied="bankImport.authDenied.value"
+            :access-requested="bankImport.accessRequested.value"
+            :allow-new-submission="bankImport.allowNewSubmission.value"
+            :busy="bankImport.busy.value"
+            :on-select-account="bankImport.selectAccount"
+            :on-update-manual-account20="bankImport.setManualAccount20"
+            :on-file-picked="file=>void bankImport.stagePickedFile(file)"
+            :on-request-sync="()=>void bankImport.requestSync()"
+            :on-recover-by-intent="key=>void bankImport.recoverByIntent(key)"
+            :on-toggle-line="bankImport.toggleLine"
+            :on-accept-selected="()=>void bankImport.acceptSelected()"
+            :on-cancel-preview="bankImport.cancelPreview"
+            :on-open-unprocessed="()=>void bankImport.openUnprocessed()"
+            :on-back-to-accounts="bankImport.backToAccounts"
+            :on-request-access="bankImport.requestAccess"
+          />
+          <button
+            v-if="buildBulkDecisionScope().canRead"
+            type="button"
+            data-af-bulk-open-btn
+            @click="bulkDecisionOpen=!bulkDecisionOpen"
+          >
+            {{bulkDecisionOpen ? 'Скрыть предложения' : 'Предложения (массовое решение)'}}
+          </button>
+          <AfBulkDecisionPanel
+            v-if="bulkDecisionOpen"
+            :controller="bulkDecisionCtrl"
+            :on-open-queue="()=>{bulkDecisionOpen=false;batchPostingOpen=true;}"
+          />
+        </template>
         <AfPaymentOrderHandoffPanel
           v-else-if="page && paymentHandoffActive"
           :state="paymentHandoff.state"
@@ -9790,10 +9869,27 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :controller="ocrMatchCtrl"
           :on-open-manual-doc="path=>{section='primary_docs';emit('action','open_manual_doc',path);}"
         />
-        <AfUkepSigningPanel
-          v-else-if="page && ukepActive"
-          :controller="ukepCtrl"
-          :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
+        <template v-else-if="page && ukepActive">
+          <AfUkepSigningPanel
+            :controller="ukepCtrl"
+            :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
+          />
+          <button
+            type="button"
+            data-af-edo-history-toggle
+            @click="edoHistoryOpen=!edoHistoryOpen; if (edoHistoryOpen) void edoHistoryCtrl.loadHistory();"
+          >
+            {{edoHistoryOpen ? 'Скрыть историю обмена' : 'История обмена и титулы'}}
+          </button>
+          <AfEdoHistoryPanel
+            v-if="edoHistoryOpen"
+            :controller="edoHistoryCtrl"
+          />
+        </template>
+        <AfBulkDecisionPanel
+          v-else-if="page && bulkDecisionActive"
+          :controller="bulkDecisionCtrl"
+          :on-open-queue="()=>{bulkDecisionOpen=false;batchPostingOpen=true;}"
         />
         <AfBatchPostingPanel
           v-else-if="page && batchPostingActive"
@@ -10012,7 +10108,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !batchPostingActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <AfCalendarDeferralPanel
           v-if="page && active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')"
