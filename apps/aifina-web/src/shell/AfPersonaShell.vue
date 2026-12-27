@@ -2,6 +2,17 @@
 import {provide,computed,nextTick,onBeforeUnmount,onWatcherCleanup,ref,shallowRef,watch} from 'vue';
 import {AfOwnerCockpitView} from '../cockpit/AfOwnerCockpitView';
 import {AfCashDayPanel,type CashDayCompositionStatus,type CashDayPanelState} from '../cockpit/AfCashDayPanel';
+import {AfTaxDeadlinePanel} from '../cockpit/AfTaxDeadlinePanel';
+import {
+  evaluateTaxReserveCoverage,
+  extractTaxDeadlineFromBinding,
+  isChiefTaxCalculationKey,
+  readTaxDeadlineRoute,
+  writeTaxDeadlineRoute,
+  type TaxDeadlineBasisItem,
+  type TaxDeadlineBasisState,
+  type TaxDeadlinePanelState,
+} from '../cockpit/taxDeadline';
 import type {CashBasisAccessState,CashReconciliationBasis} from '../cockpit/bankExplanation';
 import {
   extractOwnerSignalDetails,
@@ -2729,6 +2740,14 @@ const cashBasisState=shallowRef<CashBasisAccessState|null>(null);
 let cashBasisSeq=0;
 const ownerBankGuideOpen=ref(false);
 let ownerBankGuideTriggerEl:HTMLElement|null=null;
+const taxDeadlineState=shallowRef<TaxDeadlinePanelState>({kind:'idle'});
+const taxBasisState=shallowRef<TaxDeadlineBasisState>({kind:'idle'});
+const taxCalendarGuideOpen=ref(false);
+let taxCalendarGuideTriggerEl:HTMLElement|null=null;
+let taxRequestSeq=0;
+let taxBasisSeq=0;
+let taxBasisItemsAccum:TaxDeadlineBasisItem[]=[];
+let taxDeadlineTriggerEl:HTMLElement|null=null;
 const dayCompState=shallowRef<CashDayCompositionStatus|null>(null);
 let dayCompSeq=0;
 let dayCompContext:{snapshotId:string;asOfDay:string;horizonDays:30|90;currency:CurrencyCode;day:string;policyEpoch:number|null;endOffset:number;items:ForecastTraceEntry[];rowCount:number}|null=null;
@@ -5179,8 +5198,273 @@ function clearCashDayState(clearUrl=false){
   dayCompContext=null;
   ownerBankGuideOpen.value=false;
   ownerBankGuideTriggerEl=null;
+  clearOwnerTaxState(clearUrl);
   if(clearUrl){
     writeCashDayRoute({asOfDay:'',day:'',snapshotId:'',horizonDays:null,currency:'',dayKind:'',period:''},'replace');
+  }
+}
+function clearOwnerTaxState(clearUrl=false){
+  taxRequestSeq++;
+  taxBasisSeq++;
+  taxBasisItemsAccum=[];
+  taxDeadlineState.value={kind:'idle'};
+  taxBasisState.value={kind:'idle'};
+  taxCalendarGuideOpen.value=false;
+  taxCalendarGuideTriggerEl=null;
+  taxDeadlineTriggerEl=null;
+  if(clearUrl){
+    writeTaxDeadlineRoute({deadlineId:'',basisId:''},'replace');
+  }
+}
+function openOwnerTaxCalendarGuide(ev?:Event){
+  taxCalendarGuideTriggerEl=ev?.currentTarget instanceof HTMLElement?ev.currentTarget:null;
+  if(panel.value==='inspector'){
+    closePanel(false);
+  }
+  taxCalendarGuideOpen.value=true;
+  void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-tax-calendar-guide]')?.focus());
+}
+function closeOwnerTaxCalendarGuide(){
+  taxCalendarGuideOpen.value=false;
+  const trigger=taxCalendarGuideTriggerEl;
+  taxCalendarGuideTriggerEl=null;
+  void nextTick(()=>{
+    if(trigger?.isConnected){
+      trigger.focus();
+      return;
+    }
+    shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-when-empty="check_calendar"],[data-af-tax-when-empty="check_calendar"]')?.focus();
+  });
+}
+function closeOwnerTaxBasis(){
+  taxBasisSeq++;
+  taxBasisItemsAccum=[];
+  taxBasisState.value={kind:'idle'};
+  writeTaxDeadlineRoute({basisId:''},'replace');
+  void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-heading],[data-af-owner-heading]')?.focus());
+}
+function backFromTaxDeadline(){
+  taxBasisSeq++;
+  const trigger=taxDeadlineTriggerEl;
+  taxDeadlineTriggerEl=null;
+  if(panel.value==='inspector'){
+    closePanel(false);
+  }
+  if(ownerFilter.value==='calendar'){
+    ownerFilter.value='';
+    writeOwnerRoute({section:'taxes',filter:'',row:ownerSelectedRow.value},'replace');
+  }
+  void nextTick(()=>{
+    if(trigger?.isConnected){
+      trigger.focus();
+      return;
+    }
+    shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-primary="open_deadline"],[data-af-owner-heading]')?.focus();
+  });
+}
+async function loadOwnerTaxDeadline(opts:{deadlineId?:string;syncUrl?:boolean;urlMode?:'push'|'replace'}={}){
+  if(!ownerAllowedKeys.value.includes('taxes')){
+    clearOwnerTaxState(false);
+    ownerNavNotice.value='Раздел «Налоги» недоступен для текущей роли.';
+    return;
+  }
+  const seq=++taxRequestSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const expectedPerms=readPermissionsVersion(page.value);
+  taxBasisSeq++;
+  taxBasisItemsAccum=[];
+  taxBasisState.value={kind:'idle'};
+  if(!props.api.loadTaxDeadline){
+    const fallback=extractTaxDeadlineFromBinding(page.value?.screen.bindings?.['tax_reserve'],org||null);
+    if(!fallback){
+      taxDeadlineState.value={
+        kind:'empty',
+        message:'Нет подтверждённых налоговых сроков. Проверьте настройку календаря с бухгалтером.',
+      };
+      return;
+    }
+    const coverage=evaluateTaxReserveCoverage(fallback.obligation,fallback.reserve,fallback.calendarConfirmed);
+    taxDeadlineState.value={kind:'ready',deadline:fallback,coverage,fromLegacyFallback:true};
+    if(opts.syncUrl){
+      writeTaxDeadlineRoute({deadlineId:fallback.id},opts.urlMode??'replace');
+    }
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-deadline-id]')?.focus());
+    return;
+  }
+  taxDeadlineState.value={kind:'loading'};
+  try{
+    const loaded=await props.api.loadTaxDeadline({
+      ...(org?{orgId:org}:{}),
+      ...(opts.deadlineId?{deadlineId:opts.deadlineId}:{}),
+      ...(expectedPerms?{permissionsVersion:expectedPerms}:{}),
+    },session.value?.signal);
+    if(seq!==taxRequestSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(!loaded){
+      taxDeadlineState.value={
+        kind:'empty',
+        message:'Ближайших налоговых сроков в выбранном периоде нет.',
+      };
+      return;
+    }
+    if(org && loaded.orgId && loaded.orgId!==org){
+      clearOwnerTaxState(false);
+      rejectOrgMismatch();
+      return;
+    }
+    const safeBasisId=loaded.basisId && !isChiefTaxCalculationKey(loaded.basisId)?loaded.basisId:null;
+    const sanitized={...loaded,basisId:safeBasisId,chiefCalcKey:null};
+    if(expectedPerms && sanitized.permissionsVersion && sanitized.permissionsVersion!==expectedPerms){
+      clearOwnerTaxState(false);
+      errorIsAuth.value=true;
+      error.value='Версия полномочий изменилась. Выполните повторный вход для просмотра налогового срока.';
+      return;
+    }
+    const coverage=evaluateTaxReserveCoverage(sanitized.obligation,sanitized.reserve,sanitized.calendarConfirmed);
+    taxDeadlineState.value={kind:'ready',deadline:sanitized,coverage,fromLegacyFallback:false};
+    if(opts.syncUrl){
+      writeTaxDeadlineRoute({deadlineId:sanitized.id},opts.urlMode??'replace');
+    }
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-deadline-id]')?.focus());
+  }catch(e){
+    if(seq!==taxRequestSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(isAbort(e))return;
+    const status=e instanceof PersonaProblem?e.status:0;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAuthFailure(e)){
+      clearOwnerTaxState(false);
+      errorIsAuth.value=true;
+      taxDeadlineState.value={
+        kind:'error',
+        message:'Доступ к налоговому сроку ограничен или полномочия отозваны. Выполните повторный вход.',
+        ...(supportRef?{supportRef}:{}),
+        retryable:false,
+      };
+      return;
+    }
+    taxDeadlineState.value={
+      kind:'error',
+      message:'Не удалось загрузить ближайший налоговый срок. Повторите запрос.',
+      ...(supportRef?{supportRef}:{}),
+      retryable:isNetworkFailure(e) || status>=500 || status===408 || status===429,
+    };
+  }
+}
+async function loadOwnerTaxBasis(loadMore=false){
+  const cur=taxDeadlineState.value;
+  if(cur.kind!=='ready' || !cur.deadline.basisId)return;
+  const deadlineId=cur.deadline.id;
+  const basisId=cur.deadline.basisId;
+  if(isChiefTaxCalculationKey(basisId)){
+    taxBasisState.value={
+      kind:'denied',
+      deadlineId,
+      basisId,
+      message:'Расчёт налогов главного бухгалтера недоступен через роль руководителя.',
+    };
+    return;
+  }
+  const prevReady=taxBasisState.value.kind==='ready' && taxBasisState.value.basisId===basisId
+    ? taxBasisState.value
+    : null;
+  if(loadMore && (!prevReady || !prevReady.hasMore))return;
+  const seq=++taxBasisSeq;
+  const scope=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  const expectedPerms=readPermissionsVersion(page.value);
+  const cursor=loadMore?prevReady?.nextCursor??null:null;
+  const nextPageNum=loadMore?(prevReady?.page??1)+1:1;
+  if(!loadMore){
+    taxBasisItemsAccum=[];
+    taxBasisState.value={kind:'loading',deadlineId,basisId,loadedCount:0};
+    writeTaxDeadlineRoute({deadlineId,basisId},'replace');
+  } else if(prevReady){
+    taxBasisState.value={...prevReady,loadingMore:true};
+  }
+  if(!props.api.loadTaxDeadlineBasis){
+    taxBasisState.value={
+      kind:'denied',
+      deadlineId,
+      basisId,
+      message:'Источник основания недоступен в текущей конфигурации. Обратитесь к бухгалтеру.',
+      ...(expectedPerms?{lastConfirmedVersion:expectedPerms}:{}),
+    };
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-denied]')?.focus());
+    return;
+  }
+  try{
+    const res=await props.api.loadTaxDeadlineBasis({
+      ...(org?{orgId:org}:{}),
+      deadlineId,
+      basisId,
+      cursor,
+      page:nextPageNum,
+    },session.value?.signal);
+    if(seq!==taxBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(org && res.orgId && res.orgId!==org){
+      taxBasisItemsAccum=[];
+      taxBasisState.value={
+        kind:'denied',
+        deadlineId,
+        basisId,
+        message:'Основание относится к другой организации. Данные не показаны.',
+      };
+      void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-denied]')?.focus());
+      return;
+    }
+    if(res.deadlineId && res.deadlineId!==deadlineId){
+      taxBasisItemsAccum=[];
+      taxBasisState.value={
+        kind:'denied',
+        deadlineId,
+        basisId,
+        message:'Получено основание другого срока. Данные не показаны.',
+      };
+      return;
+    }
+    const merged=loadMore?[...taxBasisItemsAccum,...res.items]:[...res.items];
+    taxBasisItemsAccum=merged;
+    taxBasisState.value={
+      kind:'ready',
+      deadlineId,
+      basisId,
+      items:merged,
+      page:res.page,
+      pageCount:res.pageCount,
+      hasMore:res.hasMore,
+      nextCursor:res.nextCursor,
+      basisVersion:res.basisVersion,
+      loadingMore:false,
+    };
+    void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-id]')?.focus());
+  }catch(e){
+    if(seq!==taxBasisSeq || scope!==scopeSeq.value || activeOrg.value!==org || (active.value?.role??'')!==role)return;
+    if(isAbort(e))return;
+    const status=e instanceof PersonaProblem?e.status:0;
+    const supportRef=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAuthFailure(e)){
+      taxBasisItemsAccum=[];
+      taxBasisState.value={
+        kind:'denied',
+        deadlineId,
+        basisId,
+        message:'Доступ к основанию обязательства ограничен. Показан разрешённый итог; для доступа обратитесь к главному бухгалтеру.',
+        ...(expectedPerms?{lastConfirmedVersion:expectedPerms}:{}),
+        ...(supportRef?{supportRef}:{}),
+      };
+      void nextTick(()=>shellRoot.value?.querySelector<HTMLElement>('[data-af-tax-basis-denied]')?.focus());
+      return;
+    }
+    taxBasisState.value={
+      kind:'error',
+      deadlineId,
+      basisId,
+      message:'Не удалось загрузить основание обязательства.',
+      ...(supportRef?{supportRef}:{}),
+      retryable:isNetworkFailure(e) || status>=500 || status===408 || status===429,
+    };
   }
 }
 async function openCashDayBasis(flow:ForecastTraceEntry){
@@ -6545,6 +6829,16 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
           },'replace');
         }
       }
+      if(ownerActiveKey.value==='taxes'){
+        const taxRoute=readTaxDeadlineRoute();
+        if(ownerFilter.value==='calendar' || taxRoute.deadlineId){
+          void loadOwnerTaxDeadline({
+            ...(taxRoute.deadlineId?{deadlineId:taxRoute.deadlineId}:{}),
+            syncUrl:true,
+            urlMode:'replace',
+          });
+        }
+      }
       const routeDayCompatible=Boolean(
         cashRoute.day
         && isDayCompatibleWithPeriod(cashRoute.day,activePeriod.value)
@@ -7062,6 +7356,7 @@ function goToOwnerSection(nextKey:OwnerRouteKey,nextFilter='',recordBack=true,ne
   }
   domain.value='';
   if(nextKey!=='cash')ownerBankGuideOpen.value=false;
+  if(nextKey!=='taxes')taxCalendarGuideOpen.value=false;
   if(panel.value)closePanel(false);
   if(recordBack && (ownerActiveKey.value!==nextKey || ownerFilter.value!==nextFilter)){
     ownerBackStack.value=[...ownerBackStack.value,{
@@ -7207,9 +7502,11 @@ function executeOwnerPrimary(){
       open('inspector');
     }
   } else if(item.routeKey==='taxes'){
+    taxDeadlineTriggerEl=shellRoot.value?.querySelector<HTMLElement>('[data-af-owner-primary="open_deadline"]')??null;
     ownerFilter.value='calendar';
-    writeOwnerRoute({section:'taxes',filter:'calendar'},'replace');
+    writeOwnerRoute({section:'taxes',filter:'calendar',row:ownerSelectedRow.value},'replace');
     open('inspector');
+    void loadOwnerTaxDeadline({syncUrl:true,urlMode:'replace'});
   } else if(item.routeKey==='pnl'){
     open('inspector');
   } else if(item.routeKey==='approvals'){
@@ -7538,6 +7835,14 @@ function onPopState(event?:PopStateEvent){
     });
   } else if(active.value?.role==='owner' && ownerActiveKey.value==='cockpit' && cashOriginSignalId.value){
     focusOriginSignal();
+  } else if(active.value?.role==='owner' && ownerActiveKey.value==='taxes'){
+    const taxRoute=readTaxDeadlineRoute();
+    if(ownerFilter.value==='calendar' || taxRoute.deadlineId){
+      void loadOwnerTaxDeadline({
+        ...(taxRoute.deadlineId?{deadlineId:taxRoute.deadlineId}:{}),
+        syncUrl:false,
+      });
+    }
   } else if(active.value?.role==='owner' && ownerActiveKey.value==='pnl' && ownerFilter.value==='logistics'){
     const logRoute=readLogisticsRoute();
     const q:LogisticsVarianceQuery|null=(logRoute.baseStart && logRoute.baseEnd && logRoute.currentStart && logRoute.currentEnd)
@@ -8625,7 +8930,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
                 Справочные дни: {{sig.scheduledDays.join(' / ')}} (подтверждённый календарь компании не подключён).
               </p>
             </article>
-            <p v-if="!ownerSignals.length" role="status">{{ownerItem.whenEmpty}}</p>
+            <AfTaxDeadlinePanel
+              v-if="taxDeadlineState.kind!=='idle' && panel!=='inspector'"
+              :state="taxDeadlineState"
+              :basis-state="taxBasisState"
+              surface="main"
+              :when-empty-label="ownerItem.whenEmpty"
+              :on-open-basis="()=>void loadOwnerTaxBasis(false)"
+              :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
+              :on-close-basis="closeOwnerTaxBasis"
+              :on-check-calendar="openOwnerTaxCalendarGuide"
+              :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
+              :on-back="backFromTaxDeadline"
+            />
+            <div v-if="!ownerSignals.length" role="status" data-af-owner-empty="taxes">
+              <button type="button" data-af-owner-when-empty="check_calendar" @click="openOwnerTaxCalendarGuide($event)">
+                {{ownerItem.whenEmpty}}
+              </button>
+            </div>
+            <section v-if="taxCalendarGuideOpen" role="region" aria-label="Проверка настройки налогового календаря" data-af-owner-tax-calendar-guide tabindex="-1">
+              <h4>Проверка настройки налогового календаря (только чтение)</h4>
+              <p>Календарь обязательств компании не подтверждён. Обещание покрытия налогового срока не выдаётся.</p>
+              <p>Передайте запрос главному бухгалтеру для подтверждения сроков ЕНС и источника расчёта. Самостоятельный расчёт и списание не выполняются.</p>
+              <button type="button" data-af-owner-tax-calendar-guide-close @click="closeOwnerTaxCalendarGuide">
+                Назад к разделу «Налоги»
+              </button>
+            </section>
           </div>
           <div v-else-if="ownerActiveKey==='pnl'" class="owner-cards" data-af-owner-view="pnl">
             <p v-if="ownerFilter==='sales' || ownerFilter==='balance'" role="status" data-af-owner-pnl-note>
@@ -8705,6 +9035,19 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             :permissions="buildDeferralScope().permissions"
             :show-request-action="props.deferralShowRequest!==false"
             :on-close="closeDeferralPanel"
+          />
+          <AfTaxDeadlinePanel
+            v-if="active?.role==='owner' && ownerActiveKey==='taxes' && taxDeadlineState.kind!=='idle'"
+            :state="taxDeadlineState"
+            :basis-state="taxBasisState"
+            surface="inspector"
+            :when-empty-label="ownerItem.whenEmpty"
+            :on-open-basis="()=>void loadOwnerTaxBasis(false)"
+            :on-load-more-basis="()=>void loadOwnerTaxBasis(true)"
+            :on-close-basis="closeOwnerTaxBasis"
+            :on-check-calendar="openOwnerTaxCalendarGuide"
+            :on-retry="()=>void loadOwnerTaxDeadline({syncUrl:false})"
+            :on-back="backFromTaxDeadline"
           />
           <slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"

@@ -7,6 +7,12 @@ import {CMD_RECEIPT_RE} from '../workbench/postAttempts';
 import {parseDecimalMoneyInput} from '../workbench/lineDimensions';
 import {createSeatLeaseApi, seatGrantHeader, type SeatLeaseApi, type SeatLeaseGrant} from '../transport/seatLease';
 import type {ApprovalAttempt, ApprovalStatusCheckResult} from './approvalAttempts';
+import type {
+  TaxDeadlineBasisPage,
+  TaxDeadlineBasisQuery,
+  TaxDeadlineObligation,
+  TaxDeadlineQuery,
+} from '../cockpit/taxDeadline';
 import {
   buildDayCompositionQueryString,
   buildForecastQueryString,
@@ -252,6 +258,8 @@ export interface PersonaTransport {
   loadForecastSnapshot?(query:ForecastSnapshotQuery,signal?:AbortSignal):Promise<ForecastSnapshot>;
   loadDayComposition?(query:DayCompositionQuery,signal?:AbortSignal):Promise<DayCompositionPage>;
   loadLogisticsBreakdown?(query:LogisticsVarianceQuery,signal?:AbortSignal):Promise<LogisticsVarianceAlert>;
+  loadTaxDeadline?(query:TaxDeadlineQuery,signal?:AbortSignal):Promise<TaxDeadlineObligation|null>;
+  loadTaxDeadlineBasis?(query:TaxDeadlineBasisQuery,signal?:AbortSignal):Promise<TaxDeadlineBasisPage>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
   listOrgPlugins?(req:OrgPluginListRequest,signal?:AbortSignal):Promise<OrgPluginListResponse>;
