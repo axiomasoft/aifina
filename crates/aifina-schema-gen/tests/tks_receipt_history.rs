@@ -91,6 +91,9 @@ fn tks_receipt_history_dual_db_parity_and_rls_test() -> Result<(), SchemaGenErro
     assert!(pg_sql.contains("trg_pg_tks_receipt_event_guard"));
     assert!(pg_sql.contains("trg_pg_tks_receipt_discrepancy_guard"));
     assert!(pg_sql.contains("WITH (security_invoker = true)"));
+    assert!(pg_sql.contains(
+        "GRANT SELECT ON public.ru_tks_docflow_effective_view TO axioma_app, axioma_ledger_guard;"
+    ));
     assert!(sq_sql.contains("trg_sqlite_tks_receipt_event_guard"));
     assert!(sq_sql.contains("trg_sqlite_tks_receipt_discrepancy_guard"));
     Ok(())

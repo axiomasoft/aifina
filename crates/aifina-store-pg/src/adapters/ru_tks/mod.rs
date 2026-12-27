@@ -48,3 +48,5 @@ impl DeliveryStore for PgDeliveryStore<'_> {
 }
 
 pub(crate) mod bfo;
+pub mod receipt_history;
+pub use receipt_history::apply_ru_tks_receipt_history_migration;

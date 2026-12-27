@@ -149,3 +149,7 @@ SELECT
 FROM public.ru_tks_docflow d
 LEFT JOIN public.ru_tax_submission_outbox s
     ON s.org_id = d.org_id AND s.id = d.submission_id;
+
+ALTER VIEW public.ru_tks_docflow_effective_view OWNER TO aifina_owner;
+REVOKE ALL ON public.ru_tks_docflow_effective_view FROM PUBLIC;
+GRANT SELECT ON public.ru_tks_docflow_effective_view TO axioma_app, axioma_ledger_guard;
