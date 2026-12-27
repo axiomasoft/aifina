@@ -403,6 +403,17 @@ import {
   type BudgetReviewTransportPort,
 } from '../bank/budgetRequestReview';
 import {createBudgetRequestReviewHttpTransport} from '../bank/budgetRequestReviewHttp';
+import {AfTaxReturnFilingPanel} from '../tax/AfTaxReturnFilingPanel';
+import {createTaxReturnFilingController} from '../tax/taxReturnFiling';
+import {BROWSER_UNAVAILABLE_TAX_SIGNER,createHttpTaxReturnFilingPort} from '../tax/taxReturnHttp';
+import {
+  TAX_FILING_CLIENT_VERSION,
+  readTaxFilingRoute,
+  writeTaxFilingRoute,
+  type TaxReturnFilingPort,
+  type TaxReturnScope,
+  type TaxReturnSignerPort,
+} from '../tax/taxReturnTypes';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -424,7 +435,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;budgetWhatIfTransport?:BudgetWhatIfTransportPort|undefined;budgetWhatIfLimitId?:string|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined;auditorAuditTrailLoader?:AuditTrailLoader|undefined;orgProfileLoader?:OrgProfileLoader|undefined;taxFilingPort?:TaxReturnFilingPort|undefined;taxSigner?:TaxReturnSignerPort|undefined;taxClientVersion?:string|undefined;taxArchiveDocumentId?:string|undefined;taxHumanProofToken?:string|undefined;taxIsAssistantActor?:boolean|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -2954,6 +2965,7 @@ function lockProtectedView(
     edoHistoryCtrl.switchScope({...buildEdoHistoryScope(),sessionExpired:true,canRead:false,canReply:false});
     ocrMatchCtrl.expireSession();
     ukepCtrl.expireSession();
+    taxFilingCtrl.switchScope({...buildTaxFilingScope(),sessionExpired:true,canRead:false,canExport:false,canSign:false,canSubmit:false,canReadArchive:false},{preservePendingSameIdentity:true});
     batchPostingCtrl.expireSession();
     batchPostingOpen.value=false;
     bulkDecisionCtrl.switchScope({...buildBulkDecisionScope(),sessionExpired:true,canRead:false,canAccept:false,canEnqueue:false});
@@ -4536,6 +4548,51 @@ function buildUkepScope(overrideOrgId?:string):UkepReviewScope {
     canSign,
   };
 }
+const taxFilingOpen=ref(false);
+function buildTaxFilingScope(overrideOrgId?:string):TaxReturnScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasReports=Boolean(active.value?.navSections?.some(s=>s==='reports'||s==='trial_balance'||s==='taxes'));
+  const assistant=props.taxIsAssistantActor===true || props.isAssistantActor===true;
+  const canRead=hasReports && !locked;
+  const canExport=canRead && role!=='external_auditor';
+  const canSign=canRead && !assistant && (role==='chief_accountant'||role==='owner'||role==='org_admin');
+  const canSubmit=canSign;
+  const canReadArchive=canRead && Boolean(props.taxArchiveDocumentId) && (role==='owner'||role==='chief_accountant'||role==='external_auditor');
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    clientVersion:props.taxClientVersion ?? TAX_FILING_CLIENT_VERSION,
+    sessionExpired:protectedViewLocked.value,
+    canRead,
+    canExport,
+    canSign,
+    canSubmit,
+    canReadArchive,
+    isAssistantActor:assistant,
+    ...(props.taxArchiveDocumentId?{archiveDocumentId:props.taxArchiveDocumentId}:{}),
+  };
+}
+const taxFilingCtrl=createTaxReturnFilingController({
+  port:props.taxFilingPort ?? createHttpTaxReturnFilingPort(),
+  signer:props.taxSigner ?? BROWSER_UNAVAILABLE_TAX_SIGNER,
+  initialScope:buildTaxFilingScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+watch(()=>props.taxSigner,(next)=>{
+  taxFilingCtrl.setSigner(next ?? BROWSER_UNAVAILABLE_TAX_SIGNER);
+});
+function openTaxFilingSubView(){
+  taxFilingOpen.value=true;
+  taxFilingCtrl.switchScope(buildTaxFilingScope());
+  if(!taxFilingCtrl.snapshots.value.length)void taxFilingCtrl.loadSnapshots();
+}
+function closeTaxFilingSubView(){
+  taxFilingOpen.value=false;
+  writeTaxFilingRoute({clear:true},'replace');
+}
 const ukepActive=computed(()=>
   section.value==='edo' && Boolean(active.value?.navSections?.includes('edo')));
 const ukepCtrl=createUkepSigningController({
@@ -4675,6 +4732,9 @@ watch(
     mismatch.value,
     props.ukepClientVersion,
     props.edoSendEnabled,
+    props.taxClientVersion,
+    props.taxArchiveDocumentId,
+    props.taxIsAssistantActor,
   ] as const,
   ()=>{
     ocrMatchCtrl.switchScope(buildOcrMatchScope());
@@ -4682,6 +4742,7 @@ watch(
     edoHistoryCtrl.switchScope(buildEdoHistoryScope());
     bulkDecisionCtrl.switchScope(buildBulkDecisionScope());
     batchPostingCtrl.switchScope(buildBatchPostingScope());
+    taxFilingCtrl.switchScope(buildTaxFilingScope());
   },
 );
 onBeforeUnmount(()=>{
@@ -7752,6 +7813,8 @@ function reset(clearOrgState=false) {
     edoHistoryCtrl.switchScope({...buildEdoHistoryScope(''),sessionExpired:true,canRead:false,canReply:false});
     ocrMatchCtrl.switchScope({...buildOcrMatchScope(''),canRead:false,canDraft:false,canResolvePair:false,canPost:false});
     ukepCtrl.switchScope({...buildUkepScope(''),canRead:false,canSign:false});
+    taxFilingCtrl.switchScope({...buildTaxFilingScope(''),canRead:false,canExport:false,canSign:false,canSubmit:false,canReadArchive:false});
+    taxFilingOpen.value=false;
     batchPostingCtrl.switchScope({...buildBatchPostingScope(''),canRead:false,canPost:false});
     batchPostingOpen.value=false;
     bulkDecisionCtrl.switchScope({...buildBulkDecisionScope(''),canRead:false,canAccept:false,canEnqueue:false});
@@ -8208,6 +8271,16 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         } else {
           void edoHistoryCtrl.loadHistory();
         }
+      }
+    }
+    if(d.navSections?.some(s=>s==='reports'||s==='trial_balance') && typeof window!=='undefined'){
+      const sp=new URLSearchParams(window.location.search);
+      if(sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt')){
+        const tRoute=readTaxFilingRoute(window.location.search);
+        section.value=d.navSections.includes('reports')?'reports':'trial_balance';
+        taxFilingOpen.value=true;
+        taxFilingCtrl.switchScope(buildTaxFilingScope());
+        void taxFilingCtrl.restoreFromRoute(tRoute);
       }
     }
     if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
@@ -9409,6 +9482,18 @@ function onPopState(event?:PopStateEvent){
       }
     }
   }
+  if(active.value?.navSections?.some(s=>s==='reports'||s==='trial_balance') && typeof window!=='undefined'){
+    const sp=new URLSearchParams(window.location.search);
+    if(sp.has('taxView')||sp.has('taxReturnId')||sp.has('taxAttempt')){
+      const tRoute=readTaxFilingRoute(window.location.search);
+      section.value=active.value.navSections.includes('reports')?'reports':'trial_balance';
+      taxFilingOpen.value=true;
+      taxFilingCtrl.switchScope(buildTaxFilingScope());
+      void taxFilingCtrl.restoreFromRoute(tRoute);
+    } else if(taxFilingOpen.value){
+      taxFilingOpen.value=false;
+    }
+  }
   if(active.value?.role==='owner'){
     const allowed=ownerAllowedKeys.value;
     const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
@@ -10339,7 +10424,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
         <div v-else-if="report" v-target="'studio.journal'">
+          <nav class="workspace-nav" aria-label="Отчёты и отчётность" data-af-reports-subnav>
+            <button
+              type="button"
+              data-af-reports-tab="osv"
+              :aria-pressed="!taxFilingOpen"
+              @click="closeTaxFilingSubView"
+            >
+              ОСВ
+            </button>
+            <button
+              type="button"
+              data-af-reports-tab="filing"
+              :aria-pressed="taxFilingOpen"
+              @click="openTaxFilingSubView"
+            >
+              Отчётность
+            </button>
+          </nav>
+          <AfTaxReturnFilingPanel
+            v-if="taxFilingOpen"
+            :controller="taxFilingCtrl"
+            :human-proof-token="props.taxHumanProofToken ?? ''"
+            :on-open-osv="closeTaxFilingSubView"
+          />
           <TrialBalance
+            v-else
             :key="`${activeOrg}:${active?.role??''}`"
             :org-id="activeOrg"
             :role="active?.role??''"
