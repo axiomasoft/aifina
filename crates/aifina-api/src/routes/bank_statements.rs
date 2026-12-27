@@ -28,6 +28,8 @@ const MOVEMENTS: &str = "/api/v1/bank/statements/movements";
 const DISPUTES: &str = "/api/v1/bank/statements/disputes";
 const DISPUTE_GET: &str = "/api/v1/bank/statements/disputes/{dispute_id}";
 const DISPUTE_DECIDE: &str = "/api/v1/bank/statements/disputes/{dispute_id}/decide";
+const POSTING_QUEUES: &str = "/api/v1/bank/statements/posting-queues";
+const POSTING_QUEUE_GET: &str = "/api/v1/bank/statements/posting-queues/{intentKey}";
 const POSTING_BATCHES: &str = "/api/v1/bank/statements/posting-batches";
 const POSTING_BATCH_GET: &str = "/api/v1/bank/statements/posting-batches/{intentKey}";
 
@@ -39,11 +41,20 @@ pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
             ("POST", POSTING_BATCHES) => Some("doc.primary.post"),
             (
                 "POST",
-                CATEGORIZE | ARTICLE_REVISE | DISPUTE_DECIDE | super::bank_acquiring::RECONCILE,
+                CATEGORIZE
+                | ARTICLE_REVISE
+                | DISPUTE_DECIDE
+                | POSTING_QUEUES
+                | super::bank_acquiring::RECONCILE,
             ) => Some("bank.statement.post"),
             (
                 "GET",
-                LIST | MOVEMENTS | DISPUTE_GET | POSTING_BATCH_GET | super::bank_acquiring::BATCH,
+                LIST
+                | MOVEMENTS
+                | DISPUTE_GET
+                | POSTING_QUEUE_GET
+                | POSTING_BATCH_GET
+                | super::bank_acquiring::BATCH,
             ) => Some("bank.statement.read"),
             _ => None,
         })
@@ -59,6 +70,8 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(DISPUTES, post(open_dispute))
         .route(DISPUTE_GET, get(read_dispute))
         .route(DISPUTE_DECIDE, post(decide_dispute))
+        .route(POSTING_QUEUES, post(enqueue_posting_queue))
+        .route(POSTING_QUEUE_GET, get(read_posting_queue))
         .route(POSTING_BATCHES, post(post_batch))
         .route(POSTING_BATCH_GET, get(read_posting_batch))
         .merge(attempts::router())
@@ -254,6 +267,38 @@ pub(crate) async fn decide_dispute(
     .await
 }
 
+/// Hand off accepted bank statement decisions into the accounting draft queue (`bank.statement.post`).
+#[utoipa::path(post,path="/api/v1/bank/statements/posting-queues",tag="bank",request_body(content=Object,description="Queue intentKey, acceptIntentKeys, optional selectedTxIds/expectedDraftIds and queuedAtMs"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Durable posting queue record without creating journal entries"),(status=403,description="Missing bank.statement.post or revoked authority"),(status=409,description="Document link conflict or posting queue disabled")))]
+pub(crate) async fn enqueue_posting_queue(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        state,
+        ctx,
+        statement::POSTING_QUEUE_ENQUEUE,
+        StatusCode::OK,
+        |v| json!({ "aggregateId": v["intentKey"] }),
+    )
+    .await
+}
+
+/// Read-only status and linked drafts for a statement posting queue (`bank.statement.read`).
+#[utoipa::path(get,path="/api/v1/bank/statements/posting-queues/{intentKey}",tag="bank",params(("intentKey"=String,Path)),responses((status=200,description="Durable posting queue record and linked drafts"),(status=403,description="Missing bank.statement.read, missing queue in org, or revoked authority")))]
+pub(crate) async fn read_posting_queue(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(intent_key): Path<String>,
+) -> Response {
+    execute_query_view(
+        state,
+        ctx,
+        statement::POSTING_QUEUE_STATUS,
+        json!({ "intentKey": intent_key }),
+    )
+    .await
+}
+
 /// Execute or resume a confirmed bank statement batch posting run (`doc.primary.post`).
 #[utoipa::path(post,path="/api/v1/bank/statements/posting-batches",tag="bank",request_body(content=Object,description="Confirmed queue items, canonical JCS digest and intentKey"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Batch posting record with per-row durable outcomes"),(status=403,description="Missing doc.primary.post or revoked authority"),(status=409,description="Digest mismatch or posting batch stopped")))]
 pub(crate) async fn post_batch(
@@ -284,4 +329,49 @@ pub(crate) async fn read_posting_batch(
         json!({ "intentKey": intent_key }),
     )
     .await
+}
+
+#[cfg(test)]
+mod posting_contract_tests {
+    use super::*;
+    use aifina_docs::storage::posting_batch::BatchRowOutcome;
+
+    #[test]
+    fn posting_queue_and_batch_abilities_match_command_registry() {
+        assert_eq!(ability("POST", POSTING_QUEUES), Some("bank.statement.post"));
+        assert_eq!(
+            ability("GET", POSTING_QUEUE_GET),
+            Some("bank.statement.read")
+        );
+        assert_eq!(ability("POST", POSTING_BATCHES), Some("doc.primary.post"));
+        assert_eq!(
+            ability("GET", POSTING_BATCH_GET),
+            Some("bank.statement.read")
+        );
+    }
+
+    #[test]
+    fn batch_row_outcome_serializes_snake_case_fields() {
+        let posted = serde_json::to_value(BatchRowOutcome::Posted {
+            posting_group_id: "grp_1".into(),
+            journal_entry_id: "jrn_1".into(),
+            sealed_entry_count: 2,
+            posted_revision: 3,
+        })
+        .expect("serialize posted outcome");
+        assert_eq!(posted["kind"], "posted");
+        assert_eq!(posted["posting_group_id"], "grp_1");
+        assert_eq!(posted["journal_entry_id"], "jrn_1");
+        assert_eq!(posted["sealed_entry_count"], 2);
+        assert_eq!(posted["posted_revision"], 3);
+
+        let drift = serde_json::to_value(BatchRowOutcome::VersionDrift {
+            expected_revision: 2,
+            actual_revision: Some(4),
+        })
+        .expect("serialize version drift outcome");
+        assert_eq!(drift["kind"], "version_drift");
+        assert_eq!(drift["expected_revision"], 2);
+        assert_eq!(drift["actual_revision"], 4);
+    }
 }

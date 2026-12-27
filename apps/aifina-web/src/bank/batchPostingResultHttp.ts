@@ -2,7 +2,7 @@ import { parseWireJson } from '../money/wireMoney';
 import { bff } from '../transport/bffClient';
 import { canonicalBody } from '../transport/canonicalBody';
 import { isJsonContentType, readRequestId } from '../transport/http';
-import { parseMoneyDto } from '../transport/apiClient';
+import { parseMoneyDto, type CurrencyCode } from '../transport/apiClient';
 import type {
   BatchPostingTransportError,
   BatchPostingTransportPort,
@@ -11,6 +11,7 @@ import type {
   PostingBatchSnapshot,
 } from './batchPostingResult';
 
+export const POSTING_QUEUES_PATH = '/api/v1/bank/statements/posting-queues';
 export const POSTING_BATCHES_PATH = '/api/v1/bank/statements/posting-batches';
 export const BATCH_API_VERSION = '2026-10-01';
 
@@ -18,6 +19,7 @@ export interface HttpBatchPostingTransportOptions {
   readonly baseUrl?: string;
   readonly clientVersion?: string;
   readonly fetchImpl?: typeof globalThis.fetch;
+  readonly clockMs?: () => number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -75,18 +77,19 @@ function mapProblem(status: number, raw: unknown, requestId: string): BatchPosti
   };
 }
 
+/** Parses `aifina_docs::storage::posting_batch::BatchRowOutcome` (`kind` tag + `snake_case` fields). */
 function parseRowOutcome(raw: unknown): BatchRowOutcome {
   const rec = asRecord(raw);
-  const status = readString(rec, 'status', 'kind');
+  const status = readString(rec, 'kind', 'status');
   switch (status) {
     case 'posted':
     case 'POSTED':
       return {
         kind: 'posted',
-        postingGroupId: readString(rec, 'postingGroupId', 'groupId'),
-        journalEntryId: readString(rec, 'journalEntryId', 'entryId'),
-        sealedEntryCount: readInt(rec, 'sealedEntryCount') || 1,
-        postedRevision: readInt(rec, 'postedRevision') || 1,
+        postingGroupId: readString(rec, 'posting_group_id', 'postingGroupId', 'groupId'),
+        journalEntryId: readString(rec, 'journal_entry_id', 'journalEntryId', 'entryId'),
+        sealedEntryCount: readInt(rec, 'sealed_entry_count', 'sealedEntryCount') || 1,
+        postedRevision: readInt(rec, 'posted_revision', 'postedRevision') || 1,
       };
     case 'period_closed':
     case 'PERIOD_CLOSED':
@@ -98,11 +101,11 @@ function parseRowOutcome(raw: unknown): BatchRowOutcome {
       };
     case 'version_drift':
     case 'VERSION_DRIFT': {
-      const actual = rec['actualRevision'];
+      const actual = rec['actual_revision'] ?? rec['actualRevision'];
       return {
         kind: 'version_drift',
-        expectedRevision: readInt(rec, 'expectedRevision'),
-        actualRevision: typeof actual === 'number' ? actual : null,
+        expectedRevision: readInt(rec, 'expected_revision', 'expectedRevision'),
+        actualRevision: typeof actual === 'number' && Number.isFinite(actual) ? Math.trunc(actual) : null,
       };
     }
     case 'stopped_revoked':
@@ -138,7 +141,7 @@ function parseRows(raw: unknown): readonly PostingBatchRowView[] {
       postingDate: readString(rec, 'postingDate'),
       amount: parseMoneyDto({
         minor: readString(rec, 'amountMinor') || readString(asRecord(rec['amount']), 'minor') || '0',
-        currency: readString(rec, 'currency') || readString(asRecord(rec['amount']), 'currency') || 'RUB',
+        currency: (readString(rec, 'currency') || readString(asRecord(rec['amount']), 'currency') || 'RUB') as CurrencyCode,
       }),
       isCredit: Boolean(rec['isCredit']),
       outcome: parseRowOutcome(rec['outcome']),
@@ -146,8 +149,76 @@ function parseRows(raw: unknown): readonly PostingBatchRowView[] {
   });
 }
 
+function parseQueueItems(raw: unknown): readonly PostingBatchRowView[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const rec = asRecord(item);
+    const reason = readString(rec, 'reason');
+    return {
+      txId: readString(rec, 'txId'),
+      draftId: readString(rec, 'draftId'),
+      expectedRevision: readInt(rec, 'documentRevision', 'expectedRevision'),
+      accountCode: readString(rec, 'draftAccountCode', 'accountCode'),
+      attemptKey: readString(rec, 'itemLinkKey', 'attemptKey'),
+      postingDate: readString(rec, 'postingDate'),
+      amount: parseMoneyDto({
+        minor: readString(rec, 'amountMinor') || readString(asRecord(rec['amount']), 'minor') || '0',
+        currency: (readString(rec, 'currency') || readString(asRecord(rec['amount']), 'currency') || 'RUB') as CurrencyCode,
+      }),
+      isCredit: Boolean(rec['isCredit']),
+      // Queue handoff never posts documents; linked items stay open until separate batch post.
+      outcome: { kind: 'open', reason: reason || null },
+    };
+  });
+}
+
+function parseExceptions(raw: unknown): PostingBatchSnapshot['exceptionItems'] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const ex = asRecord(item);
+    const amt = asRecord(ex['amount']);
+    return {
+      txId: readString(ex, 'txId'),
+      reason: readString(ex, 'reason'),
+      amount: parseMoneyDto({
+        minor: readString(ex, 'amountMinor') || readString(amt, 'minor') || '0',
+        currency: (readString(ex, 'currency') || readString(amt, 'currency') || 'RUB') as CurrencyCode,
+      }),
+    };
+  });
+}
+
 function parseSnapshot(raw: unknown, fallbackOrgId: string, fallbackIntentKey = ''): PostingBatchSnapshot {
   const rec = unwrapData(raw);
+  const isQueueRecord =
+    rec['recordKind'] === 'STATEMENT_POSTING_QUEUE' ||
+    (!Array.isArray(rec['rows']) && Array.isArray(rec['items']));
+
+  if (isQueueRecord) {
+    const rows = parseQueueItems(rec['items']);
+    const linkedCount = readInt(rec, 'linkedCount') || rows.filter((r) => Boolean(r.draftId)).length;
+    const intentKey = readString(rec, 'intentKey') || fallbackIntentKey;
+    return {
+      orgId: readString(rec, 'orgId') || fallbackOrgId,
+      version: readInt(rec, 'version') || 1,
+      intentKey,
+      queueIntentKey: intentKey,
+      priorBatchIntentKey: null,
+      confirmedDigest: readString(rec, 'intentDigest', 'confirmedDigest'),
+      permissionVersion:
+        readString(rec, 'permissionVersion') ||
+        (rec['policyEpoch'] !== undefined ? String(readInt(rec, 'policyEpoch')) : ''),
+      lastConfirmedVersion:
+        readString(rec, 'lastConfirmedVersion') || String(readInt(rec, 'lastConfirmedVersion')),
+      postingEnabled: rec['postingEnabled'] !== false,
+      paymentCommandsIssued: readInt(rec, 'paymentOrdersCreated', 'paymentCommandsIssued'),
+      queueDraftCount: linkedCount,
+      exceptionItems: parseExceptions(rec['openExclusions'] ?? rec['exceptionItems']),
+      lastRefusalReason: readString(rec, 'stoppedReason', 'lastRefusalReason') || null,
+      rows,
+    };
+  }
+
   const rows = parseRows(rec['rows']);
   const lastRefusalRow = rows.find(
     (r) =>
@@ -164,19 +235,6 @@ function parseSnapshot(raw: unknown, fallbackOrgId: string, fallbackIntentKey = 
         : lastRefusalRow?.outcome.kind === 'stopped_revoked'
           ? lastRefusalRow.outcome.code
           : null;
-  const rawExceptions = Array.isArray(rec['exceptionItems']) ? rec['exceptionItems'] : [];
-  const exceptionItems = rawExceptions.map((item) => {
-    const ex = asRecord(item);
-    const amt = asRecord(ex['amount']);
-    return {
-      txId: readString(ex, 'txId'),
-      reason: readString(ex, 'reason'),
-      amount: parseMoneyDto({
-        minor: readString(ex, 'amountMinor') || readString(amt, 'minor') || '0',
-        currency: readString(ex, 'currency') || readString(amt, 'currency') || 'RUB',
-      }),
-    };
-  });
   return {
     orgId: readString(rec, 'orgId') || fallbackOrgId,
     version: readInt(rec, 'version') || 1,
@@ -184,14 +242,16 @@ function parseSnapshot(raw: unknown, fallbackOrgId: string, fallbackIntentKey = 
     queueIntentKey: readString(rec, 'queueIntentKey'),
     priorBatchIntentKey: readString(rec, 'priorBatchIntentKey') || null,
     confirmedDigest: readString(rec, 'confirmedDigest'),
-    permissionVersion: readString(rec, 'permissionVersion'),
+    permissionVersion:
+      readString(rec, 'permissionVersion') ||
+      (rec['policyEpoch'] !== undefined ? String(readInt(rec, 'policyEpoch')) : ''),
     lastConfirmedVersion:
       readString(rec, 'lastConfirmedVersion') || String(readInt(rec, 'lastConfirmedVersion')),
     postingEnabled: rec['postingEnabled'] !== false,
     paymentCommandsIssued: readInt(rec, 'paymentOrdersCreated', 'paymentCommandsIssued'),
     queueDraftCount: readInt(rec, 'queueDraftCount') || rows.length,
-    exceptionItems,
-    lastRefusalReason: readString(rec, 'lastRefusalReason') || derivedRefusal,
+    exceptionItems: parseExceptions(rec['exceptionItems']),
+    lastRefusalReason: readString(rec, 'lastRefusalReason', 'stoppedReason') || derivedRefusal,
     rows,
   };
 }
@@ -202,6 +262,7 @@ export function httpBatchPostingTransport(
 ): BatchPostingTransportPort {
   const baseUrl = (opts.baseUrl ?? '').replace(/\/+$/, '');
   const clientVersion = opts.clientVersion ?? '1.0';
+  const clockMs = opts.clockMs ?? (() => Date.now());
   const doFetch = opts.fetchImpl ?? ((url: string, init?: RequestInit) => bff.request(url, init));
 
   const requestJson = async (
@@ -251,10 +312,27 @@ export function httpBatchPostingTransport(
     },
 
     async enqueueDrafts(input, signal) {
-      // Queue handoff reads the existing batch/queue snapshot without posting documents.
+      if (input.acceptIntentKeys && input.acceptIntentKeys.length > 0) {
+        // Strictly match `posting_queue.rs::EnqueuePostingQueueRequest` (`camelCase`, `deny_unknown_fields`).
+        const body: Record<string, unknown> = {
+          intentKey: input.queueIntentKey,
+          acceptIntentKeys: input.acceptIntentKeys,
+          queuedAtMs: input.queuedAtMs ?? clockMs(),
+          ...(input.acceptedTxIds.length > 0 ? { selectedTxIds: input.acceptedTxIds } : {}),
+          ...(input.expectedDraftIds ? { expectedDraftIds: input.expectedDraftIds } : {}),
+          ...(input.queueEnabled !== undefined ? { queueEnabled: input.queueEnabled } : {}),
+        };
+        const res = await requestJson('POST', POSTING_QUEUES_PATH, {
+          body,
+          idempotencyKey: input.queueIntentKey,
+          signal,
+        });
+        return parseSnapshot(res, input.orgId, input.queueIntentKey);
+      }
+      // Read existing durable queue record via `statement::POSTING_QUEUE_STATUS` without posting documents.
       const res = await requestJson(
         'GET',
-        `${POSTING_BATCHES_PATH}/${encodeURIComponent(input.queueIntentKey)}`,
+        `${POSTING_QUEUES_PATH}/${encodeURIComponent(input.queueIntentKey)}`,
         { signal },
       );
       return parseSnapshot(res, input.orgId, input.queueIntentKey);
@@ -269,7 +347,7 @@ export function httpBatchPostingTransport(
           confirmedItems: input.items,
           confirmedDigest: input.confirmedDigest,
           postingEnabled: input.postingEnabled,
-          postedAtMs: Date.now(),
+          postedAtMs: clockMs(),
         },
         idempotencyKey: input.intentKey,
         signal,

@@ -150,6 +150,10 @@ export interface BatchPostingTransportPort {
       readonly queueIntentKey: string;
       readonly expectedDigest: string;
       readonly acceptedTxIds: readonly string[];
+      readonly acceptIntentKeys?: readonly string[] | undefined;
+      readonly expectedDraftIds?: Readonly<Record<string, string>> | undefined;
+      readonly queueEnabled?: boolean | undefined;
+      readonly queuedAtMs?: number | undefined;
     },
     signal?: AbortSignal,
   ): Promise<PostingBatchSnapshot>;

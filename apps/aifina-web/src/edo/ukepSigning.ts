@@ -125,6 +125,23 @@ export interface UkepPendingAttempt {
   readonly recordedAtMs: number;
 }
 
+/** One-time signing challenge matching `aifina_ports::OneTimeSignChallenge`. */
+export interface UkepSignChallenge {
+  readonly challengeId: string;
+  readonly jwsCompact: string;
+  readonly issuedAtEpochSeconds: number;
+  readonly ttlSeconds: number;
+}
+
+/** Optional intent binding matching `routes/ukep/device.rs::IntentBinding`. */
+export interface UkepIntentBinding {
+  readonly documentRevision: string;
+  readonly recipient: string;
+  readonly title: string;
+  readonly mandateVersion: string;
+  readonly amount: MoneyDto;
+}
+
 /** Hardware/SKZI signing device port (returns no certs in clean browser). */
 export interface UkepDevicePort {
   probeAvailable(): Promise<boolean>;
@@ -133,7 +150,18 @@ export interface UkepDevicePort {
     readonly envelopeId: string;
     readonly certThumbprint: string;
     readonly signingIntentJws: string;
-  }): Promise<{ readonly status: 'signed'; readonly cmsBytes: string } | { readonly status: 'cancelled' }>;
+    readonly challenge?: UkepSignChallenge | undefined;
+    readonly payloadB64?: string | undefined;
+  }): Promise<
+    | {
+        readonly status: 'signed';
+        readonly cmsBytes: string;
+        readonly cmsByteArray?: readonly number[] | undefined;
+        readonly signedAtEpochSeconds?: number | undefined;
+        readonly signingApproval?: string | undefined;
+      }
+    | { readonly status: 'cancelled' }
+  >;
 }
 
 /** Backend transport port aligned with `ukep.rs` and `action_results.rs`. */
@@ -149,6 +177,9 @@ export interface UkepTransportPort {
       readonly certThumbprint: string;
       readonly documentRevision: string;
       readonly mandateVersion: string;
+      readonly recipient?: string | undefined;
+      readonly title?: string | undefined;
+      readonly amount?: MoneyDto | undefined;
       readonly attemptKey: string;
       readonly clientVersion: string;
     },
@@ -156,6 +187,9 @@ export interface UkepTransportPort {
   ): Promise<{
     readonly signingIntentJws: string;
     readonly expiresAtSecs: number;
+    readonly challenge?: UkepSignChallenge | undefined;
+    readonly payloadB64?: string | undefined;
+    readonly binding?: UkepIntentBinding | undefined;
     readonly context: UkepSigningContext;
   }>;
   submitSignature(
@@ -165,6 +199,11 @@ export interface UkepTransportPort {
       readonly certThumbprint: string;
       readonly signingIntentJws: string;
       readonly cmsBytes: string;
+      readonly cmsByteArray?: readonly number[] | undefined;
+      readonly challenge?: UkepSignChallenge | undefined;
+      readonly binding?: UkepIntentBinding | undefined;
+      readonly signedAtEpochSeconds?: number | undefined;
+      readonly signingApproval?: string | undefined;
       readonly attemptKey: string;
       readonly clientVersion: string;
     },
@@ -671,6 +710,9 @@ export function createUkepSigningController(
           certThumbprint: cert,
           documentRevision: ctx.documentRevision,
           mandateVersion: ctx.mandateVersion,
+          recipient: ctx.recipient,
+          title: ctx.documentTitle,
+          amount: ctx.amount,
           attemptKey,
           clientVersion: scope.value.clientVersion,
         },
@@ -688,6 +730,8 @@ export function createUkepSigningController(
         envelopeId: ctx.envelopeId,
         certThumbprint: cert,
         signingIntentJws: prepared.signingIntentJws,
+        ...(prepared.challenge ? { challenge: prepared.challenge } : {}),
+        ...(prepared.payloadB64 ? { payloadB64: prepared.payloadB64 } : {}),
       });
       if (!isCurrent(seq, expectedOrg, expectedPerm)) return false;
       if (signed.status === 'cancelled') {
@@ -713,6 +757,13 @@ export function createUkepSigningController(
           certThumbprint: cert,
           signingIntentJws: prepared.signingIntentJws,
           cmsBytes: signed.cmsBytes,
+          ...(signed.cmsByteArray ? { cmsByteArray: signed.cmsByteArray } : {}),
+          ...(prepared.challenge ? { challenge: prepared.challenge } : {}),
+          ...(prepared.binding ? { binding: prepared.binding } : {}),
+          ...(signed.signedAtEpochSeconds !== undefined
+            ? { signedAtEpochSeconds: signed.signedAtEpochSeconds }
+            : {}),
+          ...(signed.signingApproval ? { signingApproval: signed.signingApproval } : {}),
           attemptKey,
           clientVersion: scope.value.clientVersion,
         },

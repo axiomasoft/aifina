@@ -355,11 +355,51 @@ describe('B57b confirmed batch posting outcome and recovery in Vue', () => {
     ctrlRollback.dispose();
   });
 
-  it('B57B-01 + revocation: httpBatchPostingTransport calls live routes and scrub/switchScope clear pendingAttempt', async () => {
-    const calls: string[] = [];
+  it('B57B-01/B57B-HTTP-01 + revocation: httpBatchPostingTransport parses snake_case BatchRowOutcome, calls posting-queues routes, and scrub/switchScope clear pendingAttempt', async () => {
+    const calls: { method: string; url: string; body: unknown }[] = [];
     const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const url = String(input);
-      calls.push(`${String(init?.method ?? 'GET')} ${url}`);
+      const method = String(init?.method ?? 'GET');
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ method, url, body });
+
+      if (url.includes('/api/v1/bank/statements/posting-queues')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              recordKind: 'STATEMENT_POSTING_QUEUE',
+              version: 1,
+              orgId: 'org_a',
+              intentKey: 'q-http-1',
+              intentDigest: 'qdig-1',
+              policyEpoch: 7,
+              lastConfirmedVersion: 3,
+              linkedCount: 1,
+              openCount: 0,
+              journalGroupsCreated: 0,
+              openExclusions: [
+                { txId: 'tx_ex_1', reason: 'MISSING_COUNTERPARTY', amountMinor: '5000', currency: 'RUB' },
+              ],
+              items: [
+                {
+                  itemLinkKey: 'lnk_1',
+                  txId: 'tx_1',
+                  draftId: 'doc_1',
+                  documentRevision: 1,
+                  draftAccountCode: '60.01',
+                  status: 'linked',
+                  reason: null,
+                  amountMinor: '125000',
+                  currency: 'RUB',
+                  isCredit: false,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
       return new Response(
         JSON.stringify({
           data: {
@@ -367,6 +407,7 @@ describe('B57b confirmed batch posting outcome and recovery in Vue', () => {
             intentKey: 'batch-http-1',
             queueIntentKey: 'q-http-1',
             confirmedDigest: 'dig-http-1',
+            policyEpoch: 7,
             lastConfirmedVersion: 2,
             paymentOrdersCreated: 0,
             postingEnabled: true,
@@ -381,7 +422,46 @@ describe('B57b confirmed batch posting outcome and recovery in Vue', () => {
                 amountMinor: '125000',
                 currency: 'RUB',
                 isCredit: false,
-                outcome: { status: 'POSTED', postingGroupId: 'grp_1', journalEntryId: 'jrn_1' },
+                outcome: {
+                  kind: 'posted',
+                  posting_group_id: 'grp_snake_1',
+                  journal_entry_id: 'jrn_snake_1',
+                  sealed_entry_count: 2,
+                  posted_revision: 3,
+                },
+              },
+              {
+                txId: 'tx_2',
+                draftId: 'doc_2',
+                expectedRevision: 2,
+                accountCode: '60.02',
+                attemptKey: 'att_2',
+                postingDate: '2026-12-01',
+                amountMinor: '1000',
+                currency: 'RUB',
+                isCredit: false,
+                outcome: {
+                  kind: 'version_drift',
+                  expected_revision: 2,
+                  actual_revision: 5,
+                },
+              },
+              {
+                txId: 'tx_3',
+                draftId: 'doc_3',
+                expectedRevision: 1,
+                accountCode: '60.03',
+                attemptKey: 'att_3',
+                postingDate: '2026-11-30',
+                amountMinor: '2000',
+                currency: 'RUB',
+                isCredit: false,
+                outcome: {
+                  kind: 'period_closed',
+                  period: '2026-11',
+                  code: 'aifina.ledger.period_locked',
+                  detail: 'closed period',
+                },
               },
             ],
           },
@@ -390,10 +470,58 @@ describe('B57b confirmed batch posting outcome and recovery in Vue', () => {
       );
     });
 
-    const http = httpBatchPostingTransport({ fetchImpl: fetchMock });
+    const http = httpBatchPostingTransport({ fetchImpl: fetchMock, clockMs: () => 1_700_000_000_000 });
     const statusSnap = await http.readBatchStatus({ orgId: 'org_a', intentKey: 'batch-http-1' });
-    expect(statusSnap.rows[0]?.outcome.kind).toBe('posted');
+    expect(statusSnap.rows[0]?.outcome).toEqual({
+      kind: 'posted',
+      postingGroupId: 'grp_snake_1',
+      journalEntryId: 'jrn_snake_1',
+      sealedEntryCount: 2,
+      postedRevision: 3,
+    });
+    expect(statusSnap.rows[1]?.outcome).toEqual({
+      kind: 'version_drift',
+      expectedRevision: 2,
+      actualRevision: 5,
+    });
+    expect(statusSnap.rows[2]?.outcome).toEqual({
+      kind: 'period_closed',
+      period: '2026-11',
+      code: 'aifina.ledger.period_locked',
+      detail: 'closed period',
+    });
     expect(statusSnap.paymentCommandsIssued).toBe(0);
+
+    // Queue handoff with acceptIntentKeys calls POST /posting-queues matching deny_unknown_fields schema.
+    const queuePost = await http.enqueueDrafts({
+      orgId: 'org_a',
+      queueIntentKey: 'q-http-1',
+      expectedDigest: 'qdig-1',
+      acceptedTxIds: ['tx_1'],
+      acceptIntentKeys: ['acc_1'],
+      queueEnabled: true,
+    });
+    expect(queuePost.queueDraftCount).toBe(1);
+    expect(queuePost.exceptionItems).toHaveLength(1);
+    expect(queuePost.rows[0]?.outcome.kind).toBe('open');
+    expect(calls[1]?.body).toEqual({
+      acceptIntentKeys: ['acc_1'],
+      intentKey: 'q-http-1',
+      queueEnabled: true,
+      queuedAtMs: 1_700_000_000_000,
+      selectedTxIds: ['tx_1'],
+    });
+
+    // Queue status read without acceptIntentKeys calls GET /posting-queues/{key} (never /posting-batches/{key}).
+    const queueGet = await http.enqueueDrafts({
+      orgId: 'org_a',
+      queueIntentKey: 'q-http-1',
+      expectedDigest: 'qdig-1',
+      acceptedTxIds: [],
+    });
+    expect(queueGet.rows[0]?.draftId).toBe('doc_1');
+    expect(queueGet.rows[0]?.outcome.kind).toBe('open');
+
     await http.postConfirmedBatch({
       orgId: 'org_a',
       intentKey: 'batch-http-1',
@@ -411,8 +539,10 @@ describe('B57b confirmed batch posting outcome and recovery in Vue', () => {
       ],
       postingEnabled: true,
     });
-    expect(calls).toEqual([
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       'GET /api/v1/bank/statements/posting-batches/batch-http-1',
+      'POST /api/v1/bank/statements/posting-queues',
+      'GET /api/v1/bank/statements/posting-queues/q-http-1',
       'POST /api/v1/bank/statements/posting-batches',
     ]);
 
