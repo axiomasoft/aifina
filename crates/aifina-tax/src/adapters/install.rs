@@ -61,6 +61,43 @@ pub async fn subscribed(
         .await?
         .is_entitled())
 }
+/// Verified preview basis checked before mutating pack installations or rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstallBasisExpectation {
+    /// Expected active digest of the target package prior to install (`None` = unconstrained).
+    pub expected_active_sha256: Option<String>,
+    /// Expected active parent digest for `regional_overlay` (`None` = unconstrained).
+    pub expected_parent_sha256: Option<String>,
+}
+
+/// Import one external target after checking an optional preview basis expectation.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preserves install entry point with explicit basis expectation"
+)]
+pub async fn install_with_basis(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    archive: Archive,
+    metadata: &BundleMetadata,
+    target: &str,
+    basis: InstallBasisExpectation,
+    now: i64,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<InstallReceipt, ProblemDetails> {
+    install_import_inner(
+        db,
+        ctx,
+        archive,
+        (metadata, target),
+        None,
+        basis,
+        now,
+        validate,
+    )
+    .await
+}
+
 /// Import one external target on the command's current writer transaction.
 pub async fn install(
     db: &mut impl TaxStorePort,
@@ -80,6 +117,33 @@ pub(super) async fn install_import(
     archive: Archive,
     (metadata, name): (&BundleMetadata, &str),
     evidence: Option<(&InstallRequest, &SignedEvidence)>,
+    now: i64,
+    validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
+) -> Result<InstallReceipt, ProblemDetails> {
+    install_import_inner(
+        db,
+        ctx,
+        archive,
+        (metadata, name),
+        evidence,
+        InstallBasisExpectation::default(),
+        now,
+        validate,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares one serialized install path with optional basis expectation"
+)]
+async fn install_import_inner(
+    db: &mut impl TaxStorePort,
+    ctx: &TenantCtx,
+    archive: Archive,
+    (metadata, name): (&BundleMetadata, &str),
+    evidence: Option<(&InstallRequest, &SignedEvidence)>,
+    basis: InstallBasisExpectation,
     now: i64,
     validate: impl Fn(&str, &str, &[u8]) -> Result<(), ProblemDetails>,
 ) -> Result<InstallReceipt, ProblemDetails> {
@@ -108,6 +172,16 @@ pub(super) async fn install_import(
             .and_then(|r| r.get("content_sha256"))
             .map(String::as_str),
     );
+    if let Some(expected) = basis.expected_active_sha256.as_deref()
+        && previous.map(|(_, d)| d) != Some(expected)
+        && previous.map(|(_, d)| d) != Some(hash.as_str())
+    {
+        return Err(ProblemDetails::from_code(
+            "aifina.tax.install_basis_changed",
+            "active package digest changed since impact preview",
+        )
+        .with_status(409));
+    }
     let install = requires_install(
         previous,
         &manifest.version,
@@ -197,6 +271,15 @@ pub(super) async fn install_import(
             })?;
             let base: crate::domain::pack::Manifest =
                 serde_json::from_str(field(&parent, "manifest_jcs")?).map_err(missing)?;
+            if let Some(expected_parent) = basis.expected_parent_sha256.as_deref()
+                && field(&parent, "content_sha256")? != expected_parent
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.tax.overlay_parent_changed",
+                    "active parent pack digest changed since impact preview",
+                )
+                .with_status(409));
+            }
             if base.pack_kind != "federal_base" {
                 return Err(ProblemDetails::from_code(
                     "aifina.tax.overlay_parent_invalid",

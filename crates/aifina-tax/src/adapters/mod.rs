@@ -8,6 +8,7 @@ pub mod install;
 mod intervals;
 pub mod pack_impact;
 pub mod pack_pins;
+pub mod pack_recovery;
 pub mod precheck;
 mod regcloud;
 
