@@ -16,6 +16,20 @@ impl<D: JournalTx> FinBridgeStore<D> {
         }
         Ok(())
     }
+    pub(super) async fn lock_owner_fence(&mut self, source: &service::Service) -> Result<()> {
+        let b = source.binding();
+        let key = aifina_core::jcs_sha256_hex(&(
+            "finbridge.owner_fence",
+            &self.scope.org_id,
+            b.tenant_ref,
+            b.installation,
+            b.environment,
+            b.seller,
+            b.subscriber,
+        ))
+        .map_err(invalid)?;
+        self.db.serialize(&[key]).await
+    }
     pub(super) async fn lock_binding(&mut self, source: &service::Service) -> Result<()> {
         lock_close(&mut self.db, self.scope.org_id.as_str()).await?;
         let b = source.binding();

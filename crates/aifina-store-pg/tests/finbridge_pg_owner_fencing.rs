@@ -398,18 +398,32 @@ impl PgOwnerStand {
         Ok((groups, inbox, cash_minor))
     }
 
-    async fn pin_license_clock(&self) -> TestResult {
-        let hwm = jiff::Timestamp::now().as_second() + 120;
-        let pinned = sqlx::query(
-            "SELECT axioma.lic_advance_clock_or_tamper(scope_key,$1,$1,FALSE,NULL,NULL) \
-             FROM public.lic_scope_state WHERE account_id=$2",
+    async fn rewind_license_clock(&self) -> TestResult<i64> {
+        let stale_hwm = jiff::Timestamp::now().as_second() - 60;
+        let rewound = sqlx::query(
+            "UPDATE public.lic_clock_anchor \
+             SET hwm_epoch_secs = $1 \
+             WHERE scope_key IN (SELECT scope_key FROM public.lic_scope_state WHERE account_id = $2)",
         )
-        .bind(hwm)
+        .bind(stale_hwm)
         .bind(self.primary_owner.tenant_id.as_str())
         .execute(&self.owner)
         .await?;
-        assert_eq!(pinned.rows_affected(), 1);
-        Ok(())
+        assert_eq!(rewound.rows_affected(), 1);
+        Ok(stale_hwm)
+    }
+
+    async fn license_clock_hwm(&self) -> TestResult<i64> {
+        let hwm: i64 = sqlx::query_scalar(
+            "SELECT c.hwm_epoch_secs \
+             FROM public.lic_clock_anchor c \
+             JOIN public.lic_scope_state s ON s.scope_key = c.scope_key \
+             WHERE s.account_id = $1",
+        )
+        .bind(self.primary_owner.tenant_id.as_str())
+        .fetch_one(&self.owner)
+        .await?;
+        Ok(hwm)
     }
 }
 
@@ -738,9 +752,10 @@ async fn j27_pg_stale_owner_restart_blocks_cached_ack_and_new_writes() -> TestRe
 ///    `aifina.finbridge.owner_frozen` and leaves 0 partial writes.
 #[tokio::test]
 async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResult {
-    // --- Order A: Writer acquires advisory xact lock first, FREEZE waits and includes commit ---
+    // --- Order A: Writer acquires owner_fence_lock first, FREEZE waits and includes commit ---
+    // Run WITHOUT pin_license_clock() and with rewound clock_hwm_epoch so both transactions
+    // actively invoke axioma.lic_advance_clock_or_tamper, proving 0 AB-BA deadlock.
     let stand_a = PgOwnerStand::fresh("owner_race_a").await?;
-    stand_a.pin_license_clock().await?;
     let signer = SigningKey::from_bytes(&[31; 32]);
     let svc_ctx_a = service_ctx(&stand_a.primary_owner);
     let writer_a =
@@ -751,6 +766,7 @@ async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResu
     writer_a
         .prepare(&stand_a.primary_bus, &stand_a.query, &svc_ctx_a)
         .await?;
+    let stale_hwm_a = stand_a.rewind_license_clock().await?;
     let freezer_a =
         bind_service_with_admission(&svc_ctx_a, &signer, Admission::with_owner("old", 7))?;
 
@@ -791,6 +807,10 @@ async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResu
     write_res?;
     let frozen_a = freeze_res?;
     assert_eq!(frozen_a.state, OwnerState::Frozen);
+    assert!(
+        stand_a.license_clock_hwm().await? > stale_hwm_a,
+        "Order A must advance lic_clock_anchor live without deadlock"
+    );
 
     let state_a = freezer_a.owner_state(&stand_a.query, &svc_ctx_a).await?;
     assert_eq!(state_a["processed"], "41");
@@ -804,9 +824,8 @@ async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResu
     assert_eq!(frozen_ev["pending"], "41");
     assert_eq!(stand_a.primary_finbridge_counts().await?, (1, 1, 100_000));
 
-    // --- Order B: FREEZE acquires advisory xact lock first, writer waits and gets 403 FROZEN ---
+    // --- Order B: FREEZE acquires owner_fence_lock first, writer waits and gets 403 FROZEN ---
     let stand_b = PgOwnerStand::fresh("owner_race_b").await?;
-    stand_b.pin_license_clock().await?;
     let svc_ctx_b = service_ctx(&stand_b.primary_owner);
     let writer_b =
         bind_service_with_admission(&svc_ctx_b, &signer, Admission::with_owner("old", 7))?;
@@ -825,6 +844,7 @@ async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResu
     writer_b
         .confirm(&stand_b.primary_bus, &svc_ctx_b, 41, ack41_body, ack41_sig)
         .await?;
+    let stale_hwm_b = stand_b.rewind_license_clock().await?;
 
     // Separate Service handle for handover so it does not revoke writer_b's in-memory gate;
     // writer_b must be stopped strictly by the PostgreSQL transaction-scoped advisory lock + lease.
@@ -866,6 +886,10 @@ async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResu
     .await?;
     let frozen_b = freeze_b_res?;
     assert_eq!(frozen_b.state, OwnerState::Frozen);
+    assert!(
+        stand_b.license_clock_hwm().await? > stale_hwm_b,
+        "Order B must advance lic_clock_anchor live without deadlock"
+    );
     let write_err = write_b_res.expect_err("writer blocked behind FREEZE must fail with 403");
     assert_eq!(write_err.status, 403);
     assert_eq!(write_err.code, "aifina.finbridge.owner_frozen");
@@ -888,7 +912,6 @@ async fn two_connection_handover_serializes_in_both_orders_on_pg19() -> TestResu
 #[tokio::test]
 async fn j29_pg_crash_before_and_after_commit_and_restored_copy_stays_closed() -> TestResult {
     let stand = PgOwnerStand::fresh("owner_j29").await?;
-    stand.pin_license_clock().await?;
     let signer = SigningKey::from_bytes(&[31; 32]);
     let svc_ctx = service_ctx(&stand.primary_owner);
     let fact41 = payment_fact_41(&signer);
@@ -965,9 +988,6 @@ async fn j29_pg_crash_before_and_after_commit_and_restored_copy_stays_closed() -
     assert_eq!(state_frozen["confirmed"], "41");
     assert_eq!(stand.primary_finbridge_counts().await?, (1, 1, 100_000));
 
-    // Clone the frozen DB into a backup copy (simulating restored old copy with queued work).
-    let (stand, backup_runtime) = stand.clone_to_backup("owner_j29_restored").await?;
-
     // --- 2. Crash AFTER commit: activate new gen 8, commit refund 42, reopen pools ---
     let new_svc = bind_service_with_admission(&svc_ctx, &signer, Admission::with_owner("new", 8))?;
     new_svc
@@ -986,6 +1006,11 @@ async fn j29_pg_crash_before_and_after_commit_and_restored_copy_stays_closed() -
     new_svc
         .dispatch(&stand.primary_bus, &svc_ctx, INGEST, fact42.clone())
         .await?;
+
+    // Snapshot the ACTIVE DB with pending unconfirmed queue (P=42, Q=42, C=41) BEFORE confirm(42)
+    // to simulate restoring an old active copy with queued work and a disconnected registry.
+    let (stand, backup_runtime) = stand.clone_to_backup("owner_j29_restored").await?;
+
     // Simulate crash right after PG COMMIT before client records receipt -> reopen pools.
     let stand = stand.reopen().await?;
     let new_svc_restarted =
@@ -1026,7 +1051,7 @@ async fn j29_pg_crash_before_and_after_commit_and_restored_copy_stays_closed() -
         (42, 42, 42)
     );
 
-    // --- 3. Restored backup copy with queued work & disconnected registry stays closed ---
+    // --- 3. Restored ACTIVE backup copy with pending queue (P=42, Q=42, C=41) & disconnected registry ---
     let backup_router = journal_host::placement(
         &backup_runtime,
         &[&stand.primary_owner, &stand.neighbor_owner],
@@ -1040,37 +1065,89 @@ async fn j29_pg_crash_before_and_after_commit_and_restored_copy_stays_closed() -
     };
     let backup_query = PgSemanticQuery::new(backup_router);
 
-    // (a) Unverified fresh process (Admission::default(), no bind_owner) stays closed for writes.
+    // (a) Fresh restarted process (Admission::default(), unverified against registry):
+    //     `prepare` enters PG19 TenantTx (`CONFIGURE`) and MUST be rejected by `verify_tx_owner`
+    //     with 403 `aifina.finbridge.owner_unverified`.
     let unverified = bind_service_with_admission(&svc_ctx, &signer, Admission::default())?;
-    let err_unverified = unverified
+    let err_prepare = unverified
+        .prepare(&backup_bus, &backup_query, &svc_ctx)
+        .await
+        .expect_err(
+            "restored ACTIVE copy without registry verification must reject prepare in PG19 tx",
+        );
+    assert_eq!(err_prepare.status, 403);
+    assert_eq!(err_prepare.code, "aifina.finbridge.owner_unverified");
+
+    let err_unverified_ingest = unverified
         .dispatch(&backup_bus, &svc_ctx, INGEST, fact42.clone())
         .await
-        .expect_err("restored copy without verified owner must stay closed");
-    assert_eq!(err_unverified.status, 403);
+        .expect_err("restored ACTIVE copy without verified owner must reject INGEST");
+    assert_eq!(err_unverified_ingest.status, 403);
 
-    // (b) Restored stale old gen 7 copy with active in-memory gate cannot write or ACK.
+    let err_unverified_ack = unverified
+        .confirm(
+            &backup_bus,
+            &svc_ctx,
+            42,
+            ack42_body.clone(),
+            ack42_sig.clone(),
+        )
+        .await
+        .expect_err("restored ACTIVE copy without verified owner must reject CONFIRM");
+    assert_eq!(err_unverified_ack.status, 403);
+
+    // (b) Stale old gen 7 copy with active in-memory gate is rejected inside PG19 tx.
     let restored_old =
         bind_service_with_admission(&svc_ctx, &signer, Admission::historical_fixture())?;
     restored_old.admission.bind_owner("old", 7);
     let err_restored_write = restored_old
         .dispatch(&backup_bus, &svc_ctx, INGEST, fact42)
         .await
-        .expect_err("restored frozen copy must reject queued ingest");
+        .expect_err("restored ACTIVE copy must reject stale gen 7 ingest");
     assert_eq!(err_restored_write.status, 403);
-    assert_eq!(err_restored_write.code, "aifina.finbridge.owner_frozen");
+    assert_eq!(
+        err_restored_write.code,
+        "aifina.finbridge.stale_owner_generation"
+    );
 
     let err_restored_ack = restored_old
         .confirm(&backup_bus, &svc_ctx, 42, ack42_body, ack42_sig)
         .await
-        .expect_err("restored frozen copy must reject queued ACK");
+        .expect_err("restored ACTIVE copy must reject stale gen 7 ACK");
     assert_eq!(err_restored_ack.status, 403);
-    assert_eq!(err_restored_ack.code, "aifina.finbridge.owner_frozen");
+    assert_eq!(
+        err_restored_ack.code,
+        "aifina.finbridge.stale_owner_generation"
+    );
 
-    // Read-only inspection on the restored copy still works and shows P=Q=C=41, FROZEN.
+    // Read-only inspection on the restored copy still works; P=42, Q=42, C=41 and ack_receipt_jcs
+    // remained at cursor 41 (no write or ACK advanced on the restored copy).
     let restored_state = unverified.owner_state(&backup_query, &svc_ctx).await?;
-    assert_eq!(restored_state["ownerLease"]["state"], "FROZEN");
-    assert_eq!(restored_state["processed"], "41");
+    assert_eq!(restored_state["ownerLease"]["state"], "ACTIVE");
+    assert_eq!(restored_state["ownerLease"]["owner"], "new");
+    assert_eq!(restored_state["ownerLease"]["generation"], 8);
+    assert_eq!(restored_state["processed"], "42");
+    assert_eq!(restored_state["pending"], "42");
     assert_eq!(restored_state["confirmed"], "41");
+
+    let mut backup_read = begin_read_tx(
+        &backup_runtime,
+        &TenantPrologueCtx::from_verified_tenant_ctx(&stand.primary_owner, 1, false)?,
+    )
+    .await?;
+    let ack_jcs: Option<String> = sqlx::query_scalar(
+        "SELECT ack_receipt_jcs FROM finbridge_stream WHERE org_id = $1 LIMIT 1",
+    )
+    .bind(stand.primary_owner.org_id.as_str())
+    .fetch_one(backup_read.conn())
+    .await?;
+    backup_read.commit().await?;
+    let ack_jcs = ack_jcs.ok_or("expected prior cursor 41 ack_receipt_jcs on restored copy")?;
+    let ack_val: Value = serde_json::from_str(&ack_jcs)?;
+    assert_eq!(
+        ack_val["cursor"], "41",
+        "restored copy ack_receipt_jcs must remain at cursor 41: {ack_jcs}"
+    );
 
     backup_runtime.close().await;
     Ok(())

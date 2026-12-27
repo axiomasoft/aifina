@@ -360,21 +360,24 @@ impl<D: TaxStorePort> FinBridgeStore<D> {
 }
 
 impl<D: JournalTx> FinBridgeStore<D> {
-    /// Acquire the transaction-scoped subscription lock and verify that the
-    /// caller's bound owner/generation matches the active persisted lease.
+    /// Acquire the dedicated transaction-scoped owner fence lock and verify that
+    /// the caller's bound owner/generation matches the active persisted lease.
     /// Transactional `CommandBus` adapters invoke this before returning any
-    /// cached idempotency receipt or applying a FinBridge mutation, serializing
-    /// progress writes with concurrent owner handover across connections.
+    /// cached idempotency receipt or running `enforce_command_in_tx`, establishing
+    /// a strict acyclic lock order:
+    /// `owner_fence_lock < lic_clock_anchor/lic_scope_state < lock_close < lock_binding < stream`.
+    /// `OWNER_CONTROL` also acquires `owner_fence_lock` here (and skips the active
+    /// owner check) so handover and progress writes serialize without AB-BA deadlocks.
     pub async fn verify_tx_owner(&mut self, ctx: &TenantCtx, key: &str) -> Result<()> {
-        if !service::mutation(key) || key == service::OWNER_CONTROL {
+        if !service::mutation(key) {
             return Ok(());
         }
         let source = service::current(ctx, key)?;
-        self.lock_binding(&source).await?;
-        let stream = self.existing_stream(&source).await?;
-        if let Some(id) = &stream {
-            self.db.lock(self.scope.org_id.as_str(), id).await?;
+        self.lock_owner_fence(&source).await?;
+        if key == service::OWNER_CONTROL {
+            return Ok(());
         }
+        let stream = self.existing_stream(&source).await?;
         self.verify_active_owner(stream.as_deref(), &source).await
     }
 

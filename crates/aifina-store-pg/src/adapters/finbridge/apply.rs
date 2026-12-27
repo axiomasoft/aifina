@@ -92,15 +92,16 @@ impl JournalTx for Transaction<'_> {
 }
 
 /// Bind subscription write admission to the current PG19 transaction scope and
-/// serialize FinBridge mutations (including cached idempotency replay) with
-/// concurrent owner handover (`FREEZE` / `ACTIVATE`) via `pg_advisory_xact_lock`.
+/// serialize FinBridge mutations (including `OWNER_CONTROL` and cached idempotency
+/// replay) via the dedicated `owner_fence_lock` acquired before `enforce_command_in_tx`
+/// and `lock_close` (strict acyclic lock hierarchy).
 pub async fn verify_tx_owner(
     tx: &mut TenantTx<'_>,
     ctx: &TenantCtx,
     key: &str,
 ) -> Result<(), ProblemDetails> {
     use aifina_store_sqlite::adapters::finbridge::service;
-    if !service::mutation(key) || key == service::OWNER_CONTROL {
+    if !service::mutation(key) {
         return Ok(());
     }
     authorize(ctx, key)?;
