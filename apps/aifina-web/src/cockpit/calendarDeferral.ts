@@ -234,7 +234,9 @@ export function computeDeferralSeriesSummary(input: {
   for (const m of input.movements) {
     if (m.isPaidPortionR) continue;
     const amt = asSameCurrency(m.amount, cur, `movement:${m.id}`);
-    totalOutflow += amt;
+    if (amt > 0n) {
+      totalOutflow += amt;
+    }
     byDay.set(m.day, (byDay.get(m.day) ?? 0n) + amt);
   }
 

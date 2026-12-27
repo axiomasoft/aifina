@@ -4,7 +4,12 @@ import { createApp, nextTick } from 'vue';
 import { afterEach, describe, expect, it } from 'vitest';
 import AfPersonaShell from '../shell/AfPersonaShell.vue';
 import type { Destination, Navigation, Page, PersonaTransport } from '../shell/personaTransport';
-import { createHttpDeferralTransport, DEFERRAL_DECIDE_PATH, DEFERRALS_PATH } from './calendarDeferralHttp';
+import {
+  createHttpDeferralTransport,
+  DEFERRAL_DECIDE_PATH,
+  DEFERRALS_PATH,
+  parseForecastSeries,
+} from './calendarDeferralHttp';
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
 import fixture from '../generated/schemas/dual_persona.json';
 
@@ -169,17 +174,37 @@ function startLoopbackDeferralServer() {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/v1/treasury/forecast') {
+      const moved = rentDay !== '2026-12-28';
       sendJson(200, {
         data: {
-          snapshotId: 'snap_z125_v2',
+          id: moved ? 'snap_z125_v2' : 'snap_z125_v1',
+          orgId: orgHeader,
+          permissionsVersion: 'p7',
+          policyEpoch: 7,
+          freshness: '2026-12-20T23:59:59Z',
+          asOfDay: '2026-12-20',
+          horizonDays: 30,
           currency: 'RUB',
-          openingCash: rub('28000000'),
-          paidRPreserved: rub('7000000'),
-          linkConfirmed: true,
-          movements: [
-            { id: 'pay_rent', label: 'Аренда', day: rentDay, amount: rub('11000000') },
-            { id: 'pay_supply', label: 'Поставка', day: '2026-12-28', amount: rub('36000000') },
+          freeCashB0: rub('28000000'),
+          ensUpcomingReserve: rub('0'),
+          minBalance: { p10: rub('-19000000'), p50: rub('-19000000'), p90: rub('-19000000') },
+          firstGapDays: ['2026-12-28', '2026-12-28', '2026-12-28'],
+          minimumDay: moved ? '2026-12-30' : '2026-12-28',
+          dailySeries: moved
+            ? [
+                { day: '2026-12-28', p10: rub('-8000000'), p50: rub('-8000000'), p90: rub('-8000000') },
+                { day: '2026-12-30', p10: rub('-19000000'), p50: rub('-19000000'), p90: rub('-19000000') },
+              ]
+            : [
+                { day: '2026-12-28', p10: rub('-19000000'), p50: rub('-19000000'), p90: rub('-19000000') },
+              ],
+          narrativeSummaryRu: moved ? 'Первый разрыв 28 декабря, минимум 30 декабря' : 'Кассовый разрыв 28 декабря',
+          drilldownTrace: [
+            { day: '2026-12-20', sourceId: 'acc_01J00000000000000000000001', reason: 'operating_cash', contribution: { p10: rub('28000000'), p50: rub('28000000'), p90: rub('28000000') } },
+            { day: rentDay, sourceId: 'pay_rent', reason: 'payment_request', contribution: { p10: rub('-11000000'), p50: rub('-11000000'), p90: rub('-11000000') } },
+            { day: '2026-12-28', sourceId: 'pay_supply', reason: 'payment_request', contribution: { p10: rub('-36000000'), p50: rub('-36000000'), p90: rub('-36000000') } },
           ],
+          gapCoverPlan: [],
         },
       });
       return;
@@ -315,6 +340,21 @@ describe('B50b AfPersonaShell + real HTTP loopback integration (B50B-01, B50B-02
     cleanup.push(unmount);
     await flush();
 
+    const ownerScope = {
+      orgId: ORG_A,
+      actorId: 'usr_owner_a',
+      roleId: 'owner',
+      permissions: { canViewDay: true, canRequestDeferral: true, canDecideDeferral: false, basisAccessible: true, policyEpoch: 7 },
+    };
+    const beforeSeries = await transport.loadSeries(ownerScope);
+    expect(beforeSeries.snapshotId).toBe('snap_z125_v1');
+    expect(beforeSeries.openingCash.minor).toBe('28000000');
+    expect(beforeSeries.futureOutflows.minor).toBe('47000000');
+    expect(beforeSeries.firstNegativeDay).toBe('2026-12-28');
+    expect(beforeSeries.firstNegativeClosing?.minor).toBe('-19000000');
+    expect(beforeSeries.minDay).toBe('2026-12-28');
+    expect(beforeSeries.minClosing?.minor).toBe('-19000000');
+
     // Open owner cash section and request deferral directly from AfCashDayPanel
     const cashNav = host.querySelector<HTMLButtonElement>('[data-af-section="cash"]')
       ?? Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(
@@ -416,14 +456,68 @@ describe('B50b AfPersonaShell + real HTTP loopback integration (B50B-01, B50B-02
     expect(host2.querySelector('[data-af-deferral-status]')?.textContent).toContain('Перенос согласован');
     expect(host2.querySelector('[data-af-deferral-effective-day]')?.textContent).toContain('30 декабря');
 
+    const afterSeries = await transport.loadSeries(ownerScope);
+    expect(afterSeries.snapshotId).toBe('snap_z125_v2');
+    expect(afterSeries.openingCash.minor).toBe('28000000');
+    expect(afterSeries.futureOutflows.minor).toBe('47000000');
+    expect(afterSeries.firstNegativeDay).toBe('2026-12-28');
+    expect(afterSeries.firstNegativeClosing?.minor).toBe('-8000000');
+    expect(afterSeries.minDay).toBe('2026-12-30');
+    expect(afterSeries.minClosing?.minor).toBe('-19000000');
+
     console.info(
       'B50B_SHELL_LOOPBACK_METRICS',
       JSON.stringify({
         recovery_secs_real_http: recoverySecs,
         effects_count: srv.recordsByAttempt.size,
         decide_body_keys: Object.keys(decideCall!.body).sort(),
+        before_first_gap: [beforeSeries.firstNegativeDay, beforeSeries.firstNegativeClosing?.minor],
+        after_first_gap: [afterSeries.firstNegativeDay, afterSeries.firstNegativeClosing?.minor],
+        after_min: [afterSeries.minDay, afterSeries.minClosing?.minor],
       }),
     );
+  });
+
+  it('parseForecastSeries matches live aifina-api DTO, handles inflows, and rejects legacy openingCash/movements shape', () => {
+    const parsed = parseForecastSeries(
+      {
+        id: 'snp_01JREALDTO0000000000000001',
+        currency: 'RUB',
+        freeCashB0: rub('28000000'),
+        drilldownTrace: [
+          { day: '2026-12-20', sourceId: 'acc_1', reason: 'operating_cash', contribution: { p10: rub('28000000'), p50: rub('28000000'), p90: rub('28000000') } },
+          { day: '2026-12-20', sourceId: 'acc_2', reason: 'art76_freeze', contribution: { p10: rub('0'), p50: rub('0'), p90: rub('0') } },
+          { day: '2026-12-28', sourceId: 'pay_supply', reason: 'payment_request', contribution: { p10: rub('-36000000'), p50: rub('-36000000'), p90: rub('-36000000') } },
+          { day: '2026-12-29', sourceId: 'doc_ar', reason: 'ar_collection', contribution: { p10: rub('5000000'), p50: rub('5000000'), p90: rub('5000000') } },
+          { day: '2026-12-30', sourceId: 'pay_rent', reason: 'payment_request', contribution: { p10: rub('-11000000'), p50: rub('-11000000'), p90: rub('-11000000') } },
+        ],
+      },
+      RUB,
+    );
+    expect(parsed.snapshotId).toBe('snp_01JREALDTO0000000000000001');
+    expect(parsed.openingCash.minor).toBe('28000000');
+    expect(parsed.futureOutflows.minor).toBe('47000000');
+    expect(parsed.firstNegativeDay).toBe('2026-12-28');
+    expect(parsed.firstNegativeClosing?.minor).toBe('-8000000');
+    expect(parsed.minDay).toBe('2026-12-30');
+    expect(parsed.minClosing?.minor).toBe('-14000000');
+
+    // Legacy synthetic shape MUST fail loudly instead of silently returning an empty series.
+    expect(() =>
+      parseForecastSeries(
+        {
+          snapshotId: 'legacy',
+          currency: 'RUB',
+          openingCash: rub('28000000'),
+          movements: [{ id: 'pay_rent', label: 'Аренда', day: '2026-12-28', amount: rub('11000000') }],
+        },
+        RUB,
+      ),
+    ).toThrow(/missing_freeCashB0/);
+
+    expect(() =>
+      parseForecastSeries({ id: 'bad', currency: 'RUB', freeCashB0: rub('28000000') }, RUB),
+    ).toThrow(/missing_drilldownTrace/);
   });
 
   it('lookupByAttemptKey falls back to B46b /api/v1/actions/{attemptKey}/result and rejects wrong orgId', async () => {

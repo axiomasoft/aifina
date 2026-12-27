@@ -115,35 +115,82 @@ async function readJsonResponse(res: Response, fallbackCode: string): Promise<un
   return unwrapEnvelope(parseWireJson(await res.text()));
 }
 
-function parseForecastSeries(raw: unknown, defaultCurrency: CurrencyCode): DeferralSeriesSummary {
+const OPENING_TRACE_REASONS = new Set([
+  'operating_cash',
+  'art76_freeze',
+  'outside_scope',
+  'opening_cash',
+  'free_cash_b0',
+]);
+
+/**
+ * Parse the live `GET /api/v1/treasury/forecast` DTO (`id`, `freeCashB0`, `drilldownTrace`).
+ * Signed `contribution.p50` values are converted into `computeDeferralSeriesSummary` outflows
+ * (negative `p50` -> positive outflow, positive `p50` -> negative outflow / inflow).
+ * Opening-cash trace entries already summed into `freeCashB0` are excluded to avoid double-counting.
+ */
+export function parseForecastSeries(raw: unknown, defaultCurrency: CurrencyCode): DeferralSeriesSummary {
   if (typeof raw !== 'object' || raw === null) {
     throw new TypeError('aifina.treasury.invalid_forecast_series');
   }
   const r = raw as Record<string, unknown>;
+  const rawFreeCash = r['freeCashB0'];
+  if (typeof rawFreeCash !== 'object' || rawFreeCash === null) {
+    throw new TypeError('aifina.treasury.invalid_forecast_series:missing_freeCashB0');
+  }
+  const rawTrace = r['drilldownTrace'];
+  if (!Array.isArray(rawTrace)) {
+    throw new TypeError('aifina.treasury.invalid_forecast_series:missing_drilldownTrace');
+  }
   const currency = (typeof r['currency'] === 'string' && r['currency'].trim()
     ? r['currency'].trim()
     : defaultCurrency) as CurrencyCode;
-  const snapshotId = String(r['snapshotId'] ?? r['id'] ?? 'snap_unknown');
-  const openingCash: MoneyDto = r['openingCash']
-    ? parseMoneyDto(r['openingCash'])
-    : { minor: '0' as MoneyDto['minor'], currency };
-  const paidRPreserved: MoneyDto = r['paidRPreserved']
-    ? parseMoneyDto(r['paidRPreserved'])
-    : { minor: '0' as MoneyDto['minor'], currency };
-  const rawMovements = Array.isArray(r['movements'])
-    ? r['movements']
-    : Array.isArray(r['trace'])
-      ? r['trace']
-      : [];
-  const movements: DeferralMovementItem[] = rawMovements
-    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-    .map((item, idx) => ({
-      id: String(item['id'] ?? item['obligationId'] ?? `mov_${idx}`),
-      label: String(item['label'] ?? item['title'] ?? item['id'] ?? 'Платёж'),
-      day: String(item['day'] ?? item['plannedDay'] ?? r['asOfDay'] ?? ''),
-      amount: parseMoneyDto(item['amount'] ?? item['outstanding']),
-      ...(item['isPaidPortionR'] === true ? { isPaidPortionR: true } : {}),
-    }));
+  const snapshotId =
+    typeof r['id'] === 'string' && r['id'].trim()
+      ? r['id'].trim()
+      : typeof r['snapshotId'] === 'string' && r['snapshotId'].trim()
+        ? r['snapshotId'].trim()
+        : 'snap_unknown';
+  const openingCash: MoneyDto = parseMoneyDto(rawFreeCash);
+  const paidRPreserved: MoneyDto =
+    r['paidRPreserved'] && typeof r['paidRPreserved'] === 'object'
+      ? parseMoneyDto(r['paidRPreserved'])
+      : { minor: '0' as MoneyDto['minor'], currency };
+
+  const movements: DeferralMovementItem[] = [];
+  for (let idx = 0; idx < rawTrace.length; idx++) {
+    const item = rawTrace[idx];
+    if (typeof item !== 'object' || item === null) {
+      throw new TypeError(`aifina.treasury.invalid_forecast_series:trace_entry_${idx}`);
+    }
+    const rec = item as Record<string, unknown>;
+    const reason = typeof rec['reason'] === 'string' ? rec['reason'].trim() : '';
+    if (OPENING_TRACE_REASONS.has(reason)) {
+      continue;
+    }
+    const contribution = rec['contribution'];
+    if (typeof contribution !== 'object' || contribution === null) {
+      throw new TypeError(`aifina.treasury.invalid_forecast_series:missing_contribution_${idx}`);
+    }
+    const p50 = parseMoneyDto((contribution as Record<string, unknown>)['p50']);
+    const signedMinor = BigInt(p50.minor);
+    const outflowMinor = (-signedMinor).toString() as MoneyDto['minor'];
+    const day = typeof rec['day'] === 'string' ? rec['day'].trim() : '';
+    if (!day) {
+      throw new TypeError(`aifina.treasury.invalid_forecast_series:missing_day_${idx}`);
+    }
+    const sourceId =
+      typeof rec['sourceId'] === 'string' && rec['sourceId'].trim()
+        ? rec['sourceId'].trim()
+        : `mov_${idx}`;
+    movements.push({
+      id: sourceId,
+      label: reason || sourceId || 'Платёж',
+      day,
+      amount: { minor: outflowMinor, currency: p50.currency },
+    });
+  }
+
   return computeDeferralSeriesSummary({
     snapshotId,
     currency,

@@ -221,3 +221,403 @@ pub(super) fn persona_session(f: &BankFixture, role: PersonaId) -> Result<Bearer
     )?;
     Ok(session)
 }
+
+async fn bearer_call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<&Value>,
+    idem_key: Option<&str>,
+) -> Result<(u16, Option<String>, Vec<u8>), Error> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json");
+    if let Some(key) = idem_key {
+        builder = builder.header("Idempotency-Key", key);
+    }
+    let req = builder.body(Body::from(
+        body.map(canonicalize_jcs_bytes)
+            .transpose()?
+            .unwrap_or_default(),
+    ))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status().as_u16();
+    let replayed = resp
+        .headers()
+        .get("X-Idempotency-Replayed")
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+    Ok((status, replayed, bytes))
+}
+
+fn seed_deferral_grant(
+    db: &aifina_store_sqlite::rusqlite::Connection,
+    org_id: &OrgId,
+    actor_id: &ActorId,
+    can_request: bool,
+    can_decide: bool,
+    basis_accessible: bool,
+    policy_epoch: u64,
+    now_ms: i64,
+) -> Result<(), Error> {
+    let key = format!("treasury.deferral.grant.{actor_id}");
+    let val = canonicalize_jcs_bytes(&json!({
+        "canRequest": can_request,
+        "canDecide": can_decide,
+        "basisAccessible": basis_accessible,
+        "policyEpoch": policy_epoch,
+    }))?;
+    let val_str = String::from_utf8(val)?;
+    let id = PrefixedUlid::generate("cfg")?;
+    db.execute(
+        "INSERT INTO org_setting(id,org_id,created_at,key,value,value_type,declaration_version,updated_at) \
+         VALUES(?1,?2,?3,?4,?5,'json',?6,?3) \
+         ON CONFLICT(org_id,key) DO UPDATE SET value=excluded.value,declaration_version=excluded.declaration_version,updated_at=excluded.updated_at",
+        aifina_store_sqlite::rusqlite::params![id.as_str(), org_id.as_str(), now_ms, key, val_str, policy_epoch as i64],
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn treasury_deferral_http_request_lookup_decide_and_authz() -> Result<(), Error> {
+    let f = setup_schema(true, true).await?;
+    let maker = persona_session(&f, PersonaId::BankTreasuryOperator)?;
+    let treasurer = persona_session(&f, PersonaId::Cfo)?;
+    let ungranted = persona_session(&f, PersonaId::BankTreasuryOperator)?;
+    let maker_id = maker.actor_id.clone();
+    let treasurer_id = treasurer.actor_id.clone();
+    f.state.register_bearer_session("maker", maker);
+    f.state.register_bearer_session("treasurer", treasurer);
+    f.state.register_bearer_session("ungranted", ungranted);
+
+    let dir = PrefixedUlid::generate("dir")?;
+    let art = PrefixedUlid::generate("art")?;
+    let payee = PartyId::generate();
+    let lim = PrefixedUlid::generate("lim")?;
+    let rev = PrefixedUlid::generate("brv")?;
+    let pay_rent = PaymentId::generate();
+    let pay_supply = PaymentId::generate();
+    let snap = PrefixedUlid::generate("snp")?;
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let digest = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        db.execute_batch(&aifina_schema_gen::budget_version_tables::upgrade_sql(
+            false,
+        )?)?;
+        let org = f.org.as_str();
+        db.execute(
+            "INSERT INTO ref_direction(org_id,id,created_at,name,name_sort_key,is_active,hierarchy_path) VALUES(?1,?2,1,'Rent','rent',TRUE,'/')",
+            [org, dir.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO ref_article(org_id,id,created_at,name,name_sort_key,is_active,parent_path,is_sensitive,article_kind,nu_deductible_mode) VALUES(?1,?2,1,'Rent','rent',TRUE,'/',FALSE,'CF_OP','DEDUCTIBLE_100')",
+            [org, art.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO party_party(org_id,id,created_at,kind,name,name_sort_key,ext,is_active,is_folder,hierarchy_path) VALUES(?1,?2,1,'COMPANY','Landlord','landlord','{}',TRUE,FALSE,'/')",
+            [org, payee.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO bnk_daily_balance(id,org_id,account_id,balance_date,currency_code,opening_minor,inflow_minor,outflow_minor,closing_minor,gl_closing_minor,movement_variance_minor,variance_minor,status) \
+             VALUES('bdb_01JDEFER000000000000000001',?1,?2,'2026-12-28','RUB',28000000,0,0,28000000,28000000,0,0,'RECONCILED')",
+            [org, f.account.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO trs_bdds_limit(id,org_id,currency_code,limit_minor,reserved_minor,consumed_minor,policy) VALUES(?1,?2,'RUB',60000000,47000000,7000000,'BLOCKING_ESCALATE')",
+            [lim.as_str(), org],
+        )?;
+        db.execute(
+            "INSERT INTO trs_budget_scope(id,org_id,direction_id,article_id,period_month) VALUES(?1,?2,?3,?4,'2026-12')",
+            [lim.as_str(), org, dir.as_str(), art.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO trs_budget_revision(id,org_id,limit_id,revision_no,schema_version,period_month,period_start_day,period_end_day,currency_code,plan_limit_minor,execution_limit_minor,policy,execution_policy,author_principal_id,basis_ref,policy_epoch,attempt_key,intent_digest,published_at_ms) \
+             VALUES(?1,?2,?3,1,1,'2026-12','2026-12-01','2026-12-31','RUB',60000000,60000000,'BLOCKING_ESCALATE','BLOCKING_ESCALATE',?4,'dec_plan_v1',7,'pub-dec-2026-v1',?5,?6)",
+            aifina_store_sqlite::rusqlite::params![rev.as_str(), org, lim.as_str(), treasurer_id.as_str(), digest, now_ms],
+        )?;
+        db.execute(
+            "INSERT INTO trs_budget_counter(id,org_id,currency_code,schema_version,active_revision_id,active_revision_no,request_reserved_minor,execution_reserved_minor,executed_minor,split_status,updated_at_ms) \
+             VALUES(?1,?2,'RUB',1,?3,1,47000000,47000000,7000000,'VERIFIED',?4)",
+            aifina_store_sqlite::rusqlite::params![lim.as_str(), org, rev.as_str(), now_ms],
+        )?;
+        // Z125 baseline: rent 18M (7M paid, 11M remaining) + supply 36M on 2026-12-28.
+        db.execute(
+            "INSERT INTO trs_payment_request(id,org_id,limit_id,payer_account_id,payee_id,initiator_principal_id,payee_account,currency_code,planned_day,statutory_priority_21,priority_bucket,amount_minor,settled_rows_jcs,paid_minor,state,bec_quarantine_hold) \
+             VALUES(?1,?2,?3,?4,?5,?6,'40702810999999999239','RUB','2026-12-28',5,1,18000000,'{}',7000000,'PARTIALLY_PAID',0)",
+            aifina_store_sqlite::rusqlite::params![pay_rent.as_str(), org, lim.as_str(), f.account.as_str(), payee.as_str(), maker_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO trs_payment_request(id,org_id,limit_id,payer_account_id,payee_id,initiator_principal_id,payee_account,currency_code,planned_day,statutory_priority_21,priority_bucket,amount_minor,settled_rows_jcs,paid_minor,state,bec_quarantine_hold) \
+             VALUES(?1,?2,?3,?4,?5,?6,'40702810999999999240','RUB','2026-12-28',5,2,36000000,'{}',0,'APPROVED_IN_CALENDAR',0)",
+            aifina_store_sqlite::rusqlite::params![pay_supply.as_str(), org, lim.as_str(), f.account.as_str(), payee.as_str(), maker_id.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO trs_cash_forecast_snap(id,org_id,as_of_day,horizon_days,currency_code,free_cash_b0_minor,ens_upcoming_reserve_minor,min_balance_p10_minor,min_balance_p50_minor,min_balance_p90_minor,first_gap_p10_day,first_gap_p50_day,first_gap_p90_day,daily_series_jcs,narrative_summary_ru,drilldown_trace_jcs,gap_cover_plan_jcs) \
+             VALUES(?1,?2,'2026-12-20',30,'RUB',28000000,0,-19000000,-19000000,-19000000,'2026-12-28','2026-12-28','2026-12-28','[]','Z125','[]','[]')",
+            [snap.as_str(), org],
+        )?;
+        seed_deferral_grant(db, &f.org, &maker_id, true, false, true, 7, now_ms)?;
+        seed_deferral_grant(db, &f.org, &treasurer_id, false, true, true, 7, now_ms)?;
+        tx.commit()?;
+    }
+
+    let attempt_key = "def_http_z139_rent_01";
+    let req_body = json!({
+        "attemptKey": attempt_key,
+        "obligationId": pay_rent,
+        "sourceDay": "2026-12-28",
+        "requestedDay": "2026-12-30",
+        "reason": "Согласовано с арендодателем",
+        "snapshotId": snap,
+        "requestedRemainder": {"minor": "11000000", "currency": "RUB"}
+    });
+
+    // 1. Negative: actor without deferral grant -> 403 and planned_day untouched.
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals",
+        "ungranted",
+        Some(&req_body),
+        Some("defer-ungranted-01"),
+    )
+    .await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&raw));
+
+    // 2. Register deferral request via POST /api/v1/treasury/deferrals -> 201 PENDING_TREASURER.
+    let (status, replayed, raw1) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals",
+        "maker",
+        Some(&req_body),
+        Some(attempt_key),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw1));
+    assert_eq!(replayed.as_deref(), Some("false"));
+    let created: Value = serde_json::from_slice(&raw1)?;
+    let d = &created["data"];
+    assert_eq!(d["attemptKey"], attempt_key);
+    assert_eq!(d["orgId"], f.org.as_str());
+    assert_eq!(d["obligationId"], pay_rent.as_str());
+    assert_eq!(d["originalDay"], "2026-12-28");
+    assert_eq!(d["requestedDay"], "2026-12-30");
+    assert_eq!(d["effectiveDay"], "2026-12-28");
+    assert_eq!(d["status"], "PENDING_TREASURER");
+    assert_eq!(d["linkConfirmed"], true);
+    assert_eq!(
+        d["currentRemainder"],
+        json!({"minor":"11000000","currency":"RUB"})
+    );
+    assert_eq!(d["latestSnapshotId"], snap.as_str());
+    assert!(
+        d["deferralId"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("dfr_"))
+    );
+
+    // 3. Idempotent replay with same Idempotency-Key -> byte-for-byte identical response.
+    let (status, replayed, raw2) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals",
+        "maker",
+        Some(&req_body),
+        Some(attempt_key),
+    )
+    .await?;
+    assert_eq!(status, 201, "{}", String::from_utf8_lossy(&raw2));
+    assert_eq!(replayed.as_deref(), Some("true"));
+    assert_eq!(raw1, raw2);
+
+    // 4. Payload mismatch for existing attemptKey under a new Idempotency-Key -> 409.
+    let mut bad_body = req_body.clone();
+    bad_body["requestedDay"] = json!("2026-12-31");
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals",
+        "maker",
+        Some(&bad_body),
+        Some("defer-conflict-01"),
+    )
+    .await?;
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&raw));
+
+    // 5. GET /api/v1/treasury/deferrals/{attemptKey}: found & missing (data: null).
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/deferrals/{attempt_key}"),
+        "maker",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let found: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(found["data"]["status"], "PENDING_TREASURER");
+    assert_eq!(found["data"]["effectiveDay"], "2026-12-28");
+    assert_eq!(
+        found["data"]["currentRemainder"],
+        json!({"minor":"11000000","currency":"RUB"})
+    );
+
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "GET",
+        "/api/v1/treasury/deferrals/nonexistent_attempt_key",
+        "maker",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(serde_json::from_slice::<Value>(&raw)?["data"], Value::Null);
+
+    // 6. Negative: maker cannot decide (403).
+    let decide_body = json!({
+        "attemptKey": attempt_key,
+        "approve": true,
+        "decisionReason": "Одобрено по проверке БД"
+    });
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals/decide",
+        "maker",
+        Some(&decide_body),
+        Some("decide-forbidden-01"),
+    )
+    .await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&raw));
+
+    // 7. Treasurer approves via POST /api/v1/treasury/deferrals/decide with NO client guard flags.
+    let (status, replayed, raw_dec1) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals/decide",
+        "treasurer",
+        Some(&decide_body),
+        Some("decide-approve-01"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw_dec1));
+    assert_eq!(replayed.as_deref(), Some("false"));
+    let dec: Value = serde_json::from_slice(&raw_dec1)?;
+    let dd = &dec["data"];
+    assert_eq!(dd["status"], "APPROVED");
+    assert_eq!(dd["effectiveDay"], "2026-12-30");
+    assert_eq!(dd["decidedBy"], treasurer_id.as_str());
+    assert_eq!(
+        dd["paidRPreserved"],
+        json!({"minor":"7000000","currency":"RUB"})
+    );
+    assert_eq!(dd["calendar"]["firstNegativeDay"], "2026-12-28");
+    assert_eq!(
+        dd["calendar"]["firstNegativeClosing"],
+        json!({"minor":"-8000000","currency":"RUB"})
+    );
+    assert_eq!(dd["calendar"]["minDay"], "2026-12-30");
+    assert_eq!(
+        dd["calendar"]["minClosing"],
+        json!({"minor":"-19000000","currency":"RUB"})
+    );
+
+    // 8. Replay decide -> byte-for-byte identical response.
+    let (status, replayed, raw_dec2) = bearer_call(
+        &f.app,
+        "POST",
+        "/api/v1/treasury/deferrals/decide",
+        "treasurer",
+        Some(&decide_body),
+        Some("decide-approve-01"),
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw_dec2));
+    assert_eq!(replayed.as_deref(), Some("true"));
+    assert_eq!(raw_dec1, raw_dec2);
+
+    // 9. Lookup after approve reflects APPROVED + dateHistory length 2 + DB invariants.
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/deferrals/{attempt_key}"),
+        "treasurer",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&raw));
+    let after: Value = serde_json::from_slice(&raw)?;
+    assert_eq!(after["data"]["status"], "APPROVED");
+    assert_eq!(after["data"]["effectiveDay"], "2026-12-30");
+    assert_eq!(
+        after["data"]["dateHistory"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    {
+        let tx = f.host.begin_immediate_write().await?;
+        let db = tx.conn()?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM trs_payment_request WHERE org_id=?1",
+                [f.org.as_str()],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT planned_day || ':' || paid_minor FROM trs_payment_request WHERE org_id=?1 AND id=?2",
+                [f.org.as_str(), pay_rent.as_str()],
+                |r| r.get::<_, String>(0)
+            )?,
+            "2026-12-30:7000000"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM org_setting WHERE org_id=?1 AND key=?2",
+                [
+                    f.org.as_str(),
+                    format!("treasury.deferral.attempt.{attempt_key}").as_str()
+                ],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM sys_audit_record WHERE org_id=?1 AND object_id=?2 AND action IN ('treasury.calendar.deferral.request','treasury.calendar.deferral.decide')",
+                [f.org.as_str(), pay_rent.as_str()],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        // Revoke maker basis access to verify lookup fails closed with 403.
+        seed_deferral_grant(db, &f.org, &maker_id, false, false, false, 8, now_ms + 1)?;
+        tx.commit()?;
+    }
+
+    let (status, _, raw) = bearer_call(
+        &f.app,
+        "GET",
+        &format!("/api/v1/treasury/deferrals/{attempt_key}"),
+        "maker",
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&raw));
+
+    Ok(())
+}
