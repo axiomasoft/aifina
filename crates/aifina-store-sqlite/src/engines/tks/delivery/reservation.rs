@@ -36,7 +36,10 @@ pub(super) async fn dispatch(
                 };
                 let (ops, outbound) = request
                     .filter(|(_, request)| {
-                        request.body_bytes.as_deref() == Some(payload.as_bytes())
+                        request.org_id == ctx.org_id
+                            && request.headers.get("Idempotency-Key").map(String::as_str)
+                                == Some(id.as_str())
+                            && request.body_bytes.as_deref() == Some(payload.as_bytes())
                     })
                     .ok_or_else(|| invalid("claim differs from verified signed effect"))?;
                 // A writer may have been replaced while the committed claimant was paused.

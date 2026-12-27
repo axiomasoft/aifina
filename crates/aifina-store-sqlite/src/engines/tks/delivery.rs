@@ -1,7 +1,11 @@
 //! Claim the signed effect under the writer fence, then perform network I/O after commit.
+#[cfg(test)]
+#[path = "tests/delivery_reconciliation.rs"]
+mod delivery_reconciliation;
 mod reservation;
 use super::{invalid, submission_orchestrator::TOPIC};
-use aifina_core::{OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
+use aifina_authz::{PersonaId, ability_catalog::lookup_ability};
+use aifina_core::{ActorKind, OrgId, ProblemDetails, TaxId, TenantCtx, canonicalize_jcs_string};
 use aifina_ports::{
     CustodyHoldMode, EgressHttpMethod, EgressPort, EgressRequest, EgressResponse, FileCustodyPort,
     TksPdoReceipt,
@@ -119,6 +123,36 @@ pub trait DeliveryStore {
         now: i64,
     ) -> impl Future<Output = Result<Claim, ProblemDetails>> + Send;
 }
+fn resolve_persona(ctx: &TenantCtx) -> Option<PersonaId> {
+    if ctx.active_role_id == "standalone_owner" {
+        Some(PersonaId::ChiefAccountant)
+    } else {
+        PersonaId::parse(&ctx.active_role_id)
+    }
+}
+
+fn require_ability(ctx: &TenantCtx, ability: &str) -> Result<(), ProblemDetails> {
+    let allowed = resolve_persona(ctx).is_some_and(|persona| {
+        let mask = persona.spec().ability_mask;
+        lookup_ability(ability).is_some_and(|spec| mask.contains_bit(spec.bit_index))
+    });
+    if !allowed {
+        return Err(super::authority::denied());
+    }
+    Ok(())
+}
+
+fn require_send_admission(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+    if ctx.actor_kind != ActorKind::Human {
+        return Err(super::approval::forbidden());
+    }
+    require_ability(ctx, super::approval::ABILITY)
+}
+
+fn require_reconcile_admission(ctx: &TenantCtx) -> Result<(), ProblemDetails> {
+    require_ability(ctx, "tax.register.read")
+}
+
 /// Shared SQL state machine. A crash in SENT requires reconciling the original delivery key.
 pub async fn transition(
     db: &mut impl TaxStorePort,
@@ -127,6 +161,7 @@ pub async fn transition(
     change: Transition,
     now: i64,
 ) -> Result<Claim, ProblemDetails> {
+    require_reconcile_admission(ctx)?;
     verify_org(db, ctx).await?;
     let org = ctx.org_id.as_str();
     db.lock(org, id.as_str()).await?;
@@ -167,6 +202,7 @@ pub async fn transition(
             Ok(Claim::Complete)
         }
         ("SENT", Transition::Refused(proof)) => {
+            require_send_admission(ctx)?;
             let raw = get("payload_jcs")?;
             if proof.org != ctx.org_id
                 || proof.id != *id
@@ -188,6 +224,7 @@ pub async fn transition(
         ("SENT", Transition::Inspect) => Ok(Claim::Lookup),
         ("SENT", Transition::Claim(_)) => Ok(Claim::Lookup),
         ("QUEUED", Transition::Claim(provider)) => {
+            require_send_admission(ctx)?;
             if db.execute("UPDATE ru_tks_docflow SET state='SENT',operator_name=$3,updated_at_ms=$4 WHERE org_id=$1 AND id=$2 AND state='QUEUED'",vec![org.into(),id.as_str().into(),provider.into(),now.into()]).await?!=1{return Err(invalid("claim lost"));}
             Ok(Claim::Send(get("payload_jcs")?.to_owned()))
         }
@@ -262,6 +299,13 @@ impl EgressPort for AuthorizedRelay<'_> {
         request: &'a EgressRequest,
     ) -> aifina_ports::BoxFuture<'a, Result<EgressResponse, ProblemDetails>> {
         Box::pin(async move {
+            require_send_admission(self.ctx)?;
+            if request.org_id != self.ctx.org_id
+                || request.headers.get("Idempotency-Key").map(String::as_str)
+                    != Some(self.id.as_str())
+            {
+                return Err(invalid("claim differs from verified signed effect"));
+            }
             let at = jiff::Timestamp::now().as_millisecond();
             if request.connector_key != self.primary
                 || self.registry.as_ref().is_some_and(|r| !r.fresh_at(at))
@@ -283,7 +327,13 @@ impl EgressPort for AuthorizedRelay<'_> {
         org: &'a OrgId,
         key: &'a str,
     ) -> aifina_ports::BoxFuture<'a, Result<Option<EgressResponse>, ProblemDetails>> {
-        self.gateway.lookup_delivery_receipt(org, key)
+        Box::pin(async move {
+            require_reconcile_admission(self.ctx)?;
+            if org != &self.ctx.org_id || key != self.id.as_str() {
+                return Err(super::authority::denied());
+            }
+            self.gateway.lookup_delivery_receipt(org, key).await
+        })
     }
 }
 /// Dispatch one authorized, committed event. Unknown ACKs stay reserved across providers.
@@ -296,20 +346,22 @@ pub async fn deliver(
     custody: &dyn FileCustodyPort,
     now: i64,
 ) -> Result<(), ProblemDetails> {
-    let (verified, registry) = match store.transition(ctx, id, Transition::Inspect, now).await? {
-        Claim::Send(raw) => {
-            let check = super::authority::verify_send(ctx, id, custody, &raw, now).await?;
-            (Some(raw), check)
-        }
-        Claim::Lookup | Claim::Complete => (None, None),
-    };
+    require_reconcile_admission(ctx)?;
     let (provider, endpoint) = ops.selected();
-    let request = verified
-        .map(|payload| endpoint.request(&ctx.org_id, id.as_str(), provider, payload.into_bytes()))
-        .transpose()?;
-    let claim = store
-        .transition(ctx, id, Transition::Claim(provider), now)
-        .await?;
+    let (claim, request, registry) =
+        match store.transition(ctx, id, Transition::Inspect, now).await? {
+            Claim::Complete => return Ok(()),
+            Claim::Lookup => (Claim::Lookup, None, None),
+            Claim::Send(raw) => {
+                require_send_admission(ctx)?;
+                let check = super::authority::verify_send(ctx, id, custody, &raw, now).await?;
+                let req = endpoint.request(&ctx.org_id, id.as_str(), provider, raw.into_bytes())?;
+                let claim = store
+                    .transition(ctx, id, Transition::Claim(provider), now)
+                    .await?;
+                (claim, Some((ops, req)), check)
+            }
+        };
     let Some(response) = reservation::dispatch(
         store,
         ctx,
@@ -324,7 +376,7 @@ pub async fn deliver(
         },
         now,
         claim,
-        request.map(|r| (ops, r)),
+        request,
     )
     .await?
     else {
