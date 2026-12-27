@@ -59,7 +59,34 @@ export type StockLotMove = {
   readonly status: StockLotMoveStatus;
   readonly basisDocId?: string;
   readonly occurredOn: string;
+  /** Optional provisional issue valuation before late receipt (Z217). */
+  readonly provisionalCost?: WireMoney;
+  /** Optional actual late-receipt valuation after month close (Z217). */
+  readonly lateReceiptActualCost?: WireMoney;
+  readonly economicDate?: string;
+  readonly correctionPeriod?: string;
+  readonly snapshotVersion?: string;
+  readonly isLateReceipt?: boolean;
 };
+
+/** Exact integer cost delta `actual - provisional` in minor units (never float/number). */
+export function computeMoveCostDelta(
+  move: StockLotMove,
+): {readonly deltaMinor: string; readonly currency: string; readonly formatted: string} | null {
+  const prov = move.provisionalCost;
+  const actual = move.lateReceiptActualCost;
+  if (!prov || !actual || prov.currency !== actual.currency) return null;
+  const p = parseIntStr(prov.minor);
+  const a = parseIntStr(actual.minor);
+  if (p === null || a === null) return null;
+  const delta = a - p;
+  const sign = delta > 0n ? '+' : '';
+  return {
+    deltaMinor: delta.toString(),
+    currency: actual.currency,
+    formatted: `${sign}${delta.toString()} коп. ${actual.currency}`,
+  };
+}
 
 export type WarehouseStockListRequest = {
   readonly orgId: string;
@@ -476,6 +503,8 @@ export function parseStockLotMovesResponse(
     const basisRef = typeof m['sourceDocRef'] === 'string' && m['sourceDocRef'].trim()
       ? m['sourceDocRef'].trim()
       : (typeof m['basisDocId'] === 'string' && m['basisDocId'].trim() ? m['basisDocId'].trim() : undefined);
+    const provisionalCost = readWireMoney(m['provisionalCost'] ?? m['provisionalAmount']);
+    const lateReceiptActualCost = readWireMoney(m['lateReceiptActualCost'] ?? m['lateReceiptActualAmount']);
     moves.push({
       moveId,
       lotId: typeof m['lotId'] === 'string' && m['lotId'].trim() ? m['lotId'].trim() : lotId,
@@ -488,6 +517,12 @@ export function parseStockLotMovesResponse(
       status,
       ...(canReadBasis && basisRef ? {basisDocId: basisRef} : {}),
       occurredOn: typeof m['occurredOn'] === 'string' ? m['occurredOn'] : '',
+      ...(provisionalCost ? {provisionalCost} : {}),
+      ...(lateReceiptActualCost ? {lateReceiptActualCost} : {}),
+      ...(typeof m['economicDate'] === 'string' && m['economicDate'].trim() ? {economicDate: m['economicDate'].trim()} : {}),
+      ...(typeof m['correctionPeriod'] === 'string' && m['correctionPeriod'].trim() ? {correctionPeriod: m['correctionPeriod'].trim()} : {}),
+      ...(typeof m['snapshotVersion'] === 'string' && m['snapshotVersion'].trim() ? {snapshotVersion: m['snapshotVersion'].trim()} : {}),
+      ...(m['isLateReceipt'] === true ? {isLateReceipt: true} : {}),
     });
   }
 

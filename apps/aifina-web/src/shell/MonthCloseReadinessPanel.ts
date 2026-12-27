@@ -73,6 +73,7 @@ export const MonthCloseReadinessPanel = defineComponent({
     const rowButtons = new Map<string, HTMLButtonElement>();
     const listWrapRef = ref<HTMLElement | null>(null);
     const filterInputRef = ref<HTMLInputElement | null>(null);
+    const periodInputRef = ref<HTMLInputElement | null>(null);
 
     const setRowRef = (key: string) => (el: unknown) => {
       if (el instanceof HTMLButtonElement) rowButtons.set(key, el);
@@ -334,6 +335,7 @@ export const MonthCloseReadinessPanel = defineComponent({
         'section',
         {
           'data-af-mc-readiness': props.status,
+          'data-af-screen-id': 'aifina.chief_accountant.close',
           style: 'display:grid;gap:10px;min-width:0;max-width:100%;overflow-wrap:anywhere',
         },
         [
@@ -355,6 +357,7 @@ export const MonthCloseReadinessPanel = defineComponent({
             h('label', {style: 'display:flex;gap:6px;align-items:center'}, [
               h('span', {}, 'Период'),
               h('input', {
+                ref: periodInputRef,
                 type: 'text',
                 'data-af-mc-period': '',
                 value: props.period,
@@ -369,6 +372,7 @@ export const MonthCloseReadinessPanel = defineComponent({
               {
                 type: 'button',
                 'data-af-mc-check': '',
+                'data-af-action-id': 'precheck_close',
                 disabled: props.status === 'loading',
                 onClick: () => props.onCheckReadiness(),
               },
@@ -549,11 +553,28 @@ export const MonthCloseReadinessPanel = defineComponent({
                 renderDrilldown(),
                 visible.length === 0
                   ? h(
-                      'p',
-                      {role: 'status', 'data-af-mc-empty': ''},
-                      snap.findings.length === 0 && snap.unmappedLedgerBlockers.length === 0
-                        ? MONTH_CLOSE_EMPTY_MESSAGE
-                        : 'По текущему фильтру причин не найдено.',
+                      'div',
+                      {role: 'status', 'data-af-mc-empty': '', style: 'display:flex;flex-wrap:wrap;gap:8px;align-items:center'},
+                      [
+                        h(
+                          'span',
+                          {},
+                          snap.findings.length === 0 && snap.unmappedLedgerBlockers.length === 0
+                            ? MONTH_CLOSE_EMPTY_MESSAGE
+                            : 'По текущему фильтру причин не найдено.',
+                        ),
+                        snap.findings.length === 0 && snap.unmappedLedgerBlockers.length === 0
+                          ? h(
+                              'button',
+                              {
+                                type: 'button',
+                                'data-af-mc-empty-select-period': '',
+                                onClick: () => periodInputRef.value?.focus(),
+                              },
+                              'Выбрать период',
+                            )
+                          : null,
+                      ],
                     )
                   : h(
                       'div',

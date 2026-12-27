@@ -68,6 +68,7 @@ export const AfTaxReturnFilingPanel = defineComponent({
         <section
           class="af-tax-filing-panel"
           data-af-tax-filing-panel
+          data-af-screen-id="aifina.chief_accountant.taxes"
           data-af-tax-tab={tab}
           data-af-tax-failure={ctrl.failureKind.value}
           aria-label="Отчётность: выгрузка, подпись и квитанции"
@@ -149,8 +150,13 @@ export const AfTaxReturnFilingPanel = defineComponent({
                     placeholder="Версия, период, правило"
                   />
                 </label>
-                <button type="button" data-af-tax-refresh onClick={() => void ctrl.loadSnapshots()}>
-                  Обновить список
+                <button
+                  type="button"
+                  data-af-tax-refresh
+                  data-af-action-id="show_calculation"
+                  onClick={() => void ctrl.loadSnapshots()}
+                >
+                  Проверить расчёт
                 </button>
                 <button
                   type="button"
@@ -191,6 +197,12 @@ export const AfTaxReturnFilingPanel = defineComponent({
                     Вернуться к расчёту
                   </button>
                 </aside>
+              )}
+
+              {ctrl.filteredSnapshots.value.length === 0 && (
+                <p role="status" data-af-tax-empty>
+                  Расчёты не найдены. Выбрать режим и период.
+                </p>
               )}
 
               <ul data-af-tax-snapshot-list>

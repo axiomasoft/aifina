@@ -353,6 +353,8 @@ export const HrPayrollRunsEntryCard = defineComponent({
     period: {type: String, required: true},
     canOpenHrOrders: {type: Boolean, required: true},
     onOpenHrOrders: {type: Function as PropType<() => void>, required: true},
+    canOpenTimesheets: {type: Boolean, default: false},
+    onOpenTimesheets: {type: Function as PropType<() => void>, default: undefined},
   },
   setup(props) {
     return () =>
@@ -368,7 +370,7 @@ export const HrPayrollRunsEntryCard = defineComponent({
             h('h2', {'data-af-hr-payroll-runs-heading': 'true', tabindex: '-1'}, 'Расчёт зарплаты'),
             h('p', {'data-af-hr-payroll-runs-period': 'true'}, `Период: ${props.period || '2026-04'}`),
           ]),
-          h('p', 'Расчёты и расхождения с прошлым периодом. Для позднего приказа перейдите в «Кадровые документы».'),
+          h('p', 'Расчёты и расхождения с прошлым периодом. Для позднего приказа перейдите в «Кадровые документы», для проверки отклонений — в «Табели».'),
           props.canOpenHrOrders
             ? h(
                 'button',
@@ -384,6 +386,23 @@ export const HrPayrollRunsEntryCard = defineComponent({
                 {role: 'status', 'data-af-hr-orders-nav-disabled': 'true'},
                 'Раздел «Кадровые документы» недоступен для текущей роли.',
               ),
+          props.onOpenTimesheets
+            ? props.canOpenTimesheets
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-af-hr-open-timesheets': 'true',
+                    onClick: () => props.onOpenTimesheets?.(),
+                  },
+                  'Перейти к «Табели»',
+                )
+              : h(
+                  'p',
+                  {role: 'status', 'data-af-hr-timesheets-nav-disabled': 'true'},
+                  'Раздел «Табели» недоступен для текущей роли.',
+                )
+            : null,
         ],
       );
   },
