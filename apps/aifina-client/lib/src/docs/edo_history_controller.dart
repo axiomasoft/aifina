@@ -124,6 +124,22 @@ final class EdoHistoryController extends ChangeNotifier {
     }
   }
 
+  void clearOnRevocation() {
+    _contextEpoch++;
+    _seq++;
+    orgId = '';
+    activeRole = '';
+    busy = false;
+    _clearData();
+    pendingDelivery = null;
+    narrowShowingDetail = false;
+    errorCode = 'aifina.auth.permission_denied';
+    errorMessage = 'Доступ к истории обмена отозван.';
+    gatewayReason = '';
+    status = EdoViewStatus.forbidden;
+    notifyListeners();
+  }
+
   bool _isCurrent(int reqSeq, int reqEpoch, String reqOrg) =>
       reqSeq == _seq && reqEpoch == _contextEpoch && reqOrg == orgId;
 

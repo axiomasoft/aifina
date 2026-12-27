@@ -2588,6 +2588,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
 
   void _rejectOrgMismatch() {
     _bankImportController.clearOnRevocation();
+    _edoHistoryController.clearOnRevocation();
     _clearContext(preserveReceipt: false);
     _protectedViewLocked = true;
     contextMismatch = true;
@@ -4401,6 +4402,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final ref = _safeSupportRef(failure);
     setState(() {
       _bankImportController.clearOnRevocation();
+      _edoHistoryController.clearOnRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
       _protectedViewLocked = true;
       _resumeVerificationPending = false;
@@ -8772,9 +8774,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _bankImportController.stage == BankImportStage.accepted ||
                     _bankImportController.stage == BankImportStage.unprocessed ||
                     _bankImportController.stage == BankImportStage.queuedSync);
+            final canHandleEdoBack = _hasEdoSectionContent(section) &&
+                !_isProtectedViewClosed &&
+                _edoHistoryController.narrowShowingDetail;
             final canHandleBack = menuOpen ||
                 panel.isNotEmpty ||
                 canHandleBankBack ||
+                canHandleEdoBack ||
                 (active == 'warehouse_marketplace' &&
                     _warehouseStockController.hasMovesOpen &&
                     !_isProtectedViewClosed) ||
@@ -8819,6 +8825,16 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                         if (mounted) setState(() {});
                       },
                     );
+                  }
+                } else if (canHandleEdoBack) {
+                  final retId = _edoHistoryController.returnRowId.isNotEmpty
+                      ? _edoHistoryController.returnRowId
+                      : _edoHistoryController.selectedEnvelopeId;
+                  _edoHistoryController.backToList();
+                  if (retId.isNotEmpty) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _restoreFocusNode(_edoRowFocus(retId));
+                    });
                   }
                 } else if (active == 'warehouse_marketplace' &&
                     _warehouseStockController.hasMovesOpen &&
