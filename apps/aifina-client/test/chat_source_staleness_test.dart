@@ -243,4 +243,382 @@ void main() {
       expect(focusedTargets, <String>['studio.chief_workbench']);
     },
   );
+
+  testWidgets(
+    'revision check keeps _Proof on actual revision and transient 500, retries, and disables assistant on 503',
+    (t) async {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      int? nextCheckStatus;
+      final rpcCalls = <String>[];
+      final focusedTargets = <String>[];
+
+      final http = HttpWsTransport(
+        baseUri: Uri.parse('https://app.test'),
+        httpExecutor: ({
+          required method,
+          required uri,
+          required headers,
+          bodyJson,
+        }) async {
+          final body = jsonDecode(bodyJson ?? '{}') as PersonaJson;
+          final params = body['params'] as PersonaJson? ?? <String, Object?>{};
+          final name = (params['name'] ?? body['method']) as String;
+          rpcCalls.add(name);
+
+          if (name == 'ui__render_inline_table' && nextCheckStatus != null) {
+            final status = nextCheckStatus!;
+            nextCheckStatus = null;
+            return (
+              statusCode: status,
+              body: <String, Object?>{
+                'type': 'urn:aifina:problem:assistant:error',
+                'code': status == 503
+                    ? 'aifina.ai.unavailable'
+                    : 'aifina.server.internal',
+                'title': status == 503 ? 'Service Unavailable' : 'Internal Error',
+              },
+            );
+          }
+
+          PersonaJson ok(PersonaJson result) => <String, Object?>{
+                'jsonrpc': '2.0',
+                'id': body['id'],
+                'result': result,
+              };
+
+          if (name == 'doc__propose_commit') {
+            return (
+              statusCode: 200,
+              body: ok(<String, Object?>{
+                '_meta': <String, Object?>{
+                  'hitl': <String, Object?>{
+                    'draft': _draftAt(2, '15000000'),
+                    'source': 'ServerResolved',
+                    'afterStatus': 'POSTED',
+                    'challenge': 'challenge-rev-2',
+                  },
+                },
+              }),
+            );
+          }
+          if (name == 'app/approve') {
+            return (
+              statusCode: 200,
+              body: ok(<String, Object?>{
+                '_meta': <String, Object?>{'approval_token': 'one-use-token'},
+              }),
+            );
+          }
+          if (name == 'app__commit_approved') {
+            return (
+              statusCode: 200,
+              body: ok(<String, Object?>{
+                'structuredContent': <String, Object?>{
+                  'receiptId': 'cmd_00000000000000000000000007',
+                },
+              }),
+            );
+          }
+
+          return (
+            statusCode: 200,
+            body: ok(<String, Object?>{
+              '_meta': <String, Object?>{
+                'uiDirective': <String, Object?>{
+                  'kind': name.replaceAll('__', '.'),
+                  'version': '1',
+                  'applyIfBackground': false,
+                  'expectedScreenEpoch': 0,
+                  'expectedOrgId': _org,
+                  'expectedPersonaEpoch': 1,
+                  'payload': <String, Object?>{
+                    ..._draftAt(2, '15000000'),
+                    'narrative': 'Итого {{metric_ref:total}}',
+                  },
+                },
+              },
+            }),
+          );
+        },
+      );
+      addTearDown(http.dispose);
+
+      final chat = ChatSession(
+        HttpPersonaTransport(http),
+        'studio.chief_workbench',
+        _org,
+        () => true,
+        focusedTargets.add,
+      );
+      addTearDown(chat.dispose);
+
+      await t.pumpWidget(
+        AfAppRoot(
+          home: SingleChildScrollView(
+            child: ChatDrawer(chat, _doc),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      Future<void> tap(String label) async {
+        final finder = find.text(label).last;
+        await t.ensureVisible(finder);
+        await t.pumpAndSettle();
+        await t.tap(finder);
+        await t.pumpAndSettle();
+      }
+
+      await tap('Проверить документ');
+      expect(find.text('Подтвердить проведение'), findsOneWidget);
+
+      // 1. Transient 500 during revision check keeps _Proof visible for retry.
+      nextCheckStatus = 500;
+      await tap('Проверить редакцию');
+      expect(
+        find.text('Не удалось проверить редакцию источника. Повторите попытку.'),
+        findsOneWidget,
+      );
+      expect(find.text('Редакция источника актуальна (rev 2).'), findsNothing);
+      expect(find.text('Проверить редакцию'), findsOneWidget);
+      expect(find.text('Подтвердить проведение'), findsOneWidget);
+      expect(find.text('Отклонить предложение'), findsOneWidget);
+
+      // 2. Retry succeeds with current rev 2: _Proof stays visible and commit completes.
+      await tap('Проверить редакцию');
+      expect(find.text('Редакция источника актуальна (rev 2).'), findsOneWidget);
+      expect(find.text('Подтвердить проведение'), findsOneWidget);
+      expect(find.text('Отклонить предложение'), findsOneWidget);
+      await t.enterText(
+        find.byWidgetPredicate((w) => w is EditableText && w.obscureText),
+        'proof-ok',
+      );
+      await tap('Подтвердить проведение');
+      expect(rpcCalls.where((c) => c == 'app/approve').length, 1);
+      expect(rpcCalls.where((c) => c == 'app__commit_approved').length, 1);
+      expect(
+        find.text('Проведено · cmd_00000000000000000000000007'),
+        findsWidgets,
+      );
+
+      // 3. 503 during revision check disables assistant and offers manual menu fallback.
+      await tap('Проверить документ');
+      nextCheckStatus = 503;
+      await tap('Проверить редакцию');
+      expect(chat.assistantDisabled, isTrue);
+      expect(
+        find.text('Помощник недоступен (503). Выполните задачу вручную из меню.'),
+        findsOneWidget,
+      );
+      expect(find.text('Подтвердить проведение'), findsNothing);
+      final callsBeforeMenu = rpcCalls.length;
+      await tap('Открыть раздел вручную');
+      expect(rpcCalls.length, callsBeforeMenu);
+      expect(focusedTargets, <String>['studio.chief_workbench']);
+    },
+  );
+
+  testWidgets(
+    'revision check fails closed on mismatched org/persona/correlation/docId or missing/invalid draftRevision',
+    (t) async {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final cases = <({
+        String name,
+        PersonaJson Function(PersonaJson baseMeta) mutateMeta,
+        String expectedReason,
+      })>[
+        (
+          name: 'wrong expectedOrgId',
+          mutateMeta: (m) {
+            final d = Map<String, Object?>.from(m['uiDirective']! as PersonaJson);
+            d['expectedOrgId'] = 'org_00000000000000000000000009';
+            return <String, Object?>{...m, 'uiDirective': d};
+          },
+          expectedReason:
+              'Несовпадение организации или персоны в ответе проверки. Подтверждение снято.',
+        ),
+        (
+          name: 'wrong expectedPersonaEpoch',
+          mutateMeta: (m) {
+            final d = Map<String, Object?>.from(m['uiDirective']! as PersonaJson);
+            d['expectedPersonaEpoch'] = 2;
+            return <String, Object?>{...m, 'uiDirective': d};
+          },
+          expectedReason:
+              'Несовпадение организации или персоны в ответе проверки. Подтверждение снято.',
+        ),
+        (
+          name: 'wrong correlation catalog',
+          mutateMeta: (m) => <String, Object?>{...m, 'catalog': 'aifina.chat.widgets.v2'},
+          expectedReason:
+              'Несовпадение корреляции ответа проверки. Подтверждение снято.',
+        ),
+        (
+          name: 'wrong correlation surfaceId',
+          mutateMeta: (m) => <String, Object?>{...m, 'surfaceId': 'thr_wrong'},
+          expectedReason:
+              'Несовпадение корреляции ответа проверки. Подтверждение снято.',
+        ),
+        (
+          name: 'wrong correlation functionCallId',
+          mutateMeta: (m) => <String, Object?>{...m, 'functionCallId': 'tcl_wrong'},
+          expectedReason:
+              'Несовпадение корреляции ответа проверки. Подтверждение снято.',
+        ),
+        (
+          name: 'wrong payload docId',
+          mutateMeta: (m) {
+            final d = Map<String, Object?>.from(m['uiDirective']! as PersonaJson);
+            final p = Map<String, Object?>.from(d['payload']! as PersonaJson);
+            p['docId'] = 'doc_00000000000000000000000009';
+            d['payload'] = p;
+            return <String, Object?>{...m, 'uiDirective': d};
+          },
+          expectedReason:
+              'Несовпадение документа в ответе проверки. Подтверждение снято.',
+        ),
+        (
+          name: 'missing draftRevision',
+          mutateMeta: (m) {
+            final d = Map<String, Object?>.from(m['uiDirective']! as PersonaJson);
+            final p = Map<String, Object?>.from(d['payload']! as PersonaJson);
+            p.remove('draftRevision');
+            d['payload'] = p;
+            return <String, Object?>{...m, 'uiDirective': d};
+          },
+          expectedReason:
+              'В ответе проверки отсутствует редакция источника (draftRevision). Подтверждение снято.',
+        ),
+        (
+          name: 'non-int draftRevision',
+          mutateMeta: (m) {
+            final d = Map<String, Object?>.from(m['uiDirective']! as PersonaJson);
+            final p = Map<String, Object?>.from(d['payload']! as PersonaJson);
+            p['draftRevision'] = '2';
+            d['payload'] = p;
+            return <String, Object?>{...m, 'uiDirective': d};
+          },
+          expectedReason:
+              'В ответе проверки отсутствует редакция источника (draftRevision). Подтверждение снято.',
+        ),
+      ];
+
+      for (final c in cases) {
+        var shouldMutate = false;
+        final rpcCalls = <String>[];
+        final http = HttpWsTransport(
+          baseUri: Uri.parse('https://app.test'),
+          httpExecutor: ({
+            required method,
+            required uri,
+            required headers,
+            bodyJson,
+          }) async {
+            final body = jsonDecode(bodyJson ?? '{}') as PersonaJson;
+            final params = body['params'] as PersonaJson? ?? <String, Object?>{};
+            final name = (params['name'] ?? body['method']) as String;
+            rpcCalls.add(name);
+
+            PersonaJson ok(PersonaJson result) => <String, Object?>{
+                  'jsonrpc': '2.0',
+                  'id': body['id'],
+                  'result': result,
+                };
+
+            if (name == 'doc__propose_commit') {
+              return (
+                statusCode: 200,
+                body: ok(<String, Object?>{
+                  '_meta': <String, Object?>{
+                    'hitl': <String, Object?>{
+                      'draft': _draftAt(2, '15000000'),
+                      'source': 'ServerResolved',
+                      'afterStatus': 'POSTED',
+                      'challenge': 'challenge-rev-2',
+                    },
+                  },
+                }),
+              );
+            }
+
+            final baseMeta = <String, Object?>{
+              'uiDirective': <String, Object?>{
+                'kind': name.replaceAll('__', '.'),
+                'version': '1',
+                'applyIfBackground': false,
+                'expectedScreenEpoch': 0,
+                'expectedOrgId': _org,
+                'expectedPersonaEpoch': 1,
+                'payload': <String, Object?>{
+                  ..._draftAt(2, '15000000'),
+                  'narrative': 'Итого {{metric_ref:total}}',
+                },
+              },
+            };
+            return (
+              statusCode: 200,
+              body: ok(<String, Object?>{
+                '_meta': shouldMutate ? c.mutateMeta(baseMeta) : baseMeta,
+              }),
+            );
+          },
+        );
+        final chat = ChatSession(
+          HttpPersonaTransport(http),
+          'studio.chief_workbench',
+          _org,
+          () => true,
+          (_) {},
+        );
+
+        await t.pumpWidget(
+          AfAppRoot(
+            home: SingleChildScrollView(
+              child: ChatDrawer(chat, _doc),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+
+        Future<void> tap(String label) async {
+          final finder = find.text(label).last;
+          await t.ensureVisible(finder);
+          await t.pumpAndSettle();
+          await t.tap(finder);
+          await t.pumpAndSettle();
+        }
+
+        // Prime _persona = 1 from valid source read, then open proposal.
+        await tap('Сумма документа');
+        await tap('Предложить правку');
+        expect(find.text('Подтвердить проведение'), findsOneWidget);
+
+        shouldMutate = true;
+        await tap('Проверить редакцию');
+        expect(
+          find.text(c.expectedReason),
+          findsOneWidget,
+          reason: 'case: ${c.name}',
+        );
+        expect(
+          find.text('Редакция источника актуальна (rev 2).'),
+          findsNothing,
+          reason: 'case: ${c.name}',
+        );
+        expect(
+          find.text('Подтвердить проведение'),
+          findsNothing,
+          reason: 'case: ${c.name}',
+        );
+        expect(find.text('Открыть текущую редакцию'), findsOneWidget);
+        expect(find.text('Перейти к разделу'), findsWidgets);
+        expect(rpcCalls.where((r) => r == 'app/approve'), isEmpty);
+        expect(rpcCalls.where((r) => r == 'app__commit_approved'), isEmpty);
+
+        await t.pumpWidget(const SizedBox.shrink());
+        chat.dispose();
+        await http.dispose();
+      }
+    },
+  );
 }

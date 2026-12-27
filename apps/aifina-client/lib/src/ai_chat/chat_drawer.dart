@@ -150,66 +150,102 @@ class ChatSession extends ChangeNotifier {
   bool _visible(_Thread t, int before) =>
       t == _current && foreground() && epoch == before && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
+  void _validateCorrelation(PersonaJson meta, _Thread t, String id) {
+    if ((meta.containsKey('catalog') && meta['catalog'] != catalog) ||
+        (meta.containsKey('surfaceId') && meta['surfaceId'] != t.surfaceId) ||
+        (meta.containsKey('functionCallId') && meta['functionCallId'] != id)) {
+      throw const FormatException('correlation');
+    }
+  }
+
+  void _validateDirective(PersonaJson d, String name, int before) {
+    final scope = text(d['expectedOrgId']);
+    if (!RegExp(r'^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$').hasMatch(scope) ||
+        (org.isNotEmpty && scope != org) ||
+        d['expectedPersonaEpoch'] is! int ||
+        (_persona != null && _persona != d['expectedPersonaEpoch'])) {
+      throw const FormatException('rejected_persona_mismatch');
+    }
+    if (d['kind'] != name ||
+        d['version'] != '1' ||
+        d['applyIfBackground'] != false ||
+        d['expectedScreenEpoch'] != before) {
+      throw const FormatException('directive');
+    }
+    org = scope;
+    _persona = d['expectedPersonaEpoch'] as int;
+  }
+
   Future<void> _checkSourceRevision(AiChatEvent card) async {
     final draft = card.draft;
     if (draft == null || proposalStateOf(card) != ProposalState.active) return;
     final docId = text(draft['docId']);
-    final expectedRev = draft['draftRevision'] as int;
+    final expectedRev = draft['draftRevision'];
+    if (expectedRev is! int) {
+      _proposalStates[card] = const _ProposalStatus(
+        ProposalState.revoked,
+        reason: 'В предложении отсутствует редакция источника (draftRevision). Подтверждение снято.',
+      );
+      notifyListeners();
+      return;
+    }
     final expectedTotal = draft['total'] as PersonaJson?;
     await _run(
-      'Проверить редакцию источника',
+      '',
       (t, id, before) async {
         final result = await api.chatRpc(id, 'tools/call', {
           'name': 'ui__render_inline_table',
           '_meta': {'catalog': catalog, 'surfaceId': t.surfaceId, 'functionCallId': id},
           'arguments': callAgentFunction('ui.render_inline_table', docId, before),
         });
-        if (t.run != id) return;
-        final meta = result['_meta'] as PersonaJson;
-        final d = meta['uiDirective'] as PersonaJson;
-        final payload = d['payload'] as PersonaJson;
+        if (t.run != id || epoch != before) return;
+        final meta = result['_meta'];
+        if (meta is! PersonaJson) throw const FormatException('directive');
+        _validateCorrelation(meta, t, id);
+        final d = meta['uiDirective'];
+        if (d is! PersonaJson) throw const FormatException('directive');
+        _validateDirective(d, 'ui.render_inline_table', before);
+        final payload = d['payload'];
+        if (payload is! PersonaJson) throw const FormatException('directive');
+        if (payload['docId'] != docId) throw const FormatException('document');
         final liveRev = payload['draftRevision'];
+        if (liveRev is! int) throw const FormatException('missing_revision');
         final liveStatus = payload['status'];
-        final liveTotal = payload['total'] as PersonaJson?;
+        final liveTotal = payload['total'];
+        if (liveTotal != null && liveTotal is! PersonaJson) {
+          throw const FormatException('directive');
+        }
         final totalChanged = expectedTotal != null &&
-            liveTotal != null &&
-            (liveTotal['minor'] != expectedTotal['minor'] ||
+            (liveTotal is! PersonaJson ||
+                liveTotal['minor'] != expectedTotal['minor'] ||
                 liveTotal['currency'] != expectedTotal['currency']);
-        if (liveRev is int && liveRev != expectedRev) {
+        if (liveRev != expectedRev) {
           _proposalStates[card] = _ProposalStatus(
             ProposalState.stale,
             currentRevision: liveRev,
             reason:
                 'Редакция источника устарела: было rev $expectedRev, стало rev $liveRev. Подтверждение снято.',
           );
-          t.messages.add(
-            AiChatEvent(
-              'stale_pending',
-              'Источник изменён (rev $expectedRev → rev $liveRev). Откройте текущую редакцию.',
-            ),
-          );
           return;
         }
-        if ((liveStatus is String && liveStatus != 'DRAFT') || totalChanged) {
+        if (liveStatus != 'DRAFT' || totalChanged) {
           _proposalStates[card] = _ProposalStatus(
             ProposalState.stale,
-            currentRevision: liveRev is int ? liveRev : null,
+            currentRevision: liveRev,
             reason: 'Содержимое или статус источника изменились. Подтверждение снято.',
-          );
-          t.messages.add(
-            const AiChatEvent(
-              'stale_pending',
-              'Содержимое или статус источника изменились. Откройте текущую редакцию.',
-            ),
           );
           return;
         }
-        t.messages.add(
-          AiChatEvent('done', 'Редакция источника актуальна (rev $expectedRev).'),
+        _proposalStates[card] = _ProposalStatus(
+          ProposalState.active,
+          currentRevision: liveRev,
+          reason: 'Редакция источника актуальна (rev $expectedRev).',
         );
       },
       onError: (error) {
-        if (error is ProblemDetails && error.status == 403) {
+        if (error is ProblemDetails && error.status == 503) {
+          disableAssistant('Помощник недоступен (503). Выполните задачу вручную из меню.');
+        } else if (error is ProblemDetails && error.status == 403) {
           _proposalStates[card] = const _ProposalStatus(
             ProposalState.revoked,
             reason: 'Доступ отозван. Действие убрано, задача доступна вручную из меню.',
@@ -219,9 +255,23 @@ class ChatSession extends ChangeNotifier {
             ProposalState.stale,
             reason: 'Редакция источника устарела (409). Откройте текущую редакцию.',
           );
+        } else if (error is FormatException) {
+          final reason = switch (error.message) {
+            'rejected_persona_mismatch' =>
+              'Несовпадение организации или персоны в ответе проверки. Подтверждение снято.',
+            'correlation' =>
+              'Несовпадение корреляции ответа проверки. Подтверждение снято.',
+            'document' =>
+              'Несовпадение документа в ответе проверки. Подтверждение снято.',
+            'missing_revision' =>
+              'В ответе проверки отсутствует редакция источника (draftRevision). Подтверждение снято.',
+            _ => 'Ответ проверки не прошёл валидацию. Подтверждение снято.',
+          };
+          _proposalStates[card] = _ProposalStatus(ProposalState.revoked, reason: reason);
         } else {
-          _current.messages.add(
-            const AiChatEvent('error', 'Не удалось проверить редакцию источника. Повторите попытку.'),
+          _proposalStates[card] = const _ProposalStatus(
+            ProposalState.active,
+            reason: 'Не удалось проверить редакцию источника. Повторите попытку.',
           );
         }
       },
@@ -236,11 +286,7 @@ class ChatSession extends ChangeNotifier {
     });
     if (t.run != id) return;
     final meta = result['_meta'] as PersonaJson;
-    if ((meta.containsKey('catalog') && meta['catalog'] != catalog) ||
-        (meta.containsKey('surfaceId') && meta['surfaceId'] != t.surfaceId) ||
-        (meta.containsKey('functionCallId') && meta['functionCallId'] != id)) {
-      throw const FormatException('correlation');
-    }
+    _validateCorrelation(meta, t, id);
     AiChatEvent decode(PersonaJson data) =>
         AiChatEvent.decode({'catalog': catalog, 'surfaceId': t.surfaceId, 'functionCallId': id, ...data}, t.surfaceId, id);
     if (name == 'doc.propose_commit') {
@@ -250,18 +296,7 @@ class ChatSession extends ChangeNotifier {
     } else {
       final d = meta['uiDirective'] as PersonaJson;
       final payload = d['payload'] as PersonaJson;
-      final scope = text(d['expectedOrgId']);
-      if (!RegExp(r'^org_[0-7][0-9A-HJKMNP-TV-Z]{25}$').hasMatch(scope) ||
-          (org.isNotEmpty && scope != org) ||
-          d['expectedPersonaEpoch'] is! int ||
-          (_persona != null && _persona != d['expectedPersonaEpoch'])) {
-        throw const FormatException('rejected_persona_mismatch');
-      }
-      if (d['kind'] != name || d['version'] != '1' || d['applyIfBackground'] != false || d['expectedScreenEpoch'] != before) {
-        throw const FormatException('directive');
-      }
-      org = scope;
-      _persona = d['expectedPersonaEpoch'] as int;
+      _validateDirective(d, name, before);
       if (name == 'ui.render_inline_table') {
         if (target.startsWith('doc_') && payload['docId'] != target) throw const FormatException('document');
         t.messages.add(decode({'kind': 'ui_directive', 'component': 'inline_table', 'payload': payload}));
@@ -439,9 +474,10 @@ class ChatDrawer extends StatelessWidget {
                     if (m.message.isNotEmpty) Text(m.message),
                     if (m.draft case final PersonaJson cardDraft) ...[
                       Text('Редакция источника: rev ${cardDraft['draftRevision']}'),
-                      if (chat.proposalStateOf(m) == ProposalState.active && m == t.messages.last)
-                        _Proof(card: m, chat: chat, busy: busy, key: ObjectKey(m))
-                      else if (chat.proposalStateOf(m) != ProposalState.active) ...[
+                      if (chat.proposalStateOf(m) == ProposalState.active && m == t.messages.last) ...[
+                        if (chat.proposalReasonOf(m).isNotEmpty) Text(chat.proposalReasonOf(m)),
+                        _Proof(card: m, chat: chat, busy: busy, key: ObjectKey(m)),
+                      ] else if (chat.proposalStateOf(m) != ProposalState.active) ...[
                         Text(chat.proposalReasonOf(m)),
                         if (chat.proposalStateOf(m) == ProposalState.stale ||
                             chat.proposalStateOf(m) == ProposalState.revoked)
