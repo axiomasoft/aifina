@@ -16,8 +16,7 @@ impl SemanticQuery for NativeSemanticQuery {
                 return self
                     .0
                     .with_tenant_reader(ctx, failure, move |conn, ctx| {
-                        let data =
-                            aifina_store_sqlite::adapters::onboarding::read_state(conn, ctx)?;
+                        let data = crate::core::onboarding::read_state(conn, ctx)?;
                         Ok(QueryPage {
                             data,
                             next_cursor: None,

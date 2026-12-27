@@ -28,7 +28,7 @@ mod licensing;
 mod lifecycle;
 #[path = "mcp_loopback.rs"]
 mod mcp_loopback;
-mod onboarding;
+pub(crate) mod onboarding;
 mod open;
 mod palette_search;
 mod persona;

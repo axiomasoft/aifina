@@ -5,12 +5,84 @@ use aifina_core::{
     canonicalize_jcs_string,
 };
 use aifina_store_sqlite::adapters::onboarding as store;
+use aifina_store_sqlite::rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 pub(super) const START: &str = "onboarding.start";
 pub(super) const INVOICE: &str = "onboarding.demo_invoice";
+pub(super) const RESET: &str = "onboarding.demo_reset";
+const DEMO_LABEL: &str = "ДЕМО-РЕЖИМ";
+
 fn invalid(reason: &str) -> ProblemDetails {
     ProblemDetails::from_code("aifina.onboarding.invalid", reason).with_status(422)
+}
+fn demo_restricted(reason: &str) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.onboarding.demo_restricted", reason)
+        .with_status(403)
+        .with_hint("Вернитесь в рабочую базу для выполнения внешних или рабочих операций.")
+}
+fn demo_collision(reason: &str) -> ProblemDetails {
+    ProblemDetails::from_code("aifina.onboarding.demo_scope_collision", reason)
+        .with_status(409)
+        .with_hint("Снимите демо с выдачи и вернитесь в прежнюю рабочую базу.")
+}
+fn demo_archived() -> ProblemDetails {
+    ProblemDetails::from_code(
+        "aifina.onboarding.demo_archived",
+        "demo context has been reset and archived",
+    )
+    .with_status(409)
+    .with_hint("Создайте новое демо или вернитесь в рабочую базу.")
+}
+fn has_flag(
+    conn: &store::Connection,
+    sql: &str,
+    params: impl aifina_store_sqlite::rusqlite::Params,
+) -> Result<bool, ProblemDetails> {
+    conn.query_row(sql, params, |r| r.get(0)).map_err(db)
+}
+fn org_is_demo_flag(
+    conn: &store::Connection,
+    org_id: &str,
+) -> Result<Option<bool>, ProblemDetails> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT settings FROM core_organization WHERE id = ?1",
+            [org_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| demo_collision(&format!("invalid organization settings JSON: {e}")))?;
+    Ok(parsed.get("isDemo").and_then(Value::as_bool))
+}
+fn actor_demo_row(
+    conn: &store::Connection,
+    ctx: &TenantCtx,
+) -> Result<Option<(String, i64, Option<i64>)>, ProblemDetails> {
+    conn.query_row(
+        "SELECT onboarding_id,demo_dirty_ops_cnt,demo_archived_at FROM sys_onboarding_state WHERE tenant_id=?1 AND org_id=?2 AND actor_id=?3 AND branch='demo'",
+        (
+            ctx.tenant_id.as_str(),
+            ctx.org_id.as_str(),
+            ctx.actor_id.as_str(),
+        ),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()
+    .map_err(db)
+}
+fn demo_entry_count(conn: &store::Connection, org_id: &str) -> Result<i64, ProblemDetails> {
+    conn.query_row(
+        "SELECT COUNT(DISTINCT posting_group_id) FROM fin_journal_entry WHERE org_id = ?1",
+        [org_id],
+        |r| r.get(0),
+    )
+    .map_err(db)
 }
 pub(super) fn profile() -> Result<Value, ProblemDetails> {
     let pack: Value = serde_json::from_str(include_str!(
@@ -52,7 +124,74 @@ fn valid_id(id: &str, profile: &Value) -> bool {
         })
 }
 pub(super) fn is_demo(conn: &store::Connection, ctx: &TenantCtx) -> Result<bool, ProblemDetails> {
-    store::is_demo(conn, ctx)
+    let has_demo_for_org = store::is_demo(conn, ctx)?;
+    let org_flag = org_is_demo_flag(conn, ctx.org_id.as_str())?;
+    let has_any_non_demo = has_flag(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM sys_onboarding_state WHERE branch <> 'demo')",
+        [],
+    )?;
+    let has_any_demo = has_flag(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM sys_onboarding_state WHERE branch = 'demo')",
+        [],
+    )?;
+    if has_demo_for_org {
+        if org_flag == Some(false) {
+            return Err(demo_collision(
+                "organization settings conflict with demo branch",
+            ));
+        }
+        if has_any_non_demo {
+            return Err(demo_collision(
+                "demo state shares database with real organization state",
+            ));
+        }
+        if has_flag(
+            conn,
+            "SELECT EXISTS(SELECT 1 FROM core_organization WHERE id <> ?1)",
+            [ctx.org_id.as_str()],
+        )? {
+            return Err(demo_collision(
+                "demo database contains another organization",
+            ));
+        }
+        Ok(true)
+    } else {
+        if org_flag == Some(true) {
+            return Err(demo_collision(
+                "organization marked isDemo without demo onboarding state",
+            ));
+        }
+        if has_any_demo {
+            return Err(demo_collision(
+                "working context shares database with demo onboarding state",
+            ));
+        }
+        Ok(false)
+    }
+}
+pub(crate) fn read_state(
+    conn: &store::Connection,
+    ctx: &TenantCtx,
+) -> Result<Value, ProblemDetails> {
+    let demo = is_demo(conn, ctx)?;
+    let mut state = store::read_state(conn, ctx)?;
+    if demo {
+        let Some((onboarding_id, demo_ops, archived_at)) = actor_demo_row(conn, ctx)? else {
+            return Err(demo_restricted("demo context belongs to another actor"));
+        };
+        let entry_count = demo_entry_count(conn, ctx.org_id.as_str())?;
+        state["onboardingId"] = json!(onboarding_id);
+        state["isDemo"] = json!(true);
+        state["demoLabel"] = json!(DEMO_LABEL);
+        state["demoOps"] = json!(demo_ops);
+        state["demoArchived"] = json!(archived_at.is_some());
+        state["demoArchivedAt"] = json!(archived_at);
+        state["externalActionsAllowed"] = json!(false);
+        state["demoEntryCount"] = json!(entry_count);
+    }
+    Ok(state)
 }
 pub(super) fn start(
     conn: &store::Connection,
@@ -69,6 +208,27 @@ pub(super) fn start(
         .ok_or_else(|| invalid("persona"))?;
     if !matches!(persona, "owner" | "chief_accountant") {
         return Err(invalid("unsupported standalone role"));
+    }
+    let has_any_non_demo = has_flag(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM sys_onboarding_state WHERE branch <> 'demo')",
+        [],
+    )?;
+    let has_any_demo = has_flag(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM sys_onboarding_state WHERE branch = 'demo')",
+        [],
+    )?;
+    let has_any_org = has_flag(conn, "SELECT EXISTS(SELECT 1 FROM core_organization)", [])?;
+    if branch == "demo" && (has_any_non_demo || has_any_org) {
+        return Err(demo_collision(
+            "cannot start demo inside a database with existing organizations",
+        ));
+    }
+    if branch != "demo" && has_any_demo {
+        return Err(demo_restricted(
+            "cannot start non-demo organization inside demo database",
+        ));
     }
     let mut sign = None;
     let (name, id) = match branch {
@@ -151,11 +311,20 @@ pub(super) fn invoice(
     key: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
+    if !is_demo(conn, ctx)? {
+        return Err(demo_restricted("demo only"));
+    }
+    let Some((_, _, archived_at)) = actor_demo_row(conn, ctx)? else {
+        return Err(demo_restricted("demo context belongs to another actor"));
+    };
+    if archived_at.is_some() {
+        return Err(demo_archived());
+    }
     let cfg = profile()?;
     let (_, _, minor) = demo()?;
     let org = ctx.org_id.as_str();
     if store::bump_demo_dirty_ops(conn, ctx)? != 1 {
-        return Err(invalid("demo only"));
+        return Err(demo_restricted("demo only"));
     }
     let version =
         |role: &str| store::active_account_version(conn, org, cfg["accounts"][role].as_str());
@@ -181,6 +350,47 @@ pub(super) fn invoice(
         now,
     )?;
     Ok(aifina_migration::opening::posted_entry(receipt)?.to_string())
+}
+pub(super) fn reset(
+    conn: &store::Connection,
+    ctx: &TenantCtx,
+    now: i64,
+) -> Result<(String, Value), ProblemDetails> {
+    if !is_demo(conn, ctx)? {
+        return Err(demo_restricted("demo reset requires demo context"));
+    }
+    let Some((onboarding_id, _, archived_at)) = actor_demo_row(conn, ctx)? else {
+        return Err(demo_restricted("demo context belongs to another actor"));
+    };
+    let effective_archived_at = if let Some(at) = archived_at {
+        at
+    } else {
+        conn.execute(
+            "UPDATE sys_onboarding_state SET demo_dirty_ops_cnt=0,demo_archived_at=?4 WHERE tenant_id=?1 AND org_id=?2 AND actor_id=?3 AND branch='demo' AND demo_archived_at IS NULL",
+            (
+                ctx.tenant_id.as_str(),
+                ctx.org_id.as_str(),
+                ctx.actor_id.as_str(),
+                now,
+            ),
+        )
+        .map_err(db)?;
+        now
+    };
+    let entry_count = demo_entry_count(conn, ctx.org_id.as_str())?;
+    Ok((
+        onboarding_id.clone(),
+        json!({
+            "onboardingId": onboarding_id,
+            "isDemo": true,
+            "demoLabel": DEMO_LABEL,
+            "demoArchived": true,
+            "demoArchivedAt": effective_archived_at,
+            "demoOps": 0,
+            "demoEntryCount": entry_count,
+            "externalActionsAllowed": false,
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -568,5 +778,556 @@ mod tests {
                 );
             }
         }
+    }
+
+    async fn read_onboarding_state(
+        core: &crate::api::AifinaLocalCore,
+    ) -> Result<Value, crate::api::ProblemDetailsDto> {
+        let raw = core
+            .engine
+            .read_metadata("onboarding.state".into(), "{}")
+            .await?;
+        Ok(serde_json::from_str(&raw).expect("valid onboarding.state JSON"))
+    }
+
+    async fn read_osv_rows(core: &crate::api::AifinaLocalCore) -> Result<Value, String> {
+        let filters = canonicalize_jcs_string(&json!({
+            "bookCode": "MGMT",
+            "currency": "RUB",
+            "period": {"start": "2026-03-01", "end": "2026-03-31"}
+        }))
+        .map_err(|e| e.to_string())?;
+        let raw = core
+            .engine
+            .read_metadata("reports.osv".into(), &filters)
+            .await
+            .map_err(|e| e.to_string())?;
+        let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        Ok(val["rows"].clone())
+    }
+
+    async fn count_sql(
+        core: &crate::api::AifinaLocalCore,
+        sql: &'static str,
+        org: &str,
+    ) -> Result<i64, Box<dyn std::error::Error>> {
+        let tx = core.engine.host.begin_immediate_write().await?;
+        let count: i64 = tx.conn()?.query_row(sql, [org], |r| r.get(0))?;
+        drop(tx);
+        Ok(count)
+    }
+
+    #[tokio::test]
+    async fn demo_lifecycle_isolates_creation_read_external_reject_and_reset()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::core::journal_host::{envelope, initialize};
+        use aifina_core::{ActorId, CommandReceiptId};
+        use aifina_ports::CommandEnvelope;
+        use aifina_testkit::document_scenario::Call;
+
+        // 1. Working installation setup with one real working entry.
+        let (_w_root, _w_db, _w_seal, work_org, work_init) = initialize().await?;
+        let work_start = crate::api::dispatch_command(
+            &work_init.core,
+            envelope(
+                &work_org,
+                Call::new(
+                    START,
+                    "work-start-000001",
+                    json!({
+                        "branch": "company",
+                        "persona": "owner",
+                        "taxId": "7707083893",
+                        "name": "Рабочая фирма",
+                        "regime": "ОСНО",
+                        "confirmed": true
+                    }),
+                ),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(work_start.aggregate_id.starts_with("onb_"));
+
+        let work_ctx = work_init
+            .core
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+        let work_amount = Money::new(500_000, CurrencyCode::parse("RUB")?)?;
+        let work_tx = work_init.core.engine.host.begin_immediate_write().await?;
+        let (work_rec, work_inc) = {
+            let conn = work_tx.conn()?;
+            let cfg = profile()?;
+            (
+                store::active_account_version(
+                    conn,
+                    work_org.as_str(),
+                    cfg["accounts"]["receivable"].as_str(),
+                )?,
+                store::active_account_version(
+                    conn,
+                    work_org.as_str(),
+                    cfg["accounts"]["income"].as_str(),
+                )?,
+            )
+        };
+        let work_posting = aifina_migration::opening::group(
+            BusinessDate::parse("2026-03-06")?,
+            &work_rec,
+            &work_inc,
+            work_amount,
+            work_amount,
+        )?;
+        aifina_store_sqlite::adapters::journal::dispatch(
+            work_tx.conn()?,
+            &work_ctx,
+            "ledger.post_manual_memo",
+            &serde_json::to_value(work_posting)?,
+            "work-real-entry-1",
+            jiff::Timestamp::now().as_millisecond(),
+        )?;
+        work_tx.commit()?;
+
+        let work_state_before = read_onboarding_state(&work_init.core)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(work_state_before["branch"], "company");
+        assert!(work_state_before.get("isDemo").is_none());
+        let work_entries_before = count_sql(
+            &work_init.core,
+            "SELECT COUNT(DISTINCT posting_group_id) FROM fin_journal_entry WHERE org_id = ?1",
+            work_org.as_str(),
+        )
+        .await?;
+        assert_eq!(work_entries_before, 1);
+        let work_osv_before = read_osv_rows(&work_init.core).await?;
+
+        // Working DB rejects demo-only commands and starting demo inside working DB.
+        for (cmd_key, expected_status, expected_code) in [
+            (INVOICE, 403, "aifina.onboarding.demo_restricted"),
+            (RESET, 403, "aifina.onboarding.demo_restricted"),
+        ] {
+            let err = crate::api::dispatch_command(
+                &work_init.core,
+                envelope(
+                    &work_org,
+                    Call::new(cmd_key, "work-demo-cmd-001", json!({})),
+                )?,
+            )
+            .await
+            .expect_err("working DB must reject demo commands");
+            assert_eq!(err.status, expected_status);
+            assert_eq!(err.code, expected_code);
+        }
+        let start_demo_err = crate::api::dispatch_command(
+            &work_init.core,
+            envelope(
+                &work_org,
+                Call::new(
+                    START,
+                    "work-demo-start-1",
+                    json!({"branch": "demo", "persona": "owner"}),
+                ),
+            )?,
+        )
+        .await
+        .expect_err("working DB must reject demo start collision");
+        assert_eq!(start_demo_err.status, 409);
+        assert_eq!(
+            start_demo_err.code,
+            "aifina.onboarding.demo_scope_collision"
+        );
+
+        // 2. Open isolated demo DB, create invoice, replay, check read markers and external rejects.
+        let (_d_root, _d_db, _d_seal, demo_org, demo_init) = initialize().await?;
+        let demo_start = crate::api::dispatch_command(
+            &demo_init.core,
+            envelope(
+                &demo_org,
+                Call::new(
+                    START,
+                    "demo-start-000001",
+                    json!({"branch": "demo", "persona": "owner"}),
+                ),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(demo_start.aggregate_id.starts_with("onb_"));
+
+        let initial_demo_state = read_onboarding_state(&demo_init.core)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(initial_demo_state["branch"], "demo");
+        assert_eq!(initial_demo_state["isDemo"], true);
+        assert_eq!(initial_demo_state["demoLabel"], DEMO_LABEL);
+        assert_eq!(initial_demo_state["demoArchived"], false);
+        assert_eq!(initial_demo_state["externalActionsAllowed"], false);
+        assert_eq!(initial_demo_state["demoOps"], 0);
+        assert_eq!(initial_demo_state["demoEntryCount"], 0);
+
+        let inv_first = crate::api::dispatch_command(
+            &demo_init.core,
+            envelope(
+                &demo_org,
+                Call::new(INVOICE, "demo-invoice-key-1", json!({})),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let inv_replay = crate::api::dispatch_command(
+            &demo_init.core,
+            envelope(
+                &demo_org,
+                Call::new(INVOICE, "demo-invoice-key-1", json!({})),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(inv_replay.idempotency_replayed);
+        assert_eq!(inv_first.cmd_receipt_id, inv_replay.cmd_receipt_id);
+
+        let state_after_inv = read_onboarding_state(&demo_init.core)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(state_after_inv["demoLabel"], DEMO_LABEL);
+        assert_eq!(state_after_inv["demoOps"], 1);
+        assert_eq!(state_after_inv["demoEntryCount"], 1);
+        let demo_osv = read_osv_rows(&demo_init.core).await?;
+        assert_eq!(demo_osv.as_array().map(Vec::len), Some(2));
+
+        // External actions rejected before dispatch / outbox.
+        for (cmd_key, body, expected_code) in [
+            (
+                "bank.push_payment_order_draft",
+                json!({}),
+                "aifina.auth.ai_execution_forbidden",
+            ),
+            (
+                "ledger.post_manual_memo",
+                json!({}),
+                "aifina.onboarding.demo_restricted",
+            ),
+            (
+                START,
+                json!({"branch": "company", "persona": "owner", "taxId": "7707083893", "regime": "ОСНО", "confirmed": true}),
+                "aifina.onboarding.demo_restricted",
+            ),
+        ] {
+            let err = crate::api::dispatch_command(
+                &demo_init.core,
+                envelope(
+                    &demo_org,
+                    Call::new(cmd_key, &format!("demo-block-{cmd_key}"), body),
+                )?,
+            )
+            .await
+            .expect_err("demo must reject external or real-org command");
+            assert_eq!(err.status, 403);
+            assert_eq!(err.code, expected_code);
+        }
+
+        // Another actor inside same demo org cannot read, post invoice, or reset.
+        let mut other_actor = demo_init
+            .core
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+        other_actor.actor_id = ActorId::generate();
+        let demo_tx = demo_init.core.engine.host.begin_immediate_write().await?;
+        assert!(is_demo(demo_tx.conn()?, &other_actor)?);
+        assert_eq!(
+            read_state(demo_tx.conn()?, &other_actor)
+                .unwrap_err()
+                .status,
+            403
+        );
+        assert_eq!(
+            invoice(
+                demo_tx.conn()?,
+                &other_actor,
+                "other-actor-inv-1",
+                1_700_000_000_000
+            )
+            .unwrap_err()
+            .status,
+            403
+        );
+        assert_eq!(
+            reset(demo_tx.conn()?, &other_actor, 1_700_000_000_000)
+                .unwrap_err()
+                .status,
+            403
+        );
+        drop(demo_tx);
+
+        // Zero non-local outbox rows, exactly one demo journal entry.
+        let external_outbox = count_sql(
+            &demo_init.core,
+            "SELECT COUNT(*) FROM sync_outbox WHERE org_id = ?1 AND policy <> 'LOCAL_AUTHORITY'",
+            demo_org.as_str(),
+        )
+        .await?;
+        assert_eq!(external_outbox, 0);
+        assert_eq!(
+            count_sql(
+                &demo_init.core,
+                "SELECT COUNT(DISTINCT posting_group_id) FROM fin_journal_entry WHERE org_id = ?1",
+                demo_org.as_str(),
+            )
+            .await?,
+            1
+        );
+
+        // 3. Reset demo, verify replay idempotency, verify further invoices are blocked.
+        let demo_ctx = demo_init
+            .core
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+        let reset_first = demo_init
+            .core
+            .engine
+            .command_bus
+            .dispatch(
+                &demo_ctx,
+                CommandEnvelope {
+                    command_key: RESET.into(),
+                    idempotency_key: "demo-reset-key-1".into(),
+                    payload: json!({}),
+                },
+            )
+            .await?;
+        let reset_data = &reset_first.data;
+        assert_eq!(reset_data["isDemo"], true);
+        assert_eq!(reset_data["demoLabel"], DEMO_LABEL);
+        assert_eq!(reset_data["demoArchived"], true);
+        assert_eq!(reset_data["demoOps"], 0);
+        assert_eq!(reset_data["externalActionsAllowed"], false);
+        let archived_at = reset_data["demoArchivedAt"]
+            .as_i64()
+            .expect("archived timestamp");
+        assert!(archived_at > 0);
+
+        let reset_replay = demo_init
+            .core
+            .engine
+            .command_bus
+            .dispatch(
+                &demo_init
+                    .core
+                    .engine
+                    .local_tenant_context(CommandReceiptId::generate())?,
+                CommandEnvelope {
+                    command_key: RESET.into(),
+                    idempotency_key: "demo-reset-key-1".into(),
+                    payload: json!({}),
+                },
+            )
+            .await?;
+        assert!(reset_replay.idempotency_replayed);
+        assert_eq!(reset_first.cmd_receipt_id, reset_replay.cmd_receipt_id);
+        assert_eq!(reset_replay.data["demoArchived"], true);
+        assert_eq!(reset_replay.data["demoArchivedAt"], archived_at);
+
+        let reset_repeat = demo_init
+            .core
+            .engine
+            .command_bus
+            .dispatch(
+                &demo_init
+                    .core
+                    .engine
+                    .local_tenant_context(CommandReceiptId::generate())?,
+                CommandEnvelope {
+                    command_key: RESET.into(),
+                    idempotency_key: "demo-reset-key-2".into(),
+                    payload: json!({}),
+                },
+            )
+            .await?;
+        assert_eq!(reset_repeat.data["demoArchivedAt"], archived_at);
+
+        let state_after_reset = read_onboarding_state(&demo_init.core)
+            .await
+            .map_err(|e| e.to_string())?;
+        assert_eq!(state_after_reset["demoArchived"], true);
+        assert_eq!(state_after_reset["demoOps"], 0);
+
+        let inv_after_reset = demo_init
+            .core
+            .engine
+            .command_bus
+            .dispatch(
+                &demo_init
+                    .core
+                    .engine
+                    .local_tenant_context(CommandReceiptId::generate())?,
+                CommandEnvelope {
+                    command_key: INVOICE.into(),
+                    idempotency_key: "demo-invoice-key-2".into(),
+                    payload: json!({}),
+                },
+            )
+            .await
+            .expect_err("archived demo must reject new invoice");
+        assert_eq!(inv_after_reset.status, 409);
+        assert_eq!(inv_after_reset.code, "aifina.onboarding.demo_archived");
+        assert_eq!(
+            count_sql(
+                &demo_init.core,
+                "SELECT COUNT(DISTINCT posting_group_id) FROM fin_journal_entry WHERE org_id = ?1",
+                demo_org.as_str(),
+            )
+            .await?,
+            1
+        );
+
+        // 4. Working DB pointer, onboarding state, document count, and balances remain identical.
+        assert_eq!(work_init.core.engine.org_id, work_org);
+        assert_eq!(
+            read_onboarding_state(&work_init.core)
+                .await
+                .map_err(|e| e.to_string())?,
+            work_state_before
+        );
+        assert_eq!(
+            count_sql(
+                &work_init.core,
+                "SELECT COUNT(DISTINCT posting_group_id) FROM fin_journal_entry WHERE org_id = ?1",
+                work_org.as_str(),
+            )
+            .await?,
+            work_entries_before
+        );
+        assert_eq!(read_osv_rows(&work_init.core).await?, work_osv_before);
+
+        crate::api::shutdown_graceful(&demo_init.core, 5000).await?;
+        crate::api::shutdown_graceful(&work_init.core, 5000).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn demo_scope_collision_withdraws_demo_on_real_data_crossing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::core::journal_host::{envelope, initialize};
+        use aifina_core::{CommandReceiptId, OrgId};
+        use aifina_testkit::document_scenario::Call;
+
+        let (_root, _db, _seal, demo_org, init) = initialize().await?;
+        crate::api::dispatch_command(
+            &init.core,
+            envelope(
+                &demo_org,
+                Call::new(
+                    START,
+                    "collision-demo-start",
+                    json!({"branch": "demo", "persona": "owner"}),
+                ),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let ctx = init
+            .core
+            .engine
+            .local_tenant_context(CommandReceiptId::generate())?;
+
+        // Case 1: organization settings explicitly contradict demo branch.
+        let tx = init.core.engine.host.begin_immediate_write().await?;
+        tx.conn()?.execute(
+            "UPDATE core_organization SET settings = '{\"isDemo\":false}' WHERE id = ?1",
+            [demo_org.as_str()],
+        )?;
+        tx.commit()?;
+        let read_err = read_onboarding_state(&init.core)
+            .await
+            .expect_err("collision must withdraw demo read");
+        assert_eq!(read_err.status, 409);
+        assert_eq!(read_err.code, "aifina.onboarding.demo_scope_collision");
+        let inv_err = crate::api::dispatch_command(
+            &init.core,
+            envelope(&demo_org, Call::new(INVOICE, "collision-inv-1", json!({})))?,
+        )
+        .await
+        .expect_err("collision must block demo invoice");
+        assert_eq!(inv_err.status, 409);
+        assert_eq!(inv_err.code, "aifina.onboarding.demo_scope_collision");
+        let reset_err = crate::api::dispatch_command(
+            &init.core,
+            envelope(&demo_org, Call::new(RESET, "collision-reset-1", json!({})))?,
+        )
+        .await
+        .expect_err("collision must block demo reset");
+        assert_eq!(reset_err.status, 409);
+        assert_eq!(reset_err.code, "aifina.onboarding.demo_scope_collision");
+        let ext_err = crate::api::dispatch_command(
+            &init.core,
+            envelope(
+                &demo_org,
+                Call::new("ledger.post_manual_memo", "collision-ext-1", json!({})),
+            )?,
+        )
+        .await
+        .expect_err("collision must block external writes too");
+        assert_eq!(ext_err.status, 409);
+        assert_eq!(ext_err.code, "aifina.onboarding.demo_scope_collision");
+
+        // Case 2: restore settings, inject second real organization into same DB.
+        let tx = init.core.engine.host.begin_immediate_write().await?;
+        tx.conn()?.execute(
+            "UPDATE core_organization SET settings = '{\"isDemo\":true}' WHERE id = ?1",
+            [demo_org.as_str()],
+        )?;
+        let real_org = OrgId::generate();
+        tx.conn()?.execute(
+            "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings) VALUES(?1,?2,1,'Real Co','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{\"isDemo\":false}')",
+            [real_org.as_str(), ctx.tenant_id.as_str()],
+        )?;
+        assert_eq!(
+            is_demo(tx.conn()?, &ctx).unwrap_err().code,
+            "aifina.onboarding.demo_scope_collision"
+        );
+        assert_eq!(
+            read_state(tx.conn()?, &ctx).unwrap_err().code,
+            "aifina.onboarding.demo_scope_collision"
+        );
+        drop(tx);
+
+        // Case 3: working DB whose settings contradict non-demo branch.
+        let (_wr, _wdb, _ws, work_org, work_init) = initialize().await?;
+        crate::api::dispatch_command(
+            &work_init.core,
+            envelope(
+                &work_org,
+                Call::new(
+                    START,
+                    "collision-work-start",
+                    json!({
+                        "branch": "company",
+                        "persona": "owner",
+                        "taxId": "7707083893",
+                        "name": "Real",
+                        "regime": "ОСНО",
+                        "confirmed": true
+                    }),
+                ),
+            )?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let wtx = work_init.core.engine.host.begin_immediate_write().await?;
+        wtx.conn()?.execute(
+            "UPDATE core_organization SET settings = '{\"isDemo\":true}' WHERE id = ?1",
+            [work_org.as_str()],
+        )?;
+        wtx.commit()?;
+        let work_err = read_onboarding_state(&work_init.core)
+            .await
+            .expect_err("contradictory working org settings must fail closed");
+        assert_eq!(work_err.status, 409);
+        assert_eq!(work_err.code, "aifina.onboarding.demo_scope_collision");
+
+        crate::api::shutdown_graceful(&init.core, 5000).await?;
+        crate::api::shutdown_graceful(&work_init.core, 5000).await?;
+        Ok(())
     }
 }

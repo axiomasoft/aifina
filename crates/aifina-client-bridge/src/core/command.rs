@@ -120,12 +120,24 @@ impl CommandBus for SqliteLocalCommandBus {
             if demo
                 && !matches!(
                     cmd.command_key.as_str(),
-                    onboarding::INVOICE | onboarding::START
+                    onboarding::INVOICE | onboarding::RESET | onboarding::START
                 )
             {
                 return Err(ProblemDetails::from_code(
                     "aifina.onboarding.demo_restricted",
                     "External operations disabled",
+                )
+                .with_status(403));
+            }
+            if !demo
+                && matches!(
+                    cmd.command_key.as_str(),
+                    onboarding::INVOICE | onboarding::RESET
+                )
+            {
+                return Err(ProblemDetails::from_code(
+                    "aifina.onboarding.demo_restricted",
+                    "Demo operation requires demo context",
                 )
                 .with_status(403));
             }
@@ -182,8 +194,11 @@ impl CommandBus for SqliteLocalCommandBus {
                 .with_hint("readPath=core.action_result.read; history=fin.month_close_run"));
             }
             let (tx, license_epoch) = if cmd.command_key == onboarding::START
-                || (demo && cmd.command_key == onboarding::INVOICE)
-            {
+                || (demo
+                    && matches!(
+                        cmd.command_key.as_str(),
+                        onboarding::INVOICE | onboarding::RESET
+                    )) {
                 (tx, None)
             } else {
                 self.admit(tx, ctx, &cmd.command_key, payload, now_ms / 1000)
@@ -198,6 +213,12 @@ impl CommandBus for SqliteLocalCommandBus {
                 (
                     onboarding::invoice(conn, ctx, &cmd.idempotency_key, now_ms)?,
                     None,
+                )
+            } else if cmd.command_key == onboarding::RESET {
+                let (id, result) = onboarding::reset(conn, ctx, now_ms)?;
+                (
+                    id,
+                    Some(canonicalize_jcs_string(&result).map_err(write_problem)?),
                 )
             } else if let Some(result) = prepared.apply_intake(&command, self, &tx, &payload_jcs)? {
                 (super::bfo::aggregate_id(&result)?, Some(result))
