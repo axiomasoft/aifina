@@ -581,4 +581,306 @@ describe('B34b AfPersonaShell «Выписки» menu integration (B34B-01, B34B
       app.unmount();
     }
   });
+
+  it('Z208 treasury statements: empty prompt, 14000000 receipt recovery, duplicate bytes, held 7000001, back clears stale receipt, stale org error dropped, p8 revoke', async () => {
+    const orgIdRef = ref('org_alpha');
+    let currentAccounts: BankAccountOption[] = [];
+    let stageMode: 'initial' | 'duplicate' | 'modified' | 'forbidden' = 'initial';
+    let acceptCalls = 0;
+    let committedKey = '';
+    let dropAccept = true;
+    const lateReceiptDeferred: { reject: ((err: unknown) => void) | null } = { reject: null };
+    let lateLookup404 = false;
+
+    const previewInitial = (intentKey: string): ImportAttemptView => ({
+      contractVersion: '2',
+      attemptId: 'att_z208_1',
+      intentKey,
+      previewVersion: 1,
+      state: 'REVIEWED',
+      sourceKind: 'FILE',
+      connectionId: 'conn_1',
+      sourceSha256: SHA,
+      period: { start: '2026-12-21', end: '2026-12-21' },
+      legacyFallbackUsed: false,
+      accounts: [
+        {
+          accountId: 'acc_s',
+          account20: '40702810400000000001',
+          unknownAccount: false,
+          coverage: 'COMPLETE',
+          totalsByCurrency: {
+            RUB: {
+              newInflow: rub('0'),
+              newOutflow: rub('14000000'),
+              duplicateInflow: rub('0'),
+              duplicateOutflow: rub('0'),
+            },
+          },
+          items: [
+            { lineIndex: 0, disposition: 'NEW', selected: false, amount: rub('7000000'), rawEntry: { externalEntryId: 'r', amount: { minor: '7000000', currency: 'RUB' }, isCredit: false } },
+            { lineIndex: 1, disposition: 'NEW', selected: false, amount: rub('7000000'), rawEntry: { externalEntryId: 'u', amount: { minor: '7000000', currency: 'RUB' }, isCredit: false } },
+          ],
+        },
+      ],
+    });
+
+    const previewDuplicate = (intentKey: string): ImportAttemptView => ({
+      contractVersion: '2',
+      attemptId: 'att_z208_dup',
+      intentKey,
+      previewVersion: 2,
+      state: 'PARSED',
+      sourceKind: 'FILE',
+      connectionId: 'conn_1',
+      sourceSha256: SHA,
+      period: { start: '2026-12-21', end: '2026-12-21' },
+      legacyFallbackUsed: false,
+      accounts: [
+        {
+          accountId: 'acc_s',
+          account20: '40702810400000000001',
+          unknownAccount: false,
+          coverage: 'COMPLETE',
+          totalsByCurrency: {
+            RUB: {
+              newInflow: rub('0'),
+              newOutflow: rub('0'),
+              duplicateInflow: rub('0'),
+              duplicateOutflow: rub('14000000'),
+            },
+          },
+          items: [
+            { lineIndex: 0, disposition: 'DUPLICATE', selected: false, amount: rub('7000000'), reasonCode: 'EXACT_DUPLICATE' },
+            { lineIndex: 1, disposition: 'DUPLICATE', selected: false, amount: rub('7000000'), reasonCode: 'EXACT_DUPLICATE' },
+          ],
+        },
+      ],
+    });
+
+    const previewModified = (intentKey: string): ImportAttemptView => ({
+      contractVersion: '2',
+      attemptId: 'att_z208_mod',
+      intentKey,
+      previewVersion: 3,
+      state: 'PARSED',
+      sourceKind: 'FILE',
+      connectionId: 'conn_1',
+      sourceSha256: 'd'.repeat(64),
+      period: { start: '2026-12-21', end: '2026-12-21' },
+      legacyFallbackUsed: false,
+      lineErrors: [{ lineIndex: 0, reasonCode: 'AMOUNT_MISMATCH', detail: '7000001 != 7000000' }],
+      accounts: [
+        {
+          accountId: 'acc_s',
+          account20: '40702810400000000001',
+          unknownAccount: false,
+          coverage: 'PARTIAL',
+          totalsByCurrency: {},
+          items: [
+            { lineIndex: 0, disposition: 'PENDING_REVIEW', selected: false, amount: rub('7000001'), reasonCode: 'AMOUNT_MISMATCH' },
+          ],
+        },
+      ],
+    });
+
+    const receiptFor = (intentKey: string): AcceptanceReceiptView => ({
+      contractVersion: '2',
+      receiptId: 'rcp_z208_1',
+      intentKey,
+      accountId: 'acc_s',
+      previewVersion: 1,
+      lastConfirmedVersion: 2,
+      addedCount: 2,
+      duplicateCount: 0,
+      pendingCount: 0,
+      rejectedCount: 0,
+      addedIds: ['tx_r', 'tx_u'],
+      duplicateIds: [],
+      documentLinks: { tx_r: 'doc_r', tx_u: 'doc_u' },
+      unknownAccounts: [],
+      coverageOpen: false,
+      replayed: true,
+    });
+
+    const bankClient: BankStatementImportClient = {
+      async capabilities(): Promise<BankImportCapabilities> {
+        return {
+          contractVersion: '2',
+          announcedVersions: ['2'],
+          lastConfirmedVersion: '2',
+          bankWorkerAvailable: true,
+          fallbackToLegacy: false,
+        };
+      },
+      async listConnections() {
+        return currentAccounts;
+      },
+      async stageFile(payload) {
+        if (stageMode === 'forbidden') {
+          throw await HttpProblem.from(
+            new Response(JSON.stringify({ code: 'aifina.auth.permission_denied', detail: 'revoked p8' }), {
+              status: 403,
+              headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req-p8-403' },
+            }),
+          );
+        }
+        if (stageMode === 'duplicate') return previewDuplicate(payload.intentKey);
+        if (stageMode === 'modified') return previewModified(payload.intentKey);
+        return previewInitial(payload.intentKey);
+      },
+      async requestSync(payload) {
+        return { status: 'QUEUED', intentKey: payload.intentKey };
+      },
+      async acceptSelection(payload) {
+        acceptCalls += 1;
+        committedKey = payload.intentKey;
+        if (dropAccept) {
+          dropAccept = false;
+          throw await HttpProblem.from(
+            new Response(JSON.stringify({ code: 'aifina.transport.timeout', detail: 'dropped' }), {
+              status: 504,
+              headers: { 'content-type': 'application/problem+json', 'x-request-id': 'req-z208-504' },
+            }),
+          );
+        }
+        return receiptFor(payload.intentKey);
+      },
+      async lookupByIntent(intentKey) {
+        if (lateLookup404) {
+          throw await HttpProblem.from(
+            new Response(JSON.stringify({ code: 'aifina.bank.not_found', detail: 'missing' }), {
+              status: 404,
+              headers: { 'content-type': 'application/problem+json' },
+            }),
+          );
+        }
+        return intentKey === committedKey ? { ...previewInitial(intentKey), state: 'PARSED' } : null;
+      },
+      async readReceipt(intentKey) {
+        if (lateLookup404) {
+          return await new Promise<AcceptanceReceiptView | null>((_resolve, reject) => {
+            lateReceiptDeferred.reject = reject;
+          });
+        }
+        return intentKey === committedKey ? receiptFor(intentKey) : null;
+      },
+      async readUnprocessed(intentKey) {
+        return { intentKey, previewVersion: 1, items: [], coverageOpen: false };
+      },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp({
+      render: () =>
+        h(AfPersonaShell, {
+          api: makeTransport(orgIdRef),
+          orgId: orgIdRef.value,
+          bankImportClient: bankClient,
+        }),
+    });
+    app.mount(host);
+    await flush();
+
+    try {
+      // 1. Empty state shows «Выбрать счёт и файл» and «Загрузить выписку».
+      host.querySelector<HTMLButtonElement>('[data-af-section="statements"]')!.click();
+      await flush();
+      expect(host.querySelector('[data-af-bank-empty-state]')?.textContent).toContain('Выбрать счёт и файл');
+      expect(host.querySelector('[data-af-bank-upload-file]')?.textContent).toContain('Загрузить выписку');
+
+      // 2. Load account S, preview R+U (14000000 RUB, 0 accepts).
+      currentAccounts = [
+        { connectionId: 'conn_1', provider: 'tochka', accountId: 'acc_s', account20: '40702810400000000001', currency: RUB },
+      ];
+      host.querySelector<HTMLButtonElement>('[data-af-section="statements"]')!.click();
+      await flush();
+      const sel = host.querySelector<HTMLSelectElement>('[data-af-bank-account-select]')!;
+      sel.value = 'acc_s';
+      sel.dispatchEvent(new Event('change'));
+      await flush();
+
+      const input = host.querySelector<HTMLInputElement>('[data-af-bank-file-input]')!;
+      Object.defineProperty(input, 'files', { value: [makeFile('s.txt')], configurable: true });
+      input.dispatchEvent(new Event('change'));
+      await flush();
+      expect(acceptCalls).toBe(0);
+      expect(host.querySelector('[data-af-bank-preview]')).toBeTruthy();
+
+      // 3. Accept R & U -> 504 drop -> recover receipt (1 receipt, 2 added, 0 duplicate accept).
+      host.querySelector<HTMLInputElement>('[data-af-bank-select-line="0"]')!.click();
+      host.querySelector<HTMLInputElement>('[data-af-bank-select-line="1"]')!.click();
+      await flush();
+      host.querySelector<HTMLButtonElement>('[data-af-bank-accept-selected]')!.click();
+      await flush();
+      expect(acceptCalls).toBe(1);
+      expect(host.querySelector('[data-af-bank-pending-banner]')).toBeTruthy();
+      host.querySelector<HTMLButtonElement>('[data-af-bank-recover-intent]')!.click();
+      await flush();
+      expect(host.querySelector('[data-af-bank-receipt]')?.getAttribute('data-af-bank-receipt-id')).toBe('rcp_z208_1');
+      expect(host.querySelector('[data-af-bank-receipt-summary]')?.textContent).toContain('Добавлено: 2');
+      expect(acceptCalls).toBe(1);
+
+      // 4. Back (popstate) to /?section=statements clears stale receipt.
+      window.history.pushState({}, '', '/?section=statements');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await flush();
+      expect(host.querySelector('[data-af-bank-receipt]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-preview]')).toBeNull();
+
+      // 5. Re-upload same bytes -> 2 duplicates, 0 added, no checkboxes.
+      stageMode = 'duplicate';
+      input.dispatchEvent(new Event('change'));
+      await flush();
+      expect(host.querySelector('[data-af-bank-group-counts]')?.textContent).toContain('Новые: 0 · Повтор: 2');
+      expect(host.querySelectorAll('[data-af-bank-select-line]').length).toBe(0);
+
+      // 6. Modified r = 7000001 -> held (PENDING_REVIEW / AMOUNT_MISMATCH), no checkbox to accept.
+      stageMode = 'modified';
+      input.dispatchEvent(new Event('change'));
+      await flush();
+      expect(host.querySelector('[data-af-bank-line-error="0"]')?.textContent).toContain('AMOUNT_MISMATCH');
+      expect(host.querySelector('[data-af-bank-line="0"]')?.getAttribute('data-af-bank-disposition')).toBe('PENDING_REVIEW');
+      expect(host.querySelector('[data-af-bank-select-line="0"]')).toBeNull();
+
+      // 7. Late 404 -> readReceipt error from org_alpha after switch to org_beta is dropped.
+      lateLookup404 = true;
+      window.history.pushState({}, '', '/?section=statements&intentKey=stale-alpha&bankView=receipt');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await flush();
+      orgIdRef.value = 'org_beta';
+      await flush();
+      const lateErr = await HttpProblem.from(
+        new Response(JSON.stringify({ code: 'aifina.transport.unavailable', detail: 'late alpha 503' }), {
+          status: 503,
+          headers: { 'content-type': 'application/problem+json' },
+        }),
+      );
+      lateReceiptDeferred.reject?.(lateErr);
+      await flush();
+      expect(host.querySelector('[data-af-bank-error]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-receipt]')).toBeNull();
+
+      // 8. p8 revocation (403) clears preview/receipt and preserves role.
+      lateLookup404 = false;
+      stageMode = 'forbidden';
+      host.querySelector<HTMLButtonElement>('[data-af-section="statements"]')!.click();
+      await flush();
+      const sel2 = host.querySelector<HTMLSelectElement>('[data-af-bank-account-select]')!;
+      sel2.value = 'acc_s';
+      sel2.dispatchEvent(new Event('change'));
+      await flush();
+      const input2 = host.querySelector<HTMLInputElement>('[data-af-bank-file-input]')!;
+      Object.defineProperty(input2, 'files', { value: [makeFile('s.txt')], configurable: true });
+      input2.dispatchEvent(new Event('change'));
+      await flush();
+      expect(host.querySelector('[data-af-bank-auth-denied]')).toBeTruthy();
+      expect(host.querySelector('[data-af-bank-preview]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-receipt]')).toBeNull();
+      expect(host.querySelector('[data-af-bank-import-panel]')?.getAttribute('data-af-bank-role')).toBe('bank_treasury_operator');
+    } finally {
+      app.unmount();
+    }
+  });
 });

@@ -364,4 +364,86 @@ describe('B64b AfPersonaShell integration (direct link, focus return, session ex
     expect(ctrl.lastSyncAt.value).toBeNull();
     ctrl.dispose();
   });
+
+  it('primary_accountant opens edo mailbox automatically with empty check-connection step and incoming review handoff without signing UI', async () => {
+    const PRIMARY_DEST: Destination = {
+      role: 'primary_accountant',
+      title: 'Бухгалтер по первичке',
+      screenKey: 'primary_accountant',
+      navSections: ['primary_docs', 'edo', 'bank_statements', 'parties', 'recon'],
+      permissionsVersion: 'p7',
+    };
+    const fetchImpl: typeof globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.startsWith(EDO_HISTORY_PATH)) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              documentId: null,
+              recipient: null,
+              effectiveState: null,
+              requiresReconciliation: false,
+              titles: [],
+              receipts: [],
+              deliveries: [],
+              originalRef: null,
+              scanRef: null,
+              printedViewRef: null,
+              ledgerEffectsFromNotifications: 0,
+              postingRequiresSeparateCommand: true,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+    };
+    const api: PersonaTransport = {
+      shell: async () => ({
+        active: PRIMARY_DEST,
+        destinations: [PRIMARY_DEST],
+        orgId: ORG_A,
+        orgTitle: 'Организация А',
+        actorId: 'usr_prim',
+        period: '2026-12',
+        freshness: '2026-12-20T12:00:00Z',
+        permissionsVersion: 'p7',
+      }),
+      activate: async () => {},
+      screen: async () => makePage(ORG_A),
+      search: async () => [],
+      post: async () => {
+        throw new Error('unexpected write post');
+      },
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_A,
+      edoHistoryTransport: httpEdoHistoryTransport({ fetchImpl }),
+    });
+    app.mount(host);
+    try {
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-section="edo"]')).not.toBeNull();
+      });
+      host.querySelector<HTMLButtonElement>('[data-af-section="edo"]')!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-edo-history-panel]')).not.toBeNull();
+        expect(host.querySelector('[data-af-edo-check-connection]')).not.toBeNull();
+      });
+      expect(host.querySelector('[data-af-ukep-panel]')).toBeNull();
+      expect(host.querySelector('[data-af-edo-check-connection]')?.textContent).toContain('Проверить подключение');
+      const openMatch = host.querySelector<HTMLButtonElement>('[data-af-edo-open-match]');
+      expect(openMatch?.textContent).toContain('Разобрать входящий');
+      openMatch!.click();
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-af-ocr-panel]')).not.toBeNull();
+      });
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
 });

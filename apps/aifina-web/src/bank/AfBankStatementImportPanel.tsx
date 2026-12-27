@@ -234,33 +234,41 @@ export const AfBankStatementImportPanel = defineComponent({
             </section>
           )}
 
-          {!authDenied && accounts.length > 0 && (
-            <div class="af-bank-account-list" data-af-bank-account-list>
-              <label>
-                Счёт:{' '}
-                <select
-                  data-af-bank-account-select
-                  value={selectedAccountId}
-                  onChange={(e: Event) =>
-                    props.onSelectAccount?.((e.target as HTMLSelectElement).value)
-                  }
-                >
-                  <option value="">Выберите счёт</option>
-                  {accounts.map(acc => {
-                    const key = acc.accountId || acc.connectionId;
-                    const label = acc.account20
-                      ? `${acc.provider} · ${acc.account20} (${acc.currency})`
-                      : `${acc.provider} · ${acc.connectionId}`;
-                    return (
-                      <option key={key} value={key}>
-                        {label}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-            </div>
-          )}
+          <div key="accounts-slot" data-af-bank-accounts-slot>
+            {!authDenied && allowNewSubmission && accounts.length === 0 && !attempt && !receipt && (
+              <p key="empty-state" role="status" data-af-bank-empty-state>
+                Выбрать счёт и файл
+              </p>
+            )}
+
+            {!authDenied && accounts.length > 0 && (
+              <div key="account-list" class="af-bank-account-list" data-af-bank-account-list>
+                <label>
+                  Счёт:{' '}
+                  <select
+                    data-af-bank-account-select
+                    value={selectedAccountId}
+                    onChange={(e: Event) =>
+                      props.onSelectAccount?.((e.target as HTMLSelectElement).value)
+                    }
+                  >
+                    <option value="">Выберите счёт</option>
+                    {accounts.map(acc => {
+                      const key = acc.accountId || acc.connectionId;
+                      const label = acc.account20
+                        ? `${acc.provider} · ${acc.account20} (${acc.currency})`
+                        : `${acc.provider} · ${acc.connectionId}`;
+                      return (
+                        <option key={key} value={key}>
+                          {label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
 
           {needsManualAccount20 && (
             <div class="af-bank-manual-account20">
@@ -282,7 +290,7 @@ export const AfBankStatementImportPanel = defineComponent({
           )}
 
           {!authDenied && allowNewSubmission && (
-            <div class="af-bank-entry-actions">
+            <div key="entry-actions" class="af-bank-entry-actions">
               {props.onFilePicked && (
                 <input
                   ref={fileInputRef}
@@ -302,7 +310,7 @@ export const AfBankStatementImportPanel = defineComponent({
                   data-af-bank-upload-file
                   onClick={handleUploadClick}
                 >
-                  Загрузить файл
+                  Загрузить выписку
                 </button>
               )}
               {props.onRequestSync && (

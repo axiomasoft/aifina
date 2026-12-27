@@ -549,4 +549,67 @@ describe('B47b AfPersonaShell + real HTTP loopback integration (B47B-01, B47B-02
     expect(ctrl.activeRevision.value).toBeNull();
     expect(ctrl.focusReturnKey.value).toBe('');
   });
+
+  it('cfo what_if route shows read-only baseline plan, empty step, honest unconfigured calculation notice, and 0 writes', async () => {
+    const srv = await startLoopbackPlanServer({ empty: true });
+    cleanup.push(srv.close);
+
+    const orgIdRef = { value: ORG_A };
+    const cfoWhatIfDest: Destination = {
+      ...CFO_DEST,
+      navSections: ['treasury', 'bdds', 'consolidation', 'approvals', 'what_if'],
+    };
+    const api: PersonaTransport = {
+      shell: async () => ({
+        active: cfoWhatIfDest,
+        destinations: [cfoWhatIfDest],
+        orgId: orgIdRef.value,
+        orgTitle: 'ООО А',
+        actorId: 'usr_cfo_a',
+        period: '2026-12',
+        freshness: '2026-12-21T10:00:00Z',
+        permissionsVersion: 'p7',
+      }),
+      activate: async () => {},
+      screen: async () => makeCfoPage(orgIdRef.value),
+      search: async () => [],
+      post: async () => {
+        throw new Error('unexpected write post');
+      },
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_A,
+      budgetPlanFactTransport: createHttpBudgetPlanFactTransport({
+        baseUrl: srv.baseUrl,
+        limitId: () => LIMIT_Q,
+        directionId: () => DIR_MAIN,
+        fetchFn: nodeFetch,
+      }),
+      budgetPlanFactAllowedPeriods: ['2026-12', '2027-01'],
+    });
+    app.mount(host);
+    cleanup.push(() => {
+      app.unmount();
+      host.remove();
+    });
+    await flush();
+
+    const nav = host.querySelector<HTMLButtonElement>('[data-af-section="what_if"]');
+    expect(nav).not.toBeNull();
+    expect(nav?.textContent).toContain('Сценарии');
+    nav!.click();
+    await flush();
+
+    expect(window.location.search).toContain('section=what_if');
+    expect(host.querySelector('[data-af-what-if-section]')).not.toBeNull();
+    expect(host.querySelector('[data-af-what-if-empty]')?.textContent).toContain('Выбрать базовый план');
+    expect(host.querySelector('[data-af-what-if-unconfigured]')).not.toBeNull();
+    // Strictly read-only: publish button is NEVER shown inside what_if!
+    expect(host.querySelector('[data-af-plan-publish-btn]')).toBeNull();
+    expect(srv.publishBodies.length).toBe(0);
+    expect(srv.revisions.length).toBe(0);
+  });
 });

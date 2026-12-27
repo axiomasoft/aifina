@@ -138,7 +138,7 @@ export const AfHoldingConsolidationPanel = defineComponent({
           <section class="af-holding-panel" data-af-holding-panel data-af-holding-state="idle">
             {controls}
             <p data-af-holding-empty-prompt>
-              Нажмите «Показать состав», чтобы загрузить согласованный снимок группы.
+              Проверить состав группы: нажмите «Показать состав», чтобы загрузить согласованный снимок группы.
             </p>
           </section>
         );
@@ -284,7 +284,7 @@ export const AfHoldingConsolidationPanel = defineComponent({
             </p>
           ) : scope.emptyKind === 'confirmed_empty' ? (
             <p data-af-holding-confirmed-empty>
-              Подтверждённо пустая группа за {env.postingPeriod} (валюта не подставлена).
+              Подтверждённо пустая группа за {env.postingPeriod} (валюта не подставлена). Проверить состав группы.
             </p>
           ) : currencyEntries.length === 0 ? (
             <p data-af-holding-no-currency role="status">

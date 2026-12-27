@@ -490,6 +490,7 @@ const SECTION_LABELS:Record<string,string>={
   requests:'Заявки',
   calendar:'Календарь',
   bdds:'БДДС',
+  what_if:'Сценарии',
   hr_orders:'Кадровые документы',
   timesheets:'Табели',
   payroll_runs:'Расчёт зарплаты',
@@ -4126,6 +4127,8 @@ function buildPlanFactScope(overrideOrgId?:string):PlanFactScope {
 }
 const budgetPlanFactActive=computed(()=>
   section.value==='bdds' && Boolean(active.value?.navSections?.includes('bdds')));
+const whatIfActive=computed(()=>
+  section.value==='what_if' && Boolean(active.value?.navSections?.includes('what_if')));
 const planFactCtrl=createBudgetPlanFactController(
   props.budgetPlanFactTransport ?? httpBudgetPlanFactTransport,
   buildPlanFactScope(),
@@ -6080,6 +6083,11 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       }
     }
   }
+  if(active.value?.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
+    section.value='what_if';
+    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+  }
   if(active.value?.role==='owner'){
       const heading=root.querySelector<HTMLElement>('[data-af-owner-heading]');
       if(scrollAndFocus(heading))return;
@@ -7715,6 +7723,11 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         }
       }
     }
+    if(d.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
+      section.value='what_if';
+      planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+      void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+    }
     if(d.navSections?.includes('primary_docs')){
       const oRoute=readOcrMatchRoute(typeof window==='undefined'?'':window.location.search);
       ocrMatchCtrl.switchScope(buildOcrMatchScope());
@@ -8885,6 +8898,11 @@ function onPopState(event?:PopStateEvent){
       holdingCtrl.setScope({...buildHoldingScope(),canRead:true});
     }
   }
+  if(active.value?.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
+    section.value='what_if';
+    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+  }
   if(active.value?.role==='owner'){
     const allowed=ownerAllowedKeys.value;
     const st=(typeof window!=='undefined' && typeof window.history.state==='object' && window.history.state!==null)
@@ -9040,6 +9058,11 @@ function navigate(name:string) {
       resetAdminStudioState(false);
     }
   }
+  if(active.value?.navSections?.includes('what_if') && typeof window!=='undefined' && new URLSearchParams(window.location.search).get('section')==='what_if'){
+    section.value='what_if';
+    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+  }
   if(active.value?.role==='owner'){
     const resolved=resolveOwnerRoute(name);
     if(resolved.ok && ownerAllowedKeys.value.includes(resolved.routeKey)){
@@ -9193,7 +9216,17 @@ function navigate(name:string) {
     void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
     return;
   }
-  if(name!=='bdds' && planFactCtrl.activeRevision.value){
+  if(name==='what_if' && active.value?.navSections?.includes('what_if')){
+    planFactCtrl.setScope({...buildPlanFactScope(),canPublish:false});
+    if(typeof window!=='undefined'){
+      const u=new URL(window.location.href);
+      u.searchParams.set('section','what_if');
+      window.history.pushState(window.history.state,'',`${u.pathname}${u.search}${u.hash}`);
+    }
+    void planFactCtrl.load(planFactCtrl.activePeriod.value||undefined);
+    return;
+  }
+  if(name!=='bdds' && name!=='what_if' && planFactCtrl.activeRevision.value){
     writePlanFactRoute({period:'',articleId:'',revisionId:'',attemptKey:''},'replace');
   }
   if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
@@ -9205,6 +9238,13 @@ function navigate(name:string) {
     writeOcrMatchRoute({docId:'',pairId:'',attemptKey:'',focusKey:''},'replace');
   }
   if(name==='edo' && active.value?.navSections?.includes('edo')){
+    if(active.value?.role==='primary_accountant'){
+      edoHistoryOpen.value=true;
+      edoHistoryCtrl.switchScope(buildEdoHistoryScope());
+      writeEdoHistoryRoute({section:'edo'},'push');
+      void edoHistoryCtrl.loadHistory();
+      return;
+    }
     ukepCtrl.switchScope(buildUkepScope());
     void ukepCtrl.restoreFromRoute();
     return;
@@ -10176,6 +10216,21 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :show-publish-button="props.budgetPlanFactShowPublish!==false"
           :on-publish-draft="props.budgetPlanFactPublishDraft"
         />
+        <section v-else-if="page && whatIfActive" role="region" aria-label="Сценарии" data-af-what-if-section>
+          <h2>Сценарии</h2>
+          <p role="status" data-af-what-if-unconfigured>
+            Серверный расчёт варианта «Рассчитать вариант» (aifina.cfo.what_if / make_scenario)
+            не подключён в aifina-api. Доступно только чтение базового плана без записи в книгу, журнал и резервы.
+          </p>
+          <p v-if="!planFactCtrl.activeRevision.value" role="status" data-af-what-if-empty>
+            Выбрать базовый план
+          </p>
+          <AfBudgetPlanFactPanel
+            :controller="planFactCtrl"
+            :scope="{...buildPlanFactScope(),canPublish:false}"
+            :show-publish-button="false"
+          />
+        </section>
         <AfOcrMatchPanel
           v-else-if="page && ocrMatchActive"
           :controller="ocrMatchCtrl"
@@ -10183,9 +10238,18 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
         />
         <template v-else-if="page && ukepActive">
           <AfUkepSigningPanel
+            v-if="active?.role!=='primary_accountant'"
             :controller="ukepCtrl"
             :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
           />
+          <button
+            v-if="active?.role==='primary_accountant' && active?.navSections?.includes('primary_docs')"
+            type="button"
+            data-af-edo-open-match
+            @click="navigate('primary_docs')"
+          >
+            Разобрать входящий
+          </button>
           <button
             type="button"
             data-af-edo-history-toggle
@@ -10421,7 +10485,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !whatIfActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <section v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && !budgetReviewActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar')))" data-af-calendar-section>
           <div v-if="section==='calendar' && !deferralCtrl.baselineSeries.value" role="status" data-af-calendar-empty>

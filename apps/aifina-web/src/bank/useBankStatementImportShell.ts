@@ -222,6 +222,11 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
       const targetIntent = route.intentKey || (session.pendingUnknownOutcome ? session.activeIntentKey : '');
       if (targetIntent) {
         await recoverByIntent(targetIntent, { viewHint: route.view, internalSeq: mySeq, signal: abort.signal });
+      } else {
+        attempt.value = null;
+        receipt.value = null;
+        unprocessed.value = null;
+        session.selectedIndices = [];
       }
     } catch (err) {
       if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
@@ -540,6 +545,7 @@ export function useBankStatementImportShell(ctx: BankImportShellContext) {
           lastRecoveryMs.value = Math.max(0, Math.round(performance.now() - started));
           return;
         } catch (recErr) {
+          if (mySeq !== reqSeq || myOrg !== ctx.getOrgId() || myRole !== ctx.getRole()) return;
           handleReadFailure(recErr);
           return;
         }

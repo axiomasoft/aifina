@@ -200,6 +200,9 @@ describe('B53b AfPersonaShell integration (default live HTTP transport)', () => 
       await vi.waitFor(() =>
         expect(host.querySelector('[data-af-holding-open]')).not.toBeNull(),
       );
+      expect(host.querySelector('[data-af-holding-empty-prompt]')?.textContent).toContain(
+        'Проверить состав группы',
+      );
 
       // Step 2: Click «Показать состав» — hits default httpHoldingTransport -> fetch POST /api/v1/reports/holding/consolidated.
       host.querySelector<HTMLButtonElement>('[data-af-holding-open]')?.click();
