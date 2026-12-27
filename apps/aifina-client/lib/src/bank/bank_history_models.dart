@@ -315,6 +315,24 @@ final class BankLocalProposal {
     required this.currency,
   });
 
+  factory BankLocalProposal.fromJson(PersonaJson json) => BankLocalProposal(
+        txId: (json['txId'] ?? '').toString(),
+        baseVersion: (json['baseVersion'] as num?)?.toInt() ?? 1,
+        proposedArticle: (json['proposedArticle'] ?? '').toString(),
+        proposedPurpose: (json['proposedPurpose'] ?? '').toString(),
+        proposedAmountMinor: (json['proposedAmountMinor'] ?? '0').toString(),
+        currency: (json['currency'] ?? 'RUB').toString(),
+      );
+
+  PersonaJson toJson() => <String, Object?>{
+        'txId': txId,
+        'baseVersion': baseVersion,
+        'proposedArticle': proposedArticle,
+        'proposedPurpose': proposedPurpose,
+        'proposedAmountMinor': proposedAmountMinor,
+        'currency': currency,
+      };
+
   final String txId;
   final int baseVersion;
   final String proposedArticle;
@@ -563,6 +581,28 @@ final class BankHistoryRestoreState {
     this.pendingProposal,
     this.pendingDisputeIntentKey = '',
   });
+
+  factory BankHistoryRestoreState.fromJson(PersonaJson json) => BankHistoryRestoreState(
+        orgId: (json['orgId'] ?? '').toString(),
+        accountId: (json['accountId'] ?? '').toString(),
+        bookingDate: (json['bookingDate'] ?? '').toString(),
+        attemptKeySearch: (json['attemptKeySearch'] ?? '').toString(),
+        focusedTxId: (json['focusedTxId'] ?? '').toString(),
+        pendingProposal: json['pendingProposal'] is PersonaJson
+            ? BankLocalProposal.fromJson(json['pendingProposal'] as PersonaJson)
+            : null,
+        pendingDisputeIntentKey: (json['pendingDisputeIntentKey'] ?? '').toString(),
+      );
+
+  PersonaJson toJson() => <String, Object?>{
+        'orgId': orgId,
+        'accountId': accountId,
+        'bookingDate': bookingDate,
+        'attemptKeySearch': attemptKeySearch,
+        'focusedTxId': focusedTxId,
+        if (pendingProposal != null) 'pendingProposal': pendingProposal!.toJson(),
+        'pendingDisputeIntentKey': pendingDisputeIntentKey,
+      };
 
   final String orgId;
   final String accountId;

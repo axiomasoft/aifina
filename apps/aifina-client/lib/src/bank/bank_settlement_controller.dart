@@ -100,6 +100,9 @@ final class BankSettlementController {
   bool accessDenied = false;
   bool pendingUnknownOutcome = false;
   bool basisWarningBlocked = false;
+  bool versionConflict = false;
+  int? conflictAttemptedVersion;
+  BankPaymentRequestSummary? conflictConfirmedRequest;
   String pendingIntentKey = '';
   String pendingRequestId = '';
   String pendingTxId = '';
@@ -119,6 +122,19 @@ final class BankSettlementController {
       if (r.requestId == selectedRequestId) return r;
     }
     return null;
+  }
+
+  /// Switch the active target payment request inside the UI (Z123).
+  void selectRequest(String requestId, {required VoidCallback onChanged}) {
+    selectedRequestId = requestId;
+    basisWarningBlocked = false;
+    warningMessage = '';
+    versionConflict = false;
+    conflictAttemptedVersion = null;
+    conflictConfirmedRequest = null;
+    errorCode = '';
+    errorMessage = '';
+    onChanged();
   }
 
   String _nextKey(String txId, String reqId) {
@@ -161,6 +177,9 @@ final class BankSettlementController {
       }
       accessDenied = false;
       basisWarningBlocked = false;
+      versionConflict = false;
+      conflictAttemptedVersion = null;
+      conflictConfirmedRequest = null;
       warningMessage = '';
       errorCode = '';
       errorMessage = '';
@@ -253,6 +272,9 @@ final class BankSettlementController {
       return null;
     }
     basisWarningBlocked = false;
+    versionConflict = false;
+    conflictAttemptedVersion = null;
+    conflictConfirmedRequest = null;
     warningMessage = '';
     errorCode = '';
     errorMessage = '';
@@ -298,6 +320,28 @@ final class BankSettlementController {
         errorCode = e is ProblemDetails ? e.code : 'aifina.authz.access_denied';
         errorMessage = 'Полномочия отозваны при сопоставлении. Данные скрыты.';
         pendingUnknownOutcome = false;
+      } else if (e is ProblemDetails && e.status == 409) {
+        versionConflict = true;
+        conflictAttemptedVersion = request.version;
+        errorCode = e.code;
+        errorMessage =
+            'Конфликт версий (409): заявка изменена с другого устройства. Перечитана подтверждённая версия.';
+        pendingUnknownOutcome = false;
+        pendingIntentKey = '';
+        try {
+          final latestList = await source.listRequests(orgId: orgId);
+          if (reqEpoch == _scopeEpoch) {
+            requests = latestList;
+            for (final r in latestList) {
+              if (r.requestId == request.requestId) {
+                conflictConfirmedRequest = r;
+                break;
+              }
+            }
+          }
+        } catch (_) {
+          // Keep versionConflict banner visible even if follow-up read fails.
+        }
       } else if (_isUnknownOutcome(e)) {
         pendingUnknownOutcome = true;
         errorMessage = 'Ответ B31 потерян. Найдите принятое распределение по ключу.';

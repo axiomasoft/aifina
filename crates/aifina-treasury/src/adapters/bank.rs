@@ -31,6 +31,8 @@ pub mod statement {
     pub const CATEGORIZE: &str = "bank.transactions.categorize";
     /// Scoped statement transaction projection.
     pub const TRANSACTIONS: &str = "bank.transactions";
+    /// Scoped movement history with append-only source provenance.
+    pub const MOVEMENTS: &str = "bank.statements.movements";
     /// Open a durable dispute record bound to a staged source line.
     pub const DISPUTE_OPEN: &str = "bank.statement.dispute.open";
     /// Record an append-only human decision on an existing dispute.
@@ -108,6 +110,7 @@ pub fn query_ability(key: &str) -> Option<&'static str> {
         CONNECTIONS
             | payment_orders::VIEW
             | statement::TRANSACTIONS
+            | statement::MOVEMENTS
             | statement::DISPUTE_READ
             | statement::POSTING_QUEUE_STATUS
             | statement::POSTING_BATCH_STATUS

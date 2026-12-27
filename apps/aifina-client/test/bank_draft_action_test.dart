@@ -247,7 +247,9 @@ void main() {
 
     await t.tap(find.byKey(const ValueKey('bank_history_open_row_tx_r')));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('bank_draft_create_btn_tx_r')));
+    final createBtn = find.byKey(const ValueKey('bank_draft_create_btn_tx_r'));
+    await t.ensureVisible(createBtn);
+    await t.tap(createBtn);
     await t.pumpAndSettle();
 
     // Response dropped -> pending notice visible, preflight ran before command.
@@ -256,13 +258,17 @@ void main() {
     expect(find.byKey(const ValueKey('bank_draft_pending_notice')), findsOneWidget);
 
     // Re-read recovers single draft link without creating a second draft.
-    await t.tap(find.byKey(const ValueKey('bank_draft_reread_btn_tx_r')));
+    final rereadBtn = find.byKey(const ValueKey('bank_draft_reread_btn_tx_r'));
+    await t.ensureVisible(rereadBtn);
+    await t.tap(rereadBtn);
     await t.pumpAndSettle();
     expect(drafts.readCalls, 1);
     expect(drafts.createCalls, 1);
     expect(find.byKey(const ValueKey('bank_draft_link_tx_r')), findsOneWidget);
 
-    await t.tap(find.byKey(const ValueKey('bank_draft_open_btn_tx_r')));
+    final openBtn = find.byKey(const ValueKey('bank_draft_open_btn_tx_r'));
+    await t.ensureVisible(openBtn);
+    await t.tap(openBtn);
     await t.pumpAndSettle();
     expect(opened?.draftId, 'doc_draft_tx_r');
     expect(opened?.status, 'DRAFT');
@@ -310,4 +316,48 @@ void main() {
     final readBack = await rbCtrl.rereadDraftLink(source, txId: 'tx_r', onChanged: () {});
     expect(readBack?.draftId, 'doc_existing');
   });
+
+  test('B35b-BLK-02: 409 version_conflict keeps periodClosed false and rereads confirmed draftLink', () async {
+    final source = _VersionConflictDraftSource();
+    final ctrl = BankDraftActionController()
+      ..bindContext(orgId: _kOrg, role: 'primary_accountant', allowDraftCreation: true, canCreateForRole: true);
+    final sw = Stopwatch()..start();
+    final res = await ctrl.createDraftForTx(source, txId: 'tx_r', onChanged: () {});
+    sw.stop();
+    expect(res, isNull);
+    expect(ctrl.periodClosed, isFalse);
+    expect(ctrl.isPeriodClosedFor('tx_r'), isFalse);
+    expect(ctrl.versionConflict, isTrue);
+    expect(ctrl.errorCode, 'aifina.bank.version_conflict');
+    expect(ctrl.linkFor('tx_r')?.draftId, 'doc_confirmed_v2');
+    expect(ctrl.linkFor('tx_r')?.revision, 2);
+    // ignore: avoid_print
+    print('B35B_CONFLICT_RECOVERY_SECS=${(sw.elapsedMicroseconds / 1e6).toStringAsFixed(6)}');
+  });
+}
+
+final class _VersionConflictDraftSource implements BankDraftActionDataSource {
+  @override
+  Future<BankDraftPreflight> checkPreflight({required String orgId, required String txId}) async =>
+      const BankDraftPreflight(canCreateDraft: true, articleVersion: 1, periodClosed: false);
+
+  @override
+  Future<BankDraftLink> createDraft({
+    required String orgId,
+    required String txId,
+    required int expectedArticleVersion,
+    required String intentKey,
+  }) async {
+    throw const ProblemDetails(
+      type: 'urn:aifina:problem:bank:version-conflict',
+      code: 'aifina.bank.version_conflict',
+      status: 409,
+      title: 'Version conflict',
+      detail: 'Stale article revision',
+    );
+  }
+
+  @override
+  Future<BankDraftLink?> readDraftLink({required String orgId, required String txId}) async =>
+      const BankDraftLink(draftId: 'doc_confirmed_v2', status: 'DRAFT', revision: 2, accountCode: '60.02');
 }

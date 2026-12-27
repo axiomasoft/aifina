@@ -29,6 +29,13 @@ class BankHistoryView extends StatelessWidget {
     this.onOpenMoneyMovements,
     this.onRequestAccess,
     this.extraInspectorActions,
+    this.articleCodeController,
+    this.articleLabelController,
+    this.articleReasonController,
+    this.disputeTargetTxController,
+    this.disputeEvidenceController,
+    this.onSaveArticleRevision,
+    this.onStageLocalProposal,
   });
 
   final BankHistoryController controller;
@@ -41,12 +48,33 @@ class BankHistoryView extends StatelessWidget {
   final ValueChanged<BankHistoryTab> onSwitchTab;
   final ValueChanged<String> onSearchChanged;
   final ValueChanged<String> onRereadMovement;
-  final void Function(BankHistoryMovement movement, String decisionKind, String? evidenceRef)
-      onDecideDispute;
+  final void Function(
+    BankHistoryMovement movement,
+    String decisionKind,
+    String? evidenceRef, {
+    String? targetTxId,
+  }) onDecideDispute;
   final bool isWide;
   final VoidCallback? onOpenMoneyMovements;
   final VoidCallback? onRequestAccess;
   final Widget Function(BankHistoryMovement movement)? extraInspectorActions;
+  final TextEditingController? articleCodeController;
+  final TextEditingController? articleLabelController;
+  final TextEditingController? articleReasonController;
+  final TextEditingController? disputeTargetTxController;
+  final TextEditingController? disputeEvidenceController;
+  final void Function(
+    BankHistoryMovement movement,
+    String articleCode,
+    String articleLabel,
+    String reason,
+  )? onSaveArticleRevision;
+  final void Function(
+    BankHistoryMovement movement,
+    String proposedArticle,
+    String proposedPurpose,
+    String proposedAmountMinor,
+  )? onStageLocalProposal;
 
   @override
   Widget build(BuildContext context) {
@@ -401,17 +429,158 @@ class BankHistoryView extends StatelessWidget {
               ),
             ),
           ],
+          if (c.allowHistoryEditing &&
+              !c.periodClosed &&
+              (onSaveArticleRevision != null || onStageLocalProposal != null)) ...[
+            const SizedBox(height: 8),
+            AfCard(
+              key: const ValueKey('bank_history_article_editor'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Исправление статьи'),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (articleCodeController != null)
+                        SizedBox(
+                          width: 120,
+                          child: AfTextField(
+                            key: const ValueKey('bank_history_article_code_field'),
+                            controller: articleCodeController!,
+                            label: 'Код статьи',
+                          ),
+                        ),
+                      if (articleLabelController != null)
+                        SizedBox(
+                          width: 180,
+                          child: AfTextField(
+                            key: const ValueKey('bank_history_article_label_field'),
+                            controller: articleLabelController!,
+                            label: 'Название статьи',
+                          ),
+                        ),
+                      if (articleReasonController != null)
+                        SizedBox(
+                          width: 200,
+                          child: AfTextField(
+                            key: const ValueKey('bank_history_article_reason_field'),
+                            controller: articleReasonController!,
+                            label: 'Основание правки',
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      if (onSaveArticleRevision != null)
+                        AfButton(
+                          key: const ValueKey('bank_history_article_save_btn'),
+                          primary: true,
+                          onPressed: c.loading
+                              ? null
+                              : () {
+                                  final code = articleCodeController?.text.trim() ?? '';
+                                  if (code.isEmpty) return;
+                                  final label = articleLabelController?.text.trim() ?? '';
+                                  final reason = articleReasonController?.text.trim() ?? '';
+                                  onSaveArticleRevision!(
+                                    m,
+                                    code,
+                                    label.isNotEmpty ? label : code,
+                                    reason.isNotEmpty ? reason : 'Исправление статьи из истории',
+                                  );
+                                },
+                          child: const Text('Сохранить статью'),
+                        ),
+                      if (onStageLocalProposal != null)
+                        AfButton(
+                          key: const ValueKey('bank_history_stage_proposal_btn'),
+                          onPressed: c.loading
+                              ? null
+                              : () {
+                                  final code = articleCodeController?.text.trim() ?? '';
+                                  if (code.isEmpty) return;
+                                  onStageLocalProposal!(
+                                    m,
+                                    code,
+                                    m.purpose,
+                                    m.amount.minor,
+                                  );
+                                },
+                          child: const Text('Сохранить предложение'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (m.disputeId != null) ...[
             const SizedBox(height: 8),
             Text(
               'Разбор исключения: ${m.disputeKind?.label ?? ""} · ${m.disputeStatus?.label ?? ""}',
               key: const ValueKey('bank_history_dispute_status'),
             ),
-            if (c.allowHistoryEditing && !c.periodClosed)
+            if (c.allowHistoryEditing && !c.periodClosed) ...[
+              const SizedBox(height: 4),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
+                  if (disputeTargetTxController != null)
+                    SizedBox(
+                      width: 180,
+                      child: AfTextField(
+                        key: const ValueKey('bank_history_dispute_target_tx_field'),
+                        controller: disputeTargetTxController!,
+                        label: 'ID исходного движения',
+                      ),
+                    ),
+                  if (disputeEvidenceController != null)
+                    SizedBox(
+                      width: 220,
+                      child: AfTextField(
+                        key: const ValueKey('bank_history_dispute_evidence_field'),
+                        controller: disputeEvidenceController!,
+                        label: 'Подтверждение банка (ссылка)',
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  AfButton(
+                    key: const ValueKey('bank_history_dispute_link_existing_btn'),
+                    onPressed: c.loading
+                        ? null
+                        : () => onDecideDispute(
+                              m,
+                              'LINK_EXISTING',
+                              disputeEvidenceController?.text.trim(),
+                              targetTxId: disputeTargetTxController?.text.trim(),
+                            ),
+                    child: const Text('Привязать как повтор'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('bank_history_dispute_confirm_separate_btn'),
+                    onPressed: c.loading
+                        ? null
+                        : () => onDecideDispute(
+                              m,
+                              'CONFIRM_SEPARATE',
+                              disputeEvidenceController?.text.trim(),
+                            ),
+                    child: const Text('Подтвердить отдельно'),
+                  ),
                   AfButton(
                     key: const ValueKey('bank_history_dispute_leave_open_btn'),
                     onPressed: c.loading
@@ -426,6 +595,7 @@ class BankHistoryView extends StatelessWidget {
                   ),
                 ],
               ),
+            ],
           ],
           if (extraInspectorActions != null) ...[
             const SizedBox(height: 8),

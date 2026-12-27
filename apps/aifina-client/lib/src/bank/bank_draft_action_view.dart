@@ -46,6 +46,12 @@ class BankDraftActionSection extends StatelessWidget {
               key: const ValueKey('bank_draft_pending_notice'),
             ),
           ],
+          if (c.versionConflict)
+            const AfBadge(
+              'Конфликт версий — проверьте подтверждённую версию',
+              key: ValueKey('bank_draft_version_conflict_badge'),
+              role: 'tax.urgent',
+            ),
           if (c.errorMessage.isNotEmpty)
             Text(c.errorMessage, key: const ValueKey('bank_draft_error'), softWrap: true),
           if (link != null) ...[
@@ -68,7 +74,7 @@ class BankDraftActionSection extends StatelessWidget {
                 AfButton(
                   key: ValueKey('bank_draft_create_btn_${movement.id}'),
                   primary: true,
-                  onPressed: c.busy || c.periodClosed ? null : onCreateDraft,
+                  onPressed: c.busy || c.isPeriodClosedFor(movement.id) ? null : onCreateDraft,
                   child: const Text('Создать учётный черновик'),
                 ),
               if (link != null && onOpenDraft != null)

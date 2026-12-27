@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Categorize {
     tx_id: PaymentId,
+    #[serde(default)]
+    proposed_account_code: Option<String>,
 }
 
 /// Persisted draft link for a bank statement transaction.
@@ -76,6 +78,7 @@ pub(crate) async fn categorize(
     raw: &str,
     now: i64,
 ) -> Result<String, ProblemDetails> {
+    super::dispute::require_ability(ctx, "bank.statement.post", false)?;
     let cmd: Categorize = serde_json::from_str(raw).map_err(invalid)?;
     let org = ctx.org_id.as_str();
     let tx = cmd.tx_id.as_str();
@@ -91,9 +94,35 @@ pub(crate) async fn categorize(
     db.lock(org, &account["account_id"]).await?;
     db.lock(org, tx).await?;
     let source = Source::load(db, ctx, tx).await?;
-    if let Some(prior) = source.prior {
-        return encode_value(&prior);
+    if let Some(link) = source.prior_link {
+        let existing_code = link
+            .proposed_fields
+            .get("accountCode")
+            .and_then(Value::as_str);
+        let mut differences = Vec::new();
+        if let Some(proposed) = cmd.proposed_account_code.as_deref()
+            && existing_code != Some(proposed)
+        {
+            super::dispute::check_period_open(db, org, source.row.entry.booking_date).await?;
+            differences.push(json!({
+                "field": "accountCode",
+                "existing": link.proposed_fields.get("accountCode").cloned().unwrap_or(Value::Null),
+                "proposed": proposed
+            }));
+        }
+        let mut body = json!({
+            "aggregateId": link.draft_id,
+            "draft": link.proposed_fields,
+            "revision": link.revision,
+            "status": link.status,
+            "replayed": true
+        });
+        if !differences.is_empty() {
+            body["differences"] = Value::Array(differences);
+        }
+        return encode_value(&body);
     }
+    super::dispute::check_period_open(db, org, source.row.entry.booking_date).await?;
     let mut fields = json!({"statementTxId":source.row.id,"bankAccountId":source.row.scope.account,
         "accountCode":null,"sourceEntry":source.row.entry});
     match source.decision(ctx)? {
@@ -111,7 +140,13 @@ pub(crate) async fn categorize(
     }
     let id = DocumentId::generate();
     db.execute("INSERT INTO doc_draft_entry(org_id,id,created_at,status,source,proposed_fields,revision,deal_fingerprint,bec_quarantine_flag) VALUES($1,$2,$3,'DRAFT','BANK_STATEMENT',$4,1,$5,FALSE)",vec![org.into(),id.as_str().into(),now.into(),encode_value(&fields)?.into(),tx.into()]).await?;
-    encode_value(&json!({"aggregateId":id,"draft":fields}))
+    encode_value(&json!({
+        "aggregateId": id,
+        "draft": fields,
+        "revision": 1,
+        "status": "DRAFT",
+        "replayed": false
+    }))
 }
 
 // The legacy projection has no fee or beneficiary columns. Bind supplementary
@@ -128,7 +163,7 @@ struct Supplement {
 
 struct Source {
     row: StatementRow,
-    prior: Option<Value>,
+    prior_link: Option<DraftLink>,
     allowed: Vec<String>,
     own: Option<String>,
     budget: Option<String>,
@@ -207,9 +242,7 @@ impl Source {
             let form = serde_json::from_str(&o["order_jcs"]).map_err(invalid)?;
             treasury_shield::order(db, ctx, bank, &o["payee_party_id"], &form, Some(entry)).await?;
         }
-        let prior = read_draft_link(db, org, tx)
-            .await?
-            .map(|link| json!({"aggregateId": link.draft_id, "draft": link.proposed_fields}));
+        let prior_link = read_draft_link(db, org, tx).await?;
         let evidence = db.rows("SELECT id,CAST(value_json AS TEXT) AS facts FROM info_register_version
             WHERE org_id=$1 AND resource_id=$2 AND valid_from<=$3 AND (valid_to IS NULL OR valid_to>$3)
             AND superseded_at IS NULL",vec![org.into(),tx.into(),date.as_str().into()]).await?;
@@ -318,7 +351,7 @@ impl Source {
         .map_err(invalid)?;
         Ok(Self {
             row,
-            prior,
+            prior_link,
             allowed,
             own,
             budget,
@@ -361,7 +394,7 @@ pub(crate) async fn preview(
 ) -> Result<String, ProblemDetails> {
     let cmd: Categorize = serde_json::from_str(raw).map_err(invalid)?;
     let source = Source::load(db, ctx, cmd.tx_id.as_str()).await?;
-    if source.prior.is_some() || source.allowed.is_empty() {
+    if source.prior_link.is_some() || source.allowed.is_empty() {
         return Ok("null".into());
     }
     match source.decision(ctx)? {

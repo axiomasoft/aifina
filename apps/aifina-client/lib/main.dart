@@ -12,7 +12,11 @@ import 'package:ulid/ulid.dart';
 import 'src/routes/migration_wizard_slot.dart';
 import 'dart:io';
 
+import 'src/bank/bank_draft_action_controller.dart';
 import 'src/bank/bank_file_picker.dart';
+import 'src/bank/bank_history_controller.dart';
+import 'src/bank/bank_history_http_source.dart';
+import 'src/bank/bank_settlement_controller.dart';
 import 'src/bank/bank_statement_import_controller.dart';
 import 'src/bank/budget_plan_fact_controller.dart';
 import 'src/bank/budget_plan_fact_http_source.dart';
@@ -152,6 +156,10 @@ final class BootstrappedAifinaClient {
     this.personaTransport,
     this.bankStatementsSource,
     this.bankFilePicker,
+    this.bankHistorySource,
+    this.bankHistorySnapshotStore,
+    this.bankDraftSource,
+    this.bankSettlementSource,
     this.budgetPlanFactSource,
     this.orgPluginsSource,
     this.orgStudioSource,
@@ -175,6 +183,10 @@ final class BootstrappedAifinaClient {
   final PersonaTransport? personaTransport;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
+  final BankHistoryDataSource? bankHistorySource;
+  final PrimaryDocHandoffStore? bankHistorySnapshotStore;
+  final BankDraftActionDataSource? bankDraftSource;
+  final BankSettlementDataSource? bankSettlementSource;
   final BudgetPlanFactDataSource? budgetPlanFactSource;
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
@@ -203,6 +215,15 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
     final HttpPersonaTransport persona = HttpPersonaTransport(transport);
     final BankStatementImportDataSource bankSource =
         HttpBankStatementImportDataSource.fromPersonaTransport(persona);
+    final BankHistoryDataSource bankHistorySource =
+        HttpBankHistoryDataSource.fromPersonaTransport(persona);
+    final PrimaryDocHandoffStore bankHistorySnapshotStore = FilePrimaryDocHandoffStore(
+      File('${config.resolveAppDataDir()}${Platform.pathSeparator}bank_history_snapshot.json'),
+    );
+    final BankDraftActionDataSource bankDraftSource =
+        HttpBankDraftActionDataSource.fromPersonaTransport(persona);
+    final BankSettlementDataSource bankSettlementSource =
+        HttpBankSettlementDataSource.fromPersonaTransport(persona);
     final BudgetPlanFactDataSource budgetPlanFactSource =
         HttpBudgetPlanFactDataSource(persona);
     final OrgAdminPluginsDataSource orgPluginsSource =
@@ -233,6 +254,10 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         personaTransport: persona,
         bankStatementsSource: bankSource,
         bankFilePicker: defaultSystemBankFilePicker,
+        bankHistorySource: bankHistorySource,
+        bankHistorySnapshotStore: bankHistorySnapshotStore,
+        bankDraftSource: bankDraftSource,
+        bankSettlementSource: bankSettlementSource,
         budgetPlanFactSource: budgetPlanFactSource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
@@ -252,6 +277,10 @@ Future<BootstrappedAifinaClient> bootstrapAifinaClient(
         personaTransport: persona,
         bankStatementsSource: bankSource,
         bankFilePicker: defaultSystemBankFilePicker,
+        bankHistorySource: bankHistorySource,
+        bankHistorySnapshotStore: bankHistorySnapshotStore,
+        bankDraftSource: bankDraftSource,
+        bankSettlementSource: bankSettlementSource,
         budgetPlanFactSource: budgetPlanFactSource,
         orgPluginsSource: orgPluginsSource,
         orgStudioSource: orgStudioSource,
@@ -310,6 +339,10 @@ final class AifinaApp extends StatefulWidget {
     this.initialOwnerRoute,
     this.bankStatementsSource,
     this.bankFilePicker,
+    this.bankHistorySource,
+    this.bankHistorySnapshotStore,
+    this.bankDraftSource,
+    this.bankSettlementSource,
     this.onBankRequestAccess,
     this.paymentOrderHandoffSource,
     this.budgetPlanFactSource,
@@ -345,6 +378,10 @@ final class AifinaApp extends StatefulWidget {
   final String? initialOwnerRoute;
   final BankStatementImportDataSource? bankStatementsSource;
   final BankFilePicker? bankFilePicker;
+  final BankHistoryDataSource? bankHistorySource;
+  final PrimaryDocHandoffStore? bankHistorySnapshotStore;
+  final BankDraftActionDataSource? bankDraftSource;
+  final BankSettlementDataSource? bankSettlementSource;
   final VoidCallback? onBankRequestAccess;
   final PaymentOrderHandoffDataSource? paymentOrderHandoffSource;
   final BudgetPlanFactDataSource? budgetPlanFactSource;
@@ -514,6 +551,26 @@ final class _AifinaAppState extends State<AifinaApp> {
       final BankFilePicker? bankPicker = widget.bankFilePicker ??
           activeSession.bankFilePicker ??
           (bankSource != null ? defaultSystemBankFilePicker : null);
+      final BankHistoryDataSource? bankHistorySource =
+          widget.bankHistorySource ??
+              activeSession.bankHistorySource ??
+              (api is BankStatementsV2Api
+                  ? HttpBankHistoryDataSource.fromPersonaTransport(api as BankStatementsV2Api)
+                  : null);
+      final BankDraftActionDataSource? bankDraftSource =
+          widget.bankDraftSource ??
+              activeSession.bankDraftSource ??
+              (api is BankStatementsV2Api
+                  ? HttpBankDraftActionDataSource.fromPersonaTransport(api as BankStatementsV2Api)
+                  : null);
+      final BankSettlementDataSource? bankSettlementSource =
+          widget.bankSettlementSource ??
+              activeSession.bankSettlementSource ??
+              (api is BankStatementsV2Api
+                  ? HttpBankSettlementDataSource.fromPersonaTransport(api as BankStatementsV2Api)
+                  : null);
+      final PrimaryDocHandoffStore? bankHistorySnapshotStore =
+          widget.bankHistorySnapshotStore ?? activeSession.bankHistorySnapshotStore;
       final BudgetPlanFactDataSource? budgetPlanFactSource =
           widget.budgetPlanFactSource ??
               (api is BudgetPlanFactApi
@@ -565,6 +622,10 @@ final class _AifinaAppState extends State<AifinaApp> {
                 orgId: rawOrgId,
                 bankStatementsSource: bankSource,
                 bankFilePicker: bankPicker,
+                bankHistorySource: bankHistorySource,
+                bankHistorySnapshotStore: bankHistorySnapshotStore,
+                bankDraftSource: bankDraftSource,
+                bankSettlementSource: bankSettlementSource,
                 onBankRequestAccess: widget.onBankRequestAccess,
                 paymentOrderHandoffSource: widget.paymentOrderHandoffSource,
                 budgetPlanFactSource: budgetPlanFactSource,

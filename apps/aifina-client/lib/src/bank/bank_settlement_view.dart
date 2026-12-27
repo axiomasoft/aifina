@@ -13,6 +13,7 @@ class BankSettlementSection extends StatelessWidget {
     required this.movement,
     required this.onSettle,
     required this.onRecover,
+    this.onSelectRequest,
     this.onOpenCalendar,
   });
 
@@ -20,6 +21,7 @@ class BankSettlementSection extends StatelessWidget {
   final BankHistoryMovement movement;
   final ValueChanged<BankPaymentRequestSummary> onSettle;
   final VoidCallback onRecover;
+  final ValueChanged<String>? onSelectRequest;
   final ValueChanged<BankPaymentRequestSummary>? onOpenCalendar;
 
   @override
@@ -60,8 +62,34 @@ class BankSettlementSection extends StatelessWidget {
               'Ответ B31 потерян. Ключ: ${c.pendingIntentKey}',
               key: const ValueKey('bank_settlement_pending_notice'),
             ),
+          if (c.versionConflict)
+            AfCard(
+              key: const ValueKey('bank_settlement_version_conflict'),
+              child: Text(
+                c.conflictConfirmedRequest != null
+                    ? 'Конфликт версий заявки: отправлено v${c.conflictAttemptedVersion ?? "?"}, подтверждено ядром v${c.conflictConfirmedRequest!.version} (остаток ${c.conflictConfirmedRequest!.reserveRemaining.minor}).'
+                    : 'Конфликт версий заявки (409): отправлено v${c.conflictAttemptedVersion ?? "?"}.',
+                softWrap: true,
+              ),
+            ),
           if (c.errorMessage.isNotEmpty)
             Text(c.errorMessage, key: const ValueKey('bank_settlement_error'), softWrap: true),
+          if (!c.accessDenied && c.requests.length > 1 && onSelectRequest != null) ...[
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final candidate in c.requests)
+                  AfButton(
+                    key: ValueKey('bank_settlement_select_req_${candidate.requestId}'),
+                    selected: candidate.requestId == c.selectedRequestId,
+                    onPressed: c.busy ? null : () => onSelectRequest!(candidate.requestId),
+                    child: Text(candidate.title),
+                  ),
+              ],
+            ),
+          ],
           if (!c.accessDenied && req != null) ...[
             const SizedBox(height: 4),
             Text(

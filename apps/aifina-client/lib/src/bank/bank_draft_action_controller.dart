@@ -61,6 +61,8 @@ final class BankDraftActionController {
   bool periodClosed = false;
   bool readOnlyDenied = false;
   bool ambiguousLink = false;
+  bool versionConflict = false;
+  final Set<String> closedTxIds = <String>{};
   String pendingDraftIntentKey = '';
   String pendingTxId = '';
   String errorCode = '';
@@ -70,6 +72,8 @@ final class BankDraftActionController {
   final Set<String> createdIntentKeys = <String>{};
 
   bool get hasPendingOutcome => pendingUnknownOutcome && pendingDraftIntentKey.isNotEmpty;
+
+  bool isPeriodClosedFor(String txId) => closedTxIds.contains(txId);
 
   BankDraftLink? linkFor(String txId) => draftLinksByTx[txId];
 
@@ -105,6 +109,7 @@ final class BankDraftActionController {
       if (orgChanged) {
         draftLinksByTx.clear();
         createdIntentKeys.clear();
+        closedTxIds.clear();
         pendingDraftIntentKey = '';
         pendingTxId = '';
         pendingUnknownOutcome = false;
@@ -112,6 +117,7 @@ final class BankDraftActionController {
       readOnlyDenied = false;
       periodClosed = false;
       ambiguousLink = false;
+      versionConflict = false;
       errorCode = '';
       errorMessage = '';
     }
@@ -142,6 +148,8 @@ final class BankDraftActionController {
     errorMessage = '';
     readOnlyDenied = false;
     ambiguousLink = false;
+    versionConflict = false;
+    periodClosed = closedTxIds.contains(txId);
     onChanged();
     try {
       final preflight = await source.checkPreflight(orgId: orgId, txId: txId);
@@ -154,6 +162,7 @@ final class BankDraftActionController {
       }
       if (preflight.periodClosed) {
         periodClosed = true;
+        closedTxIds.add(txId);
         errorCode = 'aifina.ledger.period_closed';
         errorMessage = 'Период закрыт — создание или проведение черновика запрещено.';
         pendingUnknownOutcome = false;
@@ -193,9 +202,25 @@ final class BankDraftActionController {
         if (e.code.contains('ambiguous_draft_link')) {
           ambiguousLink = true;
           errorMessage = 'Найдено несколько черновиков по строке (конфликт 409).';
-        } else {
+        } else if (e.code.contains('period_closed') ||
+            e.code.contains('HARD_CLOSED') ||
+            e.code.contains('closed')) {
           periodClosed = true;
+          closedTxIds.add(txId);
           errorMessage = 'Период закрыт (409) — изменение невозможно.';
+        } else {
+          versionConflict = true;
+          periodClosed = false;
+          errorMessage =
+              'Конфликт версий (409): другое устройство обновило строку. Перечитываем подтверждённую версию.';
+          try {
+            final latest = await source.readDraftLink(orgId: orgId, txId: txId);
+            if (reqEpoch == _scopeEpoch && latest != null) {
+              draftLinksByTx[txId] = latest;
+            }
+          } catch (_) {
+            // Keep conflict state visible even if follow-up read fails.
+          }
         }
         pendingUnknownOutcome = false;
         pendingDraftIntentKey = '';

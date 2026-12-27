@@ -10,11 +10,12 @@ use aifina_core::{PaymentId, ProblemDetails};
 use aifina_treasury::adapters::bank::statement;
 use axum::{
     Router,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::Response,
     routing::{get, post},
 };
+use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -22,14 +23,22 @@ const SYNC: &str = "/api/v1/bank/connections/{conn_id}/sync";
 const IMPORT: &str = "/api/v1/bank/statements/import-file";
 const LIST: &str = "/api/v1/bank/transactions";
 const CATEGORIZE: &str = "/api/v1/bank/transactions/{tx_id}/categorize";
+const MOVEMENTS: &str = "/api/v1/bank/statements/movements";
+const DISPUTES: &str = "/api/v1/bank/statements/disputes";
+const DISPUTE_GET: &str = "/api/v1/bank/statements/disputes/{dispute_id}";
+const DISPUTE_DECIDE: &str = "/api/v1/bank/statements/disputes/{dispute_id}/decide";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     super::scenario::ability(method, path)
         .or_else(|| attempts::ability(method, path))
         .or(match (method, path) {
-            ("POST", SYNC | IMPORT) => Some("bank.statement.import_match"),
-            ("POST", CATEGORIZE | super::bank_acquiring::RECONCILE) => Some("bank.statement.post"),
-            ("GET", LIST | super::bank_acquiring::BATCH) => Some("bank.statement.read"),
+            ("POST", SYNC | IMPORT | DISPUTES) => Some("bank.statement.import_match"),
+            ("POST", CATEGORIZE | DISPUTE_DECIDE | super::bank_acquiring::RECONCILE) => {
+                Some("bank.statement.post")
+            }
+            ("GET", LIST | MOVEMENTS | DISPUTE_GET | super::bank_acquiring::BATCH) => {
+                Some("bank.statement.read")
+            }
             _ => None,
         })
 }
@@ -39,6 +48,10 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(IMPORT, post(import_file))
         .route(LIST, get(transactions))
         .route(CATEGORIZE, post(categorize))
+        .route(MOVEMENTS, get(movements))
+        .route(DISPUTES, post(open_dispute))
+        .route(DISPUTE_GET, get(read_dispute))
+        .route(DISPUTE_DECIDE, post(decide_dispute))
         .merge(attempts::router())
 }
 
@@ -118,4 +131,97 @@ pub(crate) async fn categorize(
         Some(prediction) => prediction.run(command).await,
         None => command.await,
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MovementsQuery {
+    account_id: String,
+    start: String,
+    end: String,
+    #[serde(default)]
+    expected_snapshot_version: Option<u64>,
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    focus_tx_id: Option<String>,
+    #[serde(default)]
+    include_sources: Option<bool>,
+}
+
+/// Scoped statement movement history with append-only source provenance.
+pub(crate) async fn movements(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Query(q): Query<MovementsQuery>,
+) -> Response {
+    let mut filters = json!({
+        "accountId": q.account_id,
+        "period": { "start": q.start, "end": q.end },
+    });
+    if let Some(obj) = filters.as_object_mut() {
+        if let Some(v) = q.expected_snapshot_version {
+            obj.insert("expectedSnapshotVersion".into(), json!(v));
+        }
+        if let Some(c) = q.cursor {
+            obj.insert("cursor".into(), json!(c));
+        }
+        if let Some(l) = q.limit {
+            obj.insert("limit".into(), json!(l));
+        }
+        if let Some(f) = q.focus_tx_id {
+            obj.insert("focusTxId".into(), json!(f));
+        }
+        if let Some(s) = q.include_sources {
+            obj.insert("includeSources".into(), json!(s));
+        }
+    }
+    execute_query_view(state, ctx, statement::MOVEMENTS, filters).await
+}
+
+/// Open a durable dispute record bound to a staged source line.
+pub(crate) async fn open_dispute(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(state, ctx, statement::DISPUTE_OPEN, StatusCode::OK, |_| {
+        json!({})
+    })
+    .await
+}
+
+/// Read a single dispute record within the authenticated organization and role.
+pub(crate) async fn read_dispute(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(id): Path<PaymentId>,
+) -> Response {
+    execute_query_view(
+        state,
+        ctx,
+        statement::DISPUTE_READ,
+        json!({ "disputeId": id }),
+    )
+    .await
+}
+
+/// Apply an append-only human decision to an existing dispute record.
+pub(crate) async fn decide_dispute(
+    State(state): State<Arc<ApiState>>,
+    Extension(mut ctx): Extension<PipelineRequestContext>,
+    Path(id): Path<PaymentId>,
+) -> Response {
+    if let Err(e) = bind_path(&mut ctx, "disputeId", id) {
+        return jcs_problem_response(&e);
+    }
+    dispatch_idempotent_command(
+        state,
+        ctx,
+        statement::DISPUTE_DECIDE,
+        StatusCode::OK,
+        |_| json!({}),
+    )
+    .await
 }

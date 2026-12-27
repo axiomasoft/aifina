@@ -59,6 +59,11 @@ pub trait StatementStore:
         org: &str,
         id: &str,
     ) -> impl Future<Output = Result<(), ProblemDetails>> + Send;
+    /// Return whether table `name` exists in the active schema without aborting the transaction.
+    fn has_table(
+        &mut self,
+        name: &str,
+    ) -> impl std::future::Future<Output = Result<bool, ProblemDetails>> + Send;
     /// Read the statutory account's signed foreign-currency balance through the given day.
     fn account_balance(
         &mut self,
@@ -366,20 +371,62 @@ async fn merge(
     Ok(receipt)
 }
 
-/// Project the authenticated organization's transactions using canonical money.
+/// Project the authenticated organization's transactions using canonical money and B30 draft links.
 pub(crate) async fn transactions(
-    db: &mut impl TaxStorePort,
+    db: &mut impl StatementStore,
     ctx: &TenantCtx,
 ) -> Result<String, ProblemDetails> {
     crate::engines::bank::storage::scope(db, ctx).await?;
     let list = rows::load(db, ctx, "", vec![ctx.org_id.as_str().into()]).await?;
-    encode(&list.iter().map(view).collect::<Vec<_>>())
+    let has_drafts = db.has_table("doc_draft_entry").await?;
+    let mut items = Vec::with_capacity(list.len());
+    for row in &list {
+        let draft_link = if has_drafts {
+            draft::read_draft_link(db, ctx.org_id.as_str(), row.id.as_str()).await?
+        } else {
+            None
+        };
+        items.push(view(row, draft_link.as_ref()));
+    }
+    encode(&items)
 }
 
 // The statement wire shape is a host projection: aifina-treasury is a strict domain crate
 // (lint L10 forbids untyped JSON in its public signatures), so it lives next to its only caller.
-fn view(row: &aifina_treasury::dedup::StatementRow) -> serde_json::Value {
-    serde_json::json!({"id":row.id,"accountId":row.scope.account,"entry":row.entry,"expired":row.expired,"journalEntryId":row.journal_entry_id})
+fn view(
+    row: &aifina_treasury::dedup::StatementRow,
+    draft_link: Option<&draft::DraftLink>,
+) -> serde_json::Value {
+    let link = draft_link.map(|link| {
+        let mut obj = serde_json::json!({
+            "draftId": link.draft_id,
+            "statementTxId": row.id,
+            "status": link.status,
+            "revision": link.revision,
+            "journalEntryId": link.journal_entry_id,
+            "accountCode": link
+                .proposed_fields
+                .get("accountCode")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        });
+        if let Some(contract_id) = link
+            .proposed_fields
+            .get("contractId")
+            .filter(|v| !v.is_null())
+        {
+            obj["contractId"] = contract_id.clone();
+        }
+        obj
+    });
+    serde_json::json!({
+        "id": row.id,
+        "accountId": row.scope.account,
+        "entry": row.entry,
+        "expired": row.expired,
+        "journalEntryId": row.journal_entry_id,
+        "draftLink": link,
+    })
 }
 
 pub use aifina_treasury::adapters::bank::check_close;

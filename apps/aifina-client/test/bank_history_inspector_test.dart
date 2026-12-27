@@ -537,9 +537,12 @@ void main() {
     expect(find.textContaining('Итого RUB: 7000000 коп.'), findsOneWidget);
     expect(find.textContaining('Итого USD: 125 коп.'), findsOneWidget);
 
-    // Search by attempt key preserved in rollback mode.
+    // Search by attempt key preserved in rollback mode and sent on reload.
     await t.enterText(find.byKey(const ValueKey('bank_history_attempt_search')), 'att-z117');
     await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('bank_history_reload_btn')));
+    await t.pumpAndSettle();
+    expect(source.lastAttemptSearch, 'att-z117');
 
     // Open «Деньги → Движения».
     await t.tap(find.byKey(const ValueKey('bank_history_open_money_btn')));
@@ -563,7 +566,7 @@ void main() {
     expect(find.byKey(const ValueKey('bank_history_article_tx_usd_125_v1')), findsOneWidget);
     expect(find.byKey(const ValueKey('bank_history_article_tx_usd_125_v2')), findsOneWidget);
 
-    // Narrow window: PopScope exists and Escape closes inspector back to list.
+    // Narrow window: PopScope exists, Escape closes inspector back to list and restores focus.
     t.view.physicalSize = const Size(520, 800);
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('bank_history_back_to_list_btn')), findsOneWidget);
@@ -574,6 +577,8 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('bank_history_movements_list')), findsOneWidget);
+    final rowEl = t.element(find.byKey(const ValueKey('bank_history_row_tx_usd_125')));
+    expect(Focus.of(rowEl).hasFocus, isTrue);
 
     // Request page 2, then switch org while in flight -> stale response must be dropped!
     final loadMoreBtn = find.byKey(const ValueKey('bank_history_load_more_btn'));
@@ -607,5 +612,149 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('bank_history_row_tx_u')), findsNothing);
     expect(find.byKey(const ValueKey('bank_history_row_tx_r')), findsNothing);
+  });
+
+  testWidgets('Z113/Z116/Z118/Z117/Z127 UI article edit, LINK_EXISTING/CONFIRM_SEPARATE, and restart snapshot', (t) async {
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(() {
+      t.view.resetPhysicalSize();
+      t.view.resetDevicePixelRatio();
+    });
+    final transport = _ShellTransport();
+    final source = _FakeHistorySource();
+    final store = InMemoryPrimaryDocHandoffStore();
+    String? lastKind;
+    String? lastEv;
+    const txAmb = BankHistoryMovement(
+      id: 'tx_amb',
+      accountId: _kAccS,
+      bookingDate: _kDay,
+      isCredit: false,
+      amount: BankMoney(minor: '150000', currency: 'RUB'),
+      purpose: 'Неоднозначная строка Z113',
+      counterpartyInn: '7701000001',
+      disposition: BankEntryDisposition.pendingReview,
+      version: 1,
+      disputeId: 'disp_z113',
+      disputeKind: BankDisputeKind.ambiguousMatch,
+      disputeStatus: BankDisputeStatus.open,
+      sources: <MovementSourceRef>[],
+      articleRevisions: <BankArticleRevision>[],
+    );
+    source.onLoad = (orgId, cursor) async => BankHistoryPage(
+          orgId: orgId,
+          accountId: _kAccS,
+          periodStart: _kDay,
+          periodEnd: _kDay,
+          snapshotVersion: 2,
+          lastConfirmedVersion: 2,
+          totalMatching: 3,
+          hasMore: false,
+          items: <BankHistoryMovement>[_txR(), _txU(), txAmb],
+        );
+    source.onSaveArticle = (txId, expectedVersion, code) async => _txR().copyWith(
+          version: expectedVersion + 1,
+          articleRevisions: <BankArticleRevision>[
+            ..._txR().articleRevisions,
+            BankArticleRevision(
+              version: expectedVersion + 1,
+              articleCode: code,
+              articleLabel: 'Авансы аренды',
+              authorId: 'usr_acc_1',
+              roleId: 'primary_accountant',
+              recordedAt: _kDay,
+              reason: 'Правка из UI',
+            ),
+          ],
+        );
+    source.onDecide = (disputeId, kind, evidence) async {
+      lastKind = kind;
+      lastEv = evidence;
+      return txAmb.copyWith(
+        version: 2,
+        disputeStatus: kind == 'LINK_EXISTING'
+            ? BankDisputeStatus.linkedExisting
+            : BankDisputeStatus.confirmedSeparate,
+      );
+    };
+
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: transport,
+          orgId: _kOrgA,
+          initialSection: 'statements',
+          bankShowHistoryInitially: true,
+          bankHistorySource: source,
+          bankHistorySnapshotStore: store,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    // Z127: R and U visible simultaneously in one complete page.
+    expect(find.byKey(const ValueKey('bank_history_row_tx_r')), findsOneWidget);
+    expect(find.byKey(const ValueKey('bank_history_row_tx_u')), findsOneWidget);
+
+    // Z116/Z118: Edit article & stage local proposal through real UI widgets.
+    await t.tap(find.byKey(const ValueKey('bank_history_open_row_tx_r')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('bank_history_article_code_field')), '60.02');
+    await t.enterText(find.byKey(const ValueKey('bank_history_article_label_field')), 'Авансы аренды');
+    await t.tap(find.byKey(const ValueKey('bank_history_stage_proposal_btn')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bank_history_conflict_diff')), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('bank_history_article_save_btn')));
+    await t.pumpAndSettle();
+    expect(source.articleCalls, 1);
+    expect(find.byKey(const ValueKey('bank_history_article_tx_r_v2')), findsOneWidget);
+
+    // Z113: Resolve dispute with LINK_EXISTING via UI fields (requires bankEvidenceRef).
+    await t.tap(find.byKey(const ValueKey('bank_history_open_row_tx_amb')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('bank_history_dispute_target_tx_field')), 'tx_r');
+    await t.enterText(find.byKey(const ValueKey('bank_history_dispute_evidence_field')), 'bank-confirm-002');
+    await t.tap(find.byKey(const ValueKey('bank_history_dispute_link_existing_btn')));
+    await t.pumpAndSettle();
+    expect(source.decideCalls, 1);
+    expect(lastKind, 'LINK_EXISTING');
+    expect(lastEv, 'bank-confirm-002');
+    expect(find.textContaining('Привязан как повтор'), findsOneWidget);
+
+    // Also verify CONFIRM_SEPARATE button calls decideDispute.
+    final separateBtn = find.byKey(const ValueKey('bank_history_dispute_confirm_separate_btn'));
+    await t.ensureVisible(separateBtn);
+    await t.tap(separateBtn);
+    await t.pumpAndSettle();
+    expect(source.decideCalls, 2);
+    expect(lastKind, 'CONFIRM_SEPARATE');
+
+    // Z117/Z127: Persist search + focused row and restore after full shell unmount/remount.
+    await t.enterText(find.byKey(const ValueKey('bank_history_attempt_search')), 'att-restart-1');
+    await t.pumpAndSettle();
+    final sw = Stopwatch()..start();
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          key: const ValueKey('restarted_history_shell'),
+          api: transport,
+          orgId: _kOrgA,
+          initialSection: 'statements',
+          bankShowHistoryInitially: true,
+          bankHistorySource: source,
+          bankHistorySnapshotStore: store,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    sw.stop();
+    expect(find.byKey(const ValueKey('bank_history_inspector_tx_amb')), findsOneWidget);
+    expect(find.text('att-restart-1'), findsOneWidget);
+    // ignore: avoid_print
+    print('B35A_WIDGET_RESTART_RECOVERY_SECS=${(sw.elapsedMicroseconds / 1e6).toStringAsFixed(6)}');
   });
 }

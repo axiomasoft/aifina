@@ -9,6 +9,7 @@ import '../ai_chat/chat_drawer.dart';
 import '../bank/bank_draft_action_controller.dart';
 import '../bank/bank_draft_action_view.dart';
 import '../bank/bank_history_controller.dart';
+import '../bank/bank_history_http_source.dart';
 import '../bank/bank_history_view.dart';
 import '../bank/bank_settlement_controller.dart';
 import '../bank/bank_settlement_view.dart';
@@ -466,6 +467,7 @@ class AfDualPersonaShell extends StatefulWidget {
     this.onBankRequestAccess,
     this.bankAllowNewSubmission = true,
     this.bankHistorySource,
+    this.bankHistorySnapshotStore,
     this.bankAllowHistoryEditing = true,
     this.bankShowHistoryInitially = false,
     this.onOpenMoneyMovements,
@@ -539,6 +541,7 @@ class AfDualPersonaShell extends StatefulWidget {
   final VoidCallback? onBankRequestAccess;
   final bool bankAllowNewSubmission;
   final BankHistoryDataSource? bankHistorySource;
+  final PrimaryDocHandoffStore? bankHistorySnapshotStore;
   final bool bankAllowHistoryEditing;
   final bool bankShowHistoryInitially;
   final VoidCallback? onOpenMoneyMovements;
@@ -645,9 +648,47 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final BankDraftActionController _bankDraftController = BankDraftActionController();
   final BankSettlementController _bankSettlementController = BankSettlementController();
   final TextEditingController _bankAttemptSearchController = TextEditingController();
+  final TextEditingController _bankArticleCodeController = TextEditingController();
+  final TextEditingController _bankArticleLabelController = TextEditingController();
+  final TextEditingController _bankArticleReasonController = TextEditingController();
+  final TextEditingController _bankDisputeTargetTxController = TextEditingController();
+  final TextEditingController _bankDisputeEvidenceController = TextEditingController();
   final Map<String, FocusNode> _bankHistoryRowFocusNodes = <String, FocusNode>{};
   bool _showBankHistory = false;
   bool _bankHistoryInitialized = false;
+  BankHistoryDataSource? _derivedBankHistorySource;
+  BankDraftActionDataSource? _derivedBankDraftSource;
+  BankSettlementDataSource? _derivedBankSettlementSource;
+  PersonaTransport? _derivedBankHistoryApi;
+
+  void _ensureDerivedBankHistorySources() {
+    final api = widget.api;
+    if (api is BankStatementsV2Api && !identical(_derivedBankHistoryApi, api)) {
+      _derivedBankHistoryApi = api;
+      final v2 = api as BankStatementsV2Api;
+      _derivedBankHistorySource = HttpBankHistoryDataSource.fromPersonaTransport(v2);
+      _derivedBankDraftSource = HttpBankDraftActionDataSource.fromPersonaTransport(v2);
+      _derivedBankSettlementSource = HttpBankSettlementDataSource.fromPersonaTransport(v2);
+    }
+  }
+
+  BankHistoryDataSource? get _effectiveBankHistorySource {
+    if (widget.bankHistorySource != null) return widget.bankHistorySource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBankHistorySource;
+  }
+
+  BankDraftActionDataSource? get _effectiveBankDraftSource {
+    if (widget.bankDraftSource != null) return widget.bankDraftSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBankDraftSource;
+  }
+
+  BankSettlementDataSource? get _effectiveBankSettlementSource {
+    if (widget.bankSettlementSource != null) return widget.bankSettlementSource;
+    _ensureDerivedBankHistorySources();
+    return _derivedBankSettlementSource;
+  }
 
   FocusNode _bankHistoryRowFocus(String txId) => _bankHistoryRowFocusNodes.putIfAbsent(
         txId,
@@ -1175,6 +1216,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _bankFileBtnFocus.dispose();
     _bankSyncBtnFocus.dispose();
     _bankAttemptSearchController.dispose();
+    _bankArticleCodeController.dispose();
+    _bankArticleLabelController.dispose();
+    _bankArticleReasonController.dispose();
+    _bankDisputeTargetTxController.dispose();
+    _bankDisputeEvidenceController.dispose();
     for (final node in _bankHistoryRowFocusNodes.values) {
       node.dispose();
     }
@@ -2279,6 +2325,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       }
     };
     WidgetsBinding.instance.addObserver(this);
+    _bankHistoryController.bindContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      allowHistoryEditing: widget.bankAllowHistoryEditing,
+    );
+    _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    if (_bankHistoryController.attemptKeySearch.isNotEmpty) {
+      _bankAttemptSearchController.text = _bankHistoryController.attemptKeySearch;
+    }
     open();
   }
 
@@ -2295,6 +2350,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ) ||
         widget.holdingClientVersion != oldWidget.holdingClientVersion) {
       _syncHoldingContext(notify: false);
+    }
+    if (widget.bankHistorySnapshotStore != oldWidget.bankHistorySnapshotStore) {
+      _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
     }
     if (widget.api != oldWidget.api ||
         widget.orgId != oldWidget.orgId ||
@@ -4395,7 +4453,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           section = widget.initialSection!;
         }
         if (_isBankStatementsSection(section) &&
-            (_effectiveBankStatementsSource != null || widget.bankHistorySource != null)) {
+            (_effectiveBankStatementsSource != null || _effectiveBankHistorySource != null)) {
           _bindAndLoadBankStatements();
         } else if (_isPaymentHandoffSection(section) && _effectivePaymentHandoffSource != null) {
           _bindAndLoadPaymentHandoff();
@@ -5503,26 +5561,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         ),
       );
     }
-    if (widget.bankHistorySource != null &&
+    final historySource = _effectiveBankHistorySource;
+    if (historySource != null &&
         _bankHistoryController.items.isEmpty &&
         !_bankHistoryController.loading &&
         !_bankHistoryController.accessDenied) {
       unawaited(
         _bankHistoryController.loadMovements(
-          widget.bankHistorySource,
+          historySource,
           onChanged: () {
             if (mounted) setState(() {});
           },
         ),
       );
     }
-    if (widget.bankSettlementSource != null &&
+    final settlementSource = _effectiveBankSettlementSource;
+    if (settlementSource != null &&
         _bankSettlementController.requests.isEmpty &&
         !_bankSettlementController.busy &&
         !_bankSettlementController.accessDenied) {
       unawaited(
         _bankSettlementController.loadRequests(
-          widget.bankSettlementSource,
+          settlementSource,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -5538,11 +5598,20 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       role: active,
       allowHistoryEditing: widget.bankAllowHistoryEditing,
     );
+    if (widget.bankHistorySnapshotStore != null) {
+      _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+      if (_bankAttemptSearchController.text != _bankHistoryController.attemptKeySearch &&
+          _bankAttemptSearchController.text.isEmpty) {
+        _bankAttemptSearchController.text = _bankHistoryController.attemptKeySearch;
+      }
+    }
     _bankDraftController.bindContext(
       orgId: org,
       role: active,
       allowDraftCreation: widget.bankAllowDraftCreation,
-      canCreateForRole: widget.bankCanCreateDraft && active != 'readonly_auditor',
+      canCreateForRole: widget.bankCanCreateDraft &&
+          active != 'readonly_auditor' &&
+          active != 'bank_treasury_operator',
     );
     _bankSettlementController.bindContext(
       orgId: org,
@@ -5660,19 +5729,39 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         widget.onBankRequestAccess?.call();
       },
     );
-    if (widget.bankHistorySource == null) {
+    final historySource = _effectiveBankHistorySource;
+    final draftSource = _effectiveBankDraftSource;
+    final settlementSource = _effectiveBankSettlementSource;
+    if (historySource == null) {
       return importWidget;
     }
+    final openMoneyMovements = widget.onOpenMoneyMovements ??
+        () => setState(() {
+              section = 'cash';
+            });
+    final openDraftDoc = widget.onOpenDraftDocument ??
+        (_) => setState(() {
+              section = 'primary_docs';
+            });
+    final openCalendar = widget.onOpenTreasuryCalendar ??
+        (_) => setState(() {
+              section = 'treasury';
+            });
     final historyWidget = BankHistoryView(
       controller: _bankHistoryController,
       attemptSearchController: _bankAttemptSearchController,
+      articleCodeController: _bankArticleCodeController,
+      articleLabelController: _bankArticleLabelController,
+      articleReasonController: _bankArticleReasonController,
+      disputeTargetTxController: _bankDisputeTargetTxController,
+      disputeEvidenceController: _bankDisputeEvidenceController,
       rowFocusFor: _bankHistoryRowFocus,
       isWide: isWide,
-      onOpenMoneyMovements: widget.onOpenMoneyMovements,
+      onOpenMoneyMovements: openMoneyMovements,
       onRequestAccess: widget.onBankRequestAccess,
       onReload: () => unawaited(
         _bankHistoryController.loadMovements(
-          widget.bankHistorySource,
+          historySource,
           onChanged: () {
             if (mounted) setState(() {});
           },
@@ -5680,7 +5769,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onLoadMore: () => unawaited(
         _bankHistoryController.loadMovements(
-          widget.bankHistorySource,
+          historySource,
           appendPage: true,
           onChanged: () {
             if (mounted) setState(() {});
@@ -5720,19 +5809,43 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       ),
       onRereadMovement: (txId) => unawaited(
         _bankHistoryController.rereadMovement(
-          widget.bankHistorySource,
+          historySource,
           txId: txId,
           onChanged: () {
             if (mounted) setState(() {});
           },
         ),
       ),
-      onDecideDispute: (movement, decisionKind, evidenceRef) => unawaited(
+      onSaveArticleRevision: (movement, code, label, reason) => unawaited(
+        _bankHistoryController.saveArticleRevision(
+          historySource,
+          txId: movement.id,
+          expectedVersion: movement.version,
+          articleCode: code,
+          articleLabel: label,
+          reason: reason,
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      ),
+      onStageLocalProposal: (movement, proposedArticle, proposedPurpose, proposedAmountMinor) =>
+          _bankHistoryController.stageLocalProposal(
+        movement: movement,
+        proposedArticle: proposedArticle,
+        proposedPurpose: proposedPurpose,
+        proposedAmountMinor: proposedAmountMinor,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      ),
+      onDecideDispute: (movement, decisionKind, evidenceRef, {targetTxId}) => unawaited(
         _bankHistoryController.decideDispute(
-          widget.bankHistorySource,
+          historySource,
           movement: movement,
           decisionKind: decisionKind,
-          bankEvidenceRef: evidenceRef,
+          targetTxId: (targetTxId != null && targetTxId.isNotEmpty) ? targetTxId : null,
+          bankEvidenceRef: (evidenceRef != null && evidenceRef.isNotEmpty) ? evidenceRef : null,
           reason: 'Решение оператора из истории',
           onChanged: () {
             if (mounted) setState(() {});
@@ -5742,14 +5855,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       extraInspectorActions: (movement) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.bankDraftSource != null)
+          if (draftSource != null)
             BankDraftActionSection(
               controller: _bankDraftController,
               movement: movement,
               onCreateDraft: () => unawaited(
                 _bankDraftController
                     .createDraftForTx(
-                      widget.bankDraftSource,
+                      draftSource,
                       txId: movement.id,
                       onChanged: () {
                         if (mounted) setState(() {});
@@ -5770,7 +5883,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               onRereadLink: () => unawaited(
                 _bankDraftController
                     .rereadDraftLink(
-                      widget.bankDraftSource,
+                      draftSource,
                       txId: movement.id,
                       onChanged: () {
                         if (mounted) setState(() {});
@@ -5788,16 +5901,22 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                       }
                     }),
               ),
-              onOpenDraft: widget.onOpenDraftDocument,
+              onOpenDraft: openDraftDoc,
             ),
-          if (widget.bankSettlementSource != null) ...[
+          if (settlementSource != null) ...[
             const SizedBox(height: 8),
             BankSettlementSection(
               controller: _bankSettlementController,
               movement: movement,
+              onSelectRequest: (reqId) => _bankSettlementController.selectRequest(
+                reqId,
+                onChanged: () {
+                  if (mounted) setState(() {});
+                },
+              ),
               onSettle: (req) => unawaited(
                 _bankSettlementController.settle(
-                  widget.bankSettlementSource,
+                  settlementSource,
                   movement: movement,
                   request: req,
                   onChanged: () {
@@ -5807,13 +5926,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               ),
               onRecover: () => unawaited(
                 _bankSettlementController.recoverAllocation(
-                  widget.bankSettlementSource,
+                  settlementSource,
                   onChanged: () {
                     if (mounted) setState(() {});
                   },
                 ),
               ),
-              onOpenCalendar: widget.onOpenTreasuryCalendar,
+              onOpenCalendar: openCalendar,
             ),
           ],
         ],
@@ -5840,7 +5959,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                 if (_bankHistoryController.items.isEmpty && !_bankHistoryController.loading) {
                   unawaited(
                     _bankHistoryController.loadMovements(
-                      widget.bankHistorySource,
+                      historySource,
                       onChanged: () {
                         if (mounted) setState(() {});
                       },

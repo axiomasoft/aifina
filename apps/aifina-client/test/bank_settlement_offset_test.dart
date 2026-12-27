@@ -296,7 +296,9 @@ void main() {
     // First verify U with same INN is blocked without confirmation.
     await t.tap(find.byKey(const ValueKey('bank_history_open_row_tx_u')));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('bank_settlement_match_btn_tx_u')));
+    final matchUBtn = find.byKey(const ValueKey('bank_settlement_match_btn_tx_u'));
+    await t.ensureVisible(matchUBtn);
+    await t.tap(matchUBtn);
     await t.pumpAndSettle();
     expect(settlement.settleCalls, 0);
     expect(find.byKey(const ValueKey('bank_settlement_warning')), findsOneWidget);
@@ -304,12 +306,16 @@ void main() {
     // Now settle R -> drop response -> recover allocation by key -> remaining 11000000.
     await t.tap(find.byKey(const ValueKey('bank_history_open_row_tx_r')));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('bank_settlement_match_btn_tx_r')));
+    final matchRBtn = find.byKey(const ValueKey('bank_settlement_match_btn_tx_r'));
+    await t.ensureVisible(matchRBtn);
+    await t.tap(matchRBtn);
     await t.pumpAndSettle();
     expect(settlement.settleCalls, 1);
     expect(find.byKey(const ValueKey('bank_settlement_pending_notice')), findsOneWidget);
 
-    await t.tap(find.byKey(const ValueKey('bank_settlement_recover_btn')));
+    final recoverBtn = find.byKey(const ValueKey('bank_settlement_recover_btn'));
+    await t.ensureVisible(recoverBtn);
+    await t.tap(recoverBtn);
     await t.pumpAndSettle();
     expect(settlement.recoverCalls, 1);
     expect(settlement.settleCalls, 1);
@@ -317,7 +323,9 @@ void main() {
     expect(find.textContaining('Остаток заявки/резерва: 11000000'), findsOneWidget);
     expect(find.textContaining('Использовано: 7000000'), findsOneWidget);
 
-    await t.tap(find.byKey(const ValueKey('bank_settlement_calendar_btn_req_rent_001')));
+    final calBtn = find.byKey(const ValueKey('bank_settlement_calendar_btn_req_rent_001'));
+    await t.ensureVisible(calBtn);
+    await t.tap(calBtn);
     await t.pumpAndSettle();
     expect(calendarOpened?.reserveRemaining.minor, '11000000');
   });
@@ -388,4 +396,115 @@ void main() {
     expect(await ctrl.settle(source, movement: r, request: secondReq, onChanged: () {}), isNull);
     expect(ctrl.allocationsByTx['tx_r']?.settledAmount.minor, '7000000');
   });
+
+  testWidgets('B35e-BLK-02: UI switches between two requests and handles 409 version conflict', (t) async {
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(() {
+      t.view.resetPhysicalSize();
+      t.view.resetDevicePixelRatio();
+    });
+    final transport = _ShellTransport();
+    final history = _FakeHistory(<BankHistoryMovement>[
+      _tx(id: 'tx_r', basisKind: 'RENT', basisLabel: 'Договор аренды'),
+    ]);
+    final settlement = _MultiRequestConflictSource();
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: transport,
+          orgId: _kOrg,
+          initialSection: 'statements',
+          bankShowHistoryInitially: true,
+          bankHistorySource: history,
+          bankSettlementSource: settlement,
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('bank_history_open_row_tx_r')));
+    await t.pumpAndSettle();
+
+    // Switch to second request via UI selector button.
+    final selectBtn = find.byKey(const ValueKey('bank_settlement_select_req_req_rent_002'));
+    expect(selectBtn, findsOneWidget);
+    await t.ensureVisible(selectBtn);
+    await t.tap(selectBtn);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bank_settlement_req_req_rent_002')), findsOneWidget);
+
+    // Attempt settle -> 409 version conflict -> refreshes confirmed v2 without overwriting.
+    final sw = Stopwatch()..start();
+    final matchBtn = find.byKey(const ValueKey('bank_settlement_match_btn_tx_r'));
+    await t.ensureVisible(matchBtn);
+    await t.tap(matchBtn);
+    await t.pumpAndSettle();
+    sw.stop();
+    expect(find.byKey(const ValueKey('bank_settlement_version_conflict')), findsOneWidget);
+    expect(find.textContaining('подтверждено ядром v2'), findsOneWidget);
+    // ignore: avoid_print
+    print('B35E_CONFLICT_RECOVERY_SECS=${(sw.elapsedMicroseconds / 1e6).toStringAsFixed(6)}');
+  });
+}
+
+final class _MultiRequestConflictSource implements BankSettlementDataSource {
+  int _version = 1;
+
+  List<BankPaymentRequestSummary> _list() => <BankPaymentRequestSummary>[
+        BankPaymentRequestSummary(
+          requestId: 'req_rent_001',
+          title: 'Аренда 1',
+          basisKind: 'RENT',
+          payeeInn: '7701000001',
+          payeeAccount: '40702810400000000099',
+          orderState: 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK',
+          amount: const BankMoney(minor: '18000000', currency: 'RUB'),
+          paid: const BankMoney(minor: '0', currency: 'RUB'),
+          reserveRemaining: const BankMoney(minor: '18000000', currency: 'RUB'),
+          usedAmount: const BankMoney(minor: '0', currency: 'RUB'),
+          version: _version,
+        ),
+        BankPaymentRequestSummary(
+          requestId: 'req_rent_002',
+          title: 'Аренда 2',
+          basisKind: 'RENT',
+          payeeInn: '7701000001',
+          payeeAccount: '40702810400000000099',
+          orderState: 'EXPORTED_FOR_HUMAN_SIGN_IN_BANK',
+          amount: const BankMoney(minor: '18000000', currency: 'RUB'),
+          paid: const BankMoney(minor: '0', currency: 'RUB'),
+          reserveRemaining: const BankMoney(minor: '18000000', currency: 'RUB'),
+          usedAmount: const BankMoney(minor: '0', currency: 'RUB'),
+          version: _version,
+        ),
+      ];
+
+  @override
+  Future<List<BankPaymentRequestSummary>> listRequests({required String orgId}) async => _list();
+
+  @override
+  Future<BankSettlementReceipt> settleDebit({
+    required String orgId,
+    required String requestId,
+    required String txId,
+    required int expectedRequestVersion,
+    required String intentKey,
+  }) async {
+    _version = 2;
+    throw const ProblemDetails(
+      type: 'urn:aifina:problem:bank:version-conflict',
+      code: 'aifina.bank.version_conflict',
+      status: 409,
+      title: 'Request version conflict',
+      detail: 'Concurrent update from another device',
+    );
+  }
+
+  @override
+  Future<BankSettlementReceipt?> readAllocationByIntent({
+    required String orgId,
+    required String intentKey,
+  }) async =>
+      null;
 }

@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -66,6 +67,48 @@ final class BankHistoryController {
   BankLocalProposal? pendingProposal;
   List<BankFieldDiff> conflictDiffs = const <BankFieldDiff>[];
   BankHistoryRestoreState? _savedBeforeRevocation;
+  PrimaryDocHandoffStore? _snapshotStore;
+  bool _snapshotRestoredForOrg = false;
+
+  /// Attach a restart-safe persistence store reusing `PrimaryDocHandoffStore` (Z117 / Z127).
+  void attachSnapshotStore(PrimaryDocHandoffStore? store) {
+    _snapshotStore = store;
+    if (store != null && !_snapshotRestoredForOrg && orgId.isNotEmpty) {
+      restoreFromStore();
+    }
+  }
+
+  /// Persist the current key-based inspector snapshot (zero PII).
+  void persistSnapshot() {
+    final store = _snapshotStore;
+    if (store == null || orgId.isEmpty) return;
+    try {
+      store.write(jsonEncode(exportSnapshot().toJson()));
+    } catch (_) {
+      // Never block UI state updates if snapshot disk write fails.
+    }
+  }
+
+  /// Restore the persisted snapshot for the active `orgId` (strictly same-org).
+  bool restoreFromStore() {
+    final store = _snapshotStore;
+    if (store == null || orgId.isEmpty) return false;
+    try {
+      final raw = store.read();
+      if (raw == null || raw.trim().isEmpty) return false;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) return false;
+      final snap = BankHistoryRestoreState.fromJson(
+        decoded.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (snap.orgId != orgId) return false;
+      restoreSnapshot(snap);
+      _snapshotRestoredForOrg = true;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   BankHistoryMovement? get selectedMovement {
     if (focusedTxId.isEmpty) return null;
@@ -141,11 +184,15 @@ final class BankHistoryController {
     if (orgChanged || roleChanged || epochChanged) {
       scopeEpoch = epoch ?? (scopeEpoch + 1);
       _loadEpoch++;
+      if (orgChanged) _snapshotRestoredForOrg = false;
       _hideSensitiveData(clearRestoreState: orgChanged);
       accessDenied = false;
       errorCode = '';
       errorMessage = '';
       contactHint = '';
+    }
+    if (_snapshotStore != null && !_snapshotRestoredForOrg && this.orgId.isNotEmpty) {
+      restoreFromStore();
     }
   }
 
@@ -292,6 +339,7 @@ final class BankHistoryController {
       conflictVisible = false;
       conflictDiffs = const <BankFieldDiff>[];
     }
+    persistSnapshot();
     onChanged();
   }
 
@@ -299,6 +347,7 @@ final class BankHistoryController {
     focusedTxId = '';
     conflictVisible = false;
     conflictDiffs = const <BankFieldDiff>[];
+    persistSnapshot();
     onChanged();
   }
 
@@ -309,6 +358,7 @@ final class BankHistoryController {
 
   void setAttemptKeySearch(String query, {required VoidCallback onChanged}) {
     attemptKeySearch = query;
+    persistSnapshot();
     onChanged();
   }
 
@@ -316,6 +366,7 @@ final class BankHistoryController {
     bookingDate = date;
     periodStart = date;
     periodEnd = date;
+    persistSnapshot();
     onChanged();
   }
 
@@ -337,6 +388,7 @@ final class BankHistoryController {
     );
     pendingProposal = prop;
     _computeConflictDiffs(movement, prop);
+    persistSnapshot();
     onChanged();
   }
 
@@ -426,6 +478,7 @@ final class BankHistoryController {
         pendingUnknownOutcome = true;
         pendingDisputeIntentKey = key;
         errorMessage = 'Связь оборвана. Перечитайте подтверждённую версию по ключу.';
+        persistSnapshot();
       } else {
         errorCode = e is ProblemDetails ? e.code : 'aifina.client.article_error';
         errorMessage = e is ProblemDetails ? e.detail : e.toString();
@@ -456,6 +509,7 @@ final class BankHistoryController {
     final reqEpoch = scopeEpoch;
     final key = pendingDisputeIntentKey.isNotEmpty ? pendingDisputeIntentKey : _nextKey('dispute');
     pendingDisputeIntentKey = key;
+    persistSnapshot();
     loading = true;
     errorCode = '';
     errorMessage = '';
