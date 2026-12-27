@@ -772,6 +772,189 @@ final class StatementStepState {
   }
 }
 
+/// Non-secret snapshot of the isolated demo onboarding state returned by `onboarding.state`
+/// or `onboarding.demo_reset`. Missing extended fields (legacy bridge replies) fail closed
+/// to demo marking with external actions disabled.
+final class DemoStateSnapshot {
+  const DemoStateSnapshot({
+    this.onboardingId = '',
+    this.demoLabel = 'ДЕМО-РЕЖИМ',
+    this.isDemo = true,
+    this.externalActionsAllowed = false,
+    this.demoOps = 0,
+    this.demoEntryCount = 0,
+    this.demoArchived = false,
+    this.demoArchivedAt,
+    this.isLegacyResponse = false,
+  });
+
+  final String onboardingId;
+  final String demoLabel;
+  final bool isDemo;
+  final bool externalActionsAllowed;
+  final int demoOps;
+  final int demoEntryCount;
+  final bool demoArchived;
+  final int? demoArchivedAt;
+  final bool isLegacyResponse;
+
+  static bool hasScopeCollision(Json state) {
+    if (state['isDemo'] == false) return true;
+    if (state['externalActionsAllowed'] == true) return true;
+    final rawBranch = state['branch'];
+    if (rawBranch is String && rawBranch.trim().isNotEmpty && rawBranch.trim() != 'demo') {
+      return true;
+    }
+    return false;
+  }
+
+  static int _readInt(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return 0;
+  }
+
+  static DemoStateSnapshot fromState(Json state, {DemoStateSnapshot? fallback}) {
+    final rawLabel = state['demoLabel'];
+    final hasLabel = rawLabel is String && rawLabel.trim().isNotEmpty;
+    final hasExternalFlag = state['externalActionsAllowed'] is bool;
+    final rawArchivedAt = state['demoArchivedAt'];
+    final archivedAt = rawArchivedAt is int
+        ? rawArchivedAt
+        : rawArchivedAt is num
+            ? rawArchivedAt.toInt()
+            : fallback?.demoArchivedAt;
+    return DemoStateSnapshot(
+      onboardingId: state['onboardingId'] is String && (state['onboardingId']! as String).isNotEmpty
+          ? state['onboardingId']! as String
+          : (fallback?.onboardingId ?? ''),
+      demoLabel: hasLabel ? rawLabel.trim() : (fallback?.demoLabel ?? 'ДЕМО-РЕЖИМ'),
+      isDemo: state['isDemo'] != false,
+      externalActionsAllowed: state['externalActionsAllowed'] == true,
+      demoOps: state.containsKey('demoOps') ? _readInt(state['demoOps']) : (fallback?.demoOps ?? 0),
+      demoEntryCount:
+          state.containsKey('demoEntryCount') ? _readInt(state['demoEntryCount']) : (fallback?.demoEntryCount ?? 0),
+      demoArchived: state.containsKey('demoArchived') ? state['demoArchived'] == true : (fallback?.demoArchived ?? false),
+      demoArchivedAt: archivedAt,
+      isLegacyResponse: !hasLabel || !hasExternalFlag,
+    );
+  }
+}
+
+/// Optional boundary for isolated demo bridge operations (defaults to `NativePersonaTransport`).
+abstract interface class DemoGateway {
+  Future<Json> readDemoState(BootstrappedAifinaClient session, String orgId);
+  Future<Json> createDemoInvoice(BootstrappedAifinaClient session, String orgId, String cmdId);
+  Future<Json> resetDemo(BootstrappedAifinaClient session, String orgId, String cmdId);
+  Future<Json> attemptExternalAction(BootstrappedAifinaClient session, String orgId, String cmdId);
+  Future<Json> exportOsv(BootstrappedAifinaClient session, String orgId, String kind);
+}
+
+final class _DefaultDemoGateway implements DemoGateway {
+  const _DefaultDemoGateway();
+
+  PersonaTransport _api(BootstrappedAifinaClient session) => session.personaTransport!;
+
+  @override
+  Future<Json> readDemoState(BootstrappedAifinaClient session, String orgId) =>
+      _api(session).migrationOperation(const <String, Object?>{'key': 'onboarding.state'}, const <String, Object?>{}, orgId, '');
+
+  @override
+  Future<Json> createDemoInvoice(BootstrappedAifinaClient session, String orgId, String cmdId) =>
+      _api(session).migrationOperation(
+        const <String, Object?>{'write': true, 'key': 'onboarding.demo_invoice'},
+        const <String, Object?>{},
+        orgId,
+        cmdId,
+      );
+
+  @override
+  Future<Json> resetDemo(BootstrappedAifinaClient session, String orgId, String cmdId) =>
+      _api(session).migrationOperation(
+        const <String, Object?>{'write': true, 'key': 'onboarding.demo_reset'},
+        const <String, Object?>{},
+        orgId,
+        cmdId,
+      );
+
+  @override
+  Future<Json> attemptExternalAction(BootstrappedAifinaClient session, String orgId, String cmdId) =>
+      _api(session).migrationOperation(
+        const <String, Object?>{'write': true, 'key': 'bank.push_payment_order_draft'},
+        const <String, Object?>{},
+        orgId,
+        cmdId,
+      );
+
+  @override
+  Future<Json> exportOsv(BootstrappedAifinaClient session, String orgId, String kind) async {
+    final currency = (await _api(session).load('onboarding.profile'))['currency'];
+    return _api(session).migrationOperation(
+      <String, Object?>{'key': 'reports.osv.$kind'},
+      <String, Object?>{
+        'currency': currency,
+        'bookCode': 'MGMT',
+        'period': const <String, Object?>{'start': '2026-03-01', 'end': '2026-03-31'},
+      },
+      orgId,
+      '',
+    );
+  }
+}
+
+/// Snapshot of the user's working base and form state captured before entering demo.
+final class _WorkingBaseReturnSnapshot {
+  const _WorkingBaseReturnSnapshot({
+    required this.branch,
+    required this.session,
+    required this.ready,
+    required this.accepted,
+    required this.role,
+    required this.openStatements,
+    required this.recovery,
+    required this.createdCompany,
+    required this.pointerOrgId,
+    required this.returnActionLabel,
+    required this.taxId,
+    required this.name,
+    required this.nameSource,
+    required this.regime,
+    required this.previousRegime,
+    required this.regimeVersion,
+    required this.confirmed,
+    required this.confirmedRegime,
+    required this.confirmedRegimeVersion,
+    required this.enriched,
+    required this.draftNotice,
+    required this.pendingCmdId,
+    required this.pendingOutcomeUnknown,
+  });
+
+  final String branch;
+  final BootstrappedAifinaClient? session;
+  final bool ready;
+  final bool accepted;
+  final String role;
+  final bool openStatements;
+  final String recovery;
+  final _CompanySnapshot? createdCompany;
+  final String pointerOrgId;
+  final String returnActionLabel;
+  final String taxId;
+  final String name;
+  final String nameSource;
+  final String regime;
+  final String previousRegime;
+  final String regimeVersion;
+  final bool confirmed;
+  final String confirmedRegime;
+  final String confirmedRegimeVersion;
+  final bool enriched;
+  final String draftNotice;
+  final String pendingCmdId;
+  final bool pendingOutcomeUnknown;
+}
+
 class AppLaunchGate extends StatefulWidget {
   const AppLaunchGate({
     super.key,
@@ -780,6 +963,7 @@ class AppLaunchGate extends StatefulWidget {
     this.teamGateway,
     this.httpExecutor,
     this.localStore,
+    this.demoGateway,
     this.statementAccessLoader,
     this.statementFilePicker,
     this.onStatementSelected,
@@ -790,6 +974,7 @@ class AppLaunchGate extends StatefulWidget {
   final TeamInviteGateway? teamGateway;
   final HttpJsonExecutor? httpExecutor;
   final LocalStoreAdapter? localStore;
+  final DemoGateway? demoGateway;
   final Future<StatementAccessState> Function(BootstrappedAifinaClient session, String orgId, String role)?
       statementAccessLoader;
   final Future<String?> Function(StatementAccountOption account)? statementFilePicker;
@@ -851,6 +1036,24 @@ class _Launch extends State<AppLaunchGate> {
   String _selectedStatementAccountLabel = '';
   int _teamEpoch = 0;
   int _activeRunId = 0;
+  int _demoEpoch = 0;
+  _WorkingBaseReturnSnapshot? _workingReturn;
+  DemoStateSnapshot? _demoState;
+  String _demoStatus = '';
+  String _demoLastEntryId = '';
+  String _demoPendingInvoiceKey = '';
+  bool _demoInvoiceOutcomeUnknown = false;
+  bool _demoInvoiceCheckedMissing = false;
+  bool _demoBusy = false;
+  bool _demoWithdrawn = false;
+  String _demoWithdrawReason = '';
+  int _demoExternalAttemptCount = 0;
+  int _demoExternalEffectCount = 0;
+  String _demoExternalStatus = '';
+  bool _demoResetCompleted = false;
+  String _demoResetKey = '';
+  bool _demoActionPendingReturnFocus = false;
+  final _demoReturnFocusNode = FocusNode(debugLabel: 'demo_return_focus');
   bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false;
   final password = TextEditingController();
   final _serverController = TextEditingController();
@@ -872,6 +1075,7 @@ class _Launch extends State<AppLaunchGate> {
   AifinaLaunchConfig get config => widget.config;
   TeamInviteGateway get _gateway => widget.teamGateway ?? const DefaultHttpTeamInviteGateway();
   LocalStoreAdapter get _localStore => widget.localStore ?? const _DefaultLocalStoreAdapter();
+  DemoGateway get _demoGateway => widget.demoGateway ?? const _DefaultDemoGateway();
   AifinaLaunchConfig get _effectiveLocalConfig => AifinaLaunchConfig(
         appDataDir: _activeDataDir,
         authoritySealDir: _activeSealDir,
@@ -1072,6 +1276,8 @@ class _Launch extends State<AppLaunchGate> {
   void dispose() {
     ++_teamEpoch;
     ++_lookupSeq;
+    ++_demoEpoch;
+    _demoReturnFocusNode.dispose();
     password.dispose();
     _serverController.dispose();
     _inviteCodeController.dispose();
@@ -1996,6 +2202,493 @@ class _Launch extends State<AppLaunchGate> {
     ready = true;
   }
 
+  bool _isDemoCollisionError(Object error) {
+    if (error is! ProblemDetails) return false;
+    if (error.code == 'aifina.onboarding.demo_scope_collision') return true;
+    final detail = '${error.detail} ${error.hint ?? ''}'.toLowerCase();
+    return error.status == 409 &&
+        (detail.contains('collision') ||
+            detail.contains('real organization') ||
+            detail.contains('another organization') ||
+            detail.contains('shares database'));
+  }
+
+  String _describeWorkingReturnLabel() {
+    if (ready && (branch == 'company' || branch == 'workspace')) return 'Рабочее пространство';
+    if (branch == 'unlock') return 'Разблокировка рабочей базы';
+    if (branch == 'company') return 'Настройка компании';
+    if (branch == 'migration') return 'Перенос базы из 1С';
+    return 'Выбор способа входа';
+  }
+
+  void _captureWorkingReturnSnapshot() {
+    final pointerOnDisk = pointer.existsSync() ? pointer.readAsStringSync().trim() : '';
+    _workingReturn = _WorkingBaseReturnSnapshot(
+      branch: branch,
+      session: session,
+      ready: ready,
+      accepted: accepted,
+      role: role,
+      openStatements: openStatements,
+      recovery: recovery,
+      createdCompany: _createdCompany,
+      pointerOrgId: pointerOnDisk,
+      returnActionLabel: _describeWorkingReturnLabel(),
+      taxId: taxId,
+      name: name,
+      nameSource: _nameSource,
+      regime: regime,
+      previousRegime: _previousRegime,
+      regimeVersion: _activeRegimeVersion,
+      confirmed: confirmed,
+      confirmedRegime: _confirmedRegime,
+      confirmedRegimeVersion: _confirmedRegimeVersion,
+      enriched: enriched,
+      draftNotice: _draftNotice,
+      pendingCmdId: _pendingCmdId,
+      pendingOutcomeUnknown: _pendingOutcomeUnknown,
+    );
+  }
+
+  void _clearDemoRuntimeState() {
+    _demoState = null;
+    _demoStatus = '';
+    _demoLastEntryId = '';
+    _demoPendingInvoiceKey = '';
+    _demoInvoiceOutcomeUnknown = false;
+    _demoInvoiceCheckedMissing = false;
+    _demoBusy = false;
+    _demoExternalAttemptCount = 0;
+    _demoExternalEffectCount = 0;
+    _demoExternalStatus = '';
+    _demoResetCompleted = false;
+    _demoResetKey = '';
+  }
+
+  void _restoreWorkingReturnSnapshot({required String notice, bool withdrawn = false, String reason = ''}) {
+    ++_demoEpoch;
+    final demoSession = session;
+    final saved = _workingReturn;
+    _workingReturn = null;
+    if (demoSession != null && demoSession != saved?.session) {
+      demoSession.lifecycle?.dispose();
+    }
+    _clearDemoRuntimeState();
+    _refreshLocalInspection();
+    if (saved != null) {
+      branch = saved.branch;
+      session = saved.session;
+      ready = saved.ready;
+      accepted = saved.accepted;
+      role = saved.role;
+      openStatements = saved.openStatements;
+      recovery = saved.recovery;
+      _createdCompany = saved.createdCompany;
+      _setTaxIdValue(saved.taxId);
+      _setNameValue(saved.name);
+      _nameSource = saved.nameSource;
+      regime = saved.regime;
+      _previousRegime = saved.previousRegime;
+      _activeRegimeVersion = saved.regimeVersion;
+      confirmed = saved.confirmed;
+      _confirmedRegime = saved.confirmedRegime;
+      _confirmedRegimeVersion = saved.confirmedRegimeVersion;
+      enriched = saved.enriched;
+      _draftNotice = saved.draftNotice;
+      _pendingCmdId = saved.pendingCmdId;
+      _pendingOutcomeUnknown = saved.pendingOutcomeUnknown;
+    } else {
+      session = null;
+      ready = false;
+      accepted = false;
+      openStatements = false;
+      recovery = '';
+      branch = _localInspection?.status == LocalStoreStatus.readyToUnlock ? 'unlock' : '';
+    }
+    if (withdrawn) {
+      _demoWithdrawn = true;
+      _demoWithdrawReason = reason;
+    }
+    message = notice;
+    _demoActionPendingReturnFocus = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _demoActionPendingReturnFocus) {
+        _demoActionPendingReturnFocus = false;
+        _demoReturnFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _withdrawDemoForCollision(String reason) {
+    final safeReason = reason.trim().isNotEmpty ? reason.trim() : 'конфликт области данных';
+    _restoreWorkingReturnSnapshot(
+      notice:
+          'Демо снято с выдачи: обнаружено пересечение с реальными данными ($safeReason). Вы возвращены в прежнюю базу.',
+      withdrawn: true,
+      reason: safeReason,
+    );
+  }
+
+  Future<void> _enterDemoFromCurrent() async {
+    if (_demoWithdrawn) {
+      message = 'Демо снято с выдачи из-за пересечения с реальными данными.';
+      return;
+    }
+    _captureWorkingReturnSnapshot();
+    _clearDemoRuntimeState();
+    _demoState = const DemoStateSnapshot();
+    branch = 'demo';
+    ready = false;
+    accepted = false;
+    openStatements = false;
+    recovery = '';
+    session = null;
+    await start();
+  }
+
+  void _returnFromDemo() {
+    final wasReset = _demoResetCompleted;
+    setState(() {
+      busy = false;
+      _restoreWorkingReturnSnapshot(
+        notice: wasReset
+            ? 'Учебный пример сброшен и архивирован. Возврат в рабочую базу выполнен — данные не изменены.'
+            : 'Возврат в рабочую базу выполнен. Указатель и данные рабочей базы не изменены.',
+      );
+    });
+  }
+
+  Future<bool> _refreshDemoState(BootstrappedAifinaClient activeSession, String demoOrg, {int? expectedEpoch}) async {
+    final epoch = expectedEpoch ?? _demoEpoch;
+    final raw = await _demoGateway.readDemoState(activeSession, demoOrg);
+    if (!mounted || epoch != _demoEpoch) return false;
+    if (DemoStateSnapshot.hasScopeCollision(raw)) {
+      setState(() => _withdrawDemoForCollision('получено состояние не-демо организации'));
+      return false;
+    }
+    final next = DemoStateSnapshot.fromState(raw, fallback: _demoState);
+    final prevEntries = _demoState?.demoEntryCount ?? 0;
+    setState(() {
+      _demoState = next;
+      if (next.demoArchived) _demoResetCompleted = true;
+      if (_demoInvoiceOutcomeUnknown) {
+        if (next.demoEntryCount > prevEntries || next.demoEntryCount > 0) {
+          _demoInvoiceOutcomeUnknown = false;
+          _demoInvoiceCheckedMissing = false;
+          _demoPendingInvoiceKey = '';
+          _demoStatus = 'Учебный счёт подтверждён при повторном чтении (записей: ${next.demoEntryCount}).';
+        } else {
+          _demoInvoiceCheckedMissing = true;
+          _demoStatus = 'Учебная запись пока не найдена. Можно повторить отправку с тем же ключом.';
+        }
+      }
+    });
+    return true;
+  }
+
+  Future<void> _performDemoAction(String kind) async {
+    final activeSession = session;
+    if (_demoBusy || activeSession == null || branch != 'demo') return;
+    final demoOrg = org;
+    final epoch = _demoEpoch;
+    setState(() => _demoBusy = true);
+    try {
+      if (kind == 'reread') {
+        final ok = await _refreshDemoState(activeSession, demoOrg, expectedEpoch: epoch);
+        if (ok && mounted && epoch == _demoEpoch && !_demoInvoiceOutcomeUnknown && !_demoInvoiceCheckedMissing) {
+          final count = _demoState?.demoEntryCount ?? 0;
+          setState(() => _demoStatus = 'Состояние перечитано · учебных записей: $count.');
+        }
+      } else if (kind == 'invoice') {
+        if (_demoState?.demoArchived == true || _demoResetCompleted) {
+          setState(() => _demoStatus = 'Демо архивировано после сброса. Вернитесь в рабочую базу или откройте новое демо.');
+          return;
+        }
+        if (_demoPendingInvoiceKey.isEmpty) {
+          _demoPendingInvoiceKey = 'cmd_${Ulid().toString().toUpperCase()}';
+        }
+        final key = _demoPendingInvoiceKey;
+        final receipt = await _demoGateway.createDemoInvoice(activeSession, demoOrg, key);
+        if (!mounted || epoch != _demoEpoch) return;
+        _demoLastEntryId = receipt['aggregateId'] is String ? receipt['aggregateId']! as String : '';
+        _demoPendingInvoiceKey = '';
+        _demoInvoiceOutcomeUnknown = false;
+        _demoInvoiceCheckedMissing = false;
+        final ok = await _refreshDemoState(activeSession, demoOrg, expectedEpoch: epoch);
+        if (ok && mounted && epoch == _demoEpoch) {
+          setState(() => _demoStatus =
+              'Учебный счёт проведён · ${_demoLastEntryId.isNotEmpty ? _demoLastEntryId : "ок"} · записей: ${_demoState?.demoEntryCount ?? 0}.');
+        }
+      } else if (kind == 'external') {
+        _demoExternalAttemptCount += 1;
+        final cmdKey = 'cmd_${Ulid().toString().toUpperCase()}';
+        try {
+          await _demoGateway.attemptExternalAction(activeSession, demoOrg, cmdKey);
+          if (!mounted || epoch != _demoEpoch) return;
+          // External action must never succeed in demo; treat unexpected success as a scope collision!
+          setState(() => _withdrawDemoForCollision('внешняя отправка не была отклонена в демо-области'));
+          return;
+        } catch (e) {
+          if (!mounted || epoch != _demoEpoch) return;
+          if (_isDemoCollisionError(e)) {
+            setState(() => _withdrawDemoForCollision(e is ProblemDetails ? e.detail : 'конфликт'));
+            return;
+          }
+          if (e is ProblemDetails &&
+              (e.status == 403 ||
+                  e.code == 'aifina.onboarding.demo_restricted' ||
+                  e.code == 'aifina.auth.ai_execution_forbidden')) {
+            setState(() {
+              _demoExternalStatus =
+                  'Внешняя отправка отклонена (${e.status} ${e.code}). Внешних эффектов: $_demoExternalEffectCount.';
+            });
+            return;
+          }
+          setState(() {
+            _demoExternalStatus =
+                'Внешняя отправка недоступна. Внешних эффектов: $_demoExternalEffectCount.';
+          });
+        }
+      } else if (kind == 'reset') {
+        if (_demoResetKey.isEmpty) {
+          _demoResetKey = 'cmd_${Ulid().toString().toUpperCase()}';
+        }
+        final resetResult = await _demoGateway.resetDemo(activeSession, demoOrg, _demoResetKey);
+        if (!mounted || epoch != _demoEpoch) return;
+        _demoResetKey = '';
+        _demoResetCompleted = true;
+        _demoPendingInvoiceKey = '';
+        _demoInvoiceOutcomeUnknown = false;
+        _demoInvoiceCheckedMissing = false;
+        if (DemoStateSnapshot.hasScopeCollision(resetResult)) {
+          setState(() => _withdrawDemoForCollision('ответ сброса не подтверждает демо-область'));
+          return;
+        }
+        final ok = await _refreshDemoState(activeSession, demoOrg, expectedEpoch: epoch);
+        if (ok && mounted && epoch == _demoEpoch) {
+          setState(() {
+            _demoState = DemoStateSnapshot(
+              onboardingId: _demoState?.onboardingId ?? '',
+              demoLabel: _demoState?.demoLabel ?? 'ДЕМО-РЕЖИМ',
+              isDemo: true,
+              externalActionsAllowed: false,
+              demoOps: 0,
+              demoEntryCount: _demoState?.demoEntryCount ?? 0,
+              demoArchived: true,
+              demoArchivedAt: _demoState?.demoArchivedAt,
+              isLegacyResponse: _demoState?.isLegacyResponse ?? false,
+            );
+            _demoStatus =
+                'Учебный пример сброшен и архивирован. Внешних эффектов: $_demoExternalEffectCount. Можно вернуться в рабочую базу.';
+          });
+        }
+      } else {
+        final r = await _demoGateway.exportOsv(activeSession, demoOrg, kind);
+        if (!mounted || epoch != _demoEpoch) return;
+        final file = File('${config.resolveAppDataDir()}/sandbox/ОСВ-${Ulid()}.$kind');
+        if (!file.parent.existsSync()) file.parent.createSync(recursive: true);
+        await file.writeAsBytes(base64Decode(r['content'] as String), flush: true);
+        if (mounted && epoch == _demoEpoch) setState(() => _demoStatus = file.path);
+      }
+    } catch (e) {
+      if (!mounted || epoch != _demoEpoch) return;
+      if (_isDemoCollisionError(e)) {
+        setState(() => _withdrawDemoForCollision(e is ProblemDetails ? e.detail : 'конфликт'));
+        return;
+      }
+      if (e is ProblemDetails && e.code == 'aifina.onboarding.demo_archived') {
+        _demoPendingInvoiceKey = '';
+        _demoInvoiceOutcomeUnknown = false;
+        _demoInvoiceCheckedMissing = false;
+        setState(() {
+          _demoResetCompleted = true;
+          _demoStatus = 'Демо уже сброшено и архивировано (${e.code}). Вернитесь в рабочую базу.';
+        });
+        return;
+      }
+      if (kind == 'invoice' && _isUncertainWriteError(e)) {
+        setState(() {
+          _demoInvoiceOutcomeUnknown = true;
+          _demoInvoiceCheckedMissing = false;
+          _demoStatus =
+              'Результат создания учебного счёта неизвестен (ключ: $_demoPendingInvoiceKey). Перечитайте состояние.';
+        });
+        return;
+      }
+      if (kind == 'invoice' && e is ProblemDetails && !e.retryable && e.status < 500) {
+        _demoPendingInvoiceKey = '';
+        setState(() => _demoStatus = 'Операция отклонена (${e.status} ${e.code}).');
+        return;
+      }
+      if (kind == 'reset' && e is ProblemDetails && !e.retryable && e.status < 500) {
+        _demoResetKey = '';
+        setState(() => _demoStatus = 'Сброс отклонён (${e.status} ${e.code}).');
+        return;
+      }
+      final suffix = e is ProblemDetails ? ' (${e.status} ${e.code})' : '';
+      setState(() => _demoStatus = 'Операция не выполнена$suffix. Повторите.');
+    } finally {
+      if (mounted && epoch == _demoEpoch) setState(() => _demoBusy = false);
+    }
+  }
+
+  Widget _buildDemoStepBanner({bool showActions = false}) {
+    final snap = _demoState ?? const DemoStateSnapshot();
+    final workingPointer = _workingReturn?.pointerOrgId ?? '';
+    final workingLabel = _workingReturn?.returnActionLabel ?? 'Выбор способа входа';
+    return ColoredBox(
+      key: const ValueKey('demo_mode_banner'),
+      color: const Color(0xffffce72),
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${snap.demoLabel} · Учебная область · Горизонт',
+                  key: const ValueKey('demo_mode_label'),
+                  style: const TextStyle(color: Color(0xff35220a), fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  'Внешняя отправка недоступна (попыток: $_demoExternalAttemptCount, эффектов: $_demoExternalEffectCount)',
+                  key: const ValueKey('demo_external_unavailable_badge'),
+                  style: const TextStyle(color: Color(0xff35220a)),
+                ),
+                Text(
+                  'Учебных записей: ${snap.demoEntryCount}',
+                  key: const ValueKey('demo_entry_count'),
+                  style: const TextStyle(color: Color(0xff35220a)),
+                ),
+                if (snap.demoArchived || _demoResetCompleted)
+                  const Text(
+                    'Архивировано после сброса',
+                    key: ValueKey('demo_archived_badge'),
+                    style: TextStyle(color: Color(0xff35220a), fontWeight: FontWeight.w600),
+                  ),
+                if (snap.isLegacyResponse)
+                  const Text(
+                    'Ответ без расширенных полей демо: применена безопасная маркировка.',
+                    key: ValueKey('demo_legacy_notice'),
+                    style: TextStyle(color: Color(0xff35220a)),
+                  ),
+                if (workingPointer.isNotEmpty)
+                  Text(
+                    'Рабочая база сохранена: $workingPointer',
+                    key: const ValueKey('demo_working_pointer_hint'),
+                    style: const TextStyle(color: Color(0xff35220a)),
+                  ),
+                Text(
+                  'Возврат: $workingLabel',
+                  style: const TextStyle(color: Color(0xff35220a)),
+                ),
+                const Text(
+                  'Одноразовое демо: после сброса или выхода пример не влияет на рабочую базу.',
+                  key: ValueKey('demo_disposable_warning'),
+                  style: TextStyle(color: Color(0xff35220a)),
+                ),
+              ],
+            ),
+            if (showActions) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  AfButton(
+                    key: const ValueKey('demo_create_invoice_btn'),
+                    onPressed: (_demoBusy || snap.demoArchived || _demoResetCompleted || _demoInvoiceOutcomeUnknown)
+                        ? null
+                        : () => _performDemoAction('invoice'),
+                    child: const Text('Провести счёт'),
+                  ),
+                  if (_demoInvoiceOutcomeUnknown && _demoInvoiceCheckedMissing)
+                    AfButton(
+                      key: const ValueKey('demo_retry_invoice_btn'),
+                      onPressed: _demoBusy ? null : () => _performDemoAction('invoice'),
+                      child: const Text('Повторить с тем же ключом'),
+                    ),
+                  AfButton(
+                    key: const ValueKey('demo_reread_state_btn'),
+                    onPressed: _demoBusy ? null : () => _performDemoAction('reread'),
+                    child: const Text('Перечитать состояние'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('demo_external_action_btn'),
+                    onPressed: _demoBusy ? null : () => _performDemoAction('external'),
+                    child: const Text('Проверить внешнюю отправку'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('demo_osv_pdf_btn'),
+                    onPressed: _demoBusy ? null : () => _performDemoAction('pdf'),
+                    child: const Text('ОСВ PDF'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('demo_osv_xlsx_btn'),
+                    onPressed: _demoBusy ? null : () => _performDemoAction('xlsx'),
+                    child: const Text('ОСВ XLSX'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('demo_reset_btn'),
+                    onPressed: _demoBusy ? null : () => _performDemoAction('reset'),
+                    child: const Text('Сбросить учебный пример'),
+                  ),
+                  AfButton(
+                    key: const ValueKey('demo_exit_to_work_btn'),
+                    onPressed: _returnFromDemo,
+                    child: const Text('Вернуться в рабочую базу'),
+                  ),
+                ],
+              ),
+              if (_demoInvoiceOutcomeUnknown)
+                Text(
+                  'Статус счёта неизвестен (ключ: $_demoPendingInvoiceKey). Перечитайте состояние.',
+                  key: const ValueKey('demo_invoice_unknown_notice'),
+                  style: const TextStyle(color: Color(0xff35220a)),
+                ),
+              if (_demoExternalStatus.isNotEmpty)
+                Text(
+                  _demoExternalStatus,
+                  key: const ValueKey('demo_external_status'),
+                  style: const TextStyle(color: Color(0xff35220a)),
+                ),
+              if (_demoStatus.isNotEmpty)
+                Text(
+                  _demoStatus,
+                  key: const ValueKey('demo_status_text'),
+                  style: const TextStyle(color: Color(0xff35220a)),
+                ),
+            ] else
+              AfButton(
+                key: const ValueKey('demo_exit_to_work_btn'),
+                onPressed: _returnFromDemo,
+                child: const Text('Вернуться в рабочую базу'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDemoWithdrawnNotice() => Focus(
+        focusNode: _demoReturnFocusNode,
+        child: ColoredBox(
+          key: const ValueKey('demo_withdrawn_notice'),
+          color: const Color(0xffffeaea),
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              'Демо снято с выдачи: пересечение с реальными данными${_demoWithdrawReason.isNotEmpty ? " ($_demoWithdrawReason)" : ""}. Вы в прежней рабочей базе.',
+            ),
+          ),
+        ),
+      );
+
   Future<void> start() async {
     if (branch == 'unlock') {
       _refreshLocalInspection();
@@ -2025,6 +2718,18 @@ class _Launch extends State<AppLaunchGate> {
       return;
     }
     final demo = branch == 'demo';
+    if (demo && _workingReturn == null) {
+      _captureWorkingReturnSnapshot();
+    }
+    if (demo) {
+      if (_demoWithdrawn) {
+        _restoreWorkingReturnSnapshot(
+          notice: 'Демо снято с выдачи из-за пересечения с реальными данными.',
+        );
+        return;
+      }
+      _demoState ??= const DemoStateSnapshot();
+    }
     if (!demo) {
       _refreshLocalInspection();
       if (_localInspection!.status != LocalStoreStatus.empty) {
@@ -2034,12 +2739,36 @@ class _Launch extends State<AppLaunchGate> {
       }
     }
     final id = 'org_${Ulid().toString().toUpperCase()}';
-    final created = await _localStore.createNew(
-      config: _effectiveLocalConfig,
-      orgId: id,
-      branch: branch,
-      masterPassword: demo ? '${Ulid()}${Ulid()}' : password.text,
-    );
+    final epoch = _demoEpoch;
+    final ({BootstrappedAifinaClient session, String recoveryMnemonic24Words, Json profile}) created;
+    try {
+      created = await _localStore.createNew(
+        config: _effectiveLocalConfig,
+        orgId: id,
+        branch: branch,
+        masterPassword: demo ? '${Ulid()}${Ulid()}' : password.text,
+      );
+    } catch (e) {
+      if (demo) {
+        if (!mounted || epoch != _demoEpoch) return;
+        if (_isDemoCollisionError(e)) {
+          _withdrawDemoForCollision(e is ProblemDetails ? e.detail : 'конфликт при создании демо');
+          return;
+        }
+        final suffix = e is ProblemDetails ? ' (${e.status} ${e.code})' : '';
+        _restoreWorkingReturnSnapshot(
+          notice: 'Демо недоступно$suffix. Вы возвращены в прежнюю рабочую базу.',
+        );
+        return;
+      }
+      rethrow;
+    }
+    if (demo && (!mounted || epoch != _demoEpoch)) {
+      if (created.session != _workingReturn?.session) {
+        created.session.lifecycle?.dispose();
+      }
+      return;
+    }
     password.clear();
     session = created.session;
     _applyProfile(created.profile);
@@ -2091,6 +2820,7 @@ class _Launch extends State<AppLaunchGate> {
         if (_regimeChanged) 'regimeChanged': true,
       },
     };
+    final epoch = _demoEpoch;
     try {
       await _localStore.submitOnboardingStart(
         session!,
@@ -2099,6 +2829,16 @@ class _Launch extends State<AppLaunchGate> {
         _pendingCmdId,
       );
     } catch (e) {
+      if (branch == 'demo') {
+        if (!mounted || epoch != _demoEpoch) return;
+        if (_isDemoCollisionError(e)) {
+          _withdrawDemoForCollision(e is ProblemDetails ? e.detail : 'конфликт при запуске демо');
+          return;
+        }
+        final suffix = e is ProblemDetails ? ' (${e.status} ${e.code})' : '';
+        _demoStatus = 'Не удалось открыть учебную базу$suffix. Внешняя отправка недоступна.';
+        rethrow;
+      }
       if (branch != 'company') rethrow;
       if (e is ProblemDetails && e.code == 'aifina.onboarding.already_exists') {
         final state = await _localStore.readOnboardingState(session!, org);
@@ -2180,6 +2920,32 @@ class _Launch extends State<AppLaunchGate> {
       _deleteLocalDraft();
       accepted = true;
       ready = false;
+      return;
+    }
+    if (branch == 'demo') {
+      if (!mounted || epoch != _demoEpoch) return;
+      _pendingCmdId = '';
+      try {
+        final ok = await _refreshDemoState(session!, org, expectedEpoch: epoch);
+        if (!ok || !mounted || epoch != _demoEpoch) return;
+      } catch (e) {
+        if (!mounted || epoch != _demoEpoch) return;
+        if (_isDemoCollisionError(e)) {
+          _withdrawDemoForCollision(e is ProblemDetails ? e.detail : 'конфликт при чтении демо');
+          return;
+        }
+        // Keep fail-closed demo marking when state enrichment is temporarily unavailable.
+        _demoState = const DemoStateSnapshot(
+          demoLabel: 'ДЕМО-РЕЖИМ',
+          isDemo: true,
+          externalActionsAllowed: false,
+          isLegacyResponse: true,
+        );
+        final suffix = e is ProblemDetails ? ' (${e.status} ${e.code})' : '';
+        _demoStatus = 'Расширенное состояние демо недоступно$suffix. Внешняя отправка заблокирована.';
+      }
+      accepted = true;
+      ready = true;
       return;
     }
     if (branch != 'demo') _deleteLocalDraft();
@@ -2383,7 +3149,29 @@ class _Launch extends State<AppLaunchGate> {
         );
       return Column(
         children: [
-          if (branch == 'demo') DemoActions(api: api, org: org, dir: config.resolveAppDataDir()),
+          if (branch == 'demo') _buildDemoStepBanner(showActions: true),
+          if (_demoWithdrawn && branch != 'demo') _buildDemoWithdrawnNotice(),
+          if ((branch == 'company' || branch == 'workspace') && !_demoWithdrawn)
+            ColoredBox(
+              key: const ValueKey('working_base_demo_entry_banner'),
+              color: const Color(0xfffff6e5),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('Учебная область доступна отдельно от рабочей базы.'),
+                  Focus(
+                    focusNode: _demoReturnFocusNode,
+                    child: AfButton(
+                      key: const ValueKey('open_demo_from_work_btn'),
+                      onPressed: busy ? null : () => run(_enterDemoFromCurrent),
+                      child: const Text('Открыть демо'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (branch == 'team')
             ColoredBox(
               key: const ValueKey('team_active_banner'),
@@ -2449,24 +3237,30 @@ class _Launch extends State<AppLaunchGate> {
             padding: const EdgeInsets.all(24),
             children: [
               const Text('AiFina', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w600)),
-              if (branch.isEmpty)
+              if (_demoWithdrawn && branch != 'demo') _buildDemoWithdrawnNotice(),
+              if (branch == 'demo') _buildDemoStepBanner(showActions: false),
+              if (branch.isEmpty) ...[
                 for (final item in const {
                   'company': 'Начать с компанией',
                   'migration': 'Перенести базу из 1С',
                   'team': 'Подключиться к команде',
                   'demo': 'Демо-компания',
                 }.entries)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: action(item.value, () async {
-                      branch = item.key;
-                      if (branch == 'team') {
-                        _teamStep = _savedTeamBinding != null ? 'team_resume' : 'server';
-                      }
-                      if (branch == 'demo') await start();
-                    }),
-                  )
-              else if (branch == 'team')
+                  if (!(item.key == 'demo' && _demoWithdrawn))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: action(item.value, () async {
+                        if (item.key == 'demo') {
+                          await _enterDemoFromCurrent();
+                          return;
+                        }
+                        branch = item.key;
+                        if (branch == 'team') {
+                          _teamStep = _savedTeamBinding != null ? 'team_resume' : 'server';
+                        }
+                      }),
+                    ),
+              ] else if (branch == 'team')
                 ..._buildTeamBody()
               else if (branch == 'local_recovery') ...[
                 Text(
@@ -2527,11 +3321,21 @@ class _Launch extends State<AppLaunchGate> {
                     obscureText: true,
                   ),
                 action('Продолжить', start, key: const ValueKey('local_continue_btn')),
-                if (branch == 'unlock')
+                if (branch == 'unlock') ...[
                   cancelAction('Выбрать другую базу', () {
                     branch = 'local_recovery';
                     password.clear();
                   }, key: const ValueKey('local_switch_db_btn')),
+                  if (!_demoWithdrawn)
+                    Focus(
+                      focusNode: _demoReturnFocusNode,
+                      child: action(
+                        'Открыть демо',
+                        _enterDemoFromCurrent,
+                        key: const ValueKey('open_demo_from_unlock_btn'),
+                      ),
+                    ),
+                ],
                 cancelAction('Назад', () {
                   branch = '';
                   password.clear();
@@ -2778,7 +3582,9 @@ class _Launch extends State<AppLaunchGate> {
                 if (_companyFieldErrors['/creationKey'] case final String err)
                   Text(err, key: const ValueKey('company_creation_key_error')),
                 if (_canSubmitCompany) action('Создать компанию', finish),
-              ] else
+              ] else if (branch == 'demo')
+                action('Повторить', finish, key: const ValueKey('demo_retry_start_btn'))
+              else
                 action('Повторить', finish),
               if (message.isNotEmpty) Text(message),
             ],
