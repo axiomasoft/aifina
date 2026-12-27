@@ -15,17 +15,22 @@ use axum::{
     extract::{Extension, State},
     http::{HeaderMap, StatusCode},
     response::Response,
-    routing::post,
+    routing::{get, post},
 };
 use serde_json::json;
 use std::sync::Arc;
 
+#[path = "construction_lookup.rs"]
+mod lookup;
+
 pub(crate) const KS_PACKAGES_PATH: &str = "/api/v1/seams/construction/ks-packages";
+pub(crate) const KS_PACKAGE_LOOKUP_PATH: &str = lookup::KS_PACKAGE_LOOKUP_PATH;
 pub(crate) const M15_REPORTS_PATH: &str = "/api/v1/seams/construction/m15-reports";
 
 pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(KS_PACKAGES_PATH, post(ks_packages))
+        .route(KS_PACKAGE_LOOKUP_PATH, get(lookup::ks_package_lookup))
         .route(M15_REPORTS_PATH, post(m15_reports))
 }
 
