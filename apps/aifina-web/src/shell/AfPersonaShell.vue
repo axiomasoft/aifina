@@ -352,6 +352,12 @@ import {
 } from '../bank/batchPostingResult';
 import {httpBatchPostingTransport} from '../bank/batchPostingResultHttp';
 import {AfBudgetRequestReviewPanel} from '../bank/AfBudgetRequestReviewPanel';
+import {AfBankHistoryPanel} from '../bank/AfBankHistoryPanel';
+import {AfBankSettlementPanel} from '../bank/AfBankSettlementPanel';
+import {useBankHistoryShell} from '../bank/useBankHistoryShell';
+import type {BankHistoryLoader,ScopeSignature} from '../bank/bankHistory';
+import type {BankDraftClient} from '../bank/bankDraftAction';
+import type {BankSettlementClient,PaymentRequestBasis,SettlementMovementFact} from '../bank/bankSettlement';
 import {
   createBudgetRequestReviewController,
   readReviewRoute,
@@ -380,7 +386,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;edoHistoryTransport?:EdoHistoryTransportPort|undefined;edoSendEnabled?:boolean|undefined;bulkDecisionTransport?:BulkDecisionTransportPort|undefined;bulkDecisionProposals?:readonly BulkRowProposal[]|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;bankHistoryLoader?:BankHistoryLoader|undefined;bankDraftClient?:BankDraftClient|undefined;bankSettlementClient?:BankSettlementClient|undefined;bankSettlementBasis?:{movement:SettlementMovementFact|null;request:PaymentRequestBasis|null}|undefined;bankAllowEditing?:boolean|undefined;bankAllowDraftCreation?:boolean|undefined;bankAllowSettlementMatching?:boolean|undefined;onNavigateBankDocument?:((href:string)=>void)|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true,edoSendEnabled:true,bankAllowEditing:true,bankAllowDraftCreation:true,bankAllowSettlementMatching:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -3889,9 +3895,12 @@ function formatApprovalMoney(raw:unknown):string {
 }
 const report=computed(()=>['reports','trial_balance'].includes(section.value));
 const monthCloseActive=computed(()=>section.value==='close' && Boolean(active.value?.navSections?.includes('close')));
-const bankStatementsActive=computed(()=>
-  (section.value==='statements' || section.value==='bank_statements')
-  && Boolean(active.value?.navSections?.some(s=>s==='statements'||s==='bank_statements')));
+const bankStatementsActive=computed(()=>Boolean(
+  active.value
+  && active.value.role!=='owner'
+  && (section.value==='statements' || section.value==='bank_statements')
+  && active.value.navSections?.some(s=>s==='statements'||s==='bank_statements'),
+));
 const bankImport=useBankStatementImportShell({
   getClient:()=>props.bankImportClient??httpBankStatementImportClient,
   getOrgId:()=>activeOrg.value||props.orgId||'',
@@ -5570,6 +5579,58 @@ watch([budgetReviewActive,activeOrg],([isActive])=>{
       await budgetReviewController.restoreFromRoute(route);
     }
   })();
+});
+const bankHistoryScope=computed<ScopeSignature>(()=>({
+  orgId:activeOrg.value||'',
+  roleId:active.value?.role??'',
+  policyEpoch:epoch.value,
+}));
+const bankCanCreateDraftRole=computed(()=>{
+  const role=active.value?.role??'';
+  return !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value
+    && (role==='chief_accountant' || role==='primary_accountant' || role==='bank_treasury_operator' || role==='cfo');
+});
+const bankCanSettleRole=computed(()=>{
+  const role=active.value?.role??'';
+  return !protectedViewLocked.value && !errorIsAuth.value && !mismatch.value
+    && (role==='bank_treasury_operator' || role==='cfo');
+});
+const bankHistoryShell=useBankHistoryShell({
+  scope:bankHistoryScope,
+  active:bankStatementsActive,
+  canCreateDraftRole:bankCanCreateDraftRole,
+  canSettleRole:bankCanSettleRole,
+  allowEditing:computed(()=>props.bankAllowEditing??true),
+  allowDraftCreation:computed(()=>props.bankAllowDraftCreation??true),
+  allowSettlementMatching:computed(()=>props.bankAllowSettlementMatching??true),
+  historyLoader:props.bankHistoryLoader,
+  draftClient:props.bankDraftClient,
+  settlementClient:props.bankSettlementClient,
+  initialSettlementBasis:props.bankSettlementBasis,
+  nowMs:props.clock,
+  onNavigateDocument:props.onNavigateBankDocument,
+});
+watch(()=>props.bankSettlementBasis,next=>{
+  if(!next)return;
+  bankHistoryShell.settlementMovement.value=next.movement;
+  bankHistoryShell.settlementRequest.value=next.request;
+});
+watch(bankHistoryScope,(next,prev)=>{
+  if(prev && (next.orgId!==prev.orgId || next.roleId!==prev.roleId)){
+    bankHistoryShell.applyScopeChange(next);
+  }
+});
+watch([bankStatementsActive,activeOrg,protectedViewLocked,errorIsAuth,mismatch],([isActive,_org,locked,authErr,orgMismatch])=>{
+  if(!isActive)return;
+  if(locked||authErr||orgMismatch){
+    bankHistoryShell.applyScopeChange(bankHistoryScope.value);
+    return;
+  }
+  if(bankHistoryShell.scopeChanged.value || bankHistoryShell.accessDenied.value){
+    void bankHistoryShell.restoreAfterRegrant(bankHistoryScope.value);
+  } else {
+    void bankHistoryShell.loadHistory({}, {pushRoute:false});
+  }
 });
 watch([section,domain],()=>{epoch.value++;},{flush:'sync'});
 async function deliver(kind:string,target:string,id:string){
@@ -7637,8 +7698,6 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value='edo';
         void ukepCtrl.restoreFromRoute();
       }
-        section.value='edo';
-      }
     }
     if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
       const bulkRoute=readBulkDecisionRoute(typeof window==='undefined'?'':window.location.search);
@@ -8756,6 +8815,9 @@ function onPopState(event?:PopStateEvent){
       bankImport.reset(false);
     }
   }
+  if(bankStatementsActive.value){
+    void bankHistoryShell.syncFromRoute();
+  }
   if(active.value?.navSections?.some(s=>s==='treasury'||s==='payment_drafts')){
     const handoffRoute=readPaymentOrderHandoffRoute();
     if(handoffRoute.section==='treasury'||handoffRoute.section==='payment_drafts'){
@@ -9612,6 +9674,118 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :scope="budgetReviewScope"
           :show-approval-actions="props.showBudgetReviewApprovalActions ?? true"
         />
+        <section v-else-if="page && bankStatementsActive" class="af-bank-workspace" data-af-bank-statements-workspace>
+          <nav class="workspace-nav" aria-label="Разделы выписок">
+            <button type="button" data-af-bank-tab="history" :aria-pressed="bankHistoryShell.subView.value==='history'" @click="bankHistoryShell.backToSource()">История</button>
+            <button type="button" data-af-bank-tab="exceptions" :aria-pressed="bankHistoryShell.subView.value==='exceptions'" @click="void bankHistoryShell.openExceptions()">Исключения ({{bankHistoryShell.unprocessed.value.length}})</button>
+            <button type="button" data-af-bank-tab="settlement" :aria-pressed="bankHistoryShell.subView.value==='settlement'" @click="bankHistoryShell.openSettlement()">Сопоставить с заявкой</button>
+            <span v-if="bankHistoryShell.lastRecoverySeconds.value!==null" data-af-bank-recovery-seconds>
+              Восстановление: {{bankHistoryShell.lastRecoverySeconds.value.toFixed(3)}} с
+            </span>
+          </nav>
+          <div v-if="bankHistoryShell.subView.value==='exceptions'" role="region" aria-label="Отчёт об исключениях" data-af-bank-exceptions-view>
+            <h2>Необработанные позиции и исключения</h2>
+            <ul v-if="bankHistoryShell.unprocessed.value.length">
+              <li v-for="(item, idx) in bankHistoryShell.unprocessed.value" :key="`${item.position}-${idx}`" :data-af-bank-exception-item="item.position">
+                Позиция {{item.position}} · причина: {{item.reason}} · действие: {{item.actionHint}}
+              </li>
+            </ul>
+            <p v-else role="status" data-af-bank-exceptions-empty>Необработанных позиций нет.</p>
+            <button type="button" data-af-bank-exceptions-back @click="bankHistoryShell.backToSource()">Вернуться к исходнику</button>
+          </div>
+          <div v-else-if="bankHistoryShell.subView.value==='calendar' && bankHistoryShell.calendarTarget.value" role="region" data-af-bank-calendar-target>
+            <h2>Платёжный календарь · {{bankHistoryShell.calendarTarget.value.plannedDay}}</h2>
+            <p>Заявка: {{bankHistoryShell.calendarTarget.value.requestId}}</p>
+            <p v-if="bankHistoryShell.settlementAttempt.value?.calendarProjection" data-af-bank-calendar-outstanding>
+              Остаток: {{bankHistoryShell.settlementAttempt.value.calendarProjection.outstandingMinor}} {{bankHistoryShell.settlementAttempt.value.calendarProjection.currency}} (отток {{bankHistoryShell.settlementAttempt.value.calendarProjection.cashOutflowMinor}})
+            </p>
+            <button type="button" data-af-bank-calendar-back @click="bankHistoryShell.openSettlement()">Назад к зачёту</button>
+          </div>
+          <div v-else-if="bankHistoryShell.subView.value==='service_basis' && bankHistoryShell.serviceBasisRef.value" role="region" data-af-bank-service-basis-view>
+            <h2>Основание услуги</h2>
+            <p data-af-bank-service-basis-ref>{{bankHistoryShell.serviceBasisRef.value}}</p>
+            <button type="button" data-af-bank-service-basis-back @click="bankHistoryShell.openSettlement()">Назад к зачёту</button>
+          </div>
+          <AfBankSettlementPanel
+            v-else-if="bankHistoryShell.subView.value==='settlement'"
+            :movement="bankHistoryShell.settlementMovement.value"
+            :request="bankHistoryShell.settlementRequest.value"
+            :attempt="bankHistoryShell.settlementAttempt.value"
+            :can-settle="bankCanSettleRole"
+            :allow-settlement-matching="props.bankAllowSettlementMatching ?? true"
+            :access-denied="bankHistoryShell.accessDenied.value"
+            :scope-changed="bankHistoryShell.scopeChanged.value"
+            :on-match-with-request="(mv,req)=>void bankHistoryShell.matchWithRequest(mv,req)"
+            :on-recover-by-intent="(txId,key)=>void bankHistoryShell.recoverSettlementByIntent(txId,key)"
+            :on-open-calendar="(reqId,day)=>bankHistoryShell.openCalendar(reqId,day)"
+            :on-open-service-basis="refId=>bankHistoryShell.openServiceBasis(refId)"
+          />
+          <template v-else>
+            <AfBankStatementImportPanel
+              :session="bankImport.session"
+              :accounts="bankImport.accounts.value"
+              :selected-account-id="bankImport.selectedAccountId.value"
+              :manual-account20="bankImport.manualAccount20.value"
+              :missing-account-notice="bankImport.missingAccountNotice.value"
+              :attempt="bankImport.attempt.value"
+              :receipt="bankImport.receipt.value"
+              :unprocessed="bankImport.unprocessed.value"
+              :error-message="bankImport.errorMessage.value"
+              :error-code="bankImport.errorCode.value"
+              :auth-denied="bankImport.authDenied.value"
+              :access-requested="bankImport.accessRequested.value"
+              :allow-new-submission="bankImport.allowNewSubmission.value"
+              :busy="bankImport.busy.value"
+              :on-select-account="bankImport.selectAccount"
+              :on-update-manual-account20="bankImport.setManualAccount20"
+              :on-file-picked="file=>void bankImport.stagePickedFile(file)"
+              :on-request-sync="()=>void bankImport.requestSync()"
+              :on-recover-by-intent="key=>void bankImport.recoverByIntent(key)"
+              :on-toggle-line="bankImport.toggleLine"
+              :on-accept-selected="()=>void bankImport.acceptSelected()"
+              :on-cancel-preview="bankImport.cancelPreview"
+              :on-open-unprocessed="()=>void bankImport.openUnprocessed()"
+              :on-back-to-accounts="bankImport.backToAccounts"
+              :on-request-access="bankImport.requestAccess"
+            />
+            <button
+              v-if="buildBulkDecisionScope().canRead"
+              type="button"
+              data-af-bulk-open-btn
+              @click="toggleBulkDecisionPanel()"
+            >
+              {{bulkDecisionOpen ? 'Скрыть предложения' : 'Предложения (массовое решение)'}}
+            </button>
+            <AfBulkDecisionPanel
+              v-if="bulkDecisionOpen"
+              :controller="bulkDecisionCtrl"
+              :on-load-snapshot="loadBulkDecisionSnapshot"
+              :on-open-queue="()=>{if(active?.navSections?.includes('approvals')){section='approvals';bulkDecisionOpen=false;batchPostingOpen=true;}}"
+            />
+            <AfBankHistoryPanel
+              :page="bankHistoryShell.page.value"
+              :selected-row="bankHistoryShell.selectedRow.value"
+              :conflict="bankHistoryShell.conflict.value"
+              :draft-link="bankHistoryShell.draftLink.value"
+              :draft-attempt="bankHistoryShell.draftAttempt.value"
+              :allow-draft-creation="props.bankAllowDraftCreation ?? true"
+              :can-create-draft="bankCanCreateDraftRole"
+              :access-denied="bankHistoryShell.accessDenied.value"
+              :scope-changed="bankHistoryShell.scopeChanged.value"
+              :allow-editing="props.bankAllowEditing ?? true"
+              :search-intent-key="bankHistoryShell.searchIntentKey.value"
+              :on-search-intent="key=>void bankHistoryShell.searchByIntent(key)"
+              :on-select-row="row=>bankHistoryShell.selectRow(row)"
+              :on-load-next-page="cursor=>void bankHistoryShell.loadNextPage(cursor)"
+              :on-save-category-proposal="(txId,cat)=>void bankHistoryShell.saveCategoryProposal(txId,cat)"
+              :on-create-draft="row=>void bankHistoryShell.createDraft(row)"
+              :on-recover-draft-link="row=>void bankHistoryShell.recoverDraftLink(row)"
+              :on-open-draft-document="(row,link,href)=>bankHistoryShell.openDraftDocument(row,link,href)"
+              :on-back-to-source="()=>bankHistoryShell.backToSource()"
+              :on-open-exceptions="()=>void bankHistoryShell.openExceptions()"
+            />
+          </template>
+        </section>
         <OrgAdminPluginsPanel
           v-else-if="page && active?.role==='org_admin' && section==='plugins'"
           :status="adminPluginsStatus"
@@ -9864,49 +10038,6 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-reconcile-step="step=>void reconcileDecisionStep(step)"
           :on-back="()=>{mcTab='readiness';writeMonthCloseRoute({tab:'readiness',runId:'',partKey:''},'push');}"
         />
-        <template v-else-if="page && bankStatementsActive">
-          <AfBankStatementImportPanel
-            :session="bankImport.session"
-            :accounts="bankImport.accounts.value"
-            :selected-account-id="bankImport.selectedAccountId.value"
-            :manual-account20="bankImport.manualAccount20.value"
-            :missing-account-notice="bankImport.missingAccountNotice.value"
-            :attempt="bankImport.attempt.value"
-            :receipt="bankImport.receipt.value"
-            :unprocessed="bankImport.unprocessed.value"
-            :error-message="bankImport.errorMessage.value"
-            :error-code="bankImport.errorCode.value"
-            :auth-denied="bankImport.authDenied.value"
-            :access-requested="bankImport.accessRequested.value"
-            :allow-new-submission="bankImport.allowNewSubmission.value"
-            :busy="bankImport.busy.value"
-            :on-select-account="bankImport.selectAccount"
-            :on-update-manual-account20="bankImport.setManualAccount20"
-            :on-file-picked="file=>void bankImport.stagePickedFile(file)"
-            :on-request-sync="()=>void bankImport.requestSync()"
-            :on-recover-by-intent="key=>void bankImport.recoverByIntent(key)"
-            :on-toggle-line="bankImport.toggleLine"
-            :on-accept-selected="()=>void bankImport.acceptSelected()"
-            :on-cancel-preview="bankImport.cancelPreview"
-            :on-open-unprocessed="()=>void bankImport.openUnprocessed()"
-            :on-back-to-accounts="bankImport.backToAccounts"
-            :on-request-access="bankImport.requestAccess"
-          />
-          <button
-            v-if="buildBulkDecisionScope().canRead"
-            type="button"
-            data-af-bulk-open-btn
-            @click="toggleBulkDecisionPanel()"
-          >
-            {{bulkDecisionOpen ? 'Скрыть предложения' : 'Предложения (массовое решение)'}}
-          </button>
-          <AfBulkDecisionPanel
-            v-if="bulkDecisionOpen"
-            :controller="bulkDecisionCtrl"
-            :on-load-snapshot="loadBulkDecisionSnapshot"
-            :on-open-queue="()=>{if(active?.navSections?.includes('approvals')){section='approvals';bulkDecisionOpen=false;batchPostingOpen=true;}}"
-          />
-        </template>
         <AfPaymentOrderHandoffPanel
           v-else-if="page && paymentHandoffActive"
           :state="paymentHandoff.state"
@@ -10185,7 +10316,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !bulkDecisionActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <AfCalendarDeferralPanel
-          v-if="page && active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')"
+          v-if="page && ((active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')) || (active?.role==='cfo' && (deferralVisible || section==='calendar')))"
           :controller="deferralCtrl"
           :permissions="buildDeferralScope().permissions"
           :show-request-action="props.deferralShowRequest!==false"

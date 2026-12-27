@@ -223,9 +223,43 @@ function applyReceiptToItem(
   };
 }
 
+function mapHistoryAction(raw: string): ReviewHistoryEntry['action'] {
+  switch (raw) {
+    case 'treasury.payment_request.approve':
+    case 'approve':
+      return 'approve';
+    case 'treasury.payment_request.reject_escalation':
+    case 'reject':
+      return 'reject';
+    case 'treasury.payment_request.re_review':
+    case 're_review':
+      return 're_review';
+    case 'treasury.payment_request.cancel_and_replace':
+    case 'treasury.payment_request.replace':
+    case 'cancel_replace':
+      return 'cancel_replace';
+    default:
+      return 'initial_check';
+  }
+}
+
+function mapHoldReason(
+  rawHold: string,
+  state: PaymentRequestReviewItem['state'],
+  becQuarantineHold: boolean,
+): PaymentRequestReviewItem['holdReason'] {
+  if (rawHold === 'BEC_ACCOUNT_QUARANTINED' || becQuarantineHold || state === 'BEC_HOLD') {
+    return 'BEC_ACCOUNT_QUARANTINED';
+  }
+  if (rawHold === 'BUDGET_LIMIT_EXCEEDED' || state === 'ESCALATED_CFO') {
+    return 'BUDGET_LIMIT_EXCEEDED';
+  }
+  return 'NONE';
+}
+
 /**
  * Real HTTP adapter for `BudgetReviewTransportPort` targeting `aifina-api` treasury routes
- * (`/api/v1/treasury/bdds-limits`, `/api/v1/treasury/calendar`, `/api/v1/treasury/requests/{reqId}/*`)
+ * (`/api/v1/treasury/bdds-limits`, `/api/v1/treasury/approval-queue`, `/api/v1/treasury/requests/{reqId}/*`)
  * and B38/B46b recovery route (`/api/v1/actions/{attemptKey}/result`).
  */
 export function createBudgetRequestReviewHttpTransport(
@@ -266,9 +300,10 @@ export function createBudgetRequestReviewHttpTransport(
     }
   }
 
-  async function fetchLimitsAndCalendar(scope: ReviewScope): Promise<{
+  async function fetchApprovalQueue(scope: ReviewScope): Promise<{
     budget: BudgetLineSnapshot;
     items: PaymentRequestReviewItem[];
+    history: ReviewHistoryEntry[];
   }> {
     const limitsRes = await doFetch('/api/v1/treasury/bdds-limits', {
       method: 'GET',
@@ -280,80 +315,155 @@ export function createBudgetRequestReviewHttpTransport(
     const parsedLimits = limitRows
       .map(parseBudgetLine)
       .filter((x): x is BudgetLineSnapshot => x !== null);
-    const selectedBudget =
+    let selectedBudget =
       (targetLimitId ? parsedLimits.find(l => l.limitId === targetLimitId) : parsedLimits[0]) ??
       lastBudget;
-    lastBudget = selectedBudget;
 
-    const calRes = await doFetch('/api/v1/treasury/calendar', {
+    const queueRes = await doFetch('/api/v1/treasury/approval-queue', {
       method: 'GET',
       headers: baseHeaders(scope),
     });
-    const calEnv = await readEnvelopeJson(calRes);
-    const cells = Array.isArray(calEnv.data) ? calEnv.data : [];
-    const nextItems: PaymentRequestReviewItem[] = [];
-    for (const rawCell of cells) {
-      const cell = asRecord(rawCell);
-      if (!cell) continue;
-      const cellOrg = asString(cell['orgId'], scope.orgId);
-      if (cellOrg !== scope.orgId) continue;
-      const reqs = Array.isArray(cell['requests']) ? cell['requests'] : [];
-      for (const rawReq of reqs) {
-        const req = asRecord(rawReq);
-        if (!req) continue;
-        const reqId = asString(req['id']);
-        if (!reqId) continue;
-        let amount: MoneyDto;
-        try {
-          amount = parseMoneyDto(req['amount']);
-        } catch {
-          continue;
-        }
-        const prev = lastItems.get(reqId);
-        nextItems.push({
-          requestId: reqId,
-          orgId: scope.orgId,
-          attemptKey: prev?.attemptKey ?? `cal_${reqId}`,
-          intentDigest: prev?.intentDigest ?? `cal:${reqId}:${amount.minor}:${amount.currency}`,
-          initiatorId: prev?.initiatorId ?? '',
-          payeeId: prev?.payeeId ?? '',
-          payeeName: prev?.payeeName ?? 'Заявка из календаря',
-          payeeAccount: prev?.payeeAccount ?? '',
-          payeeVerified: prev?.payeeVerified ?? true,
-          becQuarantineHold: prev?.becQuarantineHold ?? false,
-          amount,
-          limitId: selectedBudget.limitId,
-          budgetRevisionNo: prev?.budgetRevisionNo ?? selectedBudget.revisionNo,
-          policy: selectedBudget.policy,
-          state: prev?.state ?? 'WITHIN_LIMIT',
-          holdReason: prev?.holdReason ?? 'NONE',
-          overrun: prev?.overrun ?? { minor: '0' as MoneyDto['minor'], currency: amount.currency },
-          nextApproverRole: prev?.nextApproverRole ?? null,
-          approverContact: prev?.approverContact ?? 'cfo-desk@internal',
-          decisionReason: prev?.decisionReason ?? null,
-          warningCode: prev?.warningCode ?? null,
-          localOrderId: prev?.localOrderId ?? `ord_${reqId}`,
-          transmittedToBank: false,
-          debitedMinor: '0',
-          approvalId: prev?.approvalId ?? null,
-          invalidatedApprovalId: prev?.invalidatedApprovalId ?? null,
-          replacedByRequestId: prev?.replacedByRequestId ?? null,
-          linkedPreviousRequestId: prev?.linkedPreviousRequestId ?? null,
-          revision: prev?.revision ?? 1,
-          policyEpoch: scope.policyEpoch,
-        });
-      }
+    const queueEnv = await readEnvelopeJson(queueRes);
+    const queueObj = asRecord(queueEnv.data) ?? {};
+    const queueOrg = asString(queueObj['orgId'], scope.orgId);
+    if (queueOrg && queueOrg !== scope.orgId) {
+      throw {
+        status: 403,
+        code: 'aifina.auth.forbidden',
+        message: 'Очередь согласования относится к другой организации.',
+        retryable: false,
+        ...(queueEnv.supportRef ? { supportRef: queueEnv.supportRef } : {}),
+      } satisfies ReviewProblem;
     }
+    const queueEpoch = asInt(queueObj['policyEpoch'], scope.policyEpoch);
+    const activeBudgetRevRaw = queueObj['activeBudgetRevisionNo'];
+    const activeBudgetRev =
+      typeof activeBudgetRevRaw === 'number' && Number.isSafeInteger(activeBudgetRevRaw) && activeBudgetRevRaw > 0
+        ? activeBudgetRevRaw
+        : selectedBudget.revisionNo;
+    const rawRequests = Array.isArray(queueObj['requests']) ? queueObj['requests'] : [];
+    const nextItems: PaymentRequestReviewItem[] = [];
+    for (const rawReq of rawRequests) {
+      const req = asRecord(rawReq);
+      if (!req) continue;
+      const reqOrg = asString(req['orgId'], queueOrg);
+      if (reqOrg !== scope.orgId) continue;
+      const reqId = asString(req['requestId'] ?? req['id']);
+      if (!reqId) continue;
+      let amount: MoneyDto;
+      try {
+        amount = parseMoneyDto(req['amount']);
+      } catch {
+        continue;
+      }
+      const reqLimitId = asString(req['limitId'], selectedBudget.limitId);
+      if (parsedLimits.length === 0 && nextItems.length === 0) {
+        try {
+          const limAmt = parseMoneyDto(req['limitAmount']);
+          const resAmt = parseMoneyDto(req['reservedBefore']);
+          selectedBudget = {
+            limitId: reqLimitId,
+            revisionNo: activeBudgetRev,
+            currency: limAmt.currency,
+            limit: limAmt,
+            reserved: resAmt,
+            consumed: { minor: '0' as MoneyDto['minor'], currency: limAmt.currency },
+            policy: parsePolicy(req['policy']),
+          };
+        } catch {
+          // Keep selectedBudget fallback if request omits limit math
+        }
+      }
+      const overrun = (() => {
+        try {
+          return parseMoneyDto(req['overrunAmount']);
+        } catch {
+          return { minor: '0' as MoneyDto['minor'], currency: amount.currency };
+        }
+      })();
+      const serverStateRaw = asString(req['state'], 'DRAFT');
+      const state = mapServerStatusToReviewState(serverStateRaw);
+      const payeeVerified = req['payeeVerified'] !== false && state !== 'BEC_HOLD';
+      const becQuarantineHold = state === 'BEC_HOLD' || !payeeVerified;
+      const holdReason = mapHoldReason(asString(req['holdReason']), state, becQuarantineHold);
+      const orderState = asString(req['orderState'], 'none');
+      const prev = lastItems.get(reqId);
+      const reqRevRaw = req['budgetRevisionNo'];
+      const budgetRevisionNo =
+        typeof reqRevRaw === 'number' && Number.isSafeInteger(reqRevRaw) && reqRevRaw > 0
+          ? reqRevRaw
+          : selectedBudget.revisionNo;
+      const paymentState = asString(req['paymentState'], 'unconfirmed');
+      nextItems.push({
+        requestId: reqId,
+        orgId: scope.orgId,
+        attemptKey: prev?.attemptKey ?? `queue_${reqId}`,
+        intentDigest: prev?.intentDigest ?? `queue:${reqId}:${amount.minor}:${amount.currency}`,
+        initiatorId: asString(req['initiatorId'], prev?.initiatorId ?? ''),
+        payeeId: asString(req['payeeId'], prev?.payeeId ?? ''),
+        payeeName: asString(req['payeeName'], prev?.payeeName ?? 'Получатель'),
+        payeeAccount: asString(req['payeeAccount'], prev?.payeeAccount ?? ''),
+        payeeVerified,
+        becQuarantineHold,
+        amount,
+        limitId: reqLimitId,
+        budgetRevisionNo,
+        policy: parsePolicy(req['policy'] ?? selectedBudget.policy),
+        state,
+        holdReason,
+        overrun,
+        nextApproverRole:
+          asString(req['nextApproverRole']) || (state === 'ESCALATED_CFO' ? 'Финдиректор' : null),
+        approverContact: prev?.approverContact ?? 'cfo-desk@internal',
+        decisionReason: prev?.decisionReason ?? null,
+        warningCode: state === 'SIGNALLED' ? (prev?.warningCode ?? 'budget_overrun_signalled') : (prev?.warningCode ?? null),
+        localOrderId: orderState && orderState !== 'none' ? `ord_${reqId}` : null,
+        transmittedToBank: paymentState === 'paid' || paymentState === 'partial',
+        debitedMinor: prev?.debitedMinor ?? '0',
+        approvalId:
+          state === 'SIGNALLED' || state === 'RE_REVIEW_APPROVED'
+            ? (prev?.approvalId ?? `apr_${reqId}`)
+            : null,
+        invalidatedApprovalId: prev?.invalidatedApprovalId ?? null,
+        replacedByRequestId: prev?.replacedByRequestId ?? null,
+        linkedPreviousRequestId: prev?.linkedPreviousRequestId ?? null,
+        revision: asInt(req['requestRevisionNo'], prev?.revision ?? 1),
+        policyEpoch: queueEpoch,
+      });
+    }
+    const rawHistory = Array.isArray(queueObj['history']) ? queueObj['history'] : [];
+    const history: ReviewHistoryEntry[] = [];
+    for (const rawEntry of rawHistory) {
+      const h = asRecord(rawEntry);
+      if (!h) continue;
+      const requestId = asString(h['requestId']);
+      if (!requestId) continue;
+      const state = mapServerStatusToReviewState(asString(h['outcome'] ?? h['state'], 'DRAFT'));
+      const actorRole = asString(h['actorRole']);
+      history.push({
+        attemptKey: asString(h['attemptKey']),
+        requestId,
+        action: mapHistoryAction(asString(h['action'])),
+        state,
+        holdReason: mapHoldReason(asString(h['holdReason']), state, state === 'BEC_HOLD'),
+        actorId: asString(h['actorId'], actorRole),
+        actorRole,
+        budgetRevisionNo: asInt(h['budgetRevisionNo'], selectedBudget.revisionNo),
+        reason: asString(h['reason']) || null,
+        policyEpoch: asInt(h['policyEpoch'], queueEpoch),
+      });
+    }
+    lastBudget = selectedBudget;
     const map = new Map<string, PaymentRequestReviewItem>();
     for (const item of nextItems) map.set(item.requestId, item);
     lastItems = map;
-    return { budget: selectedBudget, items: nextItems };
+    return { budget: selectedBudget, items: nextItems, history };
   }
 
   return {
     async listQueue(scope) {
-      const { budget, items } = await fetchLimitsAndCalendar(scope);
-      return { queue: items, history: [], budget, replacements: [] };
+      const { budget, items, history } = await fetchApprovalQueue(scope);
+      return { queue: items, history, budget, replacements: [] };
     },
 
     async approveRequest(scope, input) {

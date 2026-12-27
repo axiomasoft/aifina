@@ -561,4 +561,111 @@ describe('B50b AfPersonaShell + real HTTP loopback integration (B50B-01, B50B-02
     );
     expect(denied).toBeNull();
   });
+
+  it('B65B-SHELL-02 mounts AfCalendarDeferralPanel for cfo (Z139/Z140) with request-only SoD and route restore', async () => {
+    const srv = await startLoopbackDeferralServer();
+    cleanup.push(srv.close);
+
+    const cfoDest: Destination = {
+      role: 'cfo',
+      title: 'Финансовый директор',
+      screenKey: 'cfo.treasury',
+      navSections: ['treasury', 'bdds', 'approvals', 'calendar'],
+      permissionsVersion: 'p7',
+    };
+    const transport = createHttpDeferralTransport({
+      baseUrl: srv.baseUrl,
+      fetchFn: nodeFetch,
+    });
+    const api: PersonaTransport = {
+      shell: async (): Promise<Navigation> => ({
+        destinations: [cfoDest],
+        active: cfoDest,
+        orgId: ORG_A,
+        orgTitle: 'Группа А',
+        period: '2026-12',
+        freshness: '2026-12-20T12:00:00Z',
+        permissionsVersion: 'p7',
+      }),
+      activate: async () => {},
+      screen: async () => makePage(ORG_A, 'cfo'),
+      search: async () => [],
+      post: async () => ({ aggregateId: 'noop', cmdReceiptId: 'rcp_noop' }),
+    };
+
+    // Seed an active pending deferral on the server and restore via route as CFO
+    srv.recordsByAttempt.set('att_cfo_z139', {
+      deferralId: 'dfr_01JCFOZ139000000000000001',
+      attemptKey: 'att_cfo_z139',
+      intentDigest: 'sha256:cfo_z139',
+      orgId: ORG_A,
+      obligationId: 'pay_rent',
+      originalDay: '2026-12-28',
+      requestedDay: '2026-12-30',
+      effectiveDay: '2026-12-28',
+      revision: 1,
+      reason: 'Перенос аренды на 30 декабря',
+      snapshotId: 'snap_z125_v1',
+      requestedRemainder: rub('11000000'),
+      currentRemainder: rub('11000000'),
+      latestSnapshotId: 'snap_z125_v1',
+      requestedBy: 'usr_cfo_a',
+      decidedBy: null,
+      decisionReason: null,
+      status: 'PENDING_TREASURER',
+      policyEpoch: 7,
+      dateHistory: [
+        { revision: 1, effectiveDay: '2026-12-28', reason: 'original_schedule', actorId: 'usr_cfo_a' },
+      ],
+    });
+    window.history.replaceState({}, '', '/?deferralAttemptKey=att_cfo_z139');
+
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    const app = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_A,
+      deferralTransport: transport,
+    });
+    app.mount(root);
+    cleanup.push(() => {
+      app.unmount();
+      root.remove();
+    });
+    await flush();
+
+    // Panel MUST mount for CFO via route restore and show the pending deferral record
+    const panel = root.querySelector('[data-af-deferral-panel]');
+    expect(panel).not.toBeNull();
+    expect(root.querySelector('[data-af-deferral-attempt-key]')?.textContent).toBe('att_cfo_z139');
+    expect(root.querySelector('[data-af-deferral-dates]')?.textContent).toContain('28 декабря');
+    // SoD: CFO can request/view, NOT decide (no treasurer actions / approve / reject)
+    expect(root.querySelector('[data-af-deferral-treasurer-actions]')).toBeNull();
+    expect(root.querySelector('[data-af-deferral-approve]')).toBeNull();
+    expect(root.querySelector('[data-af-deferral-reject]')).toBeNull();
+
+    // Revoke basis permission (Z140) -> panel still mounts for CFO without treasurer decide actions
+    app.unmount();
+    root.innerHTML = '';
+    const revokedApp = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_A,
+      deferralTransport: transport,
+      deferralPermissions: {
+        canViewDay: true,
+        canRequestDeferral: true,
+        canDecideDeferral: false,
+        basisAccessible: false,
+        policyEpoch: 8,
+      },
+    });
+    revokedApp.mount(root);
+    cleanup.push(() => {
+      revokedApp.unmount();
+    });
+    await flush();
+    expect(root.querySelector('[data-af-deferral-panel]')).not.toBeNull();
+    expect(root.querySelector('[data-af-deferral-treasurer-actions]')).toBeNull();
+    expect(root.querySelector('[data-af-deferral-approve]')).toBeNull();
+  });
 });

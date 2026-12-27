@@ -443,5 +443,85 @@ describe('B35f Vue debit settlement offset, dual reserve, conflict, recovery, an
       '/api/v1/treasury/calendar',
       expect.objectContaining({ method: 'GET' }),
     );
+    spy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: {
+            aggregateId: 'req_rent_1',
+            status: 'PARTIALLY_PAID',
+            paid: { minor: '7000000', currency: 'RUB' },
+            outstanding: { minor: '11000000', currency: 'RUB' },
+            statementRef: 'pay_r',
+            replayed: false,
+            requestReserved: { minor: '11000000', currency: 'RUB' },
+            executionReserved: { minor: '11000000', currency: 'RUB' },
+            executed: { minor: '7000000', currency: 'RUB' },
+          },
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const settled = await httpTreasuryReadClient.settleDebit('req_rent_1', 'pay_r', 'stl-http-1');
+    expect(settled.outstanding.minor).toBe('11000000');
+    expect(spy).toHaveBeenCalledWith(
+      '/api/v1/metadata/commands/treasury.payment_request.settle',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ operation: 'settle', id: 'req_rent_1', statementId: 'pay_r' }),
+      }),
+    );
+  });
+
+  it('B35F-03 regression: no null return on 403 or scope change, and settleDebit catch enforces scopeEpoch', async () => {
+    const mv = makeMovement();
+    const req = makeRentRequest();
+    const ctrl = createBankSettlementController({
+      initialScope: SCOPE_A_TREASURER,
+      client: {
+        async refreshMovementAndRequest() {
+          return { movement: mv, request: req, access: { scope: SCOPE_A_TREASURER, canRead: true, canSettle: true, periodClosed: false } };
+        },
+        async settleDebit() {
+          throw Object.assign(new Error('Forbidden'), { status: 403, code: 'aifina.auth.forbidden' });
+        },
+        async lookupByIntentKey() {
+          throw Object.assign(new Error('Forbidden'), { status: 403, code: 'aifina.auth.forbidden' });
+        },
+      },
+    });
+
+    const first403 = await ctrl.matchAndSettle(mv, req, { allowSettlementMatching: true, expectedVersion: mv.version });
+    expect(first403).not.toBeNull();
+    expect(first403.status).toBe('forbidden');
+    expect(ctrl.isAccessDenied()).toBe(true);
+
+    const recover403 = await ctrl.recoverByIntentKey('pay_u', 'stl-missing', req);
+    expect(recover403).not.toBeNull();
+    expect(recover403.status).toBe('forbidden');
+
+    let rejectInFlight!: (e: unknown) => void;
+    const ctrlScope = createBankSettlementController({
+      initialScope: SCOPE_A_TREASURER,
+      client: {
+        async refreshMovementAndRequest() {
+          return { movement: mv, request: req, access: { scope: SCOPE_A_TREASURER, canRead: true, canSettle: true, periodClosed: false } };
+        },
+        async settleDebit() {
+          return new Promise<never>((_res, rej) => { rejectInFlight = rej; });
+        },
+        async lookupByIntentKey() {
+          return null;
+        },
+      },
+    });
+    const pending = ctrlScope.matchAndSettle(mv, req, { allowSettlementMatching: true, expectedVersion: mv.version });
+    await Promise.resolve();
+    ctrlScope.resetForScopeChange(SCOPE_B_TREASURER);
+    rejectInFlight(new TypeError('Failed to fetch from org A'));
+    const afterScope = await pending;
+    expect(afterScope).not.toBeNull();
+    expect(afterScope.status).toBe('forbidden');
+    expect(afterScope.errorCode).toBe('aifina.auth.scope_changed');
+    expect(ctrlScope.getAttempt(mv.txId)).toBeNull();
   });
 });

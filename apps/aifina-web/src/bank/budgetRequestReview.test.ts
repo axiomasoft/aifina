@@ -692,15 +692,82 @@ describe('B48b budget request review and replacement in Vue (Z130-Z132, Z135-Z13
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
-        if (path === '/api/v1/treasury/calendar') {
+        if (path === '/api/v1/treasury/approval-queue') {
           return new Response(
             JSON.stringify({
-              data: [
-                {
-                  orgId: 'org_a',
-                  requests: [{ id: 'pay_01J00000000000000000000001', amount: { minor: '2000000', currency: 'RUB' } }],
-                },
-              ],
+              data: {
+                orgId: 'org_a',
+                policyEpoch: 7,
+                activeBudgetRevisionNo: 2,
+                requests: [
+                  {
+                    requestId: 'pay_01J00000000000000000000001',
+                    orgId: 'org_a',
+                    dayIso: '2026-12-28',
+                    limitId: 'lim_http',
+                    payeeId: 'pty_01J00000000000000000000001',
+                    payeeName: 'Payee Alpha',
+                    payeeAccount: '40702810200000000001',
+                    payeeVerified: true,
+                    amount: { minor: '2000000', currency: 'RUB' },
+                    limitAmount: { minor: '10000000', currency: 'RUB' },
+                    reservedBefore: { minor: '9000000', currency: 'RUB' },
+                    availableBefore: { minor: '1000000', currency: 'RUB' },
+                    overrunAmount: { minor: '1000000', currency: 'RUB' },
+                    policy: 'BLOCKING_ESCALATE',
+                    budgetRevisionNo: 2,
+                    requestRevisionNo: 1,
+                    state: 'ESCALATED_CFO',
+                    initiatorId: 'usr_init_1',
+                    nextApproverRole: 'cfo',
+                    holdReason: 'BUDGET_LIMIT_EXCEEDED',
+                    orderState: 'none',
+                    paymentState: 'unconfirmed',
+                  },
+                  {
+                    requestId: 'pay_01J00000000000000000000002',
+                    orgId: 'org_a',
+                    dayIso: '2026-12-28',
+                    limitId: 'lim_http',
+                    payeeId: 'pty_01J00000000000000000000002',
+                    payeeName: 'Payee Quarantine',
+                    payeeAccount: '40702810999999999999',
+                    payeeVerified: false,
+                    amount: { minor: '2000000', currency: 'RUB' },
+                    limitAmount: { minor: '10000000', currency: 'RUB' },
+                    reservedBefore: { minor: '9000000', currency: 'RUB' },
+                    availableBefore: { minor: '1000000', currency: 'RUB' },
+                    overrunAmount: { minor: '1000000', currency: 'RUB' },
+                    policy: 'SIGNAL',
+                    budgetRevisionNo: 2,
+                    requestRevisionNo: 1,
+                    state: 'BEC_HOLD',
+                    initiatorId: 'usr_init_1',
+                    nextApproverRole: '',
+                    holdReason: 'BEC_ACCOUNT_QUARANTINED',
+                    orderState: 'none',
+                    paymentState: 'unconfirmed',
+                  },
+                ],
+                history: [
+                  {
+                    attemptKey: 'att-reject-esc-1',
+                    requestId: 'pay_01J00000000000000000000001',
+                    action: 'treasury.payment_request.reject_escalation',
+                    outcome: 'REJECTED_WITH_REASON',
+                    budgetRevisionNo: 2,
+                    policyEpoch: 7,
+                    actorRole: 'cfo',
+                    overrun: { minor: '1000000', currency: 'RUB' },
+                    reservedDelta: { minor: '0', currency: 'RUB' },
+                    intentDigest: 'sha256:rej1',
+                    orderState: 'none',
+                    paymentState: 'unconfirmed',
+                    reason: 'over budget limit',
+                    linkedNewRequestId: '',
+                  },
+                ],
+              },
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
@@ -763,8 +830,37 @@ describe('B48b budget request review and replacement in Vue (Z130-Z132, Z135-Z13
     });
 
     const list = await http.listQueue(CFO_SCOPE_A);
+    expect(calls.some(c => c.path === '/api/v1/treasury/approval-queue' && c.method === 'GET')).toBe(true);
+    expect(calls.some(c => c.path === '/api/v1/treasury/calendar')).toBe(false);
     expect(list.budget.limitId).toBe('lim_http');
-    expect(list.queue).toHaveLength(1);
+    expect(list.queue).toHaveLength(2);
+    expect(list.queue[0]?.state).toBe('ESCALATED_CFO');
+    expect(list.queue[0]?.holdReason).toBe('BUDGET_LIMIT_EXCEEDED');
+    expect(list.queue[0]?.payeeAccount).toBe('40702810200000000001');
+    expect(list.queue[0]?.overrun.minor).toBe('1000000');
+    expect(list.queue[0]?.nextApproverRole).toBe('cfo');
+    expect(list.queue[0]?.localOrderId).toBeNull();
+    expect(list.queue[1]?.state).toBe('BEC_HOLD');
+    expect(list.queue[1]?.holdReason).toBe('BEC_ACCOUNT_QUARANTINED');
+    expect(list.queue[1]?.payeeVerified).toBe(false);
+    expect(list.history).toHaveLength(1);
+    expect(list.history[0]?.attemptKey).toBe('att-reject-esc-1');
+    expect(list.history[0]?.action).toBe('reject');
+    expect(list.history[0]?.reason).toBe('over budget limit');
+
+    // Cross-org approval-queue payload MUST fail closed with 403.
+    const crossOrgHttp = createBudgetRequestReviewHttpTransport({
+      fetchImpl: async (path) => {
+        if (path === '/api/v1/treasury/bdds-limits') {
+          return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(
+          JSON.stringify({ data: { orgId: 'org_b', policyEpoch: 7, requests: [], history: [] } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+    await expect(crossOrgHttp.listQueue(CFO_SCOPE_A)).rejects.toMatchObject({ status: 403 });
     const rev = await http.reReviewRequest!(CFO_SCOPE_A, {
       requestId: 'pay_01J00000000000000000000001',
       attemptKey: 'rev_http_1',

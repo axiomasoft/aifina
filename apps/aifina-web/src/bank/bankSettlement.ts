@@ -396,11 +396,11 @@ export function parseSettleOutcome(raw: unknown): SettleOutcomeDto {
 }
 
 /**
- * Live HTTP reader matching `crates/aifina-api/src/routes/treasury.rs`:
+ * Live HTTP client matching `crates/aifina-api`:
  * - `GET /api/v1/treasury/calendar`
  * - `GET /api/v1/treasury/bdds-limits`
- * Note: `treasury.payment_request.settle` is registered in `CommandBus` (`adapters/metadata.rs:96`)
- * without a mounted REST endpoint in `routes/treasury.rs` yet; callers must NOT simulate settlement locally.
+ * - `POST /api/v1/metadata/commands/treasury.payment_request.settle` (`routes/treasury.rs`, `lifecycle.rs`)
+ * - `GET /api/v1/actions/{attemptKey}/result` (B38 recovery route)
  */
 export const httpTreasuryReadClient = {
   async readCalendar(signal?: AbortSignal): Promise<unknown> {
@@ -428,6 +428,69 @@ export const httpTreasuryReadClient = {
       throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
     }
     return parseWireJson(await response.text());
+  },
+  async settleDebit(
+    requestId: string,
+    txId: string,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<SettleOutcomeDto> {
+    const init: RequestInit = {
+      method: 'POST',
+      headers: {
+        'AiFina-Version': '2026-10-01',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({
+        operation: 'settle',
+        id: requestId,
+        statementId: txId,
+      }),
+      credentials: 'same-origin',
+    };
+    if (signal) init.signal = signal;
+    const response = await bff.request(
+      '/api/v1/metadata/commands/treasury.payment_request.settle',
+      init,
+    );
+    if (!isJsonContentType(response.headers.get('content-type'))) {
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    return parseSettleOutcome(parseWireJson(await response.text()));
+  },
+  async lookupActionResult(
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<{ outcome: SettleOutcomeDto; txId: string; requestId: string } | null> {
+    const init: RequestInit = {
+      method: 'GET',
+      headers: {
+        'AiFina-Version': '2026-10-01',
+        'X-Aifina-Client-Version': '1.0',
+      },
+      credentials: 'same-origin',
+    };
+    if (signal) init.signal = signal;
+    const response = await bff.request(
+      `/api/v1/actions/${encodeURIComponent(idempotencyKey)}/result`,
+      init,
+    );
+    if (response.status === 404) return null;
+    if (!isJsonContentType(response.headers.get('content-type'))) {
+      throw HttpProblem.unexpectedContentType(response.status, readRequestId(response));
+    }
+    const parsed = parseWireJson(await response.text());
+    const env = isRecord(parsed) && isRecord(parsed['data']) ? parsed['data'] : parsed;
+    if (!isRecord(env)) return null;
+    const rawReceipt = isRecord(env['receipt']) ? env['receipt'] : env['result'] ?? env;
+    if (!isRecord(rawReceipt)) return null;
+    const outcome = parseSettleOutcome(rawReceipt);
+    return {
+      outcome,
+      txId: outcome.statementRef ?? '',
+      requestId: outcome.aggregateId,
+    };
   },
 };
 
@@ -486,6 +549,15 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
   function findOutcomeByKey(idempotencyKey: string): SettleOutcomeDto | null {
     if (scopeChanged || accessDenied) return null;
     return outcomesByKey.get(idempotencyKey) ?? null;
+  }
+
+  function setActiveScope(nextScope: ScopeSignature): void {
+    if (nextScope.orgId !== scope.orgId) {
+      resetForScopeChange(nextScope);
+      return;
+    }
+    scope = nextScope;
+    scopeChanged = false;
   }
 
   function resetForScopeChange(nextScope: ScopeSignature): void {
@@ -570,6 +642,29 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
         optsSettle.signal,
       );
     } catch (err) {
+      if (startEpoch !== scopeEpoch || reqScope.orgId !== scope.orgId) {
+        return {
+          txId: movement.txId,
+          requestId: request.requestId,
+          orgId: scope.orgId,
+          idempotencyKey: '',
+          expectedVersion: optsSettle.expectedVersion,
+          status: 'forbidden',
+          confidentTotal: false,
+          separatedAsServiceFact: false,
+          serviceBasisRef: null,
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          outcome: null,
+          calendarProjection: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: 'aifina.auth.scope_changed',
+          errorMessage: 'Объект недоступен в текущей области.',
+          recoveryMs: null,
+        };
+      }
       if (isAuthError(err)) {
         revokeAccess();
         return getAttempt(movement.txId) ?? {
@@ -589,7 +684,7 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
           calendarProjection: null,
           conflict: null,
           unsavedProposal: null,
-          errorCode: 'aifina.auth.forbidden',
+          errorCode: readCode(err) || 'aifina.auth.forbidden',
           errorMessage: SETTLE_FORBIDDEN_NOTICE,
           recoveryMs: null,
         };
@@ -817,7 +912,27 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
     try {
       const outcome = await opts.client.settleDebit(req.requestId, mv.txId, idempotencyKey, optsSettle.signal);
       if (startEpoch !== scopeEpoch || reqScope.orgId !== scope.orgId) {
-        return getAttempt(movement.txId)!;
+        return {
+          txId: movement.txId,
+          requestId: req.requestId,
+          orgId: scope.orgId,
+          idempotencyKey: '',
+          expectedVersion: 0,
+          status: 'forbidden',
+          confidentTotal: false,
+          separatedAsServiceFact: false,
+          serviceBasisRef: null,
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          outcome: null,
+          calendarProjection: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: 'aifina.auth.scope_changed',
+          errorMessage: 'Область компании или роли изменилась.',
+          recoveryMs: null,
+        };
       }
       outcomesByKey.set(idempotencyKey, outcome);
       const started = disconnectAtByTx.get(movement.txId);
@@ -847,9 +962,52 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
       attemptsByTx.set(movement.txId, state);
       return state;
     } catch (err) {
+      if (startEpoch !== scopeEpoch || reqScope.orgId !== scope.orgId) {
+        return {
+          txId: movement.txId,
+          requestId: req.requestId,
+          orgId: scope.orgId,
+          idempotencyKey: '',
+          expectedVersion: 0,
+          status: 'forbidden',
+          confidentTotal: false,
+          separatedAsServiceFact: false,
+          serviceBasisRef: null,
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          outcome: null,
+          calendarProjection: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: 'aifina.auth.scope_changed',
+          errorMessage: 'Область компании или роли изменилась.',
+          recoveryMs: null,
+        };
+      }
       if (isAuthError(err)) {
         revokeAccess();
-        return getAttempt(movement.txId)!;
+        return getAttempt(movement.txId) ?? {
+          txId: movement.txId,
+          requestId: req.requestId,
+          orgId: scope.orgId,
+          idempotencyKey,
+          expectedVersion: mv.version,
+          status: 'forbidden',
+          confidentTotal: false,
+          separatedAsServiceFact: false,
+          serviceBasisRef: null,
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          outcome: null,
+          calendarProjection: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: readCode(err) || 'aifina.auth.forbidden',
+          errorMessage: SETTLE_FORBIDDEN_NOTICE,
+          recoveryMs: null,
+        };
       }
       if (isNetworkError(err)) {
         if (!disconnectAtByTx.has(movement.txId)) {
@@ -989,9 +1147,52 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
       attemptsByTx.set(txId, state);
       return state;
     } catch (err) {
+      if (startEpoch !== scopeEpoch || reqScope.orgId !== scope.orgId) {
+        return {
+          txId,
+          requestId: request.requestId,
+          orgId: scope.orgId,
+          idempotencyKey: '',
+          expectedVersion: 0,
+          status: 'forbidden',
+          confidentTotal: false,
+          separatedAsServiceFact: false,
+          serviceBasisRef: null,
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          outcome: null,
+          calendarProjection: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: 'aifina.auth.scope_changed',
+          errorMessage: 'Область компании или роли изменилась.',
+          recoveryMs: null,
+        };
+      }
       if (isAuthError(err)) {
         revokeAccess();
-        return getAttempt(txId)!;
+        return getAttempt(txId) ?? {
+          txId,
+          requestId: request.requestId,
+          orgId: scope.orgId,
+          idempotencyKey,
+          expectedVersion: 0,
+          status: 'forbidden',
+          confidentTotal: false,
+          separatedAsServiceFact: false,
+          serviceBasisRef: null,
+          lastConfirmedVersion: null,
+          lastConfirmedAuthor: null,
+          lastConfirmedCategory: null,
+          outcome: null,
+          calendarProjection: null,
+          conflict: null,
+          unsavedProposal: null,
+          errorCode: readCode(err) || 'aifina.auth.forbidden',
+          errorMessage: SETTLE_FORBIDDEN_NOTICE,
+          recoveryMs: null,
+        };
       }
       throw err;
     }
@@ -1005,6 +1206,7 @@ export function createBankSettlementController(opts: BankSettlementControllerOpt
     setUnsavedProposal,
     getAttempt,
     findOutcomeByKey,
+    setActiveScope,
     resetForScopeChange,
     revokeAccess,
     matchAndSettle,
