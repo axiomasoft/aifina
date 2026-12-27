@@ -178,7 +178,7 @@ pub struct ActivePartnerEngagement {
 /// Real PostgreSQL Control Plane + Data Plane implementation of [`PartnerHandoverRepository`].
 #[derive(Clone)]
 pub struct PgPartnerHandoverRepository {
-    cp_pool: PgPool,
+    pub(crate) cp_pool: PgPool,
     placement_router: Arc<PlacementRouter>,
 }
 
@@ -260,6 +260,8 @@ impl PgPartnerHandoverRepository {
             .as_str()
             .to_owned();
 
+        let decision_at_secs = (req.now_secs > 0).then_some(req.now_secs);
+
         let row = sqlx::query(
             "SELECT out_handover_id, out_org_id, out_tenant_account_id,
                     out_partner_firm_id, out_revoked_grant_id,
@@ -267,7 +269,7 @@ impl PgPartnerHandoverRepository {
                     out_mchd_revoke_task_id, out_mchd_task_status,
                     out_pod_revoked, out_kek_rewrapped,
                     out_direct_axlic_id, out_status, out_is_replay
-             FROM aifina_cp.cp_initiate_client_handover($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             FROM aifina_cp.cp_initiate_client_handover($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(&handover_id)
         .bind(&req.org_id)
@@ -278,6 +280,7 @@ impl PgPartnerHandoverRepository {
         .bind(&binding.expected_grant_id)
         .bind(binding.expected_engagement_epoch)
         .bind(&binding.intent)
+        .bind(decision_at_secs)
         .fetch_one(&self.cp_pool)
         .await
         .map_err(|e| {
@@ -659,32 +662,9 @@ impl PartnerHandoverRepository for PgPartnerHandoverRepository {
         signed_envelope_jcs: &'a str,
     ) -> BoxFuture<'a, Result<(), PartnerError>> {
         Box::pin(async move {
-            sqlx::query(
-                "UPDATE aifina_cp.cp_partner_handover
-                 SET direct_axlic_id = $2,
-                     direct_axlic_jcs = $3,
-                     status = 'COMPLETED',
-                     completed_at = COALESCE(completed_at, now())
-                 WHERE handover_id = $1",
-            )
-            .bind(handover_id)
-            .bind(direct_axlic_id)
-            .bind(signed_envelope_jcs)
-            .execute(&self.cp_pool)
-            .await
-            .map_err(|e| PartnerError::Backend(format!("complete_handover failed: {e}")))?;
-
-            sqlx::query(
-                "UPDATE aifina_cp.cp_partner_handover_outbox
-                 SET status = 'COMPLETED', result_jcs = $2, completed_at = COALESCE(completed_at, now())
-                 WHERE handover_id = $1 AND step_name = 'DIRECT_AXLIC_ISSUE'",
-            )
-            .bind(handover_id)
-            .bind(signed_envelope_jcs)
-            .execute(&self.cp_pool)
-            .await
-            .map_err(|e| PartnerError::Backend(format!("update handover outbox DIRECT_AXLIC_ISSUE failed: {e}")))?;
-            Ok(())
+            self.commit_direct_axlic_result(handover_id, None, direct_axlic_id, signed_envelope_jcs)
+                .await
+                .map(|_| ())
         })
     }
 }

@@ -3,6 +3,7 @@
 pub mod brand;
 pub mod epochs;
 pub mod handover;
+pub mod handover_issue;
 pub mod radar;
 pub mod tx2;
 
@@ -15,6 +16,10 @@ pub use handover::{
     ActivePartnerEngagement, HandoverInitiationOutcome, HandoverIntentBinding, HandoverOutboxStep,
     PgHandoverTarifflerSnapshotProvider, PgPartnerHandoverRepository, PodRevokeOutcome,
     with_handover_binding,
+};
+pub use handover_issue::{
+    DirectAxlicCommitOutcome, DirectAxlicWorkerClaim, GRACE_BASIS_GRANTED,
+    GRACE_BASIS_SUSPENDED_NO_BASIS, PgHandoverGraceEvidence,
 };
 pub use radar::PgPartnerRadarRepository;
 pub use tx2::{verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx};

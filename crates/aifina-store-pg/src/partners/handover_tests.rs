@@ -175,3 +175,141 @@ fn handover_target_matches_rejects_mismatched_target_fields() {
         Err(PartnerError::StaleEngagementConflict(_))
     ));
 }
+
+#[test]
+fn direct_axlic_commit_classifier_guards_against_overwrite_partial_and_suspension() {
+    use super::super::handover_issue::{
+        DirectAxlicCommitAction, DirectAxlicPersistedState, GRACE_BASIS_GRANTED,
+        GRACE_BASIS_SUSPENDED_NO_BASIS, classify_direct_axlic_commit, compute_last_confirmed_step,
+        resolve_consistent_grace_secs,
+    };
+
+    let fresh = DirectAxlicPersistedState {
+        handover_id: "hnd_01J00000000000000000000010".to_owned(),
+        pod_revoked: true,
+        kek_rewrapped: true,
+        handover_status: "INITIATED".to_owned(),
+        grace_basis_status: GRACE_BASIS_GRANTED.to_owned(),
+        direct_axlic_id: None,
+        direct_axlic_jcs: None,
+        outbox_status: "PENDING".to_owned(),
+        outbox_result_jcs: "{}".to_owned(),
+    };
+    assert_eq!(compute_last_confirmed_step(&fresh), "KEK_REWRAP");
+    assert_eq!(
+        classify_direct_axlic_commit(&fresh, "lic_A", "{\"id\":\"A\"}").unwrap(),
+        DirectAxlicCommitAction::CommitFresh
+    );
+
+    let confirmed = DirectAxlicPersistedState {
+        handover_status: "COMPLETED".to_owned(),
+        direct_axlic_id: Some("lic_A".to_owned()),
+        direct_axlic_jcs: Some("{\"id\":\"A\"}".to_owned()),
+        outbox_status: "COMPLETED".to_owned(),
+        outbox_result_jcs: "{\"id\":\"A\"}".to_owned(),
+        ..fresh.clone()
+    };
+    assert_eq!(
+        compute_last_confirmed_step(&confirmed),
+        "DIRECT_AXLIC_ISSUE"
+    );
+    assert_eq!(
+        classify_direct_axlic_commit(&confirmed, "lic_A", "{\"id\":\"A\"}").unwrap(),
+        DirectAxlicCommitAction::NoOpAlreadyConfirmed
+    );
+    // Differing document MUST NOT overwrite confirmed outcome.
+    let overwrite_err = classify_direct_axlic_commit(&confirmed, "lic_B", "{\"id\":\"B\"}")
+        .expect_err("must reject differing direct_axlic");
+    assert!(matches!(
+        overwrite_err,
+        PartnerError::StaleEngagementConflict(_)
+    ));
+
+    // Partial crash between saving document and marking outbox step.
+    let partial_outbox_pending = DirectAxlicPersistedState {
+        handover_status: "INITIATED".to_owned(),
+        direct_axlic_id: Some("lic_A".to_owned()),
+        direct_axlic_jcs: Some("{\"id\":\"A\"}".to_owned()),
+        outbox_status: "PENDING".to_owned(),
+        outbox_result_jcs: "{}".to_owned(),
+        ..fresh.clone()
+    };
+    assert_eq!(
+        compute_last_confirmed_step(&partial_outbox_pending),
+        "KEK_REWRAP"
+    );
+    assert_eq!(
+        classify_direct_axlic_commit(&partial_outbox_pending, "lic_A", "{\"id\":\"A\"}").unwrap(),
+        DirectAxlicCommitAction::RecoverMissingOutboxMark
+    );
+    assert!(matches!(
+        classify_direct_axlic_commit(&partial_outbox_pending, "lic_B", "{\"id\":\"B\"}"),
+        Err(PartnerError::StaleEngagementConflict(_))
+    ));
+
+    // Legacy partial record with id but missing JCS is held.
+    let partial_missing_jcs = DirectAxlicPersistedState {
+        direct_axlic_id: Some("lic_A".to_owned()),
+        direct_axlic_jcs: None,
+        ..fresh.clone()
+    };
+    assert!(matches!(
+        classify_direct_axlic_commit(&partial_missing_jcs, "lic_A", "{\"id\":\"A\"}"),
+        Err(PartnerError::StaleEngagementConflict(_))
+    ));
+
+    // Disabled subscription before handover (E60 / Z102) refuses GRACE_FULL write issuance.
+    let suspended = DirectAxlicPersistedState {
+        grace_basis_status: GRACE_BASIS_SUSPENDED_NO_BASIS.to_owned(),
+        ..fresh
+    };
+    assert!(matches!(
+        classify_direct_axlic_commit(&suspended, "lic_A", "{\"id\":\"A\"}"),
+        Err(PartnerError::HandoverRejected(_))
+    ));
+
+    // Grace boundary consistency check.
+    assert_eq!(
+        resolve_consistent_grace_secs(
+            "hnd_1",
+            GRACE_BASIS_GRANTED,
+            Some(1_797_809_600),
+            Some(1_797_809_600),
+            "KEK_REWRAP"
+        )
+        .unwrap(),
+        Some(1_797_809_600)
+    );
+    assert!(matches!(
+        resolve_consistent_grace_secs(
+            "hnd_1",
+            GRACE_BASIS_GRANTED,
+            Some(1_797_809_600),
+            Some(1_797_896_000),
+            "KEK_REWRAP"
+        ),
+        Err(PartnerError::StaleEngagementConflict(_))
+    ));
+    assert_eq!(
+        resolve_consistent_grace_secs(
+            "hnd_1",
+            GRACE_BASIS_SUSPENDED_NO_BASIS,
+            None,
+            None,
+            "KEK_REWRAP"
+        )
+        .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn cp_handover_ddl_includes_grace_basis_and_single_worker_lease_columns() {
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("basis_started_at"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("grace_until_at"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("grace_basis_status"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("SUSPENDED_NO_BASIS"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("claimed_by_worker_id"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("lease_expires_at"));
+    assert!(CONTROL_PLANE_P27_PARTNERS_DDL_SQL.contains("p_decision_at_secs"));
+}

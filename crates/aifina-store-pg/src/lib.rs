@@ -117,12 +117,13 @@ pub use outbox::{
     t07_safe_chunk_rows,
 };
 pub use partners::{
-    ActiveCpDelegation, ActivePartnerEngagement, HandoverInitiationOutcome, HandoverIntentBinding,
-    HandoverOutboxStep, LiveActorPartnerStatus, PgHandoverTarifflerSnapshotProvider,
-    PgPartnerBrandRepository, PgPartnerEpochRepository, PgPartnerHandoverRepository,
-    PgPartnerRadarRepository, PodRevokeOutcome, acquire_cp_partner_shared_lock,
-    verify_and_consume_confirmation_token_in_tx, verify_autonomy_grant_in_tx,
-    with_handover_binding,
+    ActiveCpDelegation, ActivePartnerEngagement, DirectAxlicCommitOutcome, DirectAxlicWorkerClaim,
+    GRACE_BASIS_GRANTED, GRACE_BASIS_SUSPENDED_NO_BASIS, HandoverInitiationOutcome,
+    HandoverIntentBinding, HandoverOutboxStep, LiveActorPartnerStatus, PgHandoverGraceEvidence,
+    PgHandoverTarifflerSnapshotProvider, PgPartnerBrandRepository, PgPartnerEpochRepository,
+    PgPartnerHandoverRepository, PgPartnerRadarRepository, PodRevokeOutcome,
+    acquire_cp_partner_shared_lock, verify_and_consume_confirmation_token_in_tx,
+    verify_autonomy_grant_in_tx, with_handover_binding,
 };
 pub use placement_router::{
     AuthorityDrContext, PlacementFreezeState, PlacementRouter, PodRoute, ReadRouteTarget,

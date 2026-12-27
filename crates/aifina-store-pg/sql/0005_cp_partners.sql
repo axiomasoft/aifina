@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_partner_handover (
     direct_axlic_jcs        TEXT COLLATE "C",
     idempotency_key         TEXT COLLATE "C" NOT NULL,
     intent                  TEXT COLLATE "C" NOT NULL DEFAULT 'TERMINATE_PARTNER_HANDOVER',
+    basis_started_at        TIMESTAMPTZ,
+    grace_until_at          TIMESTAMPTZ,
+    paid_through_at         TIMESTAMPTZ,
+    grace_basis_status      TEXT COLLATE "C" NOT NULL DEFAULT 'GRANTED'
+        CHECK (grace_basis_status IN ('GRANTED', 'SUSPENDED_NO_BASIS', 'HOLD_VERIFY_TERM')),
     status                  TEXT COLLATE "C" NOT NULL DEFAULT 'INITIATED'
         CHECK (status IN ('INITIATED', 'COMPLETED')),
     created_at              TIMESTAMPTZ      NOT NULL DEFAULT now(),
@@ -62,7 +67,11 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_partner_handover (
 );
 
 ALTER TABLE aifina_cp.cp_partner_handover
-    ADD COLUMN IF NOT EXISTS intent TEXT COLLATE "C" NOT NULL DEFAULT 'TERMINATE_PARTNER_HANDOVER';
+    ADD COLUMN IF NOT EXISTS intent TEXT COLLATE "C" NOT NULL DEFAULT 'TERMINATE_PARTNER_HANDOVER',
+    ADD COLUMN IF NOT EXISTS basis_started_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS grace_until_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS paid_through_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS grace_basis_status TEXT COLLATE "C" NOT NULL DEFAULT 'GRANTED';
 
 CREATE INDEX IF NOT EXISTS cp_partner_handover_org_idx
     ON aifina_cp.cp_partner_handover (org_id, created_at DESC);
@@ -76,10 +85,18 @@ CREATE TABLE IF NOT EXISTS aifina_cp.cp_partner_handover_outbox (
     status               TEXT COLLATE "C" NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'COMPLETED')),
     result_jcs           TEXT COLLATE "C" NOT NULL DEFAULT '{}',
+    claimed_by_worker_id TEXT COLLATE "C",
+    lease_expires_at     TIMESTAMPTZ,
+    attempt_count        INTEGER          NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
     created_at           TIMESTAMPTZ      NOT NULL DEFAULT now(),
     completed_at         TIMESTAMPTZ,
     PRIMARY KEY (handover_id, new_engagement_epoch, step_name)
 );
+
+ALTER TABLE aifina_cp.cp_partner_handover_outbox
+    ADD COLUMN IF NOT EXISTS claimed_by_worker_id TEXT COLLATE "C",
+    ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS aifina_cp.cp_handover_tariffler_snapshot (
     tenant_account_id   TEXT COLLATE "C" PRIMARY KEY
@@ -275,6 +292,7 @@ GRANT EXECUTE ON FUNCTION aifina_cp.cp_revoke_partner_staff_instant(TEXT, TEXT, 
 -- post-commit pg_notify across all replicas.
 DROP FUNCTION IF EXISTS aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT);
+DROP FUNCTION IF EXISTS aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT);
 
 CREATE OR REPLACE FUNCTION aifina_cp.cp_initiate_client_handover(
     p_handover_id               TEXT,
@@ -285,7 +303,8 @@ CREATE OR REPLACE FUNCTION aifina_cp.cp_initiate_client_handover(
     p_expected_partner_firm_id  TEXT DEFAULT NULL,
     p_expected_grant_id         TEXT DEFAULT NULL,
     p_expected_engagement_epoch BIGINT DEFAULT NULL,
-    p_intent                    TEXT DEFAULT NULL
+    p_intent                    TEXT DEFAULT NULL,
+    p_decision_at_secs          BIGINT DEFAULT NULL
 )
 RETURNS TABLE (
     out_handover_id          TEXT,
@@ -308,11 +327,15 @@ SECURITY DEFINER
 SET search_path = pg_catalog
 AS $$
 DECLARE
-    v_owner_id   TEXT;
-    v_existing   aifina_cp.cp_partner_handover%ROWTYPE;
-    v_grant      aifina_cp.cp_partner_client_grant%ROWTYPE;
-    v_new_ep     BIGINT;
-    v_intent     TEXT;
+    v_owner_id           TEXT;
+    v_existing           aifina_cp.cp_partner_handover%ROWTYPE;
+    v_grant              aifina_cp.cp_partner_client_grant%ROWTYPE;
+    v_new_ep             BIGINT;
+    v_intent             TEXT;
+    v_decision_at        TIMESTAMPTZ;
+    v_entitlement_state  TEXT;
+    v_grace_basis_status TEXT;
+    v_grace_until        TIMESTAMPTZ;
 BEGIN
     IF p_idempotency_key IS NULL OR btrim(p_idempotency_key) = '' THEN
         RAISE EXCEPTION 'ERR_CP_HANDOVER_INVALID_KEY: idempotency_key must be non-empty'
@@ -421,12 +444,36 @@ BEGIN
     END IF;
 
     v_new_ep := v_grant.engagement_epoch + 1;
+    v_decision_at := CASE
+        WHEN p_decision_at_secs IS NOT NULL THEN to_timestamp(p_decision_at_secs)
+        ELSE now()
+    END;
+
+    -- E60 / Z102: do not silently grant GRACE_FULL write access if the subscription
+    -- entitlement is already disabled/suspended before handover.
+    SELECT e.plane_a_state
+    INTO v_entitlement_state
+    FROM aifina_cp.cp_account_entitlement e
+    WHERE e.tenant_account_id = v_grant.tenant_account_id;
+
+    IF v_entitlement_state IN (
+        'READ_ONLY_EXPIRED',
+        'READ_ONLY_OVER_QUOTA',
+        'ENVELOPE_CONFLICT_QUARANTINE',
+        'TAMPER_FAIL_CLOSED'
+    ) THEN
+        v_grace_basis_status := 'SUSPENDED_NO_BASIS';
+        v_grace_until := NULL;
+    ELSE
+        v_grace_basis_status := 'GRANTED';
+        v_grace_until := v_decision_at + INTERVAL '14 days';
+    END IF;
 
     UPDATE aifina_cp.cp_partner_client_grant
     SET status               = 'TERMINATED_BY_CLIENT_HANDOVER',
         engagement_epoch     = v_new_ep,
-        terminated_at        = now(),
-        handover_grace_until = now() + INTERVAL '14 days'
+        terminated_at        = v_decision_at,
+        handover_grace_until = v_grace_until
     WHERE id = v_grant.id;
 
     UPDATE aifina_cp.cp_partner_pool_assignment
@@ -439,11 +486,13 @@ BEGIN
     INSERT INTO aifina_cp.cp_partner_handover (
         handover_id, org_id, tenant_account_id, partner_firm_id, revoked_grant_id,
         old_engagement_epoch, new_engagement_epoch, initiated_by_actor_id,
-        mchd_revoke_task_id, mchd_task_status, idempotency_key, intent, status
+        mchd_revoke_task_id, mchd_task_status, idempotency_key, intent,
+        basis_started_at, grace_until_at, grace_basis_status, status
     ) VALUES (
         p_handover_id, p_org_id, v_grant.tenant_account_id, v_grant.partner_firm_id, v_grant.id,
         v_grant.engagement_epoch, v_new_ep, p_actor_id,
-        p_mchd_task_id, 'MCHD_REVOKE_PENDING', p_idempotency_key, v_intent, 'INITIATED'
+        p_mchd_task_id, 'MCHD_REVOKE_PENDING', p_idempotency_key, v_intent,
+        v_decision_at, v_grace_until, v_grace_basis_status, 'INITIATED'
     );
 
     INSERT INTO aifina_cp.cp_partner_handover_outbox (
@@ -472,6 +521,6 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) OWNER TO aifina_cp_owner;
-REVOKE ALL ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) TO aifina_cp_runtime;
+ALTER FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT) OWNER TO aifina_cp_owner;
+REVOKE ALL ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION aifina_cp.cp_initiate_client_handover(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, BIGINT) TO aifina_cp_runtime;
