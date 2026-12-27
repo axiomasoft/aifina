@@ -127,6 +127,22 @@ import {
   type GlobalPaletteStatus,
 } from './globalPaletteSearch';
 import {
+  ORG_ROLES_FINANCIAL_REFUSED_MESSAGE,
+  ORG_ROLES_FORBIDDEN_MESSAGE,
+  ORG_ROLES_INVITE_SEPARATE_MESSAGE,
+  ORG_ROLES_MISSING_ASSIGNMENT_MESSAGE,
+  ORG_ROLES_SCOPE_MISMATCH_MESSAGE,
+  OrgAdminRolesPanel,
+  mergeOrgRoleAssignments,
+  mergeOrgRoleRevocations,
+  readOrgRolesRoute,
+  writeOrgRolesRoute,
+  type OrgRoleAssignmentItem,
+  type OrgRoleDefinition,
+  type OrgRoleRevocationEntry,
+  type OrgRolesStatus,
+} from './orgAdminRoles';
+import {
   ORG_PLUGINS_DISABLED_MESSAGE,
   ORG_PLUGINS_FORBIDDEN_MESSAGE,
   OrgAdminPluginsPanel,
@@ -891,6 +907,181 @@ const paletteScope=shallowRef<GlobalPaletteScope|null>(null);
 let paletteRequestSeq=0;
 let paletteContextEpoch=0;
 let paletteAbort:AbortController|null=null;
+const adminRolesStatus=ref<OrgRolesStatus>('idle');
+const adminRolesDefs=shallowRef<OrgRoleDefinition[]>([]);
+const adminRolesAssignments=shallowRef<OrgRoleAssignmentItem[]>([]);
+const adminRolesRevocations=shallowRef<OrgRoleRevocationEntry[]>([]);
+const adminRoleSelected=shallowRef<OrgRoleAssignmentItem|null>(null);
+const adminRolesCanRead=ref(false);
+const adminRolesCanGrant=ref(false);
+const adminRolesComplete=ref(false);
+const adminRolesNextCursor=ref<string|null>(null);
+const adminRolesError=ref('');
+const adminRolesSupportRef=ref('');
+const adminRolesNotice=ref('');
+const adminRolesFocusAssignmentId=ref('');
+let adminRolesRequestSeq=0;
+let adminRolesAbort:AbortController|null=null;
+function resetAdminRolesState(clearUrl=false){
+  adminRolesAbort?.abort();
+  adminRolesAbort=null;
+  adminRolesRequestSeq++;
+  adminRolesStatus.value='idle';
+  adminRolesDefs.value=[];
+  adminRolesAssignments.value=[];
+  adminRolesRevocations.value=[];
+  adminRoleSelected.value=null;
+  adminRolesCanRead.value=false;
+  adminRolesCanGrant.value=false;
+  adminRolesComplete.value=false;
+  adminRolesNextCursor.value=null;
+  adminRolesError.value='';
+  adminRolesSupportRef.value='';
+  adminRolesNotice.value='';
+  adminRolesFocusAssignmentId.value='';
+  if(clearUrl)writeOrgRolesRoute({assignmentId:''},'replace');
+}
+async function loadOrgRoles(opts:{cursor?:string;resetSelected?:boolean;requestedAssignmentId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!props.api.listOrgRoles){
+    adminRolesStatus.value='unconfigured';
+    adminRolesDefs.value=[];
+    adminRolesAssignments.value=[];
+    adminRolesRevocations.value=[];
+    adminRoleSelected.value=null;
+    adminRolesCanRead.value=false;
+    adminRolesCanGrant.value=false;
+    adminRolesComplete.value=false;
+    adminRolesNextCursor.value=null;
+    adminRolesError.value='';
+    adminRolesSupportRef.value='';
+    return;
+  }
+  adminRolesAbort?.abort();
+  const controller=new AbortController();
+  adminRolesAbort=controller;
+  const reqSeq=++adminRolesRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  adminRolesStatus.value=isAppend?'loading_more':'loading';
+  adminRolesError.value='';
+  adminRolesSupportRef.value='';
+  if(!isAppend){
+    adminRolesNotice.value='';
+    if(opts.resetSelected!==false)adminRoleSelected.value=null;
+  }
+  try{
+    const resp=await props.api.listOrgRoles(
+      {orgId:org,...(opts.cursor?{cursor:opts.cursor}:{}),limit:20},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==adminRolesRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if((resp.financialData as boolean)===true){
+      resetAdminRolesState(true);
+      adminRolesStatus.value='forbidden';
+      adminRolesError.value=ORG_ROLES_FINANCIAL_REFUSED_MESSAGE;
+      return;
+    }
+    if(resp.scopeKind!=='org'||(org&&resp.orgId&&resp.orgId!==org)||resp.assignments.some(a=>a.scopeKind!=='org'||(org&&a.orgId!==org))){
+      resetAdminRolesState(true);
+      adminRolesStatus.value='forbidden';
+      adminRolesError.value=ORG_ROLES_SCOPE_MISMATCH_MESSAGE;
+      rejectOrgMismatch();
+      return;
+    }
+    if(perms&&resp.permissionsVersion&&resp.permissionsVersion!==perms){
+      resetAdminRolesState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(resp.serverTimeSecs!==undefined){
+      updateServerClock(resp);
+    }
+    adminRolesCanRead.value=true;
+    adminRolesCanGrant.value=resp.canGrantRole;
+    adminRolesDefs.value=[...resp.roles];
+    const merged=isAppend?mergeOrgRoleAssignments(adminRolesAssignments.value,resp.assignments):[...resp.assignments];
+    adminRolesAssignments.value=merged;
+    adminRolesRevocations.value=isAppend?mergeOrgRoleRevocations(adminRolesRevocations.value,resp.revocations):[...resp.revocations];
+    adminRolesComplete.value=resp.complete;
+    adminRolesNextCursor.value=resp.nextCursor??null;
+    adminRolesStatus.value=merged.length===0&&resp.complete?'empty':'ok';
+    const wanted=opts.requestedAssignmentId??'';
+    if(wanted){
+      const match=merged.find(i=>i.id===wanted);
+      if(match){
+        adminRoleSelected.value=match;
+      } else {
+        // Never auto-substitute another assignment when requested assignment is gone.
+        adminRoleSelected.value=null;
+        adminRolesNotice.value=ORG_ROLES_MISSING_ASSIGNMENT_MESSAGE;
+      }
+    } else if(adminRoleSelected.value){
+      const cur=adminRoleSelected.value;
+      const refreshed=merged.find(i=>i.id===cur.id);
+      adminRoleSelected.value=refreshed??null;
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==adminRolesRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      adminRolesDefs.value=[];
+      adminRolesAssignments.value=[];
+      adminRolesRevocations.value=[];
+      adminRoleSelected.value=null;
+      adminRolesCanRead.value=false;
+      adminRolesCanGrant.value=false;
+      adminRolesComplete.value=false;
+      adminRolesNextCursor.value=null;
+      adminRolesNotice.value='';
+      adminRolesStatus.value='forbidden';
+      adminRolesError.value=ORG_ROLES_FORBIDDEN_MESSAGE;
+      if(e instanceof PersonaProblem)adminRolesSupportRef.value=safeRef(e.requestId);
+      return;
+    }
+    adminRolesStatus.value='error';
+    adminRolesError.value=e instanceof PersonaProblem?e.message:'Не удалось загрузить назначения компании.';
+    adminRolesSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAppend){
+      adminRolesFocusAssignmentId.value=adminRoleSelected.value?.id??adminRolesAssignments.value[0]?.id??'';
+    }
+  }finally{
+    if(adminRolesAbort===controller)adminRolesAbort=null;
+  }
+}
+function reviewOrgRoleAssignment(assignmentId?:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!adminRolesCanRead.value||adminRolesStatus.value==='unconfigured')return;
+  if(assignmentId){
+    const match=adminRolesAssignments.value.find(i=>i.id===assignmentId)??null;
+    if(match){
+      adminRoleSelected.value=match;
+      adminRolesNotice.value='';
+      adminRolesFocusAssignmentId.value=match.id;
+      writeOrgRolesRoute({section:'roles',assignmentId:match.id},'push');
+    } else {
+      adminRoleSelected.value=null;
+      adminRolesNotice.value=ORG_ROLES_MISSING_ASSIGNMENT_MESSAGE;
+    }
+    return;
+  }
+  void loadOrgRoles({resetSelected:false});
+}
+function closeOrgRoleDetail(){
+  adminRoleSelected.value=null;
+  adminRolesNotice.value='';
+  writeOrgRolesRoute({assignmentId:''},'replace');
+}
+function onOrgRolesInviteStep(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='org_admin')return;
+  if(!adminRolesCanGrant.value){
+    adminRolesNotice.value=ORG_ROLES_FORBIDDEN_MESSAGE;
+    return;
+  }
+  adminRolesNotice.value=ORG_ROLES_INVITE_SEPARATE_MESSAGE;
+}
 const adminPluginsStatus=ref<OrgPluginsStatus>('idle');
 const adminPluginsItems=shallowRef<OrgPluginItem[]>([]);
 const adminPluginSelected=shallowRef<OrgPluginItem|null>(null);
@@ -4000,6 +4191,7 @@ function lockProtectedView(
     savedTargetsCtrl.clearResolved(false);
     bumpSavedTargets();
     resetGlobalPalette(true);
+    resetAdminRolesState(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
     resetInstancePluginsState(true);
@@ -7625,17 +7817,25 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
     if(scrollAndFocus(dayEl))return;
     if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
+    const rolesRoute=readOrgRolesRoute();
     const studioRoute=readOrgStudioRoute();
     const allowed=active.value.navSections??[];
     if(adminRoute.section && allowed.includes(adminRoute.section)){
       section.value=adminRoute.section;
-      if(adminRoute.section==='plugins'){
+      if(adminRoute.section==='roles'){
+        resetAdminPluginsState(false);
+        resetAdminStudioState(false);
+        void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      } else if(adminRoute.section==='plugins'){
+        resetAdminRolesState(false);
         resetAdminStudioState(false);
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
       } else if(adminRoute.section==='studio'){
+        resetAdminRolesState(false);
         resetAdminPluginsState(false);
         void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
       } else {
+        resetAdminRolesState(false);
         resetAdminPluginsState(false);
         resetAdminStudioState(false);
       }
@@ -7644,6 +7844,8 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       section.value=fallback;
       resetAdminPluginsState(false);
       resetAdminStudioState(false);
+      if(fallback==='roles')void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      else resetAdminRolesState(false);
     }
   }
   if(active.value?.role==='instance_admin'){
@@ -9007,6 +9209,7 @@ function reset(clearOrgState=false) {
     savedTargetsCtrl.clearResolved(true);
     bumpSavedTargets();
     resetGlobalPalette(true);
+    resetAdminRolesState(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
     resetInstancePluginsState(true);
@@ -9307,13 +9510,16 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
     }
     if(d.role==='org_admin'){
       const adminRoute=readOrgAdminRoute();
+      const rolesRoute=readOrgRolesRoute();
       const studioRoute=readOrgStudioRoute();
       const allowed=d.navSections??[];
       const targetSection=adminRoute.section && allowed.includes(adminRoute.section)
         ? adminRoute.section
         : (allowed.includes('roles')?'roles':(allowed[0]??''));
       section.value=targetSection;
-      if(targetSection==='plugins'){
+      if(targetSection==='roles'){
+        void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      } else if(targetSection==='plugins'){
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
       } else if(targetSection==='studio'){
         void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
@@ -10594,17 +10800,25 @@ function onPopState(event?:PopStateEvent){
   }
   if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
+    const rolesRoute=readOrgRolesRoute();
     const studioRoute=readOrgStudioRoute();
     const allowed=active.value.navSections??[];
     if(adminRoute.section && allowed.includes(adminRoute.section)){
       section.value=adminRoute.section;
-      if(adminRoute.section==='plugins'){
+      if(adminRoute.section==='roles'){
+        resetAdminPluginsState(false);
+        resetAdminStudioState(false);
+        void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      } else if(adminRoute.section==='plugins'){
+        resetAdminRolesState(false);
         resetAdminStudioState(false);
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
       } else if(adminRoute.section==='studio'){
+        resetAdminRolesState(false);
         resetAdminPluginsState(false);
         void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
       } else {
+        resetAdminRolesState(false);
         resetAdminPluginsState(false);
         resetAdminStudioState(false);
       }
@@ -10613,6 +10827,8 @@ function onPopState(event?:PopStateEvent){
       section.value=fallback;
       resetAdminPluginsState(false);
       resetAdminStudioState(false);
+      if(fallback==='roles')void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      else resetAdminRolesState(false);
     }
   }
   if(active.value?.role==='instance_admin'){
@@ -11053,17 +11269,25 @@ function navigate(name:string) {
   }
   if(active.value?.role==='org_admin'){
     const adminRoute=readOrgAdminRoute();
+    const rolesRoute=readOrgRolesRoute();
     const studioRoute=readOrgStudioRoute();
     const allowed=active.value.navSections??[];
     if(adminRoute.section && allowed.includes(adminRoute.section)){
       section.value=adminRoute.section;
-      if(adminRoute.section==='plugins'){
+      if(adminRoute.section==='roles'){
+        resetAdminPluginsState(false);
+        resetAdminStudioState(false);
+        void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      } else if(adminRoute.section==='plugins'){
+        resetAdminRolesState(false);
         resetAdminStudioState(false);
         void loadOrgPlugins({requestedPluginId:adminRoute.pluginId});
       } else if(adminRoute.section==='studio'){
+        resetAdminRolesState(false);
         resetAdminPluginsState(false);
         void loadOrgSandboxes({requestedSandboxId:studioRoute.sandboxId});
       } else {
+        resetAdminRolesState(false);
         resetAdminPluginsState(false);
         resetAdminStudioState(false);
       }
@@ -11072,6 +11296,8 @@ function navigate(name:string) {
       section.value=fallback;
       resetAdminPluginsState(false);
       resetAdminStudioState(false);
+      if(fallback==='roles')void loadOrgRoles({requestedAssignmentId:rolesRoute.assignmentId});
+      else resetAdminRolesState(false);
     }
   }
   if(active.value?.role==='owner'){
@@ -11126,16 +11352,25 @@ function navigate(name:string) {
   };
   if(active.value?.role==='org_admin'){
     writeOrgAdminRoute({section:name,pluginId:''},'push');
+    if(name==='roles'){
+      resetAdminPluginsState(false);
+      resetAdminStudioState(true);
+      void loadOrgRoles({resetSelected:true});
+      return;
+    }
     if(name==='plugins'){
+      resetAdminRolesState(true);
       resetAdminStudioState(true);
       void loadOrgPlugins({resetSelected:true});
       return;
     }
     if(name==='studio'){
+      resetAdminRolesState(true);
       resetAdminPluginsState(false);
       void loadOrgSandboxes({resetOpened:true});
       return;
     }
+    resetAdminRolesState(true);
     resetAdminPluginsState(false);
     resetAdminStudioState(true);
   }
@@ -12193,6 +12428,30 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             @return-to-calc="onReturnFromRuleUpdates"
           />
         </div>
+        <OrgAdminRolesPanel
+          v-else-if="page && active?.role==='org_admin' && section==='roles'"
+          :status="adminRolesStatus"
+          :org-id="activeOrg"
+          :roles="adminRolesDefs"
+          :assignments="adminRolesAssignments"
+          :revocations="adminRolesRevocations"
+          :selected="adminRoleSelected"
+          :can-read="adminRolesCanRead"
+          :can-grant-role="adminRolesCanGrant"
+          :complete="adminRolesComplete"
+          :next-cursor="adminRolesNextCursor"
+          :now-secs="effectiveNowSecs()"
+          :error="adminRolesError"
+          :support-ref="adminRolesSupportRef"
+          :notice="adminRolesNotice"
+          :focus-assignment-id="adminRolesFocusAssignmentId"
+          :on-review="id=>reviewOrgRoleAssignment(id)"
+          :on-invite-step="onOrgRolesInviteStep"
+          :on-load-more="()=>adminRolesNextCursor && void loadOrgRoles({cursor:adminRolesNextCursor,resetSelected:false})"
+          :on-reload="()=>void loadOrgRoles({resetSelected:false})"
+          :on-close-detail="closeOrgRoleDetail"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
         <div v-else-if="page && active?.role==='org_admin' && section==='plugins'">
           <nav class="workspace-nav" aria-label="Расширения и обновления правил" data-af-org-admin-rules-nav>
             <button

@@ -50,6 +50,11 @@ import {
   type GlobalPaletteRequest,
 } from './globalPaletteSearch';
 import {
+  parseOrgRolesResponse,
+  type OrgRolesListRequest,
+  type OrgRolesListResponse,
+} from './orgAdminRoles';
+import {
   parseOrgPluginRecord,
   type OrgPluginItem,
   type OrgPluginListRequest,
@@ -306,6 +311,7 @@ export interface PersonaTransport {
   loadTaxDeadlineBasis?(query:TaxDeadlineBasisQuery,signal?:AbortSignal):Promise<TaxDeadlineBasisPage>;
   matchSuppliers?(input:SupplierMatchInput,signal?:AbortSignal):Promise<SupplierMatchResult>;
   createSupplier?(input:SupplierCreateInput,signal?:AbortSignal):Promise<SupplierCreateResult>;
+  listOrgRoles?(req:OrgRolesListRequest,signal?:AbortSignal):Promise<OrgRolesListResponse>;
   listOrgPlugins?(req:OrgPluginListRequest,signal?:AbortSignal):Promise<OrgPluginListResponse>;
   reviewOrgPlugin?(req:{orgId:string;moduleId:string;version?:string},signal?:AbortSignal):Promise<OrgPluginReviewResult>;
   listOrgSandboxes?(req:OrgStudioListRequest,signal?:AbortSignal):Promise<OrgStudioListResponse>;
@@ -1056,6 +1062,26 @@ export const personaTransport:PersonaTransport={
       ));
     }
     return parsed;
+  },
+  listOrgRoles:async (req,signal)=>{
+    const params=new URLSearchParams({scope:'org'});
+    if(req.cursor)params.set('cursor',req.cursor);
+    if(req.limit!==undefined)params.set('limit',String(req.limit));
+    const {data,response}=await requestWithResponse<unknown>('roles?'+params.toString(),undefined,undefined,signal);
+    const parsed=parseOrgRolesResponse(data,req.orgId);
+    if(!parsed.ok){
+      if(parsed.reason==='invalid'){
+        throw HttpProblem.unexpectedContentType(response.status,readRequestId(response));
+      }
+      const detail=parsed.reason==='financial'
+        ?'Финансовые данные недоступны в разделе администратора организации'
+        :'Назначения относятся к другой компании или области установки';
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed.data;
   },
   listOrgPlugins:async (req,signal)=>{
     const params=new URLSearchParams({scope:'org'});
