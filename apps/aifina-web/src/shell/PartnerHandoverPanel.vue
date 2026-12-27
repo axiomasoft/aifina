@@ -128,7 +128,7 @@ async function fetchStatus(overrideQuery?: {idempotencyKey?: string; handoverId?
   busy.value = true;
   problem.value = null;
   const attempt = overrideQuery ?? (
-    savedAttempt.value
+    savedAttempt.value && savedAttempt.value.phase !== 'rejected'
       ? {
           idempotencyKey: savedAttempt.value.idempotencyKey || undefined,
           handoverId: savedAttempt.value.handoverId || undefined,
@@ -149,7 +149,14 @@ async function fetchStatus(overrideQuery?: {idempotencyKey?: string; handoverId?
       return;
     }
     statusData.value = res;
-    if (res.handover && savedAttempt.value && res.handover.idempotencyKey === savedAttempt.value.idempotencyKey) {
+    if (savedAttempt.value?.phase === 'rejected') {
+      savedAttempt.value = null;
+      writeSavedHandoverAttempt(props.orgId, null);
+    } else if (
+      res.handover
+      && savedAttempt.value
+      && res.handover.idempotencyKey === savedAttempt.value.idempotencyKey
+    ) {
       const next: SavedHandoverAttempt = {
         ...savedAttempt.value,
         handoverId: res.handover.handoverId,
@@ -253,15 +260,26 @@ async function submitHandover() {
     if (err instanceof PartnerHandoverHttpError) {
       problem.value = err.problem;
       const definitivelyNotDispatched =
-        err.problem.phase === 'before_dispatch'
-        || err.problem.status === 403
-        || err.problem.status === 409;
-      const next: SavedHandoverAttempt = {
-        ...attempt,
-        phase: definitivelyNotDispatched ? 'rejected' : 'unknown_outcome',
-      };
-      savedAttempt.value = next;
-      writeSavedHandoverAttempt(props.orgId, next);
+        err.problem.phase !== 'after_dispatch'
+        && err.problem.commandDispatched !== true
+        && (
+          err.problem.phase === 'before_dispatch'
+          || err.problem.status === 403
+          || err.problem.status === 409
+        );
+      if (definitivelyNotDispatched) {
+        // Clear rejected pre-dispatch attempt so refreshBtnEl / reopening fetches live state
+        // instead of deadlocking on GET /handover/status?idempotencyKey=<rejected> (404).
+        savedAttempt.value = null;
+        writeSavedHandoverAttempt(props.orgId, null);
+      } else {
+        const next: SavedHandoverAttempt = {
+          ...attempt,
+          phase: 'unknown_outcome',
+        };
+        savedAttempt.value = next;
+        writeSavedHandoverAttempt(props.orgId, next);
+      }
       if (definitivelyNotDispatched && err.problem.code === 'aifina.partner.handover_binding_stale') {
         void nextTick(() => refreshBtnEl.value?.focus());
       }

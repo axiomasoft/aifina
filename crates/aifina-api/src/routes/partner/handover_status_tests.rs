@@ -297,7 +297,7 @@ async fn z98_z100_status_links_receipt_separates_history_and_keeps_external_pend
             idempotency_key: "h4:cmd".to_owned(),
             command_type: "partner.client.handover".to_owned(),
             status: "COMPLETED".to_owned(),
-            status_code: 200,
+            status_code: Some(200),
         }),
         receipt_error: None,
         calls: Arc::clone(&calls),
@@ -345,6 +345,7 @@ async fn z98_z100_status_links_receipt_separates_history_and_keeps_external_pend
     );
     assert_eq!(val["externalPending"], true);
     assert_eq!(val["commandReceipt"]["idempotencyKey"], "h4:cmd");
+    assert_eq!(val["commandReceipt"]["statusCode"], 200);
     assert_eq!(val["mchdRevocation"]["status"], "MCHD_REVOKE_PENDING");
     assert_eq!(val["mchdRevocation"]["externalConfirmed"], false);
     assert_eq!(val["serviceNotice"], "support_unavailable_no_sla");
@@ -363,6 +364,39 @@ async fn z98_z100_status_links_receipt_separates_history_and_keeps_external_pend
     assert_eq!(kek_step["dbStatus"], "COMPLETED");
     assert_eq!(kek_step["effectiveStatus"], "AWAITING_EXECUTOR_RECEIPT");
     assert_eq!(kek_step["receiptConfirmed"], false);
+
+    // 1b. In-progress receipt with NULL status_code omits `statusCode` on wire cleanly.
+    let in_progress_reader = StubStatusReader {
+        rows: reader.rows.clone(),
+        receipt: Some(HandoverCommandReceiptSummary {
+            receipt_id: "rcp_01J00000000000000000000002".to_owned(),
+            idempotency_key: "h4:cmd".to_owned(),
+            command_type: "partner.client.handover".to_owned(),
+            status: "IN_PROGRESS".to_owned(),
+            status_code: None,
+        }),
+        receipt_error: None,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let (st_ip, val_ip) = decode_response(
+        handle_handover_status_inner(
+            &make_pctx(ActorKind::Human, TEST_ORG_O, "OWNER", None),
+            TEST_ORG_O,
+            &HandoverStatusQuery {
+                idempotency_key: Some("h4".to_owned()),
+                handover_id: None,
+            },
+            Some(&cp_with_h),
+            Some(&in_progress_reader),
+            &deps_missing_issuer,
+            1_796_686_400,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(st_ip, StatusCode::OK);
+    assert_eq!(val_ip["commandReceipt"]["status"], "IN_PROGRESS");
+    assert!(val_ip["commandReceipt"].get("statusCode").is_none());
 
     // 2. Fallback lookup without key/id marks old C record historical-only (Z98).
     let (st_hist, val_hist) = decode_response(

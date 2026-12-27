@@ -22,8 +22,9 @@ use aifina_partners::PartnerError;
 use aifina_partners::client_handover::{HandoverRequest, PartnerHandoverRepository as _};
 use aifina_store_pg::control_plane::apply_control_plane_migrations;
 use aifina_store_pg::{
-    DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, HandoverIntentBinding, PgPartnerHandoverRepository,
-    PlacementRouter, TenantPrologueCtx, begin_read_tx, with_handover_binding,
+    DATA_PLANE_IDEMPOTENCY_DDL_SQL, DATA_PLANE_P27_PARTNER_TX2_DDL_SQL, HandoverIntentBinding,
+    PgPartnerHandoverRepository, PlacementRouter, TenantPrologueCtx, begin_read_tx,
+    with_handover_binding,
 };
 use aifina_testkit::TestPg19;
 use sqlx::postgres::PgPoolOptions;
@@ -84,6 +85,10 @@ async fn bootstrap_schema_and_fixtures(admin_pool: &PgPool) -> Result<(), String
     apply_control_plane_migrations(admin_pool)
         .await
         .map_err(|e| format!("cp migrations failed: {e}"))?;
+    sqlx::raw_sql(DATA_PLANE_IDEMPOTENCY_DDL_SQL)
+        .execute(admin_pool)
+        .await
+        .map_err(|e| format!("data plane idempotency ddl failed: {e}"))?;
     sqlx::raw_sql(DATA_PLANE_P27_PARTNER_TX2_DDL_SQL)
         .execute(admin_pool)
         .await
@@ -916,6 +921,64 @@ async fn handover_survives_pg19_restart_and_preserves_idempotency() -> Result<()
         .await
         .map_err(|e| e.to_string())?;
     assert!(cross_org.is_none());
+
+    // I43a live PG19 check for `read_handover_command_receipt` against `0002_data_plane_cmd_receipt_and_outbox.sql`:
+    // nullable BIGINT `status_code` for IN_PROGRESS (NULL), COMPLETED (200), and FORCE RLS org isolation.
+    let sha_a = "a".repeat(64);
+    let sha_b = "b".repeat(64);
+    sqlx::query(
+        "INSERT INTO public.cmd_receipt
+             (id, org_id, command_type, idempotency_key, payload_sha256, status, status_code)
+         VALUES
+             ('rcp_01J00000000000000000000001', $1, 'partner.client.handover', 'h4:cmd', $3, 'COMPLETED', 200),
+             ('rcp_01J00000000000000000000002', $1, 'partner.client.handover', 'h4_pending:cmd', $3, 'IN_PROGRESS', NULL),
+             ('rcp_01J00000000000000000000003', $2, 'partner.client.handover', 'b1:cmd', $4, 'COMPLETED', 200)",
+    )
+    .bind(ORG_O)
+    .bind(ORG_B)
+    .bind(&sha_a)
+    .bind(&sha_b)
+    .execute(&admin_after)
+    .await
+    .map_err(|e| format!("seed cmd_receipt failed: {e}"))?;
+
+    let completed_rcp = repo_after
+        .read_handover_command_receipt(ORG_O, ACC_O, OWNER_O, "h4")
+        .await
+        .map_err(|e| format!("read COMPLETED cmd_receipt failed: {e}"))?
+        .ok_or_else(|| "expected COMPLETED cmd_receipt for org O".to_owned())?;
+    assert_eq!(completed_rcp.receipt_id, "rcp_01J00000000000000000000001");
+    assert_eq!(completed_rcp.idempotency_key, "h4:cmd");
+    assert_eq!(completed_rcp.command_type, "partner.client.handover");
+    assert_eq!(completed_rcp.status, "COMPLETED");
+    assert_eq!(completed_rcp.status_code, Some(200));
+
+    let in_progress_rcp = repo_after
+        .read_handover_command_receipt(ORG_O, ACC_O, OWNER_O, "h4_pending")
+        .await
+        .map_err(|e| format!("read IN_PROGRESS cmd_receipt failed: {e}"))?
+        .ok_or_else(|| "expected IN_PROGRESS cmd_receipt for org O".to_owned())?;
+    assert_eq!(in_progress_rcp.receipt_id, "rcp_01J00000000000000000000002");
+    assert_eq!(in_progress_rcp.idempotency_key, "h4_pending:cmd");
+    assert_eq!(in_progress_rcp.status, "IN_PROGRESS");
+    assert_eq!(in_progress_rcp.status_code, None);
+
+    let cross_org_rcp = repo_after
+        .read_handover_command_receipt(ORG_B, ACC_B, OWNER_B, "h4")
+        .await
+        .map_err(|e| format!("cross-org read cmd_receipt failed: {e}"))?;
+    assert!(
+        cross_org_rcp.is_none(),
+        "FORCE RLS must hide org O cmd_receipt from org B"
+    );
+    let foreign_key_from_o = repo_after
+        .read_handover_command_receipt(ORG_O, ACC_O, OWNER_O, "b1")
+        .await
+        .map_err(|e| format!("org O read foreign cmd_receipt failed: {e}"))?;
+    assert!(
+        foreign_key_from_o.is_none(),
+        "FORCE RLS must hide org B cmd_receipt from org O"
+    );
 
     // New key after restart without active grant -> rejected 409 (no historical leak).
     let new_key_err = repo_after

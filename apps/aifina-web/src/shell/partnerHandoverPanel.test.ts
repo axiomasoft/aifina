@@ -88,8 +88,21 @@ describe('I43b PartnerHandoverPanel (Z96/Z97/Z98/Z100)', () => {
         phase: 'before_dispatch',
       }),
     );
+    const getStatus = vi.fn()
+      .mockResolvedValueOnce(makeStatus())
+      .mockResolvedValueOnce(makeStatus())
+      .mockResolvedValueOnce(makeStatus({
+        activeEngagement: {
+          partnerFirmId: FIRM_H,
+          grantId: 'grt_h',
+          engagementEpoch: 5,
+          partnerTitle: 'Фирма Н',
+          scopeSummary: 'Бухгалтерия (полный доступ)',
+          payerLabel: 'Фирма Н (отдельно от владельца данных)',
+        },
+      }));
     const transport: PartnerHandoverTransport = {
-      getStatus: vi.fn().mockResolvedValue(makeStatus()),
+      getStatus,
       executeHandover,
     };
 
@@ -116,13 +129,22 @@ describe('I43b PartnerHandoverPanel (Z96/Z97/Z98/Z100)', () => {
     await flush();
     expect(submitBtn.disabled).toBe(false);
 
-    // Click triggers POST; server 409 stale resets checkbox and shows review-again message.
+    // Click triggers POST; server 409 stale resets checkbox, clears savedAttempt, and allows fresh GET via refreshBtnEl.
     submitBtn.click();
     await flush();
     expect(executeHandover).toHaveBeenCalledTimes(1);
     expect(owner.el.querySelector('[data-af-partner-handover-stale]')).not.toBeNull();
     expect(check.checked).toBe(false);
-    expect(readSavedHandoverAttempt(ORG_O)?.phase).toBe('rejected');
+    expect(readSavedHandoverAttempt(ORG_O)).toBeNull();
+
+    // Clicking refreshBtnEl must NOT send the rejected idempotencyKey (no 404 deadlock against I43a).
+    const refreshBtn = owner.el.querySelector<HTMLButtonElement>('[data-af-partner-handover-refresh]');
+    if (!refreshBtn) throw new Error('missing refresh button');
+    refreshBtn.click();
+    await flush();
+    expect(getStatus).toHaveBeenLastCalledWith(ORG_O, {}, expect.any(AbortSignal));
+    expect(owner.el.querySelector('[data-af-partner-handover-error]')).toBeNull();
+    expect(owner.el.querySelector('[data-af-partner-handover-active]')?.textContent).toContain('Фирма Н');
   });
 
   it('Z97: hides unsupported command on unavailable step and reports no-SLA support clearly', async () => {
@@ -172,6 +194,70 @@ describe('I43b PartnerHandoverPanel (Z96/Z97/Z98/Z100)', () => {
     await flush();
     expect(el.querySelector('[data-af-partner-handover-error]')).toBeNull();
     expect(el.querySelector('[data-af-partner-handover-submit]')).not.toBeNull();
+  });
+
+  it('Z97: clears savedAttempt on 503 before_dispatch so refresh fetches without rejected key', async () => {
+    const getStatus = vi.fn()
+      .mockResolvedValueOnce(makeStatus())
+      .mockResolvedValueOnce(makeStatus({
+        supportChannel: 'https://support.example.invalid',
+        serviceNotice: 'support_channel_available',
+      }));
+    const executeHandover = vi.fn().mockRejectedValueOnce(
+      new PartnerHandoverHttpError({
+        status: 503,
+        code: 'aifina.partner.service_unavailable',
+        detail: 'handover paused before dispatch',
+        phase: 'before_dispatch',
+        commandDispatched: false,
+        unavailableStep: 'handover_paused',
+        serviceNotice: 'support_unavailable_no_sla',
+      }),
+    );
+    const transport: PartnerHandoverTransport = {getStatus, executeHandover};
+
+    const {el} = mountPanel({orgId: ORG_O, role: 'owner', transport});
+    el.querySelector<HTMLButtonElement>('[data-af-partner-handover-open]')?.click();
+    await flush();
+
+    const check = el.querySelector<HTMLInputElement>('[data-af-partner-handover-confirm-check]');
+    const submitBtn = el.querySelector<HTMLButtonElement>('[data-af-partner-handover-submit]');
+    if (!check || !submitBtn) throw new Error('missing confirm controls');
+    check.checked = true;
+    check.dispatchEvent(new Event('change'));
+    await flush();
+    submitBtn.click();
+    await flush();
+
+    expect(executeHandover).toHaveBeenCalledTimes(1);
+    expect(readSavedHandoverAttempt(ORG_O)).toBeNull();
+    expect(el.querySelector('[data-af-partner-handover-unknown]')).toBeNull();
+    expect(el.querySelector('[data-af-partner-handover-error-detail]')?.textContent).toContain('before dispatch');
+
+    el.querySelector<HTMLButtonElement>('[data-af-partner-handover-refresh]')?.click();
+    await flush();
+    expect(getStatus).toHaveBeenLastCalledWith(ORG_O, {}, expect.any(AbortSignal));
+    expect(el.querySelector('[data-af-partner-handover-error]')).toBeNull();
+    expect(el.querySelector('[data-af-partner-handover-active]')?.textContent).toContain('Фирма С');
+
+    // Legacy pre-existing rejected entry in sessionStorage must also be ignored and cleared.
+    window.sessionStorage.setItem(
+      `aifina.partner_handover.attempt.v1:${ORG_O}`,
+      JSON.stringify({
+        idempotencyKey: 'legacy-rejected-key-1234',
+        handoverId: '',
+        expectedPartnerFirmId: FIRM_C,
+        expectedGrantId: GRANT_C,
+        expectedEngagementEpoch: 4,
+        phase: 'rejected',
+      }),
+    );
+    getStatus.mockResolvedValueOnce(makeStatus());
+    const reopened = mountPanel({orgId: ORG_O, role: 'owner', transport});
+    reopened.el.querySelector<HTMLButtonElement>('[data-af-partner-handover-open]')?.click();
+    await flush();
+    expect(getStatus).toHaveBeenLastCalledWith(ORG_O, {}, expect.any(AbortSignal));
+    expect(readSavedHandoverAttempt(ORG_O)).toBeNull();
   });
 
   it('Z98/Z100: recovers lost response across unmount via GET status, marks legacy COMPLETED & historical-only', async () => {

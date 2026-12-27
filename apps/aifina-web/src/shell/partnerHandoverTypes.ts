@@ -19,7 +19,7 @@ export type HandoverCommandReceiptView = {
   readonly idempotencyKey: string;
   readonly commandType: string;
   readonly status: string;
-  readonly statusCode: number;
+  readonly statusCode?: number | undefined;
 };
 
 export type HandoverProgressView = {

@@ -85,8 +85,9 @@ pub struct HandoverCommandReceiptView {
     pub command_type: String,
     /// Persisted receipt status.
     pub status: String,
-    /// HTTP status code recorded in the receipt.
-    pub status_code: i32,
+    /// HTTP status code recorded in the receipt (`None` while command is still in flight/ambiguous).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<i64>,
 }
 
 /// Progress summary of a single persisted Control Plane handover record.

@@ -84,8 +84,8 @@ pub struct HandoverCommandReceiptSummary {
     pub command_type: String,
     /// Receipt status (`IN_PROGRESS`, `COMPLETED`, etc.).
     pub status: String,
-    /// HTTP status code recorded in receipt.
-    pub status_code: i32,
+    /// HTTP status code recorded in receipt (`None` while `IN_PROGRESS`/`COMMITTING`/`AMBIGUOUS`).
+    pub status_code: Option<i64>,
 }
 
 impl PgPartnerHandoverRepository {
@@ -276,12 +276,31 @@ impl PgPartnerHandoverRepository {
         .map_err(|e| PartnerError::Backend(format!("read cmd_receipt failed: {e}")))?;
         let _ = rtx.commit().await;
 
-        Ok(row.map(|r| HandoverCommandReceiptSummary {
-            receipt_id: r.get("id"),
-            idempotency_key: r.get("idempotency_key"),
-            command_type: r.get("command_type"),
-            status: r.get("status"),
-            status_code: r.get("status_code"),
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let receipt_id: String = r
+            .try_get("id")
+            .map_err(|e| PartnerError::Backend(format!("decode cmd_receipt.id failed: {e}")))?;
+        let idempotency_key: String = r.try_get("idempotency_key").map_err(|e| {
+            PartnerError::Backend(format!("decode cmd_receipt.idempotency_key failed: {e}"))
+        })?;
+        let command_type: String = r.try_get("command_type").map_err(|e| {
+            PartnerError::Backend(format!("decode cmd_receipt.command_type failed: {e}"))
+        })?;
+        let status: String = r
+            .try_get("status")
+            .map_err(|e| PartnerError::Backend(format!("decode cmd_receipt.status failed: {e}")))?;
+        let status_code: Option<i64> = r.try_get("status_code").map_err(|e| {
+            PartnerError::Backend(format!("decode cmd_receipt.status_code failed: {e}"))
+        })?;
+
+        Ok(Some(HandoverCommandReceiptSummary {
+            receipt_id,
+            idempotency_key,
+            command_type,
+            status,
+            status_code,
         }))
     }
 }
