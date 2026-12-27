@@ -91,7 +91,9 @@ pub async fn resolve(
     } else {
         key
     };
-    if !local && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
+    let local_allowed =
+        local && matches!(screen, "studio.owner_cockpit" | "studio.chief_workbench");
+    if !local_allowed && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
         return Err(denied());
     }
     if let Some(d) = destination(key).filter(|d| d.screen_key == key) {
@@ -120,15 +122,20 @@ pub async fn resolve(
         "studio.owner_cockpit"
             if permits("treasury.calendar.read") && permits("report.mgmt.read") =>
         {
-            let screen = read(
+            let has_tax_read = permits("tax.register.read");
+            let mut screen = read(
                 key,
                 json!({"asOfDay":day,"confirmation":permits("bank.draft.push_signed")}),
             )
             .await?;
+            if !has_tax_read {
+                strip_owner_tax_block(&mut screen);
+            }
             Ok(json!({
                 "screen": screen,
                 "orgId": ctx.org_id,
                 "permissionsVersion": format!("p{}", ctx.policy_epoch),
+                "taxRegisterAllowed": has_tax_read,
                 "navigation": {
                     "screenId": "aifina.owner.cockpit",
                     "routeKey": "cockpit",
@@ -269,6 +276,24 @@ impl PersonaPage {
             d.role == "owner",
             words,
         )
+    }
+}
+
+fn strip_owner_tax_block(screen: &mut Value) {
+    if let Some(bindings) = screen.get_mut("bindings").and_then(Value::as_object_mut) {
+        bindings.remove("tax_reserve");
+    }
+    if let Some(children) = screen
+        .pointer_mut("/document/schemaJson/root/children")
+        .and_then(Value::as_array_mut)
+    {
+        for section in children {
+            if let Some(cards) = section.get_mut("children").and_then(Value::as_array_mut) {
+                cards.retain(|card| {
+                    card.get("id").and_then(Value::as_str) != Some("tax_reserve_card")
+                });
+            }
+        }
     }
 }
 

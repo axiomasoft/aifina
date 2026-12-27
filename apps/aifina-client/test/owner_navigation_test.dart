@@ -610,6 +610,23 @@ void main() {
       expect(find.text(expected.whenEmpty), findsOneWidget);
     }
 
+    // L21A-03 / L22A-03: taxes and pnl empty cues are interactive buttons, not static text.
+    final beforeTaxesTap = emptyDataServer.requests.length;
+    await t.tap(find.byKey(const ValueKey('shell_nav_taxes')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('owner_empty_check_calendar')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('owner_empty_check_calendar')));
+    await t.pumpAndSettle();
+    expect(emptyDataServer.requests.length, greaterThan(beforeTaxesTap));
+
+    final beforePnlTap = emptyDataServer.requests.length;
+    await t.tap(find.byKey(const ValueKey('shell_nav_pnl')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('owner_empty_change_period')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('owner_empty_change_period')));
+    await t.pumpAndSettle();
+    expect(emptyDataServer.requests.length, greaterThan(beforePnlTap));
+
     // Send a correction command that fails with 503 (uncertain outcome).
     await t.tap(find.byKey(const ValueKey('shell_correction_toggle')));
     await t.pumpAndSettle();

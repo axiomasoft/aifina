@@ -87,6 +87,15 @@ pub(crate) async fn logistics_variance(
             .with_status(403),
         );
     }
+    if c.tenant_ctx.visible_direction_ids != "*" {
+        return jcs_problem_response(
+            &ProblemDetails::from_code(
+                "aifina.auth.permission_denied",
+                "Direction-scoped logistics variance breakdown is not available without server-side row filtering",
+            )
+            .with_status(403),
+        );
+    }
     let has_periods =
         c.parsed_body.get("basePeriod").is_some() && c.parsed_body.get("currentPeriod").is_some();
     if !has_periods {
@@ -2287,6 +2296,99 @@ mod tests {
             Err(FormHandleError::Problem(p)) => assert_eq!(p.status, 409),
             _ => return Err("expected 409 on replay".into()),
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logistics_variance_denies_direction_scoped_caller()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let org = OrgId::generate();
+        let actor = ActorId::generate();
+        let tenant = TenantId::generate();
+        let router = Arc::new(PlacementRouter::new_empty());
+        let state = Arc::new(ApiState::with_inner_cqrs(
+            ApiConfig::default(),
+            Arc::new(PgCommandBus::new(
+                router.clone(),
+                Arc::new(PerOrgTokenBucket::new()),
+            )),
+            Arc::new(PgSemanticQuery::new(router)),
+            Default::default(),
+        ));
+        state.authz.grant_role(
+            UserRoleAssignment {
+                id: "owner-logistics".into(),
+                org_id: org.clone(),
+                user_id: actor.to_string(),
+                role_id: PersonaId::Owner.builtin_role_key().into(),
+                valid_from_secs: 0,
+                valid_to_secs: None,
+                granted_by: "owner".into(),
+                grant_reason: "logistics variance check".into(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )?;
+        let body = json!({
+            "id": "log-1",
+            "orgId": org,
+            "basisRef": "basis-w50",
+            "currency": "RUB",
+            "basePeriod": {
+                "id": "w49", "label": "Week 49",
+                "startDay": "2026-12-07", "endDay": "2026-12-13",
+                "expense": {"minor": "2000000", "currency": "RUB"},
+                "revenue": {"minor": "20000000", "currency": "RUB"},
+                "rows": []
+            },
+            "currentPeriod": {
+                "id": "w50", "label": "Week 50",
+                "startDay": "2026-12-14", "endDay": "2026-12-20",
+                "expense": {"minor": "3000000", "currency": "RUB"},
+                "revenue": {"minor": "30000000", "currency": "RUB"},
+                "rows": []
+            }
+        });
+        let make_ctx =
+            |directions: &str| -> Result<PipelineRequestContext, Box<dyn std::error::Error>> {
+                let tctx = aifina_core::TenantCtx {
+                    org_id: org.clone(),
+                    tenant_id: tenant.clone(),
+                    actor_id: actor.clone(),
+                    actor_kind: ActorKind::Human,
+                    session_id: SessionId::generate(),
+                    active_role_id: PersonaId::Owner.as_str().into(),
+                    policy_epoch: 1,
+                    staff_epoch: 1,
+                    correlation_id: aifina_core::CommandReceiptId::generate(),
+                    visible_direction_ids: directions.into(),
+                    read_sensitive: false,
+                    operational_unit_id: None,
+                    scope_attrs: Default::default(),
+                };
+                Ok(PipelineRequestContext {
+                    rls_prologue:
+                        crate::middleware::pdp_and_rls_prologue::build_validated_8guc_prologue(
+                            &tctx, false, 1,
+                        )?,
+                    tenant_ctx: tctx,
+                    parsed_body: body.clone(),
+                    traceparent: "00-00000000000000000000000000000001-0000000000000001-01".into(),
+                    idempotency_claim: None,
+                    human_actor_proof: None,
+                    held_shared_pod_permit: false,
+                    partner_binding: None,
+                    partner_context: None,
+                    distributed_epochs: None,
+                })
+            };
+        let denied = logistics_variance(
+            State(state.clone()),
+            Extension(make_ctx("dir_01J00000000000000000000001")?),
+        )
+        .await;
+        assert_eq!(denied.status(), axum::http::StatusCode::FORBIDDEN);
+        let allowed = logistics_variance(State(state), Extension(make_ctx("*")?)).await;
+        assert_eq!(allowed.status(), axum::http::StatusCode::OK);
         Ok(())
     }
 }

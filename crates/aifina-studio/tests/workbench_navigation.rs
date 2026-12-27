@@ -266,3 +266,98 @@ async fn posting_requires_visible_action_and_matching_command() -> Result {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn owner_cockpit_gates_tax_reserve_and_restricts_standalone_owner() -> Result {
+    struct CockpitReads;
+    impl SemanticQuery for CockpitReads {
+        fn execute<'a>(
+            &'a self,
+            _ctx: &'a TenantCtx,
+            request: QueryRequest,
+        ) -> BoxFuture<'a, std::result::Result<QueryPage, ProblemDetails>> {
+            Box::pin(async move {
+                assert_eq!(request.view_key, "studio.owner_cockpit");
+                Ok(QueryPage {
+                    data: json!({
+                        "bindings": {
+                            "free_cash": {"value": {"minor": "100", "currency": "RUB"}},
+                            "tax_reserve": {"value": {"minor": "18000000", "currency": "RUB"}}
+                        },
+                        "document": {
+                            "schemaJson": {
+                                "root": {
+                                    "component": "AfPage",
+                                    "children": [{
+                                        "component": "AfSection",
+                                        "id": "signal_strip",
+                                        "children": [
+                                            {"id": "free_cash_card"},
+                                            {"id": "tax_reserve_card"}
+                                        ]
+                                    }]
+                                }
+                            }
+                        }
+                    }),
+                    next_cursor: None,
+                })
+            })
+        }
+    }
+
+    let day = BusinessDate::new(2026, 12, 26)?;
+    let with_tax = serde_json::to_value(
+        resolve(
+            &CockpitReads,
+            &context("owner"),
+            "studio.owner_cockpit",
+            "",
+            day,
+            |ability| {
+                matches!(
+                    ability,
+                    "treasury.calendar.read" | "report.mgmt.read" | "tax.register.read"
+                )
+            },
+        )
+        .await?,
+    )?;
+    assert_eq!(with_tax["taxRegisterAllowed"], json!(true));
+    assert!(with_tax["screen"]["bindings"].get("tax_reserve").is_some());
+
+    let without_tax = serde_json::to_value(
+        resolve(
+            &CockpitReads,
+            &context("owner"),
+            "studio.owner_cockpit",
+            "",
+            day,
+            |ability| matches!(ability, "treasury.calendar.read" | "report.mgmt.read"),
+        )
+        .await?,
+    )?;
+    assert_eq!(without_tax["taxRegisterAllowed"], json!(false));
+    assert!(
+        without_tax["screen"]["bindings"]
+            .get("tax_reserve")
+            .is_none()
+    );
+    let cards = without_tax["screen"]["document"]["schemaJson"]["root"]["children"][0]["children"]
+        .as_array()
+        .ok_or("missing cards")?;
+    assert!(cards.iter().all(|c| c["id"] != "tax_reserve_card"));
+    assert!(cards.iter().any(|c| c["id"] == "free_cash_card"));
+
+    // standalone_owner may access owner/chief screens only, never admin screens.
+    let mut local_ctx = context("standalone_owner");
+    local_ctx.active_role_id = "standalone_owner".into();
+    for forbidden in ["org_admin", "instance_admin", "warehouse_marketplace"] {
+        let err = resolve(&CockpitReads, &local_ctx, forbidden, "", day, |_| true)
+            .await
+            .err()
+            .ok_or("standalone_owner bypassed screen check")?;
+        assert_eq!((err.code.as_str(), err.status), (DENIED, 403));
+    }
+    Ok(())
+}
