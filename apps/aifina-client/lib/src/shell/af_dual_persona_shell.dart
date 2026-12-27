@@ -660,15 +660,28 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       HoldingConsolidationController(clock: widget.clock);
   final Map<String, FocusNode> _holdingRowFocusNodes = <String, FocusNode>{};
   HoldingConsolidationDataSource? _derivedHoldingSource;
+  PersonaTransport? _derivedHoldingApi;
 
   HoldingConsolidationDataSource? get _effectiveHoldingSource {
     if (widget.holdingConsolidationSource != null) {
       return widget.holdingConsolidationSource;
     }
-    if (widget.api is HoldingConsolidatedApi) {
-      return _derivedHoldingSource ??= HttpHoldingConsolidationDataSource(
-        widget.api as HoldingConsolidatedApi,
-      );
+    final api = widget.api;
+    if (api is HoldingConsolidatedApi) {
+      if (!identical(_derivedHoldingApi, api)) {
+        _derivedHoldingApi = api;
+        _derivedHoldingSource = HttpHoldingConsolidationDataSource(
+          api as HoldingConsolidatedApi,
+        );
+      }
+      return _derivedHoldingSource;
+    }
+    if (api is NativePersonaTransport) {
+      if (!identical(_derivedHoldingApi, api)) {
+        _derivedHoldingApi = api;
+        _derivedHoldingSource = NativeHoldingConsolidationDataSource.fromNativeTransport(api);
+      }
+      return _derivedHoldingSource;
     }
     return null;
   }
@@ -2203,6 +2216,14 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (widget.allowDeferralRequest != oldWidget.allowDeferralRequest) {
       _deferralController.setAllowNewRequest(widget.allowDeferralRequest);
+    }
+    if (widget.holdingCanRead != oldWidget.holdingCanRead ||
+        !_sameHoldingDirections(
+          widget.holdingAllowedDirections,
+          oldWidget.holdingAllowedDirections,
+        ) ||
+        widget.holdingClientVersion != oldWidget.holdingClientVersion) {
+      _syncHoldingContext(notify: false);
     }
     if (widget.api != oldWidget.api ||
         widget.orgId != oldWidget.orgId ||
@@ -5738,7 +5759,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
   }
 
-  void _syncHoldingContext() {
+  bool _sameHoldingDirections(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _syncHoldingContext({bool notify = true}) {
     final canReadRole =
         widget.holdingCanRead &&
         (active == 'cfo' ||
@@ -5755,6 +5784,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       clientVersion: widget.holdingClientVersion,
       period: period.isNotEmpty ? period : null,
       asOfDate: _asOfDay.isNotEmpty ? _asOfDay : null,
+      notify: notify,
     );
   }
 
@@ -5774,7 +5804,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   Widget _holdingConsolidationView({required bool isWide}) {
-    _syncHoldingContext();
+    _syncHoldingContext(notify: false);
     final source = _effectiveHoldingSource;
     final rows = _holdingConsolidationController.envelope?.rows ?? const <HoldingDetailRow>[];
     for (final row in rows) {

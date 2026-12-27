@@ -439,18 +439,6 @@ HoldingConsolidatedEnvelope parseHoldingEnvelope(PersonaJson raw) {
     directionIds: dirList,
   );
 
-  final included = <HoldingIncludedCompany>[];
-  if (raw['includedCompanies'] is List<Object?>) {
-    for (final item in raw['includedCompanies'] as List<Object?>) {
-      if (item is Map<Object?, Object?>) {
-        final id = _optStr(item['orgId']);
-        if (id != null) {
-          included.add(HoldingIncludedCompany(orgId: id, title: _optStr(item['title']) ?? id));
-        }
-      }
-    }
-  }
-
   final exclusions = <HoldingExclusion>[];
   if (raw['explainedExclusions'] is List<Object?>) {
     for (final item in raw['explainedExclusions'] as List<Object?>) {
@@ -564,6 +552,32 @@ HoldingConsolidatedEnvelope parseHoldingEnvelope(PersonaJson raw) {
           linkedPairIds: linked,
         ),
       );
+    }
+  }
+
+  // Accepted B52a/B52b wire envelopes omit `includedCompanies` and carry company IDs
+  // in `rows[*].orgId`; derive unique entries when explicit metadata is absent and
+  // never disclose entities on a `forbidden` scope.
+  final included = <HoldingIncludedCompany>[];
+  if (scope.emptyKind != HoldingEmptyKind.forbidden) {
+    final seenIncluded = <String>{};
+    if (raw['includedCompanies'] is List<Object?>) {
+      for (final item in raw['includedCompanies'] as List<Object?>) {
+        if (item is Map<Object?, Object?>) {
+          final id = _optStr(item['orgId']);
+          if (id != null && seenIncluded.add(id)) {
+            included.add(HoldingIncludedCompany(orgId: id, title: _optStr(item['title']) ?? id));
+          }
+        }
+      }
+    }
+    if (included.isEmpty) {
+      for (final row in rows) {
+        final id = row.orgId;
+        if (id != null && id.isNotEmpty && seenIncluded.add(id)) {
+          included.add(HoldingIncludedCompany(orgId: id, title: row.orgTitle ?? id));
+        }
+      }
     }
   }
 

@@ -36,17 +36,29 @@ final class HttpHoldingConsolidationDataSource implements HoldingConsolidationDa
   }
 }
 
-final class NativeHoldingConsolidationDataSource implements HoldingConsolidationDataSource {
-  const NativeHoldingConsolidationDataSource(this._invoker);
+typedef HoldingMetadataQuery = Future<PersonaJson> Function(
+  String viewKey,
+  String filtersJson,
+);
 
-  final FrbNativeRustBridgeInvoker _invoker;
+final class NativeHoldingConsolidationDataSource implements HoldingConsolidationDataSource {
+  NativeHoldingConsolidationDataSource(FrbNativeRustBridgeInvoker invoker)
+    : _query = invoker.readMigration;
+
+  const NativeHoldingConsolidationDataSource.withQuery(this._query);
+
+  factory NativeHoldingConsolidationDataSource.fromNativeTransport(
+    NativePersonaTransport transport,
+  ) => NativeHoldingConsolidationDataSource.withQuery(transport.queryHoldingMetadata);
+
+  final HoldingMetadataQuery _query;
 
   @override
   Future<HoldingConsolidatedEnvelope> readConsolidated(
     HoldingScopeContext scope,
     HoldingQueryInput input,
   ) async {
-    final raw = await _invoker.readMigration(
+    final raw = await _query(
       kHoldingViewKey,
       jsonEncode(input.toBridgeFilter()),
     );

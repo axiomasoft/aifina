@@ -145,6 +145,7 @@ class HoldingConsolidationController extends ChangeNotifier {
     String clientVersion = '1.0',
     String? period,
     String? asOfDate,
+    bool notify = true,
   }) {
     final orgChanged = _orgId.isNotEmpty && orgId != _orgId;
     final epochChanged = _policyEpoch > 0 && policyEpoch != _policyEpoch;
@@ -166,7 +167,7 @@ class HoldingConsolidationController extends ChangeNotifier {
 
     if (orgChanged) {
       _resetAllForOrgChange();
-      notifyListeners();
+      if (notify) notifyListeners();
       return;
     }
 
@@ -185,7 +186,7 @@ class HoldingConsolidationController extends ChangeNotifier {
           !_allowedDirections.contains(_directionId)) {
         _directionId = '';
       }
-      notifyListeners();
+      if (notify) notifyListeners();
     }
   }
 

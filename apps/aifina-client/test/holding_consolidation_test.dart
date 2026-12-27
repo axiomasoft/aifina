@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:aifina_client/src/holding/holding_consolidation_controller.dart';
 import 'package:aifina_client/src/holding/holding_consolidation_models.dart';
@@ -939,4 +940,478 @@ void main() {
     expect(env.isComplete, isTrue);
     expect(env.currencies['RUB']!.consolidatedTotal!.minorString, '102000');
   });
+
+  testWidgets('Envelope without includedCompanies derives unique companies from rows and suppresses leakage on forbidden/confirmed_empty', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final rawWireNoIncluded = <String, Object?>{
+      'contractVersion': '1',
+      'envelopeKind': 'read_group_result',
+      'orgId': 'org_group',
+      'placement': 'local_sqlite3mc',
+      'role': 'cfo',
+      'policyEpoch': 7,
+      'attemptKey': 'att_01JWIRE',
+      'lastConfirmedVersion': null,
+      'scope': <String, Object?>{
+        'directionIds': <String>['dir_a', 'dir_b'],
+        'period': '2026-12',
+        'snapshotId': 'snap_wire_p7',
+        'cursor': null,
+        'cursorValid': true,
+        'complete': true,
+        'restrictedScope': false,
+        'emptyKind': 'not_empty',
+        'reason': null,
+      },
+      'ignoredSubtotalCount': 1,
+      'deduplicatedPairCount': 0,
+      'explainedExclusions': <PersonaJson>[],
+      'currencies': <String, Object?>{
+        'RUB': <String, Object?>{
+          'complete': true,
+          'preElimTotal': <String, Object?>{'minor': '105000', 'currency': 'RUB'},
+          'elimTotal': <String, Object?>{'minor': '-3000', 'currency': 'RUB'},
+          'consolidatedTotal': <String, Object?>{'minor': '102000', 'currency': 'RUB'},
+          'rollupCubeMatched': true,
+          'incompleteReason': null,
+        },
+      },
+      'rows': <PersonaJson>[
+        <String, Object?>{
+          'lineId': 'doc_001',
+          'orgId': 'org_a',
+          'account': '62.01',
+          'occurredOn': '2026-12-01',
+          'book': 'MGMT',
+          'directionId': 'dir_a',
+          'amount': <String, Object?>{'minor': '1000', 'currency': 'RUB'},
+          'position': 1,
+          'linkedPairIds': <String>[],
+        },
+        <String, Object?>{
+          'lineId': 'doc_002',
+          'orgId': 'org_a',
+          'account': '62.01',
+          'occurredOn': '2026-12-02',
+          'book': 'MGMT',
+          'directionId': 'dir_a',
+          'amount': <String, Object?>{'minor': '2000', 'currency': 'RUB'},
+          'position': 2,
+          'linkedPairIds': <String>[],
+        },
+        <String, Object?>{
+          'lineId': 'doc_101',
+          'orgId': 'org_b',
+          'account': '62.01',
+          'occurredOn': '2026-12-20',
+          'book': 'MGMT',
+          'directionId': 'dir_b',
+          'amount': <String, Object?>{'minor': '5000', 'currency': 'RUB'},
+          'position': 101,
+          'linkedPairIds': <String>[],
+        },
+      ],
+      'reconciliationDigest': 'dig_wire_p7',
+    };
+    expect(rawWireNoIncluded.containsKey('includedCompanies'), isFalse);
+
+    final parsed = parseHoldingEnvelope(rawWireNoIncluded);
+    expect(parsed.includedCompanies.map((c) => c.orgId).toList(), <String>['org_a', 'org_b']);
+    expect(parsed.includedCompanies.map((c) => c.title).toList(), <String>['org_a', 'org_b']);
+
+    // Forbidden scope must never disclose companies even if rows or includedCompanies appear.
+    final forbiddenParsed = parseHoldingEnvelope(<String, Object?>{
+      ...rawWireNoIncluded,
+      'scope': <String, Object?>{
+        ...(rawWireNoIncluded['scope']! as Map<String, Object?>),
+        'complete': false,
+        'restrictedScope': true,
+        'emptyKind': 'forbidden',
+        'reason': 'permission_revoked',
+      },
+      'includedCompanies': <PersonaJson>[
+        <String, Object?>{'orgId': 'org_secret', 'title': 'Секретная компания'},
+      ],
+    });
+    expect(forbiddenParsed.includedCompanies, isEmpty);
+
+    // Confirmed empty scope produces empty includedCompanies.
+    final emptyParsed = parseHoldingEnvelope(
+      _z142Envelope(attemptKey: 'att_01JEMPTY', confirmedEmpty: true),
+    );
+    expect(emptyParsed.includedCompanies, isEmpty);
+
+    final transport = _FakePersonaTransport(policyEpoch: 7);
+    final source = _FakeHoldingSource((scope, input) async => parseHoldingEnvelope(rawWireNoIncluded));
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: transport,
+          orgId: transport.orgId,
+          initialSection: 'consolidation',
+          holdingConsolidationSource: source,
+          account: const Text('CFO'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('holding_show_composition_btn')));
+    await tester.pumpAndSettle();
+
+    final includedCard = find.byKey(const ValueKey('holding_included_companies'));
+    expect(includedCard, findsOneWidget);
+    expect(find.descendant(of: includedCard, matching: find.textContaining('org_a')), findsOneWidget);
+    expect(find.descendant(of: includedCard, matching: find.textContaining('org_b')), findsOneWidget);
+    expect(find.descendant(of: includedCard, matching: find.text('Нет данных')), findsNothing);
+  });
+
+  testWidgets('NativePersonaTransport auto-wires local holding.consolidated path in AfDualPersonaShell and surfaces 501 perimeter_unavailable', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final invoker = _FakeHoldingNativeInvoker(policyEpoch: 7);
+    var fail501 = false;
+    final recordedCalls = <({String viewKey, String filtersJson})>[];
+    final nativeTransport = _TestNativePersonaTransport(
+      FrbNativeTransport(invoker),
+      onHoldingQuery: (viewKey, filtersJson) async {
+        recordedCalls.add((viewKey: viewKey, filtersJson: filtersJson));
+        if (fail501) {
+          throw const ProblemDetails(
+            type: 'about:blank',
+            code: 'aifina.holding.perimeter_unavailable',
+            title: 'Not Implemented',
+            status: 501,
+            detail: 'local schema does not contain grp_perimeter',
+            hint: 'use POST /api/v1/reports/holding/consolidated',
+          );
+        }
+        final decoded = jsonDecode(filtersJson) as Map<String, Object?>;
+        return <String, Object?>{
+          'contractVersion': '1',
+          'envelopeKind': 'read_group_result',
+          'orgId': invoker.orgId,
+          'placement': 'local_sqlite3mc',
+          'role': 'cfo',
+          'policyEpoch': 7,
+          'attemptKey': decoded['attemptKey'],
+          'lastConfirmedVersion': decoded['lastConfirmedVersion'],
+          'scope': <String, Object?>{
+            'directionIds': decoded['directionIds'] ?? <String>['dir_a', 'dir_b'],
+            'period': decoded['postingPeriod'],
+            'snapshotId': 'snap_local_p7',
+            'cursor': null,
+            'cursorValid': true,
+            'complete': true,
+            'restrictedScope': false,
+            'emptyKind': 'not_empty',
+            'reason': null,
+          },
+          'ignoredSubtotalCount': 0,
+          'deduplicatedPairCount': 0,
+          'explainedExclusions': <PersonaJson>[],
+          'currencies': <String, Object?>{
+            'RUB': <String, Object?>{
+              'complete': true,
+              'preElimTotal': <String, Object?>{'minor': '50000', 'currency': 'RUB'},
+              'elimTotal': <String, Object?>{'minor': '0', 'currency': 'RUB'},
+              'consolidatedTotal': <String, Object?>{'minor': '50000', 'currency': 'RUB'},
+              'rollupCubeMatched': true,
+              'incompleteReason': null,
+            },
+          },
+          'rows': <PersonaJson>[
+            <String, Object?>{
+              'lineId': 'loc_001',
+              'orgId': 'org_a',
+              'account': '62.01',
+              'occurredOn': '2026-12-05',
+              'book': 'MGMT',
+              'directionId': 'dir_a',
+              'amount': <String, Object?>{'minor': '50000', 'currency': 'RUB'},
+              'position': 1,
+              'linkedPairIds': <String>[],
+            },
+            <String, Object?>{
+              'lineId': 'loc_002',
+              'orgId': 'org_b',
+              'account': '62.01',
+              'occurredOn': '2026-12-06',
+              'book': 'MGMT',
+              'directionId': 'dir_b',
+              'amount': <String, Object?>{'minor': '20000', 'currency': 'RUB'},
+              'position': 2,
+              'linkedPairIds': <String>[],
+            },
+          ],
+          'reconciliationDigest': 'dig_local_p7',
+        };
+      },
+    )..activeRole = 'cfo';
+
+    // Deliberately omit holdingConsolidationSource to verify automatic NativePersonaTransport wiring.
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: nativeTransport,
+          orgId: invoker.orgId,
+          initialSection: 'consolidation',
+          holdingAllowedDirections: const <String>['dir_a', 'dir_b'],
+          account: const Text('CFO'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('holding_show_composition_btn')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('holding_show_composition_btn')));
+    await tester.pumpAndSettle();
+
+    expect(recordedCalls, hasLength(1));
+    expect(recordedCalls.single.viewKey, kHoldingViewKey);
+    final filter = jsonDecode(recordedCalls.single.filtersJson) as Map<String, Object?>;
+    expect(filter['postingPeriod'], '2026-12');
+    expect(filter['pageSize'], 100);
+    expect(filter['clientVersion'], '1.0');
+    expect(filter['supportsCompleteness'], isTrue);
+    expect(filter['supportsMultiCurrency'], isTrue);
+    expect(filter['expectedPolicyEpoch'], 7);
+    expect(filter.containsKey('grouping'), isFalse);
+    expect(filter.containsKey('directionId'), isFalse);
+
+    final includedCard = find.byKey(const ValueKey('holding_included_companies'));
+    expect(find.descendant(of: includedCard, matching: find.textContaining('org_a')), findsOneWidget);
+    expect(find.descendant(of: includedCard, matching: find.textContaining('org_b')), findsOneWidget);
+
+    // Direct NativeHoldingConsolidationDataSource direction filter check (directionIds list only).
+    final directDs = NativeHoldingConsolidationDataSource.fromNativeTransport(nativeTransport);
+    await directDs.readConsolidated(
+      const HoldingScopeContext(
+        orgId: 'org_a',
+        role: 'cfo',
+        policyEpoch: 7,
+        canRead: true,
+        allowedDirections: <String>['dir_a'],
+      ),
+      const HoldingQueryInput(
+        postingPeriod: '2026-12',
+        grouping: 'ROLLUP',
+        pageSize: 50,
+        attemptKey: 'att_01JDIRECT',
+        directionId: 'dir_a',
+        expectedPolicyEpoch: 7,
+      ),
+    );
+    final dirFilter = jsonDecode(recordedCalls.last.filtersJson) as Map<String, Object?>;
+    expect(dirFilter['directionIds'], <String>['dir_a']);
+    expect(dirFilter.containsKey('directionId'), isFalse);
+    expect(dirFilter.containsKey('grouping'), isFalse);
+
+    // Standalone profile without grp_perimeter returns 501 perimeter_unavailable.
+    fail501 = true;
+    await tester.tap(find.byKey(const ValueKey('holding_new_snapshot_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('holding_perimeter_unavailable_banner')), findsOneWidget);
+    expect(find.text('Поддерживаемый вход: $kHoldingSupportedServerEntry'), findsOneWidget);
+    expect(find.byKey(const ValueKey('holding_currency_card_RUB')), findsNothing);
+    expect(find.byKey(const ValueKey('holding_included_companies')), findsNothing);
+  });
+
+  testWidgets('Mounted AfDualPersonaShell closes disclosure without FlutterError on revocation and policyEpoch change', (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final transport = _FakePersonaTransport(policyEpoch: 7);
+    final source = _FakeHoldingSource(
+      (scope, input) async => parseHoldingEnvelope(
+        _z141Envelope(
+          attemptKey: input.attemptKey,
+          pageSize: input.pageSize,
+          policyEpoch: scope.policyEpoch,
+        ),
+      ),
+    );
+
+    Widget buildShell({
+      required bool canRead,
+      List<String> directions = const <String>['dir_a', 'dir_b'],
+    }) => AfAppRoot(
+      home: AfDualPersonaShell(
+        api: transport,
+        orgId: transport.orgId,
+        initialSection: 'consolidation',
+        holdingConsolidationSource: source,
+        holdingCanRead: canRead,
+        holdingAllowedDirections: directions,
+        account: const Text('CFO'),
+      ),
+    );
+
+    await tester.pumpWidget(buildShell(canRead: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('holding_show_composition_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('holding_included_companies')), findsOneWidget);
+    expect(find.textContaining('org_b'), findsWidgets);
+
+    // Revoking holdingCanRead on mounted shell must close disclosure with zero FlutterError.
+    await tester.pumpWidget(buildShell(canRead: false));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('holding_included_companies')), findsNothing);
+    expect(find.byKey(const ValueKey('holding_currency_card_RUB')), findsNothing);
+    expect(find.byKey(const ValueKey('holding_forbidden_banner')), findsOneWidget);
+    expect(find.textContaining('Компания B'), findsNothing);
+
+    // Re-grant on a fresh epoch p7 -> open -> bump shell epoch p7 -> p8 and reload.
+    await tester.pumpWidget(buildShell(canRead: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('holding_show_composition_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('holding_included_companies')), findsOneWidget);
+
+    transport.policyEpoch = 8;
+    // Trigger rebuild + shell refresh (narrowing allowed directions exercises didUpdateWidget too).
+    await tester.pumpWidget(buildShell(canRead: true, directions: const <String>['dir_a']));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Direct controller check: bindContext(..., notify: false) closes disclosure without notifying.
+    var notified = 0;
+    final ctrl = HoldingConsolidationController()
+      ..bindContext(
+        orgId: 'org_a',
+        role: 'cfo',
+        policyEpoch: 7,
+        canRead: true,
+        allowedDirections: const <String>['dir_a', 'dir_b'],
+      )
+      ..addListener(() => notified++);
+    addTearDown(ctrl.dispose);
+
+    await ctrl.openComposition(source);
+    expect(ctrl.disclosureOpen, isTrue);
+    final before = notified;
+    ctrl.bindContext(
+      orgId: 'org_a',
+      role: 'cfo',
+      policyEpoch: 8,
+      canRead: true,
+      allowedDirections: const <String>['dir_a'],
+      notify: false,
+    );
+    expect(notified, before);
+    expect(ctrl.disclosureOpen, isFalse);
+    expect(ctrl.envelope, isNull);
+    expect(ctrl.failure?.code, 'ERR_CURSOR_EPOCH_CHANGED');
+  });
+}
+
+final class _FakeHoldingNativeInvoker implements NativeRustBridgeInvoker {
+  _FakeHoldingNativeInvoker({this.policyEpoch = 7});
+
+  int policyEpoch;
+  final String orgId = 'org_01JLOCAL0000000000000000';
+
+  @override
+  Future<Map<String, Object?>> dispatchCommand(Map<String, Object?> envelope) async =>
+      fail('unexpected native write');
+
+  @override
+  Future<Map<String, Object?>> fetchUiSchemaV2(String schemaId) async {
+    if (schemaId == 'studio.shell') {
+      return <String, Object?>{
+        'orgId': orgId,
+        'orgTitle': 'Локальная группа',
+        'period': '2026-12',
+        'asOfDay': '2026-12-26',
+        'permissionsVersion': 'p$policyEpoch',
+        'destinations': <PersonaJson>[
+          <String, Object?>{
+            'role': 'cfo',
+            'title': 'Финдиректор',
+            'screenKey': 'studio.cfo_treasury',
+            'permissionsVersion': 'p$policyEpoch',
+            'navSections': <String>['treasury', 'consolidation'],
+          },
+        ],
+        'active': <String, Object?>{
+          'role': 'cfo',
+          'title': 'Финдиректор',
+          'screenKey': 'studio.cfo_treasury',
+          'permissionsVersion': 'p$policyEpoch',
+          'navSections': <String>['treasury', 'consolidation'],
+        },
+      };
+    }
+    return <String, Object?>{
+      'orgId': orgId,
+      'orgTitle': 'Локальная группа',
+      'role': 'cfo',
+      'permissionsVersion': 'p$policyEpoch',
+      'period': '2026-12',
+      'asOfDay': '2026-12-26',
+      'freshness': 'local_sqlite3mc',
+      'screen': <String, Object?>{
+        'document': <String, Object?>{
+          'formKey': 'cfo_consolidation',
+          'version': 1,
+          'schemaSha256': '0' * 64,
+          'schemaJson': <String, Object?>{
+            'schemaVersion': 'aifina.ui/v2',
+            'schemaId': 'studio.cfo_treasury',
+            'title': 'Группа компаний',
+            'root': <String, Object?>{
+              'component': 'AfPage',
+              'id': 'page_root',
+              'children': const <Object?>[],
+            },
+          },
+        },
+      },
+    };
+  }
+
+  @override
+  Future<Uint8List> loadAttachmentBytes(String attachmentId, {int? maxWidthPx}) async =>
+      Uint8List(0);
+
+  @override
+  Future<({BinaryDocumentMeta meta, Uint8List bytes})> renderDocumentPdfA({
+    required String templateId,
+    required String documentId,
+    required String standard,
+  }) async => fail('unused');
+
+  @override
+  Future<void> resumeStorage() async {}
+
+  @override
+  Future<Map<String, Object?>> shutdownGraceful(int timeoutMs) async => <String, Object?>{};
+
+  @override
+  Stream<IntentEvent> subscribeIntents() => const Stream<IntentEvent>.empty();
+
+  @override
+  Future<Map<String, Object?>> suspendStorage() async => <String, Object?>{};
+}
+
+final class _TestNativePersonaTransport extends NativePersonaTransport {
+  _TestNativePersonaTransport(super.host, {required this.onHoldingQuery});
+
+  final HoldingMetadataQuery onHoldingQuery;
+
+  @override
+  Future<PersonaJson> queryHoldingMetadata(String viewKey, String filtersJson) =>
+      onHoldingQuery(viewKey, filtersJson);
 }
