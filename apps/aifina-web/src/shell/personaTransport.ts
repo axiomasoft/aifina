@@ -69,6 +69,11 @@ import {
   type OrgStudioSandboxItem,
 } from './orgAdminStudio';
 import {
+  parseLicensingSnapshotFromApis,
+  type InstanceLicensingRequest,
+  type InstanceLicensingSnapshot,
+} from './instanceAdminLicensing';
+import {
   parseInstancePluginRecord,
   type InstancePluginCompatibilityRequest,
   type InstancePluginCompatibilityResult,
@@ -316,6 +321,7 @@ export interface PersonaTransport {
   reviewOrgPlugin?(req:{orgId:string;moduleId:string;version?:string},signal?:AbortSignal):Promise<OrgPluginReviewResult>;
   listOrgSandboxes?(req:OrgStudioListRequest,signal?:AbortSignal):Promise<OrgStudioListResponse>;
   openOrgSandbox?(req:{orgId:string;projectId:string;version?:string;sandboxOrgId?:string},signal?:AbortSignal):Promise<OrgStudioOpenResult>;
+  getInstanceLicensing?(req:InstanceLicensingRequest,signal?:AbortSignal):Promise<InstanceLicensingSnapshot>;
   listInstancePlugins?(req:InstancePluginListRequest,signal?:AbortSignal):Promise<InstancePluginListResponse>;
   checkInstancePluginCompatibility?(req:InstancePluginCompatibilityRequest,signal?:AbortSignal):Promise<InstancePluginCompatibilityResult>;
   listWarehouseStock?(req:WarehouseStockListRequest,signal?:AbortSignal):Promise<WarehouseStockListResponse>;
@@ -1217,6 +1223,26 @@ export const personaTransport:PersonaTransport={
       sandbox,
       ...(typeof data['sampleFallbackAllowed']==='boolean'?{sampleFallbackAllowed:data['sampleFallbackAllowed']}:{}),
     };
+  },
+  getInstanceLicensing:async (req,signal)=>{
+    const [entRes,seatsRes]=await Promise.all([
+      requestWithResponse<unknown>('org/entitlements',undefined,undefined,signal),
+      requestWithResponse<unknown>('licensing/seats',undefined,undefined,signal),
+    ]);
+    const parsed=parseLicensingSnapshotFromApis(entRes.data,seatsRes.data,req.installationId);
+    if(!parsed.ok){
+      if(parsed.reason==='invalid'){
+        throw HttpProblem.unexpectedContentType(seatsRes.response.status,readRequestId(seatsRes.response));
+      }
+      const detail=parsed.reason==='financial'
+        ?'Финансовые данные недоступны в разделе лицензий'
+        :'Ответ относится к другой установке';
+      throw await HttpProblem.from(new Response(
+        JSON.stringify({code:'aifina.auth.permission_denied',detail}),
+        {status:403,headers:{'Content-Type':'application/problem+json'}},
+      ));
+    }
+    return parsed.data;
   },
   listInstancePlugins:async (req,signal)=>{
     const params=new URLSearchParams({scope:'instance'});

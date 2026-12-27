@@ -166,6 +166,20 @@ import {
   type OrgStudioStatus,
 } from './orgAdminStudio';
 import {
+  INSTANCE_LICENSING_ENVELOPE_CHECK_NOTE,
+  INSTANCE_LICENSING_FORBIDDEN_MESSAGE,
+  INSTANCE_LICENSING_MISMATCH_MESSAGE,
+  INSTANCE_LICENSING_MISSING_LEASE_MESSAGE,
+  INSTANCE_LICENSING_UNKNOWN_OUTCOME_MESSAGE,
+  InstanceAdminLicensingPanel,
+  mergeSeatLeases,
+  readLicensingLeaseParam,
+  validateLicensingSnapshot,
+  writeLicensingLeaseParam,
+  type InstanceLicensingStatus,
+  type SeatLeaseSummary,
+} from './instanceAdminLicensing';
+import {
   INSTANCE_PLUGINS_FORBIDDEN_MESSAGE,
   INSTANCE_PLUGINS_INST_MISMATCH_MESSAGE,
   INSTANCE_PLUGINS_MISSING_LINK_MESSAGE,
@@ -1317,6 +1331,180 @@ function openOrgPluginsCatalog(){
   void loadOrgPlugins({resetSelected:true});
 }
 const activeInstallationId=ref(props.installationId??'');
+const instanceLicStatus=ref<InstanceLicensingStatus>('idle');
+const instanceLicEdition=ref('');
+const instanceLicPlaneA=ref('');
+const instanceLicMaxSeats=ref<number|null>(null);
+const instanceLicPinnedCount=ref<number|null>(null);
+const instanceLicPinnedSupported=ref(false);
+const instanceLicLeases=shallowRef<SeatLeaseSummary[]>([]);
+const instanceLicSelected=shallowRef<SeatLeaseSummary|null>(null);
+const instanceLicCheckedAt=ref<number|null>(null);
+const instanceLicCanReadEnvelope=ref(false);
+const instanceLicCanReadSeats=ref(false);
+const instanceLicComplete=ref(false);
+const instanceLicNextCursor=ref<string|null>(null);
+const instanceLicError=ref('');
+const instanceLicSupportRef=ref('');
+const instanceLicNotice=ref('');
+const instanceLicFocusTarget=ref('');
+let instanceLicRequestSeq=0;
+let instanceLicAbort:AbortController|null=null;
+function resetInstanceLicensingState(clearUrl=false){
+  instanceLicAbort?.abort();
+  instanceLicAbort=null;
+  instanceLicRequestSeq++;
+  instanceLicStatus.value='idle';
+  instanceLicEdition.value='';
+  instanceLicPlaneA.value='';
+  instanceLicMaxSeats.value=null;
+  instanceLicPinnedCount.value=null;
+  instanceLicPinnedSupported.value=false;
+  instanceLicLeases.value=[];
+  instanceLicSelected.value=null;
+  instanceLicCheckedAt.value=null;
+  instanceLicCanReadEnvelope.value=false;
+  instanceLicCanReadSeats.value=false;
+  instanceLicComplete.value=false;
+  instanceLicNextCursor.value=null;
+  instanceLicError.value='';
+  instanceLicSupportRef.value='';
+  instanceLicNotice.value='';
+  instanceLicFocusTarget.value='';
+  if(clearUrl)writeLicensingLeaseParam('','replace');
+}
+async function loadInstanceLicensing(opts:{cursor?:string;resetSelected?:boolean;requestedLeaseId?:string;requestedInstId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
+  if(!props.api.getInstanceLicensing){
+    resetInstanceLicensingState(false);
+    instanceLicStatus.value='unconfigured';
+    return;
+  }
+  const instId=(opts.requestedInstId??activeInstallationId.value).trim();
+  instanceLicAbort?.abort();
+  const controller=new AbortController();
+  instanceLicAbort=controller;
+  const reqSeq=++instanceLicRequestSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value.role;
+  const perms=activePermissionsVersion.value;
+  const isAppend=Boolean(opts.cursor);
+  instanceLicStatus.value=isAppend?'loading_more':'loading';
+  instanceLicError.value='';
+  instanceLicSupportRef.value='';
+  if(!isAppend){
+    instanceLicNotice.value='';
+    if(opts.resetSelected!==false)instanceLicSelected.value=null;
+  }
+  try{
+    const resp=await props.api.getInstanceLicensing(
+      {installationId:instId,...(opts.cursor?{cursor:opts.cursor}:{}),limit:20},
+      controller.signal,
+    );
+    if(controller.signal.aborted||reqSeq!==instanceLicRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    const check=validateLicensingSnapshot(resp,instId);
+    if(!check.ok){
+      resetInstanceLicensingState(true);
+      instanceLicStatus.value='forbidden';
+      instanceLicError.value=INSTANCE_LICENSING_MISMATCH_MESSAGE;
+      return;
+    }
+    if(perms&&resp.permissionsVersion&&resp.permissionsVersion!==perms){
+      resetInstanceLicensingState(true);
+      lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
+      return;
+    }
+    if(resp.serverTimeSecs!==undefined)updateServerClock(resp);
+    instanceLicCanReadEnvelope.value=resp.canReadEnvelope;
+    instanceLicCanReadSeats.value=resp.canReadSeats;
+    if(!resp.canReadEnvelope && !resp.canReadSeats){
+      resetInstanceLicensingState(true);
+      instanceLicStatus.value='forbidden';
+      instanceLicError.value=INSTANCE_LICENSING_FORBIDDEN_MESSAGE;
+      return;
+    }
+    instanceLicEdition.value=resp.edition;
+    instanceLicPlaneA.value=resp.planeAState;
+    instanceLicMaxSeats.value=resp.maxSeats;
+    instanceLicPinnedCount.value=resp.pinnedCount;
+    instanceLicPinnedSupported.value=resp.pinnedSupported;
+    instanceLicCheckedAt.value=resp.checkedAtSecs;
+    const merged=isAppend?mergeSeatLeases(instanceLicLeases.value,resp.activeLeases):[...resp.activeLeases];
+    instanceLicLeases.value=merged;
+    instanceLicComplete.value=resp.complete;
+    instanceLicNextCursor.value=resp.nextCursor??null;
+    if(resp.outcomeUnknown){
+      instanceLicSelected.value=null;
+      instanceLicStatus.value='unknown_outcome';
+      instanceLicError.value=INSTANCE_LICENSING_UNKNOWN_OUTCOME_MESSAGE;
+      return;
+    }
+    instanceLicStatus.value=merged.length===0&&resp.complete?'empty':'ok';
+    const wanted=opts.requestedLeaseId??'';
+    if(wanted){
+      const match=merged.find(l=>l.leaseId===wanted);
+      if(match){
+        instanceLicSelected.value=match;
+      } else {
+        instanceLicSelected.value=null;
+        instanceLicNotice.value=INSTANCE_LICENSING_MISSING_LEASE_MESSAGE;
+      }
+    } else if(instanceLicSelected.value){
+      const cur=instanceLicSelected.value;
+      instanceLicSelected.value=merged.find(l=>l.leaseId===cur.leaseId)??null;
+    }
+  }catch(e){
+    if(controller.signal.aborted||reqSeq!==instanceLicRequestSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+    if(isAuthFailure(e)){
+      resetInstanceLicensingState(true);
+      instanceLicStatus.value='forbidden';
+      instanceLicError.value=INSTANCE_LICENSING_FORBIDDEN_MESSAGE;
+      if(e instanceof PersonaProblem)instanceLicSupportRef.value=safeRef(e.requestId);
+      return;
+    }
+    instanceLicStatus.value='error';
+    instanceLicError.value=e instanceof PersonaProblem?e.message:'Не удалось получить состояние мест установки.';
+    instanceLicSupportRef.value=e instanceof PersonaProblem?safeRef(e.requestId):'';
+    if(isAppend){
+      instanceLicFocusTarget.value=instanceLicSelected.value?.leaseId??instanceLicLeases.value[0]?.leaseId??'';
+    }
+  }finally{
+    if(instanceLicAbort===controller)instanceLicAbort=null;
+  }
+}
+function showInstanceSeatLease(leaseId?:string){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
+  if(!instanceLicCanReadSeats.value||instanceLicStatus.value==='unconfigured')return;
+  if(leaseId){
+    const match=instanceLicLeases.value.find(l=>l.leaseId===leaseId)??null;
+    if(match){
+      instanceLicSelected.value=match;
+      instanceLicNotice.value='';
+      instanceLicFocusTarget.value=match.leaseId;
+      writeLicensingLeaseParam(match.leaseId,'push');
+    } else {
+      instanceLicSelected.value=null;
+      instanceLicNotice.value=INSTANCE_LICENSING_MISSING_LEASE_MESSAGE;
+    }
+    return;
+  }
+  void loadInstanceLicensing({resetSelected:false});
+}
+function closeInstanceSeatDetail(){
+  instanceLicSelected.value=null;
+  instanceLicNotice.value='';
+  writeLicensingLeaseParam('','replace');
+}
+function checkInstanceEnvelope(){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='instance_admin')return;
+  if(!instanceLicCanReadEnvelope.value){
+    instanceLicNotice.value=INSTANCE_LICENSING_FORBIDDEN_MESSAGE;
+    return;
+  }
+  instanceLicNotice.value=INSTANCE_LICENSING_ENVELOPE_CHECK_NOTE;
+  void loadInstanceLicensing({resetSelected:false});
+}
 const instancePluginsStatus=ref<InstancePluginsStatus>('idle');
 const instancePluginsItems=shallowRef<InstancePluginItem[]>([]);
 const instancePluginSelected=shallowRef<InstancePluginItem|null>(null);
@@ -1404,12 +1592,14 @@ async function loadInstancePlugins(opts:{cursor?:string;resetSelected?:boolean;r
       return;
     }
     if(org && resp.orgId && resp.orgId!==org){
-      resetInstancePluginsState(true);
+      resetInstanceLicensingState(true);
+    resetInstancePluginsState(true);
       rejectOrgMismatch();
       return;
     }
     if(perms && resp.permissionsVersion && resp.permissionsVersion!==perms){
-      resetInstancePluginsState(true);
+      resetInstanceLicensingState(true);
+    resetInstancePluginsState(true);
       lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
       return;
     }
@@ -1527,12 +1717,14 @@ async function checkInstancePluginCompatibility(moduleId:string, version?:string
       return;
     }
     if(org && res.orgId && res.orgId!==org){
-      resetInstancePluginsState(true);
+      resetInstanceLicensingState(true);
+    resetInstancePluginsState(true);
       rejectOrgMismatch();
       return;
     }
     if(perms && res.permissionsVersion && res.permissionsVersion!==perms){
-      resetInstancePluginsState(true);
+      resetInstanceLicensingState(true);
+    resetInstancePluginsState(true);
       lockProtectedView('Права доступа изменились. Проверьте доступ заново.',{isAuth:true,awaitResume:false,clearChoices:true,preserveReceipt:true});
       return;
     }
@@ -4194,6 +4386,7 @@ function lockProtectedView(
     resetAdminRolesState(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
+    resetInstanceLicensingState(true);
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
@@ -7854,9 +8047,14 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
     if(instRoute.section && allowed.includes(instRoute.section)){
       section.value=instRoute.section;
       if(instRoute.section==='plugins'){
+        resetInstanceLicensingState(false);
         void loadInstancePlugins({requestedPkgId:instRoute.pkgId,requestedInstId:instRoute.instId||activeInstallationId.value});
+      } else if(instRoute.section==='licensing'){
+        resetInstancePluginsState(false);
+        void loadInstanceLicensing({requestedLeaseId:readLicensingLeaseParam(),requestedInstId:instRoute.instId||activeInstallationId.value});
       } else {
         resetInstancePluginsState(false);
+        resetInstanceLicensingState(false);
       }
     }
   }
@@ -9212,6 +9410,7 @@ function reset(clearOrgState=false) {
     resetAdminRolesState(true);
     resetAdminPluginsState(true);
     resetAdminStudioState(true);
+    resetInstanceLicensingState(true);
     resetInstancePluginsState(true);
     resetWarehouseStockState(true);
     resetWarehouseSellersState(true);
@@ -9535,12 +9734,18 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       const resolvedInst=props.installationId??(readInstallationId(d)||readInstallationId(result)||instRoute.instId||activeInstallationId.value);
       if(resolvedInst!==activeInstallationId.value){
         resetInstancePluginsState(false);
+        resetInstanceLicensingState(false);
         activeInstallationId.value=resolvedInst;
       }
       if(targetSection==='plugins'){
+        resetInstanceLicensingState(false);
         void loadInstancePlugins({requestedPkgId:instRoute.pkgId,requestedInstId:activeInstallationId.value});
+      } else if(targetSection==='licensing'){
+        resetInstancePluginsState(false);
+        void loadInstanceLicensing({requestedLeaseId:readLicensingLeaseParam(),requestedInstId:activeInstallationId.value});
       } else {
         resetInstancePluginsState(false);
+        resetInstanceLicensingState(false);
       }
     }
     if(d.role==='warehouse_marketplace'){
@@ -10019,6 +10224,7 @@ watch([()=>props.api,()=>props.orgId,()=>props.installationId,reload],async ([ap
   const keepHelp=!orgChanged && !instChanged && !wasLockedOrResuming && helpOpen.value;
   activeOrg.value=nextOrg;
   if(instChanged){
+    resetInstanceLicensingState(true);
     resetInstancePluginsState(true);
     activeInstallationId.value=nextInst;
   } else if(installationId!==undefined && nextInst){
@@ -10839,15 +11045,27 @@ function onPopState(event?:PopStateEvent){
       if(instRoute.section==='plugins'){
         if(instRoute.instId && !props.installationId && instRoute.instId!==activeInstallationId.value){
           resetInstancePluginsState(false);
+          resetInstanceLicensingState(false);
           activeInstallationId.value=instRoute.instId;
         }
+        resetInstanceLicensingState(false);
         void loadInstancePlugins({requestedPkgId:instRoute.pkgId,requestedInstId:activeInstallationId.value});
+      } else if(instRoute.section==='licensing'){
+        if(instRoute.instId && !props.installationId && instRoute.instId!==activeInstallationId.value){
+          resetInstancePluginsState(false);
+          resetInstanceLicensingState(false);
+          activeInstallationId.value=instRoute.instId;
+        }
+        resetInstancePluginsState(false);
+        void loadInstanceLicensing({requestedLeaseId:readLicensingLeaseParam(),requestedInstId:activeInstallationId.value});
       } else {
         resetInstancePluginsState(false);
+        resetInstanceLicensingState(false);
       }
     } else if(allowed.includes('system')){
       section.value='system';
       resetInstancePluginsState(false);
+      resetInstanceLicensingState(false);
     }
   }
   if(active.value?.role==='warehouse_marketplace'){
@@ -11381,10 +11599,17 @@ function navigate(name:string) {
       ...(activeInstallationId.value?{instId:activeInstallationId.value}:{}),
     },'push');
     if(name==='plugins'){
+      resetInstanceLicensingState(true);
       void loadInstancePlugins({resetSelected:true,requestedInstId:activeInstallationId.value});
       return;
     }
+    if(name==='licensing'){
+      resetInstancePluginsState(false);
+      void loadInstanceLicensing({resetSelected:true,requestedInstId:activeInstallationId.value});
+      return;
+    }
     resetInstancePluginsState(false);
+    resetInstanceLicensingState(true);
   }
   if(active.value?.role==='warehouse_marketplace'){
     writeWarehouseStockRoute({
@@ -12530,6 +12755,33 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
             @open-help="toggleHelp"
           />
         </div>
+        <InstanceAdminLicensingPanel
+          v-else-if="page && active?.role==='instance_admin' && section==='licensing'"
+          :status="instanceLicStatus"
+          :installation-id="activeInstallationId"
+          :edition="instanceLicEdition"
+          :plane-a-state="instanceLicPlaneA"
+          :max-seats="instanceLicMaxSeats"
+          :pinned-count="instanceLicPinnedCount"
+          :pinned-supported="instanceLicPinnedSupported"
+          :active-leases="instanceLicLeases"
+          :selected-lease="instanceLicSelected"
+          :checked-at-secs="instanceLicCheckedAt"
+          :can-read-envelope="instanceLicCanReadEnvelope"
+          :can-read-seats="instanceLicCanReadSeats"
+          :complete="instanceLicComplete"
+          :next-cursor="instanceLicNextCursor"
+          :error="instanceLicError"
+          :support-ref="instanceLicSupportRef"
+          :notice="instanceLicNotice"
+          :focus-target="instanceLicFocusTarget"
+          :on-show-seats="id=>showInstanceSeatLease(id)"
+          :on-check-envelope="checkInstanceEnvelope"
+          :on-load-more="()=>instanceLicNextCursor && void loadInstanceLicensing({cursor:instanceLicNextCursor,resetSelected:false,requestedInstId:activeInstallationId})"
+          :on-reload="()=>void loadInstanceLicensing({resetSelected:false,requestedInstId:activeInstallationId})"
+          :on-close-detail="closeInstanceSeatDetail"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
         <InstanceAdminRolesPanel
           v-else-if="page && active?.role==='instance_admin' && section==='roles'"
           :key="`${activeInstallationId}:${active?.role??''}`"
