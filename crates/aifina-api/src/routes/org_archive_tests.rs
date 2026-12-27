@@ -255,7 +255,7 @@ async fn z94_post_termination_revoke_role_switch_org_b_expiry_reauthorize_and_cl
         "aifina.archive.link_inheritance_forbidden"
     );
 
-    // 6. Org B cannot read status OR part 1 (zero metadata leak).
+    // 6. Org B cannot read status, part 1, revoke, reauthorize, close, OR history (zero metadata leak).
     let (st, body) = send(
         Arc::clone(&state),
         "GET",
@@ -265,19 +265,74 @@ async fn z94_post_termination_revoke_role_switch_org_b_expiry_reauthorize_and_cl
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    assert_eq!(as_json(&body)["code"], "aifina.archive.org_mismatch");
-    assert!(as_json(&body).get("manifestBlake3Hex").is_none());
+    let org_b_status = as_json(&body);
+    assert_eq!(org_b_status["code"], "aifina.archive.org_mismatch");
+    assert!(org_b_status.get("manifestBlake3Hex").is_none());
+    assert!(org_b_status["lastConfirmedOp"].is_null());
 
     let (st, body) = send(
         Arc::clone(&state),
         "GET",
         &format!("/api/v1/org/archive/exports/{export_id}/parts/1"),
+        org_b_owner.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.archive.org_mismatch");
+    assert!(as_json(&body)["lastConfirmedOp"].is_null());
+
+    let (st, body) = send(
+        Arc::clone(&state),
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/revoke"),
+        org_b_owner.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.archive.org_mismatch");
+    assert!(as_json(&body)["lastConfirmedOp"].is_null());
+
+    let (st, body) = send(
+        Arc::clone(&state),
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/reauthorize"),
+        org_b_owner.clone(),
+        Some(json!({
+            "grantedToActorId": OWNER,
+            "grantedToRoleId": "builtin.owner",
+            "postTerminationAuthRef": "e60_auth_b"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.archive.org_mismatch");
+    assert!(as_json(&body)["lastConfirmedOp"].is_null());
+
+    let (st, body) = send(
+        Arc::clone(&state),
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/close"),
+        org_b_owner.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.archive.org_mismatch");
+    assert!(as_json(&body)["lastConfirmedOp"].is_null());
+
+    let (st, body) = send(
+        Arc::clone(&state),
+        "GET",
+        &format!("/api/v1/org/archive/exports/{export_id}/history"),
         org_b_owner,
         None,
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert_eq!(as_json(&body)["code"], "aifina.archive.org_mismatch");
+    assert!(as_json(&body)["lastConfirmedOp"].is_null());
 
     // 7. Revoke grant via HTTP owner endpoint before part 1 -> remaining part & status & replay denied.
     let (st, body) = send(
@@ -441,4 +496,398 @@ async fn z94_post_termination_revoke_role_switch_org_b_expiry_reauthorize_and_cl
     // Verify history is strictly content-free (zero archive part bytes).
     assert!(!hist_str.contains("PART0_MANIFEST_POS_40_BYTES"));
     assert!(!hist_str.contains("PART1_ORIGINALS_POS_40_BYTES"));
+}
+
+async fn send_full(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    idempotency_key: Option<&str>,
+    human_proof: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Vec<u8>) {
+    let payload = body
+        .map(|v| serde_json::to_vec(&v).expect("json"))
+        .unwrap_or_default();
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json");
+    if let Some(k) = idempotency_key {
+        builder = builder.header("Idempotency-Key", k);
+    }
+    if let Some(p) = human_proof {
+        builder = builder.header("X-Human-Actor-Proof", p);
+    }
+    let req = builder.body(Body::from(payload)).expect("req");
+    let resp = app.clone().oneshot(req).await.expect("resp");
+    let status = resp.status();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("collect")
+        .to_bytes()
+        .to_vec();
+    (status, bytes)
+}
+
+#[tokio::test]
+async fn z94_full_router_barrier7_allows_archive_exports_under_expired_mode_and_blocks_regular_writes()
+ {
+    use crate::router::{BearerSession, build_router};
+    use aifina_authz::{PersonaId, SodGovernanceMode, UserRoleAssignment};
+    use aifina_ports::HumanActorProof;
+
+    let now = 1_796_600_000_i64;
+    let state = make_state(now);
+    let tid = TenantId::parse(TENANT).expect("tid");
+    let org_o = OrgId::parse(ORG_O).expect("org O");
+    let org_b = OrgId::parse(ORG_B).expect("org B");
+    let owner = ActorId::parse(OWNER).expect("owner");
+    let sid_o = SessionId::parse(SESSION).expect("sid O");
+    let sid_b = SessionId::parse("ses_01J00000000000000000000002").expect("sid B");
+
+    for org in [&org_o, &org_b] {
+        state
+            .authz
+            .grant_role(
+                UserRoleAssignment {
+                    id: SessionId::generate().to_string(),
+                    org_id: org.clone(),
+                    user_id: owner.to_string(),
+                    role_id: PersonaId::Owner.builtin_role_key().into(),
+                    valid_from_secs: 0,
+                    valid_to_secs: None,
+                    granted_by: "test".into(),
+                    grant_reason: "z94_full_router".into(),
+                },
+                SodGovernanceMode::SoloFasttrack,
+            )
+            .expect("grant owner");
+    }
+
+    state.register_bearer_session(
+        "tok-z94-org-o",
+        BearerSession {
+            tenant_id: tid.clone(),
+            org_id: org_o.clone(),
+            actor_id: owner.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: sid_o.clone(),
+            active_role_id: "owner".into(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".into(),
+            read_sensitive: true,
+        },
+    );
+    state.register_bearer_session(
+        "tok-z94-org-b",
+        BearerSession {
+            tenant_id: tid,
+            org_id: org_b,
+            actor_id: owner.clone(),
+            actor_kind: ActorKind::Human,
+            session_id: sid_b.clone(),
+            active_role_id: "owner".into(),
+            policy_epoch: 1,
+            staff_epoch: 1,
+            visible_direction_ids: "*".into(),
+            read_sensitive: true,
+        },
+    );
+    state.register_human_actor_proof(HumanActorProof {
+        actor_user_id: owner.clone(),
+        session_id: sid_o,
+        proof_token: "proof-z94-org-o".into(),
+        issued_at_epoch_seconds: now,
+        max_age_seconds: 300,
+    });
+    state.register_human_actor_proof(HumanActorProof {
+        actor_user_id: owner,
+        session_id: sid_b,
+        proof_token: "proof-z94-org-b".into(),
+        issued_at_epoch_seconds: now,
+        max_age_seconds: 300,
+    });
+
+    // Put Org O into post-termination ExpiredReadExportOnly (Z72/E60).
+    state.set_entitlement_mode(&org_o, EntitlementMode::ExpiredReadExportOnly);
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Regular mutating route MUST remain blocked by Barrier 7 (402 Payment Required).
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        "/api/v1/ledger/manual-operations",
+        "tok-z94-org-o",
+        Some("idem-z94-regular-write-01"),
+        None,
+        Some(json!({ "memo": "should be blocked" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(
+        as_json(&body)["code"],
+        "aifina.license.read_only_grace_expired"
+    );
+
+    // 2. Archive export POST without Idempotency-Key MUST be rejected by Barrier 6.
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        "/api/v1/org/archive/exports",
+        "tok-z94-org-o",
+        None,
+        None,
+        Some(json!({
+            "idempotencyKey": "z94-full-no-hdr",
+            "snapshotPosition": 40,
+            "postTerminationAuthRef": "e60_auth_01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(as_json(&body)["code"], "aifina.idempotency.key_missing");
+
+    // 3. Archive export POST with Idempotency-Key passes Barrier 7 into org_archive.rs:
+    //    without E60 ref -> handler returns post_termination_auth_required (NOT read_only_grace_expired!).
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        "/api/v1/org/archive/exports",
+        "tok-z94-org-o",
+        Some("idem-z94-create-no-e60-01"),
+        None,
+        Some(json!({
+            "idempotencyKey": "z94-full-no-e60",
+            "snapshotPosition": 40
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(
+        as_json(&body)["code"],
+        "aifina.archive.post_termination_auth_required"
+    );
+
+    // 4. Create archive export under ExpiredReadExportOnly with valid E60 ref -> 201 Created.
+    let p0 = b"FULL_ROUTER_PART0_POS_40";
+    let p1 = b"FULL_ROUTER_PART1_POS_40";
+    let create_body = json!({
+        "idempotencyKey": "z94-full-ok",
+        "snapshotPosition": 40,
+        "ttlSecs": 600,
+        "postTerminationAuthRef": "e60_auth_01",
+        "lastConfirmedOpId": "cmd_40",
+        "partsBase64": [
+            base64::engine::general_purpose::STANDARD.encode(p0),
+            base64::engine::general_purpose::STANDARD.encode(p1),
+        ]
+    });
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        "/api/v1/org/archive/exports",
+        "tok-z94-org-o",
+        Some("idem-z94-create-ok-0001"),
+        None,
+        Some(create_body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let created = as_json(&body);
+    let export_id = created["exportId"].as_str().expect("exportId").to_owned();
+    let manifest_b3 = created["manifestBlake3Hex"]
+        .as_str()
+        .expect("manifestBlake3Hex")
+        .to_owned();
+    assert_eq!(created["salesActivated"], false);
+    assert_eq!(created["writeAccessEnabled"], false);
+    assert_eq!(
+        state.entitlement_mode_for(&org_o),
+        EntitlementMode::ExpiredReadExportOnly
+    );
+
+    // 5. Download part 0 succeeds; Org B denied with lastConfirmedOp = null on all endpoints.
+    let (st, got_p0) = send_full(
+        &app,
+        "GET",
+        &format!("/api/v1/org/archive/exports/{export_id}/parts/0"),
+        "tok-z94-org-o",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(got_p0.as_slice(), p0);
+
+    for (method, uri, proof, body) in [
+        (
+            "GET",
+            format!("/api/v1/org/archive/exports/{export_id}"),
+            None,
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/org/archive/exports/{export_id}/parts/1"),
+            None,
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/org/archive/exports/{export_id}/revoke"),
+            Some("proof-z94-org-b"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/api/v1/org/archive/exports/{export_id}/reauthorize"),
+            None,
+            Some(json!({
+                "grantedToActorId": OWNER,
+                "grantedToRoleId": "owner",
+                "postTerminationAuthRef": "e60_auth_b"
+            })),
+        ),
+        (
+            "POST",
+            format!("/api/v1/org/archive/exports/{export_id}/close"),
+            None,
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/org/archive/exports/{export_id}/history"),
+            None,
+            None,
+        ),
+    ] {
+        let (st, resp_body) = send_full(
+            &app,
+            method,
+            &uri,
+            "tok-z94-org-b",
+            (method == "POST").then_some("idem-z94-org-b-denied-01"),
+            proof,
+            body,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "Org B {method} {uri}");
+        let parsed = as_json(&resp_body);
+        assert_eq!(parsed["code"], "aifina.archive.org_mismatch");
+        assert!(
+            parsed["lastConfirmedOp"].is_null(),
+            "leak on {method} {uri}"
+        );
+    }
+
+    // 6. Revoke passes Barrier 5c (with HumanActorProof) and Barrier 7; subsequent create replay
+    //    (same Idempotency-Key!) returns grant_revoked.
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/revoke"),
+        "tok-z94-org-o",
+        Some("idem-z94-revoke-0000001"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.auth.ai_execution_forbidden");
+
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/revoke"),
+        "tok-z94-org-o",
+        Some("idem-z94-revoke-0000001"),
+        Some("proof-z94-org-o"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(as_json(&body)["grantActive"], false);
+
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        "/api/v1/org/archive/exports",
+        "tok-z94-org-o",
+        Some("idem-z94-create-ok-0001"),
+        None,
+        Some(create_body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.archive.grant_revoked");
+
+    // 7. Reauthorize passes Barrier 7; preserves manifestBlake3Hex and serves exact part 1 bytes.
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/reauthorize"),
+        "tok-z94-org-o",
+        Some("idem-z94-reauth-0000001"),
+        None,
+        Some(json!({
+            "grantedToActorId": OWNER,
+            "grantedToRoleId": "owner",
+            "postTerminationAuthRef": "e60_auth_02"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(as_json(&body)["grantVersion"], 2);
+    assert_eq!(as_json(&body)["manifestBlake3Hex"], manifest_b3);
+
+    let (st, got_p1) = send_full(
+        &app,
+        "GET",
+        &format!("/api/v1/org/archive/exports/{export_id}/parts/1"),
+        "tok-z94-org-o",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(got_p1.as_slice(), p1);
+
+    // 8. Close passes Barrier 7 and permanently disables downloads.
+    let (st, body) = send_full(
+        &app,
+        "POST",
+        &format!("/api/v1/org/archive/exports/{export_id}/close"),
+        "tok-z94-org-o",
+        Some("idem-z94-close-00000001"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(as_json(&body)["closed"], true);
+
+    let (st, body) = send_full(
+        &app,
+        "GET",
+        &format!("/api/v1/org/archive/exports/{export_id}/parts/0"),
+        "tok-z94-org-o",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&body)["code"], "aifina.archive.release_revoked");
+    assert_eq!(
+        state.entitlement_mode_for(&org_o),
+        EntitlementMode::ExpiredReadExportOnly
+    );
 }

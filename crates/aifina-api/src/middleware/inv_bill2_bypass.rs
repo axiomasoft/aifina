@@ -26,6 +26,10 @@ pub(crate) fn exempt(req: &Request) -> bool {
                         | "/api/v1/migration/mode/export-snapshot"
                         | "/api/v1/licensing/seats/release"
                         | "/api/v1/licensing/seats/evict"
+                        | "/api/v1/org/archive/exports"
+                        | "/api/v1/org/archive/exports/{exportId}/revoke"
+                        | "/api/v1/org/archive/exports/{exportId}/reauthorize"
+                        | "/api/v1/org/archive/exports/{exportId}/close"
                 )))
 }
 

@@ -445,12 +445,39 @@ fn now_secs(state: &ApiState) -> u64 {
     u64::try_from(current_epoch_secs(state).max(0)).unwrap_or(0)
 }
 
+/// Releases an uncommitted Barrier-8 in-memory `InProgress` lease on exit so subsequent
+/// retries always re-enter `org_archive` and re-verify live grant/revocation state instead
+/// of stalling on `409 command_in_progress` or replaying a stale pre-revocation receipt.
+struct BarrierLeaseGuard<'a> {
+    state: &'a ApiState,
+    pctx: &'a PipelineRequestContext,
+}
+
+impl Drop for BarrierLeaseGuard<'_> {
+    fn drop(&mut self) {
+        if self.state.placement_router.is_none()
+            && let Some(claim) = &self.pctx.idempotency_claim
+        {
+            self.state.idempotency.release_lease(
+                self.pctx.tenant_ctx.org_id.as_str(),
+                &claim.command_key,
+                &claim.idempotency_key,
+                &claim.lease_token,
+            );
+        }
+    }
+}
+
 async fn handle_create_export(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
     uri: Uri,
     body: Bytes,
 ) -> Response<Body> {
+    let _lease_guard = BarrierLeaseGuard {
+        state: &state,
+        pctx: &pctx,
+    };
     if let Err((status, code, detail)) = check_base_caller(&state, &pctx, &uri, false) {
         return problem_response(status, code, detail, None, None);
     }
@@ -677,13 +704,15 @@ async fn handle_get_status(
             bundle_version: task.bundle_version.clone(),
             last_confirmed_op: task.last_confirmed_op.clone(),
         });
-        return problem_response(
-            status,
-            code,
-            detail,
-            Some(&task.bundle_version),
-            Some(&task.last_confirmed_op),
-        );
+        let (leak_ver, leak_op) = if code == "aifina.archive.org_mismatch" {
+            (None, None)
+        } else {
+            (
+                Some(task.bundle_version.as_str()),
+                Some(&task.last_confirmed_op),
+            )
+        };
+        return problem_response(status, code, detail, leak_ver, leak_op);
     }
     state.org_archive.record_audit(ArchiveAuditEvent {
         export_id: task.export_id.clone(),
@@ -742,13 +771,15 @@ async fn handle_get_part(
             bundle_version: task.bundle_version.clone(),
             last_confirmed_op: task.last_confirmed_op.clone(),
         });
-        return problem_response(
-            status,
-            code,
-            detail,
-            Some(&task.bundle_version),
-            Some(&task.last_confirmed_op),
-        );
+        let (leak_ver, leak_op) = if code == "aifina.archive.org_mismatch" {
+            (None, None)
+        } else {
+            (
+                Some(task.bundle_version.as_str()),
+                Some(&task.last_confirmed_op),
+            )
+        };
+        return problem_response(status, code, detail, leak_ver, leak_op);
     }
     let Some(bytes) = task.parts.get(part_index).cloned() else {
         return problem_response(
@@ -792,6 +823,10 @@ async fn handle_revoke(
     Extension(pctx): Extension<PipelineRequestContext>,
     uri: Uri,
 ) -> Response<Body> {
+    let _lease_guard = BarrierLeaseGuard {
+        state: &state,
+        pctx: &pctx,
+    };
     if let Err((status, code, detail)) = check_base_caller(&state, &pctx, &uri, true) {
         return problem_response(status, code, detail, None, None);
     }
@@ -851,6 +886,10 @@ async fn handle_reauthorize(
     uri: Uri,
     body: Bytes,
 ) -> Response<Body> {
+    let _lease_guard = BarrierLeaseGuard {
+        state: &state,
+        pctx: &pctx,
+    };
     if let Err((status, code, detail)) = check_base_caller(&state, &pctx, &uri, true) {
         return problem_response(status, code, detail, None, None);
     }
@@ -912,8 +951,8 @@ async fn handle_reauthorize(
             StatusCode::FORBIDDEN,
             "aifina.archive.org_mismatch",
             "archive export belongs to a different organization",
-            Some(&task.bundle_version),
-            Some(&task.last_confirmed_op),
+            None,
+            None,
         );
     }
     if task.closed {
@@ -968,6 +1007,10 @@ async fn handle_close(
     Extension(pctx): Extension<PipelineRequestContext>,
     uri: Uri,
 ) -> Response<Body> {
+    let _lease_guard = BarrierLeaseGuard {
+        state: &state,
+        pctx: &pctx,
+    };
     if let Err((status, code, detail)) = check_base_caller(&state, &pctx, &uri, true) {
         return problem_response(status, code, detail, None, None);
     }
@@ -995,8 +1038,8 @@ async fn handle_close(
             StatusCode::FORBIDDEN,
             "aifina.archive.org_mismatch",
             "archive export belongs to a different organization",
-            Some(&task.bundle_version),
-            Some(&task.last_confirmed_op),
+            None,
+            None,
         );
     }
     task.closed = true;
@@ -1050,8 +1093,8 @@ async fn handle_history(
             StatusCode::FORBIDDEN,
             "aifina.archive.org_mismatch",
             "archive export belongs to a different organization",
-            Some(&task.bundle_version),
-            Some(&task.last_confirmed_op),
+            None,
+            None,
         );
     }
     let events = state.org_archive.audit_log(&export_id);
