@@ -95,6 +95,7 @@ impl ApiState {
             pii_vault: Arc::new(PiiVaultRuntime::new_standalone_sqlite()),
             idempotency: IdempotencyCoordinator::new(),
             action_attempts: Default::default(),
+            org_archive: Default::default(),
             ukep_prepare_disabled: AtomicBool::new(
                 std::env::var("AIFINA_UKEP_PREPARE_DISABLED").as_deref() == Ok("1"),
             ),
@@ -294,6 +295,7 @@ impl ApiState {
             pii_vault,
             idempotency: IdempotencyCoordinator::new(),
             action_attempts: Default::default(),
+            org_archive: Default::default(),
             ukep_prepare_disabled: AtomicBool::new(
                 std::env::var("AIFINA_UKEP_PREPARE_DISABLED").as_deref() == Ok("1"),
             ),

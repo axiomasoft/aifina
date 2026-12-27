@@ -168,6 +168,8 @@ pub struct ApiState {
     pub idempotency: IdempotencyCoordinator,
     /// B38 action attempt binding metadata for `GET /api/v1/actions/{attemptKey}/result`.
     pub(crate) action_attempts: Arc<crate::routes::action_results::ActionAttemptRegistry>,
+    /// I36a full-organization archive export tasks & content-free audit log.
+    pub(crate) org_archive: Arc<crate::routes::org_archive::OrgArchiveService>,
     /// Rollback gate: disables creating new UKEP prepare-sign intents while keeping receipt/signature verification open.
     pub(crate) ukep_prepare_disabled: AtomicBool,
     /// Rollback gate: disables queueing new outbound EDO replies while preserving queue, titles, and history reads.

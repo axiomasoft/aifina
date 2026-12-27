@@ -27,6 +27,7 @@ pub(crate) mod leases;
 pub(crate) mod licensing_seats;
 pub(crate) mod migration;
 pub(crate) mod migration_ingest;
+pub(crate) mod org_archive;
 pub mod partner;
 pub mod personas;
 pub mod pii_vault;
