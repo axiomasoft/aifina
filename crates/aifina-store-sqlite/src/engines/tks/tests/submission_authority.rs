@@ -625,3 +625,311 @@ async fn prepare_checks_ready_status_digest_binding_and_recipient() -> TestResul
 
     Ok(())
 }
+
+struct NoopPackHost;
+
+impl PackHost for NoopPackHost {
+    type Runner = NeverRunner;
+    fn archive(
+        &self,
+        _req: &aifina_tax::adapters::dispatch::InstallRequest,
+    ) -> Result<aifina_tax::domain::pack::Archive, ProblemDetails> {
+        Err(invalid("unused"))
+    }
+    fn validate(&self, _name: &str, _xsd: &str, _xml: &[u8]) -> Result<(), ProblemDetails> {
+        Ok(())
+    }
+    fn component(
+        &self,
+        _module: &[u8],
+        _digest: &str,
+        _org: &str,
+        _now: i64,
+    ) -> Result<Self::Runner, ProblemDetails> {
+        Err(invalid("unused"))
+    }
+}
+
+struct NeverRunner;
+
+impl aifina_tax::ports::CountryTaxPackRunner for NeverRunner {
+    fn run_period_procedure(
+        &mut self,
+        _procedure: &str,
+        _input_jcs: &str,
+    ) -> Result<String, ProblemDetails> {
+        Err(invalid("unused"))
+    }
+    fn compile_return(
+        &mut self,
+        _form_code: &str,
+        _form_version: &str,
+        _period: &str,
+        _tags: &[(String, i64)],
+        _input_jcs: &str,
+    ) -> Result<Vec<u8>, ProblemDetails> {
+        Err(invalid("unused"))
+    }
+}
+
+#[tokio::test]
+async fn enqueue_binds_attempt_key_to_single_submission_triple() -> TestResult {
+    use crate::adapters::tax::transaction::Transaction;
+    use crate::standalone_db_opener::{DeviceProfile, SqliteLifecycleHost, SyncProfile};
+    use aifina_authz::TrustedMfaEvidence;
+    use aifina_ports::HumanActorProof;
+    use zeroize::Zeroizing;
+
+    let folder = tempfile::tempdir()?;
+    let host = SqliteLifecycleHost::open(
+        folder.path().join("enqueue.db"),
+        &Zeroizing::new([47; 32]),
+        SyncProfile::Normal,
+        DeviceProfile::Desktop,
+        0,
+    )?;
+    let tx = host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    crate::adapters::apply_data_plane_migrations(db)?;
+
+    let ctx = owner();
+    let org = ctx.org_id.as_str();
+    let tenant = ctx.tenant_id.as_str();
+    let jur = "jur_01J00000000000000000000021";
+    let reg = "reg_01J00000000000000000000021";
+    let pkg = "pkg_01J00000000000000000000021";
+    let pack = "tpi_01J00000000000000000000021";
+    let unit = "tfu_01J00000000000000000000021";
+    let r2_id = "tax_01J00000000000000000000021";
+    let s2_id = "tax_01J00000000000000000000022";
+    let s2_dup = "tax_01J00000000000000000000023";
+    let xml = b"<return/>";
+    let sig_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../aifina-client-bridge/tests/fixtures/tax_return_signature.der");
+    let sig_bytes = std::fs::read(sig_path)?;
+    let xml_sha = hex::encode(Sha256::digest(xml));
+    let xsd = "<xs:schema/>";
+    let xsd_sha = hex::encode(Sha256::digest(xsd.as_bytes()));
+    let pack_data = json!({
+        "rules": [],
+        "accounts": {},
+        "presets": [],
+        "coverage": {},
+        "forms": {
+            "KND1151001": {
+                "schema": "knd1151001_5_12.xsd",
+                "version": "5.12",
+                "procedure": "vat",
+                "controls": {}
+            }
+        },
+        "schemas": { "knd1151001_5_12.xsd": xsd }
+    })
+    .to_string();
+    let pack_sha = "c".repeat(64);
+    let rule_sha = "d".repeat(64);
+
+    db.execute(
+        "INSERT INTO core_organization(id,tenant_account_id,created_at,name,country_jurisdiction_id,functional_currency,org_kind,placement_epoch,write_fence_state,settings)
+         VALUES(?1,?2,0,'Books','RU','RUB','LEGAL_ENTITY',1,'ACTIVE','{}')",
+        (org, tenant),
+    )?;
+    db.execute(
+        "INSERT INTO regc_package(id,created_at,version,channel,scope,content_schema_version,signature_meta,manifest_hash,pack_kind)
+         VALUES(?1,1,'1.0.0','stable','ru',1,'{}',?2,'TAX')",
+        (pkg, &pack_sha),
+    )?;
+    db.execute(
+        "INSERT INTO tax_jurisdiction(id,iso_code,level,name,currency_code,valid_from)
+         VALUES(?1,'RU','COUNTRY','RU','RUB','2020-01-01')",
+        [jur],
+    )?;
+    db.execute(
+        "INSERT INTO tax_pack_install(id,tenant_id,org_id,pack_code,jurisdiction_id,semver,content_sha256,signature_ed25519,status,installed_at_ms,package_id,manifest_jcs,pack_data_jcs,pack_bytes,trust_state_jcs)
+         VALUES(?1,?2,?3,'ru-base',?4,'1.0.0',?5,'sig','ACTIVE',1,?6,'{}',?7,X'01','{}')",
+        (pack, tenant, org, jur, &pack_sha, pkg, &pack_data),
+    )?;
+    db.execute(
+        "INSERT INTO tax_regime(id,created_at,code,name_i18n,payer_kinds,compatible_with,org_id,pack_install_id,jurisdiction_id,name,tax_family,accounting_basis,deduction_mode,filing_cadence,valid_from,recorded_at_ms,config_json)
+         VALUES(?1,1,'VAT','{}','[]','[]',?2,?3,?4,'VAT','INDIRECT_VAT_GST','ACCRUAL','FULL_CREDIT','QUARTERLY','2020-01-01',1,'{}')",
+        (reg, org, pack, jur),
+    )?;
+    db.execute(
+        "INSERT INTO tax_filing_unit(id,tenant_id,org_id,jurisdiction_id,regime_id,reporting_currency,reporting_exponent,effective_from,recorded_at_ms,coa_profile_ref)
+         VALUES(?1,?2,?3,?4,?5,'RUB',2,'2026-01-01',1,'rsbu')",
+        (unit, tenant, org, jur, reg),
+    )?;
+    db.execute(
+        "INSERT INTO tax_return_snapshot(id,org_id,filing_unit_id,form_code,reporting_period,status,cel_critical_refusal_count,pack_id,pack_sha256,rule_snapshot_hash,regional_overlays_jcs,engine_version,xsd_sha256,cel_rules_sha256,knowledge_cutoff_at,input_snapshot_jcs,input_snapshot_sha256,exported_stale_pack)
+         VALUES(?1,?2,?3,'KND1151001','2026-12','READY_FOR_SIGN',0,?4,?5,?6,'[]','0.1.0',?7,?8,100,'{}',?9,0)",
+        (r2_id, org, unit, pack, &pack_sha, &rule_sha, &xsd_sha, &rule_sha, &rule_sha),
+    )?;
+    db.execute(
+        "INSERT INTO tax_return_file(id,org_id,snapshot_id,encoding,content_sha256,payload)
+         VALUES('txf_01J00000000000000000000021',?1,?2,'windows-1251',?3,?4)",
+        (org, r2_id, &xml_sha, &xml[..]),
+    )?;
+
+    let body = json!({
+        "returnId": r2_id,
+        "submissionId": s2_id,
+        "authorityCode": "7701",
+        "signatureB64": STANDARD.encode(&sig_bytes)
+    });
+    let raw = canonicalize_jcs_string(&body)?;
+    let mut store = Transaction(db);
+    let count = async |db: &mut Transaction<'_>,
+                       table: &str|
+           -> Result<String, Box<dyn std::error::Error>> {
+        let rows = db
+            .rows(
+                &format!("SELECT CAST(COUNT(*) AS TEXT) AS cnt FROM {table} WHERE org_id=$1"),
+                vec![org.into()],
+            )
+            .await?;
+        Ok(rows[0]["cnt"].clone())
+    };
+
+    // 1. Before approval scope, enqueue fails with 403 and writes ZERO rows across all 3 tables.
+    let err = command(
+        &mut store,
+        &NoopPackHost,
+        &ctx,
+        SUBMIT,
+        &raw,
+        "Q2-j22a-0001",
+        100_000,
+        "lower(hex(f.payload))",
+    )
+    .await
+    .expect_err("must require approval");
+    assert_eq!(err.code, "aifina.auth.ai_execution_forbidden");
+    for tbl in ["ru_tax_submission_outbox", "ru_tks_docflow", "sys_outbox"] {
+        assert_eq!(count(&mut store, tbl).await?, "0", "{tbl}");
+    }
+
+    let make_approval =
+        |payload: &Value| -> Result<approval::Approval, Box<dyn std::error::Error>> {
+            let proof = HumanActorProof {
+                actor_user_id: ctx.actor_id.clone(),
+                session_id: ctx.session_id.clone(),
+                proof_token: "j22a-proof".into(),
+                issued_at_epoch_seconds: 100,
+                max_age_seconds: 60,
+            };
+            let ev = TrustedMfaEvidence {
+                actor_user_id: ctx.actor_id.clone(),
+                session_id: ctx.session_id.clone(),
+                issued_at_epoch_seconds: 100,
+                factor_kind: "webauthn_passkey".into(),
+                verified: true,
+                payment_scope: None,
+                bound_operation: Some(approval::ABILITY.into()),
+                bound_account: None,
+                bound_amount_minor: None,
+            };
+            Ok(approval::Approval::verify(
+                &ctx, payload, proof, &ev, false, 100,
+            )?)
+        };
+
+    // 2. With valid approval, Q2 enqueues exactly one S2 triple across all 3 tables.
+    let receipt_raw = make_approval(&body)?
+        .run(command(
+            &mut store,
+            &NoopPackHost,
+            &ctx,
+            SUBMIT,
+            &raw,
+            "Q2-j22a-0001",
+            100_000,
+            "lower(hex(f.payload))",
+        ))
+        .await?;
+    let receipt: Value = serde_json::from_str(&receipt_raw)?;
+    assert_eq!(receipt["aggregateId"], s2_id);
+    assert_eq!(receipt["attemptKey"], "Q2-j22a-0001");
+    assert_eq!(receipt["returnId"], r2_id);
+    assert_eq!(receipt["artifactSha256"], xml_sha);
+    assert_eq!(receipt["status"], "QUEUED");
+    assert_eq!(receipt["deliveryConfirmed"], false);
+    assert_eq!(receipt["operatorVerified"], false);
+
+    for tbl in ["ru_tax_submission_outbox", "ru_tks_docflow", "sys_outbox"] {
+        assert_eq!(count(&mut store, tbl).await?, "1", "{tbl}");
+    }
+    let outbox = store
+        .rows(
+            "SELECT payload_jcs, status FROM sys_outbox WHERE org_id=$1 AND event_id=$2",
+            vec![org.into(), s2_id.into()],
+        )
+        .await?;
+    assert_eq!(outbox[0]["status"], "PENDING");
+    let outbox_payload: Value = serde_json::from_str(&outbox[0]["payload_jcs"])?;
+    assert_eq!(outbox_payload["attemptKey"], "Q2-j22a-0001");
+    assert_eq!(outbox_payload["submissionId"], s2_id);
+    assert_eq!(outbox_payload["returnId"], r2_id);
+    assert_eq!(outbox_payload["artifactSha256"], xml_sha);
+
+    // 3. Second key Q2b for the exact same (org, authority, artifact) fails unique constraint; counts stay 1.
+    let dup_body = json!({
+        "returnId": r2_id,
+        "submissionId": s2_dup,
+        "authorityCode": "7701",
+        "signatureB64": STANDARD.encode(&sig_bytes)
+    });
+    let dup_raw = canonicalize_jcs_string(&dup_body)?;
+    assert!(
+        make_approval(&dup_body)?
+            .run(command(
+                &mut store,
+                &NoopPackHost,
+                &ctx,
+                SUBMIT,
+                &dup_raw,
+                "Q2b-j22a-0002",
+                100_000,
+                "lower(hex(f.payload))",
+            ))
+            .await
+            .is_err(),
+        "duplicate artifact under second key must be rejected"
+    );
+    for tbl in ["ru_tax_submission_outbox", "ru_tks_docflow", "sys_outbox"] {
+        assert_eq!(count(&mut store, tbl).await?, "1", "{tbl}");
+    }
+
+    // 4. Read projection exposes the single QUEUED S2; foreign org is denied with 403.
+    let out_raw = query(
+        &mut store,
+        &ctx,
+        "ru.tks.outbox",
+        "{}",
+        100_000,
+        "lower(hex(f.payload))",
+    )
+    .await?;
+    let out_rows: Value = serde_json::from_str(&out_raw)?;
+    assert_eq!(out_rows.as_array().map(Vec::len), Some(1));
+    assert_eq!(out_rows[0]["id"], s2_id);
+    assert_eq!(out_rows[0]["snapshot_id"], r2_id);
+    assert_eq!(out_rows[0]["state"], "QUEUED");
+
+    let foreign = TenantCtx {
+        org_id: OrgId::from_parts(0, 0, 9),
+        ..owner()
+    };
+    let for_err = query(
+        &mut store,
+        &foreign,
+        "ru.tks.outbox",
+        "{}",
+        100_000,
+        "lower(hex(f.payload))",
+    )
+    .await
+    .expect_err("foreign org must be denied");
+    assert_eq!(for_err.status, 403);
+
+    Ok(())
+}

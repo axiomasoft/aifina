@@ -284,18 +284,37 @@ pub async fn command(
         .form_code
         .strip_prefix("KND")
         .unwrap_or(&snap.form_code);
-    let mut body = json!({"submissionId":id,"formKnd":knd,"authorityCode":req.authority_code,"xmlB64":STANDARD.encode(xml),"signatureB64":req.signature_b64,"mchd":mchd});
+    let mut body = json!({
+        "submissionId": id,
+        "attemptKey": idem,
+        "returnId": req.return_id,
+        "artifactSha256": snap.content_sha256,
+        "formKnd": knd,
+        "authorityCode": req.authority_code,
+        "xmlB64": STANDARD.encode(xml),
+        "signatureB64": req.signature_b64,
+        "mchd": mchd
+    });
     if let Some(response) = &req.response {
         body["response"] = json!(response);
     }
     let payload = canonicalize_jcs_string(&body).map_err(invalid)?;
-    db.execute("INSERT INTO ru_tax_submission_outbox(id,org_id,snapshot_id,fns_authority_code,form_knd,artifact_sha256,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![id.as_str().into(),org.into(),req.return_id.as_str().into(),req.authority_code.as_str().into(),knd.into(),snap.content_sha256.into(),now.into()]).await?;
+    db.execute("INSERT INTO ru_tax_submission_outbox(id,org_id,snapshot_id,fns_authority_code,form_knd,artifact_sha256,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7)",vec![id.as_str().into(),org.into(),req.return_id.as_str().into(),req.authority_code.as_str().into(),knd.into(),snap.content_sha256.clone().into(),now.into()]).await?;
     db.execute("INSERT INTO ru_tks_docflow(id,org_id,submission_id,operator_name,operator_docflow_id,state,updated_at_ms) VALUES($1,$2,$1,'ASTRAL_PLATFORM',$1,'QUEUED',$3)",vec![id.as_str().into(),org.into(),now.into()]).await?;
     db.execute("INSERT INTO sys_outbox(event_id,org_id,topic,payload_jcs,status,occurred_at_ms,created_at_ms) VALUES($1,$2,$3,$4,'PENDING',$5,$5)",vec![id.as_str().into(),org.into(),TOPIC.into(),payload.into(),now.into()]).await?;
     if let Some(response) = req.response {
         response.link(db, org, &req.authority_code, &id).await?;
     }
-    canonicalize_jcs_string(&json!({"aggregateId":id,"status":"QUEUED"})).map_err(invalid)
+    canonicalize_jcs_string(&json!({
+        "aggregateId": id,
+        "attemptKey": idem,
+        "returnId": req.return_id,
+        "artifactSha256": snap.content_sha256,
+        "status": "QUEUED",
+        "deliveryConfirmed": false,
+        "operatorVerified": false
+    }))
+    .map_err(invalid)
 }
 
 #[derive(Deserialize)]
