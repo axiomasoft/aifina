@@ -28,19 +28,23 @@ const MOVEMENTS: &str = "/api/v1/bank/statements/movements";
 const DISPUTES: &str = "/api/v1/bank/statements/disputes";
 const DISPUTE_GET: &str = "/api/v1/bank/statements/disputes/{dispute_id}";
 const DISPUTE_DECIDE: &str = "/api/v1/bank/statements/disputes/{dispute_id}/decide";
+const POSTING_BATCHES: &str = "/api/v1/bank/statements/posting-batches";
+const POSTING_BATCH_GET: &str = "/api/v1/bank/statements/posting-batches/{intentKey}";
 
 pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
     super::scenario::ability(method, path)
         .or_else(|| attempts::ability(method, path))
         .or(match (method, path) {
             ("POST", SYNC | IMPORT | DISPUTES) => Some("bank.statement.import_match"),
+            ("POST", POSTING_BATCHES) => Some("doc.primary.post"),
             (
                 "POST",
                 CATEGORIZE | ARTICLE_REVISE | DISPUTE_DECIDE | super::bank_acquiring::RECONCILE,
             ) => Some("bank.statement.post"),
-            ("GET", LIST | MOVEMENTS | DISPUTE_GET | super::bank_acquiring::BATCH) => {
-                Some("bank.statement.read")
-            }
+            (
+                "GET",
+                LIST | MOVEMENTS | DISPUTE_GET | POSTING_BATCH_GET | super::bank_acquiring::BATCH,
+            ) => Some("bank.statement.read"),
             _ => None,
         })
 }
@@ -55,6 +59,8 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(DISPUTES, post(open_dispute))
         .route(DISPUTE_GET, get(read_dispute))
         .route(DISPUTE_DECIDE, post(decide_dispute))
+        .route(POSTING_BATCHES, post(post_batch))
+        .route(POSTING_BATCH_GET, get(read_posting_batch))
         .merge(attempts::router())
 }
 
@@ -244,6 +250,38 @@ pub(crate) async fn decide_dispute(
         statement::DISPUTE_DECIDE,
         StatusCode::OK,
         |_| json!({}),
+    )
+    .await
+}
+
+/// Execute or resume a confirmed bank statement batch posting run (`doc.primary.post`).
+#[utoipa::path(post,path="/api/v1/bank/statements/posting-batches",tag="bank",request_body(content=Object,description="Confirmed queue items, canonical JCS digest and intentKey"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Batch posting record with per-row durable outcomes"),(status=403,description="Missing doc.primary.post or revoked authority"),(status=409,description="Digest mismatch or posting batch stopped")))]
+pub(crate) async fn post_batch(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        state,
+        ctx,
+        statement::POSTING_BATCH_POST,
+        StatusCode::OK,
+        |v| json!({ "aggregateId": v["intentKey"] }),
+    )
+    .await
+}
+
+/// Read-only status and per-row history for a confirmed posting batch (`bank.statement.read`).
+#[utoipa::path(get,path="/api/v1/bank/statements/posting-batches/{intentKey}",tag="bank",params(("intentKey"=String,Path)),responses((status=200,description="Durable posting batch record and per-row outcomes"),(status=403,description="Missing bank.statement.read or revoked authority"),(status=404,description="Posting batch not found")))]
+pub(crate) async fn read_posting_batch(
+    State(state): State<Arc<ApiState>>,
+    Extension(ctx): Extension<PipelineRequestContext>,
+    Path(intent_key): Path<String>,
+) -> Response {
+    execute_query_view(
+        state,
+        ctx,
+        statement::POSTING_BATCH_STATUS,
+        json!({ "intentKey": intent_key }),
     )
     .await
 }

@@ -1,14 +1,16 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AfOcrMatchPanel } from './AfOcrMatchPanel';
 import {
   createOcrMatchReviewController,
+  formatOcrMoney,
   type OcrDraftRecord,
   type OcrMatchTransportPort,
   type OcrReviewScope,
   type OcrTransportError,
 } from './ocrMatchReview';
+import { httpOcrMatchTransport } from './ocrMatchReviewHttp';
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
 
 const RUB = 'RUB' as CurrencyCode;
@@ -524,6 +526,126 @@ describe('B60b OCR review and scan-EDO match in Vue', () => {
     expect(await ctrl.openDraft(doc.draftId)).toBe(false);
     expect(ctrl.status.value).toBe('forbidden');
     expect(ctrl.draft.value).toBeNull();
+    ctrl.dispose();
+  });
+
+  it('B60B-02 + canonical money: scrubs pendingAttempt on revocation and rejects non-canonical i64 minors', async () => {
+    const doc = makeBaseDraft({
+      draftId: 'doc_rev_pending',
+      filename: 'scan.pdf',
+      sourceBlobRef: 'vault://sha256/rev',
+      contentDigestSha256: 'rev',
+      latestOcrProposedMinor: '125900',
+    });
+    const ctrl = createOcrMatchReviewController({
+      transport: {
+        intakeFile: async () => doc,
+        loadDraft: async () => doc,
+        saveField: async () => {
+          throw { status: 0, code: 'aifina.network.disconnected', message: 'drop', retryable: true };
+        },
+        reconcileAttempt: async () => doc,
+        resolvePair: async () => doc,
+        postDocument: async () => doc,
+      },
+      initialScope: SCOPE_A_P7,
+    });
+    const el = mountPanel(ctrl);
+    expect(await ctrl.openDraft(doc.draftId)).toBe(true);
+    ctrl.updateEditedValue('125000');
+    expect(await ctrl.saveConfirmedField('att-active-drop')).toBe(false);
+    expect(ctrl.pendingAttempt.value?.attemptKey).toBe('att-active-drop');
+    await nextTick();
+    expect(el.querySelector('[data-af-ocr-recover]')).not.toBeNull();
+
+    ctrl.scrubForRevocation('Отозвано p7->p8', 'p8');
+    await nextTick();
+    expect(ctrl.status.value).toBe('forbidden');
+    expect(ctrl.pendingAttempt.value).toBeNull();
+    expect(el.querySelector('[data-af-ocr-recover]')).toBeNull();
+    expect(el.querySelector('[data-af-ocr-thumbnail]')).toBeNull();
+
+    // Non-canonical i64 values must render safely as '—' without throwing.
+    expect(formatOcrMoney('0125000', RUB)).toBe('—');
+    expect(formatOcrMoney('-0', RUB)).toBe('—');
+    expect(formatOcrMoney('99999999999999999999', RUB)).toBe('—');
+    expect(formatOcrMoney('125000', RUB)).toContain('1');
+    ctrl.dispose();
+  });
+
+  it('B60B-01: httpOcrMatchTransport targets live primary_docs OCR routes and replacement uses real file input', async () => {
+    const calls: { url: string; method: string; body: string }[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, method: String(init?.method ?? 'GET'), body: String(init?.body ?? '') });
+      if (url.endsWith('/api/v1/docs/ocr/intake')) {
+        return new Response(JSON.stringify({ data: { draftId: 'doc_http_1', orgId: 'org_a', sourceBlobRef: 'vault://sha256/abc', revision: 1, latestOcrProposedMinor: '125900', verifiedFields: {} } }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/pairs/resolution')) {
+        return new Response(JSON.stringify({ data: { pairKey: 'p1', existingDocumentId: 'doc_http_1', candidateDocumentId: 'doc_edo_1', chosenDocId: 'doc_edo_1', justification: 'ok', groupCount: 1 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ data: { draftId: 'doc_http_1', orgId: 'org_a', sourceBlobRef: 'vault://sha256/abc', revision: 2, latestOcrProposedMinor: '125900', verifiedFields: { gross_total: { fieldName: 'gross_total', page: 1, sourceBlobRef: 'vault://sha256/abc', proposedValue: '125900', confirmedValue: '125000', currency: 'RUB', authorId: 'act_1', confirmedRevision: 2, confirmedAt: 100 } } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const http = httpOcrMatchTransport({ fetchImpl: fetchMock });
+    const loaded = await http.intakeFile({
+      orgId: 'org_a',
+      filename: 'scan.pdf',
+      sourceKind: 'pdf',
+      sourceBlobRef: 'vault://sha256/abc',
+      contentDigestSha256: 'abc',
+      attemptKey: 'att-http-1',
+    });
+    expect(loaded.draftId).toBe('doc_http_1');
+    const saved = await http.saveField({
+      orgId: 'org_a',
+      draftId: 'doc_http_1',
+      fieldName: 'gross_total',
+      expectedRevision: 1,
+      confirmedValueMinor: '125000',
+      currency: RUB,
+      attemptKey: 'att-http-save',
+    });
+    expect(saved.verifiedFields['gross_total']?.confirmedValue).toBe('125000');
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST /api/v1/docs/ocr/intake',
+      'GET /api/v1/docs/ocr/drafts/doc_http_1/verified',
+      'POST /api/v1/docs/ocr/drafts/doc_http_1/confirm-field',
+    ]);
+
+    let capturedFilename = '';
+    const ctrl = createOcrMatchReviewController({
+      transport: {
+        intakeFile: async (req) => {
+          capturedFilename = req.filename;
+          return loaded;
+        },
+        loadDraft: async () => {
+          throw { status: 422, code: 'aifina.ocr.unreadable', message: 'Unreadable PDF' };
+        },
+        saveField: async () => loaded,
+        reconcileAttempt: async () => loaded,
+        resolvePair: async () => loaded,
+        postDocument: async () => loaded,
+      },
+      initialScope: SCOPE_A_P7,
+    });
+    const el = mountPanel(ctrl, undefined);
+    expect(await ctrl.openDraft('doc_bad')).toBe(false);
+    expect(ctrl.status.value).toBe('ocr_error');
+    await nextTick();
+    const fileInput = el.querySelector('[data-af-ocr-replace-input]') as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    expect(capturedFilename).toBe('');
     ctrl.dispose();
   });
 });

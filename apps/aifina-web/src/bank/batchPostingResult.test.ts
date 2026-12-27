@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AfBatchPostingPanel } from './AfBatchPostingPanel';
 import {
   computeBatchCounters,
@@ -12,6 +12,7 @@ import {
   type PostingBatchRowView,
   type PostingBatchSnapshot,
 } from './batchPostingResult';
+import { httpBatchPostingTransport } from './batchPostingResultHttp';
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
 
 const RUB = 'RUB' as CurrencyCode;
@@ -352,5 +353,93 @@ describe('B57b confirmed batch posting outcome and recovery in Vue', () => {
     expect(el).toBeDefined();
     ctrl.dispose();
     ctrlRollback.dispose();
+  });
+
+  it('B57B-01 + revocation: httpBatchPostingTransport calls live routes and scrub/switchScope clear pendingAttempt', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      calls.push(`${String(init?.method ?? 'GET')} ${url}`);
+      return new Response(
+        JSON.stringify({
+          data: {
+            orgId: 'org_a',
+            intentKey: 'batch-http-1',
+            queueIntentKey: 'q-http-1',
+            confirmedDigest: 'dig-http-1',
+            lastConfirmedVersion: 2,
+            paymentOrdersCreated: 0,
+            postingEnabled: true,
+            rows: [
+              {
+                txId: 'tx_1',
+                draftId: 'doc_1',
+                expectedRevision: 1,
+                accountCode: '60.01',
+                attemptKey: 'att_1',
+                postingDate: '2026-12-01',
+                amountMinor: '125000',
+                currency: 'RUB',
+                isCredit: false,
+                outcome: { status: 'POSTED', postingGroupId: 'grp_1', journalEntryId: 'jrn_1' },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const http = httpBatchPostingTransport({ fetchImpl: fetchMock });
+    const statusSnap = await http.readBatchStatus({ orgId: 'org_a', intentKey: 'batch-http-1' });
+    expect(statusSnap.rows[0]?.outcome.kind).toBe('posted');
+    expect(statusSnap.paymentCommandsIssued).toBe(0);
+    await http.postConfirmedBatch({
+      orgId: 'org_a',
+      intentKey: 'batch-http-1',
+      queueIntentKey: 'q-http-1',
+      priorBatchIntentKey: null,
+      confirmedDigest: 'dig-http-1',
+      items: [
+        {
+          txId: 'tx_1',
+          draftId: 'doc_1',
+          expectedRevision: 1,
+          accountCode: '60.01',
+          attemptKey: 'att_1',
+        },
+      ],
+      postingEnabled: true,
+    });
+    expect(calls).toEqual([
+      'GET /api/v1/bank/statements/posting-batches/batch-http-1',
+      'POST /api/v1/bank/statements/posting-batches',
+    ]);
+
+    const snap = makeSnapshot({ intentKey: 'batch-rev-1', rows: make47Rows(12, -1) });
+    const ctrl = createBatchPostingController({
+      transport: {
+        readBatchStatus: async () => snap,
+        enqueueDrafts: async () => snap,
+        postConfirmedBatch: async () => {
+          throw { status: 0, code: 'aifina.network.disconnected', message: 'drop', retryable: true };
+        },
+      },
+      initialScope: SCOPE_CHIEF_P7,
+    });
+    const el = mountPanel(ctrl);
+    expect(await ctrl.openBatchHistory(snap.intentKey)).toBe(true);
+    ctrl.grantExplicitConsentForCurrentList();
+    expect(await ctrl.executeConfirmedPost(snap.intentKey)).toBe(false);
+    await nextTick();
+    expect(el.querySelector('[data-af-batch-recover]')).not.toBeNull();
+    ctrl.scrubForRevocation('Отозвано', 'p8');
+    await nextTick();
+    expect(ctrl.pendingAttempt.value).toBeNull();
+    expect(el.querySelector('[data-af-batch-recover]')).toBeNull();
+
+    ctrl.switchScope({ ...SCOPE_CHIEF_P7, permissionVersion: 'p9' });
+    expect(ctrl.snapshot.value).toBeNull();
+    ctrl.dispose();
   });
 });

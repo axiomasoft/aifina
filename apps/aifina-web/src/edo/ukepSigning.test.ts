@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createApp, h, nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AfUkepSigningPanel } from './AfUkepSigningPanel';
 import {
   createUkepSigningController,
@@ -12,6 +12,7 @@ import {
   type UkepTransportError,
   type UkepTransportPort,
 } from './ukepSigning';
+import { httpUkepTransport } from './ukepSigningHttp';
 import type { CurrencyCode, MoneyDto } from '../transport/apiClient';
 
 const RUB = 'RUB' as CurrencyCode;
@@ -343,5 +344,100 @@ describe('B62b UKEP certificate selection and refusal recovery in Vue', () => {
     expect(ctrl.status.value).toBe('incompatible');
     expect(await ctrl.readReceiptFromHistory('att-z155')).toBe(false);
     ctrl.dispose();
+  });
+
+  it('B62B-02 + revocation: openEnvelope on 0.9 keeps context visible in read_only mode and scrubs pendingAttempt', async () => {
+    const ctx = makeContext();
+    const ctrl = createUkepSigningController({
+      transport: {
+        loadContext: async () => ctx,
+        prepareSign: async () => {
+          throw new Error('must not write on 0.9');
+        },
+        submitSignature: async () => {
+          throw new Error('must not write on 0.9');
+        },
+        readReceipt: async () => ({
+          orgId: 'org_a',
+          envelopeId: ctx.envelopeId,
+          attemptKey: 'att-09',
+          receiptId: 'rcpt-09',
+          signatureId: 'sig-09',
+          signatureStatus: 'verified',
+          certThumbprint: 'cert_real_2',
+          mandateId: 'mchd_1',
+          payloadStreebog256: null,
+          verified: true,
+          effects: 1,
+          deliveryStatus: 'not_requested',
+          signedOriginalRef: 'vault://sha256/sig-orig',
+          printedViewRef: 'vault://sha256/print',
+          idempotencyReplayed: true,
+          permissionVersion: 'p7',
+        }),
+      },
+      device: {
+        probeAvailable: async () => true,
+        listCertificates: async () => CERTS,
+        signChallenge: async () => ({ status: 'cancelled' }),
+      },
+      initialScope: { ...SCOPE_A_V1, clientVersion: '0.9' },
+    });
+    const el = mountPanel(ctrl);
+    expect(await ctrl.openEnvelope(ctx.envelopeId)).toBe(true);
+    await nextTick();
+    expect(ctrl.status.value).toBe('read_only');
+    expect(el.querySelector('[data-af-ukep-context]')).not.toBeNull();
+    expect(el.querySelector('[data-af-ukep-sign]')).toBeNull();
+    expect(ctrl.certificates.value).toHaveLength(0);
+
+    // Permission version change in switchScope clears context immediately.
+    ctrl.switchScope({ ...SCOPE_A_V1, clientVersion: '0.9', permissionVersion: 'p8' });
+    await nextTick();
+    expect(ctrl.context.value).toBeNull();
+    expect(el.querySelector('[data-af-ukep-context]')).toBeNull();
+
+    // Revocation clears pendingAttempt and hides recovery button.
+    ctrl.scrubForRevocation('Отозвано', 'p9');
+    await nextTick();
+    expect(ctrl.pendingAttempt.value).toBeNull();
+    expect(el.querySelector('[data-af-ukep-check-receipt]')).toBeNull();
+    ctrl.dispose();
+  });
+
+  it('B62B-01: httpUkepTransport calls live ukep.rs and action_results.rs endpoints', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      calls.push(`${String(init?.method ?? 'GET')} ${url}`);
+      if (url.includes('/api/v1/actions/')) {
+        return new Response(JSON.stringify({ data: { orgId: 'org_a', envelopeId: 'env_1', attemptKey: 'att_1', receiptId: 'rec_1', verified: true, certThumbprint: 'cert_real_2', effects: 1, deliveryStatus: 'not_requested' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/edo/mchd')) {
+        return new Response(JSON.stringify({ data: { items: [{ id: 'mchd_1', version: 'v1' }] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ data: { orgId: 'org_a', envelopeId: 'env_1', documentTitle: 'УПД', amount: { minor: '125000', currency: 'RUB' }, deliveryStatus: 'not_requested' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const http = httpUkepTransport({ fetchImpl: fetchMock, clientVersion: '1.0' });
+    const loaded = await http.loadContext({ orgId: 'org_a', envelopeId: 'env_1' });
+    expect(loaded.mandateId).toBe('mchd_1');
+    const rec = await http.readReceipt({ orgId: 'org_a', attemptKey: 'att_1', envelopeId: 'env_1', clientVersion: '1.0' });
+    expect(rec.verified).toBe(true);
+    expect(rec.certThumbprint).toBe('cert_real_2');
+    expect(calls).toEqual([
+      'GET /api/v1/edo/signatures?envelopeId=env_1',
+      'GET /api/v1/edo/mchd',
+      'GET /api/v1/actions/att_1/result',
+    ]);
   });
 });

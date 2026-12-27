@@ -57,7 +57,7 @@ import AfFormRenderer from '../ui-schema/AfFormRenderer.vue';
 import AfHitlApprovalDrawer,{type Handoff} from '../renderers/AfHitlApprovalDrawer.vue';
 import WormReversalWizard,{type ReversalSourceCheck} from '../workbench/WormReversalWizard.vue';
 import TrialBalance,{type OsvSide} from '../workbench/TrialBalance.vue';
-import {mock_wave1,type SigningBridgePort,type SigningIntentEnvelope} from '../crypto/SigningBridgePort';
+import {type SigningBridgePort,type SigningIntentEnvelope} from '../crypto/SigningBridgePort';
 import {formatMoneyMinor} from '../money/wireMoney';
 import ChatDrawer from '../ai-chat/ChatDrawer.vue';
 import {UiDirectiveRegistry,registryKey,type Directive} from '../ui-schema/UiDirectiveRegistry';
@@ -306,6 +306,34 @@ import {
   type PublishPlanInput,
 } from '../bank/budgetPlanFact';
 import {httpBudgetPlanFactTransport} from '../bank/budgetPlanFactHttp';
+import {AfOcrMatchPanel} from '../docs/AfOcrMatchPanel';
+import {
+  createOcrMatchReviewController,
+  readOcrMatchRoute,
+  writeOcrMatchRoute,
+  type OcrMatchTransportPort,
+  type OcrReviewScope,
+} from '../docs/ocrMatchReview';
+import {httpOcrMatchTransport} from '../docs/ocrMatchReviewHttp';
+import {AfUkepSigningPanel} from '../edo/AfUkepSigningPanel';
+import {
+  createUkepSigningController,
+  readUkepSignRoute,
+  writeUkepSignRoute,
+  type UkepDevicePort,
+  type UkepReviewScope,
+  type UkepTransportPort,
+} from '../edo/ukepSigning';
+import {httpUkepTransport} from '../edo/ukepSigningHttp';
+import {AfBatchPostingPanel} from '../bank/AfBatchPostingPanel';
+import {
+  createBatchPostingController,
+  readBatchPostingRoute,
+  writeBatchPostingRoute,
+  type BatchPostingScope,
+  type BatchPostingTransportPort,
+} from '../bank/batchPostingResult';
+import {httpBatchPostingTransport} from '../bank/batchPostingResultHttp';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -327,7 +355,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -2685,6 +2713,10 @@ function lockProtectedView(
     holdingCtrl.handleSessionExpired();
     deferralCtrl.setScope({...buildDeferralScope(),permissions:{...buildDeferralScope().permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:true});
     planFactCtrl.setScope({...buildPlanFactScope(),canRead:false,canPublish:false});
+    ocrMatchCtrl.expireSession();
+    ukepCtrl.expireSession();
+    batchPostingCtrl.expireSession();
+    batchPostingOpen.value=false;
     reset(false);
     stripReceiptsForLock();
     savedReturnStateByScope.clear();
@@ -3950,6 +3982,107 @@ watch(
     planFactCtrl.setScope(buildPlanFactScope());
   },
 );
+const CLEAN_BROWSER_UKEP_DEVICE:UkepDevicePort={
+  probeAvailable:async()=>false,
+  listCertificates:async()=>[],
+  signChallenge:async()=>({status:'cancelled'}),
+};
+function buildOcrMatchScope(overrideOrgId?:string):OcrReviewScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasPrimary=Boolean(active.value?.navSections?.includes('primary_docs'));
+  const canDraft=hasPrimary && !locked && (role==='primary_accountant'||role==='chief_accountant');
+  const canPost=hasPrimary && !locked && role==='chief_accountant';
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    sessionExpired:protectedViewLocked.value,
+    canDraft,
+    canRead:hasPrimary && !locked,
+    canResolvePair:canDraft,
+    canPost,
+  };
+}
+const ocrMatchActive=computed(()=>
+  section.value==='primary_docs' && Boolean(active.value?.navSections?.includes('primary_docs')));
+const ocrMatchCtrl=createOcrMatchReviewController({
+  transport:props.ocrMatchTransport ?? httpOcrMatchTransport(),
+  initialScope:buildOcrMatchScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+function buildUkepScope(overrideOrgId?:string):UkepReviewScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasEdo=Boolean(active.value?.navSections?.includes('edo'));
+  const canSign=hasEdo && !locked && (role==='chief_accountant'||role==='owner'||role==='cfo');
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    clientVersion:props.ukepClientVersion ?? '1.0',
+    sessionExpired:protectedViewLocked.value,
+    canRead:hasEdo && !locked,
+    canSign,
+  };
+}
+const ukepActive=computed(()=>
+  section.value==='edo' && Boolean(active.value?.navSections?.includes('edo')));
+const ukepCtrl=createUkepSigningController({
+  transport:props.ukepTransport ?? httpUkepTransport({clientVersion:props.ukepClientVersion ?? '1.0'}),
+  device:props.ukepDevice ?? CLEAN_BROWSER_UKEP_DEVICE,
+  initialScope:buildUkepScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+function buildBatchPostingScope(overrideOrgId?:string):BatchPostingScope {
+  const role=active.value?.role??'';
+  const locked=protectedViewLocked.value||errorIsAuth.value||mismatch.value;
+  const hasSection=Boolean(active.value?.navSections?.includes('approvals')||active.value?.navSections?.includes('statements')||active.value?.navSections?.includes('bank_statements'));
+  const canPost=hasSection && !locked && role==='chief_accountant';
+  return {
+    orgId:overrideOrgId!==undefined?overrideOrgId:(activeOrg.value||props.orgId||''),
+    actorId:page.value?.actorId??'',
+    roleId:role,
+    permissionVersion:activePermissionsVersion.value,
+    sessionExpired:protectedViewLocked.value,
+    canRead:hasSection && !locked,
+    canPost,
+  };
+}
+const batchPostingOpen=ref(false);
+const batchPostingActive=computed(()=>
+  batchPostingOpen.value && (section.value==='approvals' || section.value==='statements' || section.value==='bank_statements'));
+const batchPostingCtrl=createBatchPostingController({
+  transport:props.batchPostingTransport ?? httpBatchPostingTransport(),
+  initialScope:buildBatchPostingScope(),
+  ...(props.clock?{clockMs:props.clock}:{}),
+});
+watch(
+  ()=>[
+    activeOrg.value,
+    active.value?.role??'',
+    activePermissionsVersion.value,
+    Boolean(active.value?.navSections?.includes('primary_docs')),
+    Boolean(active.value?.navSections?.includes('edo')),
+    Boolean(active.value?.navSections?.includes('approvals')),
+    protectedViewLocked.value,
+    errorIsAuth.value,
+    mismatch.value,
+    props.ukepClientVersion,
+  ] as const,
+  ()=>{
+    ocrMatchCtrl.switchScope(buildOcrMatchScope());
+    ukepCtrl.switchScope(buildUkepScope());
+    batchPostingCtrl.switchScope(buildBatchPostingScope());
+  },
+);
+onBeforeUnmount(()=>{
+  ocrMatchCtrl.dispose();
+  ukepCtrl.dispose();
+  batchPostingCtrl.dispose();
+});
 const DEFAULT_MC_BOOKS:readonly McBookOption[]=[
   {code:'RSBU',title:'РСБУ (RSBU)'},
   {code:'MGMT',title:'Управленческая (MGMT)'},
@@ -5172,7 +5305,7 @@ async function deliver(kind:string,target:string,id:string){
   }else if(kind!=='ui.highlight_control'||target!=='doc.primary.post')return false;
   return targets.deliver({id,target,kind:'focus',formSession:targets.session});
 }
-let bridge:Promise<SigningBridgePort>|undefined;
+
 function isAbort(e:unknown):boolean {
   return (e instanceof DOMException && e.name==='AbortError')
     || (e instanceof Error && e.name==='AbortError');
@@ -6837,6 +6970,10 @@ function reset(clearOrgState=false) {
     deferralCtrl.setScope({...buildDeferralScope(''),permissions:{...buildDeferralScope('').permissions,canViewDay:false,canRequestDeferral:false,canDecideDeferral:false,basisAccessible:false}},{preservePendingSameOrg:false});
     deferralPanelOpen.value=false;
     planFactCtrl.setScope({...buildPlanFactScope(''),canRead:false,canPublish:false});
+    ocrMatchCtrl.switchScope({...buildOcrMatchScope(''),canRead:false,canDraft:false,canResolvePair:false,canPost:false});
+    ukepCtrl.switchScope({...buildUkepScope(''),canRead:false,canSign:false});
+    batchPostingCtrl.switchScope({...buildBatchPostingScope(''),canRead:false,canPost:false});
+    batchPostingOpen.value=false;
     clearApprovalState(true);
     savedReturnStateByScope.clear();
     pendingSaveAttemptsByScope.value={};
@@ -7190,6 +7327,31 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         }else{
           void planFactCtrl.load(pRoute.period||undefined);
         }
+      }
+    }
+    if(d.navSections?.includes('primary_docs')){
+      const oRoute=readOcrMatchRoute(typeof window==='undefined'?'':window.location.search);
+      ocrMatchCtrl.switchScope(buildOcrMatchScope());
+      if(oRoute.docId||oRoute.attemptKey){
+        section.value='primary_docs';
+        void ocrMatchCtrl.restoreFromRoute();
+      }
+    }
+    if(d.navSections?.includes('edo')){
+      const uRoute=readUkepSignRoute(typeof window==='undefined'?'':window.location.search);
+      ukepCtrl.switchScope(buildUkepScope());
+      if(uRoute.envelopeId||uRoute.attemptKey){
+        section.value='edo';
+        void ukepCtrl.restoreFromRoute();
+      }
+    }
+    if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
+      const bpRoute=readBatchPostingRoute(typeof window==='undefined'?'':window.location.search);
+      batchPostingCtrl.switchScope(buildBatchPostingScope());
+      if(bpRoute.intentKey){
+        section.value='approvals';
+        batchPostingOpen.value=true;
+        void batchPostingCtrl.restoreFromRoute();
       }
     }
     const defRoute=readDeferralRoute(typeof window==='undefined'?'':window.location.search);
@@ -8515,6 +8677,26 @@ function navigate(name:string) {
   if(name!=='bdds' && planFactCtrl.activeRevision.value){
     writePlanFactRoute({period:'',articleId:'',revisionId:'',attemptKey:''},'replace');
   }
+  if(name==='primary_docs' && active.value?.navSections?.includes('primary_docs')){
+    ocrMatchCtrl.switchScope(buildOcrMatchScope());
+    void ocrMatchCtrl.restoreFromRoute();
+    return;
+  }
+  if(name!=='primary_docs' && ocrMatchCtrl.draft.value){
+    writeOcrMatchRoute({docId:'',pairId:'',attemptKey:'',focusKey:''},'replace');
+  }
+  if(name==='edo' && active.value?.navSections?.includes('edo')){
+    ukepCtrl.switchScope(buildUkepScope());
+    void ukepCtrl.restoreFromRoute();
+    return;
+  }
+  if(name!=='edo' && ukepCtrl.context.value){
+    writeUkepSignRoute({envelopeId:'',attemptKey:'',focusKey:''},'replace');
+  }
+  if(name!=='approvals' && batchPostingOpen.value){
+    batchPostingOpen.value=false;
+    writeBatchPostingRoute({intentKey:'',groupId:'',focusKey:''},'replace');
+  }
   if(name==='approvals')open('review');
   else void nextTick(()=>{
     const target=document.querySelector<HTMLElement>('[data-ui-element-id="'+CSS.escape(name)+'"]') ?? contentEl.value;
@@ -8626,9 +8808,18 @@ async function sign(){
   if(!envelope || signing.value || !dialog.value?.open)return;
   signing.value=true;
   try {
-    const signer=props.signer ?? await (bridge??=mock_wave1(import.meta.env.VITE_SIGNING_PUBLIC_KEY));
-    const [cert]=await signer.listCertificates();
-    if(!cert || !dialog.value?.open || envelope!==intent.value)return;
+    const signer=props.signer;
+    if(!signer){
+      error.value='Средство подписи не подключено. Используйте раздел «Электронные документы → Подписать».';
+      dialog.value?.close();
+      return;
+    }
+    const certs=await signer.listCertificates();
+    const cert=certs.length===1?certs[0]:undefined;
+    if(!cert || !dialog.value?.open || envelope!==intent.value){
+      if(certs.length>1)error.value='Найдено несколько сертификатов: выберите сертификат явно в разделе «Электронные документы → Подписать».';
+      return;
+    }
     const signature=await signer.signIntent(envelope,cert.thumbprint);
     if(dialog.value?.open && envelope===intent.value){
       signed.value=true;
@@ -9319,6 +9510,20 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :show-publish-button="props.budgetPlanFactShowPublish!==false"
           :on-publish-draft="props.budgetPlanFactPublishDraft"
         />
+        <AfOcrMatchPanel
+          v-else-if="page && ocrMatchActive"
+          :controller="ocrMatchCtrl"
+          :on-open-manual-doc="path=>{section='primary_docs';emit('action','open_manual_doc',path);}"
+        />
+        <AfUkepSigningPanel
+          v-else-if="page && ukepActive"
+          :controller="ukepCtrl"
+          :on-open-draft="path=>{section='primary_docs';emit('action','open_draft',path);}"
+        />
+        <AfBatchPostingPanel
+          v-else-if="page && batchPostingActive"
+          :controller="batchPostingCtrl"
+        />
         <section v-else-if="page && active?.role==='owner'" class="owner-section" :data-af-owner-section="ownerItem.routeKey" :data-af-screen-id="ownerItem.screenId">
           <form class="owner-search" role="search" aria-label="Поиск разделов владельца" @submit.prevent="submitOwnerSearch">
             <input v-model="ownerSearchQuery" type="search" data-af-owner-search aria-label="Поиск разделов владельца"
@@ -9504,7 +9709,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :org-title="activeOrgTitle" :actor-scope="page?.actorId ?? chief?.actorId" :period="activePeriod"
           :initial-filter="queueFilter" :on-filter-change="updateFilter"
           :suppress-auto-open="missingRequestedDoc"
-          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !extension"
+          :active="active?.role==='chief_accountant' && !report && !monthCloseActive && !bankStatementsActive && !paymentHandoffActive && !holdingConsolidationActive && !budgetPlanFactActive && !ocrMatchActive && !ukepActive && !batchPostingActive && !extension"
           :bookmark="bookmarkDoc"/>
         <AfCalendarDeferralPanel
           v-if="page && active?.role==='bank_treasury_operator' && !bankStatementsActive && !paymentHandoffActive && (deferralVisible || section==='calendar')"
@@ -9559,19 +9764,29 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           <slot name="inspector"/>
           <AfFormRenderer v-for="item in extra" :key="item.extensionUlid + ':' + item.generation + ':' + item.schema.schemaId"
             :schema="item.schema" :form-session="item.extensionUlid" @action="(cmd,id)=>pluginAction(item,cmd,id)"/></template>
-        <AfHitlApprovalDrawer v-else-if="panel==='review'"
-          :queue="page.approvals??[]"
-          :org-id="activeOrg"
-          :role="active?.role??''"
-          :initiator-label="panelInitiator?.label??''"
-          :attempts="approvalAttempts"
-          :draft-accounts="scopedApprovalAccounts"
-          :done-states="scopedApprovalDone"
-          :check-status="checkApprovalStatus"
-          :save-attempt="onApprovalAttemptUpdate"
-          :save-draft-account="onApprovalDraftAccount"
-          :record-done="onApprovalDone"
-          @cancel="closePanel(true)"/>
+        <template v-else-if="panel==='review'">
+          <AfHitlApprovalDrawer
+            :queue="page.approvals??[]"
+            :org-id="activeOrg"
+            :role="active?.role??''"
+            :initiator-label="panelInitiator?.label??''"
+            :attempts="approvalAttempts"
+            :draft-accounts="scopedApprovalAccounts"
+            :done-states="scopedApprovalDone"
+            :check-status="checkApprovalStatus"
+            :save-attempt="onApprovalAttemptUpdate"
+            :save-draft-account="onApprovalDraftAccount"
+            :record-done="onApprovalDone"
+            @cancel="closePanel(true)"/>
+          <button
+            v-if="active?.role==='chief_accountant' || active?.navSections?.includes('approvals')"
+            type="button"
+            data-af-open-batch-posting
+            @click="batchPostingOpen=true;batchPostingCtrl.switchScope(buildBatchPostingScope());void batchPostingCtrl.restoreFromRoute()"
+          >
+            Результат массового проведения
+          </button>
+        </template>
         <WormReversalWizard v-else-if="entry"
           :entry-id="entry"
           :source-version="resolvedReversalContext.sourceVersion"

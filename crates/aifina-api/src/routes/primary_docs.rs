@@ -11,12 +11,13 @@ use aifina_ports::QueryRequest;
 use aifina_render::StampMode;
 use axum::{
     Router,
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::post,
 };
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -25,6 +26,12 @@ const SEAL: &str = "/api/v1/docs/archive/{docId}/seal";
 const ROOT: &str = "/api/v1/docs/primary";
 const INTAKE: &str = "/api/v1/docs/ocr/intake";
 const DRAFT: &str = "/api/v1/docs/ocr/drafts/{docId}";
+const VERIFIED_DRAFT: &str = "/api/v1/docs/ocr/drafts/{docId}/verified";
+const CONFIRM_FIELD: &str = "/api/v1/docs/ocr/drafts/{docId}/confirm-field";
+const REPLACE_SOURCE: &str = "/api/v1/docs/ocr/drafts/{docId}/replace-source";
+const OCR_ATTEMPT: &str = "/api/v1/docs/ocr/attempts/{attemptKey}";
+const PAIR_RESOLVE: &str = "/api/v1/docs/ocr/pairs/resolve";
+const PAIR_RESOLUTION: &str = "/api/v1/docs/ocr/pairs/resolution";
 const ONE: &str = "/api/v1/docs/primary/{docId}";
 const POST: &str = "/api/v1/docs/primary/{docId}/post";
 const RENDER: &str = "/api/v1/docs/primary/{docId}/render-pdf";
@@ -50,6 +57,12 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(SEAL, post(seal))
         .route(INTAKE, post(intake))
         .route(DRAFT, axum::routing::get(draft))
+        .route(VERIFIED_DRAFT, axum::routing::get(verified_draft))
+        .route(CONFIRM_FIELD, post(confirm_field))
+        .route(REPLACE_SOURCE, post(replace_source))
+        .route(OCR_ATTEMPT, axum::routing::get(ocr_attempt))
+        .route(PAIR_RESOLVE, post(resolve_pair))
+        .route(PAIR_RESOLUTION, axum::routing::get(pair_resolution))
         .route(ROOT, post(create))
         .route(ONE, axum::routing::get(get))
         .route(POST, post(post_doc))
@@ -80,8 +93,8 @@ pub(crate) fn admit(
         | super::migration::DIFF
         | super::migration::SCREEN
         | super::migration_ingest::PATH => aifina_migration::ingest::staging::ABILITY,
-        ROOT | INTAKE => "doc.primary.draft",
-        ONE | RENDER | DRAFT => "doc.primary.read",
+        ROOT | INTAKE | CONFIRM_FIELD | REPLACE_SOURCE | PAIR_RESOLVE => "doc.primary.draft",
+        ONE | RENDER | DRAFT | VERIFIED_DRAFT | OCR_ATTEMPT | PAIR_RESOLUTION => "doc.primary.read",
         POST | SEAL => "doc.primary.post",
         MANIFEST => aifina_store_sqlite::engines::archive::EXPORT,
         _ => return Ok(()),
@@ -95,12 +108,17 @@ pub(crate) fn admit(
     }
     if matches!(
         template,
-        POST | SEAL | super::edo::REPLY | super::ukep::PREPARE | super::ukep::SUBMIT
+        POST | SEAL
+            | CONFIRM_FIELD
+            | REPLACE_SOURCE
+            | super::edo::REPLY
+            | super::ukep::PREPARE
+            | super::ukep::SUBMIT
     ) {
-        let field = if matches!(template, POST | SEAL) {
-            "docId"
-        } else {
-            "envelopeId"
+        let field = match template {
+            POST | SEAL => "docId",
+            CONFIRM_FIELD | REPLACE_SOURCE => "draftId",
+            _ => "envelopeId",
         };
         let id =
             DocumentId::parse(path.split('/').rev().nth(1).unwrap_or_default()).map_err(bad)?;
@@ -226,6 +244,118 @@ pub(crate) async fn draft(
         c,
         aifina_store_sqlite::engines::ocr::GET,
         json!({"id":id}),
+    )
+    .await
+}
+
+#[utoipa::path(get,path="/api/v1/docs/ocr/drafts/{docId}/verified",tag="primary-docs",params(("docId"=String,Path)),responses((status=200,description="Author-verified OCR field overlays and latest OCR proposal history")))]
+pub(crate) async fn verified_draft(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(id): Path<String>,
+) -> Response {
+    super::personas::execute_query_view(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::GET_VERIFIED_DRAFT,
+        json!({"id":id}),
+    )
+    .await
+}
+
+#[utoipa::path(post,path="/api/v1/docs/ocr/drafts/{docId}/confirm-field",tag="primary-docs",request_body(content=Object,description="expectedRevision, fieldName, page, proposedValue, confirmedValue"),params(("docId"=String,Path),("Idempotency-Key"=String,Header)),responses((status=200,description="Verified OCR draft snapshot"),(status=409,description="Stale revision conflict with pending unaccepted edit")))]
+pub(crate) async fn confirm_field(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::CONFIRM_FIELD,
+        StatusCode::OK,
+        |v| json!({"aggregateId":v["draftId"]}),
+    )
+    .await
+}
+
+#[utoipa::path(post,path="/api/v1/docs/ocr/drafts/{docId}/replace-source",tag="primary-docs",request_body(content=Object,description="expectedRevision, newBlobRef, newMimeType, newFileName, newSizeBytes"),params(("docId"=String,Path),("Idempotency-Key"=String,Header)),responses((status=200,description="Updated OCR draft after replacing unreadable source")))]
+pub(crate) async fn replace_source(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::REPLACE_SOURCE,
+        StatusCode::OK,
+        |v| json!({"aggregateId":v["draftId"]}),
+    )
+    .await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttemptQuery {
+    #[serde(default)]
+    client_contract_version: Option<String>,
+}
+
+#[utoipa::path(get,path="/api/v1/docs/ocr/attempts/{attemptKey}",tag="primary-docs",params(("attemptKey"=String,Path),("clientContractVersion"=Option<String>,Query)),responses((status=200,description="Recover OCR attempt status under active permissions")))]
+pub(crate) async fn ocr_attempt(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Path(attempt_key): Path<String>,
+    Query(q): Query<AttemptQuery>,
+) -> Response {
+    let mut filters = json!({"attemptKey": attempt_key});
+    if let Some(ver) = q.client_contract_version {
+        filters["clientContractVersion"] = json!(ver);
+    }
+    super::personas::execute_query_view(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::GET_ATTEMPT,
+        filters,
+    )
+    .await
+}
+
+#[utoipa::path(post,path="/api/v1/docs/ocr/pairs/resolve",tag="primary-docs",request_body(content=Object,description="Manual scan/EDO pair resolution"),params(("Idempotency-Key"=String,Header)),responses((status=200,description="Recorded manual pair resolution"),(status=409,description="Conflicting pair resolution")))]
+pub(crate) async fn resolve_pair(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    dispatch_idempotent_command(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::RESOLVE_PAIR,
+        StatusCode::OK,
+        |v| json!({"aggregateId":v["existingDocumentId"]}),
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PairResolutionQuery {
+    existing_document_id: String,
+    candidate_document_id: String,
+}
+
+#[utoipa::path(get,path="/api/v1/docs/ocr/pairs/resolution",tag="primary-docs",params(("existingDocumentId"=String,Query),("candidateDocumentId"=String,Query)),responses((status=200,description="Authorized manual scan/EDO pair resolution")))]
+pub(crate) async fn pair_resolution(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    Query(q): Query<PairResolutionQuery>,
+) -> Response {
+    super::personas::execute_query_view(
+        s,
+        c,
+        aifina_store_sqlite::engines::ocr::GET_PAIR_RESOLUTION,
+        json!({
+            "existingDocumentId": q.existing_document_id,
+            "candidateDocumentId": q.candidate_document_id,
+        }),
     )
     .await
 }

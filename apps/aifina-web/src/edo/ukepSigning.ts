@@ -17,6 +17,7 @@ export type UkepSignViewStatus =
   | 'idle'
   | 'loading'
   | 'ready'
+  | 'read_only'
   | 'no_signer_device'
   | 'signing'
   | 'cancelled'
@@ -423,6 +424,7 @@ export function createUkepSigningController(
     receipt.value = null;
     signatureStatus.value = 'none';
     confirmedSignatureCount.value = 0;
+    pendingAttempt.value = null;
     draftPath.value = keptDraft;
     if (permissionVersion) {
       scope.value = { ...scope.value, permissionVersion, canRead: false, canSign: false };
@@ -430,6 +432,7 @@ export function createUkepSigningController(
     status.value = 'forbidden';
     errorCode.value = 'aifina.auth.permission_revoked';
     errorMessage.value = message;
+    writeUkepSignRoute({ envelopeId: '', attemptKey: '', focusKey: '' }, 'replace');
   };
 
   const applyReceipt = (rec: UkepReceiptRecord): boolean => {
@@ -512,6 +515,15 @@ export function createUkepSigningController(
       deliveryStatus.value = ctx.deliveryStatus;
       writeUkepSignRoute({ section: 'edo', envelopeId: cleanEnv }, 'replace');
 
+      if (!compat.writeAllowed) {
+        // Compatible read-only client (0.9): show document context & receipt reads, block writes.
+        certificates.value = [];
+        status.value = 'read_only';
+        noticeMessage.value =
+          compat.actionPrompt ?? 'Доступно только чтение прежнего результата.';
+        return true;
+      }
+
       if (ctx.prepareDisabled || rollbackMode.value) {
         certificates.value = [];
         status.value = 'unavailable';
@@ -543,11 +555,7 @@ export function createUkepSigningController(
           'Не найдено действующих сертификатов подписи. Черновик сохранён.';
         return false;
       }
-      status.value = compat.writeAllowed ? 'ready' : 'incompatible';
-      if (!compat.writeAllowed) {
-        noticeMessage.value =
-          compat.actionPrompt ?? 'Доступно только чтение прежнего результата.';
-      }
+      status.value = 'ready';
       return true;
     } catch (err) {
       if (!isCurrent(seq, expectedOrg, expectedPerm)) return false;
@@ -858,12 +866,13 @@ export function createUkepSigningController(
   const switchScope = (nextScope: UkepReviewScope): void => {
     const orgChanged = nextScope.orgId !== scope.value.orgId;
     const roleChanged = nextScope.roleId !== scope.value.roleId;
+    const permChanged = nextScope.permissionVersion !== scope.value.permissionVersion;
     activeAbort?.abort();
     activeAbort = null;
     requestSeq++;
     scope.value = nextScope;
     compatibilityMode.value = evaluateUkepClientCompatibility(nextScope.clientVersion).mode;
-    if (orgChanged || roleChanged || !nextScope.canRead) {
+    if (orgChanged || roleChanged || permChanged || !nextScope.canRead) {
       context.value = null;
       certificates.value = [];
       selectedCertThumbprint.value = '';
@@ -875,7 +884,11 @@ export function createUkepSigningController(
       draftPath.value = '';
       noticeMessage.value = '';
       status.value = nextScope.canRead ? 'idle' : 'forbidden';
-      errorMessage.value = nextScope.canRead ? '' : 'Доступ к документам компании отсутствует.';
+      errorMessage.value = nextScope.canRead
+        ? permChanged
+          ? 'Версия прав изменилась. Откройте документ заново.'
+          : ''
+        : 'Доступ к документам компании отсутствует.';
       writeUkepSignRoute({ envelopeId: '', attemptKey: '', focusKey: '' }, 'replace');
     }
   };

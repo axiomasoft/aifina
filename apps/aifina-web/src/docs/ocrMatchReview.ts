@@ -232,7 +232,20 @@ export interface OcrConflictDetails {
 }
 
 const SAFE_TOKEN_RE = /^[A-Za-z0-9._:-]{1,96}$/;
-const DECIMAL_MINOR_RE = /^-?\d+$/;
+const CANONICAL_I64_RE = /^(?:0|-?[1-9]\d*)$/;
+const I64_MIN = -9223372036854775808n;
+const I64_MAX = 9223372036854775807n;
+
+function isCanonicalI64Minor(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!CANONICAL_I64_RE.test(trimmed)) return false;
+  try {
+    const val = BigInt(trimmed);
+    return val >= I64_MIN && val <= I64_MAX;
+  } catch {
+    return false;
+  }
+}
 
 function sanitizeToken(raw: string | null | undefined): string {
   const trimmed = (raw ?? '').trim();
@@ -274,8 +287,9 @@ function asTransportError(err: unknown): OcrTransportError {
 
 /** Formats integer minor units as human-readable currency using the shared API formatter. */
 export function formatOcrMoney(minor: string, currency: CurrencyCode): string {
-  if (!DECIMAL_MINOR_RE.test(minor.trim())) return '—';
-  const dto = parseMoneyDto({ minor: minor.trim(), currency });
+  const trimmed = minor.trim();
+  if (!isCanonicalI64Minor(trimmed)) return '—';
+  const dto = parseMoneyDto({ minor: trimmed, currency });
   return formatMoneyDto(dto);
 }
 
@@ -425,7 +439,7 @@ export function createOcrMatchReviewController(
     return ctrl;
   };
 
-  /** Removes every thumbnail, field value, artifact, and foreign link on revocation. */
+  /** Removes every thumbnail, field value, artifact, pending attempt, and foreign link on revocation. */
   const scrubForRevocation = (
     message = 'Доступ к документу и источникам отозван. Миниатюра, значения полей и ссылки скрыты.',
     permissionVersion?: string,
@@ -439,6 +453,7 @@ export function createOcrMatchReviewController(
     chosenBasisDocId.value = '';
     pairRationale.value = '';
     conflict.value = null;
+    pendingAttempt.value = null;
     noticeMessage.value = '';
     localDraftEdits.clear();
     if (permissionVersion) {
@@ -454,7 +469,7 @@ export function createOcrMatchReviewController(
     status.value = 'forbidden';
     errorCode.value = 'aifina.auth.permission_revoked';
     errorMessage.value = message;
-    writeOcrMatchRoute({ docId: '', pairId: '', focusKey: '' }, 'replace');
+    writeOcrMatchRoute({ docId: '', pairId: '', attemptKey: '', focusKey: '' }, 'replace');
   };
 
   const applyDraft = (rec: OcrDraftRecord, preserveLocalEdit: boolean): boolean => {
@@ -750,9 +765,9 @@ export function createOcrMatchReviewController(
       return false;
     }
     const cleanMinor = editedMinor.value.trim();
-    if (!DECIMAL_MINOR_RE.test(cleanMinor)) {
+    if (!isCanonicalI64Minor(cleanMinor)) {
       errorCode.value = 'aifina.validation.invalid_minor';
-      errorMessage.value = 'Введите сумму целым числом в младших единицах.';
+      errorMessage.value = 'Введите сумму каноническим целым числом в младших единицах.';
       return false;
     }
     const fld = activeFieldName.value;
