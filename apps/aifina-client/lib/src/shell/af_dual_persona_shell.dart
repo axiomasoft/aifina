@@ -1746,18 +1746,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   void _syncPaletteContext() {
     final org = widget.orgId ?? '';
     final mod = widget.moduleEpoch;
-    final dir = canonicalDirectionScope(widget.directionId);
     if (_paletteSession.activeOrgId != org ||
         _paletteSession.activeRole != active ||
         _paletteSession.activePermissionsVersion != _permissionsVersion ||
-        _paletteSession.activeModuleEpoch != mod ||
-        _paletteSession.activeDirectionScope != dir) {
+        _paletteSession.activeModuleEpoch != mod) {
       _paletteSession.switchContext(
         orgId: org,
         role: active,
         permissionsVersion: _permissionsVersion,
         moduleEpoch: mod,
-        directionScope: dir,
       );
       _paletteQueryController.clear();
       _openedFromPaletteKey = '';
@@ -1829,7 +1826,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final reqRole = active;
     final reqPerm = _permissionsVersion;
     final reqMod = widget.moduleEpoch;
-    final reqDir = canonicalDirectionScope(widget.directionId);
     setState(() {
       if (keepOpenError != null && keepOpenError.isNotEmpty) {
         _paletteSession.markOpenRejected(keepOpenError);
@@ -1847,7 +1843,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           active != reqRole ||
           _permissionsVersion != reqPerm ||
           widget.moduleEpoch != reqMod ||
-          canonicalDirectionScope(widget.directionId) != reqDir ||
           _isProtectedViewClosed) {
         return;
       }
@@ -1878,7 +1873,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           expectedOrgId: reqOrg,
           expectedRole: reqRole,
           expectedPermissionsVersion: reqPerm,
-          expectedDirectionScope: reqDir,
         );
         if (accepted && keepOpenError != null && keepOpenError.isNotEmpty) {
           _paletteSession.markOpenRejected(keepOpenError);
@@ -1892,8 +1886,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           reqEpoch != _contextEpoch ||
           (widget.orgId ?? '') != reqOrg ||
           active != reqRole ||
-          widget.moduleEpoch != reqMod ||
-          canonicalDirectionScope(widget.directionId) != reqDir) {
+          widget.moduleEpoch != reqMod) {
         return;
       }
       if (_isAuthFailure(e)) {
@@ -1999,7 +1992,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     final reqOrg = widget.orgId ?? '';
     final reqRole = active;
     final reqPerm = _permissionsVersion;
-    final reqDir = canonicalDirectionScope(widget.directionId);
     try {
       final page = await widget.api.load(screenKey, '=${item.key}');
       if (!mounted ||
@@ -2007,7 +1999,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           (widget.orgId ?? '') != reqOrg ||
           active != reqRole ||
           _permissionsVersion != reqPerm ||
-          canonicalDirectionScope(widget.directionId) != reqDir ||
           _isProtectedViewClosed) {
         return;
       }
@@ -2051,10 +2042,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       });
       _restoreFocusNode(contentFocus);
     } catch (e) {
-      if (!mounted ||
-          reqEpoch != _contextEpoch ||
-          (widget.orgId ?? '') != reqOrg ||
-          canonicalDirectionScope(widget.directionId) != reqDir) return;
+      if (!mounted || reqEpoch != _contextEpoch || (widget.orgId ?? '') != reqOrg) return;
       if (_isAuthFailure(e)) {
         _paletteSession.clearOnRevocationOrPause();
         _paletteQueryController.clear();
@@ -2748,12 +2736,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     } else if (widget.directionId != oldWidget.directionId ||
         widget.warehouseId != oldWidget.warehouseId) {
       setState(() {
-        if (widget.directionId != oldWidget.directionId) {
-          _paletteSession.updateDirectionScope(widget.directionId);
-          _paletteQueryController.clear();
-          _openedFromPaletteKey = '';
-          _palettePreferredDocId = '';
-        }
         _warehouseStockController.clearOnContextChange(
           orgId: widget.orgId ?? '',
           directionId: widget.directionId,
@@ -4591,10 +4573,6 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _showAllowedWorkspaces = false;
       error = '';
       errorSupportRef = '';
-      _paletteSession.clearOnRevocationOrPause();
-      _paletteQueryController.clear();
-      _openedFromPaletteKey = '';
-      _palettePreferredDocId = '';
     }
     if (notifyStart) {
       setState(() {
