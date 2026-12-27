@@ -380,6 +380,26 @@ PersonaJson mergeDraftResources(PersonaJson server, PersonaJson? local) {
   return {...server, 'resources': preserved};
 }
 
+/// Preserves local line resource edits on matching line IDs across server revisions
+/// during seat-lease recovery (matching Web `apps/aifina-web/src/workbench/queueHelpers.ts`).
+PersonaJson mergeDraftResourcesAcrossRevision(PersonaJson server, PersonaJson? local) {
+  if (local == null) return server;
+  if (local['id'] != server['id'] || local['orgId'] != server['orgId']) {
+    return server;
+  }
+  final localRes = local['resources'];
+  if (localRes is! PersonaJson) return server;
+  final serverRes = server['resources'];
+  final lineIds = draftLinesOf(server).map((l) => l['id']).whereType<String>().toSet();
+  final preserved = <String, Object?>{
+    if (serverRes is PersonaJson) ...serverRes,
+  };
+  for (final entry in localRes.entries) {
+    if (lineIds.contains(entry.key)) preserved[entry.key] = entry.value;
+  }
+  return {...server, 'resources': preserved};
+}
+
 bool matchesExpectedOrg(PersonaJson source, String? expectedOrgId) {
   final expected = expectedOrgId ?? '';
   if (expected.isEmpty) return true;
@@ -698,8 +718,9 @@ String postAttemptRequestInstance({
   return 'urn:sha256:${sha256.convert(utf8.encode(tupleJcs))}';
 }
 
-/// Holds chief workbench sent/posted/retired/rejected-draft state outside the
-/// disposable [DetailSplitDocWorkbench] widget across close, resize, and recreate.
+/// Holds chief workbench sent/posted/retired/rejected-draft and seat recovery
+/// state outside the disposable [DetailSplitDocWorkbench] widget across close,
+/// resize, and recreate.
 final class ChiefWorkbenchSessionState {
   int epoch = 0;
   int admissionEpoch = 0;
@@ -709,11 +730,43 @@ final class ChiefWorkbenchSessionState {
   final Set<String> needsFreshAttempt = <String>{};
   final Map<String, PersonaJson> rejectedDraftsByDoc = <String, PersonaJson>{};
   final Map<String, Map<String, String>> lineErrorsByDoc = <String, Map<String, String>>{};
+  final Map<String, PersonaJson> savedDraftEditsByDoc = <String, PersonaJson>{};
+  final Map<String, PersonaJson> pendingAttemptsByDoc = <String, PersonaJson>{};
+  SeatLeaseManager? seatManager;
+  String seatScopeOrgId = '';
+  SeatSnapshot seatSnapshot = const SeatSnapshot.idle();
+  bool seatRecoveryLock = false;
+  bool seatNeedsConfirm = false;
+  final Set<String> staleBlockedDocIds = <String>{};
+  String seatNotice = '';
+  bool seatBusy = false;
+
+  void resetSeatState({bool release = false}) {
+    final SeatLeaseManager? manager = seatManager;
+    seatManager = null;
+    seatScopeOrgId = '';
+    seatSnapshot = const SeatSnapshot.idle();
+    seatRecoveryLock = false;
+    seatNeedsConfirm = false;
+    staleBlockedDocIds.clear();
+    seatNotice = '';
+    seatBusy = false;
+    if (manager != null) {
+      if (release) {
+        unawaited(manager.release().whenComplete(manager.dispose));
+      } else {
+        manager.invalidate();
+        manager.dispose();
+      }
+    }
+  }
 
   void revokeAdmission() {
     admissionEpoch++;
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    savedDraftEditsByDoc.clear();
+    resetSeatState(release: true);
   }
 
   void clear() {
@@ -725,5 +778,8 @@ final class ChiefWorkbenchSessionState {
     needsFreshAttempt.clear();
     rejectedDraftsByDoc.clear();
     lineErrorsByDoc.clear();
+    savedDraftEditsByDoc.clear();
+    pendingAttemptsByDoc.clear();
+    resetSeatState(release: true);
   }
 }

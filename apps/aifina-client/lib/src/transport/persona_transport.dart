@@ -83,9 +83,79 @@ class NativePersonaTransport implements PersonaTransport, SupplierPartyApi {
   }
 }
 
-class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, ForecastSnapshotApi {
+class HttpSeatLeaseApi implements SeatLeaseApi {
+  HttpSeatLeaseApi(this.host);
+  final HttpWsTransport host;
+
+  @override
+  Future<List<SeatSummary>> active() async {
+    final reply = await host._sendJsonAny(
+      method: 'GET',
+      path: '/api/v1/licensing/seats',
+    );
+    final Object? raw = reply.body;
+    if (raw is List<Object?>) return SeatSummary.parseList(raw);
+    if (raw is Map<String, Object?>) {
+      final Object? nested = raw['items'] ?? raw['seats'] ?? raw['data'];
+      if (nested is List<Object?>) return SeatSummary.parseList(nested);
+    }
+    return const <SeatSummary>[];
+  }
+
+  @override
+  Future<SeatLeaseGrant> acquire(
+    String executionContextId, {
+    SeatClientKind clientKind = SeatClientKind.flutterDesktop,
+  }) async {
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/licensing/seats/acquire',
+      bodyJson: _formJson(<String, Object?>{
+        'productCode': kSeatProductCode,
+        'executionContextId': executionContextId,
+        'clientKind': clientKind.wireValue,
+      }),
+    );
+    return SeatLeaseGrant.fromJson(reply.body);
+  }
+
+  @override
+  Future<SeatLeaseGrant> heartbeat(SeatLeaseGrant grant) async {
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/licensing/seats/heartbeat',
+      extraHeaders: <String, String>{
+        'X-Seat-Grant': canonicalSeatGrantJson(grant),
+      },
+      bodyJson: '{}',
+    );
+    return SeatLeaseGrant.fromJson(reply.body);
+  }
+
+  @override
+  Future<void> release(SeatLeaseGrant grant) async {
+    await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/licensing/seats/release',
+      extraHeaders: <String, String>{
+        'X-Seat-Grant': canonicalSeatGrantJson(grant),
+      },
+      bodyJson: '{}',
+    );
+  }
+}
+
+class HttpPersonaTransport
+    implements
+        PersonaTransport,
+        SupplierPartyApi,
+        ForecastSnapshotApi,
+        SeatLeaseProvider,
+        SeatBoundDraftPoster {
   HttpPersonaTransport(this.host);
   final HttpWsTransport host;
+  @override
+  late final SeatLeaseApi seats = HttpSeatLeaseApi(host);
   Future<PersonaJson> request(String path, {PersonaJson? body, String? key}) async {
     final reply = await host._sendJson(
       method: body == null ? 'GET' : 'POST',
@@ -112,13 +182,24 @@ class HttpPersonaTransport implements PersonaTransport, SupplierPartyApi, Foreca
   }
 
   @override
-  Future<PersonaJson> postDraft(PersonaJson d) async {
-    final result = await request(
-      'docs/primary/${Uri.encodeComponent(d['id'] as String)}/post',
-      body: {'expectedDraftRevision': d['revision'], 'resources': d['resources']},
-      key: d['idempotencyKey'] as String,
+  Future<PersonaJson> postDraft(PersonaJson d) => postDraftWithSeat(d);
+
+  @override
+  Future<PersonaJson> postDraftWithSeat(PersonaJson d, {SeatLeaseGrant? seatGrant}) async {
+    final reply = await host._sendJson(
+      method: 'POST',
+      path: '/api/v1/docs/primary/${Uri.encodeComponent(d['id'] as String)}/post',
+      bodyJson: _formJson(<String, Object?>{
+        'expectedDraftRevision': d['revision'],
+        'resources': d['resources'],
+      }),
+      extraHeaders: <String, String>{
+        'Idempotency-Key': d['idempotencyKey'] as String,
+        if (seatGrant != null) 'X-Seat-Grant': canonicalSeatGrantJson(seatGrant),
+      },
     );
-    return {
+    final result = reply.body;
+    return <String, Object?>{
       'cmdReceiptId': (result['meta'] as PersonaJson)['cmdReceiptId'],
       'aggregateId': (result['data'] as PersonaJson)['aggregateId'],
     };

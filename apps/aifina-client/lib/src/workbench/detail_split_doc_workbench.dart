@@ -7,6 +7,7 @@ import '../cockpit/af_owner_cockpit_view.dart';
 import '../grid/grid_edit_session.dart';
 import '../transport/aifina_transport.dart';
 import 'queue_helpers.dart';
+import 'seat_lease_banner.dart';
 import 'supplier_picker.dart';
 import 'unsaved_receipt_form.dart';
 
@@ -142,6 +143,8 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.sessionState,
     this.onSentIdAdded,
     this.onSentIdRemoved,
+    this.seatApi,
+    this.seatClientKind = SeatClientKind.flutterDesktop,
   });
 
   final PersonaJson page;
@@ -159,6 +162,8 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final ChiefWorkbenchSessionState? sessionState;
   final ValueChanged<String>? onSentIdAdded;
   final ValueChanged<String>? onSentIdRemoved;
+  final SeatLeaseApi? seatApi;
+  final SeatClientKind seatClientKind;
 
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
@@ -660,6 +665,105 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
   }
 
+  SeatLeaseApi? get _seatApi {
+    if (widget.seatApi != null) return widget.seatApi;
+    final api = widget.api;
+    return api is SeatLeaseProvider ? (api as SeatLeaseProvider).seats : null;
+  }
+
+  SeatLeaseManager? get _seatManager => _session.seatManager;
+
+  void _onSeatSnapshotChanged(SeatSnapshot snap) {
+    _session.seatSnapshot = snap;
+    if (isSeatBlockedStatus(snap.status)) {
+      _session.seatRecoveryLock = true;
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _bindSeatManager() {
+    final api = _seatApi;
+    final org = widget.orgId ?? '';
+    if (api == null) {
+      if (_session.seatManager != null) {
+        _session.resetSeatState(release: false);
+      }
+      return;
+    }
+    final existing = _session.seatManager;
+    if (existing != null &&
+        identical(existing.api, api) &&
+        _session.seatScopeOrgId == org) {
+      existing.onChange = _onSeatSnapshotChanged;
+      _session.seatSnapshot = existing.snapshot;
+      if (isSeatBlockedStatus(existing.snapshot.status)) {
+        _session.seatRecoveryLock = true;
+      }
+      return;
+    }
+    _session.resetSeatState(release: true);
+    final manager = SeatLeaseManager(
+      api: api,
+      executionContextId: 'flutter_${org.isEmpty ? 'default' : org}',
+      clientKind: widget.seatClientKind,
+      onChange: _onSeatSnapshotChanged,
+    );
+    _session.seatManager = manager;
+    _session.seatScopeOrgId = org;
+    _session.seatSnapshot = manager.snapshot;
+  }
+
+  void _persistAttemptToSession(String docId, _PostAttempt attempt) {
+    if (attempt.status == _PostAttemptStatus.posted) {
+      _session.pendingAttemptsByDoc[docId] = <String, Object?>{
+        'status': 'posted',
+        'attemptKey': attempt.attemptKey,
+        'cmdReceiptId': attempt.cmdReceiptId,
+        'journalEntryId': attempt.journalEntryId,
+        'postingGroupId': attempt.postingGroupId,
+        'supportRef': attempt.supportRef,
+        'errorCode': attempt.errorCode,
+        'note': attempt.note,
+      };
+      return;
+    }
+    _session.pendingAttemptsByDoc[docId] = <String, Object?>{
+      'status': attempt.status == _PostAttemptStatus.pending ? 'pending' : 'uncertain',
+      'attemptKey': attempt.attemptKey,
+      'cmdReceiptId': attempt.cmdReceiptId,
+      'supportRef': attempt.supportRef,
+      'errorCode': attempt.errorCode,
+      'note': attempt.note,
+    };
+  }
+
+  void _restorePendingAttemptsFromSession() {
+    for (final entry in _session.pendingAttemptsByDoc.entries) {
+      final raw = entry.value;
+      final statusStr = raw['status'] as String? ?? 'uncertain';
+      final status = switch (statusStr) {
+        'posted' => _PostAttemptStatus.posted,
+        'pending' => _PostAttemptStatus.pending,
+        _ => _PostAttemptStatus.uncertain,
+      };
+      attempts[entry.key] = _PostAttempt(
+        status: status,
+        attemptKey: (raw['attemptKey'] as String?) ?? '',
+        cmdReceiptId: (raw['cmdReceiptId'] as String?) ?? '',
+        journalEntryId: (raw['journalEntryId'] as String?) ?? '',
+        postingGroupId: (raw['postingGroupId'] as String?) ?? '',
+        supportRef: (raw['supportRef'] as String?) ?? '',
+        errorCode: (raw['errorCode'] as String?) ?? '',
+        note: (raw['note'] as String?) ?? '',
+      );
+      statuses[entry.key] = status == _PostAttemptStatus.posted
+          ? ((raw['journalEntryId'] as String?)?.isNotEmpty == true
+              ? 'POSTED ${raw['journalEntryId']}'
+              : 'POSTED')
+          : 'Проверяем результат';
+    }
+  }
+
   void _hydrateFromPage(PersonaJson page, {required List<PersonaJson> previous}) {
     if (!matchesExpectedOrg(page, widget.orgId)) {
       _clearScopedData(clearUnsaved: true);
@@ -679,6 +783,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           .where((v) => v['id'] == d['id'] && v['orgId'] == d['orgId'] && v['revision'] == d['revision'])
           .firstOrNull;
       final recovered = saved ??
+          (id is String ? _session.savedDraftEditsByDoc[id] : null) ??
           (id is String ? _session.rejectedDraftsByDoc[id] : null);
       if (recovered != null &&
           recovered['orgId'] == d['orgId'] &&
@@ -721,6 +826,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     filter = widget.initialFilter;
     _filterController.text = filter;
     queue = <PersonaJson>[];
+    _bindSeatManager();
+    _restorePendingAttemptsFromSession();
     _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
   }
 
@@ -732,6 +839,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       ++queueEpoch;
       ++searchEpoch;
       _session.clear();
+      _bindSeatManager();
       statuses.clear();
       attempts.clear();
       historyBack.clear();
@@ -747,6 +855,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       _clearScopedData(clearUnsaved: true, clearRetired: true);
       _hydrateFromPage(widget.page, previous: const <PersonaJson>[]);
       return;
+    }
+    if (widget.seatApi != oldWidget.seatApi || widget.api != oldWidget.api) {
+      _bindSeatManager();
     }
     if (widget.initialFilter != oldWidget.initialFilter && widget.initialFilter != filter) {
       filter = widget.initialFilter;
@@ -772,6 +883,12 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     ++queueEpoch;
     ++searchEpoch;
     ++supplierEpoch;
+    if (widget.sessionState == null) {
+      _localSession.resetSeatState(release: false);
+    } else if (_session.seatManager != null &&
+        identical(_session.seatManager!.onChange, _onSeatSnapshotChanged)) {
+      _session.seatManager!.onChange = null;
+    }
     host.dispose();
     date.dispose();
     number.dispose();
@@ -1463,11 +1580,175 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     }
   }
 
-  Future<void> post() async {
+  Future<void> recoverSeatAndDraft() async {
+    final manager = _seatManager;
+    if (manager == null || _session.seatBusy) return;
+    final targetDraft = _currentDraft;
+    final org = widget.orgId;
+    final startOrgEpoch = _orgEpoch;
+    final startSessionEpoch = _session.epoch;
+    final startAdmissionEpoch = _session.admissionEpoch;
+    final schemaId = (schema['schemaId'] as String?) ?? '';
+    setState(() {
+      _session.seatBusy = true;
+      _session.seatRecoveryLock = true;
+      error = '';
+      errorSupportRef = '';
+      _session.seatNotice = '';
+    });
+    try {
+      // Y6: Check previous uncertain command outcome FIRST (read-only journal lookup).
+      final uncertainIds = attempts.entries
+          .where((e) => e.value.status == _PostAttemptStatus.uncertain)
+          .map((e) => e.key)
+          .toList(growable: false);
+      for (final docId in uncertainIds) {
+        await reconcileAttempt(docId);
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            _session.epoch != startSessionEpoch ||
+            _session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
+      }
+      await manager.acquire();
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.epoch != startSessionEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
+      final nav = await widget.api.load('studio.shell');
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.epoch != startSessionEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
+      final rawDestinations = nav['destinations'];
+      final allowed = rawDestinations is List<Object?> &&
+          rawDestinations.whereType<PersonaJson>().any(
+                (item) =>
+                    item['role'] == 'chief_accountant' ||
+                    (schemaId.isNotEmpty && item['screenKey'] == schemaId),
+              );
+      if (!allowed) {
+        setState(() {
+          _revokeAdmission('Право проведения отозвано. Доступ к документу ограничен.');
+        });
+        return;
+      }
+      if (targetDraft == null) {
+        setState(() {
+          _session.seatRecoveryLock = false;
+          _session.seatNotice = 'Рабочее место получено.';
+        });
+        return;
+      }
+      final targetId = targetDraft['id'] as String;
+      final refreshed = await widget.api.load(schemaId, '=$targetId');
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.epoch != startSessionEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
+      if (!matchesExpectedOrg(refreshed, org)) {
+        setState(() {
+          _revokeAdmission(
+            'Контекст компании не совпадает с выбранной областью. Документ не открыт.',
+          );
+        });
+        return;
+      }
+      final serverDoc = extractQueueDrafts(refreshed)
+          .where((d) => d['id'] == targetId)
+          .firstOrNull;
+      if (serverDoc == null) {
+        // Never auto-substitute another document when the draft disappeared.
+        setState(() {
+          _session.staleBlockedDocIds.add(targetId);
+          _session.seatRecoveryLock = true;
+          _session.seatNeedsConfirm = true;
+          _session.seatNotice =
+              'Документ $targetId больше не в очереди черновиков. Отправка устаревшего черновика заблокирована; сверьте исход перед повтором.';
+        });
+        return;
+      }
+      final localSaved = _session.savedDraftEditsByDoc[targetId] ?? targetDraft;
+      final merged = mergeDraftResourcesAcrossRevision(
+        cloneWorkbenchJson(serverDoc),
+        cloneWorkbenchJson(localSaved),
+      );
+      final oldRev = localSaved['revision'];
+      final newRev = serverDoc['revision'];
+      setState(() {
+        queue = [merged, ...queue.where((d) => d['id'] != targetId)].take(3).toList();
+        _session.savedDraftEditsByDoc[targetId] = cloneWorkbenchJson(merged);
+        selectedId = targetId;
+        highlightedId = targetId;
+        inDetailView = true;
+        _session.staleBlockedDocIds.remove(targetId);
+        _session.seatRecoveryLock = false;
+        _session.seatNeedsConfirm = true;
+        if (oldRev != newRev) {
+          _session.seatNotice =
+              'Редакция документа изменилась на сервере (была r$oldRev, стала r$newRev). Черновик обновлён с сохранением ваших правок; требуется новое подтверждение проведения.';
+        } else {
+          _session.seatNotice =
+              'Место получено, права и редакция r$newRev сверены. Локальный черновик восстановлен; подтвердите проведение заново.';
+        }
+      });
+      _syncTsvControllerForActiveDraft();
+    } catch (e) {
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          _session.epoch != startSessionEpoch ||
+          _session.admissionEpoch != startAdmissionEpoch) {
+        return;
+      }
+      if (classifyQueueError(e) == QueueErrorKind.auth && !isSeatError(e)) {
+        setState(() {
+          _revokeAdmission(describeQueueError(e), failure: e);
+        });
+      } else {
+        setState(() {
+          _session.seatRecoveryLock = true;
+          _session.seatNeedsConfirm = true;
+          if (!isSeatError(e)) {
+            errorKind = classifyQueueError(e);
+            errorSupportRef = safeQueueSupportRef(e);
+            error =
+                'Не удалось сверить права и редакцию документа. Отправка заблокирована до повторной сверки: ${describeQueueError(e)}';
+          }
+        });
+      }
+    } finally {
+      _session.seatBusy = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> post({bool explicitConfirm = false}) async {
     var d = _currentDraft;
     if (d == null || !canPost || errorKind == QueueErrorKind.auth) return;
     final id = d['id'] as String;
     if (attempts.containsKey(id) || _session.postedIds.contains(id)) return;
+    final seatManager = _seatManager;
+    if (seatManager != null) {
+      if (_session.seatBusy ||
+          isSeatBlockedStatus(_session.seatSnapshot.status) ||
+          _session.seatRecoveryLock ||
+          _session.staleBlockedDocIds.contains(id)) {
+        return;
+      }
+      if (_session.seatNeedsConfirm && !explicitConfirm) return;
+    }
     final currentKey = draftAttemptKey(d);
     final retired = _retiredKeysByDoc[id] ?? const <String>{};
     final expectedRev = d['revision'];
@@ -1485,17 +1766,62 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         return;
       }
     }
-    if (!sent.add(id)) return;
     final session = _session;
     final startSessionEpoch = session.epoch;
     final startAdmissionEpoch = session.admissionEpoch;
+    final org = widget.orgId;
+    final startOrgEpoch = _orgEpoch;
+    SeatLeaseGrant? activeSeatGrant;
+    if (seatManager != null) {
+      setState(() {
+        session.seatBusy = true;
+        error = '';
+      });
+      try {
+        activeSeatGrant = await seatManager.ensureForWrite();
+      } catch (e) {
+        session.seatBusy = false;
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            session.epoch != startSessionEpoch ||
+            session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
+        setState(() {
+          session.savedDraftEditsByDoc[id] = cloneWorkbenchJson(d!);
+          session.seatRecoveryLock = true;
+          session.seatNeedsConfirm = true;
+          if (!isSeatError(e)) {
+            errorKind = classifyQueueError(e);
+            errorSupportRef = safeQueueSupportRef(e);
+            error = describeQueueError(e);
+          }
+        });
+        return;
+      }
+      session.seatBusy = false;
+      if (!mounted ||
+          widget.orgId != org ||
+          _orgEpoch != startOrgEpoch ||
+          session.epoch != startSessionEpoch ||
+          session.admissionEpoch != startAdmissionEpoch ||
+          session.seatRecoveryLock ||
+          session.staleBlockedDocIds.contains(id) ||
+          isSeatBlockedStatus(session.seatSnapshot.status)) {
+        return;
+      }
+      final live = queue.where((item) => item['id'] == id && item['revision'] == expectedRev).firstOrNull;
+      if (live == null) return;
+      d = live;
+    }
+    if (!sent.add(id)) return;
     final onSentIdRemoved = widget.onSentIdRemoved;
     widget.onSentIdAdded?.call(id);
     final attemptKey = draftAttemptKey(d);
     final last = queue.last['id'] as String;
-    final org = widget.orgId;
-    final startOrgEpoch = _orgEpoch;
     final snapshot = cloneWorkbenchJson(d);
+    session.savedDraftEditsByDoc[id] = cloneWorkbenchJson(snapshot);
     final expectedInstance = postAttemptRequestInstance(
       orgId: (snapshot['orgId'] as String?) ?? org ?? '',
       idempotencyKey: attemptKey,
@@ -1506,7 +1832,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     setState(() {
       queue.removeWhere((item) => item['id'] == id);
       statuses[id] = 'PENDING_SERVER_ACK';
-      attempts[id] = _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey);
+      final pendingAttempt = _PostAttempt(status: _PostAttemptStatus.pending, attemptKey: attemptKey);
+      attempts[id] = pendingAttempt;
+      _persistAttemptToSession(id, pendingAttempt);
       lookup = false;
       if (queue.isNotEmpty) {
         selectedId = queue.first['id'] as String;
@@ -1521,7 +1849,10 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     host.requestFocus();
     unawaited(fetch(last, false));
     try {
-      final ack = await widget.api.postDraft(snapshot);
+      final api = widget.api;
+      final ack = (seatManager != null && api is SeatBoundDraftPoster)
+          ? await (api as SeatBoundDraftPoster).postDraftWithSeat(snapshot, seatGrant: activeSeatGrant)
+          : await api.postDraft(snapshot);
       if (session.epoch != startSessionEpoch) return;
       final ackOrg = ack['orgId'];
       final foreignOrg = ackOrg is String &&
@@ -1567,16 +1898,46 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         _dirtyDraftIds.remove(id);
         _lineErrors.remove(id);
         _needsFreshAttempt.remove(id);
+        session.savedDraftEditsByDoc.remove(id);
+        session.seatNeedsConfirm = false;
+        session.seatNotice = '';
         _retiredKeysByDoc.putIfAbsent(id, () => <String>{}).add(attemptKey);
-        attempts[id] = attempts[id]!.copyWith(
+        final posted = attempts[id]!.copyWith(
           status: _PostAttemptStatus.posted,
           cmdReceiptId: cmdReceiptId,
           journalLoading: false,
           note: 'Проведение подтверждено квитанцией.',
         );
+        attempts[id] = posted;
+        _persistAttemptToSession(id, posted);
       });
     } catch (e) {
       if (session.epoch != startSessionEpoch) return;
+      if (seatManager != null && isSeatError(e)) {
+        session.sentIds.remove(id);
+        onSentIdRemoved?.call(id);
+        session.pendingAttemptsByDoc.remove(id);
+        session.savedDraftEditsByDoc[id] = cloneWorkbenchJson(snapshot);
+        session.seatRecoveryLock = true;
+        session.seatNeedsConfirm = true;
+        unawaited(seatManager.handleWriteProblem(e));
+        if (!mounted ||
+            widget.orgId != org ||
+            _orgEpoch != startOrgEpoch ||
+            session.admissionEpoch != startAdmissionEpoch) {
+          return;
+        }
+        setState(() {
+          attempts.remove(id);
+          statuses[id] = 'Posting failed';
+          queue = [cloneWorkbenchJson(snapshot), ...queue.where((item) => item['id'] != id)].take(3).toList();
+          selectedId = id;
+          highlightedId = id;
+          inDetailView = true;
+        });
+        _syncTsvControllerForActiveDraft();
+        return;
+      }
       final kind = classifyQueueError(e);
       if (kind == QueueErrorKind.auth) {
         if (!mounted ||
@@ -1587,13 +1948,15 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         }
         setState(() {
           _revokeAdmission(describeQueueError(e), failure: e);
-          attempts[id] = _PostAttempt(
+          final uncertain = _PostAttempt(
             status: _PostAttemptStatus.uncertain,
             attemptKey: attemptKey,
             supportRef: safeQueueSupportRef(e),
             errorCode: safeQueueCode(e),
             note: 'Сессия или права изменились. Проверьте исход операции без повтора.',
           );
+          attempts[id] = uncertain;
+          _persistAttemptToSession(id, uncertain);
           statuses[id] = 'Проверяем результат';
         });
         return;
@@ -1616,7 +1979,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               ? 'Конфликт ключа операции — повтор с новым ключом заблокирован до сверки.'
               : describeQueueError(e);
           statuses[id] = 'Проверяем результат';
-          attempts[id] = _PostAttempt(
+          final uncertain = _PostAttempt(
             status: _PostAttemptStatus.uncertain,
             attemptKey: attemptKey,
             supportRef: safeQueueSupportRef(e),
@@ -1625,6 +1988,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                 ? 'Конфликт повторного использования ключа. Исходная попытка сохранена для сверки.'
                 : 'Ответ оборван — повторная отправка не выполнялась. Нажмите «Проверить результат».',
           );
+          attempts[id] = uncertain;
+          _persistAttemptToSession(id, uncertain);
         });
         return;
       }
@@ -1750,7 +2115,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
             final resolvedGroup = chosen.postingGroupId.isNotEmpty
                 ? chosen.postingGroupId
                 : parsed.postingGroupId;
-            attempts[docId] = current.copyWith(
+            final updated = current.copyWith(
               status: _PostAttemptStatus.posted,
               cmdReceiptId: current.cmdReceiptId.isNotEmpty
                   ? current.cmdReceiptId
@@ -1768,6 +2133,8 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                   ? 'Ссылки на проводки и группу получены.'
                   : 'Квитанция подтверждена чтением журнала.',
             );
+            attempts[docId] = updated;
+            _persistAttemptToSession(docId, updated);
             statuses[docId] = 'POSTED ${chosen.entryId}';
             if (!isPosted &&
                 (errorKind == QueueErrorKind.network ||
@@ -2606,6 +2973,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                               _lineErrors[docId]?.remove(lid);
                               if (_lineErrors[docId]?.isEmpty ?? false) _lineErrors.remove(docId);
                               _dirtyDraftIds.add(docId);
+                              _session.savedDraftEditsByDoc[docId] = cloneWorkbenchJson(d);
                             }),
                             child: Text("${r['warehouse']} / ${r['variant']}"),
                           ),
@@ -2624,7 +2992,17 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                       Focus(
                         focusNode: widget.postTarget,
                         canRequestFocus: false,
-                        child: AfButton(onPressed: post, child: const Text('Post document')),
+                        child: AfButton(
+                          onPressed: (_seatManager != null &&
+                                  (_session.seatBusy ||
+                                      isSeatBlockedStatus(_session.seatSnapshot.status) ||
+                                      _session.seatRecoveryLock ||
+                                      _session.staleBlockedDocIds.contains(docId) ||
+                                      _session.seatNeedsConfirm))
+                              ? null
+                              : () => unawaited(post()),
+                          child: const Text('Post document'),
+                        ),
                       ),
                   ],
                 ),
@@ -2709,6 +3087,25 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
                     child: Text((i['label'] as String?) ?? targetId),
                   ),
             ],
+            if (_seatManager != null &&
+                (isSeatBlockedStatus(_session.seatSnapshot.status) ||
+                    _session.seatRecoveryLock ||
+                    _session.seatNeedsConfirm ||
+                    _session.seatNotice.isNotEmpty))
+              SeatLeaseBanner(
+                snapshot: _session.seatSnapshot,
+                busy: _session.seatBusy,
+                recoveryLock: _session.seatRecoveryLock,
+                needsConfirm: _session.seatNeedsConfirm,
+                canConfirmPost: inDetailView &&
+                    activeDraft != null &&
+                    canPost &&
+                    !attempts.containsKey(activeDraft['id']) &&
+                    !_session.staleBlockedDocIds.contains(activeDraft['id']),
+                notice: _session.seatNotice,
+                onRecover: () => unawaited(recoverSeatAndDraft()),
+                onConfirmPost: () => unawaited(post(explicitConfirm: true)),
+              ),
             if (error.isNotEmpty)
               AfCard(
                 key: const ValueKey('chief_error_banner'),
