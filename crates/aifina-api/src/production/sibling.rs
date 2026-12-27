@@ -794,6 +794,13 @@ impl ApiState {
         {
             return Err(denied());
         }
+        if f1.operation == "deals.settlement.history_v2"
+            && !crate::routes::sibling_deals::settlement_v2::has_history_read_ability(
+                self, ctx, now_secs,
+            )?
+        {
+            return Err(crate::routes::sibling_deals::settlement_v2::forbidden_history_access());
+        }
         let expected_c = self
             .sibling
             .sibling_policy_epochs

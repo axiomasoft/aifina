@@ -39,6 +39,45 @@ pub(crate) const SNAPSHOT_V2_PATH: &str =
 pub(crate) const HISTORY_V2_PATH: &str =
     "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}/settlement-history";
 
+/// Separate authz ability required in addition to `doc.primary.read` for movement history (`C56d`).
+pub(crate) const HISTORY_READ_ABILITY: &str = "ledger.entry.read";
+
+/// Returns `true` when the active session holds the separate settlement-history read ability.
+pub(crate) fn has_history_read_ability(
+    state: &ApiState,
+    ctx: &TenantCtx,
+    now: i64,
+) -> Result<bool, ProblemDetails> {
+    Ok(state
+        .authz
+        .evaluate_and_record_trace(ctx, HISTORY_READ_ABILITY, &Default::default(), now)?
+        .1
+        .is_none())
+}
+
+/// Returns `403` without disclosing any payment, movement, or reversal details.
+pub(crate) fn forbidden_history_access() -> ProblemDetails {
+    denied().with_hint(
+        "Contact your organization administrator to grant ledger.entry.read for settlement history access.",
+    )
+}
+
+fn strip_history_action_from_snapshot(data: &mut serde_json::Value) {
+    if let Some(items) = data
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for item in items {
+            if let Some(actions) = item
+                .get_mut("allowedActions")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                actions.retain(|a| a.as_str() != Some("history"));
+            }
+        }
+    }
+}
+
 /// Closed query parameter struct for v2 snapshot and history endpoints.
 ///
 /// Rejects unknown parameters (including `nowMs`, `sourceMs`, `externalSystem`) so callers
@@ -106,6 +145,9 @@ pub(super) fn admit_v2(
     {
         return Err(deal::forbidden_invoice_access());
     }
+    if template == HISTORY_V2_PATH && !has_history_read_ability(state, ctx, now)? {
+        return Err(forbidden_history_access());
+    }
     let mut segments = path.split('/').rev();
     let _leaf = segments.next().ok_or_else(hidden)?;
     if template == HISTORY_V2_PATH {
@@ -166,7 +208,9 @@ pub(crate) async fn snapshot_v2(
         Ok(pair) => pair,
         Err(prob) => return jcs_problem_response(&prob),
     };
-    let now_ms = current_epoch_secs(&s).saturating_mul(1000);
+    let now_secs = current_epoch_secs(&s);
+    let now_ms = now_secs.saturating_mul(1000);
+    let can_read_history = has_history_read_ability(&s, &c.tenant_ctx, now_secs).unwrap_or(false);
     let mut filters = json!({
         "dealUuid": deal_uuid,
         "limit": limit,
@@ -200,10 +244,17 @@ pub(crate) async fn snapshot_v2(
         cursor: q.cursor,
         limit,
     };
-    crate::routes::personas::query_response(
-        &c,
-        s.semantic_query.execute(&c.tenant_ctx, request).await,
-    )
+    let result = s
+        .semantic_query
+        .execute(&c.tenant_ctx, request)
+        .await
+        .map(|mut page| {
+            if !can_read_history {
+                strip_history_action_from_snapshot(&mut page.data);
+            }
+            page
+        });
+    crate::routes::personas::query_response(&c, result)
 }
 
 #[utoipa::path(
@@ -225,7 +276,7 @@ pub(crate) async fn snapshot_v2(
     ),
     responses(
         (status = 200, description = "Read-only settlement.history.v2 via SemanticQuery"),
-        (status = 403, description = "Missing doc.primary.read or F1 profile"),
+        (status = 403, description = "Missing doc.primary.read, ledger.entry.read, or F1 profile"),
         (status = 404, description = "Hidden or absent deal/invoice"),
         (status = 409, description = "Stale snapshot, currency mismatch, or repeated cursor"),
         (status = 422, description = "Unsupported schemaVersion or invalid query parameters")
@@ -252,7 +303,13 @@ pub(crate) async fn history_v2(
         Ok(pair) => pair,
         Err(prob) => return jcs_problem_response(&prob),
     };
-    let now_ms = current_epoch_secs(&s).saturating_mul(1000);
+    let now_secs = current_epoch_secs(&s);
+    match has_history_read_ability(&s, &c.tenant_ctx, now_secs) {
+        Ok(true) => {}
+        Ok(false) => return jcs_problem_response(&forbidden_history_access()),
+        Err(prob) => return jcs_problem_response(&prob),
+    }
+    let now_ms = now_secs.saturating_mul(1000);
     let mut filters = json!({
         "dealUuid": deal_uuid,
         "invoiceId": invoice_id,

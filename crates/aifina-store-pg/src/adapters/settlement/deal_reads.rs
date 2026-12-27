@@ -728,6 +728,9 @@ pub async fn read_invoice_history_v2(
         )?;
         let book_code: String = row.try_get("book_code").map_err(unavailable)?;
         let basis_ref: String = row.try_get("basis_ref").map_err(unavailable)?;
+        if basis_ref.trim().is_empty() {
+            incomplete_explanation = true;
+        }
         let reversal_raw: Option<String> =
             row.try_get("reversal_of_batch_id").map_err(unavailable)?;
         let delta: i64 = row.try_get("delta_amount_minor").map_err(unavailable)?;

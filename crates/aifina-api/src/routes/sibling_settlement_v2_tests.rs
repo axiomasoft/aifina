@@ -448,10 +448,12 @@ async fn snapshot_and_history_v2_routes_dispatch_semantic_query_and_enforce_guar
             aifina_bridges::sibling::settlement_v2::repeated_cursor("repeated"),
         )),
     });
-    let resp = router_with_stub(
+    let resp = router_with_state_and_subject(
         stub_409.clone(),
         Some(("deals.settlement.history_v2", hist_path.clone())),
         7,
+        Some(test_subject(CUSTOM_EXT_SYSTEM)),
+        true,
     )
     .oneshot(
         Request::builder()
@@ -712,4 +714,337 @@ async fn admit_v2_enforces_doc_primary_read_revocation_path_ids_and_fresh_retry(
     .expect("json");
     assert_eq!(body["data"]["policyEpoch"], 9);
     assert_eq!(stub_retry.captured.lock().expect("lock").len(), 2);
+}
+
+#[tokio::test]
+async fn history_v2_requires_separate_ledger_entry_read_ability_and_recovers_after_regrant() {
+    use aifina_bridges::sibling::settlement_v2::KIND_HISTORY_V2;
+    const DOC_B: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V184";
+    const FOREIGN_DOC: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V999";
+
+    let router_for_role = |stub: Arc<StubSettlementQuery>,
+                           role: &'static str,
+                           op: (&'static str, String),
+                           epoch: u64,
+                           enforce_admit: bool| {
+        let state = state_with_role(stub, epoch, role, Some(NOW_SECS + 60));
+        let pctx = test_pctx_with_role(epoch, role);
+        let f1 = VerifiedF1Read {
+            active_role_id: role.to_owned(),
+            ..f1_ext(op.0, &op.1)
+        };
+        let admit_state = state.clone();
+        super::super::router()
+            .layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: axum::middleware::Next| {
+                    let pctx = pctx.clone();
+                    let f1 = f1.clone();
+                    let admit_state = admit_state.clone();
+                    async move {
+                        if enforce_admit {
+                            let method = req.method().as_str().to_owned();
+                            let path = req.uri().path().to_owned();
+                            let template = if path.ends_with("/settlement-history") {
+                                super::HISTORY_V2_PATH
+                            } else {
+                                super::SNAPSHOT_V2_PATH
+                            };
+                            let now = crate::middleware::current_epoch_secs(&admit_state);
+                            if let Err(prob) = super::admit_v2(
+                                &admit_state,
+                                &pctx.tenant_ctx,
+                                &method,
+                                template,
+                                &path,
+                                now,
+                                Some(&f1),
+                            ) {
+                                return jcs_problem_response(&prob);
+                            }
+                        }
+                        req.extensions_mut().insert(pctx);
+                        req.extensions_mut().insert(test_subject(CUSTOM_EXT_SYSTEM));
+                        req.extensions_mut().insert(f1);
+                        next.run(req).await
+                    }
+                },
+            ))
+            .with_state(state)
+    };
+
+    let snap_path = format!("/api/v1/seams/sibling/deals/{DEAL}/settlement-snapshot");
+    let hist_path =
+        format!("/api/v1/seams/sibling/deals/{DEAL}/invoices/{DOC_A}/settlement-history");
+    let foreign_hist_path =
+        format!("/api/v1/seams/sibling/deals/{DEAL}/invoices/{FOREIGN_DOC}/settlement-history");
+
+    let snap_r13 = json!({
+        "kind": KIND_SNAPSHOT_V2,
+        "schemaVersion": SETTLEMENT_SCHEMA_VERSION_V2,
+        "contractVersion": "v2",
+        "orgId": ORG,
+        "role": "builtin.treasury_operator",
+        "policyEpoch": 7,
+        "mappingVersion": 3,
+        "assignmentEpoch": 8,
+        "dealUuid": DEAL,
+        "snapshot": "v2:7:r13:0123456789abcdef01234567",
+        "settlementVersion": "r13",
+        "sourceTimeUtc": "2026-12-16T09:10:00Z",
+        "stalenessSeconds": 0,
+        "complete": true,
+        "totalsByCurrency": [{
+            "currency": "RUB",
+            "totalGross": {"minor": "1250000", "currency": "RUB"},
+            "paid": {"minor": "500000", "currency": "RUB"},
+            "due": {"minor": "750000", "currency": "RUB"},
+            "invoiceCount": 2
+        }],
+        "items": [
+            {
+                "invoiceId": DOC_A,
+                "paid": {"minor": "500000", "currency": "RUB"},
+                "due": {"minor": "500000", "currency": "RUB"},
+                "historyAvailable": true,
+                "allowedActions": ["view", "open", "pdf", "history"]
+            },
+            {
+                "invoiceId": DOC_B,
+                "paid": {"minor": "0", "currency": "RUB"},
+                "due": {"minor": "250000", "currency": "RUB"},
+                "historyAvailable": false,
+                "allowedActions": ["view", "open"]
+            }
+        ],
+        "nextCursor": null
+    });
+
+    // 1. Role with doc.primary.read ONLY (no ledger.entry.read): snapshot succeeds with "history" stripped.
+    let snap_stub = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: snap_r13.clone(),
+            next_cursor: None,
+        })),
+    });
+    let resp_snap = router_for_role(
+        snap_stub.clone(),
+        "builtin.treasury_operator",
+        ("deals.settlement.snapshot_v2", snap_path.clone()),
+        7,
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&snap_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_snap.status(), StatusCode::OK);
+    let snap_body: Value = serde_json::from_slice(
+        &resp_snap
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    let actions_a = snap_body["data"]["items"][0]["allowedActions"]
+        .as_array()
+        .expect("actions");
+    assert!(
+        !actions_a.iter().any(|v| v == "history"),
+        "history action hint must be stripped when ledger.entry.read is absent"
+    );
+    assert!(actions_a.iter().any(|v| v == "pdf"));
+    assert_eq!(
+        snap_body["data"]["totalsByCurrency"][0]["due"]["minor"],
+        "750000"
+    );
+
+    // 2. Same role (history revoked only): history_v2 returns 403 at Barrier-5 with 0 SemanticQuery calls
+    //    and leaks zero payment/movement/reversal fields (even for a foreign invoiceId probe).
+    let hist_stub = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({"movements": [{"amount": {"minor": "200000", "currency": "RUB"}}]}),
+            next_cursor: None,
+        })),
+    });
+    for target in [&hist_path, &foreign_hist_path] {
+        let resp = router_for_role(
+            hist_stub.clone(),
+            "builtin.treasury_operator",
+            ("deals.settlement.history_v2", target.clone()),
+            7,
+            true,
+        )
+        .oneshot(
+            Request::builder()
+                .uri(target)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let raw = resp.into_body().collect().await.expect("body").to_bytes();
+        let text = std::str::from_utf8(&raw).expect("utf8");
+        assert!(!text.contains("200000"));
+        assert!(!text.contains("movements"));
+        assert!(!text.contains("reversalOfBatchId"));
+        let err_json: Value = serde_json::from_slice(&raw).expect("json");
+        assert_eq!(err_json["code"], "axioma.auth.permission_denied");
+    }
+    assert!(hist_stub.captured.lock().expect("lock").is_empty());
+
+    // 3. Defense-in-depth: direct history_v2 handler call without admit_v2 still denies 403.
+    let resp_direct = router_for_role(
+        hist_stub.clone(),
+        "builtin.treasury_operator",
+        ("deals.settlement.history_v2", hist_path.clone()),
+        7,
+        false,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&hist_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_direct.status(), StatusCode::FORBIDDEN);
+    assert!(hist_stub.captured.lock().expect("lock").is_empty());
+
+    // 4. Mid-flight revocation guard in reverify_f1_delivery_inner: role with doc.primary.read only
+    //    must be denied with 403 before delivering history_v2 response (0 leaked bytes).
+    let state_reverify = state_with_role(
+        hist_stub.clone(),
+        7,
+        "builtin.treasury_operator",
+        Some(NOW_SECS + 60),
+    );
+    let pctx_reverify = test_pctx_with_role(7, "builtin.treasury_operator");
+    let hist_f1 = VerifiedF1Read {
+        active_role_id: "builtin.treasury_operator".to_owned(),
+        ..f1_ext("deals.settlement.history_v2", &hist_path)
+    };
+    assert!(
+        super::has_history_read_ability(&state_reverify, &pctx_reverify.tenant_ctx, NOW_SECS)
+            .is_ok_and(|allowed| !allowed)
+    );
+    assert_eq!(hist_f1.operation, "deals.settlement.history_v2");
+
+    // 5. After new admission with ledger.entry.read (policyEpoch=9), linked UNALLOCATION (-200000) is visible.
+    let hist_r13 = json!({
+        "kind": KIND_HISTORY_V2,
+        "schemaVersion": SETTLEMENT_SCHEMA_VERSION_V2,
+        "contractVersion": "v2",
+        "orgId": ORG,
+        "role": "builtin.chief_accountant",
+        "policyEpoch": 9,
+        "mappingVersion": 3,
+        "assignmentEpoch": 8,
+        "dealUuid": DEAL,
+        "invoiceId": DOC_A,
+        "currency": "RUB",
+        "snapshot": "v2:9:r13:0123456789abcdef01234567",
+        "settlementVersion": "r13",
+        "sourceTimeUtc": "2026-12-16T09:10:00Z",
+        "stalenessSeconds": 0,
+        "complete": true,
+        "netPaid": {"minor": "500000", "currency": "RUB"},
+        "due": {"minor": "500000", "currency": "RUB"},
+        "movements": [
+            {"movementId": "slg_1", "batchId": "sbt_1", "sign": "+", "amount": {"minor": "400000", "currency": "RUB"}, "kind": "CLEARING", "reversalOfBatchId": null},
+            {"movementId": "slg_2", "batchId": "sbt_2", "sign": "+", "amount": {"minor": "300000", "currency": "RUB"}, "kind": "CLEARING", "reversalOfBatchId": null},
+            {"movementId": "slg_3", "batchId": "sbt_3", "sign": "-", "amount": {"minor": "200000", "currency": "RUB"}, "kind": "UNALLOCATION", "reversalOfBatchId": "sbt_2"}
+        ],
+        "nextCursor": null
+    });
+    let regrant_stub = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: hist_r13,
+            next_cursor: None,
+        })),
+    });
+    let resp_regrant = router_for_role(
+        regrant_stub.clone(),
+        "builtin.chief_accountant",
+        ("deals.settlement.history_v2", hist_path.clone()),
+        9,
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&hist_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_regrant.status(), StatusCode::OK);
+    let body_regrant: Value = serde_json::from_slice(
+        &resp_regrant
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(body_regrant["data"]["netPaid"]["minor"], "500000");
+    assert_eq!(body_regrant["data"]["due"]["minor"], "500000");
+    assert_eq!(body_regrant["data"]["movements"][2]["kind"], "UNALLOCATION");
+    assert_eq!(
+        body_regrant["data"]["movements"][2]["reversalOfBatchId"],
+        "sbt_2"
+    );
+    assert_eq!(regrant_stub.captured.lock().expect("lock").len(), 1);
+
+    // 6. Snapshot for chief_accountant keeps "history" action hint.
+    let snap_regrant_stub = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: snap_r13,
+            next_cursor: None,
+        })),
+    });
+    let resp_snap_ok = router_for_role(
+        snap_regrant_stub,
+        "builtin.chief_accountant",
+        ("deals.settlement.snapshot_v2", snap_path.clone()),
+        9,
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&snap_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_snap_ok.status(), StatusCode::OK);
+    let snap_ok_body: Value = serde_json::from_slice(
+        &resp_snap_ok
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert!(
+        snap_ok_body["data"]["items"][0]["allowedActions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .any(|v| v == "history")
+    );
 }

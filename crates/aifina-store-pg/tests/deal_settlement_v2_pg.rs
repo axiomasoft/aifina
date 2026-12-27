@@ -614,6 +614,110 @@ async fn pg19_deal_settlement_z296_z298_z301_and_negative_guards() -> TestResult
         (409, "aifina.conflict.currency_mismatch")
     );
 
+    // C56d: substituting b with a document belonging to another deal (DEAL_HIDDEN) must 404
+    // without disclosing foreign payments or movements.
+    const DOC_FOREIGN: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V999";
+    const OI_FOREIGN: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V999";
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO public.doc_header VALUES
+          ('{ORG_A}', '{DOC_FOREIGN}', '999', '2026-12-16', '{DIR_SALES}', 'POSTED', 'RUB', 900000, 1);
+         INSERT INTO public.ext_identity_link VALUES
+          ('ext_foreign_99', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_HIDDEN}/{DOC_FOREIGN}', '{DOC_FOREIGN}', {NOW_MS}-10000, NULL, {NOW_MS}-10000);
+         INSERT INTO public.fin_open_item VALUES
+          ('{ORG_A}','{OI_FOREIGN}','RSBU','AR_INVOICE','pty_1','ctr_1',NULL,'{DOC_FOREIGN}','je_01',NULL,'2026-12-16','RUB',900000,900000,100000,100000,0,0,0,0,'OPEN',{NOW_MS},{NOW_MS});"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let err_foreign_doc = read_invoice_history_v2(
+        &mut conn,
+        &ctx,
+        &params(
+            DEAL_D,
+            Some(DOC_FOREIGN),
+            Some(CurrencyCode::parse("RUB")?),
+            50,
+            NOW_MS + 4000,
+            NOW_MS + 4000,
+        )?,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (err_foreign_doc.status, err_foreign_doc.code.as_str()),
+        (404, "aifina.resource.not_found")
+    );
+    assert!(!err_foreign_doc.detail.contains("900000"));
+    assert!(!err_foreign_doc.detail.contains("100000"));
+
+    // C56d: direction scope checked on every page (removed direction -> 404; widened scope -> 409 cursor invalidation)
+    let ctx_no_sales = ctx_for(ORG_A, DIR_OTHER, "sales_manager", 7)?;
+    let err_dir_removed = read_invoice_history_v2(&mut conn, &ctx_no_sales, &hp2_params)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err_dir_removed.status, err_dir_removed.code.as_str()),
+        (404, "aifina.resource.not_found")
+    );
+    let ctx_widened = ctx_for(
+        ORG_A,
+        &format!("{DIR_SALES},{DIR_OTHER}"),
+        "sales_manager",
+        7,
+    )?;
+    let err_dir_changed = read_invoice_history_v2(&mut conn, &ctx_widened, &hp2_params)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err_dir_changed.status, err_dir_changed.code.as_str()),
+        (409, "aifina.conflict.snapshot_stale")
+    );
+
+    // C56d / Z299: stale settlementVersion (r3 after r4) -> 409; re-read returns current r4 (500000/500000)
+    let mut stale_ver_p = params(
+        DEAL_D,
+        Some(DOC_A),
+        Some(CurrencyCode::parse("RUB")?),
+        50,
+        NOW_MS + 4000,
+        NOW_MS + 4000,
+    )?;
+    stale_ver_p.expected_settlement_version = Some("r3");
+    let err_stale_ver = read_invoice_history_v2(&mut conn, &ctx, &stale_ver_p)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err_stale_ver.status, err_stale_ver.code.as_str()),
+        (409, "aifina.conflict.snapshot_stale")
+    );
+
+    // C56d: empty basis_ref on a movement row marks history complete=false
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE public.fin_settlement_batch SET clearing_entry_id = '   '
+          WHERE org_id = '{ORG_A}' AND id = '{BATCH_REV}';"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let h_empty_basis = read_invoice_history_v2(
+        &mut conn,
+        &ctx,
+        &params(
+            DEAL_D,
+            Some(DOC_A),
+            Some(CurrencyCode::parse("RUB")?),
+            50,
+            NOW_MS + 4500,
+            NOW_MS + 4500,
+        )?,
+    )
+    .await?;
+    assert!(!h_empty_basis.complete);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE public.fin_settlement_batch SET clearing_entry_id = 'je_rev1'
+          WHERE org_id = '{ORG_A}' AND id = '{BATCH_REV}';"
+    )))
+    .execute(&mut *conn)
+    .await?;
+
     // Z301: 90s staleness + incomplete page suppresses totalsByCurrency
     let p1_stale = read_deal_snapshot_v2(
         &mut conn,
