@@ -651,7 +651,7 @@ async fn z155_incompatible_clients_rejected_without_totals() -> Result<(), DynEr
     );
     // Legacy consumer lacking completeness flag rejected with 426.
     let (st_nc, p_nc) = post_json(
-        app,
+        app.clone(),
         CONSOLIDATED_PATH,
         Some("z155-no-complete"),
         Some("1.0"),
@@ -661,6 +661,117 @@ async fn z155_incompatible_clients_rejected_without_totals() -> Result<(), DynEr
     assert_eq!(
         (st_nc, p_nc["code"].as_str()),
         (426, Some("aifina.holding.client_missing_completeness"))
+    );
+    // Client omitting both version header/body and supportsCompleteness must be rejected with 426 (B52A-02).
+    let (st_omit, p_omit) = post_json(
+        app.clone(),
+        CONSOLIDATED_PATH,
+        Some("z155-omitted-compat"),
+        None,
+        json!({"postingPeriod": "2026-03"}),
+    )
+    .await?;
+    assert_eq!(
+        (st_omit, p_omit["code"].as_str()),
+        (426, Some("aifina.holding.client_missing_completeness"))
+    );
+    assert!(p_omit["hint"].as_str().is_some());
+    assert!(p_omit.get("consolidatedTotal").is_none());
+    // Client omitting version header but explicitly passing supportsCompleteness: true is allowed.
+    let (st_ok_flag, _) = post_json(
+        app,
+        CONSOLIDATED_PATH,
+        Some("z155-flag-only"),
+        None,
+        json!({"postingPeriod": "2026-03", "supportsCompleteness": true}),
+    )
+    .await?;
+    assert_eq!(st_ok_flag, 200);
+    Ok(())
+}
+
+#[tokio::test]
+async fn b52a_cursor_fallback_direction_filter_and_incomplete_clearing() -> Result<(), DynErr> {
+    let (base, _) = setup_state()?;
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let captured_in = std::sync::Arc::clone(&captured);
+    let (state_mid, _) = state_with_stub(&base, move |req| {
+        captured_in.lock().unwrap().push(req.filters.clone());
+        Ok(QueryPage {
+            data: json!({
+                "snapshotId": "snap_mid",
+                "policyEpoch": 7,
+                "rows": [{"lineId": "r101", "currency": "RUB", "mgmtNetMinor": "5000", "elimNetMinor": "0"}]
+            }),
+            next_cursor: None,
+        })
+    });
+    let (st_mid, mid) = post_json(
+        build_router(state_mid),
+        CONSOLIDATED_PATH,
+        Some("b52a-mid-cursor"),
+        Some("1.0"),
+        json!({
+            "postingPeriod": "2026-03",
+            "cursor": "off:100",
+            "directionId": "dir_a",
+        }),
+    )
+    .await?;
+    assert_eq!(st_mid, 200);
+    assert_eq!(mid["scope"]["complete"], json!(false));
+    assert_eq!(mid["scope"]["reason"], json!("incomplete_read"));
+    assert_eq!(mid["consolidatedTotal"], Value::Null);
+    assert_eq!(mid["currencies"]["RUB"]["preElimTotal"], Value::Null);
+    assert_eq!(mid["currencies"]["RUB"]["elimTotal"], Value::Null);
+    assert_eq!(mid["currencies"]["RUB"]["consolidatedTotal"], Value::Null);
+    assert_eq!(
+        captured.lock().unwrap()[0]["directionIds"],
+        json!(["dir_a"])
+    );
+
+    // B51 envelope with restricted/incomplete scope clears preElimTotal and elimTotal too.
+    let (state_b51, _) = state_with_stub(&base, |_| {
+        Ok(QueryPage {
+            data: json!({
+                "contractVersion": "1",
+                "envelopeKind": "read_group_result",
+                "policyEpoch": 7,
+                "scope": {
+                    "snapshotId": "snap_r",
+                    "complete": false,
+                    "restrictedScope": true,
+                    "reason": "permission_revoked",
+                    "cursorValid": true,
+                },
+                "currencies": {
+                    "RUB": {
+                        "complete": false,
+                        "preElimTotal": {"minor": "105000", "currency": "RUB"},
+                        "elimTotal": {"minor": "-3000", "currency": "RUB"},
+                        "consolidatedTotal": {"minor": "102000", "currency": "RUB"},
+                    }
+                },
+                "rows": [],
+            }),
+            next_cursor: None,
+        })
+    });
+    let (st_b51, env_b51) = post_json(
+        build_router(state_b51),
+        CONSOLIDATED_PATH,
+        Some("b52a-b51-clear"),
+        Some("1.0"),
+        json!({"postingPeriod": "2026-03"}),
+    )
+    .await?;
+    assert_eq!(st_b51, 200);
+    assert_eq!(env_b51["scope"]["complete"], json!(false));
+    assert_eq!(env_b51["currencies"]["RUB"]["preElimTotal"], Value::Null);
+    assert_eq!(env_b51["currencies"]["RUB"]["elimTotal"], Value::Null);
+    assert_eq!(
+        env_b51["currencies"]["RUB"]["consolidatedTotal"],
+        Value::Null
     );
     Ok(())
 }

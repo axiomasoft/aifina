@@ -2,6 +2,9 @@
 import { createApp, h, nextTick, ref } from 'vue';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AfBudgetRequestReviewPanel } from './AfBudgetRequestReviewPanel';
+import { createBudgetRequestReviewHttpTransport } from './budgetRequestReviewHttp';
+import AfPersonaShell from '../shell/AfPersonaShell.vue';
+import type { PersonaTransport } from '../shell/personaTransport';
 import {
   createBudgetRequestReviewController,
   evaluateLimitPreview,
@@ -597,5 +600,283 @@ describe('B48b budget request review and replacement in Vue (Z130-Z132, Z135-Z13
     await deniedCtrl.load();
     expect(deniedCtrl.phase.value).toBe('denied');
     expect(deniedCtrl.supportRef.value).toBe('sup_403_rev');
+  });
+
+  it('B48B-02 panel generates revision-aware attemptKeys and executes UI replacement form', async () => {
+    const srv = makeFakeReviewServer({ policy: 'BLOCKING_ESCALATE' });
+    const seenKeys: string[] = [];
+    const wrapped: BudgetReviewTransportPort = {
+      ...srv.transport,
+      async approveRequest(scope, input) {
+        seenKeys.push(input.attemptKey);
+        return srv.transport.approveRequest(scope, input);
+      },
+      async reReviewRequest(scope, input) {
+        seenKeys.push(input.attemptKey);
+        return srv.transport.approveRequest(scope, input);
+      },
+    };
+    const ctrl = createBudgetRequestReviewController(wrapped, CFO_SCOPE_A);
+    await ctrl.load();
+    const m = mountReview(ctrl, CFO_SCOPE_A);
+    await nextTick();
+
+    // First click on rev1 escalates / conflicts; key must contain rev1 (never hardcoded apr_req_q1).
+    m.host.querySelector<HTMLButtonElement>('[data-af-review-approve-btn]')?.click();
+    await nextTick();
+    await new Promise(r => setTimeout(r, 0));
+    await nextTick();
+    expect(seenKeys[0]).toMatch(/_req_q1_rev1_a1$/);
+
+    // Publish rev2 and click re-review; new attemptKey must contain rev2 and be distinct from rev1.
+    srv.publishLimit('11000000');
+    await ctrl.load();
+    await nextTick();
+    m.host.querySelector<HTMLButtonElement>('[data-af-review-approve-btn]')?.click();
+    await nextTick();
+    await new Promise(r => setTimeout(r, 0));
+    await nextTick();
+    expect(seenKeys[1]).toMatch(/_req_q1_rev2_a2$/);
+    expect(seenKeys[1]).not.toBe(seenKeys[0]);
+    expect(ctrl.activeItem.value?.state).toBe('RE_REVIEW_APPROVED');
+
+    // UI replacement form triggers Z136 replacement directly from panel.
+    srv.addRequest({
+      ...ctrl.activeItem.value!,
+      requestId: 'req_q_rep_src',
+      state: 'SIGNALLED',
+      approvalId: 'apr_src_1',
+    });
+    await ctrl.load();
+    ctrl.selectRequest('req_q_rep_src');
+    await nextTick();
+    const amtInput = m.host.querySelector<HTMLInputElement>('[data-af-review-replace-amount]')!;
+    amtInput.value = '2100000';
+    amtInput.dispatchEvent(new Event('input'));
+    const acctInput = m.host.querySelector<HTMLInputElement>('[data-af-review-replace-account]')!;
+    acctInput.value = '40702810999999999999';
+    acctInput.dispatchEvent(new Event('input'));
+    m.host.querySelector<HTMLButtonElement>('[data-af-review-replace-btn]')?.click();
+    await nextTick();
+    await new Promise(r => setTimeout(r, 0));
+    await nextTick();
+    expect(ctrl.activeComparison.value?.newAmount.minor).toBe('2100000');
+    expect(ctrl.activeComparison.value?.becHeld).toBe(true);
+    expect(m.host.querySelector('[data-af-review-replacement-compare]')).not.toBeNull();
+  });
+
+  it('B48B-01 real HTTP transport and AfPersonaShell approvals entry wire real endpoints', async () => {
+    const calls: Array<{ path: string; method: string; headers: Record<string, string>; body: string }> = [];
+    const http = createBudgetRequestReviewHttpTransport({
+      getHumanProofToken: () => 'proof-tok',
+      fetchImpl: async (path, init) => {
+        const hdrs: Record<string, string> = {};
+        new Headers(init?.headers).forEach((v, k) => {
+          hdrs[k.toLowerCase()] = v;
+        });
+        calls.push({ path, method: init?.method ?? 'GET', headers: hdrs, body: String(init?.body ?? '') });
+        if (path === '/api/v1/treasury/bdds-limits') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 'lim_http',
+                  revisionNo: 2,
+                  policy: 'BLOCKING_ESCALATE',
+                  limit: { minor: '11000000', currency: 'RUB' },
+                  reserved: { minor: '9000000', currency: 'RUB' },
+                  consumed: { minor: '0', currency: 'RUB' },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (path === '/api/v1/treasury/calendar') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  orgId: 'org_a',
+                  requests: [{ id: 'pay_01J00000000000000000000001', amount: { minor: '2000000', currency: 'RUB' } }],
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (path.endsWith('/re-review')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                aggregateId: 'pay_01J00000000000000000000001',
+                status: 'APPROVED_IN_CALENDAR',
+                budgetRevisionNo: 2,
+                reservedAfter: { minor: '11000000', currency: 'RUB' },
+                order: 'draft',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (path.startsWith('/api/v1/actions/')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                orgId: 'org_a',
+                result: {
+                  aggregateId: 'pay_01J00000000000000000000001',
+                  status: 'SIGNALLED',
+                  warning: 'budget_overrun_signalled',
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (path.endsWith('/reject-escalation')) {
+          return new Response(
+            JSON.stringify({ data: { aggregateId: 'pay_01J00000000000000000000001', status: 'CANCELLED' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (path.endsWith('/replace')) {
+          const payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              data: {
+                newRequestId: payload['newRequestId'],
+                newState: 'BEC_HOLD',
+                releasedAmount: { minor: '2000000', currency: 'RUB' },
+                reservedAfter: { minor: '9000000', currency: 'RUB' },
+                lineage: { priorApprovalId: 'apr_1' },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ code: 'not_found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    const list = await http.listQueue(CFO_SCOPE_A);
+    expect(list.budget.limitId).toBe('lim_http');
+    expect(list.queue).toHaveLength(1);
+    const rev = await http.reReviewRequest!(CFO_SCOPE_A, {
+      requestId: 'pay_01J00000000000000000000001',
+      attemptKey: 'rev_http_1',
+      intentDigest: 'd',
+      expectedBudgetRevisionNo: 2,
+      amount: rub('2000000'),
+      payeeAccount: '40702810200000000001',
+    });
+    expect(rev.item.state).toBe('RE_REVIEW_APPROVED');
+    expect(rev.budget.reserved.minor).toBe('11000000');
+
+    const rec = await http.recoverByAttemptKey(CFO_SCOPE_A, 'rev_http_1');
+    expect(rec.item?.state).toBe('SIGNALLED');
+    await http.rejectRequest(CFO_SCOPE_A, {
+      requestId: 'pay_01J00000000000000000000001',
+      attemptKey: 'rej_http_1',
+      reason: 'Отказ',
+    });
+    const rep1 = await http.replaceRequest(CFO_SCOPE_A, {
+      sourceRequestId: 'pay_01J00000000000000000000001',
+      attemptKey: 'rep_http_1',
+      newAmount: rub('2100000'),
+      newPayeeId: 'pty_01J00000000000000000000001',
+      newPayeeAccount: '40702810999999999999',
+      payeeVerified: false,
+      reason: 'Смена реквизитов',
+    });
+    const rep2 = await http.replaceRequest(CFO_SCOPE_A, {
+      sourceRequestId: 'pay_01J00000000000000000000001',
+      attemptKey: 'rep_http_2',
+      newAmount: rub('2100000'),
+      newPayeeId: 'pty_01J00000000000000000000001',
+      newPayeeAccount: '40702810999999999999',
+      payeeVerified: false,
+      reason: 'Повторная замена',
+    });
+    const ulidRe = /^pay_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+    expect(rep1.replacement.requestId).toMatch(ulidRe);
+    expect(rep2.replacement.requestId).toMatch(ulidRe);
+    expect(rep2.replacement.requestId).not.toBe(rep1.replacement.requestId);
+    expect(calls.every(c => c.headers['x-aifina-org-id'] === 'org_a')).toBe(true);
+    expect(calls.every(c => c.headers['x-aifina-client-version'] === '1')).toBe(true);
+    expect(calls.some(c => c.path.endsWith('/re-review') && c.headers['x-human-actor-proof'] === 'proof-tok')).toBe(true);
+    expect(calls.some(c => c.path.endsWith('/replace') && c.headers['x-human-actor-proof'] === 'proof-tok')).toBe(true);
+
+    // Mount AfPersonaShell as CFO and click 'approvals' ('Согласования') -> renders AfBudgetRequestReviewPanel.
+    const srv = makeFakeReviewServer({ policy: 'SIGNAL' });
+    const fakeApi: PersonaTransport = {
+      async shell() {
+        const dest = {
+          role: 'cfo',
+          title: 'Финансовый директор',
+          screenKey: 'cfo_approvals',
+          navSections: ['approvals'],
+          rowHeightPx: 40,
+        };
+        return {
+          active: dest,
+          destinations: [dest],
+          orgId: 'org_a',
+          period: '2026-12',
+          freshness: '2026-12-26T12:00:00Z',
+        };
+      },
+      async activate() {},
+      async screen() {
+        return {
+          orgId: 'org_a',
+          period: '2026-12',
+          screen: {
+            document: {
+              schemaJson: {
+                schemaVersion: 'aifina.ui/v2',
+                schemaId: 'cfo_home',
+                revisionId: 'cst_01J9Z8K4M2N6P8Q0R2S4T6V8W0',
+                title: 'CFO',
+                entityRef: 'treasury.request',
+                brandOklch: ['0.62', '0.14', '245'],
+                root: { id: 'root', component: 'AfPage', children: [] },
+              },
+            },
+            bindings: {},
+          },
+          drafts: [],
+          freshness: '2026-12-26T12:00:00Z',
+        } as unknown as Awaited<ReturnType<PersonaTransport['screen']>>;
+      },
+      async search() {
+        return [];
+      },
+      async post() {
+        throw new Error('unexpected post');
+      },
+    };
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {
+      api: fakeApi,
+      orgId: 'org_a',
+      budgetReviewTransport: srv.transport,
+    });
+    app.mount(host);
+    cleanup.push(() => {
+      app.unmount();
+      host.remove();
+    });
+    await new Promise(r => setTimeout(r, 20));
+    await nextTick();
+    const btn = host.querySelector<HTMLButtonElement>('[data-af-section="approvals"]');
+    btn?.click();
+    await new Promise(r => setTimeout(r, 20));
+    await nextTick();
+    expect(host.querySelector('[data-af-budget-review-panel]')).not.toBeNull();
   });
 });

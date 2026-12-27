@@ -67,7 +67,7 @@ fn open_host(db_path: &std::path::Path, bootstrap: &OrgId) -> Check<Arc<SqliteLi
 
 async fn apply_schema_and_seed(
     host: &SqliteLifecycleHost,
-) -> Check<(OrgId, OrgId, OrgId, PrefixedUlid, PrefixedUlid)> {
+) -> Check<(OrgId, OrgId, OrgId, OrgId, PrefixedUlid, PrefixedUlid)> {
     let (v, a, b, c) = (org(1), org(2), org(3), org(4));
     let (v_c, a_c, b_c, c_c) = (v.clone(), a.clone(), b.clone(), c.clone());
     let tx_guard = host.begin_immediate_write().await?;
@@ -369,7 +369,7 @@ async fn apply_schema_and_seed(
         (subtotal_entry, line_101)
     };
     tx_guard.commit()?;
-    Ok((v, a, c, subtotal_entry, line_101))
+    Ok((v, a, b, c, subtotal_entry, line_101))
 }
 
 #[tokio::test]
@@ -377,7 +377,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
     let dir = TempDir::new()?;
     let db_path = dir.path().join("holding.sqlite");
     let host = open_host(&db_path, &org(1))?;
-    let (v, a, c, subtotal_entry, line_101) = apply_schema_and_seed(&host).await?;
+    let (v, a, b, c, subtotal_entry, line_101) = apply_schema_and_seed(&host).await?;
     let cfo_p7 = ctx_for(&v, "cfo", 7, "*");
 
     // 1. Cross-org read on V-bootstrapped host is denied with 403; standalone org C without
@@ -385,7 +385,8 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
     let cross_org_err = read_holding_consolidated(
         &host,
         &ctx_for(&c, "standalone_owner", 1, "*"),
-        &json!({"postingPeriod": "2026-03", "virtualOrgId": c.as_str()}).to_string(),
+        &json!({"postingPeriod": "2026-03", "virtualOrgId": c.as_str(), "clientVersion": "1.0"})
+            .to_string(),
         &DEK,
     )
     .await
@@ -400,7 +401,8 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
     let no_perim_err = read_holding_consolidated(
         &host_c,
         &ctx_c,
-        &json!({"postingPeriod": "2026-03", "virtualOrgId": c.as_str()}).to_string(),
+        &json!({"postingPeriod": "2026-03", "virtualOrgId": c.as_str(), "clientVersion": "1.0"})
+            .to_string(),
         &DEK,
     )
     .await
@@ -421,7 +423,8 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
     let denied_role = read_holding_consolidated(
         &host,
         &ctx_for(&v, "assistant", 7, "*"),
-        &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str()}).to_string(),
+        &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str(), "clientVersion": "1.0"})
+            .to_string(),
         &DEK,
     )
     .await
@@ -440,6 +443,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
             "snapshotId": "snap_b52b_z141",
             "attemptKey": "local_z141_attempt",
             "lastConfirmedVersion": "v1",
+            "clientVersion": "1.0",
             "subtotalEntryIds": [subtotal_entry.as_str()],
             "accountCodes": ["90.01", "90.02"],
             "excludedEntities": [ExcludedEntity { org_id: c.clone(), reason: ExclusionReason::OutsideConsolidationPerimeter, basis: "board_policy".into() }],
@@ -513,6 +517,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
             &json!({
                 "postingPeriod": "2026-03",
                 "virtualOrgId": v.as_str(),
+                "clientVersion": "1.0",
                 "subtotalEntryIds": [subtotal_entry.as_str()],
                 "unknownCurrencyLineIds": [line_101.as_str()]
             })
@@ -535,6 +540,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
             &json!({
                 "postingPeriod": "2026-03",
                 "virtualOrgId": v.as_str(),
+                "clientVersion": "1.0",
                 "subtotalEntryIds": [subtotal_entry.as_str()],
                 "forceIncompleteRead": true
             })
@@ -550,7 +556,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
     let mc_err = read_holding_consolidated(
         &restarted,
         &cfo_p7,
-        &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str(), "supportsMultiCurrency": false}).to_string(),
+        &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str(), "clientVersion": "1.0", "supportsMultiCurrency": false}).to_string(),
         &DEK,
     )
     .await
@@ -561,7 +567,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
         (426, "aifina.holding.multicurrency_unsupported")
     );
 
-    // 5. Z143: policy epoch revocation invalidates cursor; restricted scope hides B; rollback closes total.
+    // 5. Z143: policy epoch revocation invalidates cursor; restricted scope hides B and MGMT_ELIM; rollback closes total.
     let epoch_err = read_holding_consolidated(
         &restarted,
         &ctx_for(&v, "cfo", 8, "*"),
@@ -576,6 +582,27 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
         (409, "ERR_CURSOR_EPOCH_CHANGED")
     );
 
+    // Caller cannot expand authorizedOrgIds beyond grp_perimeter (foreign org C must fail 403).
+    let foreign_err = read_holding_consolidated(
+        &restarted,
+        &ctx_for(&v, "cfo", 8, "*"),
+        &json!({
+            "postingPeriod": "2026-03",
+            "virtualOrgId": v.as_str(),
+            "clientVersion": "1.0",
+            "authorizedOrgIds": [a.as_str(), c.as_str()]
+        })
+        .to_string(),
+        &DEK,
+    )
+    .await
+    .err()
+    .ok_or("expected 403 for out-of-perimeter authorizedOrgIds")?;
+    assert_eq!(
+        (foreign_err.status, foreign_err.code.as_str()),
+        (403, "aifina.auth.permission_denied")
+    );
+
     let restricted: Value = serde_json::from_str(
         &read_holding_consolidated(
             &restarted,
@@ -583,6 +610,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
             &json!({
                 "postingPeriod": "2026-03",
                 "virtualOrgId": v.as_str(),
+                "clientVersion": "1.0",
                 "subtotalEntryIds": [subtotal_entry.as_str()],
                 "authorizedOrgIds": [a.as_str(), v.as_str()]
             })
@@ -597,6 +625,19 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
         restricted["currencies"]["RUB"]["consolidatedTotal"],
         Value::Null
     );
+    // B52B-DEP-01: zero MGMT_ELIM (-3000) or revoked org B leak in rows or pairs!
+    let rows_text = restricted["rows"].to_string();
+    let pairs_text = restricted["pairs"].to_string();
+    assert!(
+        !rows_text.contains("MGMT_ELIM")
+            && !rows_text.contains("-3000")
+            && !rows_text.contains(b.as_str()),
+        "revoked B / MGMT_ELIM leaked in rows: {rows_text}"
+    );
+    assert!(
+        !pairs_text.contains(b.as_str()) && !pairs_text.contains("-3000"),
+        "revoked B pair leaked in pairs: {pairs_text}"
+    );
 
     let rolled_back: Value = serde_json::from_str(
         &read_holding_consolidated(
@@ -605,6 +646,7 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
             &json!({
                 "postingPeriod": "2026-03",
                 "virtualOrgId": v.as_str(),
+                "clientVersion": "1.0",
                 "subtotalEntryIds": [subtotal_entry.as_str()],
                 "unconfirmedRoute": true
             })
@@ -620,19 +662,35 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
         Value::Null
     );
 
-    // 6. Z155: incompatible client rejected with 426.
-    let old_err = read_holding_consolidated(
+    // 6. Z155: incompatible clients (0.9, 0.1-legacy, missing completeness, omitted version) rejected with 426.
+    for bad_ver in ["0.9", "0.1-legacy"] {
+        let old_err = read_holding_consolidated(
+            &restarted,
+            &cfo_p7,
+            &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str(), "clientVersion": bad_ver}).to_string(),
+            &DEK,
+        )
+        .await
+        .err()
+        .ok_or("expected 426 for legacy client")?;
+        assert_eq!(
+            (old_err.status, old_err.code.as_str()),
+            (426, "aifina.contract.incompatible_version")
+        );
+    }
+
+    let omitted_err = read_holding_consolidated(
         &restarted,
         &cfo_p7,
-        &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str(), "clientVersion": "0.1-legacy"}).to_string(),
+        &json!({"postingPeriod": "2026-03", "virtualOrgId": v.as_str()}).to_string(),
         &DEK,
     )
     .await
     .err()
-    .ok_or("expected 426 for legacy client")?;
+    .ok_or("expected 426 when both clientVersion and supportsCompleteness omitted")?;
     assert_eq!(
-        (old_err.status, old_err.code.as_str()),
-        (426, "aifina.contract.incompatible_version")
+        (omitted_err.status, omitted_err.code.as_str()),
+        (426, "aifina.holding.client_missing_completeness")
     );
 
     let no_comp_err = read_holding_consolidated(
@@ -648,6 +706,47 @@ async fn b52b_local_holding_restart_revocation_compat_and_standalone_refusal() -
         (no_comp_err.status, no_comp_err.code.as_str()),
         (426, "aifina.holding.client_missing_completeness")
     );
-    let _ = VIEW_KEY;
+    Ok(())
+}
+
+#[tokio::test]
+async fn b52b_read_metadata_entrypoint_routes_holding_and_page_variant() -> Check {
+    let dir = TempDir::new()?;
+    let data_dir = dir.path().join("data");
+    let seal_dir = dir.path().join("seal");
+    let org_id = org(9);
+    let init = super::super::LocalCoreEngine::initialize(
+        data_dir.to_str().ok_or("data_dir utf8")?,
+        org_id.as_str(),
+        "in_memory_test",
+        Zeroizing::new("StrongPassphrase!2026".to_owned()),
+        seal_dir.to_str().ok_or("seal_dir utf8")?,
+    )
+    .await
+    .map_err(|e| format!("init failed: {}", e.code))?;
+    let engine = init.engine;
+    for key in [VIEW_KEY, super::PAGE_VIEW_KEY] {
+        // Omitted clientVersion/supportsCompleteness fails closed with 426 through read_metadata.
+        let err_426 = engine
+            .read_metadata(
+                key.to_owned(),
+                &json!({"postingPeriod": "2026-03"}).to_string(),
+            )
+            .await
+            .err()
+            .ok_or("expected 426 through read_metadata")?;
+        assert_eq!(err_426.status, 426);
+        // Valid v1 client on standalone org without perimeter fails closed with 501 (not empty 200).
+        let err_501 = engine
+            .read_metadata(
+                key.to_owned(),
+                &json!({"postingPeriod": "2026-03", "clientVersion": "1.0"}).to_string(),
+            )
+            .await
+            .err()
+            .ok_or("expected 501 through read_metadata")?;
+        assert_eq!(err_501.status, 501);
+        assert_eq!(err_501.code, "aifina.holding.perimeter_unavailable");
+    }
     Ok(())
 }

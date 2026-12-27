@@ -34,6 +34,10 @@ pub(super) struct ConsolidatedReportRequest {
     #[serde(default = "default_grouping")]
     pub(super) grouping: String,
     #[serde(default)]
+    pub(super) direction_id: Option<String>,
+    #[serde(default)]
+    pub(super) direction_ids: Option<Vec<String>>,
+    #[serde(default)]
     pub(super) page_size: Option<u32>,
     #[serde(default)]
     pub(super) cursor: Option<String>,
@@ -85,8 +89,24 @@ fn compat_err(code: &str, detail: impl ToString, hint: &str) -> ProblemDetails {
         .with_hint(hint)
 }
 
-fn check_body_client_compat(req: &ConsolidatedReportRequest) -> Result<(), ProblemDetails> {
-    if let Some(raw_ver) = req.client_version.as_deref() {
+fn check_body_client_compat(
+    req: &ConsolidatedReportRequest,
+    header_client_ver: Option<&str>,
+) -> Result<(), ProblemDetails> {
+    if req.supports_completeness == Some(false) {
+        return Err(compat_err(
+            "aifina.holding.client_missing_completeness",
+            "legacy consumer cannot process completeness and scope flags",
+            MISSING_COMPLETENESS_HINT,
+        ));
+    }
+    let effective_ver = req
+        .client_version
+        .as_deref()
+        .or(header_client_ver)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(raw_ver) = effective_ver {
         let decision = evaluate_compatibility(raw_ver);
         if !decision.write_allowed {
             let prompt = decision
@@ -101,15 +121,16 @@ fn check_body_client_compat(req: &ConsolidatedReportRequest) -> Result<(), Probl
                 prompt,
             ));
         }
+        return Ok(());
     }
-    if req.supports_completeness == Some(false) {
-        return Err(compat_err(
-            "aifina.holding.client_missing_completeness",
-            "legacy consumer cannot process completeness and scope flags",
-            MISSING_COMPLETENESS_HINT,
-        ));
+    if req.supports_completeness == Some(true) {
+        return Ok(());
     }
-    Ok(())
+    Err(compat_err(
+        "aifina.holding.client_missing_completeness",
+        "consolidated aggregate read requires contract v1 version or supportsCompleteness: true",
+        MISSING_COMPLETENESS_HINT,
+    ))
 }
 
 fn reject_multicurrency_if_unsupported(
@@ -279,6 +300,8 @@ pub(crate) fn close_grand_total_envelope(env: &mut Value) {
         for ccy_val in currencies.values_mut() {
             if let Some(ccy_obj) = ccy_val.as_object_mut() {
                 ccy_obj.insert("complete".into(), Value::Bool(false));
+                ccy_obj.insert("preElimTotal".into(), Value::Null);
+                ccy_obj.insert("elimTotal".into(), Value::Null);
                 ccy_obj.insert("consolidatedTotal".into(), Value::Null);
                 ccy_obj.insert(
                     "incompleteReason".into(),
@@ -387,6 +410,8 @@ fn validate_and_wrap_b51_envelope(
         for ccy_val in currencies.values_mut() {
             if let Some(ccy_obj) = ccy_val.as_object_mut() {
                 ccy_obj.insert("complete".into(), Value::Bool(false));
+                ccy_obj.insert("preElimTotal".into(), Value::Null);
+                ccy_obj.insert("elimTotal".into(), Value::Null);
                 ccy_obj.insert("consolidatedTotal".into(), Value::Null);
             }
         }
@@ -531,8 +556,9 @@ pub(super) async fn execute_consolidated(
     semantic_query: &dyn SemanticQuery,
     pctx: &PipelineRequestContext,
     req: ConsolidatedReportRequest,
+    header_client_ver: Option<&str>,
 ) -> Result<Value, ProblemDetails> {
-    check_body_client_compat(&req)?;
+    check_body_client_compat(&req, header_client_ver)?;
     if matches!(req.cursor.as_deref(), Some("")) {
         return Err(scope_err(
             "ERR_CURSOR_EMPTY",
@@ -556,6 +582,18 @@ pub(super) async fn execute_consolidated(
         "grouping": req.grouping,
         "attemptKey": attempt_key,
     });
+    if let Some(mut ids) = req.direction_ids.clone() {
+        if let Some(single) = req.direction_id.as_ref().filter(|s| !s.trim().is_empty())
+            && !ids.iter().any(|x| x == single)
+        {
+            ids.push(single.clone());
+        }
+        if !ids.is_empty() {
+            filters["directionIds"] = json!(ids);
+        }
+    } else if let Some(single) = req.direction_id.as_ref().filter(|s| !s.trim().is_empty()) {
+        filters["directionIds"] = json!([single]);
+    }
     if let Some(snap) = req.snapshot_id.as_deref() {
         filters["snapshotId"] = json!(snap);
     }
@@ -580,6 +618,11 @@ pub(super) async fn execute_consolidated(
     }
 
     let mut agg = RawAggregation::default();
+    if req.cursor.is_some() {
+        // Non-B51 fallback reads starting mid-stream omit page 1 and cannot certify completeness.
+        agg.global_incomplete
+            .get_or_insert(IncompleteReason::IncompleteRead);
+    }
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     if let Some(c) = req.cursor.as_ref() {
         seen_cursors.insert(c.clone());
@@ -652,7 +695,7 @@ pub(super) async fn execute_consolidated(
         }
         let page_ccy = currency_of(data)?;
         let rows = extract_rows(data)?;
-        if pages_fetched > 1 && rows.is_empty() && req.cursor.is_none() {
+        if pages_fetched > 1 && rows.is_empty() {
             agg.global_incomplete
                 .get_or_insert(IncompleteReason::IncompleteRead);
         }

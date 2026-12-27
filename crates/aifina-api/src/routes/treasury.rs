@@ -19,6 +19,9 @@ use std::sync::Arc;
 
 const REQUESTS: &str = "/api/v1/treasury/requests";
 pub(crate) const APPROVAL: &str = "/api/v1/treasury/requests/{reqId}/approve";
+pub(crate) const REJECT_ESCALATION: &str = "/api/v1/treasury/requests/{reqId}/reject-escalation";
+pub(crate) const RE_REVIEW: &str = "/api/v1/treasury/requests/{reqId}/re-review";
+pub(crate) const REPLACE: &str = "/api/v1/treasury/requests/{reqId}/replace";
 const CALENDAR: &str = "/api/v1/treasury/calendar";
 const APPROVAL_QUEUE: &str = "/api/v1/treasury/approval-queue";
 const LIMITS: &str = "/api/v1/treasury/bdds-limits";
@@ -44,7 +47,7 @@ pub(crate) fn ability(method: &str, path: &str) -> Option<&'static str> {
         ) => Some(treasury::READ),
         ("PUT", LIMITS) | ("POST", LIMITS_PUBLISH) => Some(treasury::MANAGE),
         ("POST", REQUESTS | "/api/v1/treasury/forecast") => Some(treasury::CREATE),
-        ("POST", APPROVAL) => Some(treasury::APPROVE),
+        ("POST", APPROVAL | REJECT_ESCALATION | RE_REVIEW | REPLACE) => Some(treasury::APPROVE),
         ("POST", DEFERRALS | DEFERRAL_DECIDE) => Some(treasury::READ),
         _ => None,
     }
@@ -53,6 +56,9 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(REQUESTS, post(create))
         .route(APPROVAL, post(approve))
+        .route(REJECT_ESCALATION, post(reject_escalation))
+        .route(RE_REVIEW, post(re_review))
+        .route(REPLACE, post(replace_request))
         .route(CALENDAR, get(calendar))
         .route(APPROVAL_QUEUE, get(approval_queue))
         .route(LIMITS, get(limits).put(manage))
@@ -62,6 +68,35 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(DEFERRALS, post(request_deferral))
         .route(DEFERRAL_DECIDE, post(decide_deferral))
         .route(DEFERRAL_LOOKUP, get(lookup_deferral))
+}
+
+fn bind_path_req_id(path: &str, body: &mut Value, field_name: &str) -> Result<(), ProblemDetails> {
+    let invalid = || {
+        ProblemDetails::from_code(
+            "aifina.validation.invalid_payload",
+            "Invalid treasury request path binding",
+        )
+        .with_status(422)
+    };
+    let id: PaymentId = path
+        .split('/')
+        .rev()
+        .nth(1)
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    if body.is_null() {
+        *body = json!({});
+    }
+    let fields = body.as_object_mut().ok_or_else(invalid)?;
+    if let Some(existing) = fields.get(field_name) {
+        if existing.as_str() != Some(id.as_str()) {
+            return Err(invalid());
+        }
+    } else {
+        fields.insert(field_name.to_owned(), json!(id));
+    }
+    Ok(())
 }
 /// Bind the path and trusted payment facts before the receipt fingerprint and MFA checks.
 pub(crate) async fn bind(
@@ -187,6 +222,27 @@ pub(crate) async fn approve(
     Extension(c): Extension<PipelineRequestContext>,
 ) -> Response {
     command(s, c, treasury::APPROVE, StatusCode::OK).await
+}
+#[utoipa::path(post,path="/api/v1/treasury/requests/{reqId}/reject-escalation",tag="treasury",params(("reqId"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="attemptKey and mandatory reason"),responses((status=200,description="Escalation rejected without reserve change"),(status=409,description="State conflict or replay mismatch")))]
+pub(crate) async fn reject_escalation(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::ESCALATION_REJECT, StatusCode::OK).await
+}
+#[utoipa::path(post,path="/api/v1/treasury/requests/{reqId}/re-review",tag="treasury",params(("reqId"=String,Path),("Idempotency-Key"=String,Header),("X-Human-Actor-Proof"=String,Header)),request_body(content=Object,description="attemptKey, budgetRevisionNo, amount, payeeAccount and optional unsigned form"),responses((status=200,description="Re-review outcome"),(status=409,description="Stale revision or replay mismatch")))]
+pub(crate) async fn re_review(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::ESCALATION_REREVIEW, StatusCode::OK).await
+}
+#[utoipa::path(post,path="/api/v1/treasury/requests/{reqId}/replace",tag="treasury",params(("reqId"=String,Path),("Idempotency-Key"=String,Header)),request_body(content=Object,description="attemptKey, newRequestId, expectedRevision, newAmount, newPayeeId, newPayeeAccount, payeeVerified and reason"),responses((status=200,description="Prior request cancelled with single reserve release and linked replacement created"),(status=409,description="State conflict or replay mismatch"),(status=503,description="Replacement disabled")))]
+pub(crate) async fn replace_request(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+) -> Response {
+    command(s, c, treasury::REPLACE, StatusCode::OK).await
 }
 #[utoipa::path(put,path="/api/v1/treasury/bdds-limits",tag="treasury",params(("Idempotency-Key"=String,Header)),request_body(content=Object,description="id, directionId, articleId, periodMonth, limit money and policy (SIGNAL or BLOCKING_ESCALATE)"),responses((status=200,description="Updated budget ceiling")))]
 pub(crate) async fn manage(
@@ -386,6 +442,10 @@ pub(crate) async fn admit(
         }
         if template == APPROVAL {
             bind(state, ctx, path, body).await?;
+        } else if template == REJECT_ESCALATION || template == RE_REVIEW {
+            bind_path_req_id(path, body, "id")?;
+        } else if template == REPLACE {
+            bind_path_req_id(path, body, "sourceRequestId")?;
         }
     }
     Ok(())

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import {createApp, nextTick} from 'vue';
+import {createApp, h, nextTick, ref} from 'vue';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import AfPersonaShell from './AfPersonaShell.vue';
+import {App} from '../App';
 import {
   PersonaProblem,
   type Destination,
@@ -288,6 +289,253 @@ describe('AfPersonaShell context preservation on resize and zoom (E2)', () => {
       expect(window.location.search).not.toContain('detail=');
     } finally {
       app.unmount();
+    }
+  });
+
+  it('B01: preserves context metadata across shell-only (activate=false and activate=true), screen-only, merged, and empty responses + resize', async () => {
+    // 1. Metadata ONLY in shell(), activate=false (active=OWNER), screen() in legacy bare format.
+    const shellOnlyApi: PersonaTransport = {
+      shell: async () => ({
+        active: OWNER,
+        destinations: [OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Северная Логистика»',
+        period: '2026-12-01 — 2026-12-31',
+        freshness: '2026-12-21T10:00:00Z',
+        selectedDay: '2026-12-28',
+      }),
+      activate: async () => {},
+      screen: async () => makeOwnerPage({includeMeta: false}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    const host1 = document.createElement('div');
+    document.body.append(host1);
+    const app1 = createApp(AfPersonaShell, {api: shellOnlyApi, orgId: ORG_A});
+    app1.mount(host1);
+    try {
+      await vi.waitFor(() => expect(host1.querySelector('[data-af-context-bar]')).toBeTruthy());
+      for (const w of [1367, 1366, 1365, 480, 320, 1366]) {
+        setViewportWidth(w);
+        await nextTick();
+        const text = host1.querySelector('[data-af-context-bar]')!.textContent ?? '';
+        expect(text).toContain('2026-12-01 — 2026-12-31');
+        expect(text).toContain('2026-12-21T10:00:00Z');
+        expect(host1.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy();
+      }
+    } finally {
+      app1.unmount();
+    }
+
+    // 1b. Metadata ONLY in shell() with ?role=owner and active=null (forces activate=true inside select()).
+    window.history.replaceState(null, '', '/?role=owner');
+    const shellOnlyActivateApi: PersonaTransport = {
+      ...shellOnlyApi,
+      shell: async () => ({
+        active: null,
+        destinations: [OWNER],
+        orgId: ORG_A,
+        orgTitle: 'ООО «Северная Логистика»',
+        period: '2026-12-01 — 2026-12-31',
+        freshness: '2026-12-21T11:30:00Z',
+        selectedDay: '2026-12-28',
+      }),
+    };
+    const host1b = document.createElement('div');
+    document.body.append(host1b);
+    const app1b = createApp(AfPersonaShell, {api: shellOnlyActivateApi, orgId: ORG_A});
+    app1b.mount(host1b);
+    try {
+      await vi.waitFor(() => expect(host1b.querySelector('[data-af-context-bar]')).toBeTruthy());
+      const text = host1b.querySelector('[data-af-context-bar]')!.textContent ?? '';
+      expect(text).toContain('2026-12-01 — 2026-12-31');
+      expect(text).toContain('2026-12-21T11:30:00Z');
+      expect(host1b.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy();
+    } finally {
+      app1b.unmount();
+      window.history.replaceState(null, '', '/');
+    }
+
+    // 2. Metadata ONLY in screen().
+    const screenOnlyApi: PersonaTransport = {
+      shell: async () => ({active: OWNER, destinations: [OWNER], orgId: ORG_A}),
+      activate: async () => {},
+      screen: async () => makeOwnerPage({includeMeta: true}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    const host2 = document.createElement('div');
+    document.body.append(host2);
+    const app2 = createApp(AfPersonaShell, {api: screenOnlyApi, orgId: ORG_A});
+    app2.mount(host2);
+    try {
+      await vi.waitFor(() => expect(host2.querySelector('[data-af-context-bar]')).toBeTruthy());
+      const text = host2.querySelector('[data-af-context-bar]')!.textContent ?? '';
+      expect(text).toContain('2026-12-01 — 2026-12-31');
+      expect(text).toContain('2026-12-21T10:00:00Z');
+      expect(host2.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy();
+    } finally {
+      app2.unmount();
+    }
+
+    // 3. Metadata in BOTH responses: screen() overrides period, shell() keeps selectedDay.
+    const mergedApi: PersonaTransport = {
+      shell: async () => ({
+        active: OWNER,
+        destinations: [OWNER],
+        orgId: ORG_A,
+        period: '2026-11-01 — 2026-11-30',
+        freshness: '2026-11-30T09:00:00Z',
+        selectedDay: '2026-12-28',
+      }),
+      activate: async () => {},
+      screen: async () => ({
+        ...makeOwnerPage({includeMeta: false}),
+        period: '2026-12-01 — 2026-12-31',
+      }),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    const host3 = document.createElement('div');
+    document.body.append(host3);
+    const app3 = createApp(AfPersonaShell, {api: mergedApi, orgId: ORG_A});
+    app3.mount(host3);
+    try {
+      await vi.waitFor(() => expect(host3.querySelector('[data-af-context-bar]')).toBeTruthy());
+      const text = host3.querySelector('[data-af-context-bar]')!.textContent ?? '';
+      expect(text).toContain('2026-12-01 — 2026-12-31');
+      expect(text).not.toContain('2026-11-01 — 2026-11-30');
+      expect(text).toContain('2026-11-30T09:00:00Z');
+      expect(host3.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy();
+    } finally {
+      app3.unmount();
+    }
+  });
+
+  it('B02: does not restore previous day after 403 -> retry without day, shell 403, org switch via App, or stale browser Back', async () => {
+    setViewportWidth(390);
+    let mode: 'with_day' | 'deny' | 'no_day' = 'with_day';
+    const api: PersonaTransport = {
+      shell: async () => {
+        if (mode === 'deny') {
+          throw await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403}));
+        }
+        return {
+          active: OWNER,
+          destinations: [OWNER, CHIEF],
+          orgId: ORG_A,
+          orgTitle: 'ООО «Северная Логистика»',
+          period: '2026-12-01 — 2026-12-31',
+          freshness: '2026-12-21T10:00:00Z',
+          ...(mode === 'with_day' ? {selectedDay: '2026-12-28'} : {}),
+        };
+      },
+      activate: async role => {
+        if (role === 'chief_accountant' && mode === 'deny') {
+          throw await PersonaProblem.from(Response.json({code: 'aifina.auth.permission_denied'}, {status: 403}));
+        }
+      },
+      screen: async () => makeOwnerPage({includeMeta: mode === 'with_day'}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    app.mount(host);
+    try {
+      await vi.waitFor(() => expect(host.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy());
+      host.querySelector<HTMLButtonElement>('[data-af-day="2026-12-28"]')!.click();
+      await nextTick();
+      expect(window.location.search).toContain('day=2026-12-28');
+      expect(window.location.search).toContain('detail=inspector');
+      const pushedStaleState = window.history.state;
+
+      // 403 on role switch clears day & detail from URL and closes panel.
+      mode = 'deny';
+      const chiefBtn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Workspace"] button')]
+        .find(b => b.textContent === CHIEF.title)!;
+      chiefBtn.click();
+      await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).toBeTruthy());
+      expect(window.location.search).not.toContain('day=');
+      expect(window.location.search).not.toContain('detail=');
+
+      // Retry with response lacking selectedDay: old day must NOT come back and inspector stays closed.
+      mode = 'no_day';
+      [...host.querySelectorAll('button')].find(b => b.textContent === 'Повторить')!.click();
+      await vi.waitFor(() => expect(host.querySelector('[data-af-context-bar]')).toBeTruthy());
+      expect(host.querySelector('[data-af-day]')).toBeNull();
+      expect(host.querySelector('aside')).toBeNull();
+      expect(window.location.search).not.toContain('day=');
+      expect(window.location.search).not.toContain('detail=');
+
+      // Simulating browser Back to the pre-403 pushed history entry must NOT restore the old day.
+      window.history.replaceState(pushedStaleState, '', '/?day=2026-12-28&detail=inspector');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await nextTick();
+      expect(host.querySelector('[data-af-day]')).toBeNull();
+      expect(host.querySelector('aside')).toBeNull();
+      expect(window.location.search).not.toContain('day=');
+      expect(window.location.search).not.toContain('detail=');
+    } finally {
+      app.unmount();
+    }
+
+    // Direct 403 on api.shell() clears pre-existing day/detail URL params.
+    window.history.replaceState(null, '', '/?day=2026-12-28&detail=inspector');
+    mode = 'deny';
+    const hostShellDeny = document.createElement('div');
+    document.body.append(hostShellDeny);
+    const appShellDeny = createApp(AfPersonaShell, {api, orgId: ORG_A});
+    appShellDeny.mount(hostShellDeny);
+    try {
+      await vi.waitFor(() => expect(hostShellDeny.querySelector('[role="alert"]')).toBeTruthy());
+      expect(window.location.search).not.toContain('day=');
+      expect(window.location.search).not.toContain('detail=');
+    } finally {
+      appShellDeny.unmount();
+    }
+
+    // Real org switch through parent App (keyed by orgId) clears ORG_A's day/detail from URL and DOM.
+    window.history.replaceState(null, '', '/');
+    const orgRef = ref(ORG_A);
+    const multiOrgApi: PersonaTransport = {
+      shell: async () => ({
+        active: OWNER,
+        destinations: [OWNER],
+        orgId: orgRef.value,
+        orgTitle: orgRef.value === ORG_A ? 'ООО «Альфа»' : 'ООО «Бета»',
+        period: '2026-12-01 — 2026-12-31',
+        freshness: '2026-12-21T10:00:00Z',
+        ...(orgRef.value === ORG_A ? {selectedDay: '2026-12-28'} : {}),
+      }),
+      activate: async () => {},
+      screen: async () => makeOwnerPage({orgId: orgRef.value, includeMeta: false}),
+      search: async () => [],
+      post: async () => { throw new Error('unexpected post'); },
+    };
+    const hostApp = document.createElement('div');
+    document.body.append(hostApp);
+    const appRoot = createApp({
+      render: () => h(App, {personaApi: multiOrgApi, orgId: orgRef.value}),
+    });
+    appRoot.mount(hostApp);
+    try {
+      await vi.waitFor(() => expect(hostApp.querySelector('[data-af-day="2026-12-28"]')).toBeTruthy());
+      hostApp.querySelector<HTMLButtonElement>('[data-af-day="2026-12-28"]')!.click();
+      await nextTick();
+      expect(window.location.search).toContain('day=2026-12-28');
+      expect(window.location.search).toContain('detail=inspector');
+
+      orgRef.value = ORG_B;
+      await vi.waitFor(() => expect(hostApp.querySelector('[data-af-context-company]')?.textContent).toContain('Бета'));
+      expect(hostApp.querySelector('[data-af-day]')).toBeNull();
+      expect(hostApp.querySelector('aside')).toBeNull();
+      expect(window.location.search).not.toContain('day=');
+      expect(window.location.search).not.toContain('detail=');
+    } finally {
+      appRoot.unmount();
     }
   });
 });

@@ -16,7 +16,7 @@ use aifina_org::tenancy_hierarchy::OrgKind;
 use axum::{
     Router,
     extract::{Extension, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::Response,
     routing::post,
 };
@@ -102,11 +102,15 @@ async fn eliminate(
 async fn consolidated(
     State(state): State<Arc<ApiState>>,
     Extension(pctx): Extension<PipelineRequestContext>,
+    headers: HeaderMap,
 ) -> Response {
+    let header_client_ver = headers
+        .get(crate::routes::action_results::CLIENT_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok());
     let res = async {
         let req: ConsolidatedReportRequest =
             serde_json::from_value(pctx.parsed_body.clone()).map_err(bad_req)?;
-        execute_consolidated(state.semantic_query.as_ref(), &pctx, req).await
+        execute_consolidated(state.semantic_query.as_ref(), &pctx, req, header_client_ver).await
     }
     .await;
     match res {

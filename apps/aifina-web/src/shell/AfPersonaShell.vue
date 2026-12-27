@@ -334,6 +334,14 @@ import {
   type BatchPostingTransportPort,
 } from '../bank/batchPostingResult';
 import {httpBatchPostingTransport} from '../bank/batchPostingResultHttp';
+import {AfBudgetRequestReviewPanel} from '../bank/AfBudgetRequestReviewPanel';
+import {
+  createBudgetRequestReviewController,
+  readReviewRoute,
+  type ReviewScope,
+  type BudgetReviewTransportPort,
+} from '../bank/budgetRequestReview';
+import {createBudgetRequestReviewHttpTransport} from '../bank/budgetRequestReviewHttp';
 
 const roles=['owner','cfo','chief_accountant','primary_accountant','bank_treasury_operator',
   'hr_payroll','warehouse_marketplace','external_auditor','org_admin','instance_admin'] as const;
@@ -355,7 +363,7 @@ export type ReversalTargetContext={
   readonly partialEmissions?:readonly unknown[];
   readonly buildPartialPayload?:(deltaMinor:string,currency:string)=>unknown[]|null;
 };
-const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
+const props=withDefaults(defineProps<{api:PersonaTransport;signer?:SigningBridgePort|undefined;registry?:ContributionRegistry|undefined;orgId?:string|undefined;orgTitle?:string|undefined;installationId?:string|undefined;formAction?:FormActionHandler|undefined;clock?:(()=>number)|undefined;bankImportClient?:BankStatementImportClient|undefined;paymentOrderHandoffClient?:PaymentOrderHandoffClient|undefined;holdingTransport?:HoldingTransportPort|undefined;deferralTransport?:DeferralTransportPort|undefined;deferralPermissions?:DeferralPermissions|undefined;deferralShowRequest?:boolean|undefined;cashReconciliationBasis?:CashReconciliationBasis|null|undefined;cashShowBreakdown?:boolean|undefined;cashCompositionPageSize?:number|undefined;onCashBasisAccessRequest?:((sourceId:string)=>void)|undefined;budgetPlanFactTransport?:BudgetPlanFactTransportPort|undefined;budgetPlanFactShowPublish?:boolean|undefined;budgetPlanFactClientVersion?:string|undefined;budgetPlanFactAllowedPeriods?:readonly string[]|undefined;budgetPlanFactPublishDraft?:(()=>PublishPlanInput)|undefined;ocrMatchTransport?:OcrMatchTransportPort|undefined;ukepTransport?:UkepTransportPort|undefined;ukepDevice?:UkepDevicePort|undefined;ukepClientVersion?:string|undefined;batchPostingTransport?:BatchPostingTransportPort|undefined;budgetReviewTransport?:BudgetReviewTransportPort|undefined;showBudgetReviewApprovalActions?:boolean|undefined;allowDraftHandoff?:boolean|undefined;isAssistantActor?:boolean|undefined;reversalContext?:ReversalTargetContext|undefined;checkReversalSourceState?:((entryId:string,expectedVersion?:string|number)=>Promise<ReversalSourceCheck>)|undefined}>(),{deferralShowRequest:true,cashShowBreakdown:true,budgetPlanFactShowPublish:true});
 const emit=defineEmits<{signed:[signature:string];action:[command:string,id:string];change:[field:string,value:string|boolean];scopeChange:[scope:{orgId:string;orgTitle:string;role:string}];returnToCompanies:[]}>();
 const choices=shallowRef<Destination[]>([]),active=shallowRef<Destination>(),page=shallowRef<Workspace>();
 const actionResult=shallowRef<FormActionOutcome|null>(null);
@@ -5298,6 +5306,49 @@ const targets=new UiDirectiveRegistry('workspace');
 provide(registryKey,targets);
 const vTarget=targets.bind;
 const epoch=ref(0),lastDraft=ref('');
+const budgetReviewActive=computed(()=>Boolean(
+  active.value
+  && active.value.role!=='owner'
+  && (section.value==='approvals' || section.value==='treasury')
+  && active.value.navSections?.includes(section.value),
+));
+const budgetReviewScope=computed<ReviewScope>(()=>{
+  const role=active.value?.role??'';
+  const canRead=Boolean(
+    active.value
+    && !protectedViewLocked.value
+    && !errorIsAuth.value
+    && !mismatch.value
+    && (role==='cfo' || role==='bank_treasury_operator' || role==='chief_accountant' || role==='external_auditor'),
+  );
+  const canApprove=Boolean(canRead && (role==='cfo' || role==='bank_treasury_operator'));
+  return {
+    orgId:activeOrg.value||'',
+    actorId:role||'anonymous',
+    roleId:role,
+    canRead,
+    canApprove,
+    policyEpoch:epoch.value,
+  };
+});
+const budgetReviewController=createBudgetRequestReviewController(
+  props.budgetReviewTransport??createBudgetRequestReviewHttpTransport(),
+  budgetReviewScope.value,
+  props.clock,
+);
+watch(budgetReviewScope,next=>{
+  budgetReviewController.setScope(next);
+});
+watch([budgetReviewActive,activeOrg],([isActive])=>{
+  if(!isActive)return;
+  const route=readReviewRoute();
+  void (async()=>{
+    await budgetReviewController.load();
+    if(route.attemptKey){
+      await budgetReviewController.restoreFromRoute(route);
+    }
+  })();
+});
 watch([section,domain],()=>{epoch.value++;},{flush:'sync'});
 async function deliver(kind:string,target:string,id:string){
   if(kind==='ui.open_report'&&target==='studio.journal'){
@@ -9210,6 +9261,12 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :data-af-ext-module="extension.moduleId" :data-af-ext-version="extension.generation"
           :form-session="extension.extensionUlid" @action="(cmd,id)=>extension && pluginAction(extension,cmd,id)"/>
         <div v-else-if="report" v-target="'studio.journal'"><TrialBalance @open-document="onTrialBalanceOpenDocument"/></div>
+        <AfBudgetRequestReviewPanel
+          v-else-if="page && budgetReviewActive"
+          :controller="budgetReviewController"
+          :scope="budgetReviewScope"
+          :show-approval-actions="props.showBudgetReviewApprovalActions ?? true"
+        />
         <OrgAdminPluginsPanel
           v-else-if="page && active?.role==='org_admin' && section==='plugins'"
           :status="adminPluginsStatus"

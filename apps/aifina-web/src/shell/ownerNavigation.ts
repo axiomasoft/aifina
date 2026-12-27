@@ -224,7 +224,11 @@ export function readOwnerRoute(search = window.location.search): OwnerRouteState
   };
 }
 
-export function writeOwnerRoute(next: {section?: string; filter?: string; row?: string}, mode: 'push' | 'replace' = 'replace'): void {
+export function writeOwnerRoute(
+  next: {section?: string; filter?: string; row?: string},
+  mode: 'push' | 'replace' = 'replace',
+  stateMeta?: Record<string, unknown>,
+): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
   let changed = false;
@@ -261,7 +265,27 @@ export function writeOwnerRoute(next: {section?: string; filter?: string; row?: 
   }
   if (changed) {
     const target = `${url.pathname}${url.search}${url.hash}`;
-    if (mode === 'push') window.history.pushState({afOwnerSection: next.section ?? '', afOwnerFilter: next.filter ?? '', afOwnerRow: next.row ?? ''}, '', target);
-    else window.history.replaceState(window.history.state, '', target);
+    const currentState = (typeof window.history.state === 'object' && window.history.state !== null)
+      ? (window.history.state as Record<string, unknown>)
+      : {};
+    if (mode === 'push') {
+      window.history.pushState(
+        {
+          afOwnerSection: next.section ?? '',
+          afOwnerFilter: next.filter ?? '',
+          afOwnerRow: next.row ?? '',
+          ...(stateMeta ?? {}),
+        },
+        '',
+        target,
+      );
+    } else {
+      window.history.replaceState(stateMeta ? {...currentState, ...stateMeta} : window.history.state, '', target);
+    }
+  } else if (stateMeta) {
+    const currentState = (typeof window.history.state === 'object' && window.history.state !== null)
+      ? (window.history.state as Record<string, unknown>)
+      : {};
+    window.history.replaceState({...currentState, ...stateMeta}, '', window.location.href);
   }
 }

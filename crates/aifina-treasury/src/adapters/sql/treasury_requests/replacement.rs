@@ -103,6 +103,9 @@ async fn release_dual_counter_on_cancel(
     if delta_minor <= 0 {
         return Ok(());
     }
+    if !db.has_budget_counter_table().await? {
+        return Ok(());
+    }
     let Some(row) = optional_row(
         db,
         "SELECT currency_code, split_status, CAST(request_reserved_minor AS TEXT) AS request_reserved_minor

@@ -149,6 +149,22 @@ export interface BudgetReviewTransportPort {
     budget: BudgetLineSnapshot;
     historyEntry: ReviewHistoryEntry;
   }>;
+  reReviewRequest?(
+    scope: ReviewScope,
+    input: {
+      requestId: string;
+      attemptKey: string;
+      intentDigest: string;
+      expectedBudgetRevisionNo: number;
+      amount: MoneyDto;
+      payeeAccount: string;
+      reason?: string;
+    },
+  ): Promise<{
+    item: PaymentRequestReviewItem;
+    budget: BudgetLineSnapshot;
+    historyEntry: ReviewHistoryEntry;
+  }>;
   rejectRequest(
     scope: ReviewScope,
     input: {
@@ -546,7 +562,13 @@ export function createBudgetRequestReviewController(
     supportRef.value = '';
 
     try {
-      const res = await transport.approveRequest(scope, {
+      const useReReview =
+        typeof transport.reReviewRequest === 'function' &&
+        (item.state === 'ESCALATED_CFO' || item.budgetRevisionNo < input.expectedBudgetRevisionNo);
+      const dispatch = useReReview && transport.reReviewRequest
+        ? transport.reReviewRequest.bind(transport)
+        : transport.approveRequest.bind(transport);
+      const res = await dispatch(scope, {
         requestId: item.requestId,
         attemptKey: input.attemptKey,
         intentDigest: input.intentDigest,
