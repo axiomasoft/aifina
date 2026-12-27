@@ -413,6 +413,7 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
         .validate_renderer_document(&document)?;
     let section_endpoints = match d.role {
         "primary_accountant" => json!({
+            "edo": "/api/v1/edo/history",
             "bank_statements": "/api/v2/bank/statements/capabilities",
             "parties": "/api/v1/org/parties",
             "recon": "/api/v1/bank/statements/movements",

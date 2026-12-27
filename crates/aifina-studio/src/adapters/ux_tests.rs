@@ -82,6 +82,10 @@ fn primary_and_treasury_section_endpoints_match_live_routes()
     let primary_page =
         serde_json::to_value(super::persona::section_page(&primary).map_err(|e| e.detail)?)?;
     assert_eq!(
+        primary_page["sectionEndpoints"]["edo"],
+        "/api/v1/edo/history"
+    );
+    assert_eq!(
         primary_page["sectionEndpoints"]["bank_statements"],
         "/api/v2/bank/statements/capabilities"
     );

@@ -1069,7 +1069,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       name == 'edo_match' ||
       (name == 'edo' &&
           _effectiveEdoHistorySource != null &&
-          _effectiveUkepSigningSource == null);
+          (active == 'primary_accountant' || _effectiveUkepSigningSource == null));
 
   bool _hasEdoSectionContent(String name) =>
       (_isEdoHistorySection(name) && _effectiveEdoHistorySource != null) ||
@@ -4900,7 +4900,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           _bindAndLoadEdoHistory();
         } else if (_isOcrReviewSection(section) && _effectiveOcrSource != null) {
           _syncOcrReviewContext();
-        } else if (section == 'edo' && _effectiveUkepSigningSource != null) {
+        } else if (section == 'edo' &&
+            active != 'primary_accountant' &&
+            _effectiveUkepSigningSource != null) {
           if (_edoSubsection == 'history' && _effectiveEdoHistorySource != null) {
             _bindAndLoadEdoHistory();
           } else {
@@ -5154,7 +5156,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
               _bindAndLoadEdoHistory();
             } else if (_isOcrReviewSection(name) && _effectiveOcrSource != null) {
               _syncOcrReviewContext();
-            } else if (name == 'edo' && _effectiveUkepSigningSource != null) {
+            } else if (name == 'edo' &&
+                active != 'primary_accountant' &&
+                _effectiveUkepSigningSource != null) {
               if (_edoSubsection == 'history' && _effectiveEdoHistorySource != null) {
                 _bindAndLoadEdoHistory();
               } else {
@@ -7305,13 +7309,15 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   void _syncUkepSigningContext() {
+    final canRoleSign =
+        active != 'external_auditor' && active != 'primary_accountant';
     _ukepSigningController.bindContext(
       orgId: widget.orgId ?? '',
       role: active,
       policyEpoch: _parsePolicyEpoch(),
       clientVersion: widget.ukepClientVersion,
-      canRead: active != 'external_auditor',
-      canSign: widget.canSignUkep && active != 'external_auditor',
+      canRead: canRoleSign,
+      canSign: widget.canSignUkep && canRoleSign,
       allowUkepSigning: widget.allowUkepSigning,
     );
   }
@@ -7371,7 +7377,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   }
 
   Widget _edoCombinedSectionView({required bool isWide}) {
-    final hasSign = _effectiveUkepSigningSource != null;
+    final hasSign =
+        _effectiveUkepSigningSource != null && active != 'primary_accountant';
     final hasHistory = _effectiveEdoHistorySource != null;
     final activeSub = (!hasHistory || (_edoSubsection != 'history' && hasSign))
         ? 'sign'
@@ -8330,7 +8337,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
             : SingleChildScrollView(child: _edoHistoryView(isWide: false))
       else if (_isOcrReviewSection(section) && _effectiveOcrSource != null)
         SingleChildScrollView(child: _ocrReviewView(isWide: wrapOwnerScroll))
-      else if (section == 'edo' && _effectiveUkepSigningSource != null)
+      else if (section == 'edo' &&
+          active != 'primary_accountant' &&
+          _effectiveUkepSigningSource != null)
         wrapOwnerScroll
             ? SingleChildScrollView(child: _edoCombinedSectionView(isWide: true))
             : SingleChildScrollView(child: _edoCombinedSectionView(isWide: false))

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:aifina_client/src/docs/edo_history_controller.dart';
 import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
@@ -284,5 +285,189 @@ void main() {
     ctrl.clearOnRevocation();
     expect(ctrl.envelopes, isEmpty);
     expect(ctrl.status, EdoViewStatus.forbidden);
+  });
+
+  testWidgets('HttpPersonaTransport routes primary_accountant edo directly to EdoHistoryView with 0 UkepSigningApi calls', (t) async {
+    final recorded = <String>[];
+    var revokeAtP8 = false;
+    var historyEnvelopes = const <Object?>[];
+
+    final host = HttpWsTransport(
+      baseUri: Uri.parse('http://127.0.0.1:18082'),
+      httpExecutor: ({
+        required String method,
+        required Uri uri,
+        required Map<String, String> headers,
+        String? bodyJson,
+      }) async {
+        recorded.add('$method ${uri.path}');
+        if (revokeAtP8) {
+          return (
+            statusCode: 403,
+            body: <String, Object?>{
+              'type': 'urn:aifina:problem:auth:denied',
+              'code': 'aifina.auth.permission_denied',
+              'title': 'Permission denied',
+              'detail': 'Revoked at p8',
+              'status': 403,
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/ui/shell') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Synthetic Org A',
+              'period': _kDay,
+              'permissionsVersion': 'p7',
+              'active': <String, Object?>{
+                'role': 'primary_accountant',
+                'screenKey': 'primary_accountant',
+                'title': 'Бухгалтер по первичке',
+                'navSections': const <String>['primary_docs', 'edo', 'bank_statements', 'parties', 'recon'],
+              },
+              'destinations': <PersonaJson>[
+                <String, Object?>{
+                  'role': 'primary_accountant',
+                  'screenKey': 'primary_accountant',
+                  'title': 'Бухгалтер по первичке',
+                  'navSections': const <String>['primary_docs', 'edo', 'bank_statements', 'parties', 'recon'],
+                },
+              ],
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/ui/screens/primary_accountant') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'orgId': _kOrgA,
+              'orgTitle': 'Synthetic Org A',
+              'role': 'primary_accountant',
+              'permissionsVersion': 'p7',
+              'screen': <String, Object?>{
+                'document': <String, Object?>{
+                  'formKey': 'primary_accountant',
+                  'version': 1,
+                  'schemaSha256': '0' * 64,
+                  'schemaJson': jsonDecode(jsonEncode(<String, Object?>{
+                    'schemaVersion': 'aifina.ui/v2',
+                    'schemaId': 'primary_accountant',
+                    'title': 'Бухгалтер по первичке',
+                    'root': <String, Object?>{
+                      'component': 'AfPage',
+                      'id': 'page_root',
+                      'children': const <Object?>[],
+                    },
+                  })),
+                },
+              },
+              'sectionEndpoints': const <String, Object?>{
+                'edo': '/api/v1/edo/history',
+                'bank_statements': '/api/v2/bank/statements/capabilities',
+                'parties': '/api/v1/org/parties',
+                'recon': '/api/v1/bank/statements/movements',
+              },
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/history') {
+          return (
+            statusCode: 200,
+            body: <String, Object?>{
+              'data': <String, Object?>{
+                'orgId': _kOrgA,
+                'documentId': 'doc_d_01',
+                'recipient': '2BM-synth',
+                'effectiveState': 'DELIVERED',
+                'requiresReconciliation': false,
+                'originalRef': 'orig_d_xml',
+                'scanRef': 'scan_d_pdf',
+                'printedViewRef': '/api/v1/docs/primary/doc_d_01/render-pdf',
+                'ledgerEffectsFromNotifications': 0,
+                'postingRequiresSeparateCommand': true,
+                'titles': const <Object?>[],
+                'receipts': historyEnvelopes,
+                'deliveries': const <Object?>[],
+              },
+            },
+          );
+        }
+        if (method == 'GET' && uri.path == '/api/v1/edo/deliveries') {
+          return (statusCode: 200, body: const <String, Object?>{'data': <Object?>[]});
+        }
+        return (statusCode: 404, body: const <String, Object?>{});
+      },
+    );
+    final persona = HttpPersonaTransport(host);
+    expect(persona, isA<EdoHistoryApi>());
+    expect(persona, isA<UkepSigningApi>());
+
+    t.view.physicalSize = const Size(1366, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+
+    // No edoHistorySource / ukepSigningSource overrides: shell derives both from HttpPersonaTransport.
+    await t.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: persona,
+          orgId: _kOrgA,
+          initialSection: 'edo',
+          account: const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('edo_history_root')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_empty_mailbox')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_subsection_switcher')), findsNothing);
+    expect(find.byKey(const ValueKey('edo_subsection_sign_btn')), findsNothing);
+    expect(find.byKey(const ValueKey('ukep_signing_root')), findsNothing);
+    expect(recorded, contains('GET /api/v1/edo/history'));
+    expect(recorded, isNot(contains('GET /api/v1/edo/envelopes')));
+    expect(recorded.where((r) => r.contains('prepare-sign') || r.contains('submit-signature')), isEmpty);
+
+    // Populate one receipt and switch away -> back to edo via rail; still zero UkepSigningApi calls.
+    historyEnvelopes = <Object?>[
+      <String, Object?>{
+        'envelopeId': 'env_d_125000',
+        'operatorCode': 'DIADOC',
+        'boxId': 'box_synth_01',
+        'documentId': 'doc_d_01',
+        'participant': '2BM-synth',
+        'messageId': 'msg-1',
+        'entityId': 'ev-1',
+        'state': 'DELIVERED',
+        'kind': 'accepted',
+        'rank': 1,
+        'custodyRefs': const <String>['orig_d_xml'],
+      },
+    ];
+    await t.tap(find.byKey(const ValueKey('shell_nav_parties')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('shell_nav_edo')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_history_root')), findsOneWidget);
+    expect(find.byKey(const ValueKey('edo_subsection_switcher')), findsNothing);
+    expect(find.byKey(const ValueKey('edo_env_row_env_d_125000')), findsOneWidget);
+    expect(find.textContaining('2BM-synth'), findsWidgets);
+    expect(recorded, isNot(contains('GET /api/v1/edo/envelopes')));
+    expect(recorded.where((r) => r.contains('prepare-sign') || r.contains('submit-signature')), isEmpty);
+
+    // Revoke at p8 via lifecycle resume -> cached EDO state cleared.
+    revokeAtP8 = true;
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pumpAndSettle();
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('edo_history_root')), findsNothing);
+    expect(find.byKey(const ValueKey('edo_env_row_env_d_125000')), findsNothing);
   });
 }
