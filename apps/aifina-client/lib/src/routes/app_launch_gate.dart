@@ -667,6 +667,111 @@ final class _DefaultLocalStoreAdapter implements LocalStoreAdapter {
       );
 }
 
+/// Available bank account option exposed for first statement selection (A13/F14).
+final class StatementAccountOption {
+  const StatementAccountOption({required this.id, required this.label});
+
+  final String id;
+  final String label;
+}
+
+/// Statement import access policy resolved by the provider (`bank.statement.import_match`).
+final class StatementAccessState {
+  const StatementAccessState({
+    required this.canImport,
+    this.responsibleLabel = '',
+    this.accounts = const <StatementAccountOption>[],
+  });
+
+  final bool canImport;
+  final String responsibleLabel;
+  final List<StatementAccountOption> accounts;
+}
+
+/// Non-secret org-scoped state for the first bank statement step (A13/F14).
+final class StatementStepState {
+  const StatementStepState({
+    required this.orgId,
+    this.status = 'open', // open | deferred | account_selected | uploaded
+    this.selectedAccountId = '',
+    this.selectedAccountLabel = '',
+    this.responsibleLabel = '',
+    this.lastNotice = '',
+  });
+
+  static const int currentSchemaVersion = 1;
+  static const Set<String> _forbiddenKeys = <String>{
+    'token',
+    'bearer',
+    'bearertoken',
+    'accesstoken',
+    'refreshtoken',
+    'password',
+    'secret',
+    'authorization',
+    'sessionid',
+    'cookie',
+    'filebytes',
+    'statementcontent',
+  };
+
+  final String orgId;
+  final String status;
+  final String selectedAccountId;
+  final String selectedAccountLabel;
+  final String responsibleLabel;
+  final String lastNotice;
+
+  bool get isUploaded => status == 'uploaded';
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'schemaVersion': currentSchemaVersion,
+        'orgId': orgId.trim(),
+        'status': status,
+        'selectedAccountId': selectedAccountId,
+        'selectedAccountLabel': selectedAccountLabel,
+        'responsibleLabel': responsibleLabel,
+        'lastNotice': lastNotice,
+      };
+
+  static StatementStepState? tryParse(String raw, {required String expectedOrgId}) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<Object?, Object?>) return null;
+    for (final key in decoded.keys) {
+      if (key is String && _forbiddenKeys.contains(key.toLowerCase())) return null;
+    }
+    final version = decoded['schemaVersion'];
+    if (version != null && version != currentSchemaVersion) return null;
+    final storedOrg = decoded['orgId'];
+    final expected = expectedOrgId.trim();
+    if (storedOrg is String && storedOrg.trim().isNotEmpty && expected.isNotEmpty) {
+      if (storedOrg.trim() != expected) return null;
+    }
+    final rawStatus = decoded['status'];
+    final status = rawStatus == 'deferred' || rawStatus == 'account_selected' || rawStatus == 'uploaded'
+        ? rawStatus as String
+        : 'open';
+    final map = decoded;
+    String str(String k) {
+      final v = map[k];
+      return v is String ? v : '';
+    }
+    return StatementStepState(
+      orgId: storedOrg is String && storedOrg.trim().isNotEmpty ? storedOrg.trim() : expected,
+      status: status,
+      selectedAccountId: str('selectedAccountId'),
+      selectedAccountLabel: str('selectedAccountLabel'),
+      responsibleLabel: str('responsibleLabel'),
+      lastNotice: str('lastNotice'),
+    );
+  }
+}
+
 class AppLaunchGate extends StatefulWidget {
   const AppLaunchGate({
     super.key,
@@ -675,6 +780,9 @@ class AppLaunchGate extends StatefulWidget {
     this.teamGateway,
     this.httpExecutor,
     this.localStore,
+    this.statementAccessLoader,
+    this.statementFilePicker,
+    this.onStatementSelected,
   });
 
   final AifinaLaunchConfig config;
@@ -682,6 +790,10 @@ class AppLaunchGate extends StatefulWidget {
   final TeamInviteGateway? teamGateway;
   final HttpJsonExecutor? httpExecutor;
   final LocalStoreAdapter? localStore;
+  final Future<StatementAccessState> Function(BootstrappedAifinaClient session, String orgId, String role)?
+      statementAccessLoader;
+  final Future<String?> Function(StatementAccountOption account)? statementFilePicker;
+  final Future<void> Function(StatementAccountOption account, String filePath)? onStatementSelected;
 
   @override
   State<AppLaunchGate> createState() => _Launch();
@@ -725,6 +837,18 @@ class _Launch extends State<AppLaunchGate> {
   _CompanySnapshot? _createdCompany;
   bool _resumeRequiresSetup = false;
   bool _migrationWorkspaceAllowed = false;
+  int _statementEpoch = 0;
+  bool _statementPanelOpen = false;
+  bool _statementLoading = false;
+  bool _statementUnavailable = false;
+  String _statementStatus = 'open'; // open | deferred | account_selected | uploaded
+  String _statementNotice = '';
+  String _statementResponsible = '';
+  bool _statementCanImport = false;
+  bool _statementAccessLoaded = false;
+  List<StatementAccountOption> _statementAccounts = const <StatementAccountOption>[];
+  String _selectedStatementAccountId = '';
+  String _selectedStatementAccountLabel = '';
   int _teamEpoch = 0;
   int _activeRunId = 0;
   bool confirmed = false, busy = false, enriched = false, ready = false, accepted = false, openStatements = false;
@@ -1503,8 +1627,253 @@ class _Launch extends State<AppLaunchGate> {
     }
     _companyFieldErrors = const <String, String>{};
     _deleteLocalDraft();
+    _loadStatementStateForOrg(snap.orgId);
     accepted = true;
     ready = false;
+  }
+
+  File _statementStateFile(String orgId) {
+    final bytes = utf8.encode(orgId.trim().isEmpty ? 'default' : orgId.trim());
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return File('$_activeDataDir/statement-step-$hex.json');
+  }
+
+  void _loadStatementStateForOrg(String orgId) {
+    if (orgId.trim().isEmpty || _activeDataDir.isEmpty) return;
+    try {
+      final file = _statementStateFile(orgId);
+      if (!file.existsSync()) return;
+      final parsed = StatementStepState.tryParse(file.readAsStringSync(), expectedOrgId: orgId);
+      if (parsed == null) return;
+      _statementStatus = parsed.status;
+      _selectedStatementAccountId = parsed.selectedAccountId;
+      _selectedStatementAccountLabel = parsed.selectedAccountLabel;
+      _statementResponsible = parsed.responsibleLabel;
+      _statementNotice = parsed.lastNotice;
+    } on FileSystemException {
+      // Keep UI responsive when storage is unreadable.
+    }
+  }
+
+  void _saveStatementStateForOrg(String orgId) {
+    if (orgId.trim().isEmpty || _activeDataDir.isEmpty) return;
+    try {
+      final file = _statementStateFile(orgId);
+      file.parent.createSync(recursive: true);
+      final state = StatementStepState(
+        orgId: orgId,
+        status: _statementStatus,
+        selectedAccountId: _selectedStatementAccountId,
+        selectedAccountLabel: _selectedStatementAccountLabel,
+        responsibleLabel: _statementResponsible,
+        lastNotice: _statementNotice,
+      );
+      final tmp = File('${file.path}.tmp.$pid');
+      tmp.writeAsStringSync(jsonEncode(state.toJson()), flush: true);
+      tmp.renameSync(file.path);
+    } on FileSystemException {
+      // Ignore storage write errors without forging uploaded status.
+    }
+  }
+
+  StatementAccessState? _statementAccessFromProfile() {
+    final raw = profile;
+    if (raw == null) return null;
+    final hasExplicit = raw.containsKey('canImportStatements') ||
+        raw.containsKey('statementResponsible') ||
+        raw.containsKey('bankAccounts');
+    if (!hasExplicit) return null;
+    final rawAccounts = raw['bankAccounts'];
+    final accounts = <StatementAccountOption>[
+      if (rawAccounts is List<Object?>)
+        for (final item in rawAccounts)
+          if (item is Map<Object?, Object?> && item['id'] is String)
+            StatementAccountOption(
+              id: (item['id']! as String).trim(),
+              label: item['label'] is String && (item['label']! as String).trim().isNotEmpty
+                  ? (item['label']! as String).trim()
+                  : (item['id']! as String).trim(),
+            ),
+    ];
+    final responsible = raw['statementResponsible'] is String ? (raw['statementResponsible']! as String).trim() : '';
+    return StatementAccessState(
+      canImport: raw['canImportStatements'] == true,
+      responsibleLabel: responsible,
+      accounts: accounts,
+    );
+  }
+
+  Future<void> _openStatementsStep() async {
+    final currentRole = session?.personaTransport is NativePersonaTransport ? api.activeRole : role;
+    role = currentRole;
+    final loader = widget.statementAccessLoader;
+    final profilePolicy = loader == null ? _statementAccessFromProfile() : null;
+    if (loader == null && profilePolicy == null) {
+      // Preserve legacy behavior when provider does not supply explicit statement policy.
+      if (session?.personaTransport case final NativePersonaTransport nativeApi) {
+        nativeApi.activeRole = role;
+      }
+      openStatements = true;
+      ready = true;
+      return;
+    }
+    _statementPanelOpen = true;
+    accepted = true;
+    ready = false;
+    await _loadStatementAccess(profileFallback: profilePolicy);
+  }
+
+  Future<void> _loadStatementAccess({StatementAccessState? profileFallback}) async {
+    final currentSession = session;
+    if (currentSession == null) return;
+    final currentOrg = org;
+    final currentRole = currentSession.personaTransport is NativePersonaTransport ? api.activeRole : role;
+    role = currentRole;
+    final epoch = ++_statementEpoch;
+    setState(() {
+      _statementLoading = true;
+      _statementUnavailable = false;
+    });
+    try {
+      final access = widget.statementAccessLoader != null
+          ? await widget.statementAccessLoader!(currentSession, currentOrg, currentRole)
+          : profileFallback!;
+      if (!mounted || epoch != _statementEpoch) return;
+      _statementAccessLoaded = true;
+      _statementCanImport = access.canImport;
+      _statementAccounts = access.accounts;
+      _statementResponsible = access.responsibleLabel.trim().isNotEmpty
+          ? access.responsibleLabel.trim()
+          : 'Уполномоченный бухгалтер / оператор банка';
+      if (!_statementCanImport) {
+        // Never overwrite actor role on 403 / missing capability.
+        _statementNotice =
+            'Нет права импорта банковских выписок (bank.statement.import_match). Роль сохранена: $currentRole.';
+        if (_statementStatus == 'uploaded') _statementStatus = 'open';
+      } else {
+        final stillValid = _statementAccounts.any((a) => a.id == _selectedStatementAccountId);
+        if (!stillValid) {
+          _selectedStatementAccountId = '';
+          _selectedStatementAccountLabel = '';
+        }
+        if (_statementStatus == 'open' || _statementStatus == 'deferred') {
+          _statementNotice = _selectedStatementAccountId.isNotEmpty
+              ? 'Возврат к выбранному счёту: $_selectedStatementAccountLabel.'
+              : 'Выберите счёт и файл выписки либо отложите шаг.';
+        }
+      }
+      _saveStatementStateForOrg(currentOrg);
+    } on ProblemDetails catch (p) {
+      if (!mounted || epoch != _statementEpoch) return;
+      _statementAccessLoaded = true;
+      if (p.status == 403) {
+        _statementCanImport = false;
+        _statementAccounts = const <StatementAccountOption>[];
+        if (_statementResponsible.isEmpty) {
+          _statementResponsible = p.hint?.trim().isNotEmpty == true
+              ? p.hint!.trim()
+              : 'Уполномоченный бухгалтер / оператор банка';
+        }
+        _statementNotice =
+            'Доступ к импорту выписок запрещён (403). Роль сохранена: $currentRole.';
+      } else {
+        _statementUnavailable = true;
+        _statementCanImport = false;
+        _statementNotice =
+            'Сервис выписок временно недоступен (${p.status}). Шаг остаётся открытым, загрузка не выполнялась.';
+      }
+      _saveStatementStateForOrg(currentOrg);
+    } catch (_) {
+      if (!mounted || epoch != _statementEpoch) return;
+      _statementAccessLoaded = true;
+      _statementUnavailable = true;
+      _statementCanImport = false;
+      _statementNotice =
+          'Не удалось проверить права и список счетов. Шаг остаётся открытым, загрузка не выполнялась.';
+      _saveStatementStateForOrg(currentOrg);
+    } finally {
+      if (mounted && epoch == _statementEpoch) {
+        setState(() => _statementLoading = false);
+      }
+    }
+  }
+
+  Future<void> _pickStatementFile() async {
+    if (!_statementCanImport || _selectedStatementAccountId.isEmpty) return;
+    final account = _statementAccounts.firstWhere(
+      (a) => a.id == _selectedStatementAccountId,
+      orElse: () => StatementAccountOption(id: _selectedStatementAccountId, label: _selectedStatementAccountLabel),
+    );
+    final picker = widget.statementFilePicker;
+    final epoch = _statementEpoch;
+    final selectedPath = picker != null ? await picker(account) : null;
+    if (!mounted || epoch != _statementEpoch) return;
+    if (selectedPath == null || selectedPath.trim().isEmpty) {
+      // Cancelled file selection leaves step open with zero uploads and no false completion mark.
+      _statementStatus = 'account_selected';
+      _statementNotice = 'Выбор файла отменён. Шаг остаётся открытым, загрузка не выполнялась.';
+      _saveStatementStateForOrg(org);
+      setState(() {});
+      return;
+    }
+    final uploader = widget.onStatementSelected;
+    if (uploader == null) {
+      _statementStatus = 'account_selected';
+      _statementNotice = 'Файл выбран для счёта ${account.label}. Отправка не выполнялась.';
+      _saveStatementStateForOrg(org);
+      setState(() {});
+      return;
+    }
+    try {
+      await uploader(account, selectedPath.trim());
+      if (!mounted || epoch != _statementEpoch) return;
+      _statementStatus = 'uploaded';
+      _statementNotice = 'Выписка загружена для счёта ${account.label}.';
+      _saveStatementStateForOrg(org);
+      setState(() {});
+    } on ProblemDetails catch (p) {
+      if (!mounted || epoch != _statementEpoch) return;
+      if (p.status == 403) {
+        _statementCanImport = false;
+        _statementNotice = 'Импорт выписки отклонён (403). Роль сохранена: $role.';
+      } else {
+        _statementNotice = 'Импорт выписки не выполнен (${p.status}). Шаг остаётся открытым.';
+      }
+      _saveStatementStateForOrg(org);
+      setState(() {});
+    } catch (_) {
+      if (!mounted || epoch != _statementEpoch) return;
+      _statementNotice = 'Импорт выписки не завершён. Шаг остаётся открытым.';
+      _saveStatementStateForOrg(org);
+      setState(() {});
+    }
+  }
+
+  Future<void> _deferStatements() async {
+    if (session?.personaTransport case final NativePersonaTransport nativeApi) {
+      nativeApi.activeRole = role;
+    }
+    openStatements = false;
+    _statementPanelOpen = false;
+    if (!_statementStatus.contains('uploaded')) {
+      _statementStatus = 'deferred';
+    }
+    if (_statementNotice.isEmpty) {
+      _statementNotice = _statementResponsible.isNotEmpty
+          ? 'Шаг выписки отложен. Ответственный: $_statementResponsible.'
+          : 'Шаг выписки отложен. Загрузка не выполнялась.';
+    }
+    _saveStatementStateForOrg(org);
+    ready = true;
+  }
+
+  Future<void> _returnToStatementsFromMenu() async {
+    // Re-check role/access on every return from menu without losing saved account choice.
+    _statementPanelOpen = true;
+    accepted = true;
+    ready = false;
+    await _openStatementsStep();
+    if (mounted) setState(() {});
   }
 
   void _applyServerErrorToDraft(ProblemDetails p) {
@@ -1620,6 +1989,9 @@ class _Launch extends State<AppLaunchGate> {
     role = rawPersona;
     if (rawBranch == 'migration') {
       branch = 'migration';
+    } else if (rawBranch == 'company') {
+      branch = 'company';
+      _loadStatementStateForOrg(targetOrg);
     }
     ready = true;
   }
@@ -1992,7 +2364,7 @@ class _Launch extends State<AppLaunchGate> {
               ),
             Expanded(
               child: MigrationWizardSlot(
-                api: api,
+                api: session!.personaTransport!,
                 orgId: org,
                 storageDir: _activeDataDir,
                 onWorkspaceGateChanged: (allowed) {
@@ -2031,6 +2403,31 @@ class _Launch extends State<AppLaunchGate> {
                     _resetTeamSelection(clearInviteInput: true);
                     _teamStep = 'server';
                   }, key: const ValueKey('team_banner_switch_btn')),
+                ],
+              ),
+            ),
+          if (branch == 'company' && _statementStatus != 'uploaded')
+            ColoredBox(
+              key: const ValueKey('statement_menu_return_banner'),
+              color: const Color(0xfff4f7fb),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    _statementStatus == 'deferred'
+                        ? 'Выписка отложена · загрузка не выполнена'
+                        : 'Шаг выписки открыт · загрузка не выполнена',
+                    key: const ValueKey('statement_menu_status_text'),
+                  ),
+                  if (_statementResponsible.isNotEmpty && !_statementCanImport)
+                    Text('Ответственный: $_statementResponsible'),
+                  AfButton(
+                    key: const ValueKey('statement_return_from_menu_btn'),
+                    onPressed: () => _returnToStatementsFromMenu(),
+                    child: const Text('Вернуться к выписке'),
+                  ),
                 ],
               ),
             ),
@@ -2184,16 +2581,60 @@ class _Launch extends State<AppLaunchGate> {
                 if (branch == 'company')
                   action('Перечитать реквизиты', () => _rereadCompanyState(), key: const ValueKey('company_reread_state_btn')),
                 const Text('Банковская выписка'),
-                action('Открыть выписки', () async {
-                  // Preserve operator's chosen role instead of overwriting with chief_accountant (B34a).
-                  api.activeRole = role;
-                  openStatements = true;
-                  ready = true;
-                }),
-                action('Пропустить', () async {
-                  openStatements = false;
-                  ready = true;
-                }),
+                Text('Текущая роль: $role', key: const ValueKey('statement_current_role')),
+                if (_statementPanelOpen) ...[
+                  if (_statementLoading)
+                    const Text('Проверяем доступ и список счетов…')
+                  else if (_statementUnavailable) ...[
+                    Text(_statementNotice, key: const ValueKey('statement_unavailable_notice')),
+                    action('Повторить проверку', () => _loadStatementAccess(), key: const ValueKey('statement_retry_access_btn')),
+                  ] else if (_statementAccessLoaded && !_statementCanImport) ...[
+                    Text(_statementNotice, key: const ValueKey('statement_no_permission_notice')),
+                    Text(
+                      'Ответственный за загрузку: $_statementResponsible',
+                      key: const ValueKey('statement_responsible_label'),
+                    ),
+                  ] else if (_statementAccessLoaded && _statementCanImport) ...[
+                    if (_statementNotice.isNotEmpty)
+                      Text(_statementNotice, key: const ValueKey('statement_step_notice')),
+                    if (_statementAccounts.isEmpty)
+                      const Text('Нет доступных банковских счетов для выбранной роли.')
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final acct in _statementAccounts)
+                            AfFilterChip(
+                              key: ValueKey('statement_account_${acct.id}'),
+                              label: Text(acct.label),
+                              selected: _selectedStatementAccountId == acct.id,
+                              onSelected: (_) => setState(() {
+                                _selectedStatementAccountId = acct.id;
+                                _selectedStatementAccountLabel = acct.label;
+                                if (!_statementStatus.contains('uploaded')) {
+                                  _statementStatus = 'account_selected';
+                                }
+                                _statementNotice = 'Выбран счёт ${acct.label}.';
+                                _saveStatementStateForOrg(org);
+                              }),
+                            ),
+                        ],
+                      ),
+                    if (_selectedStatementAccountId.isNotEmpty)
+                      AfButton(
+                        key: const ValueKey('statement_pick_file_btn'),
+                        onPressed: _pickStatementFile,
+                        child: const Text('Выбрать файл выписки'),
+                      ),
+                    if (_statementStatus == 'uploaded')
+                      const Text('Выписка успешно загружена', key: ValueKey('statement_uploaded_badge')),
+                  ],
+                  action('Отложить шаг', _deferStatements, key: const ValueKey('statement_defer_btn')),
+                ] else ...[
+                  action('Открыть выписки', _openStatementsStep, key: const ValueKey('statement_open_btn')),
+                  action('Пропустить', _deferStatements, key: const ValueKey('statement_skip_btn')),
+                ],
               ] else if (branch == 'company') ...[
                 if (_draftNotice.isNotEmpty) Text(_draftNotice, key: const ValueKey('local_draft_notice')),
                 if (_pendingOutcomeUnknown)
