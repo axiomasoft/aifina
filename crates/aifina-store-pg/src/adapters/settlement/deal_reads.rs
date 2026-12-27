@@ -450,6 +450,9 @@ async fn load_deal_rows(
         let parsed_open_settled = open_settled_text.parse::<i64>().ok();
         let mut broken_movement = if invalid_movements > 0 {
             Some("invalid_movement_or_reversal_link")
+        } else if doc_status != DocumentStatusV2::Posted && (open_item_present || history_available)
+        {
+            Some("non_posted_has_open_item")
         } else {
             None
         };
@@ -594,9 +597,13 @@ pub async fn read_deal_snapshot_v2(
         None
     };
 
-    let has_discrepancy = filtered
-        .iter()
-        .any(|r| r.settlement_state == SettlementStateV2::ReconciliationRequired);
+    let has_discrepancy = filtered.iter().any(|r| {
+        r.settlement_state == SettlementStateV2::ReconciliationRequired
+            || (r.document_status == DocumentStatusV2::Posted
+                && (r.settlement_state == SettlementStateV2::NoOpenItem || !r.open_item_present))
+            || (r.document_status != DocumentStatusV2::Posted
+                && (r.open_item_present || r.history_available))
+    });
     let complete = after_key.is_none() && !has_more && !has_discrepancy;
     let totals_by_currency = if complete {
         compute_totals_by_currency(&filtered)

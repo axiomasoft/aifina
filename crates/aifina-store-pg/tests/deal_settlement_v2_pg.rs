@@ -30,12 +30,16 @@ const DOC_B: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V184";
 const DOC_C_NO_OI: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V185";
 const DOC_EUR: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V186";
 const DOC_CCY_BAD: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V187";
+const DOC_DRAFT: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V188";
+const DOC_CANCELLED: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V189";
+const DOC_DRAFT_OI: &str = "doc_01J9Z8K4M2N6P8Q0R2S4T6V190";
 const DIR_SALES: &str = "dir_01J00000000000000000000001";
 const DIR_OTHER: &str = "dir_01J00000000000000000000002";
 const OI_A: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V183";
 const OI_B: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V184";
 const OI_EUR: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V186";
 const OI_CCY_BAD: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V187";
+const OI_DRAFT: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V190";
 const OI_ADV_1: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V201";
 const OI_ADV_2: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V202";
 const OI_ADV_3: &str = "oit_01J9Z8K4M2N6P8Q0R2S4T6V203";
@@ -666,17 +670,65 @@ async fn pg19_deal_settlement_z296_z298_z301_and_negative_guards() -> TestResult
     .await?;
     assert!(s_hidden_dir.items.is_empty());
 
-    // C56a: missing open item -> NO_OPEN_ITEM (not UNPAID); multi-currency EUR stays separate
+    // C56a (C56A-B1): multi-currency EUR stays separate; DRAFT/CANCELLED without open items are excluded from totalsByCurrency
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO public.ext_identity_link VALUES
-          ('ext_04', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_C_NO_OI}', '{DOC_C_NO_OI}', {NOW_MS}-10000, NULL, {NOW_MS}-10000),
-          ('ext_05', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_EUR}', '{DOC_EUR}', {NOW_MS}-10000, NULL, {NOW_MS}-10000);
+          ('ext_05', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_EUR}', '{DOC_EUR}', {NOW_MS}-10000, NULL, {NOW_MS}-10000),
+          ('ext_07', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_DRAFT}', '{DOC_DRAFT}', {NOW_MS}-10000, NULL, {NOW_MS}-10000),
+          ('ext_08', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_CANCELLED}', '{DOC_CANCELLED}', {NOW_MS}-10000, NULL, {NOW_MS}-10000);
          INSERT INTO public.doc_header VALUES
-          ('{ORG_A}', '{DOC_C_NO_OI}', '185', '2026-12-16', '{DIR_SALES}', 'POSTED', 'RUB', 50000, 1),
-          ('{ORG_A}', '{DOC_EUR}', '186', '2026-12-16', '{DIR_SALES}', 'POSTED', 'EUR', 1200, 1);
+          ('{ORG_A}', '{DOC_EUR}', '186', '2026-12-16', '{DIR_SALES}', 'POSTED', 'EUR', 1200, 1),
+          ('{ORG_A}', '{DOC_DRAFT}', '188', '2026-12-16', '{DIR_SALES}', 'DRAFT', 'RUB', 30000, 1),
+          ('{ORG_A}', '{DOC_CANCELLED}', '189', '2026-12-16', '{DIR_SALES}', 'CANCELLED', 'RUB', 40000, 1);
          INSERT INTO public.fin_journal_entry VALUES ('{ORG_A}', 'je_eur', 'RSBU', 'RUB');
          INSERT INTO public.fin_open_item VALUES
           ('{ORG_A}','{OI_EUR}','RSBU','AR_INVOICE','pty_1','ctr_1',NULL,'{DOC_EUR}','je_eur',NULL,'2026-12-16','EUR',1200,1200,100000,100000,0,0,0,0,'OPEN',{NOW_MS},{NOW_MS});"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let sm_clean = read_deal_snapshot_v2(
+        &mut conn,
+        &ctx,
+        &params(DEAL_D, None, None, 50, NOW_MS + 4500, NOW_MS + 4500)?,
+    )
+    .await?;
+    assert!(sm_clean.complete);
+    let totals = sm_clean
+        .totals_by_currency
+        .as_ref()
+        .expect("multi-currency totals without posted NO_OPEN_ITEM");
+    assert_eq!(totals.len(), 2); // EUR and RUB separated
+    assert_eq!(totals[0].currency.as_str(), "EUR");
+    assert_eq!(totals[0].due.minor, 1200);
+    assert_eq!(totals[0].invoice_count, 1);
+    assert_eq!(totals[1].currency.as_str(), "RUB");
+    assert_eq!(totals[1].due.minor, 750_000); // DRAFT (30k) and CANCELLED (40k) excluded
+    assert_eq!(totals[1].invoice_count, 2);
+    let row_draft = sm_clean
+        .items
+        .iter()
+        .find(|r| r.invoice_id.as_str() == DOC_DRAFT)
+        .expect("draft doc");
+    assert_eq!(row_draft.document_status, DocumentStatusV2::Draft);
+    assert_eq!(row_draft.settlement_state, SettlementStateV2::NoOpenItem);
+    let row_cancelled = sm_clean
+        .items
+        .iter()
+        .find(|r| r.invoice_id.as_str() == DOC_CANCELLED)
+        .expect("cancelled doc");
+    assert_eq!(row_cancelled.document_status, DocumentStatusV2::Cancelled);
+    assert_eq!(
+        row_cancelled.settlement_state,
+        SettlementStateV2::NoOpenItem
+    );
+    validate_against_schema_if_available(&serde_json::to_value(&sm_clean)?)?;
+
+    // C56a (C56A-B1): POSTED with missing open item -> NO_OPEN_ITEM, complete=false, totalsByCurrency=null
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO public.ext_identity_link VALUES
+          ('ext_04', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_C_NO_OI}', '{DOC_C_NO_OI}', {NOW_MS}-10000, NULL, {NOW_MS}-10000);
+         INSERT INTO public.doc_header VALUES
+          ('{ORG_A}', '{DOC_C_NO_OI}', '185', '2026-12-16', '{DIR_SALES}', 'POSTED', 'RUB', 50000, 1);"
     )))
     .execute(&mut *conn)
     .await?;
@@ -692,18 +744,47 @@ async fn pg19_deal_settlement_z296_z298_z301_and_negative_guards() -> TestResult
         .find(|r| r.invoice_id.as_str() == DOC_C_NO_OI)
         .expect("doc c");
     assert!(!row_c.open_item_present);
+    assert_eq!(row_c.document_status, DocumentStatusV2::Posted);
     assert_eq!(row_c.settlement_state, SettlementStateV2::NoOpenItem);
     assert_eq!(row_c.discrepancy_code.as_deref(), Some("open_item_missing"));
-    let totals = sm
-        .totals_by_currency
-        .as_ref()
-        .expect("multi-currency totals");
-    assert_eq!(totals.len(), 2); // EUR and RUB separated
-    assert_eq!(totals[0].currency.as_str(), "EUR");
-    assert_eq!(totals[0].due.minor, 1200);
-    assert_eq!(totals[1].currency.as_str(), "RUB");
-    assert_eq!(totals[1].due.minor, 800_000);
+    assert!(!sm.complete);
+    assert!(sm.totals_by_currency.is_none());
     validate_against_schema_if_available(&serde_json::to_value(&sm)?)?;
+
+    // C56a (C56A-B1): DRAFT document with an active open item -> RECONCILIATION_REQUIRED
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO public.ext_identity_link VALUES
+          ('ext_09', '{ORG_A}', 'EXT_DEALS', 'deal_document', '{DEAL_D}/{DOC_DRAFT_OI}', '{DOC_DRAFT_OI}', {NOW_MS}-10000, NULL, {NOW_MS}-10000);
+         INSERT INTO public.doc_header VALUES
+          ('{ORG_A}', '{DOC_DRAFT_OI}', '190', '2026-12-16', '{DIR_SALES}', 'DRAFT', 'RUB', 15000, 1);
+         INSERT INTO public.fin_open_item VALUES
+          ('{ORG_A}','{OI_DRAFT}','RSBU','AR_INVOICE','pty_1','ctr_1',NULL,'{DOC_DRAFT_OI}','je_eur',NULL,'2026-12-16','RUB',15000,15000,15000,15000,0,0,0,0,'OPEN',{NOW_MS},{NOW_MS});"
+    )))
+    .execute(&mut *conn)
+    .await?;
+    let sm_draft_oi = read_deal_snapshot_v2(
+        &mut conn,
+        &ctx,
+        &params(DEAL_D, None, None, 50, NOW_MS + 5500, NOW_MS + 5500)?,
+    )
+    .await?;
+    assert!(!sm_draft_oi.complete);
+    assert!(sm_draft_oi.totals_by_currency.is_none());
+    let row_draft_oi = sm_draft_oi
+        .items
+        .iter()
+        .find(|r| r.invoice_id.as_str() == DOC_DRAFT_OI)
+        .expect("draft doc with open item");
+    assert_eq!(row_draft_oi.document_status, DocumentStatusV2::Draft);
+    assert_eq!(
+        row_draft_oi.settlement_state,
+        SettlementStateV2::ReconciliationRequired
+    );
+    assert_eq!(
+        row_draft_oi.discrepancy_code.as_deref(),
+        Some("non_posted_has_open_item")
+    );
+    validate_against_schema_if_available(&serde_json::to_value(&sm_draft_oi)?)?;
 
     // C56a negative: mismatched currency open item triggers RECONCILIATION_REQUIRED and removes totals
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

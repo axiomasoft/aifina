@@ -10,9 +10,12 @@ use std::sync::{Arc, Mutex};
 use crate::{
     ApiState,
     middleware::{PipelineRequestContext, authentication::wire::VerifiedF1Read},
+    wire::jcs_problem_response,
 };
+use aifina_authz::{SodGovernanceMode, UserRoleAssignment};
 use aifina_bridges::sibling::{
     DELEGATED_READ_PROFILE_V1, DelegatedReadBinding, body_sha256_hex, delegated_read_operation,
+    saga::Subject,
     settlement_v2::{
         KIND_SNAPSHOT_V2, SETTLEMENT_HISTORY_V2_VIEW, SETTLEMENT_SCHEMA_VERSION_V2,
         SETTLEMENT_SNAPSHOT_V2_VIEW,
@@ -66,13 +69,17 @@ impl SemanticQuery for StubSettlementQuery {
 }
 
 fn test_pctx(epoch: u64) -> PipelineRequestContext {
+    test_pctx_with_role(epoch, "sales_manager")
+}
+
+fn test_pctx_with_role(epoch: u64, role: &str) -> PipelineRequestContext {
     let ctx = TenantCtx {
         tenant_id: TenantId::parse(TENANT).expect("tenant"),
         org_id: OrgId::parse(ORG).expect("org"),
         actor_id: ActorId::parse("usr_01J00000000000000000000001").expect("actor"),
         actor_kind: ActorKind::Human,
         session_id: SessionId::parse("ses_01J00000000000000000000001").expect("session"),
-        active_role_id: "sales_manager".to_owned(),
+        active_role_id: role.to_owned(),
         policy_epoch: epoch,
         staff_epoch: 1,
         correlation_id: CommandReceiptId::generate(),
@@ -119,26 +126,122 @@ fn f1_ext(op: &'static str, target: &str) -> VerifiedF1Read {
     }
 }
 
+const NOW_SECS: i64 = 1_800_000_000;
+const USER: &str = "usr_01J00000000000000000000001";
+const CUSTOM_EXT_SYSTEM: &str = "FLEXCRM_CUSTOM_NS";
+
+fn test_subject(external_system: &str) -> Subject {
+    Subject {
+        external_system: external_system.to_owned(),
+        subject_id: "crm_user_42".to_owned(),
+        sibling_policy_epoch: 4,
+    }
+}
+
 fn router_with_stub(
     stub: Arc<StubSettlementQuery>,
     op: Option<(&'static str, String)>,
     epoch: u64,
 ) -> axum::Router {
+    router_with_state_and_subject(
+        stub,
+        op,
+        epoch,
+        Some(test_subject(CUSTOM_EXT_SYSTEM)),
+        false,
+    )
+}
+
+fn state_with_role(
+    stub: Arc<StubSettlementQuery>,
+    epoch: u64,
+    role_id: &str,
+    valid_to_secs: Option<i64>,
+) -> Arc<ApiState> {
     let state = ApiState::with_inner_cqrs(
         Default::default(),
         Arc::new(NoopCommandBus),
         stub,
         Default::default(),
     );
-    let pctx = test_pctx(epoch);
+    state.set_clock_override_epoch_secs(Some(NOW_SECS));
+    state.set_policy_epoch(&OrgId::parse(ORG).expect("org"), epoch);
+    state
+        .authz
+        .grant_role(
+            UserRoleAssignment {
+                id: format!("grant-{role_id}-{epoch}"),
+                org_id: OrgId::parse(ORG).expect("org"),
+                user_id: USER.to_owned(),
+                role_id: role_id.to_owned(),
+                valid_from_secs: 0,
+                valid_to_secs,
+                granted_by: "owner".to_owned(),
+                grant_reason: "c56c-test".to_owned(),
+            },
+            SodGovernanceMode::SoloFasttrack,
+        )
+        .expect("grant role");
+    Arc::new(state)
+}
+
+fn router_with_state_and_subject(
+    stub: Arc<StubSettlementQuery>,
+    op: Option<(&'static str, String)>,
+    epoch: u64,
+    subject: Option<Subject>,
+    enforce_admit: bool,
+) -> axum::Router {
+    let state = if enforce_admit {
+        state_with_role(stub, epoch, "builtin.chief_accountant", Some(NOW_SECS + 60))
+    } else {
+        Arc::new(ApiState::with_inner_cqrs(
+            Default::default(),
+            Arc::new(NoopCommandBus),
+            stub,
+            Default::default(),
+        ))
+    };
+    let pctx = if enforce_admit {
+        test_pctx_with_role(epoch, "builtin.chief_accountant")
+    } else {
+        test_pctx(epoch)
+    };
     let f1 = op.map(|(o, t)| f1_ext(o, &t));
+    let admit_state = state.clone();
     super::super::router()
         .layer(axum::middleware::from_fn(
             move |mut req: Request<Body>, next: axum::middleware::Next| {
                 let pctx = pctx.clone();
                 let f1 = f1.clone();
+                let subject = subject.clone();
+                let admit_state = admit_state.clone();
                 async move {
+                    if enforce_admit {
+                        let method = req.method().as_str().to_owned();
+                        let path = req.uri().path().to_owned();
+                        let template = if path.ends_with("/settlement-history") {
+                            super::HISTORY_V2_PATH
+                        } else {
+                            super::SNAPSHOT_V2_PATH
+                        };
+                        let now = crate::middleware::current_epoch_secs(&admit_state);
+                        if let Err(prob) = super::admit_v2(
+                            &admit_state,
+                            &pctx.tenant_ctx,
+                            &method,
+                            template,
+                            &path,
+                            now,
+                            f1.as_ref(),
+                        ) {
+                            return jcs_problem_response(&prob);
+                        }
+                    }
                     req.extensions_mut().insert(pctx);
+                    if let Some(s) = subject {
+                        req.extensions_mut().insert(s);
+                    }
                     if let Some(f) = f1 {
                         req.extensions_mut().insert(f);
                     }
@@ -146,7 +249,7 @@ fn router_with_stub(
                 }
             },
         ))
-        .with_state(Arc::new(state))
+        .with_state(state)
 }
 
 #[test]
@@ -241,12 +344,40 @@ async fn snapshot_and_history_v2_routes_dispatch_semantic_query_and_enforce_guar
         body["data"]["totalsByCurrency"][0]["due"]["minor"],
         "550000"
     );
-    let recorded = stub.captured.lock().expect("lock");
-    assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].view_key, SETTLEMENT_SNAPSHOT_V2_VIEW);
-    assert_eq!(recorded[0].filters["mappingVersion"], 3);
-    assert_eq!(recorded[0].filters["currency"], "RUB");
-    drop(recorded);
+    {
+        let recorded = stub.captured.lock().expect("lock");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].view_key, SETTLEMENT_SNAPSHOT_V2_VIEW);
+        assert_eq!(recorded[0].filters["mappingVersion"], 3);
+        assert_eq!(recorded[0].filters["currency"], "RUB");
+        assert_eq!(recorded[0].filters["externalSystem"], CUSTOM_EXT_SYSTEM);
+    }
+
+    // Reject client externalSystem spoofing with 422 before hitting SemanticQuery.
+    let ext_spoof_path =
+        format!("/api/v1/seams/sibling/deals/{DEAL}/settlement-snapshot?externalSystem=SPOOFED");
+    let stub_spoof = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({}),
+            next_cursor: None,
+        })),
+    });
+    let resp = router_with_stub(
+        stub_spoof.clone(),
+        Some(("deals.settlement.snapshot_v2", ext_spoof_path.clone())),
+        7,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&ext_spoof_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(stub_spoof.captured.lock().expect("lock").is_empty());
 
     // Reject unknown query param (nowMs spoofing attempt) with 422 before hitting SemanticQuery.
     let spoof_path = format!("/api/v1/seams/sibling/deals/{DEAL}/settlement-snapshot?nowMs=1000");
@@ -335,4 +466,250 @@ async fn snapshot_and_history_v2_routes_dispatch_semantic_query_and_enforce_guar
         stub_409.captured.lock().expect("lock")[0].view_key,
         SETTLEMENT_HISTORY_V2_VIEW
     );
+    assert_eq!(
+        stub_409.captured.lock().expect("lock")[0].filters["externalSystem"],
+        CUSTOM_EXT_SYSTEM
+    );
+}
+
+#[tokio::test]
+async fn admit_v2_enforces_doc_primary_read_revocation_path_ids_and_fresh_retry() {
+    let stub = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({
+                "kind": KIND_SNAPSHOT_V2,
+                "schemaVersion": SETTLEMENT_SCHEMA_VERSION_V2,
+                "complete": true,
+                "items": []
+            }),
+            next_cursor: None,
+        })),
+    });
+    let snap_path = format!("/api/v1/seams/sibling/deals/{DEAL}/settlement-snapshot");
+    let hist_path =
+        format!("/api/v1/seams/sibling/deals/{DEAL}/invoices/{DOC_A}/settlement-history");
+    let state = state_with_role(
+        stub.clone(),
+        7,
+        "builtin.chief_accountant",
+        Some(NOW_SECS + 60),
+    );
+    let pctx = test_pctx_with_role(7, "builtin.chief_accountant");
+    let snap_f1 = f1_ext("deals.settlement.snapshot_v2", &snap_path);
+    let hist_f1 = f1_ext("deals.settlement.history_v2", &hist_path);
+
+    // 1. Active doc.primary.read grant allows both snapshot_v2 and history_v2 through admit_v2.
+    assert!(
+        super::admit_v2(
+            &state,
+            &pctx.tenant_ctx,
+            "GET",
+            super::SNAPSHOT_V2_PATH,
+            &snap_path,
+            NOW_SECS,
+            Some(&snap_f1),
+        )
+        .is_ok()
+    );
+    assert!(
+        super::admit_v2(
+            &state,
+            &pctx.tenant_ctx,
+            "GET",
+            super::HISTORY_V2_PATH,
+            &hist_path,
+            NOW_SECS,
+            Some(&hist_f1),
+        )
+        .is_ok()
+    );
+
+    // 2. End-to-end router call with live admit_v2 returns 200 and forwards Subject.external_system.
+    let app_ok = router_with_state_and_subject(
+        stub.clone(),
+        Some(("deals.settlement.snapshot_v2", snap_path.clone())),
+        7,
+        Some(test_subject(CUSTOM_EXT_SYSTEM)),
+        true,
+    );
+    let resp = app_ok
+        .oneshot(
+            Request::builder()
+                .uri(&snap_path)
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(stub.captured.lock().expect("lock").len(), 1);
+    assert_eq!(
+        stub.captured.lock().expect("lock")[0].filters["externalSystem"],
+        CUSTOM_EXT_SYSTEM
+    );
+
+    // 3. Revoked (expired valid_to_secs) doc.primary.read -> 403 and 0 additional SemanticQuery calls.
+    let revoked_err = super::admit_v2(
+        &state,
+        &pctx.tenant_ctx,
+        "GET",
+        super::SNAPSHOT_V2_PATH,
+        &snap_path,
+        NOW_SECS + 60,
+        Some(&snap_f1),
+    )
+    .expect_err("expired grant must deny");
+    assert_eq!(revoked_err.status, 403);
+    assert_eq!(revoked_err.code, "aifina.auth.permission_denied");
+    assert_eq!(stub.captured.lock().expect("lock").len(), 1);
+
+    // 4. Ungranted role lacking doc.primary.read -> 403 and 0 SemanticQuery calls via live router.
+    let stub_denied = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({}),
+            next_cursor: None,
+        })),
+    });
+    let state_denied = ApiState::with_inner_cqrs(
+        Default::default(),
+        Arc::new(NoopCommandBus),
+        stub_denied.clone(),
+        Default::default(),
+    );
+    state_denied.set_clock_override_epoch_secs(Some(NOW_SECS));
+    state_denied.set_policy_epoch(&OrgId::parse(ORG).expect("org"), 7);
+    let pctx_denied = test_pctx_with_role(7, "builtin.unknown_no_read");
+    let err_no_read = super::admit_v2(
+        &state_denied,
+        &pctx_denied.tenant_ctx,
+        "GET",
+        super::SNAPSHOT_V2_PATH,
+        &snap_path,
+        NOW_SECS,
+        Some(&snap_f1),
+    )
+    .expect_err("missing doc.primary.read must deny");
+    assert_eq!(err_no_read.status, 403);
+    assert_eq!(err_no_read.code, "aifina.auth.permission_denied");
+    assert!(stub_denied.captured.lock().expect("lock").is_empty());
+
+    // 5. Method/profile mismatch -> 403.
+    let err_post = super::admit_v2(
+        &state,
+        &pctx.tenant_ctx,
+        "POST",
+        super::SNAPSHOT_V2_PATH,
+        &snap_path,
+        NOW_SECS,
+        Some(&snap_f1),
+    )
+    .expect_err("POST must be denied");
+    assert_eq!(err_post.status, 403);
+    let err_wrong_op = super::admit_v2(
+        &state,
+        &pctx.tenant_ctx,
+        "GET",
+        super::HISTORY_V2_PATH,
+        &hist_path,
+        NOW_SECS,
+        Some(&snap_f1),
+    )
+    .expect_err("mismatched F1 op must be denied");
+    assert_eq!(err_wrong_op.status, 403);
+
+    // 6. Malformed dealUuid / invoiceId -> uniform 404 aifina.resource.not_found.
+    let bad_deal_path = "/api/v1/seams/sibling/deals/not-a-uuid/settlement-snapshot";
+    let err_bad_deal = super::admit_v2(
+        &state,
+        &pctx.tenant_ctx,
+        "GET",
+        super::SNAPSHOT_V2_PATH,
+        bad_deal_path,
+        NOW_SECS,
+        Some(&snap_f1),
+    )
+    .expect_err("invalid dealUuid must 404");
+    assert_eq!(
+        (err_bad_deal.status, err_bad_deal.code.as_str()),
+        (404, "aifina.resource.not_found")
+    );
+    let bad_inv_path =
+        format!("/api/v1/seams/sibling/deals/{DEAL}/invoices/not-a-doc/settlement-history");
+    let err_bad_inv = super::admit_v2(
+        &state,
+        &pctx.tenant_ctx,
+        "GET",
+        super::HISTORY_V2_PATH,
+        &bad_inv_path,
+        NOW_SECS,
+        Some(&hist_f1),
+    )
+    .expect_err("invalid invoiceId must 404");
+    assert_eq!(
+        (err_bad_inv.status, err_bad_inv.code.as_str()),
+        (404, "aifina.resource.not_found")
+    );
+
+    // 7. After 409 conflict on policyEpoch=7, fresh admission on policyEpoch=9 succeeds on retry.
+    let stub_retry = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Err(aifina_bridges::sibling::deal::snapshot_stale(
+            "epoch changed",
+        ))),
+    });
+    let resp_409 = router_with_state_and_subject(
+        stub_retry.clone(),
+        Some(("deals.settlement.snapshot_v2", snap_path.clone())),
+        7,
+        Some(test_subject(CUSTOM_EXT_SYSTEM)),
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&snap_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_409.status(), StatusCode::CONFLICT);
+    *stub_retry.next.lock().expect("lock") = Ok(QueryPage {
+        data: json!({
+            "kind": KIND_SNAPSHOT_V2,
+            "schemaVersion": SETTLEMENT_SCHEMA_VERSION_V2,
+            "policyEpoch": 9,
+            "complete": true,
+            "items": []
+        }),
+        next_cursor: None,
+    });
+    let resp_fresh = router_with_state_and_subject(
+        stub_retry.clone(),
+        Some(("deals.settlement.snapshot_v2", snap_path.clone())),
+        9,
+        Some(test_subject(CUSTOM_EXT_SYSTEM)),
+        true,
+    )
+    .oneshot(
+        Request::builder()
+            .uri(&snap_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_fresh.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &resp_fresh
+            .into_body()
+            .collect()
+            .await
+            .expect("b")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(body["data"]["policyEpoch"], 9);
+    assert_eq!(stub_retry.captured.lock().expect("lock").len(), 2);
 }

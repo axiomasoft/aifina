@@ -524,8 +524,12 @@ pub fn derive_settlement_state(
     }
 }
 
-/// Computes per-currency totals using checked `i64` arithmetic. Returns `None` if any row
-/// requires reconciliation or if addition overflows (preventing misleading totals).
+/// Computes per-currency totals for `POSTED` invoices using checked `i64` arithmetic.
+///
+/// Excludes `DRAFT` / `CANCELLED` rows without active open items or movements, and returns
+/// `None` if any row requires reconciliation, any `POSTED` row lacks an open item
+/// (`NO_OPEN_ITEM`), any non-`POSTED` row carries an active open item or movement, or addition
+/// overflows (preventing misleading totals).
 #[must_use]
 pub fn compute_totals_by_currency(rows: &[InvoiceRowV2]) -> Option<Vec<CurrencyTotalV2>> {
     let mut acc: BTreeMap<CurrencyCode, (i64, i64, i64, u64)> = BTreeMap::new();
@@ -535,6 +539,15 @@ pub fn compute_totals_by_currency(rows: &[InvoiceRowV2]) -> Option<Vec<CurrencyT
             || row.due.currency != row.currency
             || row.settlement_state == SettlementStateV2::ReconciliationRequired
         {
+            return None;
+        }
+        if row.document_status != DocumentStatusV2::Posted {
+            if row.open_item_present || row.history_available {
+                return None;
+            }
+            continue;
+        }
+        if row.settlement_state == SettlementStateV2::NoOpenItem || !row.open_item_present {
             return None;
         }
         let entry = acc.entry(row.currency).or_insert((0, 0, 0, 0));

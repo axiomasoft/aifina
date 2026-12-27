@@ -148,6 +148,7 @@ pub(super) fn admit_v2(
 pub(crate) async fn snapshot_v2(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
     Path(deal_uuid): Path<String>,
     query: Result<Query<SettlementV2Query>, axum::extract::rejection::QueryRejection>,
@@ -173,6 +174,11 @@ pub(crate) async fn snapshot_v2(
         "assignmentEpoch": f1.binding.assignment_epoch,
         "nowMs": now_ms,
     });
+    if let Some(Extension(subj)) = subject
+        && !subj.external_system.is_empty()
+    {
+        filters["externalSystem"] = json!(subj.external_system);
+    }
     if let Some(ref cur) = q.cursor {
         filters["cursor"] = json!(cur);
     }
@@ -228,6 +234,7 @@ pub(crate) async fn snapshot_v2(
 pub(crate) async fn history_v2(
     State(s): State<Arc<ApiState>>,
     Extension(c): Extension<PipelineRequestContext>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
     f1: Option<Extension<VerifiedF1Read>>,
     Path((deal_uuid, invoice_id)): Path<(String, String)>,
     query: Result<Query<SettlementV2Query>, axum::extract::rejection::QueryRejection>,
@@ -254,6 +261,11 @@ pub(crate) async fn history_v2(
         "assignmentEpoch": f1.binding.assignment_epoch,
         "nowMs": now_ms,
     });
+    if let Some(Extension(subj)) = subject
+        && !subj.external_system.is_empty()
+    {
+        filters["externalSystem"] = json!(subj.external_system);
+    }
     if let Some(ref cur) = q.cursor {
         filters["cursor"] = json!(cur);
     }
