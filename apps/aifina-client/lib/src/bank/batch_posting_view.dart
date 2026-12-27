@@ -24,13 +24,19 @@ class BatchPostingView extends StatelessWidget {
     required this.onCloseDetail,
     this.onOpenPostingGroup,
     this.onRequestAccess,
+    this.queueIntentController,
+    this.onLoadQueue,
+    this.onReconfirmUpdatedQueue,
     this.isWide = true,
   });
 
   final BatchPostingController controller;
   final FocusNode Function(String txId) rowFocusFor;
   final TextEditingController intentController;
+  final TextEditingController? queueIntentController;
   final ValueChanged<String> onReadHistory;
+  final ValueChanged<String>? onLoadQueue;
+  final VoidCallback? onReconfirmUpdatedQueue;
   final VoidCallback onPostBatch;
   final ValueChanged<BatchRowFilter> onFilterChanged;
   final ValueChanged<String> onSelectRow;
@@ -112,6 +118,10 @@ class BatchPostingView extends StatelessWidget {
           ],
           const SizedBox(height: 8),
           _buildLookupAndActions(c),
+          if (c.pendingQueueRecord != null) ...[
+            const SizedBox(height: 8),
+            _buildQueuePreview(c),
+          ],
           if (c.batchRecord != null) ...[
             const SizedBox(height: 8),
             _buildSummary(c.batchRecord!),
@@ -178,6 +188,26 @@ class BatchPostingView extends StatelessWidget {
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          if (queueIntentController != null && onLoadQueue != null) ...[
+            SizedBox(
+              width: 240,
+              child: AfTextField(
+                key: const ValueKey('batch_posting_queue_input'),
+                controller: queueIntentController!,
+                label: 'Ключ очереди проведения',
+              ),
+            ),
+            AfButton(
+              key: const ValueKey('batch_posting_load_queue_btn'),
+              onPressed: c.busy
+                  ? null
+                  : () {
+                      final key = queueIntentController!.text.trim();
+                      if (key.isNotEmpty) onLoadQueue!(key);
+                    },
+              child: const Text('Загрузить состав очереди'),
+            ),
+          ],
           SizedBox(
             width: 240,
             child: AfTextField(
@@ -203,8 +233,58 @@ class BatchPostingView extends StatelessWidget {
               onPressed: c.canExecuteBatchPost ? onPostBatch : null,
               child: const Text('Провести подтверждённый список'),
             ),
+          if (c.canPostForRole &&
+              c.postingEnabled &&
+              c.batchRecord != null &&
+              c.batchRecord!.refusedCount > 0 &&
+              onReconfirmUpdatedQueue != null)
+            AfButton(
+              key: const ValueKey('batch_posting_reconfirm_btn'),
+              onPressed: c.busy ? null : onReconfirmUpdatedQueue,
+              child: const Text('Обновить список для нового подтверждения'),
+            ),
         ],
       );
+
+  Widget _buildQueuePreview(BatchPostingController c) {
+    final queue = c.pendingQueueRecord!;
+    final digestPreview = c.pendingConfirmedDigest.length > 12
+        ? '${c.pendingConfirmedDigest.substring(0, 12)}…'
+        : c.pendingConfirmedDigest;
+    return AfCard(
+      key: const ValueKey('batch_posting_queue_preview'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Состав очереди: ${queue.intentKey} · черновиков ${c.pendingConfirmedItems.length} · открыто ${queue.openCount} · дайджест $digestPreview',
+                key: const ValueKey('batch_posting_queue_summary'),
+              ),
+              if (c.pendingPriorBatchIntentKey != null)
+                AfBadge(
+                  'Новое подтверждение (исходный пакет: ${c.pendingPriorBatchIntentKey})',
+                  key: const ValueKey('batch_posting_prior_intent_badge'),
+                  role: 'tax.urgent',
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final item in c.pendingConfirmedItems.take(5))
+            Text(
+              '${item.txId} → ${item.draftId} · v${item.expectedRevision} · счёт ${item.accountCode}',
+              key: ValueKey('batch_posting_queue_item_${item.txId}'),
+            ),
+          if (c.pendingConfirmedItems.length > 5)
+            Text('… и ещё ${c.pendingConfirmedItems.length - 5} строк в подтверждаемом списке.'),
+        ],
+      ),
+    );
+  }
 
   Widget _buildSummary(PostingBatchRecord rec) => AfCard(
         key: const ValueKey('batch_posting_summary'),

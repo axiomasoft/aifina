@@ -35,7 +35,9 @@ class BulkDecisionView extends StatelessWidget {
     required this.onRereadQueue,
     required this.onRestoreAccept,
     this.onReviewDriftedRow,
+    this.onCreateReview,
     this.onRequestAccess,
+    this.criterionController,
     this.acceptIntentController,
     this.queueIntentController,
     this.isWide = true,
@@ -54,7 +56,9 @@ class BulkDecisionView extends StatelessWidget {
   final ValueChanged<String> onRereadQueue;
   final ValueChanged<String> onRestoreAccept;
   final ValueChanged<DriftedCandidate>? onReviewDriftedRow;
+  final VoidCallback? onCreateReview;
   final VoidCallback? onRequestAccess;
+  final TextEditingController? criterionController;
   final TextEditingController? acceptIntentController;
   final TextEditingController? queueIntentController;
   final bool isWide;
@@ -295,6 +299,24 @@ class BulkDecisionView extends StatelessWidget {
         runSpacing: 6,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          if (criterionController != null)
+            SizedBox(
+              width: 220,
+              child: AfTextField(
+                key: const ValueKey('bulk_decision_criterion_input'),
+                controller: criterionController!,
+                label: 'Критерий отбора',
+              ),
+            ),
+          if (onCreateReview != null)
+            AfButton(
+              key: const ValueKey('bulk_decision_create_review_btn'),
+              primary: c.snapshot == null,
+              onPressed: c.busy || c.accessDenied || !c.canDecideForRole
+                  ? null
+                  : onCreateReview,
+              child: const Text('Сформировать предложения'),
+            ),
           AfButton(
             key: const ValueKey('bulk_decision_compare_btn'),
             onPressed: c.busy || c.snapshot == null ? null : onCompare,
@@ -302,7 +324,7 @@ class BulkDecisionView extends StatelessWidget {
           ),
           AfButton(
             key: const ValueKey('bulk_decision_confirm_btn'),
-            primary: true,
+            primary: c.snapshot != null,
             onPressed: c.canSubmitConfirmation ? onConfirm : null,
             child: Text('Подтвердить выбранные (${c.selectedTxIds.length})'),
           ),
@@ -318,9 +340,14 @@ class BulkDecisionView extends StatelessWidget {
   Widget _buildCandidatesList(BulkDecisionController c) {
     final cands = c.snapshot?.candidates ?? const <SnapshotCandidate>[];
     if (cands.isEmpty) {
-      return const AfCard(
-        key: ValueKey('bulk_decision_empty_candidates'),
-        child: Text('Нет сохранённого снимка предложений. Загрузите выписку или откройте историю.'),
+      return AfCard(
+        key: const ValueKey('bulk_decision_empty_candidates'),
+        child: Text(
+          onCreateReview != null
+              ? 'Нет сохранённого снимка предложений. Нажмите «Сформировать предложения» для загрузки из выписки или откройте историю.'
+              : 'Нет сохранённого снимка предложений. Загрузите выписку или откройте историю.',
+          softWrap: true,
+        ),
       );
     }
     return Column(

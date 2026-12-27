@@ -7,9 +7,81 @@
 /// Zero `double`/`num` for money: all amounts use decimal strings via `BigInt`.
 library;
 
-import 'bulk_decision_models.dart' show CurrencyBucketTotals, SnapshotExclusion, parseCurrencyBuckets;
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart' show sha256;
+
+import 'bulk_decision_models.dart'
+    show
+        CurrencyBucketTotals,
+        PostingQueueItemStatus,
+        PostingQueueRecord,
+        SnapshotExclusion,
+        parseCurrencyBuckets;
 
 typedef BatchJson = Map<String, Object?>;
+
+/// Contract version matching `POSTING_BATCH_VERSION` in Rust `posting_batch.rs`.
+const int kPostingBatchVersion = 1;
+
+/// Computes the canonical SHA-256 digest matching Rust `compute_queue_batch_digest`:
+/// `jcs_sha256_hex(&(1, org_id, queue_intent_key.trim(), sorted[(tx_id, draft_id, expected_revision, account_code.trim(), attempt_key.trim())]))`.
+String computeQueueBatchDigest({
+  required String orgId,
+  required String queueIntentKey,
+  required List<ConfirmedQueueItem> items,
+}) {
+  final canonical = items
+      .map(
+        (i) => <Object>[
+          i.txId,
+          i.draftId,
+          i.expectedRevision,
+          i.accountCode.trim(),
+          i.attemptKey.trim(),
+        ],
+      )
+      .toList(growable: false);
+  canonical.sort((a, b) {
+    for (var idx = 0; idx < 5; idx++) {
+      final av = a[idx];
+      final bv = b[idx];
+      final cmp = av is int && bv is int
+          ? av.compareTo(bv)
+          : av.toString().compareTo(bv.toString());
+      if (cmp != 0) return cmp;
+    }
+    return 0;
+  });
+  final payload = jsonEncode(<Object>[
+    kPostingBatchVersion,
+    orgId,
+    queueIntentKey.trim(),
+    canonical,
+  ]);
+  return sha256.convert(utf8.encode(payload)).toString();
+}
+
+/// Maps linked drafts from a [PostingQueueRecord] into confirmable [ConfirmedQueueItem]s.
+List<ConfirmedQueueItem> confirmedItemsFromQueue(PostingQueueRecord queue) => queue.items
+    .where(
+      (i) =>
+          i.status == PostingQueueItemStatus.linked &&
+          i.draftId != null &&
+          i.draftId!.trim().isNotEmpty,
+    )
+    .map((i) {
+      final rev = i.documentRevision ?? 1;
+      final accountCode = (i.draftAccountCode ?? '').trim();
+      return ConfirmedQueueItem(
+        txId: i.txId,
+        draftId: i.draftId!.trim(),
+        expectedRevision: rev,
+        accountCode: accountCode,
+        attemptKey: 'post_${i.txId}_v$rev',
+      );
+    })
+    .toList(growable: false);
 
 int _readInt(Object? raw, {int fallback = 0}) {
   if (raw is int) return raw;

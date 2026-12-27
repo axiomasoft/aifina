@@ -3,8 +3,11 @@
 /// live HTTP contract parity with `bank_statements.rs`.
 library;
 
+import 'package:aifina_client/src/bank/bank_history_models.dart';
+import 'package:aifina_client/src/bank/bank_statement_import_models.dart';
 import 'package:aifina_client/src/bank/bulk_decision_controller.dart';
 import 'package:aifina_client/src/bank/bulk_decision_view.dart';
+import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
@@ -99,6 +102,10 @@ SelectionReviewSnapshot _build50Snapshot({String orgId = _orgA, int policyEpoch 
 final class _FakeBulkSource implements BulkDecisionDataSource {
   SelectionReviewSnapshot snapshot = _build50Snapshot();
   ReviewComparisonReport? nextComparison;
+  Future<SelectionReviewSnapshot> Function({
+    required String criterion,
+    required List<BulkRowProposal> proposals,
+  })? onCreateReview;
   Future<SelectionAcceptRecord> Function(String intentKey, List<String>? selectedTxIds)? onAccept;
   Future<SelectionAcceptRecord> Function(String intentKey)? onReadAccept;
   Future<PostingQueueRecord> Function(String intentKey, List<String> acceptKeys, Map<String, String>? expectedDraftIds)?
@@ -120,6 +127,9 @@ final class _FakeBulkSource implements BulkDecisionDataSource {
     required int createdAtMs,
   }) async {
     calls.add('create:$intentKey');
+    if (onCreateReview != null) {
+      return onCreateReview!(criterion: criterion, proposals: proposals);
+    }
     return snapshot;
   }
 
@@ -706,11 +716,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('bulk_decision_handoff_queue_btn')), findsOneWidget);
 
-    // Focus toggle button and activate via Enter key.
+    // Focus toggle button and activate via real keyboard Enter / Space event.
     final toggleBtn = find.byKey(ValueKey('bulk_decision_toggle_${_txId(0)}'));
     await tester.ensureVisible(toggleBtn);
-    await tester.tap(toggleBtn);
     await tester.pumpAndSettle();
+    final toggleText = find.descendant(of: toggleBtn, matching: find.byType(Text)).first;
+    final btnFocus = Focus.of(tester.element(toggleText));
+    btnFocus.requestFocus();
+    await tester.pumpAndSettle();
+    expect(btnFocus.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    if (c.selectedTxIds.length == 47) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+    }
     expect(c.selectedTxIds.length, 46);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
@@ -719,4 +739,412 @@ void main() {
       n.dispose();
     }
   });
+
+  testWidgets(
+      'B56a shell flow: Выписки -> Предложения calls createReview without manual snapshot injection',
+      (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final transport = _BulkShellTransport();
+    final importSrc = _BulkShellImportSource();
+    final historySrc = _BulkShellHistorySource();
+    final bulkSrc = _FakeBulkSource();
+    int createCalls = 0;
+    int lastProposalCount = 0;
+    String lastCriterion = '';
+    int acceptCalls = 0;
+    int queueCalls = 0;
+
+    bulkSrc.onCreateReview = ({
+      required String criterion,
+      required List<BulkRowProposal> proposals,
+    }) async {
+      createCalls++;
+      lastProposalCount = proposals.length;
+      lastCriterion = criterion;
+      return _build50Snapshot();
+    };
+    final snap50 = _build50Snapshot();
+    bulkSrc.nextComparison = ReviewComparisonReport(
+      reviewId: snap50.reviewId,
+      snapshotDigest: snap50.snapshotDigest,
+      snapshotDigestMatches: false,
+      orderChangedOnly: false,
+      autoExpanded: false,
+      unchanged: snap50.candidates.where((e) => e.txId != _txId(5)).toList(growable: false),
+      drifted: <DriftedCandidate>[
+        DriftedCandidate(
+          txId: _txId(5),
+          reason: 'article_changed',
+          snapshotRowVersion: 1,
+          currentRowVersion: 2,
+          snapshotArticle: '60.01',
+          currentArticle: '60.02',
+          snapshotSuggestionKey: 'sug_5',
+          currentSuggestionKey: 'sug_5',
+          amountMinor: '10000',
+          currency: 'RUB',
+          isCredit: false,
+        ),
+      ],
+      originalExclusions: snap50.exclusions,
+      newUnreviewedTxIds: const <String>[],
+      unchangedByCurrency: const <String, CurrencyBucketTotals>{},
+      driftedByCurrency: const <String, CurrencyBucketTotals>{},
+      exclusionsByCurrency: const <String, CurrencyBucketTotals>{},
+    );
+    bulkSrc.onAccept = (intentKey, selectedTxIds) async {
+      acceptCalls++;
+      final chosen = selectedTxIds ?? const <String>[];
+      return SelectionAcceptRecord(
+        version: 1,
+        orgId: _orgA,
+        connectionId: _connId,
+        reviewId: snap50.reviewId,
+        intentKey: intentKey,
+        snapshotDigest: snap50.snapshotDigest,
+        actorId: 'usr_acc_1',
+        roleId: 'accountant',
+        policyEpoch: 7,
+        lastConfirmedVersion: 2,
+        decidedAtMs: 1700000001000,
+        items: chosen
+            .map(
+              (id) => SelectionItemDecision(
+                itemResultKey: 'res_$id',
+                txId: id,
+                outcome: SelectionRowOutcome.accepted,
+                snapshotRowVersion: 1,
+                snapshotArticle: '60.01',
+                suggestionKey: 'sug_$id',
+                amountMinor: '10000',
+                currency: 'RUB',
+                isCredit: false,
+              ),
+            )
+            .toList(growable: false),
+        acceptedCount: chosen.length,
+        staleCount: 1,
+        notStartedCount: 0,
+        acceptedByCurrency: <String, CurrencyBucketTotals>{
+          'RUB': CurrencyBucketTotals(
+            currency: 'RUB',
+            count: chosen.length,
+            outflowMinor: '${chosen.length * 10000}',
+            inflowMinor: '0',
+          ),
+        },
+        staleByCurrency: const <String, CurrencyBucketTotals>{},
+        notStartedByCurrency: const <String, CurrencyBucketTotals>{},
+        originalExclusions: snap50.exclusions,
+        exclusionsByCurrency: const <String, CurrencyBucketTotals>{},
+        replayed: false,
+      );
+    };
+    bulkSrc.onEnqueue = (intentKey, acceptIntentKeys, expectedDraftIds) async {
+      queueCalls++;
+      return PostingQueueRecord(
+        version: 1,
+        orgId: _orgA,
+        connectionId: _connId,
+        intentKey: intentKey,
+        acceptIntentKeys: acceptIntentKeys,
+        actorId: 'usr_acc_1',
+        roleId: 'accountant',
+        policyEpoch: 7,
+        lastConfirmedVersion: 3,
+        queuedAtMs: 1700000002000,
+        items: const <PostingQueueItem>[],
+        linkedCount: 46,
+        openCount: 0,
+        linkedByCurrency: const <String, CurrencyBucketTotals>{},
+        openByCurrency: const <String, CurrencyBucketTotals>{},
+        openExclusions: snap50.exclusions,
+        exclusionsByCurrency: const <String, CurrencyBucketTotals>{},
+        journalGroupsCreated: 0,
+        replayed: false,
+      );
+    };
+
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: transport,
+          orgId: _orgA,
+          initialSection: 'statements',
+          bankStatementsSource: importSrc,
+          bankHistorySource: historySrc,
+          bulkDecisionSource: bulkSrc,
+          account: const Text('Account'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Navigate to Выписки -> Предложения (triggers real createReview call via BulkDecisionDataSource).
+    await tester.tap(find.byKey(const ValueKey('bank_mode_proposals_btn')));
+    await tester.pumpAndSettle();
+
+    expect(createCalls, 1);
+    expect(lastProposalCount, 50);
+    expect(lastCriterion, 'Однозначная статья');
+    expect(find.byKey(const ValueKey('bulk_decision_empty_candidates')), findsNothing);
+    expect(
+      find.textContaining('Выбрано: 47'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('470000'),
+      findsWidgets,
+    );
+    expect(
+      find.textContaining('Вне отбора (исключения): 3'),
+      findsOneWidget,
+    );
+
+    // Toggle one candidate off and back on, verifying recalculation.
+    final toggle0 = find.byKey(ValueKey('bulk_decision_toggle_${_txId(0)}'));
+    await tester.ensureVisible(toggle0);
+    await tester.tap(toggle0);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Выбрано: 46'), findsOneWidget);
+    await tester.tap(toggle0);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Выбрано: 47'), findsOneWidget);
+
+    // Compare detects drift -> blocks old confirmation -> explicit re-select -> confirm 46 -> handoff queue.
+    final compareBtn = find.byKey(const ValueKey('bulk_decision_compare_btn'));
+    await tester.ensureVisible(compareBtn);
+    await tester.tap(compareBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('bulk_decision_drift_banner')), findsOneWidget);
+
+    final reselectBtn = find.byKey(const ValueKey('bulk_decision_reselect_unchanged_btn'));
+    await tester.ensureVisible(reselectBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(reselectBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Выбрано: 46'), findsOneWidget);
+
+    final confirmBtn = find.byKey(const ValueKey('bulk_decision_confirm_btn'));
+    await tester.ensureVisible(confirmBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(confirmBtn);
+    await tester.pumpAndSettle();
+    expect(acceptCalls, 1);
+    expect(find.byKey(const ValueKey('bulk_decision_accept_summary')), findsOneWidget);
+
+    final handoffBtn = find.byKey(const ValueKey('bulk_decision_handoff_queue_btn'));
+    await tester.ensureVisible(handoffBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(handoffBtn);
+    await tester.pumpAndSettle();
+    expect(queueCalls, 1);
+    expect(find.byKey(const ValueKey('bulk_decision_queue_summary')), findsOneWidget);
+  });
+}
+
+final class _BulkShellTransport implements PersonaTransport {
+  String activeRole = 'primary_accountant';
+
+  @override
+  Future<void> activate(String role) async {
+    activeRole = role;
+  }
+
+  @override
+  Future<PersonaJson> postDraft(PersonaJson draft) async => const <String, Object?>{};
+
+  @override
+  Future<PersonaJson> load(String screen, [String term = '']) async {
+    if (screen == 'studio.shell') {
+      return <String, Object?>{
+        'orgId': _orgA,
+        'orgTitle': 'Org Synthetic',
+        'period': '2026-12-21',
+        'active': <String, Object?>{
+          'role': activeRole,
+          'screenKey': 'studio.bank_statements',
+          'title': 'Согласующий',
+          'navSections': const <String>['statements'],
+        },
+        'destinations': <PersonaJson>[
+          <String, Object?>{
+            'role': 'primary_accountant',
+            'screenKey': 'studio.bank_statements',
+            'title': 'Согласующий',
+            'navSections': const <String>['statements'],
+          },
+        ],
+      };
+    }
+    return <String, Object?>{
+      'orgId': _orgA,
+      'orgTitle': 'Org Synthetic',
+      'role': activeRole,
+      'permissionsVersion': 'p7',
+      'screen': <String, Object?>{
+        'document': <String, Object?>{
+          'formKey': 'bank_statements',
+          'version': 1,
+          'schemaSha256': '0' * 64,
+          'schemaJson': const <String, Object?>{
+            'schemaVersion': 'aifina.ui/v2',
+            'schemaId': 'bank.statements',
+            'title': 'Выписки',
+            'root': <String, Object?>{
+              'component': 'AfPage',
+              'id': 'page_root',
+              'children': <Object?>[],
+            },
+          },
+        },
+      },
+    };
+  }
+}
+
+final class _BulkShellImportSource implements BankStatementImportDataSource {
+  @override
+  Future<List<BankAccountOption>> listAccounts({required String orgId}) async =>
+      const <BankAccountOption>[
+        BankAccountOption(
+          accountId: _accId,
+          account20: '40702810000000000001',
+          connectionId: _connId,
+          label: 'Счёт RUB',
+          currency: 'RUB',
+        ),
+      ];
+
+  @override
+  Future<BankStatementPreview> stageFile({
+    required String orgId,
+    required BankAccountOption account,
+    required BankPickedFile file,
+    required String periodStart,
+    required String periodEnd,
+    required String intentKey,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BankSyncJobStatus> requestSync({
+    required String orgId,
+    required BankAccountOption account,
+    required String periodStart,
+    required String periodEnd,
+    required String intentKey,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BankSyncJobStatus> lookupByIntent({required String orgId, required String intentKey}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BankAcceptanceReceipt> acceptSelection({
+    required String orgId,
+    required BankStatementPreview preview,
+    required List<int> selectedIndices,
+    required String intentKey,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BankAcceptanceReceipt?> readReceipt({required String orgId, required String intentKey}) async =>
+      null;
+
+  @override
+  Future<List<BankUnprocessedItem>> readUnprocessed({
+    required String orgId,
+    required String intentKey,
+  }) async =>
+      const <BankUnprocessedItem>[];
+}
+
+final class _BulkShellHistorySource implements BankHistoryDataSource {
+  @override
+  Future<BankHistoryPage> loadMovements({
+    required String orgId,
+    required String accountId,
+    required String periodStart,
+    required String periodEnd,
+    String attemptKeySearch = '',
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final items = List<BankHistoryMovement>.generate(50, (i) {
+      final hasArticle = i < 47;
+      return BankHistoryMovement(
+        id: _txId(i),
+        accountId: _accId,
+        bookingDate: '2026-12-21',
+        isCredit: false,
+        amount: const BankMoney(minor: '10000', currency: 'RUB'),
+        purpose: 'Оплата $i',
+        counterpartyInn: '7701000001',
+        disposition: hasArticle ? BankEntryDisposition.newEntry : BankEntryDisposition.pendingReview,
+        version: 1,
+        sources: const <MovementSourceRef>[],
+        articleRevisions: hasArticle
+            ? const <BankArticleRevision>[
+                BankArticleRevision(
+                  version: 1,
+                  articleCode: '60.01',
+                  articleLabel: 'Поставщики',
+                  authorId: 'usr_acc_1',
+                  roleId: 'accountant',
+                  recordedAt: '2026-12-21',
+                  reason: 'Auto proposal',
+                ),
+              ]
+            : const <BankArticleRevision>[],
+      );
+    });
+    return BankHistoryPage(
+      orgId: orgId,
+      accountId: _accId,
+      periodStart: '2026-12-21',
+      periodEnd: '2026-12-21',
+      snapshotVersion: 1,
+      lastConfirmedVersion: 1,
+      totalMatching: 50,
+      hasMore: false,
+      items: items,
+    );
+  }
+
+  @override
+  Future<BankHistoryMovement> saveArticleRevision({
+    required String orgId,
+    required String txId,
+    required int expectedVersion,
+    required String articleCode,
+    required String articleLabel,
+    required String reason,
+    required String intentKey,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BankHistoryMovement> decideDispute({
+    required String orgId,
+    required String disputeId,
+    required String txId,
+    required int expectedRevision,
+    required String decisionKind,
+    String? targetTxId,
+    String? bankEvidenceRef,
+    required String reason,
+    required String intentKey,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<BankHistoryMovement> rereadMovement({required String orgId, required String txId}) =>
+      throw UnimplementedError();
 }

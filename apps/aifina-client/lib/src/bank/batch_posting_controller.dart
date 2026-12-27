@@ -18,6 +18,8 @@ import 'package:flutter/foundation.dart';
 import '../transport/aifina_transport.dart';
 import 'batch_posting_http_source.dart';
 import 'batch_posting_models.dart';
+import 'bulk_decision_http_source.dart' show BulkDecisionDataSource;
+import 'bulk_decision_models.dart' show PostingQueueRecord;
 
 export 'batch_posting_http_source.dart';
 export 'batch_posting_models.dart';
@@ -36,8 +38,12 @@ final class BatchPostingController {
   bool pendingUnknownOutcome = false;
   bool consentMismatchRejected = false;
   bool historyReadOnlyLoaded = false;
+  bool explicitReconfirmationReady = false;
 
   String pendingBatchIntentKey = '';
+  String pendingQueueIntentKey = '';
+  String pendingConfirmedDigest = '';
+  String? pendingPriorBatchIntentKey;
   String lastBatchIntentKey = '';
   int lastConfirmedVersion = 0;
   String confirmedDigestForCurrentList = '';
@@ -47,6 +53,8 @@ final class BatchPostingController {
   String focusedTxId = '';
   BatchRowFilter activeFilter = BatchRowFilter.all;
 
+  PostingQueueRecord? pendingQueueRecord;
+  List<ConfirmedQueueItem> pendingConfirmedItems = const <ConfirmedQueueItem>[];
   PostingBatchRecord? batchRecord;
 
   bool _isAuthFailure(Object e) =>
@@ -98,6 +106,11 @@ final class BatchPostingController {
   void _scrubState({required bool clearKeys}) {
     _scopeEpoch++;
     busy = false;
+    pendingQueueRecord = null;
+    pendingConfirmedItems = const <ConfirmedQueueItem>[];
+    pendingConfirmedDigest = '';
+    pendingPriorBatchIntentKey = null;
+    explicitReconfirmationReady = false;
     batchRecord = null;
     focusedTxId = '';
     confirmedDigestForCurrentList = '';
@@ -106,6 +119,7 @@ final class BatchPostingController {
     consentMismatchRejected = false;
     if (clearKeys) {
       pendingBatchIntentKey = '';
+      pendingQueueIntentKey = '';
       lastBatchIntentKey = '';
       pendingUnknownOutcome = false;
       lastConfirmedVersion = 0;
@@ -142,8 +156,104 @@ final class BatchPostingController {
     return null;
   }
 
+  bool get hasConfirmableList =>
+      (pendingConfirmedItems.isNotEmpty &&
+          pendingConfirmedDigest.isNotEmpty &&
+          pendingQueueIntentKey.isNotEmpty) ||
+      (batchRecord != null &&
+          batchRecord!.rows.isNotEmpty &&
+          batchRecord!.queueIntentKey.isNotEmpty &&
+          batchRecord!.confirmedDigest.isNotEmpty &&
+          (batchRecord!.openCount > 0 || batchRecord!.stoppedReason != null));
+
   bool get canExecuteBatchPost =>
-      !busy && !accessDenied && canPostForRole && postingEnabled;
+      !busy && !accessDenied && canPostForRole && postingEnabled && hasConfirmableList;
+
+  /// Read-only load of a posting queue composition for initial confirmed posting
+  /// or explicit corrective reconfirmation after a refusal (e.g. `period_closed` in Z146).
+  Future<void> loadQueueForConfirmation(
+    BulkDecisionDataSource queueSource, {
+    required String queueIntentKey,
+    String? priorBatchIntentKey,
+    bool allowReconfirm = false,
+    VoidCallback? onChanged,
+  }) async {
+    final trimmedKey = queueIntentKey.trim();
+    if (trimmedKey.isEmpty) {
+      errorCode = 'aifina.idempotency.key_missing';
+      errorMessage = 'Укажите ключ очереди проведения.';
+      onChanged?.call();
+      return;
+    }
+    final epoch = _scopeEpoch;
+    busy = true;
+    errorCode = '';
+    errorMessage = '';
+    consentMismatchRejected = false;
+    onChanged?.call();
+    try {
+      final queue = await queueSource.readPostingQueueStatus(
+        orgId: orgId,
+        intentKey: trimmedKey,
+      );
+      if (epoch != _scopeEpoch) return;
+      final items = confirmedItemsFromQueue(queue);
+      final digest = computeQueueBatchDigest(
+        orgId: orgId,
+        queueIntentKey: queue.intentKey,
+        items: items,
+      );
+      if (!allowReconfirm &&
+          confirmedDigestForCurrentList.isNotEmpty &&
+          confirmedDigestForCurrentList != digest) {
+        consentMismatchRejected = true;
+        errorCode = 'aifina.bank.digest_mismatch';
+        errorMessage =
+            'Нельзя перенести прежнее согласие на другой список документов. Используйте явное новое подтверждение.';
+        return;
+      }
+      accessDenied = false;
+      pendingQueueRecord = queue;
+      pendingQueueIntentKey = queue.intentKey;
+      pendingConfirmedItems = items;
+      pendingConfirmedDigest = digest;
+      if (allowReconfirm) {
+        final explicitPrior = priorBatchIntentKey?.trim() ?? '';
+        final fallbackPrior =
+            (batchRecord != null && batchRecord!.refusedCount > 0) ? batchRecord!.intentKey : '';
+        final resolvedPrior = explicitPrior.isNotEmpty ? explicitPrior : fallbackPrior;
+        pendingPriorBatchIntentKey = resolvedPrior.isNotEmpty ? resolvedPrior : null;
+        confirmedDigestForCurrentList = digest;
+        explicitReconfirmationReady = true;
+        pendingBatchIntentKey = '';
+        pendingUnknownOutcome = false;
+      } else {
+        pendingPriorBatchIntentKey =
+            (priorBatchIntentKey?.trim().isNotEmpty ?? false) ? priorBatchIntentKey!.trim() : null;
+        explicitReconfirmationReady = false;
+        confirmedDigestForCurrentList = digest;
+      }
+      if (queue.lastConfirmedVersion > lastConfirmedVersion) {
+        lastConfirmedVersion = queue.lastConfirmedVersion;
+      }
+    } on ProblemDetails catch (e) {
+      if (epoch != _scopeEpoch) return;
+      if (_isAuthFailure(e)) {
+        _handleAuthRevoked(e);
+      } else {
+        errorCode = e.code;
+        errorMessage = e.detail;
+      }
+    } catch (e) {
+      if (epoch != _scopeEpoch) return;
+      errorMessage = e.toString();
+    } finally {
+      if (epoch == _scopeEpoch) {
+        busy = false;
+        onChanged?.call();
+      }
+    }
+  }
 
   void setFilter(BatchRowFilter filter, {VoidCallback? onChanged}) {
     activeFilter = filter;
@@ -241,10 +351,18 @@ final class BatchPostingController {
       return;
     }
     final epoch = _scopeEpoch;
+    final resumeExisting = intentKey == null &&
+        priorBatchIntentKey == null &&
+        pendingBatchIntentKey.isEmpty &&
+        batchRecord != null &&
+        batchRecord!.confirmedDigest == confirmedDigest &&
+        (batchRecord!.openCount > 0 || batchRecord!.stoppedReason != null);
     final key = intentKey ??
-        (pendingUnknownOutcome && pendingBatchIntentKey.isNotEmpty
-            ? pendingBatchIntentKey
-            : _nextKey());
+        (resumeExisting
+            ? batchRecord!.intentKey
+            : (pendingUnknownOutcome && pendingBatchIntentKey.isNotEmpty
+                ? pendingBatchIntentKey
+                : _nextKey()));
     pendingBatchIntentKey = key;
     busy = true;
     consentMismatchRejected = false;
@@ -272,6 +390,11 @@ final class BatchPostingController {
       }
       if (!pendingUnknownOutcome) {
         pendingBatchIntentKey = '';
+        pendingQueueRecord = null;
+        pendingConfirmedItems = const <ConfirmedQueueItem>[];
+        pendingConfirmedDigest = '';
+        pendingPriorBatchIntentKey = null;
+        explicitReconfirmationReady = false;
       }
     } on ProblemDetails catch (e) {
       if (epoch != _scopeEpoch) return;

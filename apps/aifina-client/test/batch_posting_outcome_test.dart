@@ -4,6 +4,8 @@ library;
 
 import 'package:aifina_client/src/bank/batch_posting_controller.dart';
 import 'package:aifina_client/src/bank/batch_posting_view.dart';
+import 'package:aifina_client/src/bank/bulk_decision_controller.dart';
+import 'package:aifina_client/src/shell/af_dual_persona_shell.dart';
 import 'package:aifina_client/src/transport/aifina_transport.dart';
 import 'package:aifina_ui/aifina_ui.dart';
 import 'package:flutter/services.dart';
@@ -452,4 +454,323 @@ void main() {
       n.dispose();
     }
   });
+
+  testWidgets(
+      'B57a shell flow: Ожидают подтверждения loads queue, posts, recovers 12->46+1, rejects mismatch, and re-confirms with priorBatchIntentKey (Z146)',
+      (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final transport = _BatchShellTransport();
+    final queueSrc = _BatchShellQueueSource();
+    final batchSrc = _FakeBatchSource();
+
+    PostingQueueRecord buildQueue({required int lastDocRev}) => PostingQueueRecord(
+          version: 1,
+          orgId: _orgA,
+          connectionId: _connId,
+          intentKey: 'q_z145',
+          acceptIntentKeys: const <String>['acc_1'],
+          actorId: 'usr_acc_1',
+          roleId: 'accountant',
+          policyEpoch: 7,
+          lastConfirmedVersion: lastDocRev,
+          queuedAtMs: 1700000000000,
+          items: List<PostingQueueItem>.generate(
+            47,
+            (i) => PostingQueueItem(
+              itemLinkKey: 'lnk_$i',
+              txId: _txId(i),
+              sourceAcceptIntentKey: 'acc_1',
+              sourceReviewId: 'rev_1',
+              status: PostingQueueItemStatus.linked,
+              draftId: 'doc_01J0000000000000000000${i.toString().padLeft(2, '0')}',
+              documentRevision: i == 46 ? lastDocRev : 1,
+              documentStatus: 'DRAFT',
+              acceptedArticle: '60.01',
+              draftAccountCode: '60.01',
+              amountMinor: '10000',
+              currency: 'RUB',
+              isCredit: false,
+            ),
+          ),
+          linkedCount: 47,
+          openCount: 0,
+          linkedByCurrency: const <String, CurrencyBucketTotals>{},
+          openByCurrency: const <String, CurrencyBucketTotals>{},
+          openExclusions: const <SnapshotExclusion>[],
+          exclusionsByCurrency: const <String, CurrencyBucketTotals>{},
+          journalGroupsCreated: 0,
+          replayed: false,
+        );
+
+    final initialQueue = buildQueue(lastDocRev: 1);
+    final updatedQueue = buildQueue(lastDocRev: 2);
+    final initialDigest = computeQueueBatchDigest(
+      orgId: _orgA,
+      queueIntentKey: 'q_z145',
+      items: confirmedItemsFromQueue(initialQueue),
+    );
+    final updatedDigest = computeQueueBatchDigest(
+      orgId: _orgA,
+      queueIntentKey: 'q_z145',
+      items: confirmedItemsFromQueue(updatedQueue),
+    );
+    expect(updatedDigest, isNot(initialDigest));
+
+    int queueRev = 1;
+    queueSrc.onReadQueue = (key) async => queueRev == 1 ? initialQueue : updatedQueue;
+
+    int postAttempt = 0;
+    String? firstBatchIntentKey;
+    String? correctiveIntentKey;
+    String? correctivePriorKey;
+    batchSrc.onPost = (intentKey, confirmedDigest, priorBatchIntentKey) async {
+      postAttempt++;
+      if (postAttempt == 1) {
+        firstBatchIntentKey = intentKey;
+        expect(confirmedDigest, initialDigest);
+        expect(priorBatchIntentKey, isNull);
+        throw const ProblemDetails(
+          type: 'urn:aifina:problem:network',
+          code: 'aifina.network.timeout',
+          status: 502,
+          title: 'Bad Gateway',
+          detail: 'Disconnected after 12 rows',
+          retryable: true,
+        );
+      }
+      if (postAttempt == 2) {
+        expect(intentKey, firstBatchIntentKey);
+        expect(confirmedDigest, initialDigest);
+        return _build47Batch(
+          intentKey: intentKey,
+          postedCount: 46,
+          closeLastPeriod: true,
+          confirmedDigest: confirmedDigest,
+        );
+      }
+      correctiveIntentKey = intentKey;
+      correctivePriorKey = priorBatchIntentKey;
+      expect(priorBatchIntentKey, firstBatchIntentKey);
+      expect(intentKey, isNot(firstBatchIntentKey));
+      expect(confirmedDigest, updatedDigest);
+      return _build47Batch(
+        intentKey: intentKey,
+        postedCount: 47,
+        confirmedDigest: confirmedDigest,
+        priorBatchIntentKey: priorBatchIntentKey,
+      );
+    };
+    batchSrc.onRead = (intentKey) async => _build47Batch(
+          intentKey: intentKey,
+          postedCount: 12,
+          confirmedDigest: initialDigest,
+          stoppedReason: 'network_interrupted',
+        );
+
+    await tester.pumpWidget(
+      AfAppRoot(
+        home: AfDualPersonaShell(
+          api: transport,
+          orgId: _orgA,
+          initialSection: 'statements',
+          bulkDecisionSource: queueSrc,
+          batchPostingSource: batchSrc,
+          account: const Text('Account'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Ожидают подтверждения.
+    await tester.tap(find.byKey(const ValueKey('bank_mode_posting_btn')));
+    await tester.pumpAndSettle();
+
+    // Execute button must be disabled before queue composition is loaded (no silent no-op).
+    final execBefore = tester.widget<AfButton>(
+      find.byKey(const ValueKey('batch_posting_execute_btn')),
+    );
+    expect(execBefore.onPressed, isNull);
+
+    // Load queue q_z145 -> preview appears -> execute button enabled.
+    await tester.enterText(
+      find.byKey(const ValueKey('batch_posting_queue_input')),
+      'q_z145',
+    );
+    await tester.tap(find.byKey(const ValueKey('batch_posting_load_queue_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('batch_posting_queue_preview')), findsOneWidget);
+    expect(find.textContaining('черновиков 47'), findsOneWidget);
+
+    // First post attempt drops connection (502) -> pending key shown.
+    await tester.tap(find.byKey(const ValueKey('batch_posting_execute_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('batch_posting_pending_banner')), findsOneWidget);
+    expect(firstBatchIntentKey, isNotNull);
+
+    // Recover journal -> sees 12 posted and 35 open.
+    await tester.tap(find.byKey(const ValueKey('batch_posting_recover_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Принято (групп): 12'), findsOneWidget);
+    expect(find.textContaining('Открыто: 35'), findsOneWidget);
+
+    // Resume same batch -> 46 posted + 1 period_closed refusal.
+    await tester.tap(find.byKey(const ValueKey('batch_posting_execute_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Принято (групп): 46'), findsOneWidget);
+    expect(find.textContaining('Отказы: 1'), findsOneWidget);
+    expect(find.byKey(const ValueKey('batch_posting_reconfirm_btn')), findsOneWidget);
+
+    // Server updates row 46 to rev 2; without allowReconfirm old consent CANNOT transfer.
+    queueRev = 2;
+    await tester.tap(find.byKey(const ValueKey('batch_posting_load_queue_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('batch_posting_error_code')), findsOneWidget);
+    expect(find.textContaining('aifina.bank.digest_mismatch'), findsOneWidget);
+
+    // Explicit reconfirmation loads updated queue linked to priorBatchIntentKey.
+    final reconfirmBtn = find.byKey(const ValueKey('batch_posting_reconfirm_btn'));
+    await tester.ensureVisible(reconfirmBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(reconfirmBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('batch_posting_prior_intent_badge')), findsOneWidget);
+    expect(find.textContaining(firstBatchIntentKey!), findsWidgets);
+
+    // Post corrective batch -> reaches 47 groups and 0 payment orders.
+    final execFinal = find.byKey(const ValueKey('batch_posting_execute_btn'));
+    await tester.ensureVisible(execFinal);
+    await tester.pumpAndSettle();
+    await tester.tap(execFinal);
+    await tester.pumpAndSettle();
+    expect(correctivePriorKey, firstBatchIntentKey);
+    expect(correctiveIntentKey, isNot(firstBatchIntentKey));
+    expect(find.textContaining('Принято (групп): 47'), findsOneWidget);
+    expect(find.textContaining('Денежных команд: 0'), findsOneWidget);
+  });
+}
+
+final class _BatchShellTransport implements PersonaTransport {
+  String activeRole = 'chief_accountant';
+
+  @override
+  Future<void> activate(String role) async {
+    activeRole = role;
+  }
+
+  @override
+  Future<PersonaJson> postDraft(PersonaJson draft) async => const <String, Object?>{};
+
+  @override
+  Future<PersonaJson> load(String screen, [String term = '']) async {
+    if (screen == 'studio.shell') {
+      return <String, Object?>{
+        'orgId': _orgA,
+        'orgTitle': 'Org Synthetic',
+        'period': '2026-12-21',
+        'active': <String, Object?>{
+          'role': activeRole,
+          'screenKey': 'studio.bank_statements',
+          'title': 'Главбух',
+          'navSections': const <String>['statements'],
+        },
+        'destinations': <PersonaJson>[
+          <String, Object?>{
+            'role': 'chief_accountant',
+            'screenKey': 'studio.bank_statements',
+            'title': 'Главбух',
+            'navSections': const <String>['statements'],
+          },
+        ],
+      };
+    }
+    return <String, Object?>{
+      'orgId': _orgA,
+      'orgTitle': 'Org Synthetic',
+      'role': activeRole,
+      'permissionsVersion': 'p7',
+      'screen': <String, Object?>{
+        'document': <String, Object?>{
+          'formKey': 'bank_statements',
+          'version': 1,
+          'schemaSha256': '0' * 64,
+          'schemaJson': const <String, Object?>{
+            'schemaVersion': 'aifina.ui/v2',
+            'schemaId': 'bank.statements',
+            'title': 'Выписки',
+            'root': <String, Object?>{
+              'component': 'AfPage',
+              'id': 'page_root',
+              'children': <Object?>[],
+            },
+          },
+        },
+      },
+    };
+  }
+}
+
+final class _BatchShellQueueSource implements BulkDecisionDataSource {
+  Future<PostingQueueRecord> Function(String intentKey)? onReadQueue;
+
+  @override
+  Future<SelectionReviewSnapshot> createReview({
+    required String orgId,
+    required String connectionId,
+    required String accountId,
+    required String periodStart,
+    required String periodEnd,
+    required String criterion,
+    required String intentKey,
+    required List<BulkRowProposal> proposals,
+    required int createdAtMs,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<ReviewComparisonReport> compareReview({
+    required String orgId,
+    required String reviewId,
+    required List<BulkRowProposal> currentProposals,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<SelectionAcceptRecord> acceptSelection({
+    required String orgId,
+    required String reviewId,
+    required String expectedSnapshotDigest,
+    required String intentKey,
+    List<String>? selectedTxIds,
+    required List<BulkRowProposal> currentProposals,
+    bool? batchEnabled,
+    required int decidedAtMs,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<SelectionAcceptRecord> readAcceptStatus({required String orgId, required String intentKey}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<PostingQueueRecord> enqueuePostingQueue({
+    required String orgId,
+    required String intentKey,
+    required List<String> acceptIntentKeys,
+    List<String>? selectedTxIds,
+    Map<String, String>? expectedDraftIds,
+    bool? queueEnabled,
+    required int queuedAtMs,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<PostingQueueRecord> readPostingQueueStatus({
+    required String orgId,
+    required String intentKey,
+  }) =>
+      onReadQueue!(intentKey);
 }

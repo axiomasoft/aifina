@@ -16,11 +16,63 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../transport/aifina_transport.dart';
+import 'bank_history_models.dart' show BankDisputeStatus, BankHistoryMovement;
 import 'bulk_decision_http_source.dart';
 import 'bulk_decision_models.dart';
 
 export 'bulk_decision_http_source.dart';
 export 'bulk_decision_models.dart';
+
+/// Maps loaded statement movements into server-checked proposal inputs.
+///
+/// Zero classification logic: the Rust backend (`selection_review.rs`)
+/// authoritatively computes eligibility, canonical ordering, totals, and digest.
+List<BulkRowProposal> buildBulkProposalsFromMovements(
+  List<BankHistoryMovement> movements,
+) =>
+    movements
+        .map((m) {
+          final hasOpenDispute =
+              m.disputeId != null && m.disputeStatus == BankDisputeStatus.open;
+          final article = m.latestArticle;
+          final code = article?.articleCode.trim() ?? '';
+          if (hasOpenDispute) {
+            return BulkRowProposal(
+              txId: m.id,
+              rowVersion: m.version,
+              exclusionReason: 'dispute_open',
+              currencyCode: m.amount.currency,
+            );
+          }
+          if (article != null && code.isNotEmpty) {
+            if (!article.confirmedByCore) {
+              return BulkRowProposal(
+                txId: m.id,
+                rowVersion: m.version,
+                proposedArticle: code,
+                suggestionKey: 'art_${m.id}_v${article.version}',
+                ambiguous: true,
+                exclusionReason: 'unconfirmed_proposal',
+                currencyCode: m.amount.currency,
+              );
+            }
+            return BulkRowProposal(
+              txId: m.id,
+              rowVersion: m.version,
+              proposedArticle: code,
+              suggestionKey: 'art_${m.id}_v${article.version}',
+              currencyCode: m.amount.currency,
+            );
+          }
+          return BulkRowProposal(
+            txId: m.id,
+            rowVersion: m.version,
+            ambiguous: true,
+            exclusionReason: 'requires_review',
+            currencyCode: m.amount.currency,
+          );
+        })
+        .toList(growable: false);
 
 enum BulkDecisionSubView {
   proposals,
