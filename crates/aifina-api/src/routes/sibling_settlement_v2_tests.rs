@@ -1352,3 +1352,248 @@ async fn batch_snapshot_v2_enforces_bounds_authz_and_dispatches_semantic_query()
     .expect("resp");
     assert_eq!(resp_409.status(), StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn subscription_v1_routes_enforce_active_scope_legacy_exclusion_and_fallback() {
+    use aifina_bridges::sibling::settlement_v2::{
+        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW, SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW,
+    };
+    let snap_path = super::SUBSCRIPTION_SNAPSHOT_V1_PATH;
+    let chg_path = super::SUBSCRIPTION_CHANGES_V1_PATH;
+    assert_eq!(
+        delegated_read_operation("POST", snap_path),
+        Some("deals.settlement.subscription_snapshot_v1")
+    );
+    assert_eq!(
+        delegated_read_operation("POST", chg_path),
+        Some("deals.settlement.subscription_changes_v1")
+    );
+    let spec = crate::openapi::build_canonical_openapi_document();
+    assert!(spec["paths"][snap_path]["post"]["operationId"].is_string());
+    assert!(spec["paths"][chg_path]["post"]["operationId"].is_string());
+    // Direct read fallback remains registered.
+    assert!(spec["paths"][super::SNAPSHOT_V2_PATH]["get"]["operationId"].is_string());
+
+    let sub_router = |stub: Arc<StubSettlementQuery>,
+                      role: &'static str,
+                      epoch: u64,
+                      body: Value,
+                      op: Option<&'static str>,
+                      path: &'static str| {
+        let state = state_with_role(stub, epoch, role, Some(NOW_SECS + 60));
+        let mut pctx = test_pctx_with_role(epoch, role);
+        pctx.parsed_body = body;
+        let f1_opt = op.map(|o| VerifiedF1Read {
+            active_role_id: role.to_owned(),
+            ..f1_ext(o, path)
+        });
+        axum::Router::new()
+            .route(
+                snap_path,
+                axum::routing::post(super::subscription_snapshot_v1),
+            )
+            .route(
+                chg_path,
+                axum::routing::post(super::subscription_changes_v1),
+            )
+            .layer(axum::middleware::from_fn(
+                move |mut req: Request<Body>, next: axum::middleware::Next| {
+                    let pctx = pctx.clone();
+                    let f1_opt = f1_opt.clone();
+                    async move {
+                        req.extensions_mut().insert(pctx);
+                        req.extensions_mut().insert(test_subject("EXT_DEALS"));
+                        if let Some(f1) = f1_opt {
+                            req.extensions_mut().insert(f1);
+                        }
+                        next.run(req).await
+                    }
+                },
+            ))
+            .with_state(state)
+    };
+
+    // 1. Legacy account_62_receivables rejected with 422 before SemanticQuery.
+    let stub_zero = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({}),
+            next_cursor: None,
+        })),
+    });
+    let resp_leg = sub_router(
+        stub_zero.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({
+            "cursor": "cur_1",
+            "streamCode": "account_62_receivables",
+            "readerVersion": "1.0"
+        }),
+        Some("deals.settlement.subscription_changes_v1"),
+        chg_path,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(chg_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_leg.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(stub_zero.captured.lock().expect("lock").is_empty());
+
+    // 2. Incompatible N-1 reader rejected with 426 before SemanticQuery.
+    let resp_old = sub_router(
+        stub_zero.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({
+            "cursor": "cur_1",
+            "streamCode": "deal_settlement_projection_v1",
+            "readerVersion": "0.9"
+        }),
+        Some("deals.settlement.subscription_changes_v1"),
+        chg_path,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(chg_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_old.status(), StatusCode::UPGRADE_REQUIRED);
+    assert!(stub_zero.captured.lock().expect("lock").is_empty());
+
+    // 3. Spoofed assignmentEpoch in body rejected with 422 (deny_unknown_fields).
+    let resp_spoof = sub_router(
+        stub_zero.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({
+            "cursor": "cur_1",
+            "streamCode": "deal_settlement_projection_v1",
+            "readerVersion": "1.0",
+            "assignmentEpoch": 99
+        }),
+        Some("deals.settlement.subscription_changes_v1"),
+        chg_path,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(chg_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_spoof.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 4. Snapshot forwards verified F1 assignmentEpoch/mappingVersion/externalSystem.
+    let stub_ok = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Ok(QueryPage {
+            data: json!({"streamCode": "deal_settlement_projection_v1"}),
+            next_cursor: Some("cur_h".to_owned()),
+        })),
+    });
+    let resp_ok = sub_router(
+        stub_ok.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({
+            "dealUuid": DEAL,
+            "subscriptionId": "sub_01J9Z8K4M2N6P8Q0R2S4T6V001",
+            "streamCode": "deal_settlement_projection_v1",
+            "readerVersion": "1.0",
+            "consumerRestoreGeneration": 1
+        }),
+        Some("deals.settlement.subscription_snapshot_v1"),
+        snap_path,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(snap_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+    let captured = stub_ok.captured.lock().expect("lock");
+    assert_eq!(captured.len(), 1);
+    assert_eq!(
+        captured[0].view_key,
+        SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW
+    );
+    assert_eq!(captured[0].filters["externalSystem"], "EXT_DEALS");
+    assert_eq!(captured[0].filters["assignmentEpoch"], 8);
+    assert_eq!(captured[0].filters["mappingVersion"], 3);
+    drop(captured);
+
+    // 5. Missing doc.primary.read denied in admit_v2 without calling SemanticQuery.
+    let state_denied = ApiState::with_inner_cqrs(
+        Default::default(),
+        Arc::new(NoopCommandBus),
+        stub_zero.clone(),
+        Default::default(),
+    );
+    state_denied.set_clock_override_epoch_secs(Some(NOW_SECS));
+    state_denied.set_policy_epoch(&OrgId::parse(ORG).expect("org"), 7);
+    let f1_chg = f1_ext("deals.settlement.subscription_changes_v1", chg_path);
+    let err = super::admit_v2(
+        &state_denied,
+        &test_pctx_with_role(7, "builtin.unknown_no_read").tenant_ctx,
+        "POST",
+        chg_path,
+        chg_path,
+        NOW_SECS,
+        Some(&f1_chg),
+    )
+    .expect_err("must deny missing doc.primary.read");
+    assert_eq!(err.status, 403);
+
+    // 6. Expired/stale/inactive errors from SemanticQuery propagate verbatim.
+    let stub_stale = Arc::new(StubSettlementQuery {
+        captured: Mutex::new(Vec::new()),
+        next: Mutex::new(Err(ProblemDetails::from_code(
+            "aifina.subscription.stale_cursor",
+            "Retention expired; resnapshot required.",
+        )
+        .with_status(409))),
+    });
+    let resp_stale = sub_router(
+        stub_stale.clone(),
+        "builtin.chief_accountant",
+        7,
+        json!({
+            "cursor": "cur_old",
+            "streamCode": "deal_settlement_projection_v1",
+            "readerVersion": "1.0",
+            "consumerRestoreGeneration": 1
+        }),
+        Some("deals.settlement.subscription_changes_v1"),
+        chg_path,
+    )
+    .oneshot(
+        Request::builder()
+            .method("POST")
+            .uri(chg_path)
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await
+    .expect("resp");
+    assert_eq!(resp_stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stub_stale.captured.lock().expect("lock")[0].view_key,
+        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW
+    );
+}

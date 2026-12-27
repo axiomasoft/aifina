@@ -37,6 +37,8 @@ pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
 pub(crate) const SNAPSHOT_V2_PATH: &str = settlement_v2::SNAPSHOT_V2_PATH;
 pub(crate) const BATCH_SNAPSHOT_V2_PATH: &str = settlement_v2::BATCH_SNAPSHOT_V2_PATH;
+pub(crate) const SUBSCRIPTION_SNAPSHOT_V1_PATH: &str = settlement_v2::SUBSCRIPTION_SNAPSHOT_V1_PATH;
+pub(crate) const SUBSCRIPTION_CHANGES_V1_PATH: &str = settlement_v2::SUBSCRIPTION_CHANGES_V1_PATH;
 pub(crate) const HISTORY_V2_PATH: &str = settlement_v2::HISTORY_V2_PATH;
 pub(crate) const ATTEMPT_PATH: &str =
     "/api/v1/seams/sibling/deals/{dealUuid}/invoice-attempts/{attemptKey}";
@@ -81,6 +83,14 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
         .route(
             BATCH_SNAPSHOT_V2_PATH,
             post(settlement_v2::batch_snapshot_v2),
+        )
+        .route(
+            SUBSCRIPTION_SNAPSHOT_V1_PATH,
+            post(settlement_v2::subscription_snapshot_v1),
+        )
+        .route(
+            SUBSCRIPTION_CHANGES_V1_PATH,
+            post(settlement_v2::subscription_changes_v1),
         )
         .route(HISTORY_V2_PATH, get(settlement_v2::history_v2))
         .route(ATTEMPT_PATH, get(attempt::attempt_status))
@@ -356,7 +366,11 @@ pub(super) async fn admit(
     }
     if matches!(
         template,
-        SNAPSHOT_V2_PATH | BATCH_SNAPSHOT_V2_PATH | HISTORY_V2_PATH
+        SNAPSHOT_V2_PATH
+            | BATCH_SNAPSHOT_V2_PATH
+            | HISTORY_V2_PATH
+            | SUBSCRIPTION_SNAPSHOT_V1_PATH
+            | SUBSCRIPTION_CHANGES_V1_PATH
     ) {
         return settlement_v2::admit_v2(state, ctx, method, template, path, now, f1_read);
     }

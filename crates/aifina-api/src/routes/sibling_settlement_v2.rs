@@ -18,6 +18,7 @@ use aifina_bridges::sibling::{
     settlement_v2::{
         MAX_BATCH_DEAL_LIMIT, MAX_SNAPSHOT_V2_PAGE_LIMIT, SETTLEMENT_BATCH_SNAPSHOT_V2_VIEW,
         SETTLEMENT_HISTORY_V2_VIEW, SETTLEMENT_SCHEMA_VERSION_V2, SETTLEMENT_SNAPSHOT_V2_VIEW,
+        SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW, SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW,
     },
     uuid_v7,
 };
@@ -38,6 +39,14 @@ pub(crate) const SNAPSHOT_V2_PATH: &str =
 /// Route path for bounded batch deal settlement snapshots v2 (`POST`, read-only, `C59a`).
 pub(crate) const BATCH_SNAPSHOT_V2_PATH: &str =
     "/api/v1/seams/sibling/deals/settlement-snapshots/batch";
+/// Route path for subscription snapshot boundary `H` (`POST`, read-only, `C61c`).
+pub(crate) const SUBSCRIPTION_SNAPSHOT_V1_PATH: &str =
+    "/api/v1/seams/sibling/deals/settlement-subscriptions/snapshot";
+/// Route path for active subscription change tail (`POST`, read-only, `C61c`).
+pub(crate) const SUBSCRIPTION_CHANGES_V1_PATH: &str =
+    "/api/v1/seams/sibling/deals/settlement-subscriptions/changes";
+const SUBSCRIPTION_STREAM_CODE_V1: &str = "deal_settlement_projection_v1";
+const MIN_SUBSCRIPTION_READER_V1: &str = "1.0";
 /// Route path for invoice settlement movement history v2 (`GET`).
 pub(crate) const HISTORY_V2_PATH: &str =
     "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}/settlement-history";
@@ -190,6 +199,8 @@ pub(super) fn admit_v2(
     let (expected_method, expected_op) = match template {
         SNAPSHOT_V2_PATH => ("GET", "deals.settlement.snapshot_v2"),
         BATCH_SNAPSHOT_V2_PATH => ("POST", "deals.settlement.batch_snapshot_v2"),
+        SUBSCRIPTION_SNAPSHOT_V1_PATH => ("POST", "deals.settlement.subscription_snapshot_v1"),
+        SUBSCRIPTION_CHANGES_V1_PATH => ("POST", "deals.settlement.subscription_changes_v1"),
         _ => ("GET", "deals.settlement.history_v2"),
     };
     if method != expected_method || f1_read.is_none_or(|f1| f1.operation != expected_op) {
@@ -208,7 +219,10 @@ pub(super) fn admit_v2(
     if template == HISTORY_V2_PATH && !has_history_read_ability(state, ctx, now)? {
         return Err(forbidden_history_access());
     }
-    if template == BATCH_SNAPSHOT_V2_PATH {
+    if matches!(
+        template,
+        BATCH_SNAPSHOT_V2_PATH | SUBSCRIPTION_SNAPSHOT_V1_PATH | SUBSCRIPTION_CHANGES_V1_PATH
+    ) {
         return Ok(());
     }
     let mut segments = path.split('/').rev();
@@ -490,6 +504,216 @@ pub(crate) async fn batch_snapshot_v2(
             page
         });
     crate::routes::personas::query_response(&c, result)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SubscriptionSnapshotV1Request {
+    deal_uuid: String,
+    subscription_id: String,
+    stream_code: String,
+    reader_version: String,
+    consumer_restore_generation: u64,
+    currency: Option<String>,
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SubscriptionChangesV1Request {
+    cursor: String,
+    stream_code: String,
+    reader_version: String,
+    consumer_restore_generation: Option<u64>,
+    limit: Option<u32>,
+}
+
+fn check_subscription_stream_and_reader(
+    stream_code: &str,
+    reader_version: &str,
+) -> Result<(), ProblemDetails> {
+    if stream_code != SUBSCRIPTION_STREAM_CODE_V1 {
+        return Err(ProblemDetails::from_code(
+            "aifina.subscription.legacy_stream_rejected",
+            format!(
+                "Stream '{stream_code}' is excluded; expected '{SUBSCRIPTION_STREAM_CODE_V1}'."
+            ),
+        )
+        .with_status(422)
+        .with_hint("Use deal_settlement_projection_v1 or direct settlement.snapshot.v2 read."));
+    }
+    let parse_ver = |v: &str| -> Option<(u64, u64)> {
+        let (maj, min) = v.split_once('.')?;
+        Some((maj.parse().ok()?, min.parse().ok()?))
+    };
+    let ok = match (
+        parse_ver(reader_version),
+        parse_ver(MIN_SUBSCRIPTION_READER_V1),
+    ) {
+        (Some(rv), Some(mv)) => rv >= mv,
+        _ => false,
+    };
+    if !ok {
+        return Err(ProblemDetails::from_code(
+            "aifina.subscription.unsupported_reader_version",
+            format!(
+                "Reader version '{reader_version}' is below minReaderVersion '{MIN_SUBSCRIPTION_READER_V1}'."
+            ),
+        )
+        .with_status(426)
+        .with_hint("Fall back to direct GET /api/v1/seams/sibling/deals/{dealUuid}/settlement-snapshot."));
+    }
+    Ok(())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seams/sibling/deals/settlement-subscriptions/snapshot",
+    operation_id = "sibling_deal_settlement_subscription_snapshot_v1",
+    tag = "sibling",
+    security(("siblingToken" = [])),
+    request_body(content = Object, description = "Read-only subscription snapshot request at consistent boundary H"),
+    responses(
+        (status = 200, description = "Consistent snapshot at boundary H via SemanticQuery"),
+        (status = 403, description = "Missing doc.primary.read, F1 profile, or inactive subscription"),
+        (status = 409, description = "Assignment or restore generation mismatch"),
+        (status = 422, description = "Legacy stream rejected or invalid fields"),
+        (status = 426, description = "Incompatible N-1 reader version")
+    )
+)]
+pub(crate) async fn subscription_snapshot_v1(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    subject: Option<Extension<aifina_bridges::sibling::saga::Subject>>,
+    f1: Option<Extension<VerifiedF1Read>>,
+) -> Response {
+    let Some(Extension(f1)) =
+        f1.filter(|Extension(f)| f.operation == "deals.settlement.subscription_snapshot_v1")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let req: SubscriptionSnapshotV1Request = match serde_json::from_value(c.parsed_body.clone()) {
+        Ok(r) => r,
+        Err(e) => return jcs_problem_response(&invalid(e)),
+    };
+    if let Err(prob) = check_subscription_stream_and_reader(&req.stream_code, &req.reader_version) {
+        return jcs_problem_response(&prob);
+    }
+    if let Err(e) = uuid_v7(&req.deal_uuid) {
+        return jcs_problem_response(&invalid(e));
+    }
+    if !req.subscription_id.starts_with("sub_") || req.subscription_id.len() < 12 {
+        return jcs_problem_response(&invalid("invalid subscriptionId"));
+    }
+    if req.consumer_restore_generation == 0 {
+        return jcs_problem_response(&invalid("consumerRestoreGeneration must be >= 1"));
+    }
+    let limit = req.limit.unwrap_or(MAX_SNAPSHOT_V2_PAGE_LIMIT);
+    if !(1..=MAX_SNAPSHOT_V2_PAGE_LIMIT).contains(&limit) {
+        return jcs_problem_response(&invalid("limit must be between 1 and 50"));
+    }
+    let currency = match req
+        .currency
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| CurrencyCode::parse(s).map_err(|_| invalid("invalid currency")))
+        .transpose()
+    {
+        Ok(c) => c,
+        Err(prob) => return jcs_problem_response(&prob),
+    };
+    let now_secs = current_epoch_secs(&s);
+    let now_ms = now_secs.saturating_mul(1000);
+    let mut filters = json!({
+        "dealUuid": req.deal_uuid,
+        "subscriptionId": req.subscription_id,
+        "streamCode": req.stream_code,
+        "readerVersion": req.reader_version,
+        "consumerRestoreGeneration": req.consumer_restore_generation,
+        "limit": limit,
+        "mappingVersion": f1.binding.mapping_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+        "nowMs": now_ms,
+    });
+    if let Some(Extension(subj)) = subject
+        && !subj.external_system.is_empty()
+    {
+        filters["externalSystem"] = json!(subj.external_system);
+    }
+    if let Some(ccy) = currency {
+        filters["currency"] = json!(ccy.as_str());
+    }
+    let request = QueryRequest {
+        view_key: SETTLEMENT_SUBSCRIPTION_SNAPSHOT_V1_VIEW.to_owned(),
+        filters,
+        cursor: None,
+        limit,
+    };
+    crate::routes::personas::query_response(
+        &c,
+        s.semantic_query.execute(&c.tenant_ctx, request).await,
+    )
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/seams/sibling/deals/settlement-subscriptions/changes",
+    operation_id = "sibling_deal_settlement_subscription_changes_v1",
+    tag = "sibling",
+    security(("siblingToken" = [])),
+    request_body(content = Object, description = "Read-only active subscription change tail request"),
+    responses(
+        (status = 200, description = "Predecessor-linked change tail for active subscription"),
+        (status = 403, description = "Missing doc.primary.read, F1 profile, or inactive/revoked subscription"),
+        (status = 409, description = "Gap detected, body conflict, stale cursor, assignment or generation mismatch"),
+        (status = 422, description = "Legacy stream rejected or invalid fields"),
+        (status = 426, description = "Incompatible N-1 reader version")
+    )
+)]
+pub(crate) async fn subscription_changes_v1(
+    State(s): State<Arc<ApiState>>,
+    Extension(c): Extension<PipelineRequestContext>,
+    f1: Option<Extension<VerifiedF1Read>>,
+) -> Response {
+    let Some(Extension(f1)) =
+        f1.filter(|Extension(f)| f.operation == "deals.settlement.subscription_changes_v1")
+    else {
+        return jcs_problem_response(&denied());
+    };
+    let req: SubscriptionChangesV1Request = match serde_json::from_value(c.parsed_body.clone()) {
+        Ok(r) => r,
+        Err(e) => return jcs_problem_response(&invalid(e)),
+    };
+    if let Err(prob) = check_subscription_stream_and_reader(&req.stream_code, &req.reader_version) {
+        return jcs_problem_response(&prob);
+    }
+    if req.cursor.trim().is_empty() {
+        return jcs_problem_response(&invalid("cursor must be non-empty"));
+    }
+    let limit = req.limit.unwrap_or(MAX_SNAPSHOT_V2_PAGE_LIMIT);
+    if !(1..=MAX_SNAPSHOT_V2_PAGE_LIMIT).contains(&limit) {
+        return jcs_problem_response(&invalid("limit must be between 1 and 50"));
+    }
+    let mut filters = json!({
+        "cursor": req.cursor,
+        "streamCode": req.stream_code,
+        "readerVersion": req.reader_version,
+        "assignmentEpoch": f1.binding.assignment_epoch,
+        "limit": limit,
+    });
+    if let Some(consumer_gen) = req.consumer_restore_generation {
+        filters["consumerRestoreGeneration"] = json!(consumer_gen);
+    }
+    let request = QueryRequest {
+        view_key: SETTLEMENT_SUBSCRIPTION_CHANGES_V1_VIEW.to_owned(),
+        filters,
+        cursor: Some(req.cursor),
+        limit,
+    };
+    crate::routes::personas::query_response(
+        &c,
+        s.semantic_query.execute(&c.tenant_ctx, request).await,
+    )
 }
 
 #[cfg(test)]
