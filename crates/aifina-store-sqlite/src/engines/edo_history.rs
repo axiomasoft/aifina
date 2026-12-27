@@ -152,10 +152,29 @@ pub async fn reconstruct(
     let mut ambiguous = false;
     let mut has_unknown = false;
     let mut recipient: Option<String> = None;
+    let mut raw_original_ref: Option<String> = None;
+    let mut fallback_original_ref: Option<String> = None;
+    let mut distinct_doc_id: Option<String> = None;
+    let mut multiple_docs = false;
+    let row_count = rows.len();
 
     for row in rows {
         let state = row.get("edo_state").map_or("", String::as_str);
         let refs = parse_refs(row.get("custody_refs_jcs").map(String::as_str))?;
+        if let Some(first_ref) = refs.iter().find(|r| !r.is_empty()) {
+            if state == "IN_RECEIVED_RAW" && raw_original_ref.is_none() {
+                raw_original_ref = Some(first_ref.clone());
+            } else if fallback_original_ref.is_none() {
+                fallback_original_ref = Some(first_ref.clone());
+            }
+        }
+        if let Some(row_doc) = row.get("document_id").filter(|s| !s.is_empty()) {
+            match &distinct_doc_id {
+                None => distinct_doc_id = Some(row_doc.clone()),
+                Some(existing) if existing != row_doc => multiple_docs = true,
+                _ => {}
+            }
+        }
         let info = state_rank(state);
         if info.is_none() && !state.is_empty() {
             has_unknown = true;
@@ -238,6 +257,29 @@ pub async fn reconstruct(
         delivery_page.data
     };
 
+    let target_doc_id = doc_filter
+        .map(str::to_owned)
+        .or_else(|| if multiple_docs { None } else { distinct_doc_id });
+    let scan_ref = if let Some(doc_id) = target_doc_id.as_deref() {
+        db.rows(
+            "SELECT s3_key FROM doc_attachment WHERE org_id=$1 AND document_id=$2 \
+             ORDER BY created_at ASC, id ASC LIMIT 1",
+            vec![org.into(), doc_id.into()],
+        )
+        .await?
+        .into_iter()
+        .next()
+        .and_then(|r| r.get("s3_key").cloned())
+        .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let original_ref = raw_original_ref.or(fallback_original_ref);
+    let printed_view_ref = target_doc_id
+        .as_deref()
+        .filter(|_| row_count > 0)
+        .map(|doc_id| format!("/api/v1/docs/primary/{doc_id}/render-pdf"));
+
     let requires_reconciliation = ambiguous || has_unknown;
     let effective_state = if requires_reconciliation {
         None
@@ -253,6 +295,9 @@ pub async fn reconstruct(
             "titles": titles,
             "receipts": receipts,
             "deliveries": deliveries,
+            "originalRef": original_ref,
+            "scanRef": scan_ref,
+            "printedViewRef": printed_view_ref,
             "ledgerEffectsFromNotifications": 0,
             "postingRequiresSeparateCommand": true,
         }),

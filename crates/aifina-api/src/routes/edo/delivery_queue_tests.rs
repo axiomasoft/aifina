@@ -755,6 +755,14 @@ async fn edo_reply_queue_offline_proof_recovery_and_rollback() -> Result<(), Err
         Some(0)
     );
     assert!(org_b_hist["data"]["recipient"].is_null());
+    assert!(org_b_hist["data"]["originalRef"].is_null());
+    assert!(org_b_hist["data"]["scanRef"].is_null());
+    assert!(org_b_hist["data"]["printedViewRef"].is_null());
+    assert!(hist_ok["data"]["originalRef"].as_str().is_some());
+    assert_eq!(
+        hist_ok["data"]["printedViewRef"],
+        json!(format!("/api/v1/docs/primary/{doc_id}/render-pdf"))
+    );
 
     // 9. Policy epoch revocation (p7 -> p8) for action result (403) and stale session on history (409), plus cross-org isolation.
     f.state.set_policy_epoch(&f.org, 8);

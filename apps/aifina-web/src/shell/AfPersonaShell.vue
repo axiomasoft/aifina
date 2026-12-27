@@ -328,6 +328,8 @@ import {httpUkepTransport} from '../edo/ukepSigningHttp';
 import {AfEdoHistoryPanel} from '../edo/AfEdoHistoryPanel';
 import {
   createEdoHistoryController,
+  readEdoHistoryRoute,
+  writeEdoHistoryRoute,
   type EdoHistoryScope,
   type EdoHistoryTransportPort,
 } from '../edo/edoHistory';
@@ -7698,6 +7700,13 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value='edo';
         void ukepCtrl.restoreFromRoute();
       }
+      const ehRoute=readEdoHistoryRoute(typeof window==='undefined'?'':window.location.search);
+      edoHistoryCtrl.switchScope(buildEdoHistoryScope());
+      if(ehRoute.documentId||ehRoute.deliveryKey||ehRoute.focusKey){
+        section.value='edo';
+        edoHistoryOpen.value=true;
+        void edoHistoryCtrl.restoreFromRoute(typeof window==='undefined'?'':window.location.search);
+      }
     }
     if(d.navSections?.includes('approvals')||d.navSections?.includes('statements')||d.navSections?.includes('bank_statements')){
       const bulkRoute=readBulkDecisionRoute(typeof window==='undefined'?'':window.location.search);
@@ -9152,8 +9161,10 @@ function navigate(name:string) {
     void ukepCtrl.restoreFromRoute();
     return;
   }
-  if(name!=='edo' && ukepCtrl.context.value){
+  if(name!=='edo' && (ukepCtrl.context.value||edoHistoryOpen.value)){
     writeUkepSignRoute({envelopeId:'',attemptKey:'',focusKey:''},'replace');
+    edoHistoryOpen.value=false;
+    writeEdoHistoryRoute({documentId:'',deliveryKey:'',focusKey:''},'replace');
   }
   if(name!=='approvals' && batchPostingOpen.value){
     batchPostingOpen.value=false;
@@ -10081,7 +10092,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           <button
             type="button"
             data-af-edo-history-toggle
-            @click="edoHistoryOpen=!edoHistoryOpen; if (edoHistoryOpen) void edoHistoryCtrl.loadHistory();"
+            @click="edoHistoryOpen=!edoHistoryOpen; if (edoHistoryOpen) { writeEdoHistoryRoute({section:'edo'},'replace'); void edoHistoryCtrl.loadHistory(); } else { writeEdoHistoryRoute({documentId:'',deliveryKey:'',focusKey:''},'replace'); }"
           >
             {{edoHistoryOpen ? 'Скрыть историю обмена' : 'История обмена и титулы'}}
           </button>

@@ -718,5 +718,12 @@ async fn z149_scan_original_print_separate_posting_and_resync() -> Res {
     assert_eq!(print_rec["custodyRefs"], json!([print_blob]));
     assert_eq!(print_rec["occurredAt"], "2026-12-20T09:05:00Z");
     assert_eq!(orig_rec["eventHistory"].as_array().map(Vec::len), Some(3));
+    let expected_print_ref = format!("/api/v1/docs/primary/{scan_doc}/render-pdf");
+    assert_eq!(page.data["originalRef"], json!(orig_blob));
+    assert_eq!(page.data["scanRef"], json!(scan_blob));
+    assert_eq!(page.data["printedViewRef"], json!(expected_print_ref));
+    assert_ne!(page.data["originalRef"], page.data["scanRef"]);
+    assert_ne!(page.data["originalRef"], page.data["printedViewRef"]);
+    assert_ne!(page.data["scanRef"], page.data["printedViewRef"]);
     Ok(())
 }

@@ -243,6 +243,61 @@ function isUnknownOutcome(err: EdoHistoryTransportError): boolean {
   return err.status === 0 || err.status === 408 || err.status === 502 || err.status === 504;
 }
 
+export interface EdoHistoryRouteState {
+  readonly section: string;
+  readonly documentId: string;
+  readonly deliveryKey: string;
+  readonly focusKey: string;
+}
+
+function sanitizeRouteToken(raw: string | null | undefined): string {
+  const s = (raw ?? '').trim();
+  if (!s || s.length > 160) return '';
+  return /^[A-Za-z0-9_.:-]+$/.test(s) ? s : '';
+}
+
+/** Reads direct-link parameters for EDO exchange history without throwing on malformed input. */
+export function readEdoHistoryRoute(search?: string): EdoHistoryRouteState {
+  const rawSearch = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const params = new URLSearchParams(rawSearch);
+  return {
+    section: sanitizeRouteToken(params.get('section')),
+    documentId: sanitizeRouteToken(params.get('edoDoc')),
+    deliveryKey: sanitizeRouteToken(params.get('edoDelivery')),
+    focusKey: sanitizeRouteToken(params.get('edoFocus')),
+  };
+}
+
+/** Writes direct-link parameters without dropping unrelated query parameters. */
+export function writeEdoHistoryRoute(
+  next: Partial<EdoHistoryRouteState>,
+  mode: 'replace' | 'push' = 'replace',
+): void {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  const map: readonly [keyof EdoHistoryRouteState, string][] = [
+    ['section', 'section'],
+    ['documentId', 'edoDoc'],
+    ['deliveryKey', 'edoDelivery'],
+    ['focusKey', 'edoFocus'],
+  ];
+  let changed = false;
+  for (const [k, param] of map) {
+    if (!(k in next)) continue;
+    const clean = sanitizeRouteToken(next[k]);
+    const prev = url.searchParams.get(param) ?? '';
+    if (clean !== prev) {
+      if (clean) url.searchParams.set(param, clean);
+      else url.searchParams.delete(param);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const target = `${url.pathname}${url.search}${url.hash}`;
+  if (mode === 'push') window.history.pushState({ afEdoDoc: next.documentId ?? '' }, '', target);
+  else window.history.replaceState(window.history.state, '', target);
+}
+
 export interface EdoHistoryControllerOptions {
   readonly transport: EdoHistoryTransportPort;
   readonly initialScope: EdoHistoryScope;
@@ -281,6 +336,8 @@ export interface EdoHistoryController {
     readonly humanActorProof?: string | undefined;
   }): Promise<EdoReplyResult | null>;
   openArtifact(kind: EdoArtifactKind, refUri: string): void;
+  restoreFromRoute(search?: string): Promise<boolean>;
+  restoreSession(next: EdoHistoryScope, search?: string): Promise<boolean>;
   dispose(): void;
 }
 
@@ -599,6 +656,60 @@ export function createEdoHistoryController(opts: EdoHistoryControllerOptions): E
     activeArtifact.value = { kind, ref: refUri };
   }
 
+  async function restoreFromRoute(search?: string): Promise<boolean> {
+    if (!scope.value.canRead || scope.value.sessionExpired) {
+      scrubData();
+      status.value = 'forbidden';
+      return false;
+    }
+    const route = readEdoHistoryRoute(search);
+    if (!route.documentId && !route.deliveryKey && !route.focusKey) {
+      return false;
+    }
+    const desiredFocus = route.focusKey || route.deliveryKey;
+    if (route.documentId) {
+      await loadHistory(route.documentId);
+    } else if (route.deliveryKey) {
+      await loadHistory();
+    }
+    if (route.deliveryKey && status.value !== 'forbidden') {
+      await checkQueue(route.deliveryKey);
+    }
+    if (desiredFocus && status.value !== 'forbidden') {
+      focusReturnKey.value = desiredFocus;
+    }
+    return status.value === 'ready' || status.value === 'empty';
+  }
+
+  async function restoreSession(next: EdoHistoryScope, search?: string): Promise<boolean> {
+    if (next.orgId !== scope.value.orgId) {
+      switchScope(next);
+      return false;
+    }
+    if (!next.canRead || next.sessionExpired) {
+      switchScope(next);
+      return false;
+    }
+    const route = readEdoHistoryRoute(search);
+    const savedKey = pendingAttempt.value?.deliveryKey || route.deliveryKey;
+    const savedFocus =
+      pendingAttempt.value?.focusReturnKey || focusReturnKey.value || route.focusKey || savedKey;
+    scope.value = { ...next, sessionExpired: false };
+    sendDisabledRollback.value = !next.sendEnabled;
+    if (route.documentId) {
+      await loadHistory(route.documentId);
+    } else {
+      await loadHistory();
+    }
+    if (savedKey && status.value !== 'forbidden') {
+      await checkQueue(savedKey);
+    }
+    if (savedFocus && status.value !== 'forbidden') {
+      focusReturnKey.value = savedFocus;
+    }
+    return status.value === 'ready' || status.value === 'empty';
+  }
+
   function dispose(): void {
     cancelActive();
   }
@@ -624,6 +735,8 @@ export function createEdoHistoryController(opts: EdoHistoryControllerOptions): E
     triggerSync,
     sendReply,
     openArtifact,
+    restoreFromRoute,
+    restoreSession,
     dispose,
   };
 }

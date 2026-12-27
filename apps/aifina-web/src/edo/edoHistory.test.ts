@@ -292,4 +292,102 @@ describe('B64b EDO exchange history, titles, and delivery queue in Vue (Z149, Z1
     expect(Object.keys(syncBody).sort()).toEqual(['boxId', 'operatorCode']);
     expect(calls[1]?.headers['Idempotency-Key']).toBe('sync_1');
   });
+
+  it('B64B-HTTP-01: parses live edo_history.rs JSON both without and with explicit originalRef/scanRef/printedViewRef', async () => {
+    const docId = 'doc_01JDOC00000000000000000099';
+    const legacyWirePayload = {
+      data: {
+        documentId: docId,
+        recipient: '2BM-supplier',
+        effectiveState: 'OPERATOR_ACCEPTED',
+        requiresReconciliation: false,
+        titles: [
+          {
+            envelopeId: 'env_print',
+            entityId: 'ent-149-print',
+            participant: '2BM-supplier',
+            custodyRefs: ['vault://sha256/3333333333333333333333333333333333333333333333333333333333333333'],
+            state: 'OPERATOR_ACCEPTED',
+            occurredAt: '2026-12-20T09:05:00Z',
+          },
+          {
+            envelopeId: 'env_orig',
+            entityId: 'ent-149-orig',
+            participant: '2BM-supplier',
+            custodyRefs: ['vault://sha256/2222222222222222222222222222222222222222222222222222222222222222'],
+            state: 'IN_RECEIVED_RAW',
+            occurredAt: '2026-12-20T09:00:00Z',
+          },
+        ],
+        receipts: [
+          {
+            envelopeId: 'env_orig',
+            operatorCode: 'DIADOC',
+            boxId: 'box-a',
+            documentId: docId,
+            participant: '2BM-supplier',
+            messageId: 'msg-149-1',
+            entityId: 'ent-149-orig',
+            state: 'IN_RECEIVED_RAW',
+            kind: 'received',
+            rank: 0,
+            custodyRefs: ['vault://sha256/2222222222222222222222222222222222222222222222222222222222222222'],
+            occurredAt: '2026-12-20T09:00:00Z',
+            eventHistory: [{ state: 'IN_RECEIVED_RAW', occurredAt: '2026-12-20T09:00:00Z' }],
+          },
+        ],
+        deliveries: [],
+        ledgerEffectsFromNotifications: 0,
+        postingRequiresSeparateCommand: true,
+      },
+    };
+    const fullWirePayload = {
+      data: {
+        ...legacyWirePayload.data,
+        originalRef: 'vault://sha256/2222222222222222222222222222222222222222222222222222222222222222',
+        scanRef: 'vault://sha256/1111111111111111111111111111111111111111111111111111111111111111',
+        printedViewRef: `/api/v1/docs/primary/${docId}/render-pdf`,
+      },
+    };
+    let useFull = false;
+    const fetchImpl: typeof globalThis.fetch = async () =>
+      new Response(JSON.stringify(useFull ? fullWirePayload : legacyWirePayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    const http = httpEdoHistoryTransport({ baseUrl: 'https://api.test', fetchImpl });
+    const ctrl = createEdoHistoryController({ transport: http, initialScope: mkScope() });
+    const el = mountPanel(ctrl);
+
+    // Legacy backend response WITHOUT originalRef/scanRef/printedViewRef fields:
+    await ctrl.loadHistory(docId);
+    await nextTick();
+    expect(el.querySelector('[data-af-edo-open-original]')).not.toBeNull();
+    expect(el.querySelector('[data-af-edo-open-print]')).not.toBeNull();
+    expect(el.querySelector('[data-af-edo-open-scan]')).toBeNull();
+    (el.querySelector('[data-af-edo-open-original]') as HTMLButtonElement).click();
+    expect(ctrl.activeArtifact.value).toEqual({
+      kind: 'edo_original',
+      ref: 'vault://sha256/2222222222222222222222222222222222222222222222222222222222222222',
+    });
+    (el.querySelector('[data-af-edo-open-print]') as HTMLButtonElement).click();
+    expect(ctrl.activeArtifact.value).toEqual({
+      kind: 'printed_view',
+      ref: `/api/v1/docs/primary/${docId}/render-pdf`,
+    });
+
+    // Updated backend response WITH explicit originalRef/scanRef/printedViewRef fields:
+    useFull = true;
+    await ctrl.loadHistory(docId);
+    await nextTick();
+    expect(el.querySelector('[data-af-edo-open-original]')).not.toBeNull();
+    expect(el.querySelector('[data-af-edo-open-scan]')).not.toBeNull();
+    expect(el.querySelector('[data-af-edo-open-print]')).not.toBeNull();
+    (el.querySelector('[data-af-edo-open-scan]') as HTMLButtonElement).click();
+    expect(ctrl.activeArtifact.value).toEqual({
+      kind: 'scan',
+      ref: 'vault://sha256/1111111111111111111111111111111111111111111111111111111111111111',
+    });
+  });
 });

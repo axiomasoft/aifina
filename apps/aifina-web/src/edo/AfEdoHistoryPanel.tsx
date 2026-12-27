@@ -32,6 +32,7 @@ export const AfEdoHistoryPanel = defineComponent({
           void focusReturn(key);
         }
       },
+      { immediate: true },
     );
 
     return () => {
@@ -109,7 +110,7 @@ export const AfEdoHistoryPanel = defineComponent({
             </div>
           )}
 
-          {st !== 'forbidden' && snap && (
+          {st !== 'forbidden' && st !== 'empty' && snap && (
             <div data-af-edo-content>
               <div data-af-edo-artifacts>
                 {snap.originalRef && (
@@ -182,7 +183,12 @@ export const AfEdoHistoryPanel = defineComponent({
               <h3>Очередь доставок ({ctrl.deliveries.value.length})</h3>
               <ul>
                 {ctrl.deliveries.value.map((d) => (
-                  <li key={d.deliveryKey} data-af-edo-delivery={d.deliveryKey}>
+                  <li
+                    key={d.deliveryKey}
+                    data-af-edo-delivery={d.deliveryKey}
+                    data-af-edo-focus={d.deliveryKey}
+                    tabindex={-1}
+                  >
                     {d.deliveryKey} · {edoStateLabelRu(d.state)}
                     {d.reason ? ` · Причина: ${d.reason}` : ''}
                     <button

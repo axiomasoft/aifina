@@ -143,17 +143,53 @@ function parseDelivery(raw: unknown): EdoDeliveryRecord {
   };
 }
 
+function deriveOriginalRef(
+  rec: Record<string, unknown>,
+  titles: readonly EdoTitleRecord[],
+  receipts: readonly EdoReceiptRecord[],
+): string | undefined {
+  const explicit = readString(rec, 'originalRef');
+  if (explicit) return explicit;
+  const rawTitle = titles.find((t) => t.state === 'IN_RECEIVED_RAW' && t.custodyRefs.length > 0);
+  if (rawTitle?.custodyRefs[0]) return rawTitle.custodyRefs[0];
+  const rawReceipt = receipts.find((r) => r.state === 'IN_RECEIVED_RAW' && r.custodyRefs.length > 0);
+  if (rawReceipt?.custodyRefs[0]) return rawReceipt.custodyRefs[0];
+  const anyTitle = titles.find((t) => t.custodyRefs.length > 0);
+  if (anyTitle?.custodyRefs[0]) return anyTitle.custodyRefs[0];
+  const anyReceipt = receipts.find((r) => r.custodyRefs.length > 0);
+  return anyReceipt?.custodyRefs[0] || undefined;
+}
+
+function derivePrintedViewRef(
+  rec: Record<string, unknown>,
+  documentId: string | null,
+  hasRows: boolean,
+): string | undefined {
+  const explicit = readString(rec, 'printedViewRef');
+  if (explicit) return explicit;
+  if (documentId && hasRows) {
+    return `/api/v1/docs/primary/${encodeURIComponent(documentId)}/render-pdf`;
+  }
+  return undefined;
+}
+
 function parseHistorySnapshot(raw: unknown): EdoHistorySnapshot {
   const rec = asRecord(unwrapData(raw));
+  const documentId = readNullableString(rec, 'documentId');
+  const titles = Array.isArray(rec['titles']) ? rec['titles'].map(parseTitle) : [];
+  const receipts = Array.isArray(rec['receipts']) ? rec['receipts'].map(parseReceipt) : [];
   const deliveries = Array.isArray(rec['deliveries']) ? rec['deliveries'].map(parseDelivery) : [];
   const lastFromDeliveries = deliveries.find((d) => d.lastExchangeAt)?.lastExchangeAt ?? null;
+  const originalRef = deriveOriginalRef(rec, titles, receipts);
+  const scanRef = readString(rec, 'scanRef') || undefined;
+  const printedViewRef = derivePrintedViewRef(rec, documentId, titles.length > 0 || receipts.length > 0);
   return {
-    documentId: readNullableString(rec, 'documentId'),
+    documentId,
     recipient: readNullableString(rec, 'recipient'),
     effectiveState: readNullableString(rec, 'effectiveState'),
     requiresReconciliation: Boolean(rec['requiresReconciliation']),
-    titles: Array.isArray(rec['titles']) ? rec['titles'].map(parseTitle) : [],
-    receipts: Array.isArray(rec['receipts']) ? rec['receipts'].map(parseReceipt) : [],
+    titles,
+    receipts,
     deliveries,
     ledgerEffectsFromNotifications:
       typeof rec['ledgerEffectsFromNotifications'] === 'number'
@@ -161,9 +197,9 @@ function parseHistorySnapshot(raw: unknown): EdoHistorySnapshot {
         : 0,
     postingRequiresSeparateCommand: rec['postingRequiresSeparateCommand'] !== false,
     lastExchangeAt: readNullableString(rec, 'lastExchangeAt') ?? lastFromDeliveries,
-    ...(typeof rec['scanRef'] === 'string' ? { scanRef: rec['scanRef'] } : {}),
-    ...(typeof rec['originalRef'] === 'string' ? { originalRef: rec['originalRef'] } : {}),
-    ...(typeof rec['printedViewRef'] === 'string' ? { printedViewRef: rec['printedViewRef'] } : {}),
+    ...(scanRef ? { scanRef } : {}),
+    ...(originalRef ? { originalRef } : {}),
+    ...(printedViewRef ? { printedViewRef } : {}),
   };
 }
 
