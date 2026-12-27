@@ -1,6 +1,6 @@
 import { defineComponent, nextTick, watch, type PropType } from 'vue';
 import type { TaxReturnFilingController } from './taxReturnFiling';
-import { formatTaxMoney, type TaxFilingTab } from './taxReturnTypes';
+import { formatTaxMoney, generateTaxId, type TaxFilingTab } from './taxReturnTypes';
 
 const TAB_LABELS: readonly { key: TaxFilingTab; label: string }[] = [
   { key: 'export', label: 'Выгрузка и сверка' },
@@ -381,7 +381,7 @@ export const AfTaxReturnFilingPanel = defineComponent({
                   onClick={() =>
                     void ctrl.confirmAndSubmit({
                       attemptKey: props.defaultAttemptKey || ctrl.lastAttemptKey.value || `q2-${signed?.returnId ?? 'ret'}`,
-                      submissionId: props.defaultSubmissionId || ctrl.lastSubmissionId.value || `sub_${signed?.returnId ?? 'ret'}`,
+                      submissionId: props.defaultSubmissionId || ctrl.lastSubmissionId.value || generateTaxId(),
                       humanProofToken: props.humanProofToken,
                     })
                   }

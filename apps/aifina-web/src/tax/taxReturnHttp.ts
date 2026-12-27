@@ -13,6 +13,7 @@ import {
   TAX_PREPARE_VIEW_KEY,
   TaxFilingProblem,
   isSha256Hex,
+  isTaxId,
   parseOptionalMoney,
   type TaxReturnArchiveSummary,
   type TaxReturnControlIssue,
@@ -441,6 +442,13 @@ export function createHttpTaxReturnFilingPort(opts: {
       { scope, returnId, submissionId, attemptKey, authorityCode, signatureB64, humanProofToken, mchd },
       signal,
     ): Promise<TaxReturnSubmitResult> {
+      if (!isTaxId(returnId) || !isTaxId(submissionId)) {
+        throw new TaxFilingProblem({
+          message: 'Идентификаторы returnId и submissionId должны быть валидными TaxId (tax_ + 26 символов Crockford Base32).',
+          status: 422,
+          code: 'aifina.validation.invalid_payload',
+        });
+      }
       const payload: Record<string, unknown> = {
         returnId,
         submissionId,

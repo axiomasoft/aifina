@@ -82,6 +82,8 @@ describe('AfPersonaShell tax filing integration (J28b / J29b / J29d)', () => {
   it('keeps ОСВ primary, opens Отчётность with 0 extra rail items, runs export -> explicit cert sign -> queued submit -> Q2 recovery -> 403 revoke', async () => {
     let failExport403 = false;
     let submitCount = 0;
+    let capturedSubmissionId = '';
+    let capturedAttemptKey = '';
 
     const api = makeApi(ORG_A);
 
@@ -156,6 +158,8 @@ describe('AfPersonaShell tax filing integration (J28b / J29b / J29d)', () => {
       },
       async submitSignedReturn({ returnId, submissionId, attemptKey }) {
         submitCount++;
+        capturedSubmissionId = submissionId;
+        capturedAttemptKey = attemptKey;
         return {
           aggregateId: submissionId,
           attemptKey,
@@ -262,12 +266,15 @@ describe('AfPersonaShell tax filing integration (J28b / J29b / J29d)', () => {
     expect(signSpy).toHaveBeenCalledTimes(1);
     expect(submitCount).toBe(0);
 
-    // Submit signed return and confirm ONLY QUEUED is displayed.
+    // Submit signed return and confirm ONLY QUEUED is displayed and submissionId is a valid TaxId.
     const submitBtn = host.querySelector<HTMLButtonElement>('[data-af-tax-submit-btn]')!;
     expect(submitBtn.disabled).toBe(false);
     submitBtn.click();
     await flush();
     expect(submitCount).toBe(1);
+    expect(capturedSubmissionId).toMatch(/^tax_[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(capturedSubmissionId).toMatch(/^tax_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    expect(capturedAttemptKey).toBe(`q2-${R2_ID}`);
     expect(host.querySelector('[data-af-tax-delivery-state]')?.textContent).toContain('QUEUED');
     expect(host.querySelector('[data-af-tax-delivery-state]')?.textContent).toContain('не подтверждена');
 

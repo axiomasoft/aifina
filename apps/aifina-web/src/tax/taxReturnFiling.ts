@@ -26,6 +26,7 @@ import {
   isClientReadAllowed,
   isClientWriteAllowed,
   isSha256Hex,
+  isTaxId,
   writeTaxFilingRoute,
   type TaxFailureKind,
   type TaxFilingTab,
@@ -857,6 +858,12 @@ export function createTaxReturnFilingController(opts: {
     if (!attemptKey || !submissionId) {
       failureKind.value = 'validation';
       errorMessage.value = 'Требуются ключи Q2 (attemptKey) и S2 (submissionId).';
+      return false;
+    }
+    if (!isTaxId(submissionId)) {
+      failureKind.value = 'validation';
+      errorCode.value = 'aifina.validation.invalid_payload';
+      errorMessage.value = 'Идентификатор отправления S2 (submissionId) должен быть валидным TaxId (tax_ + 26 символов Crockford Base32).';
       return false;
     }
     if (!isSha256Hex(signed.contentSha256)) {

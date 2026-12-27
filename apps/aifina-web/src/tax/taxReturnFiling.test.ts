@@ -7,6 +7,8 @@ import {
 } from './taxReturnHttp';
 import {
   TaxFilingProblem,
+  generateTaxId,
+  isTaxId,
   type TaxReturnArchiveSummary,
   type TaxReturnCertificate,
   type TaxReturnExportArtifact,
@@ -511,6 +513,25 @@ describe('TaxReturnFilingController (J28b / J29b / J29d)', () => {
     expect(ctrl.failureKind.value).toBe('binding_mismatch');
     expect(submitSpy).not.toHaveBeenCalled();
 
+    // Invalid submissionId surrogates (e.g. sub_tax_...) refused before calling backend.
+    expect(
+      await ctrl.confirmAndSubmit({
+        attemptKey: 'Q2-key',
+        submissionId: `sub_${R2_ID}`,
+        humanProofToken: 'opk-1',
+      }),
+    ).toBe(false);
+    expect(ctrl.failureKind.value).toBe('validation');
+    expect(ctrl.errorCode.value).toBe('aifina.validation.invalid_payload');
+    expect(submitSpy).not.toHaveBeenCalled();
+
+    // Valid generated TaxId helper satisfies wire contract.
+    const generatedA = generateTaxId();
+    const generatedB = generateTaxId();
+    expect(generatedA).toMatch(/^tax_[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    expect(isTaxId(generatedA)).toBe(true);
+    expect(generatedA).not.toBe(generatedB);
+
     // Network loss after submit transitions to unknown_outcome and closes blind retry.
     expect(
       await ctrl.confirmAndSubmit({
@@ -540,6 +561,8 @@ describe('TaxReturnFilingController (J28b / J29b / J29d)', () => {
     expect(ctrl.receiptLookup.value?.deliveryConfirmed).toBe(false);
     expect(ctrl.receiptLookup.value?.operatorVerified).toBe(false);
     expect(ctrl.pendingSubmission.value?.status).toBe('queued');
+    expect(Number.isFinite(ctrl.lastRecoverySeconds.value)).toBe(true);
+    expect(ctrl.lastRecoverySeconds.value).toBeGreaterThanOrEqual(0);
   });
 
   it('enforces real HTTP endpoint URLs, headers, 409/403/503/426 semantics in HttpTaxReturnFilingPort', async () => {
@@ -683,6 +706,21 @@ describe('TaxReturnFilingController (J28b / J29b / J29d)', () => {
         humanProofToken: 'opk-live',
       }),
     ).rejects.toMatchObject({ status: 503, code: 'aifina.tax.return_submit_disabled' });
+
+    // Invalid submissionId surrogate rejected before issuing any HTTP request.
+    const callsBeforeInvalid = calls.length;
+    await expect(
+      port.submitSignedReturn({
+        scope: baseScope(),
+        returnId: R2_ID,
+        submissionId: `sub_${R2_ID}`,
+        attemptKey: 'Q2-bad-id',
+        authorityCode: '7701',
+        signatureB64: 'U0lH',
+        humanProofToken: 'opk-live',
+      }),
+    ).rejects.toMatchObject({ status: 422, code: 'aifina.validation.invalid_payload' });
+    expect(calls.length).toBe(callsBeforeInvalid);
 
     // Mandate attachment matches Rust SignedReturn.mchd (deny_unknown_fields).
     await port.submitSignedReturn({

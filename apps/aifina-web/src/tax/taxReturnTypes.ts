@@ -1,4 +1,11 @@
-import { formatMoneyDto, parseMoneyDto, type CurrencyCode, type MinorUnitsStr, type MoneyDto } from '../transport/apiClient';
+import {
+  formatMoneyDto,
+  parseMoneyDto,
+  parsePrefixedUlid,
+  type CurrencyCode,
+  type MinorUnitsStr,
+  type MoneyDto,
+} from '../transport/apiClient';
 
 export const TAX_EXPORT_VIEW_KEY = 'ru.tks.export';
 export const TAX_PREPARE_VIEW_KEY = 'ru.tks.prepare';
@@ -319,10 +326,42 @@ export interface TaxReturnSignerPort {
 }
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const TAX_ID_RE = /^tax_[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const CROCKFORD_B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const AUTHORITY_CODE_RE = /^\d{4}$/;
 const SAFE_KEY_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 const MINOR_STR_RE = /^(?:0|-?[1-9][0-9]{0,18})$/;
 const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+
+export function isTaxId(raw: string): boolean {
+  return TAX_ID_RE.test(raw.trim());
+}
+
+export function generateTaxId(): string {
+  let time = BigInt(Date.now());
+  const chars = new Array<string>(26);
+  for (let i = 9; i >= 0; i -= 1) {
+    chars[i] = CROCKFORD_B32[Number(time & 31n)] ?? '0';
+    time >>= 5n;
+  }
+  const randomBytes = new Uint8Array(10);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(randomBytes);
+  } else {
+    for (let i = 0; i < randomBytes.length; i += 1) {
+      randomBytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let rand = 0n;
+  for (const byte of randomBytes) {
+    rand = (rand << 8n) | BigInt(byte);
+  }
+  for (let i = 25; i >= 10; i -= 1) {
+    chars[i] = CROCKFORD_B32[Number(rand & 31n)] ?? '0';
+    rand >>= 5n;
+  }
+  return parsePrefixedUlid(`tax_${chars.join('')}`);
+}
 
 export function isSha256Hex(raw: string): boolean {
   return SHA256_RE.test(raw);
