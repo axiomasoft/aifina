@@ -424,7 +424,7 @@ pub async fn bind_source(
 
     db.execute(
         "INSERT INTO doc_draft_entry(org_id,id,created_at,status,source,proposed_fields,revision,deal_fingerprint,bec_quarantine_flag) \
-         VALUES($1,$2,$3,'DRAFT','OCR',$4,1,$5,0)",
+         VALUES($1,$2,$3,'DRAFT','OCR',$4,1,$5,FALSE)",
         vec![
             org.into(),
             draft_id.as_str().into(),
