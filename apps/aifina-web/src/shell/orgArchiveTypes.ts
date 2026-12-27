@@ -219,16 +219,44 @@ async function parseProblem(resp: Response): Promise<ArchiveProblem> {
   };
 }
 
+let idempFallbackSeq = 0;
+
+/** Builds an `Idempotency-Key` matching `aifina-api` Barrier 6 (`16..=128` printable ASCII, no whitespace). */
+export function makeArchiveIdempotencyKey(prefix = 'org-archive'): string {
+  const safePrefix = prefix.replace(/[^A-Za-z0-9._:-]/g, '-').slice(0, 48) || 'org-archive';
+  const rawSuffix =
+    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${(++idempFallbackSeq).toString(36)}`;
+  const key = `${safePrefix}-${rawSuffix}`.slice(0, 128);
+  return key.length >= 16 ? key : key.padEnd(16, '0');
+}
+
+export type HttpOrgArchiveTransportOptions = {
+  readonly baseUrl?: string | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
+};
+
 /** Default HTTP adapter wired to exact `I36a` backend routes (`/api/v1/org/archive/exports/*`). */
-export function createHttpOrgArchiveTransport(): OrgArchiveTransport {
-  const base = '/api/v1/org/archive/exports';
+export function createHttpOrgArchiveTransport(
+  options: HttpOrgArchiveTransportOptions = {},
+): OrgArchiveTransport {
+  const base = options.baseUrl ?? '/api/v1/org/archive/exports';
+  const doFetch: typeof fetch = (input, init) => (options.fetchImpl ?? globalThis.fetch)(input, init);
   return {
     async createExport(_orgId, input, signal) {
-      const resp = await fetch(base, {
+      const idempotencyKey =
+        input.idempotencyKey.length >= 16
+          ? input.idempotencyKey.slice(0, 128)
+          : makeArchiveIdempotencyKey(`org-archive-${input.idempotencyKey}`);
+      const resp = await doFetch(base, {
         method: 'POST',
-        headers: {'content-type': 'application/json'},
+        headers: {
+          'content-type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
         body: JSON.stringify({
-          idempotencyKey: input.idempotencyKey,
+          idempotencyKey,
           snapshotPosition: input.snapshotPosition,
           ...(input.ttlSecs !== undefined ? {ttlSecs: input.ttlSecs} : {}),
           ...(input.postTerminationAuthRef ? {postTerminationAuthRef: input.postTerminationAuthRef} : {}),
@@ -239,12 +267,12 @@ export function createHttpOrgArchiveTransport(): OrgArchiveTransport {
       return (await resp.json()) as ArchiveExportSummary;
     },
     async getStatus(_orgId, exportId, signal) {
-      const resp = await fetch(`${base}/${encodeURIComponent(exportId)}`, {signal});
+      const resp = await doFetch(`${base}/${encodeURIComponent(exportId)}`, {signal});
       if (!resp.ok) throw new OrgArchiveHttpError(await parseProblem(resp));
       return (await resp.json()) as ArchiveExportSummary;
     },
     async downloadPart(_orgId, exportId, partIndex, signal) {
-      const resp = await fetch(`${base}/${encodeURIComponent(exportId)}/parts/${partIndex}`, {signal});
+      const resp = await doFetch(`${base}/${encodeURIComponent(exportId)}/parts/${partIndex}`, {signal});
       if (!resp.ok) throw new OrgArchiveHttpError(await parseProblem(resp));
       const buf = new Uint8Array(await resp.arrayBuffer());
       return {
@@ -255,9 +283,12 @@ export function createHttpOrgArchiveTransport(): OrgArchiveTransport {
       };
     },
     async reauthorize(_orgId, exportId, input, signal) {
-      const resp = await fetch(`${base}/${encodeURIComponent(exportId)}/reauthorize`, {
+      const resp = await doFetch(`${base}/${encodeURIComponent(exportId)}/reauthorize`, {
         method: 'POST',
-        headers: {'content-type': 'application/json'},
+        headers: {
+          'content-type': 'application/json',
+          'Idempotency-Key': makeArchiveIdempotencyKey('org-archive-reauth'),
+        },
         body: JSON.stringify(input),
         signal,
       });
@@ -265,20 +296,26 @@ export function createHttpOrgArchiveTransport(): OrgArchiveTransport {
       return (await resp.json()) as ArchiveExportSummary;
     },
     async closeExport(_orgId, exportId, signal) {
-      const resp = await fetch(`${base}/${encodeURIComponent(exportId)}/close`, {
+      const resp = await doFetch(`${base}/${encodeURIComponent(exportId)}/close`, {
         method: 'POST',
+        headers: {
+          'Idempotency-Key': makeArchiveIdempotencyKey('org-archive-close'),
+        },
         signal,
       });
       if (!resp.ok) throw new OrgArchiveHttpError(await parseProblem(resp));
       return (await resp.json()) as ArchiveExportSummary;
     },
     async getHistory(_orgId, exportId, signal) {
-      const resp = await fetch(`${base}/${encodeURIComponent(exportId)}/history`, {signal});
+      const resp = await doFetch(`${base}/${encodeURIComponent(exportId)}/history`, {signal});
       if (!resp.ok) throw new OrgArchiveHttpError(await parseProblem(resp));
       return (await resp.json()) as ArchiveExportHistory;
     },
   };
 }
+
+/** Shared default HTTP transport wired into `OrgArchivePanel` when no override prop is injected. */
+export const httpOrgArchiveTransport: OrgArchiveTransport = createHttpOrgArchiveTransport();
 
 export function formatMinorRub(minor: string, currency = 'RUB'): string {
   const neg = minor.startsWith('-');

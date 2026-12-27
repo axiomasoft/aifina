@@ -4,6 +4,8 @@ import {isExpiredAt} from './accessGuard';
 import {
   OrgArchiveHttpError,
   formatMinorRub,
+  httpOrgArchiveTransport,
+  makeArchiveIdempotencyKey,
   readSavedArchiveTask,
   writeSavedArchiveTask,
   type ArchiveExportHistory,
@@ -61,9 +63,12 @@ const rootAbort = new AbortController();
 let activeAbort: AbortController | null = null;
 let reqSeq = 0;
 
-const hasTransport = computed(() => Boolean(props.transport));
+const clockTick = ref(0);
+const activeTransport = computed<OrgArchiveTransport>(() => props.transport ?? httpOrgArchiveTransport);
+const hasTransport = computed(() => Boolean(activeTransport.value));
 const canOwnerAct = computed(() => props.role === 'owner' || props.role === 'builtin.owner' || props.role === 'org_owner');
 const nowSecs = computed(() => {
+  void clockTick.value;
   const ms = props.clock ? props.clock() : Date.now();
   return Math.floor((ms + (props.serverOffsetMs ?? 0)) / 1000);
 });
@@ -152,7 +157,9 @@ function applyFailure(err: unknown) {
   if (err instanceof OrgArchiveHttpError) {
     errorCode.value = err.problem.code;
     errorText.value = err.problem.detail;
-    if (err.problem.lastConfirmedOp) {
+    if (err.problem.code === 'aifina.archive.org_mismatch') {
+      lastConfirmedOp.value = null;
+    } else if (err.problem.lastConfirmedOp) {
       lastConfirmedOp.value = err.problem.lastConfirmedOp;
     }
     if (
@@ -171,7 +178,8 @@ function applyFailure(err: unknown) {
 }
 
 async function restoreSavedTask() {
-  if (!props.transport || !props.orgId) return;
+  clockTick.value += 1;
+  if (!props.orgId) return;
   const saved = readSavedArchiveTask(props.orgId);
   if (!saved) return;
   if (saved.postTerminationAuthRef && !postTerminationAuthRef.value) {
@@ -186,7 +194,7 @@ async function restoreSavedTask() {
   errorText.value = '';
   errorCode.value = '';
   try {
-    const res = await props.transport.getStatus(props.orgId, saved.exportId, signal);
+    const res = await activeTransport.value.getStatus(props.orgId, saved.exportId, signal);
     if (seq !== reqSeq || signal.aborted) return;
     if (res.orgId !== props.orgId) {
       applyFailure(new OrgArchiveHttpError({
@@ -207,6 +215,7 @@ async function restoreSavedTask() {
 }
 
 async function openArchiveMenu() {
+  clockTick.value += 1;
   menuOpen.value = true;
   await restoreSavedTask();
 }
@@ -218,7 +227,8 @@ function closeArchiveMenu() {
 }
 
 async function requestArchive() {
-  if (!props.transport || !props.orgId) return;
+  clockTick.value += 1;
+  if (!props.orgId) return;
   const pos = Number.parseInt(snapshotPositionInput.value, 10);
   if (!Number.isFinite(pos) || pos < 0) {
     errorCode.value = 'aifina.validation.invalid_payload';
@@ -226,14 +236,14 @@ async function requestArchive() {
     return;
   }
   if (!idempotencyKey.value) {
-    idempotencyKey.value = `org-archive-${props.orgId}-${pos}`;
+    idempotencyKey.value = makeArchiveIdempotencyKey(`org-archive-${props.orgId}-${pos}`);
   }
   const {seq, signal} = nextSignal();
   busy.value = true;
   errorText.value = '';
   errorCode.value = '';
   try {
-    const res = await props.transport.createExport(
+    const res = await activeTransport.value.createExport(
       props.orgId,
       {
         idempotencyKey: idempotencyKey.value,
@@ -263,7 +273,8 @@ async function requestArchive() {
 }
 
 async function reverifyStatus() {
-  if (!props.transport || !props.orgId) return;
+  clockTick.value += 1;
+  if (!props.orgId) return;
   const targetId = task.value?.exportId || readSavedArchiveTask(props.orgId)?.exportId || '';
   if (!targetId) {
     await requestArchive();
@@ -274,7 +285,7 @@ async function reverifyStatus() {
   errorText.value = '';
   errorCode.value = '';
   try {
-    const res = await props.transport.getStatus(props.orgId, targetId, signal);
+    const res = await activeTransport.value.getStatus(props.orgId, targetId, signal);
     if (seq !== reqSeq || signal.aborted) return;
     if (res.orgId !== props.orgId) {
       applyFailure(new OrgArchiveHttpError({
@@ -295,14 +306,16 @@ async function reverifyStatus() {
 }
 
 async function downloadPart(partIndex: number) {
-  if (!props.transport || !props.orgId || !task.value) return;
+  clockTick.value += 1;
+  if (!props.orgId || !task.value) return;
+  if (!downloadsAllowed.value) return;
   const exportId = task.value.exportId;
   const {seq, signal} = nextSignal();
   busy.value = true;
   errorText.value = '';
   errorCode.value = '';
   try {
-    const part = await props.transport.downloadPart(props.orgId, exportId, partIndex, signal);
+    const part = await activeTransport.value.downloadPart(props.orgId, exportId, partIndex, signal);
     if (seq !== reqSeq || signal.aborted) return;
     downloadedParts.value = {
       ...downloadedParts.value,
@@ -317,11 +330,11 @@ async function downloadPart(partIndex: number) {
 }
 
 async function closeExportTask() {
-  if (!props.transport || !props.orgId || !task.value) return;
+  if (!props.orgId || !task.value) return;
   const {seq, signal} = nextSignal();
   busy.value = true;
   try {
-    const res = await props.transport.closeExport(props.orgId, task.value.exportId, signal);
+    const res = await activeTransport.value.closeExport(props.orgId, task.value.exportId, signal);
     if (seq !== reqSeq || signal.aborted) return;
     task.value = res;
     downloadedParts.value = {};
@@ -334,11 +347,11 @@ async function closeExportTask() {
 }
 
 async function loadHistory() {
-  if (!props.transport || !props.orgId || !task.value) return;
+  if (!props.orgId || !task.value) return;
   const {seq, signal} = nextSignal();
   busy.value = true;
   try {
-    const res = await props.transport.getHistory(props.orgId, task.value.exportId, signal);
+    const res = await activeTransport.value.getHistory(props.orgId, task.value.exportId, signal);
     if (seq !== reqSeq || signal.aborted) return;
     history.value = res;
   } catch (err) {
