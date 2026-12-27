@@ -360,6 +360,35 @@ class HttpPersonaTransport
     return reply.body;
   }
 
+  /// Sends an authenticated JSON request and returns raw status + body without stripping
+  /// domain problem extensions (such as `lastConfirmedOp` on archive export errors).
+  Future<({int statusCode, PersonaJson body})> requestRawJson(
+    String path, {
+    PersonaJson? body,
+    String? key,
+    Map<String, String>? extraHeaders,
+  }) => host._sendJsonUnchecked(
+    method: body == null ? 'GET' : 'POST',
+    path: '/api/v1/$path',
+    bodyJson: body == null ? null : _formJson(body),
+    extraHeaders: <String, String>{
+      if (key != null) 'Idempotency-Key': key,
+      if (extraHeaders != null) ...extraHeaders,
+    },
+  );
+
+  /// Sends an authenticated GET request for binary organization archive parts and returns headers.
+  Future<({int statusCode, List<int> bytes, Map<String, String> headers})> requestArchiveBinary(
+    String path,
+  ) async {
+    final reply = await host._sendBinaryWithHeaders(
+      method: 'GET',
+      path: '/api/v1/$path',
+      accept: 'application/octet-stream',
+    );
+    return (statusCode: reply.statusCode, bytes: reply.bytes, headers: reply.headers);
+  }
+
   @override
   Future<PersonaJson> load(String screen, [String term = '']) => switch (screen) {
     'studio.shell' => request('ui/shell'),

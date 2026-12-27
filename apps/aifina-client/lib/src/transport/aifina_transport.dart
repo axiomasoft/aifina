@@ -2047,7 +2047,7 @@ final class HttpWsTransport
     );
   }
 
-  Future<({int statusCode, Map<String, Object?> body})> _sendJson({
+  Future<({int statusCode, Map<String, Object?> body})> _sendJsonUnchecked({
     required String method,
     required String path,
     Map<String, String> extraHeaders = const <String, String>{},
@@ -2063,13 +2063,12 @@ final class HttpWsTransport
     };
 
     if (_httpExecutor != null) {
-      final result = await _httpExecutor(
+      return _httpExecutor(
         method: method,
         uri: uri,
         headers: headers,
         bodyJson: bodyJson,
       );
-      return _checked(result.statusCode, result.body);
     }
 
     final HttpClientRequest req = await _client.openUrl(method, uri);
@@ -2103,12 +2102,46 @@ final class HttpWsTransport
     }
     final Map<String, Object?> map =
         decoded is Map<String, Object?> ? decoded : <String, Object?>{};
-    return _checked(res.statusCode, map);
+    return (statusCode: res.statusCode, body: map);
+  }
+
+  Future<({int statusCode, Map<String, Object?> body})> _sendJson({
+    required String method,
+    required String path,
+    Map<String, String> extraHeaders = const <String, String>{},
+    String? bodyJson,
+  }) async {
+    final result = await _sendJsonUnchecked(
+      method: method,
+      path: path,
+      extraHeaders: extraHeaders,
+      bodyJson: bodyJson,
+    );
+    return _checked(result.statusCode, result.body);
   }
 
   /// Sends an authenticated HTTP request expecting raw binary bytes (e.g., PDF/XLSX export).
   /// On non-2xx responses parses JSON `ProblemDetails` and throws without returning partial bytes.
   Future<({int statusCode, String contentType, List<int> bytes})> _sendBinary({
+    required String method,
+    required String path,
+    Map<String, String> extraHeaders = const <String, String>{},
+    String? bodyJson,
+    String accept = 'application/octet-stream, application/pdf, application/zip, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }) async {
+    final res = await _sendBinaryWithHeaders(
+      method: method,
+      path: path,
+      extraHeaders: extraHeaders,
+      bodyJson: bodyJson,
+      accept: accept,
+    );
+    return (statusCode: res.statusCode, contentType: res.contentType, bytes: res.bytes);
+  }
+
+  /// Sends an authenticated HTTP request expecting raw binary bytes and exposes lowercase headers.
+  Future<({int statusCode, String contentType, List<int> bytes, Map<String, String> headers})>
+      _sendBinaryWithHeaders({
     required String method,
     required String path,
     Map<String, String> extraHeaders = const <String, String>{},
@@ -2145,7 +2178,16 @@ final class HttpWsTransport
     }
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final ct = res.headers.contentType?.mimeType ?? '';
-      return (statusCode: res.statusCode, contentType: ct, bytes: rawBytes);
+      final respHeaders = <String, String>{};
+      res.headers.forEach((name, values) {
+        if (values.isNotEmpty) respHeaders[name.toLowerCase()] = values.join(', ');
+      });
+      return (
+        statusCode: res.statusCode,
+        contentType: ct,
+        bytes: rawBytes,
+        headers: respHeaders,
+      );
     }
     Map<String, Object?> errMap = <String, Object?>{};
     try {

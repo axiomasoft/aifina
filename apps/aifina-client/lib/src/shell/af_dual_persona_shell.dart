@@ -59,6 +59,9 @@ import 'instance_admin_roles_view.dart';
 import 'org_admin_plugins_view.dart';
 import 'org_admin_settings_view.dart';
 import 'org_admin_studio_view.dart';
+import 'org_archive_controller.dart';
+import 'org_archive_http_source.dart';
+import 'org_archive_view.dart';
 import 'owner_navigation.dart';
 import 'assets_stock_explain_view.dart';
 import 'role_views_http_sources.dart';
@@ -546,6 +549,10 @@ class AfDualPersonaShell extends StatefulWidget {
     this.orgPluginsSource,
     this.orgStudioSource,
     this.orgSettingsSource,
+    this.orgArchiveSource,
+    this.orgArchiveTaskStore,
+    this.orgArchiveServiceTerminated = false,
+    this.orgArchiveSupportChannel = '',
     this.instanceId,
     this.instancePluginsSource,
     this.instanceRolesSource,
@@ -650,6 +657,10 @@ class AfDualPersonaShell extends StatefulWidget {
   final OrgAdminPluginsDataSource? orgPluginsSource;
   final OrgAdminStudioDataSource? orgStudioSource;
   final OrgAdminSettingsDataSource? orgSettingsSource;
+  final OrgArchiveDataSource? orgArchiveSource;
+  final OrgArchiveTaskStore? orgArchiveTaskStore;
+  final bool orgArchiveServiceTerminated;
+  final String orgArchiveSupportChannel;
   final String? instanceId;
   final InstanceAdminPluginsDataSource? instancePluginsSource;
   final InstanceAdminRolesDataSource? instanceRolesSource;
@@ -815,6 +826,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final OrgAdminPluginsController _orgPluginsController = OrgAdminPluginsController();
   final OrgAdminStudioController _orgStudioController = OrgAdminStudioController();
   final OrgAdminSettingsController _orgSettingsController = OrgAdminSettingsController();
+  late final OrgArchiveController _orgArchiveController =
+      OrgArchiveController(taskStore: widget.orgArchiveTaskStore);
+  OrgArchiveDataSource? _derivedOrgArchiveSource;
+  PersonaTransport? _derivedOrgArchiveApi;
+  bool _orgArchiveMenuExpanded = false;
+  final FocusNode _orgArchiveMenuTriggerFocus = FocusNode(debugLabel: 'org_archive_menu_trigger');
+  final FocusNode _orgArchiveReverifyFocus = FocusNode(debugLabel: 'org_archive_reverify');
   final InstanceAdminPluginsController _instancePluginsController =
       InstanceAdminPluginsController();
   final InstanceAdminRolesController _instanceRolesController = InstanceAdminRolesController();
@@ -1619,6 +1637,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _orgSettingsActionFocus.dispose();
     _orgSettingsLoadMoreFocus.dispose();
     _orgSettingsController.dispose();
+    _orgArchiveMenuTriggerFocus.dispose();
+    _orgArchiveReverifyFocus.dispose();
+    _orgArchiveController.dispose();
     for (final node in _instancePluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -2592,6 +2613,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       orgId: widget.orgId ?? '',
       permissionsVersion: '',
     );
+    _orgArchiveMenuExpanded = false;
+    _orgArchiveController.clearOnRevocationOrPause();
     _instancePluginsController.clearOnContextChange(
       instanceId: widget.instanceId ?? '',
       orgId: widget.orgId ?? '',
@@ -2770,6 +2793,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     if (rawHorizon is int && (rawHorizon == 30 || rawHorizon == 90)) {
       _horizonDays = rawHorizon;
     }
+    _orgArchiveController.syncContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+    );
   }
 
   bool _matchesExpectedOrg(PersonaJson source, {String? expectedRole, String? expectedPermissionsVersion}) {
@@ -2808,6 +2836,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _edoHistoryController.clearOnRevocation();
     _clearTaxReturnAttempts();
     _taxReturnExportController.clearOnRevocation();
+    _orgArchiveMenuExpanded = false;
+    _orgArchiveController.clearOnRevocationOrPause();
     _clearContext(preserveReceipt: false);
     _protectedViewLocked = true;
     contextMismatch = true;
@@ -2941,6 +2971,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     }
     if (widget.bankHistorySnapshotStore != oldWidget.bankHistorySnapshotStore) {
       _bankHistoryController.attachSnapshotStore(widget.bankHistorySnapshotStore);
+    }
+    if (widget.orgArchiveTaskStore != oldWidget.orgArchiveTaskStore) {
+      _orgArchiveController.attachTaskStore(widget.orgArchiveTaskStore);
     }
     if (widget.bankBulkDecisionSnapshotStore != oldWidget.bankBulkDecisionSnapshotStore) {
       _bulkDecisionController.attachSnapshotStore(widget.bankBulkDecisionSnapshotStore);
@@ -4647,6 +4680,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         code: msg.isNotEmpty ? msg : 'aifina.authz.access_denied',
         supportRef: ref,
       );
+      _orgArchiveMenuExpanded = false;
+      _orgArchiveController.clearOnRevocationOrPause();
       _savedTargetController.clearOnRevocation();
       _supportCodeController.clearOnCollapseOrRevocation();
       _clearContext(preserveReceipt: _lastAction != null);
@@ -5284,6 +5319,33 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   child: const Text('Сохранённые', softWrap: true),
                 ),
               ),
+            if (active.isNotEmpty && !account && !_isProtectedViewClosed)
+              Semantics(
+                container: true,
+                label: 'Данные организации',
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    AfButton(
+                      key: const ValueKey('shell_org_data_menu_btn'),
+                      focusNode: _orgArchiveMenuTriggerFocus,
+                      primary: _orgArchiveMenuExpanded || panel == 'org_archive',
+                      onPressed: () => setState(() {
+                        _orgArchiveMenuExpanded = !_orgArchiveMenuExpanded;
+                      }),
+                      child: const Text('Данные организации', softWrap: true),
+                    ),
+                    if (_orgArchiveMenuExpanded)
+                      AfButton(
+                        key: const ValueKey('shell_org_archive_open_btn'),
+                        onPressed: _openOrgArchivePanel,
+                        child: const Text('Получить архив', softWrap: true),
+                      ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -5737,6 +5799,71 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         onOpenSupportCode: () => _openSupportCodePanel(origin: _panelOriginFocus),
       );
     }(),
+    'org_archive' => OrgArchiveView(
+      controller: _orgArchiveController,
+      hasSource: _effectiveOrgArchiveSource != null,
+      isLocalMode: _isLocalMode,
+      nowUtcSecs: _orgArchiveNowUtcSecs,
+      assignmentValidToSecs: _assignmentValidToSecs,
+      serviceTerminated: widget.orgArchiveServiceTerminated,
+      supportChannel: widget.orgArchiveSupportChannel,
+      reverifyFocusNode: _orgArchiveReverifyFocus,
+      onRequestArchive: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.requestExport(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onReverify: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.reverifyStatus(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onDownloadPart: (idx) {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.downloadPart(
+            _effectiveOrgArchiveSource,
+            partIndex: idx,
+            nowUtcSecs: _orgArchiveNowUtcSecs,
+            assignmentValidToSecs: _assignmentValidToSecs,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onCloseExport: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.closeExport(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onLoadHistory: () {
+        _syncOrgArchiveContext();
+        unawaited(
+          _orgArchiveController.loadHistory(
+            _effectiveOrgArchiveSource,
+            onChanged: _onOrgArchiveChanged,
+          ),
+        );
+      },
+      onCollapse: _closeTopPanel,
+      onOpenOsvReport: _openOsvReportFromArchive,
+      onOpenHelp: () => setState(() => _setPanel('help', pushReturn: true)),
+      onDraftChanged: () {
+        _orgArchiveController.persistPointer();
+        setState(() {});
+      },
+    ),
     'saved_targets' => SavedTargetPanelView(
       controller: _savedTargetController,
       canPinCurrent: _activePinRef() != null,
@@ -8553,6 +8680,76 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       return _derivedTaxReturnExportSource;
     }
     return null;
+  }
+
+  OrgArchiveDataSource? get _effectiveOrgArchiveSource {
+    if (widget.orgArchiveSource != null) return widget.orgArchiveSource;
+    final api = widget.api;
+    if (api is HttpPersonaTransport) {
+      if (!identical(_derivedOrgArchiveApi, api)) {
+        _derivedOrgArchiveApi = api;
+        _derivedOrgArchiveSource = HttpOrgArchiveDataSource(api);
+      }
+      return _derivedOrgArchiveSource;
+    }
+    return null;
+  }
+
+  int get _orgArchiveNowUtcSecs {
+    final nowMs = (widget.clock?.call() ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+    return (nowMs + _serverClockOffsetMs) ~/ 1000;
+  }
+
+  int? get _assignmentValidToSecs =>
+      _assignmentExpiresAtUtcMs != null ? _assignmentExpiresAtUtcMs! ~/ 1000 : null;
+
+  void _syncOrgArchiveContext() {
+    _orgArchiveController.syncContext(
+      orgId: widget.orgId ?? '',
+      role: active,
+      permissionsVersion: _permissionsVersion,
+    );
+  }
+
+  void _onOrgArchiveChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_orgArchiveController.errorText.isNotEmpty && panel == 'org_archive') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && panel == 'org_archive' && _orgArchiveReverifyFocus.canRequestFocus) {
+          _orgArchiveReverifyFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _openOrgArchivePanel() {
+    _syncOrgArchiveContext();
+    setState(() {
+      _orgArchiveMenuExpanded = false;
+      _setPanel('org_archive', origin: _orgArchiveMenuTriggerFocus);
+    });
+    unawaited(
+      _orgArchiveController.restoreSavedTask(
+        _effectiveOrgArchiveSource,
+        onChanged: _onOrgArchiveChanged,
+      ),
+    );
+  }
+
+  void _openOsvReportFromArchive() {
+    setState(() {
+      _setPanel('');
+      if (active == 'owner' && ownerAllowedKeys.contains(OwnerRouteKey.taxes)) {
+        _goToOwnerSection(OwnerRouteKey.taxes, recordBack: true);
+      } else if (rail.contains('trial_balance')) {
+        section = 'trial_balance';
+      } else if (rail.contains('reports')) {
+        section = 'reports';
+      } else if (rail.contains('taxes')) {
+        section = 'taxes';
+      }
+    });
   }
 
   void _clearTaxReturnAttempts() {
