@@ -43,7 +43,8 @@ pub(super) async fn find_replacement_by_key(
     let rows = db
         .rows(
             "SELECT direction_id,CAST(ext AS TEXT) AS ext FROM doc_header \
-             WHERE org_id=$1 AND doc_type='PRIMARY_DOCUMENT' AND status='POSTED' \
+             WHERE org_id=$1 AND doc_type='PRIMARY_DOCUMENT' \
+               AND status IN ('POSTED','REVERSED','SUPERSEDED_BY_ADJUSTMENT') \
              ORDER BY posted_at DESC, id DESC",
             vec![ctx.org_id.as_str().into()],
         )
@@ -75,7 +76,8 @@ pub(super) async fn find_replacement_for_original(
     let rows = db
         .rows(
             "SELECT direction_id,CAST(ext AS TEXT) AS ext FROM doc_header \
-             WHERE org_id=$1 AND doc_type='PRIMARY_DOCUMENT' AND status='POSTED' \
+             WHERE org_id=$1 AND doc_type='PRIMARY_DOCUMENT' \
+               AND status IN ('POSTED','REVERSED','SUPERSEDED_BY_ADJUSTMENT') \
              ORDER BY posted_at DESC, id DESC",
             vec![ctx.org_id.as_str().into()],
         )

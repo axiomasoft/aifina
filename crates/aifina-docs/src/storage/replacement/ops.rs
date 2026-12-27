@@ -68,7 +68,16 @@ pub(crate) async fn complete<T: PrimaryTransaction>(
     let payload_sha256 = sha256_hex(canonicalize_jcs_string(&req).map_err(invalid)?.as_bytes());
     verify_org(&mut tx.data(), ctx).await?;
 
-    // 1. Org-wide idempotency lookup FIRST (prevents cross-direction key collisions without leaks).
+    // 1. Re-verify current human write authorization BEFORE any lookup/replay or lock.
+    if !is_human_write_authorized(ctx) {
+        return Err(ProblemDetails::from_code(
+            "aifina.authz.forbidden",
+            "human actor with doc.primary.post permission required to complete replacement",
+        )
+        .with_status(403));
+    }
+
+    // 2. Org-wide idempotency lookup (prevents cross-direction key collisions without leaks).
     match find_replacement_by_key(&mut tx.data(), ctx, key).await? {
         ReplacementKeyLookup::Visible(mut existing) => {
             if existing.payload_sha256 != payload_sha256
@@ -91,10 +100,10 @@ pub(crate) async fn complete<T: PrimaryTransaction>(
         ReplacementKeyLookup::NotFound => {}
     }
 
-    // 2. Verify original document existence & direction visibility BEFORE state checks.
+    // 3. Verify original document existence & direction visibility BEFORE state checks.
     let orig_header = load_header(&mut tx.data(), ctx, &req.original_doc_id).await?;
 
-    // 3. Serialize competing replacements for the same original document inside the transaction.
+    // 4. Serialize competing replacements for the same original document inside the transaction.
     tx.data()
         .lock_entity(
             ctx.org_id.as_str(),
@@ -102,7 +111,7 @@ pub(crate) async fn complete<T: PrimaryTransaction>(
         )
         .await?;
 
-    // 4. Reject a second replacement under a different key (one replacement per original).
+    // 5. Reject a second replacement under a different key (one replacement per original).
     if let Some(existing) =
         find_replacement_for_original(&mut tx.data(), ctx, &req.original_doc_id).await?
     {
@@ -113,15 +122,6 @@ pub(crate) async fn complete<T: PrimaryTransaction>(
                 existing.replacement_doc_id
             ),
         ));
-    }
-
-    // 5. Re-verify current human write authorization before writing.
-    if !is_human_write_authorized(ctx) {
-        return Err(ProblemDetails::from_code(
-            "aifina.authz.forbidden",
-            "human actor with doc.primary.post permission required to complete replacement",
-        )
-        .with_status(403));
     }
 
     // 6. Verify original document status, F06 draft_revision, and currency consistency.

@@ -227,6 +227,14 @@ fn storno_entry_count(conn: &Connection, org: &OrgId) -> Res<i64> {
     )?)
 }
 
+fn sync_outbox_count(conn: &Connection, org: &OrgId) -> Res<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sync_outbox WHERE org_id=?1",
+        [org.as_str()],
+        |r| r.get(0),
+    )?)
+}
+
 fn trial_balance_totals(conn: &Connection, ctx: &TenantCtx, book: &str) -> Res<(i64, i64)> {
     let sel = parse_query("fin.trial_balance", r#"{"currency":"RUB"}"#)?
         .ok_or("missing trial_balance selector")?;
@@ -802,10 +810,231 @@ async fn sqlite_k18_k19_interrupted_replacement_end_to_end_and_turnover_parity()
     assert_eq!(err.code, "aifina.docs.replacement_already_committed");
     assert_eq!(err.status, 409);
 
+    // 9a. F17A-B1 regression: post-commit ActorKind::Ai (chief_accountant) and read-only `cfo`
+    // MUST get 403 before any lookup/replay, without leaking DOC_REPL or writing to sync_outbox.
+    let outbox_before = {
+        let tx = host.begin_immediate_write().await?;
+        sync_outbox_count(tx.conn()?, &org)?
+    };
+    let ai_post_ctx = make_ctx(&org, &tenant, "chief_accountant", "*", ActorKind::Ai);
+    let cfo_post_ctx = make_ctx(&org, &tenant, "cfo", "*", ActorKind::Human);
+    for (label, ctx_bad, k, doc_id, m2) in [
+        (
+            "ai-same-key-same-body",
+            &ai_post_ctx,
+            repl_key,
+            DOC_REPL,
+            23_550,
+        ),
+        (
+            "ai-same-key-mutated",
+            &ai_post_ctx,
+            repl_key,
+            DOC_REPL,
+            23_450,
+        ),
+        (
+            "ai-new-key",
+            &ai_post_ctx,
+            "k-f17a-ai-after-commit",
+            DOC_COMPETING,
+            23_550,
+        ),
+        ("cfo-same-key", &cfo_post_ctx, repl_key, DOC_REPL, 23_550),
+    ] {
+        let err = run_cmd(
+            &mut host,
+            ctx_bad,
+            COMPLETE_REPLACEMENT,
+            k,
+            &repl_payload_33550(doc_id, m2, 1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, 403, "expected 403 for {label}");
+        assert!(!err.detail.contains(DOC_REPL), "leaked DOC_REPL on {label}");
+    }
+    {
+        let tx = host.begin_immediate_write().await?;
+        assert_eq!(sync_outbox_count(tx.conn()?, &org)?, outbox_before);
+    }
+
+    // 9b. F17A-B2 regression (on a physical copy): after DOC_REPL itself is reversed via real
+    // F16 storno + F17c stock compensation (status='REVERSED'), `resume(storno_key)` still opens
+    // DOC_REPL (`replacement_committed`), replay of `repl_key` with a new doc_id returns 409
+    // `payload_mismatch`, and a new key for DOC_ORIG returns 409 `replacement_already_committed`.
+    drop(host);
+    let reversed_repl_copy = dir.path().join("f17a_reversed_repl_copy.sqlite");
+    std::fs::copy(&db_path, &reversed_repl_copy)?;
+    {
+        let mut rev_host = open_sqlite(&reversed_repl_copy)?;
+        let (repl_rsbu_entry_id, repl_group_id) = {
+            let tx = rev_host.begin_immediate_write().await?;
+            let (eid, gid): (String, String) = tx.conn()?.query_row(
+                "SELECT id, posting_group_id FROM fin_journal_entry
+                 WHERE org_id=?1 AND document_id=?2 AND book_code='RSBU'",
+                params![org.as_str(), DOC_REPL],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            (JournalEntryId::parse(&eid)?, JournalEntryId::parse(&gid)?)
+        };
+        let repl_storno_key = "k-f16-storno-repl-33550";
+        let repl_storno_rec: FullStornoReceipt = {
+            let tx = rev_host.begin_immediate_write().await?;
+            let req = FullStornoDispatchPayload {
+                request: FullStornoRequest {
+                    idempotency_key: repl_storno_key.to_owned(),
+                    source: StornoSourceExpectation {
+                        org_id: org.clone(),
+                        entry_id: repl_rsbu_entry_id.clone(),
+                        posting_group_id: repl_group_id.clone(),
+                        source_document_id: Some(DocumentId::parse(DOC_REPL)?),
+                        expected_version: 1,
+                    },
+                    occurred_on: date,
+                    reason: "Subsequent reversal of replacement document".to_owned(),
+                    mode: StornoMode::RedNegative,
+                    tax_period_nu: None,
+                    vat_period: None,
+                    vat_sheet_kind: None,
+                },
+                stock_compensation: Some(StockCompensationCheck::Approved {
+                    compensation_method: APPROVED_COMPENSATION_METHOD.to_owned(),
+                    lot_check_passed: true,
+                    verified_positions: vec![
+                        StockPositionCheck {
+                            line_key: RLINE_1.to_owned(),
+                            warehouse_id: WH_1.to_owned(),
+                            lot_id: SKU_1.to_owned(),
+                            qty_micro: QtyMicro(1_000_000),
+                            amount: Money::new(10_000, cur)?,
+                            lot_available: true,
+                        },
+                        StockPositionCheck {
+                            line_key: RLINE_2.to_owned(),
+                            warehouse_id: WH_2.to_owned(),
+                            lot_id: SKU_2.to_owned(),
+                            qty_micro: QtyMicro(1_000_000),
+                            amount: Money::new(23_550, cur)?,
+                            lot_available: true,
+                        },
+                    ],
+                }),
+                current_source_version: Some(1),
+            };
+            let mut repl_storno_ctx = storno_ctx.clone();
+            repl_storno_ctx.correlation_id = CommandReceiptId::generate();
+            let raw = journal::dispatch(
+                tx.conn()?,
+                &repl_storno_ctx,
+                RED_STORNO_ONCE,
+                &serde_json::to_value(&req)?,
+                repl_storno_key,
+                NOW_MS + 7,
+            )?
+            .ok_or("expected F16 storno receipt for DOC_REPL")?;
+            tx.commit()?;
+            serde_json::from_str(&raw)?
+        };
+        run_cmd(
+            &mut rev_host,
+            &storno_ctx,
+            COMPENSATE_STOCK,
+            "k-f17c-comp-repl-33550",
+            &json!({
+                "docId": DOC_REPL,
+                "expectedDraftRevision": 1,
+                "occurredOn": "2026-04-15",
+                "reason": "Subsequent stock compensation of replacement document",
+                "compensationMethod": APPROVED_COMPENSATION_METHOD,
+                "resources": resources_for(RLINE_1, RLINE_2),
+                "ledgerStorno": {
+                    "originalEntryId": repl_rsbu_entry_id,
+                    "originalPostingGroupId": repl_group_id,
+                    "stornoEntryId": repl_storno_rec.storno_entry_id,
+                    "stornoPostingGroupId": repl_storno_rec.storno_posting_group_id,
+                    "netDebit": {"minor": "0", "currency": "RUB"},
+                    "netCredit": {"minor": "0", "currency": "RUB"},
+                    "localBookFixture": false
+                }
+            }),
+        )
+        .await?;
+
+        {
+            let tx = rev_host.begin_immediate_write().await?;
+            let repl_status: String = tx.conn()?.query_row(
+                "SELECT status FROM doc_header WHERE org_id=?1 AND id=?2",
+                params![org.as_str(), DOC_REPL],
+                |r| r.get(0),
+            )?;
+            assert_eq!(repl_status, "REVERSED");
+
+            let resumed_after_rev: ReplacementResumeState = serde_json::from_value(
+                tax::query(
+                    tx.conn()?,
+                    &repl_ctx,
+                    REPLACEMENT_RESUME,
+                    &json!({"id": storno_key}),
+                    NOW_MS + 8,
+                )?
+                .data,
+            )?;
+            assert_eq!(resumed_after_rev.status, "replacement_committed");
+            assert!(!resumed_after_rev.can_complete_replacement);
+            assert_eq!(
+                resumed_after_rev
+                    .replacement
+                    .as_ref()
+                    .map(|r| r.replacement_doc_id.as_str()),
+                Some(DOC_REPL)
+            );
+        }
+
+        // Same key with same payload -> idempotent replay even after DOC_REPL is REVERSED.
+        let replayed_after_rev: ReceiptReplacementReceipt = serde_json::from_str(
+            &run_cmd(
+                &mut rev_host,
+                &repl_ctx,
+                COMPLETE_REPLACEMENT,
+                repl_key,
+                &repl_payload_33550(DOC_REPL, 23_550, 1),
+            )
+            .await?,
+        )?;
+        assert!(replayed_after_rev.replayed);
+        assert_eq!(replayed_after_rev.replacement_doc_id.as_str(), DOC_REPL);
+
+        // Same key with new doc_id -> 409 payload_mismatch.
+        let err = run_cmd(
+            &mut rev_host,
+            &repl_ctx,
+            COMPLETE_REPLACEMENT,
+            repl_key,
+            &repl_payload_33550(DOC_COMPETING, 23_550, 1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "aifina.idempotency.payload_mismatch");
+        assert_eq!(err.status, 409);
+
+        // New key for DOC_ORIG -> 409 replacement_already_committed (no second replacement).
+        let err = run_cmd(
+            &mut rev_host,
+            &repl_ctx,
+            COMPLETE_REPLACEMENT,
+            "k-f17a-after-repl-reversed",
+            &repl_payload_33550(DOC_COMPETING, 23_550, 1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "aifina.docs.replacement_already_committed");
+        assert_eq!(err.status, 409);
+    }
+
     // 10. K19 independent re-read after restart: `resume` opens existing replacement,
     // docs, stock (2 units NOT 4, 10000 + 23550), journal entries, OSV (33550/33550),
     // and all authors/dates/reasons/links available.
-    drop(host);
     let mut host = open_sqlite(&db_path)?;
     {
         let tx = host.begin_immediate_write().await?;
