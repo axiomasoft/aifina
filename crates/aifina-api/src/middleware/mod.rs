@@ -21,6 +21,27 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod admission;
 pub(crate) mod authentication;
 mod authorized;
+#[cfg(test)]
+pub(crate) async fn dispatch_authorized_for_test(
+    state: Arc<ApiState>,
+    request: Request,
+    next: axum::middleware::Next,
+    ctx: PipelineRequestContext,
+    route_template: String,
+    preserved_fenced_claim: Option<ActiveIdempotencyClaim>,
+    now_secs: i64,
+) -> Response<Body> {
+    authorized::dispatch(
+        state,
+        request,
+        next,
+        ctx,
+        route_template,
+        preserved_fenced_claim,
+        now_secs,
+    )
+    .await
+}
 mod replay_response;
 use admission::execute_barriers_2_to_9;
 use authentication::authenticate_and_verify_persona;
@@ -216,6 +237,7 @@ fn is_mutating_idempotent_route(method: &Method, path: &str) -> bool {
         *method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) && !is_f1_read_only_post_route(method, path)
+        && !crate::routes::federated_reads::is_read_only_federated_post(method, path)
         && path != "/mcp/v1"
         && path != "/api/v1/ai/mcp"
         && !(path.starts_with("/api/v1/ai/runs/") && path.ends_with("/cancel"))

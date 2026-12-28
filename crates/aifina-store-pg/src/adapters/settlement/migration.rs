@@ -38,6 +38,10 @@ pub async fn apply_settlement_migration(pool: &PgPool) -> Result<(), PgStoreErro
         .await
         .map_err(backend)?;
 
+    super::subscription::apply_subscription_migration(&mut tx)
+        .await
+        .map_err(PgStoreError::Metadata)?;
+
     sqlx::raw_sql(AssertSqlSafe(
         crate::ORG_LOCAL_EPOCH_CDC_TRIGGERS_DDL_SQL.to_owned(),
     ))

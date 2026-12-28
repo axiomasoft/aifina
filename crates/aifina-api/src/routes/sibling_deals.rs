@@ -28,8 +28,20 @@ pub(crate) struct LocalReceipt {
     pub key: String,
     pub fingerprint: String,
 }
+#[path = "sibling_deals_attempt.rs"]
+pub(crate) mod attempt;
+#[path = "sibling_settlement_v2.rs"]
+pub(crate) mod settlement_v2;
+
 pub(crate) const PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices";
 pub(crate) const DETAIL_PATH: &str = "/api/v1/seams/sibling/deals/{dealUuid}/invoices/{invoiceId}";
+pub(crate) const SNAPSHOT_V2_PATH: &str = settlement_v2::SNAPSHOT_V2_PATH;
+pub(crate) const BATCH_SNAPSHOT_V2_PATH: &str = settlement_v2::BATCH_SNAPSHOT_V2_PATH;
+pub(crate) const SUBSCRIPTION_SNAPSHOT_V1_PATH: &str = settlement_v2::SUBSCRIPTION_SNAPSHOT_V1_PATH;
+pub(crate) const SUBSCRIPTION_CHANGES_V1_PATH: &str = settlement_v2::SUBSCRIPTION_CHANGES_V1_PATH;
+pub(crate) const HISTORY_V2_PATH: &str = settlement_v2::HISTORY_V2_PATH;
+pub(crate) const ATTEMPT_PATH: &str =
+    "/api/v1/seams/sibling/deals/{dealUuid}/invoice-attempts/{attemptKey}";
 pub(crate) const SCREENS_INVOICE_PATH: &str = "/api/v1/seams/sibling/screens/invoice";
 pub(crate) const GRID_WINDOW_PATH: &str = "/api/v1/seams/sibling/invoice/grid-window";
 pub(crate) const FORM_PREVIEW_PATH: &str = "/api/v1/seams/sibling/invoice/form-preview";
@@ -67,6 +79,21 @@ pub(crate) fn router() -> Router<Arc<ApiState>> {
     Router::new()
         .route(PATH, get(list).post(create))
         .route(DETAIL_PATH, get(get_invoice))
+        .route(SNAPSHOT_V2_PATH, get(settlement_v2::snapshot_v2))
+        .route(
+            BATCH_SNAPSHOT_V2_PATH,
+            post(settlement_v2::batch_snapshot_v2),
+        )
+        .route(
+            SUBSCRIPTION_SNAPSHOT_V1_PATH,
+            post(settlement_v2::subscription_snapshot_v1),
+        )
+        .route(
+            SUBSCRIPTION_CHANGES_V1_PATH,
+            post(settlement_v2::subscription_changes_v1),
+        )
+        .route(HISTORY_V2_PATH, get(settlement_v2::history_v2))
+        .route(ATTEMPT_PATH, get(attempt::attempt_status))
         .route(SCREENS_INVOICE_PATH, get(screen_invoice))
         .route(GRID_WINDOW_PATH, post(grid_window))
         .route(FORM_PREVIEW_PATH, post(form_preview))
@@ -337,6 +364,16 @@ pub(super) async fn admit(
             );
         }
     }
+    if matches!(
+        template,
+        SNAPSHOT_V2_PATH
+            | BATCH_SNAPSHOT_V2_PATH
+            | HISTORY_V2_PATH
+            | SUBSCRIPTION_SNAPSHOT_V1_PATH
+            | SUBSCRIPTION_CHANGES_V1_PATH
+    ) {
+        return settlement_v2::admit_v2(state, ctx, method, template, path, now, f1_read);
+    }
     if template == SCREENS_INVOICE_PATH {
         if f1_read.is_none_or(|f1| f1.operation != "screens.invoice") || method != "GET" {
             return Err(denied().with_hint("F1 delegated read seam requires F1 profile."));
@@ -375,6 +412,26 @@ pub(super) async fn admit(
         } else {
             validate_form_preview_body(fields)?;
         }
+        return Ok(());
+    }
+    if template == ATTEMPT_PATH {
+        if method != "GET" {
+            return Err(denied());
+        }
+        if state
+            .authz
+            .evaluate_and_record_trace(ctx, "doc.primary.read", &Default::default(), now)?
+            .1
+            .is_some()
+        {
+            return Err(deal::forbidden_invoice_access());
+        }
+        let mut segments = path.split('/').rev();
+        let attempt_key = segments.next().ok_or_else(deal::hidden)?;
+        let _attempts = segments.next().ok_or_else(deal::hidden)?;
+        let deal_id = segments.next().ok_or_else(deal::hidden)?;
+        uuid_v7(deal_id).map_err(|_| deal::hidden())?;
+        attempt::validate_attempt_key(attempt_key)?;
         return Ok(());
     }
     if template == DETAIL_PATH {
@@ -702,10 +759,25 @@ pub(crate) async fn form_preview(
     };
     super::personas::query_response(&c, s.semantic_query.execute(&c.tenant_ctx, request).await)
 }
+#[path = "sibling_deals_v2.rs"]
+pub(crate) mod v2;
+
 pub(crate) fn receipt_response(
     ctx: &TenantCtx,
     mut receipt: aifina_ports::CommandReceipt,
 ) -> Response {
+    if let Some(version) = receipt.data.get("schemaVersion") {
+        if version.as_str() != Some(v2::RECEIPT_SCHEMA_V2) {
+            return jcs_problem_response(&deal::unsupported_schema_version(format!(
+                "unsupported sibling receipt schemaVersion; expected {}",
+                v2::RECEIPT_SCHEMA_V2
+            )));
+        }
+        if let Err(prob) = v2::validate_and_sync_receipt_v2(&mut receipt) {
+            return jcs_problem_response(&prob);
+        }
+        return emit_command_response(ctx, receipt, true);
+    }
     let invoice = match serde_json::from_value::<aifina_core::DocumentId>(
         receipt.data["invoiceId"].clone(),
     ) {
@@ -713,18 +785,41 @@ pub(crate) fn receipt_response(
         Err(e) => return jcs_problem_response(&aifina_bridges::sibling::unavailable(e)),
     };
     receipt.data = json!({"invoiceId":invoice});
-    command_response(ctx, receipt)
+    emit_command_response(ctx, receipt, false)
 }
-pub(crate) fn command_response(ctx: &TenantCtx, receipt: aifina_ports::CommandReceipt) -> Response {
+pub(crate) fn command_response(
+    ctx: &TenantCtx,
+    mut receipt: aifina_ports::CommandReceipt,
+) -> Response {
+    let is_v2 = receipt
+        .data
+        .get("schemaVersion")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v == v2::RECEIPT_SCHEMA_V2);
+    if is_v2 && let Err(prob) = v2::validate_and_sync_receipt_v2(&mut receipt) {
+        return jcs_problem_response(&prob);
+    }
+    emit_command_response(ctx, receipt, is_v2)
+}
+fn emit_command_response(
+    ctx: &TenantCtx,
+    receipt: aifina_ports::CommandReceipt,
+    is_v2: bool,
+) -> Response {
     let status =
         StatusCode::from_u16(receipt.status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let meta_replayed = if is_v2 {
+        receipt.idempotency_replayed
+    } else {
+        false
+    };
     let env = SuccessEnvelope {
         data: receipt.data,
         meta: ResponseMeta {
             request_id: receipt.cmd_receipt_id.to_string(),
             cmd_receipt_id: Some(receipt.cmd_receipt_id.to_string()),
             policy_epoch: ctx.policy_epoch,
-            idempotency_replayed: false,
+            idempotency_replayed: meta_replayed,
             next_cursor: None,
         },
     };

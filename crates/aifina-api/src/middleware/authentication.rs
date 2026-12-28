@@ -21,7 +21,11 @@ pub(super) async fn authenticate_and_verify_persona(
     {
         aifina_store_sqlite::adapters::sibling::admit_unsigned_command(&key)?;
     }
-    if path.starts_with("/api/v1/seams/") {
+    // Read-only KS-2 financial result lookup (`C68c`) uses Sibling / Bearer / BFF auth
+    // (never `wire_seam:{kid}` service context, so `doc.primary.read` and `policy_epoch` apply).
+    let is_construction_ks_lookup =
+        parts.method == Method::GET && path == crate::routes::construction::KS_PACKAGE_LOOKUP_PATH;
+    if path.starts_with("/api/v1/seams/") && !is_construction_ks_lookup {
         let ctx =
             wire::authenticate(state, parts, path, raw_body, correlation_id, now_secs).await?;
         return Ok((ctx, None, None));
@@ -29,7 +33,12 @@ pub(super) async fn authenticate_and_verify_persona(
     let headers = &parts.headers;
     // Federated `X-Axioma-Sibling-Token` (or transitional `X-Sibling-Token`) Ed25519 JWS (`<= 45s`, `±5s`, JTI replay 60s, per-org `aifina_policy_epoch`).
     if wire::extract_sibling_token_header(headers)?.is_some() {
-        if path != "/mcp/v1" && !matches!(parts.method, Method::GET | Method::HEAD) {
+        let is_federated_read_post =
+            crate::routes::federated_reads::is_read_only_federated_post(&parts.method, path);
+        if path != "/mcp/v1"
+            && !is_federated_read_post
+            && !matches!(parts.method, Method::GET | Method::HEAD)
+        {
             return Err(aifina_bridges::sibling::denied()
                 .with_hint("Use the registered Sibling seam for writes."));
         }

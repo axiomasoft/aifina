@@ -8,6 +8,7 @@ pub mod deal;
 mod launch;
 pub mod revocation;
 pub mod saga;
+pub mod settlement_v2;
 
 use aifina_core::{CommandReceiptId, ProblemDetails, TenantCtx};
 pub use axioma_integrations::sibling::{

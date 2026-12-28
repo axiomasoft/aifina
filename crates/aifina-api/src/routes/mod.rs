@@ -20,6 +20,7 @@ mod catering_smoke;
 pub(crate) mod construction;
 pub(crate) mod edo;
 pub mod entitlements;
+pub(crate) mod federated_reads;
 pub(crate) mod holding;
 pub(crate) mod hr_pii;
 pub(crate) mod inventory;
