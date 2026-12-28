@@ -361,3 +361,112 @@ async fn owner_cockpit_gates_tax_reserve_and_restricts_standalone_owner() -> Res
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn primary_accountant_primary_docs_route_and_palette_boundaries() -> Result {
+    let day = BusinessDate::new(2026, 12, 20)?;
+    let mut ctx = context("primary_accountant");
+    ctx.active_role_id = "primary_accountant".into();
+
+    // Missing doc.primary.read fails closed with 0 store reads.
+    let denied_reads = Reads::new(json!([]));
+    let err = resolve(
+        &denied_reads,
+        &ctx,
+        "primary_accountant",
+        "",
+        day,
+        |ability| ability == "doc.primary.draft",
+    )
+    .await
+    .err()
+    .ok_or("expected 403 without doc.primary.read")?;
+    assert_eq!((err.code.as_str(), err.status), (DENIED, 403));
+    assert!(denied_reads.requests()?.is_empty());
+
+    // Read-only grant exposes queue without posting toolbar or draft creation.
+    let doc_id = DocumentId::from_parts(1, 0, 7);
+    let ro_reads = Reads::new(json!([{"id": doc_id, "revision": 1}]));
+    let ro_page = serde_json::to_value(
+        resolve(&ro_reads, &ctx, "primary_accountant", "", day, |ability| {
+            ability == "doc.primary.read"
+        })
+        .await?,
+    )?;
+    assert_eq!(ro_page["canCreateDraft"], json!(false));
+    assert_eq!(
+        ro_page["screen"]["document"]["formKey"],
+        json!("primary_accountant")
+    );
+    assert_eq!(
+        ro_page["screen"]["document"]["schemaJson"]["schemaId"],
+        json!("primary_accountant")
+    );
+    assert_eq!(
+        ro_page["navigation"]["screenId"],
+        json!("aifina.primary_accountant.primary_docs")
+    );
+    assert_eq!(
+        ro_page["navigation"]["primary"]["actionId"],
+        json!("new_receipt")
+    );
+    assert_eq!(
+        ro_page["navigation"]["whenEmpty"],
+        json!("Ввести первый документ")
+    );
+    assert_eq!(
+        ro_page["sectionEndpoints"]["handoff"],
+        json!("/api/v1/docs/primary/{docId}/handoff")
+    );
+    let children = ro_page["screen"]["document"]["schemaJson"]["root"]["children"]
+        .as_array()
+        .ok_or("missing root children")?;
+    assert!(children.iter().all(|n| n["id"] != "posting_toolbar"));
+    assert_eq!(
+        ro_reads.requests()?,
+        [("docs.workbench.drafts".into(), json!({"id": ""}))]
+    );
+
+    // Draft grant sets canCreateDraft=true and reads dimensions when inventory.stock.read is granted.
+    let rw_reads = Reads::new(json!([]));
+    let rw_page = serde_json::to_value(
+        resolve(&rw_reads, &ctx, "primary_accountant", "", day, |ability| {
+            matches!(
+                ability,
+                "doc.primary.read" | "doc.primary.draft" | "inventory.stock.read"
+            )
+        })
+        .await?,
+    )?;
+    assert_eq!(rw_page["canCreateDraft"], json!(true));
+    assert_eq!(
+        rw_reads.requests()?,
+        [
+            ("docs.workbench.drafts".into(), json!({"id": ""})),
+            ("docs.workbench.dimensions".into(), json!({})),
+        ]
+    );
+
+    // Palette lookup is permitted with doc.primary.read; journal and chief workbench stay denied.
+    let pal_reads = Reads::new(json!([]));
+    let pal = serde_json::to_value(
+        resolve(
+            &pal_reads,
+            &ctx,
+            "studio.palette",
+            "UPD-7",
+            day,
+            |ability| ability == "doc.primary.read",
+        )
+        .await?,
+    )?;
+    assert_eq!(pal["items"][0]["label"], json!("UPD-7"));
+    for forbidden in ["studio.journal", CHIEF] {
+        let e = resolve(&pal_reads, &ctx, forbidden, "", day, |_| true)
+            .await
+            .err()
+            .ok_or("expected 403 for primary_accountant")?;
+        assert_eq!((e.code.as_str(), e.status), (DENIED, 403));
+    }
+    Ok(())
+}

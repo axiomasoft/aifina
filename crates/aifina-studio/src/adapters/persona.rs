@@ -86,6 +86,7 @@ pub async fn resolve(
         return Ok(PersonaPage(schema));
     }
     let local = ctx.active_role_id == "standalone_owner";
+    let is_palette = key == "studio.palette";
     let screen = if matches!(key, "studio.palette" | "studio.journal") {
         "studio.chief_workbench"
     } else {
@@ -93,12 +94,25 @@ pub async fn resolve(
     };
     let local_allowed =
         local && matches!(screen, "studio.owner_cockpit" | "studio.chief_workbench");
-    if !local_allowed && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen) {
+    let palette_allowed = is_palette
+        && destination(&ctx.active_role_id).is_some_and(|d| {
+            matches!(
+                d.screen_key,
+                "studio.chief_workbench" | "primary_accountant"
+            )
+        });
+    if !local_allowed
+        && !palette_allowed
+        && !destination(&ctx.active_role_id).is_some_and(|d| d.screen_key == screen)
+    {
         return Err(denied());
     }
     if let Some(d) = destination(key).filter(|d| d.screen_key == key) {
         if matches!(key, "org_admin" | "instance_admin") {
             return admin_section_page(&d, ctx, &permits);
+        }
+        if key == "primary_accountant" {
+            return primary_accountant_page(query, ctx, &d, term, &permits).await;
         }
         return section_page(&d);
     }
@@ -393,6 +407,130 @@ fn admin_section_page(
     })))
 }
 
+fn primary_accountant_section_endpoints() -> Value {
+    json!({
+        "edo": "/api/v1/edo/history",
+        "bank_statements": "/api/v2/bank/statements/capabilities",
+        "parties": "/api/v1/org/parties",
+        "recon": "/api/v1/bank/statements/movements",
+        "handoff": "/api/v1/docs/primary/{docId}/handoff",
+    })
+}
+
+async fn primary_accountant_page(
+    query: &dyn SemanticQuery,
+    ctx: &TenantCtx,
+    d: &Destination,
+    term: &str,
+    permits: &impl Fn(&str) -> bool,
+) -> Result<PersonaPage, ProblemDetails> {
+    if !permits("doc.primary.read") {
+        return Err(ProblemDetails::from_code(
+            "aifina.auth.permission_denied",
+            "Unavailable persona screen",
+        )
+        .with_status(403));
+    }
+    let can_create_draft = permits("doc.primary.draft");
+    let drafts_page = query
+        .execute(
+            ctx,
+            QueryRequest {
+                view_key: "docs.workbench.drafts".into(),
+                filters: json!({ "id": term }),
+                cursor: None,
+                limit: 3,
+            },
+        )
+        .await?;
+    let next_cursor = drafts_page.next_cursor;
+    let drafts = drafts_page.data;
+    let queue_count = drafts.get("queueCount").and_then(Value::as_u64);
+    let queue_complete = drafts.get("queueComplete").and_then(Value::as_bool);
+    let queue_empty_confirmed = drafts.get("queueEmptyConfirmed").and_then(Value::as_bool);
+    let choices = if can_create_draft && permits("inventory.stock.read") {
+        query
+            .execute(
+                ctx,
+                QueryRequest {
+                    view_key: "docs.workbench.dimensions".into(),
+                    filters: json!({}),
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .await?
+            .data["items"]
+            .clone()
+    } else {
+        json!([])
+    };
+    let compiler = AxfCompiler {
+        persona: ShellPersona::ChiefAccountant,
+        eligible: &|_| true,
+        in_budget: &|_| true,
+        // Read/prepare route only: no posting toolbar or GL preview reads on L37a.
+        pdp: &|id| !matches!(id, "post_primary" | "mgmt_preview" | "rsbu_preview"),
+    };
+    let mut screen = serde_json::to_value(chief_workbench_schema(&compiler)?)
+        .map_err(|e| ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string()))?;
+    if let Some(schema) = screen.pointer_mut("/document/schemaJson") {
+        if let Some(obj) = schema.as_object_mut() {
+            obj.insert("schemaId".into(), json!(d.screen_key));
+            obj.insert("title".into(), json!(d.title));
+        }
+        super::ux::validate(schema, d.nav_sections, false, &[])?;
+        let sha = aifina_core::jcs_sha256_hex(schema).map_err(crate::domain::invalid)?;
+        let doc_val = aifina_ports::UiSchemaDocument {
+            form_key: d.screen_key.into(),
+            version: 1,
+            schema_sha256: sha,
+            schema_json: schema.clone(),
+        };
+        crate::domain::catalog_guard::CatalogGuard::from_schema()
+            .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
+            .validate_renderer_document(&doc_val)?;
+        screen["document"] = serde_json::to_value(doc_val).map_err(|e| {
+            ProblemDetails::from_code("aifina.studio.invalid_schema", e.to_string())
+        })?;
+    }
+    let mut page = json!({
+        "screen": screen,
+        "drafts": drafts["items"],
+        "dimensions": choices,
+        "orgId": ctx.org_id,
+        "permissionsVersion": format!("p{}", ctx.policy_epoch),
+        "canCreateDraft": can_create_draft,
+        "navigation": {
+            "screenId": "aifina.primary_accountant.primary_docs",
+            "routeKey": "primary_docs",
+            "content": "Входящие, исходящие, мои черновики",
+            "primary": {
+                "actionId": "new_receipt",
+                "label": "Создать поступление",
+                "scope": "view_or_prepare",
+            },
+            "whenEmpty": "Ввести первый документ",
+        },
+        "sectionEndpoints": primary_accountant_section_endpoints(),
+    });
+    if let Some(obj) = page.as_object_mut() {
+        if let Some(cursor) = next_cursor {
+            obj.insert("nextCursor".into(), json!(cursor));
+        }
+        if let Some(count) = queue_count {
+            obj.insert("queueCount".into(), json!(count));
+        }
+        if let Some(complete) = queue_complete {
+            obj.insert("queueComplete".into(), json!(complete));
+        }
+        if let Some(empty) = queue_empty_confirmed {
+            obj.insert("queueEmptyConfirmed".into(), json!(empty));
+        }
+    }
+    Ok(PersonaPage(page))
+}
+
 pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetails> {
     let key = d.screen_key;
     let sections: Vec<_> = d
@@ -413,13 +551,7 @@ pub(super) fn section_page(d: &Destination) -> Result<PersonaPage, ProblemDetail
         .map_err(|e| crate::domain::invalid(format!("{e:?}")))?
         .validate_renderer_document(&document)?;
     let section_endpoints = match d.role {
-        "primary_accountant" => json!({
-            "edo": "/api/v1/edo/history",
-            "bank_statements": "/api/v2/bank/statements/capabilities",
-            "parties": "/api/v1/org/parties",
-            "recon": "/api/v1/bank/statements/movements",
-            "handoff": "/api/v1/docs/primary/{docId}/handoff",
-        }),
+        "primary_accountant" => primary_accountant_section_endpoints(),
         "bank_treasury_operator" => json!({
             "statements": "/api/v2/bank/statements/capabilities",
             "payment_drafts": "/api/v1/bank/payment-orders",

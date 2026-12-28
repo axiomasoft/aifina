@@ -392,6 +392,25 @@ pub fn builtin_commands() -> Vec<CommandDescriptor> {
         ),
         cmd(
             (
+                "primary_accountant",
+                "primary_docs",
+                "aifina.primary_accountant.primary_docs",
+                "new_receipt",
+            ),
+            "cmd_primary_docs_new_receipt",
+            "Создать поступление",
+            &["doc.primary.read", "doc.primary.draft"],
+            &[
+                "первичка",
+                "упд",
+                "поставка",
+                "поступление",
+                "primary_docs",
+                "new_receipt",
+            ],
+        ),
+        cmd(
+            (
                 "chief_accountant",
                 "ledger",
                 "aifina.chief_accountant.ledger",

@@ -372,3 +372,152 @@ async fn owner_cockpit_live_http_missing_account_and_revocation() -> Result<(), 
     assert_eq!(status_revoked, 403);
     Ok(())
 }
+
+#[tokio::test]
+async fn primary_accountant_primary_docs_http() -> Result<(), Error> {
+    let f = setup_schema(false, true).await?;
+    let primary_session = treasury::persona_session(&f, PersonaId::PrimaryAccountant)?;
+    let primary_actor = primary_session.actor_id.to_string();
+    f.state.register_bearer_session("operator", primary_session);
+    let read = async |path: &str, body: Option<Value>| -> Result<Value, Error> {
+        let (status, bytes) = call(&f.app, path, body.as_ref(), "").await?;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+        let v = serde_json::from_slice(&bytes)?;
+        assert_eq!(canonicalize_jcs_bytes(&v)?, bytes);
+        Ok(v)
+    };
+
+    // 1. Shell advertises primary_accountant landing on primary_docs.
+    let shell = read("/api/v1/ui/shell", None).await?;
+    assert_eq!(shell["active"]["role"], "primary_accountant");
+    assert_eq!(shell["active"]["screenKey"], "primary_accountant");
+    assert_eq!(shell["active"]["navSections"][0], "primary_docs");
+
+    // 2. Confirmed empty queue exposes new_receipt + "Ввести первый документ" and zero posting toolbar.
+    let empty = read("/api/v1/ui/screens/primary_accountant", None).await?;
+    assert_eq!(empty["orgId"], f.org.as_str());
+    assert_eq!(empty["canCreateDraft"], true);
+    assert_eq!(empty["drafts"], json!([]));
+    assert_eq!(empty["queueCount"], 0);
+    assert_eq!(empty["queueComplete"], true);
+    assert_eq!(empty["queueEmptyConfirmed"], true);
+    assert_eq!(
+        empty["navigation"]["screenId"],
+        "aifina.primary_accountant.primary_docs"
+    );
+    assert_eq!(empty["navigation"]["whenEmpty"], "Ввести первый документ");
+    assert_eq!(
+        empty["sectionEndpoints"]["handoff"],
+        "/api/v1/docs/primary/{docId}/handoff"
+    );
+    let nodes = empty["screen"]["document"]["schemaJson"]["root"]["children"]
+        .as_array()
+        .ok_or("missing children")?;
+    assert!(nodes.iter().all(|n| n["id"] != "posting_toolbar"));
+
+    // 3. Populated queue (4 drafts -> page 1 incomplete with nextCursor, page 2 finishes).
+    let tx = f.host.begin_immediate_write().await?;
+    let db = tx.conn()?;
+    let mut ids = Vec::new();
+    let first_id = aifina_core::DocumentId::generate();
+    db.execute_batch(
+        &include_str!("../../../aifina-testkit/fixtures/primary_document/seed.sql")
+            .replace("{org}", f.org.as_str())
+            .replace("doc_00000000000000000000000005", first_id.as_str()),
+    )?;
+    db.execute(
+        "INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor)
+         SELECT org_id,id,'UPD_503',economic_date,economic_date,currency,2,34050,0,34050 FROM doc_header WHERE org_id=?1 AND id=?2",
+        [f.org.as_str(), first_id.as_str()],
+    )?;
+    db.execute(
+        r#"UPDATE doc_header SET ext='{"sellerTitle":{"number":"PRI-1"}}' WHERE org_id=?1 AND id=?2"#,
+        [f.org.as_str(), first_id.as_str()],
+    )?;
+    ids.push(first_id);
+    for idx in 2..=4 {
+        let id = aifina_core::DocumentId::generate();
+        let ext = format!(r#"{{"sellerTitle":{{"number":"PRI-{idx}"}}}}"#);
+        db.execute(
+            "INSERT INTO doc_header(org_id,id,created_at,doc_type,status,economic_date,doc_date,direction_id,currency,total_minor,total_tax_minor,origin,ext,draft_revision)
+             VALUES(?1,?2,0,'ADVANCE','DRAFT','2026-12-20',0,'dir_00000000000000000000000006','RUB',34050,0,'NATIVE',?3,1)",
+            [f.org.as_str(), id.as_str(), ext.as_str()],
+        )?;
+        db.execute(
+            "INSERT INTO doc_primary_header(org_id,id,primary_kind,economic_date,doc_signed_on,currency_code,minor_exponent,net_minor,vat_minor,gross_minor)
+             SELECT org_id,id,'UPD_503',economic_date,economic_date,currency,2,34050,0,34050 FROM doc_header WHERE org_id=?1 AND id=?2",
+            [f.org.as_str(), id.as_str()],
+        )?;
+        ids.push(id);
+    }
+    tx.commit()?;
+
+    let p1 = read("/api/v1/ui/screens/primary_accountant", None).await?;
+    assert_eq!(p1["queueCount"], 4);
+    assert_eq!(p1["queueComplete"], false);
+    assert_eq!(p1["queueEmptyConfirmed"], false);
+    assert_eq!(p1["drafts"].as_array().ok_or("drafts")?.len(), 3);
+    let cursor = p1["nextCursor"].as_str().ok_or("nextCursor")?;
+    let p2 = read(
+        &format!("/api/v1/ui/screens/primary_accountant?after={cursor}"),
+        None,
+    )
+    .await?;
+    assert_eq!(p2["drafts"].as_array().ok_or("drafts2")?.len(), 1);
+    assert!(p2.get("nextCursor").is_none());
+
+    // 4. Palette search works for primary_accountant; chief workbench and journal stay 403.
+    let found = read(
+        "/api/v1/ui/command-palette/search",
+        Some(json!({"query": "PRI-2"})),
+    )
+    .await?;
+    assert_eq!(found["items"][0]["label"], "PRI-2");
+    assert_eq!(
+        call(
+            &f.app,
+            "/api/v1/ui/screens/studio.chief_workbench",
+            None,
+            ""
+        )
+        .await?
+        .0,
+        403
+    );
+
+    // 5. v1 command palette advertises aifina.primary_accountant.primary_docs + new_receipt.
+    let v1 = read(
+        "/api/v1/ui/command-palette/search",
+        Some(json!({
+            "schemaVersion": "aifina.search/v1",
+            "query": "new_receipt",
+            "kinds": ["command"],
+            "limit": 10
+        })),
+    )
+    .await?;
+    assert!(v1["items"].as_array().ok_or("items")?.iter().any(|i| {
+        i["screenId"] == "aifina.primary_accountant.primary_docs" && i["actionId"] == "new_receipt"
+    }));
+
+    // 6. Disabling primary_accountant assignment returns 403 immediately with 0 ledger entries.
+    f.state.authz.with_lock(|s| {
+        s.registry.revoke_user_role(
+            &f.org,
+            &primary_actor,
+            PersonaId::PrimaryAccountant.builtin_role_key(),
+        );
+        Ok(())
+    })?;
+    let (status_revoked, _) =
+        call(&f.app, "/api/v1/ui/screens/primary_accountant", None, "").await?;
+    assert_eq!(status_revoked, 403);
+    let tx = f.host.begin_immediate_write().await?;
+    let ledger_rows: i64 = tx.conn()?.query_row(
+        "SELECT COUNT(*) FROM fin_journal_entry WHERE org_id=?1",
+        [f.org.as_str()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(ledger_rows, 0);
+    Ok(())
+}

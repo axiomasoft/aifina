@@ -56,6 +56,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
     this.onSentIdAdded,
     this.onSentIdRemoved,
     this.onOpenLineHelp,
+    this.workbenchScreenKey = 'studio.chief_workbench',
   });
 
   final PersonaJson page;
@@ -76,6 +77,7 @@ class DetailSplitDocWorkbench extends StatefulWidget {
   final ValueChanged<String>? onSentIdAdded;
   final ValueChanged<String>? onSentIdRemoved;
   final void Function(String lineId, int lineNo, String message)? onOpenLineHelp;
+  final String workbenchScreenKey;
 
   @override
   State<DetailSplitDocWorkbench> createState() => _Workbench();
@@ -148,6 +150,14 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
   PersonaJson get schema => (screen['document'] as PersonaJson)['schemaJson'] as PersonaJson;
   List<PersonaJson> get nodes => screenNodes(schema['root'] as PersonaJson).toList();
   bool get canPost => nodes.any((n) => n['id'] == 'posting_toolbar');
+  String get _emptyActionLabel {
+    final nav = widget.page['navigation'];
+    if (nav is PersonaJson) {
+      final raw = nav['whenEmpty'];
+      if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    }
+    return 'Создать первый документ';
+  }
 
   PersonaJson? get _currentDraft {
     if (!inDetailView) return null;
@@ -290,7 +300,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final startEpoch = queueEpoch;
     final retired = _retiredKeysByDoc[docId] ?? const <String>{};
     try {
-      final data = await widget.api.load('studio.chief_workbench', '=$docId');
+      final data = await widget.api.load(widget.workbenchScreenKey, '=$docId');
       if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return false;
       if (!matchesExpectedOrg(data, org)) {
         if (_session.admissionEpoch != startAdmissionEpoch) return false;
@@ -700,7 +710,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     widget.bookmark('');
     try {
       if (reloadBase) {
-        final reloaded = await widget.api.load('studio.chief_workbench', '');
+        final reloaded = await widget.api.load(widget.workbenchScreenKey, '');
         if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
         if (!matchesExpectedOrg(reloaded, org)) {
           if (_session.admissionEpoch != startAdmissionEpoch) return;
@@ -1200,7 +1210,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       unsavedOpen = false;
     });
     try {
-      final data = await widget.api.load('studio.chief_workbench', '=$docId');
+      final data = await widget.api.load(widget.workbenchScreenKey, '=$docId');
       if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       if (!matchesExpectedOrg(data, org)) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
@@ -1220,7 +1230,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
         var baseData = data;
         var baseIncoming = incoming;
         if (incoming.isEmpty) {
-          final reloaded = await widget.api.load('studio.chief_workbench', '');
+          final reloaded = await widget.api.load(widget.workbenchScreenKey, '');
           if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
           if (!matchesExpectedOrg(reloaded, org)) {
             if (_session.admissionEpoch != startAdmissionEpoch) return;
@@ -1364,7 +1374,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
       lastFailedOp = null;
     });
     try {
-      final data = await widget.api.load('studio.chief_workbench', '');
+      final data = await widget.api.load(widget.workbenchScreenKey, '');
       if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       if (!matchesExpectedOrg(data, org)) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
@@ -1388,7 +1398,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
           .toList();
       var missing = prevOpenId.isNotEmpty && !nextQueue.any((d) => d['id'] == prevOpenId);
       if (missing && incoming.isNotEmpty) {
-        final probe = await widget.api.load('studio.chief_workbench', '=$prevOpenId');
+        final probe = await widget.api.load(widget.workbenchScreenKey, '=$prevOpenId');
         if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
         if (!matchesExpectedOrg(probe, org)) {
           if (_session.admissionEpoch != startAdmissionEpoch) return;
@@ -1476,7 +1486,7 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
     final startAdmissionEpoch = _session.admissionEpoch;
     final org = widget.orgId;
     try {
-      final r = await widget.api.load('studio.chief_workbench', after);
+      final r = await widget.api.load(widget.workbenchScreenKey, after);
       if (!mounted || widget.orgId != org || _orgEpoch != startOrgEpoch) return;
       if (!matchesExpectedOrg(r, org)) {
         if (_session.admissionEpoch != startAdmissionEpoch) return;
@@ -2583,9 +2593,9 @@ class _Workbench extends State<DetailSplitDocWorkbench> {
               ),
             ),
           if (emptyConfirmed && createAllowed && !unsavedOpen && queueState != QueueState.zeroTurnover)
-            const Text(
-              'Очередь пуста. Создать первый документ — локальный черновик поступления.',
-              key: ValueKey('chief_empty_queue_hint'),
+            Text(
+              'Очередь пуста. $_emptyActionLabel — локальный черновик поступления.',
+              key: const ValueKey('chief_empty_queue_hint'),
               softWrap: true,
             ),
           if (accessRequestNotice.isNotEmpty)

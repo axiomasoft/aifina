@@ -1327,6 +1327,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
   final Set<String> _chiefSentIds = <String>{};
   final ChiefWorkbenchSessionState _chiefSession = ChiefWorkbenchSessionState();
   final ValueNotifier<bool> _chiefCanGoBack = ValueNotifier<bool>(false);
+  final Set<String> _primaryDocsSentIds = <String>{};
+  final ChiefWorkbenchSessionState _primaryDocsSession = ChiefWorkbenchSessionState();
+  final ValueNotifier<bool> _primaryDocsCanGoBack = ValueNotifier<bool>(false);
+  final GlobalKey _primaryDocsWorkbenchKey = GlobalKey(debugLabel: 'primary_docs_workbench');
+  String _primaryLastDraft = '';
+  String _primaryLastDraftOrgId = '';
   PersonaJson? _pendingRoleSwitch;
   FocusNode? _panelOriginFocus;
   FocusNode? _menuOriginFocus;
@@ -1568,7 +1574,12 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _closeTopPanel();
         if (lid.isNotEmpty && lno > 0) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _chiefSession.focusLine?.call(lid, lno);
+            if (!mounted) return;
+            if (active == 'primary_accountant') {
+              _primaryDocsSession.focusLine?.call(lid, lno);
+            } else {
+              _chiefSession.focusLine?.call(lid, lno);
+            }
           });
         }
       case 'view.refresh':
@@ -1628,7 +1639,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _lastAction?.status == _ActionStatus.uncertain;
 
   bool get _hasUnsavedWorkbenchDraft =>
-      active == 'chief_accountant' && _chiefSession.hasUnsavedDraft;
+      (active == 'chief_accountant' && _chiefSession.hasUnsavedDraft) ||
+      (active == 'primary_accountant' && _primaryDocsSession.hasUnsavedDraft);
 
   bool get _hasUnsavedCorrectionDraft {
     final hasText =
@@ -1749,6 +1761,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _paletteQueryController.dispose();
     _paletteQueryFocus.dispose();
     _chiefCanGoBack.dispose();
+    _primaryDocsCanGoBack.dispose();
     for (final node in _orgPluginRowFocusNodes.values) {
       node.dispose();
     }
@@ -2626,6 +2639,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         _lastDraftOrgId == org) {
       return lastDraft;
     }
+    if (role == 'primary_accountant' &&
+        _primaryLastDraft.isNotEmpty &&
+        _primaryLastDraftOrgId == org) {
+      return _primaryLastDraft;
+    }
     return '';
   }
 
@@ -2725,6 +2743,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     lastDraft = '';
     _lastDraftOrgId = '';
     _lastDraftRole = '';
+    _primaryLastDraft = '';
+    _primaryLastDraftOrgId = '';
     _restoreExpectedDocId = '';
     _restoreBaseAlreadyReloaded = false;
     panel = '';
@@ -2987,6 +3007,8 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _roleBackStacks.clear();
     _chiefSentIds.clear();
     _chiefSession.clear();
+    _primaryDocsSentIds.clear();
+    _primaryDocsSession.clear();
     _pendingRoleSwitch = null;
     _showAllowedWorkspaces = false;
     _switchSaving = false;
@@ -3232,6 +3254,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     _chiefSession.onBackAvailabilityChanged = (value) {
       if (mounted && _chiefCanGoBack.value != value) {
         _chiefCanGoBack.value = value;
+      }
+    };
+    _primaryDocsSession.onBackAvailabilityChanged = (value) {
+      if (mounted && _primaryDocsCanGoBack.value != value) {
+        _primaryDocsCanGoBack.value = value;
       }
     };
     WidgetsBinding.instance.addObserver(this);
@@ -4383,7 +4410,11 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
       _switchConfirmOriginFocus = null;
       _clearCorrectionDraftFields();
       if (_hasUnsavedWorkbenchDraft) {
-        _chiefSession.clearUnsavedDraft();
+        if (active == 'primary_accountant') {
+          _primaryDocsSession.clearUnsavedDraft();
+        } else {
+          _chiefSession.clearUnsavedDraft();
+        }
       }
       panel = '';
       _panelReturnTo = '';
@@ -5580,6 +5611,13 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
           }
         }
         if (active == 'primary_accountant') {
+          if (!rail.contains('primary_docs')) {
+            if (section == 'primary_docs') section = '';
+            _primaryDocsSentIds.clear();
+            _primaryDocsSession.clear();
+            _primaryLastDraft = '';
+            _primaryLastDraftOrgId = '';
+          }
           if (!rail.contains('recon')) {
             if (section == 'recon') section = '';
             _primaryReconController.clearOnRevocation(code: 'aifina.auth.permission_denied');
@@ -10891,6 +10929,38 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
         wrapOwnerScroll
             ? SingleChildScrollView(child: _edoCombinedSectionView(isWide: true))
             : SingleChildScrollView(child: _edoCombinedSectionView(isWide: false))
+      else if (active == 'primary_accountant' &&
+          (section == 'primary_docs' || section.isEmpty) &&
+          rail.contains('primary_docs') &&
+          pages['primary_accountant'] != null)
+        DetailSplitDocWorkbench(
+          key: _primaryDocsWorkbenchKey,
+          workbenchScreenKey: 'primary_accountant',
+          postTarget: postTarget,
+          page: pages['primary_accountant']!,
+          api: widget.api,
+          orgId: widget.orgId,
+          orgTitle: orgTitle,
+          period: period,
+          knownSentIds: _primaryDocsSentIds,
+          sessionState: _primaryDocsSession,
+          onSentIdAdded: (id) => _primaryDocsSentIds.add(id),
+          onSentIdRemoved: (id) => _primaryDocsSentIds.remove(id),
+          onOpenLineHelp: _openLineWarehouseHelp,
+          bookmark: (id) {
+            if (active != 'primary_accountant' || account || _isProtectedViewClosed) return;
+            if (id.isEmpty) {
+              _primaryLastDraft = '';
+              _primaryLastDraftOrgId = '';
+            } else {
+              _primaryLastDraft = id;
+              _primaryLastDraftOrgId = widget.orgId ?? '';
+            }
+          },
+          active: !account &&
+              (section == 'primary_docs' || section.isEmpty) &&
+              rail.contains('primary_docs'),
+        )
       else if (active.isNotEmpty && active != 'chief_accountant' && active != 'owner')
         AfFormRenderer(
           schema: UiSchemaV2.fromValidatedJson(
@@ -11319,16 +11389,26 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
     );
     return AfAppRoot(
       home: AfPage(
-        body: ValueListenableBuilder<bool>(
-          valueListenable: _chiefCanGoBack,
+        body: ListenableBuilder(
+          listenable: Listenable.merge([_chiefCanGoBack, _primaryDocsCanGoBack]),
           child: shellBody,
-          builder: (_, chiefCanBack, child) {
+          builder: (_, child) {
+            final chiefCanBack = _chiefCanGoBack.value;
+            final primaryDocsCanBack = _primaryDocsCanGoBack.value;
             final canHandleChiefBack = active == 'chief_accountant' &&
                 section != 'close' &&
                 section != 'assets_stock' &&
                 !(_isTaxReturnSection(section) && _effectiveTaxReturnExportSource != null) &&
                 !_isProtectedViewClosed &&
                 (chiefCanBack || _chiefSession.historyBack.isNotEmpty || _chiefSession.inDetailView);
+            final canHandlePrimaryDocsBack = active == 'primary_accountant' &&
+                (section == 'primary_docs' || section.isEmpty) &&
+                rail.contains('primary_docs') &&
+                !_isOcrReviewSection(section) &&
+                !_isProtectedViewClosed &&
+                (primaryDocsCanBack ||
+                    _primaryDocsSession.historyBack.isNotEmpty ||
+                    _primaryDocsSession.inDetailView);
             final canHandleBankBack = _isBankStatementsSection(section) &&
                 (active == 'bank_treasury_operator' ||
                     active == 'primary_accountant' ||
@@ -11392,6 +11472,7 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                     _taxReturnExportController.detailPanel != TaxReturnDetailPanel.none &&
                     !_isProtectedViewClosed) ||
                 canHandleChiefBack ||
+                canHandlePrimaryDocsBack ||
                 canHandleOwnerBack ||
                 (_openedFromPaletteKey.isNotEmpty && !_isProtectedViewClosed);
             return PopScope(
@@ -11499,6 +11580,9 @@ class _Shell extends State<AfDualPersonaShell> with WidgetsBindingObserver {
                   _backFromTaxReturnDetail();
                 } else if (canHandleChiefBack &&
                     (_chiefSession.handleSystemBack?.call() ?? false)) {
+                  return;
+                } else if (canHandlePrimaryDocsBack &&
+                    (_primaryDocsSession.handleSystemBack?.call() ?? false)) {
                   return;
                 } else if (canHandleOwnerBack) {
                   _ownerGoBack();
