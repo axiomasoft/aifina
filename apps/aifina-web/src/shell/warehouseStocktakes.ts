@@ -1,13 +1,95 @@
-import {defineComponent, h, ref, type PropType} from 'vue';
+import {defineComponent, h, nextTick, ref, watch, type PropType} from 'vue';
 import {safeOpaqueRef} from './accessGuard';
 
 export const WAREHOUSE_STOCKTAKES_SCREEN_ID = 'aifina.warehouse_marketplace.stocktakes';
+export const WAREHOUSE_STOCKTAKES_ACTION_ID = 'enter_count';
 export const WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE =
   'Доступ к инвентаризации закрыт или отозван. Данные очищены.';
 export const WAREHOUSE_STOCKTAKES_EMPTY_MESSAGE =
   'Очередь пересчётов пуста.';
+export const WAREHOUSE_STOCKTAKES_EMPTY_ACTION_LABEL = 'Выбрать склад и начать пересчёт';
+export const WAREHOUSE_STOCKTAKES_INCOMPLETE_NOTE =
+  'Показана неполная выборка пересчётов (последняя страница ещё не получена).';
 export const WAREHOUSE_STOCKTAKES_UNKNOWN_NOTE =
   'Ответ потерян после отправки. Повторите чтение статуса или явно повторите команду с тем же ключом идемпотентности.';
+
+export type StocktakeFocusTarget = 'heading' | 'warehouse_input' | 'detail_close' | 'empty_action';
+
+export interface StocktakesRouteState {
+  readonly section: string;
+  readonly status: string;
+  readonly warehouseId: string;
+  readonly stocktakeId: string;
+}
+
+const STK_SAFE_ID_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+const STK_SAFE_SECTION_RE = /^[a-z0-9_]{1,48}$/;
+const STK_STATUS_SET = new Set(['OPEN', 'RETURNED', 'CLOSED']);
+
+function safeStkId(raw: string | null | undefined): string {
+  const s = (raw ?? '').trim();
+  return STK_SAFE_ID_RE.test(s) ? s : '';
+}
+
+export function readWarehouseStocktakesRoute(search?: string): StocktakesRouteState {
+  const rawSearch = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  try {
+    const qs = new URLSearchParams(rawSearch);
+    const sec = (qs.get('section') ?? '').trim();
+    const st = (qs.get('status') ?? '').trim();
+    return {
+      section: STK_SAFE_SECTION_RE.test(sec) ? sec : '',
+      status: STK_STATUS_SET.has(st) ? st : '',
+      warehouseId: safeStkId(qs.get('warehouseId')),
+      stocktakeId: safeStkId(qs.get('stocktakeId')),
+    };
+  } catch {
+    return {section: '', status: '', warehouseId: '', stocktakeId: ''};
+  }
+}
+
+export function writeWarehouseStocktakesRoute(
+  patch: {section?: string; status?: string; warehouseId?: string; stocktakeId?: string},
+  mode: 'push' | 'replace' = 'replace',
+): void {
+  if (typeof window === 'undefined' || !window.history) return;
+  try {
+    const url = new URL(window.location.href);
+    if (patch.section !== undefined) {
+      const s = patch.section.trim();
+      if (STK_SAFE_SECTION_RE.test(s)) url.searchParams.set('section', s);
+      else url.searchParams.delete('section');
+    }
+    if (patch.status !== undefined) {
+      const st = patch.status.trim();
+      if (STK_STATUS_SET.has(st)) url.searchParams.set('status', st);
+      else url.searchParams.delete('status');
+    }
+    if (patch.warehouseId !== undefined) {
+      const w = safeStkId(patch.warehouseId);
+      if (w) url.searchParams.set('warehouseId', w);
+      else url.searchParams.delete('warehouseId');
+    }
+    if (patch.stocktakeId !== undefined) {
+      const id = safeStkId(patch.stocktakeId);
+      if (id) url.searchParams.set('stocktakeId', id);
+      else url.searchParams.delete('stocktakeId');
+    }
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    if (mode === 'push') window.history.pushState(window.history.state, '', next);
+    else window.history.replaceState(window.history.state, '', next);
+  } catch {
+    // Ignore invalid URL environments.
+  }
+}
+
+/** Exact integer shortage in microunits when variance is negative (never float/number). */
+export function formatStocktakeShortageMicro(varianceQtyMicro: string | null): string | null {
+  if (!varianceQtyMicro || !/^-?\d+$/.test(varianceQtyMicro)) return null;
+  const v = BigInt(varianceQtyMicro);
+  if (v >= 0n) return null;
+  return (-v).toString();
+}
 
 export type StocktakeStatus = 'OPEN' | 'RETURNED' | 'CLOSED';
 export type StocktakePanelStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'forbidden' | 'error';
@@ -253,7 +335,11 @@ async function parseErrorResponse(res: Response): Promise<StocktakeApiError> {
   try {
     const body = asRecord(await res.json());
     const code = asNonEmptyStr(body?.code) ?? `http_${res.status}`;
-    const detail = asNonEmptyStr(body?.detail) ?? `HTTP ${res.status}`;
+    const rawDetail = asNonEmptyStr(body?.detail);
+    const detail =
+      (res.status === 401 || res.status === 403) && code !== 'aifina.auth.sod_conflict'
+        ? WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE
+        : (rawDetail ?? `HTTP ${res.status}`);
     const corr = asNonEmptyStr(body?.correlationId) ?? '';
     return {
       status: res.status,
@@ -266,7 +352,10 @@ async function parseErrorResponse(res: Response): Promise<StocktakeApiError> {
     return {
       status: res.status,
       code: `http_${res.status}`,
-      detail: `HTTP ${res.status}`,
+      detail:
+        res.status === 401 || res.status === 403
+          ? WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE
+          : `HTTP ${res.status}`,
       supportRef: '',
       unknownOutcome: res.status >= 500 || res.status === 408,
     };
@@ -442,6 +531,7 @@ export const WarehouseStocktakesPanel = defineComponent({
   props: {
     status: {type: String as PropType<StocktakePanelStatus>, required: true},
     statusFilter: {type: String, default: ''},
+    warehouseFilter: {type: String, default: ''},
     items: {type: Array as PropType<readonly StocktakeRecord[]>, required: true},
     selected: {type: Object as PropType<StocktakeRecord | null>, default: null},
     complete: {type: Boolean, required: true},
@@ -452,8 +542,12 @@ export const WarehouseStocktakesPanel = defineComponent({
     error: {type: String, required: true},
     supportRef: {type: String, required: true},
     notice: {type: String, required: true},
+    focusTarget: {type: String as PropType<StocktakeFocusTarget | ''>, default: ''},
     onSelectStatusFilter: {type: Function as PropType<(status: string) => void>, required: true},
+    onSelectWarehouseFilter: {type: Function as PropType<(warehouseId: string) => void>, default: undefined},
+    onStartCountFromEmpty: {type: Function as PropType<(warehouseId: string) => void>, default: undefined},
     onSelectSheet: {type: Function as PropType<(stocktakeId: string) => void>, required: true},
+    onCloseSheet: {type: Function as PropType<() => void>, default: undefined},
     onRecordCount: {
       type: Function as PropType<(stocktakeId: string, rawQtyMicro: string) => void>,
       required: true,
@@ -473,13 +567,68 @@ export const WarehouseStocktakesPanel = defineComponent({
   setup(props) {
     const rawQtyInput = ref('2000000');
     const returnReasonInput = ref('');
+    const warehouseInput = ref(props.warehouseFilter);
+    const headingEl = ref<HTMLElement | null>(null);
+    const warehouseEl = ref<HTMLInputElement | null>(null);
+    const detailCloseEl = ref<HTMLButtonElement | null>(null);
+    const emptyActionEl = ref<HTMLButtonElement | null>(null);
+
+    watch(
+      () => props.warehouseFilter,
+      next => {
+        warehouseInput.value = next;
+      },
+    );
+
+    watch(
+      () => props.focusTarget,
+      async target => {
+        if (!target) return;
+        await nextTick();
+        if (target === 'heading') headingEl.value?.focus();
+        else if (target === 'warehouse_input') warehouseEl.value?.focus();
+        else if (target === 'detail_close') detailCloseEl.value?.focus();
+        else if (target === 'empty_action') emptyActionEl.value?.focus();
+      },
+      {immediate: true},
+    );
 
     return () => {
       const errRef = safeOpaqueRef(props.supportRef);
       const children = [
         h('header', {'data-af-stk-head': 'true'}, [
-          h('h2', {'data-af-stk-heading': 'true'}, 'Инвентаризация'),
+          h(
+            'h2',
+            {ref: headingEl, tabindex: -1, 'data-af-stk-heading': 'true'},
+            'Инвентаризация',
+          ),
           h('div', {'data-af-stk-filters': 'true'}, [
+            h('input', {
+              ref: warehouseEl,
+              type: 'text',
+              'data-af-stk-warehouse-input': 'true',
+              placeholder: 'ID склада (whs_...)',
+              value: warehouseInput.value,
+              onInput: (e: Event) => {
+                warehouseInput.value = (e.target as HTMLInputElement).value;
+              },
+              onKeydown: (e: KeyboardEvent) => {
+                if (e.key === 'Enter') {
+                  props.onSelectWarehouseFilter?.(warehouseInput.value.trim());
+                }
+              },
+            }),
+            props.onSelectWarehouseFilter
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-af-stk-warehouse-apply': 'true',
+                    onClick: () => props.onSelectWarehouseFilter?.(warehouseInput.value.trim()),
+                  },
+                  'Фильтр склада',
+                )
+              : null,
             ...(['', 'OPEN', 'RETURNED', 'CLOSED'] as const).map(st =>
               h(
                 'button',
@@ -548,10 +697,31 @@ export const WarehouseStocktakesPanel = defineComponent({
         );
       }
 
+      if (props.items.length > 0 && !props.complete) {
+        children.push(
+          h('p', {'data-af-stk-incomplete': 'true', role: 'status'}, WAREHOUSE_STOCKTAKES_INCOMPLETE_NOTE),
+        );
+      }
+
       if (props.items.length === 0 && props.status !== 'loading') {
         children.push(
           h('div', {'data-af-stk-empty': 'true'}, [
             h('p', {}, WAREHOUSE_STOCKTAKES_EMPTY_MESSAGE),
+            h(
+              'button',
+              {
+                ref: emptyActionEl,
+                type: 'button',
+                'data-af-stk-empty-start': 'true',
+                onClick: () => {
+                  const wh = warehouseInput.value.trim();
+                  if (props.onStartCountFromEmpty) props.onStartCountFromEmpty(wh);
+                  else props.onSelectWarehouseFilter?.(wh);
+                  warehouseEl.value?.focus();
+                },
+              },
+              WAREHOUSE_STOCKTAKES_EMPTY_ACTION_LABEL,
+            ),
           ]),
         );
       } else if (props.items.length > 0) {
@@ -651,9 +821,10 @@ export const WarehouseStocktakesPanel = defineComponent({
               {
                 type: 'button',
                 'data-af-stk-record': 'true',
+                'data-af-action': WAREHOUSE_STOCKTAKES_ACTION_ID,
                 onClick: () => props.onRecordCount(s.stocktakeId, rawQtyInput.value.trim()),
               },
-              'Подтвердить факт',
+              'Внести факт',
             ),
           );
         }
@@ -701,12 +872,33 @@ export const WarehouseStocktakesPanel = defineComponent({
           );
         }
 
+        const shortageMicro = formatStocktakeShortageMicro(s.varianceQtyMicro);
         children.push(
           h('article', {'data-af-stk-detail': s.stocktakeId}, [
-            h('h3', {}, `Пересчёт ${s.stocktakeId} (V${s.revision}, ${s.status})`),
+            h('header', {'data-af-stk-detail-head': 'true'}, [
+              h('h3', {}, `Пересчёт ${s.stocktakeId} (V${s.revision}, ${s.status})`),
+              props.onCloseSheet
+                ? h(
+                    'button',
+                    {
+                      ref: detailCloseEl,
+                      type: 'button',
+                      'data-af-stk-detail-close': 'true',
+                      onClick: props.onCloseSheet,
+                    },
+                    'Закрыть карточку',
+                  )
+                : null,
+            ]),
             h('dl', {'data-af-stk-fields': 'true'}, [
               h('dt', {}, 'Склад'), h('dd', {'data-af-stk-warehouse': 'true'}, s.warehouseId),
               h('dt', {}, 'Позиция'), h('dd', {}, `${s.itemId} / ${s.itemVariantId} (${s.custody})`),
+              h('dt', {}, 'Учёт (микроед.)'), h('dd', {'data-af-stk-book': 'true'}, s.bookQtyMicro),
+              h('dt', {}, 'Факт (микроед.)'), h('dd', {'data-af-stk-raw': 'true'}, s.rawQtyMicro ?? '—'),
+              h('dt', {}, 'Отклонение (микроед.)'), h('dd', {'data-af-stk-variance': 'true'}, s.varianceQtyMicro ?? '—'),
+              shortageMicro ? h('dt', {}, 'Недостача (микроед.)') : null,
+              shortageMicro ? h('dd', {'data-af-stk-shortage': 'true'}, shortageMicro) : null,
+              h('dt', {}, 'Ожидаемое решение'), h('dd', {'data-af-stk-decision-status': 'true'}, s.status === 'CLOSED' ? 'Списание утверждено' : s.status === 'RETURNED' ? 'Возвращён на доработку (0 списаний)' : 'Ожидает решения главбуха (0 списаний)'),
               h('dt', {}, 'Метод оценки'), h('dd', {'data-af-stk-method': 'true'}, s.commission.method),
               h('dt', {}, 'Счёт списания'), h('dd', {'data-af-stk-account': 'true'}, s.commission.accountId),
               h('dt', {}, 'Комиссия'), h('dd', {'data-af-stk-members': 'true'}, s.commission.members.join(', ')),

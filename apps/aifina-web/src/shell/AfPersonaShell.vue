@@ -230,10 +230,29 @@ import {
   WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE,
   WarehouseStocktakesPanel,
   createStocktakeHttpClient,
+  readWarehouseStocktakesRoute,
+  writeWarehouseStocktakesRoute,
+  type StocktakeFocusTarget,
   type StocktakePanelStatus,
   type StocktakePendingAction,
   type StocktakeRecord,
 } from './warehouseStocktakes';
+import {
+  HR_PII_CARDS_FORBIDDEN_MESSAGE,
+  HR_PII_CARDS_REVEAL_DENIED_MESSAGE,
+  HR_PII_CARDS_REVOKED_MESSAGE,
+  HR_PII_CARDS_ROUTE_REVOKED_MESSAGE,
+  HrPiiCardsPanel,
+  createHrPiiHttpClient,
+  mergeHrEmployeeItems,
+  readHrPiiCardsRoute,
+  stripRevealedFields,
+  writeHrPiiCardsRoute,
+  type HrEmployeeCardDetail,
+  type HrEmployeeMaskedItem,
+  type HrPiiCardsStatus,
+  type HrPiiFocusTarget,
+} from './hrPiiCards';
 import {
   WAREHOUSE_SELLERS_BASIS_DENIED_MESSAGE,
   WAREHOUSE_SELLERS_DIRECTION_MISMATCH_MESSAGE,
@@ -3531,6 +3550,193 @@ async function rereadHrPrPending(){
     hrPrPreview.value={...hrPrPreview.value,status:'unknown_outcome',error:HR_PAYROLL_RUNS_UNKNOWN_OUTCOME_MESSAGE,supportRef};
   }
 }
+const hrPiiStatus=ref<HrPiiCardsStatus>('idle');
+const hrPiiFilter=ref('');
+const hrPiiItems=ref<HrEmployeeMaskedItem[]>([]);
+const hrPiiSelected=ref<HrEmployeeCardDetail|null>(null);
+const hrPiiComplete=ref(false);
+const hrPiiNextCursor=ref<string|null>(null);
+const hrPiiPermVersion=ref('');
+const hrPiiCanReadEmployee=ref(false);
+const hrPiiCanReadPii=ref(false);
+const hrPiiCanRevealSensitive=ref(false);
+const hrPiiError=ref('');
+const hrPiiErrorCode=ref('');
+const hrPiiSupportRef=ref('');
+const hrPiiNotice=ref('');
+const hrPiiFocusTarget=ref<HrPiiFocusTarget|''>('');
+let hrPiiListSeq=0;
+let hrPiiDetailSeq=0;
+let hrPiiListCtrl:AbortController|null=null;
+let hrPiiDetailCtrl:AbortController|null=null;
+const hrPiiClient=createHrPiiHttpClient();
+function setHrPiiFocusTarget(t:HrPiiFocusTarget|''){
+  hrPiiFocusTarget.value='';
+  void nextTick(()=>{hrPiiFocusTarget.value=t;});
+}
+function resetHrPiiCardsState(clearFilter=false){
+  hrPiiListSeq++;
+  hrPiiDetailSeq++;
+  hrPiiListCtrl?.abort();
+  hrPiiDetailCtrl?.abort();
+  hrPiiListCtrl=null;
+  hrPiiDetailCtrl=null;
+  hrPiiStatus.value='idle';
+  hrPiiItems.value=[];
+  hrPiiSelected.value=null;
+  hrPiiComplete.value=false;
+  hrPiiNextCursor.value=null;
+  hrPiiPermVersion.value='';
+  hrPiiCanReadEmployee.value=false;
+  hrPiiCanReadPii.value=false;
+  hrPiiCanRevealSensitive.value=false;
+  hrPiiError.value='';
+  hrPiiErrorCode.value='';
+  hrPiiSupportRef.value='';
+  hrPiiNotice.value='';
+  hrPiiFocusTarget.value='';
+  if(clearFilter)hrPiiFilter.value='';
+}
+function syncHrPiiAbilities(){
+  const abilities=(active.value as {abilities?:readonly string[]}|null)?.abilities??[];
+  const explicit=abilities.length>0;
+  hrPiiCanReadEmployee.value=explicit?abilities.includes('hr.employee.read'):true;
+  hrPiiCanReadPii.value=explicit?abilities.includes('pii.subject.read'):true;
+  hrPiiCanRevealSensitive.value=explicit?abilities.includes('payroll.sensitive.read'):false;
+}
+async function loadHrPiiCards(opts:{cursor?:string;requestedEmployeeId?:string}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  hrPiiListCtrl?.abort();
+  const controller=new AbortController();
+  hrPiiListCtrl=controller;
+  const reqSeq=++hrPiiListSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  syncHrPiiAbilities();
+  hrPiiStatus.value=opts.cursor?'loading_more':'loading';
+  hrPiiError.value='';
+  hrPiiErrorCode.value='';
+  hrPiiSupportRef.value='';
+  const res=await hrPiiClient.list({
+    filter:hrPiiFilter.value||undefined,
+    cursor:opts.cursor,
+    expectedOrgId:org||undefined,
+    signal:controller.signal,
+  });
+  if(controller.signal.aborted||reqSeq!==hrPiiListSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+  if(!res.ok){
+    if(res.error.code==='aborted')return;
+    if(res.error.status===401||res.error.status===403){
+      const refCode=res.error.supportRef;
+      const errCode=res.error.code;
+      resetHrPiiCardsState(false);
+      hrPiiStatus.value='forbidden';
+      hrPiiError.value=errCode==='aifina.client.scope_mismatch'?res.error.detail:HR_PII_CARDS_FORBIDDEN_MESSAGE;
+      hrPiiErrorCode.value=errCode;
+      hrPiiSupportRef.value=refCode;
+      return;
+    }
+    hrPiiStatus.value='error';
+    hrPiiError.value=res.error.detail;
+    hrPiiErrorCode.value=res.error.code;
+    hrPiiSupportRef.value=res.error.supportRef;
+    return;
+  }
+  if(hrPiiPermVersion.value && res.data.permissionsVersion && res.data.permissionsVersion!==hrPiiPermVersion.value){
+    // Permissions epoch shifted during navigation/refresh — strip any prior reveal.
+    if(hrPiiSelected.value)hrPiiSelected.value=stripRevealedFields(hrPiiSelected.value);
+    hrPiiNotice.value=HR_PII_CARDS_REVOKED_MESSAGE;
+  }
+  hrPiiPermVersion.value=res.data.permissionsVersion;
+  hrPiiCanReadEmployee.value=res.data.canReadEmployee;
+  hrPiiCanReadPii.value=res.data.canReadPii;
+  hrPiiItems.value=mergeHrEmployeeItems(hrPiiItems.value,res.data.items,Boolean(opts.cursor));
+  hrPiiComplete.value=res.data.complete;
+  hrPiiNextCursor.value=res.data.nextCursor;
+  hrPiiStatus.value=hrPiiItems.value.length===0?'empty':'ready';
+  if(opts.requestedEmployeeId){
+    await openHrPiiEmployee(opts.requestedEmployeeId,{syncRoute:false});
+  }
+}
+async function openHrPiiEmployee(employeeId:string,opts:{revealPurpose?:string;syncRoute?:boolean}={}){
+  if(protectedViewLocked.value||errorIsAuth.value||mismatch.value||active.value?.role!=='hr_payroll')return;
+  hrPiiDetailCtrl?.abort();
+  const controller=new AbortController();
+  hrPiiDetailCtrl=controller;
+  const reqSeq=++hrPiiDetailSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  if(opts.syncRoute!==false){
+    writeHrPiiCardsRoute({section:'pii_cards',employeeId,filter:hrPiiFilter.value},'push');
+  }
+  const res=await hrPiiClient.open({
+    employeeId,
+    revealPurpose:opts.revealPurpose,
+    expectedOrgId:org||undefined,
+    signal:controller.signal,
+  });
+  if(controller.signal.aborted||reqSeq!==hrPiiDetailSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
+  if(!res.ok){
+    if(res.error.code==='aborted')return;
+    if(res.error.status===401||res.error.status===403){
+      const refCode=res.error.supportRef;
+      const errCode=res.error.code;
+      if(opts.revealPurpose && hrPiiSelected.value && errCode==='aifina.auth.permission_denied' && hrPiiStatus.value==='ready'){
+        // Reveal revoked or denied: clear revealed value, history, hints, preview; return to masked card.
+        hrPiiSelected.value=null;
+        hrPiiItems.value=[];
+        hrPiiNextCursor.value=null;
+        hrPiiComplete.value=false;
+        hrPiiStatus.value='forbidden';
+        hrPiiError.value=HR_PII_CARDS_REVOKED_MESSAGE;
+        hrPiiErrorCode.value=errCode;
+        hrPiiSupportRef.value=refCode;
+        hrPiiNotice.value=HR_PII_CARDS_REVEAL_DENIED_MESSAGE;
+        writeHrPiiCardsRoute({section:'pii_cards',employeeId:'',filter:hrPiiFilter.value},'replace');
+        return;
+      }
+      resetHrPiiCardsState(false);
+      hrPiiStatus.value='forbidden';
+      hrPiiError.value=errCode==='aifina.client.scope_mismatch'?res.error.detail:HR_PII_CARDS_FORBIDDEN_MESSAGE;
+      hrPiiErrorCode.value=errCode;
+      hrPiiSupportRef.value=refCode;
+      return;
+    }
+    // Fail-closed: never leave previously revealed value on error/503.
+    if(hrPiiSelected.value)hrPiiSelected.value=stripRevealedFields(hrPiiSelected.value);
+    hrPiiError.value=res.error.detail;
+    hrPiiErrorCode.value=res.error.code;
+    hrPiiSupportRef.value=res.error.supportRef;
+    return;
+  }
+  if(hrPiiPermVersion.value && res.data.permissionsVersion && res.data.permissionsVersion!==hrPiiPermVersion.value && opts.revealPurpose){
+    hrPiiSelected.value=stripRevealedFields(res.data);
+    hrPiiPermVersion.value=res.data.permissionsVersion;
+    hrPiiNotice.value=HR_PII_CARDS_REVOKED_MESSAGE;
+    return;
+  }
+  hrPiiPermVersion.value=res.data.permissionsVersion||hrPiiPermVersion.value;
+  hrPiiSelected.value=res.data;
+  hrPiiError.value='';
+  hrPiiErrorCode.value='';
+  hrPiiSupportRef.value='';
+  setHrPiiFocusTarget('detail_close');
+}
+function closeHrPiiEmployee(){
+  hrPiiDetailSeq++;
+  hrPiiDetailCtrl?.abort();
+  hrPiiSelected.value=null;
+  writeHrPiiCardsRoute({section:'pii_cards',employeeId:'',filter:hrPiiFilter.value},'push');
+  setHrPiiFocusTarget('heading');
+}
+function applyHrPiiFilter(nextFilter:string){
+  hrPiiFilter.value=nextFilter;
+  hrPiiSelected.value=null;
+  writeHrPiiCardsRoute({section:'pii_cards',employeeId:'',filter:nextFilter},'replace');
+  void loadHrPiiCards();
+}
 function openHrOrderFromPayrollBasis(orderId:string,period:string){
   if(!active.value?.navSections?.includes('hr_orders'))return;
   hrOrdersPeriod.value=period;
@@ -3838,6 +4044,7 @@ function resetWarehouseSellersState(clearUrl=false){
 
 const wmsStkStatus=ref<StocktakePanelStatus>('idle');
 const wmsStkFilter=ref('');
+const wmsStkWarehouseFilter=ref('');
 const wmsStkItems=ref<StocktakeRecord[]>([]);
 const wmsStkSelected=ref<StocktakeRecord|null>(null);
 const wmsStkComplete=ref(false);
@@ -3848,8 +4055,13 @@ const wmsStkPending=ref<StocktakePendingAction|null>(null);
 const wmsStkError=ref('');
 const wmsStkSupportRef=ref('');
 const wmsStkNotice=ref('');
+const wmsStkFocusTarget=ref<StocktakeFocusTarget|''>('');
 let wmsStkReqSeq=0;
 const stocktakeClient=createStocktakeHttpClient();
+function setWmsStkFocusTarget(t:StocktakeFocusTarget|''){
+  wmsStkFocusTarget.value='';
+  void nextTick(()=>{wmsStkFocusTarget.value=t;});
+}
 function nextStocktakeKey(action:string,id:string):string{
   return `stk_${action}_${id}_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
 }
@@ -3865,30 +4077,38 @@ function resetWarehouseStocktakesState(clearPending=false){
   wmsStkError.value='';
   wmsStkSupportRef.value='';
   wmsStkNotice.value='';
-  if(clearPending)wmsStkPending.value=null;
+  wmsStkFocusTarget.value='';
+  if(clearPending){
+    wmsStkPending.value=null;
+    wmsStkWarehouseFilter.value='';
+  }
 }
 function syncStocktakeAbilities(){
   const abilities=(active.value as {abilities?:readonly string[]}|null)?.abilities??[];
   wmsStkCanRecord.value=abilities.includes('inventory.stocktake.record');
   wmsStkCanApprove.value=abilities.includes('inventory.stocktake.approve_writeoff');
 }
-async function loadWarehouseStocktakes(opts:{cursor?:string;resetSelected?:boolean}={}){
-  const seq=++wmsStkReqSeq;
+async function loadWarehouseStocktakes(opts:{cursor?:string;resetSelected?:boolean;requestedStocktakeId?:string}={}){
+  const reqSeq=++wmsStkReqSeq;
+  const seq=scopeSeq.value;
   const org=activeOrg.value;
+  const role=active.value?.role??'';
   syncStocktakeAbilities();
   wmsStkStatus.value='loading';
   wmsStkError.value='';
   wmsStkSupportRef.value='';
   const res=await stocktakeClient.list({
     status:wmsStkFilter.value||undefined,
+    warehouseId:wmsStkWarehouseFilter.value||undefined,
     cursor:opts.cursor,
     expectedOrgId:org||undefined,
   });
-  if(seq!==wmsStkReqSeq)return;
+  if(reqSeq!==wmsStkReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
   if(!res.ok){
     if(res.error.status===401||res.error.status===403){
       wmsStkItems.value=[];
       wmsStkSelected.value=null;
+      wmsStkPending.value=null;
       wmsStkStatus.value='forbidden';
       wmsStkError.value=res.error.detail||WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE;
       wmsStkSupportRef.value=res.error.supportRef;
@@ -3906,18 +4126,27 @@ async function loadWarehouseStocktakes(opts:{cursor?:string;resetSelected?:boole
   wmsStkComplete.value=res.data.complete;
   wmsStkNextCursor.value=res.data.nextCursor;
   wmsStkStatus.value=wmsStkItems.value.length===0?'empty':'ready';
-  if(opts.resetSelected!==false && wmsStkSelected.value){
+  if(opts.requestedStocktakeId){
+    await selectWarehouseStocktake(opts.requestedStocktakeId,{syncRoute:false});
+  } else if(opts.resetSelected!==false && wmsStkSelected.value){
     wmsStkSelected.value=byId.get(wmsStkSelected.value.stocktakeId)??null;
   }
 }
-async function selectWarehouseStocktake(stocktakeId:string){
-  const seq=++wmsStkReqSeq;
-  const res=await stocktakeClient.get(stocktakeId,activeOrg.value||undefined);
-  if(seq!==wmsStkReqSeq)return;
+async function selectWarehouseStocktake(stocktakeId:string,opts:{syncRoute?:boolean}={}){
+  const reqSeq=++wmsStkReqSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
+  if(opts.syncRoute!==false){
+    writeWarehouseStocktakesRoute({section:'stocktakes',status:wmsStkFilter.value,warehouseId:wmsStkWarehouseFilter.value,stocktakeId},'push');
+  }
+  const res=await stocktakeClient.get(stocktakeId,org||undefined);
+  if(reqSeq!==wmsStkReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
   if(!res.ok){
     if(res.error.status===401||res.error.status===403){
       wmsStkItems.value=[];
       wmsStkSelected.value=null;
+      wmsStkPending.value=null;
       wmsStkStatus.value='forbidden';
       wmsStkError.value=res.error.detail||WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE;
       wmsStkSupportRef.value=res.error.supportRef;
@@ -3928,8 +4157,18 @@ async function selectWarehouseStocktake(stocktakeId:string){
     return;
   }
   wmsStkSelected.value=res.data;
+  setWmsStkFocusTarget('detail_close');
+}
+function closeWarehouseStocktake(){
+  wmsStkSelected.value=null;
+  writeWarehouseStocktakesRoute({section:'stocktakes',status:wmsStkFilter.value,warehouseId:wmsStkWarehouseFilter.value,stocktakeId:''},'push');
+  setWmsStkFocusTarget('heading');
 }
 async function runStocktakeMutation(action:StocktakePendingAction){
+  const reqSeq=++wmsStkReqSeq;
+  const seq=scopeSeq.value;
+  const org=activeOrg.value;
+  const role=active.value?.role??'';
   wmsStkNotice.value='';
   wmsStkError.value='';
   wmsStkSupportRef.value='';
@@ -3940,6 +4179,7 @@ async function runStocktakeMutation(action:StocktakePendingAction){
       : action.action==='approve'
         ? await stocktakeClient.approve(action.stocktakeId,action.idempotencyKey)
         : await stocktakeClient.open(action.payload,action.idempotencyKey);
+  if(reqSeq!==wmsStkReqSeq||seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
   if(!res.ok){
     if(res.error.unknownOutcome){
       wmsStkPending.value=action;
@@ -3947,6 +4187,7 @@ async function runStocktakeMutation(action:StocktakePendingAction){
       if(res.error.code!=='aifina.auth.sod_conflict'){
         wmsStkItems.value=[];
         wmsStkSelected.value=null;
+        wmsStkPending.value=null;
         wmsStkStatus.value='forbidden';
       }
     }
@@ -3957,6 +4198,7 @@ async function runStocktakeMutation(action:StocktakePendingAction){
   wmsStkPending.value=null;
   wmsStkNotice.value=res.idempotencyReplayed?'Повтор подтверждён по прежней квитанции.':'Операция сохранена.';
   await loadWarehouseStocktakes({resetSelected:false});
+  if(seq!==scopeSeq.value||org!==activeOrg.value||role!==(active.value?.role??'')||protectedViewLocked.value)return;
   await selectWarehouseStocktake(res.data.aggregateId);
 }
 async function recordWarehouseStocktake(stocktakeId:string,rawQtyMicro:string){
@@ -4769,6 +5011,7 @@ function lockProtectedView(
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
     resetHrPayrollRunsState(true);
+    resetHrPiiCardsState(true);
     resetCfoMgmtPnlState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
@@ -8465,9 +8708,13 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
         wmsSellerDetailView.value=sRoute.view;
         void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
       } else if(wRoute.section==='stocktakes'){
+        const stkRoute=readWarehouseStocktakesRoute();
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
-        void loadWarehouseStocktakes({resetSelected:true});
+        wmsStkFilter.value=stkRoute.status;
+        wmsStkWarehouseFilter.value=stkRoute.warehouseId;
+        setWmsStkFocusTarget(stkRoute.stocktakeId?'detail_close':'heading');
+        void loadWarehouseStocktakes({resetSelected:true,requestedStocktakeId:stkRoute.stocktakeId});
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
@@ -8501,6 +8748,7 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
     const hRoute=readHrOrdersRoute();
     const tsRoute=readHrTimesheetsRoute();
     const prRoute=readHrPayrollRunsRoute();
+    const piiRoute=readHrPiiCardsRoute();
     const allowed=active.value.navSections??[];
     if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
       resetHrOrdersState(false);
@@ -8520,24 +8768,38 @@ function focusSelectedDay(initiator:PanelInitiator|null=null){
       section.value=fallback;
       routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
       writeHrPayrollRunsRoute({section:fallback,period:'',rowId:''},'replace');
+    } else if(piiRoute.section==='pii_cards' && !allowed.includes('pii_cards')){
+      resetHrPiiCardsState(true);
+      const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_PII_CARDS_ROUTE_REVOKED_MESSAGE;
+      writeHrPiiCardsRoute({section:fallback,employeeId:'',filter:''},'replace');
     } else if(hRoute.section && allowed.includes(hRoute.section)){
       section.value=hRoute.section;
       if(hRoute.section==='hr_orders'){
+        resetHrPiiCardsState(false);
         if(hRoute.period)hrOrdersPeriod.value=hRoute.period;
         hrSelectedEmployeeId.value=hRoute.employeeId;
         hrSelectedContractId.value=hRoute.contractId;
         setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
         void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
       } else if(hRoute.section==='timesheets'){
+        resetHrPiiCardsState(false);
         if(tsRoute.period)hrTsPeriod.value=tsRoute.period;
         hrTsSelectedDept.value=tsRoute.departmentId;
         setHrTsFocusTarget(tsRoute.rowId?'detail_close':'heading');
         void loadHrTimesheets({requestedRowId:tsRoute.rowId,preservePanel:hasPendingHrTsClarify()});
       } else if(hRoute.section==='payroll_runs'){
+        resetHrPiiCardsState(false);
         if(prRoute.period)hrPrPeriod.value=prRoute.period;
         setHrPrFocusTarget(prRoute.rowId?'detail_close':'heading');
         void loadHrPayrollRuns({requestedRowId:prRoute.rowId,preservePanel:hasPendingHrPrPreview()});
+      } else if(hRoute.section==='pii_cards'){
+        hrPiiFilter.value=piiRoute.filter;
+        setHrPiiFocusTarget(piiRoute.employeeId?'detail_close':'heading');
+        void loadHrPiiCards({requestedEmployeeId:piiRoute.employeeId});
       } else {
+        resetHrPiiCardsState(false);
         if(!hasPendingHrDraft()){
           hrPanelMode.value='none';
           hrSelectedOrder.value=null;
@@ -9815,6 +10077,7 @@ function reset(clearOrgState=false) {
     resetHrOrdersState(true);
     resetHrTimesheetsState(true);
     resetHrPayrollRunsState(true);
+    resetHrPiiCardsState(true);
     resetCfoMgmtPnlState(true);
     resetMonthCloseState(true);
     bankImport.reset(true);
@@ -10184,9 +10447,13 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         resetWarehouseStocktakesState(false);
         void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
       } else if(targetSection==='stocktakes'){
+        const stkRoute=readWarehouseStocktakesRoute();
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
-        void loadWarehouseStocktakes({resetSelected:true});
+        wmsStkFilter.value=stkRoute.status;
+        wmsStkWarehouseFilter.value=stkRoute.warehouseId;
+        setWmsStkFocusTarget(stkRoute.stocktakeId?'detail_close':'heading');
+        void loadWarehouseStocktakes({resetSelected:true,requestedStocktakeId:stkRoute.stocktakeId});
       } else {
         resetWarehouseStockState(false);
         resetWarehouseSellersState(false);
@@ -10214,6 +10481,7 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
       const hRoute=readHrOrdersRoute();
       const tsRoute=readHrTimesheetsRoute();
       const prRoute=readHrPayrollRunsRoute();
+      const piiRoute=readHrPiiCardsRoute();
       const allowed=d.navSections??[];
       if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
         resetHrOrdersState(false);
@@ -10233,6 +10501,12 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         section.value=fallback;
         routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
         writeHrPayrollRunsRoute({section:fallback,period:'',rowId:''},'replace');
+      } else if(piiRoute.section==='pii_cards' && !allowed.includes('pii_cards')){
+        resetHrPiiCardsState(true);
+        const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+        section.value=fallback;
+        routeNotice.value=HR_PII_CARDS_ROUTE_REVOKED_MESSAGE;
+        writeHrPiiCardsRoute({section:fallback,employeeId:'',filter:''},'replace');
       } else {
         const targetSection=hRoute.section && allowed.includes(hRoute.section)
           ? hRoute.section
@@ -10245,15 +10519,23 @@ async function select(d:Destination,activate=true,bypassUnsavedGuard=false,syncH
         hrTsSelectedDept.value=tsRoute.departmentId;
         if(prRoute.period)hrPrPeriod.value=prRoute.period;
         if(targetSection==='hr_orders'){
+          resetHrPiiCardsState(false);
           setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
           void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
         } else if(targetSection==='timesheets'){
+          resetHrPiiCardsState(false);
           setHrTsFocusTarget(tsRoute.rowId?'detail_close':'heading');
           void loadHrTimesheets({requestedRowId:tsRoute.rowId,preservePanel:hasPendingHrTsClarify()});
         } else if(targetSection==='payroll_runs'){
+          resetHrPiiCardsState(false);
           setHrPrFocusTarget(prRoute.rowId?'detail_close':'heading');
           void loadHrPayrollRuns({requestedRowId:prRoute.rowId,preservePanel:hasPendingHrPrPreview()});
+        } else if(targetSection==='pii_cards'){
+          hrPiiFilter.value=piiRoute.filter;
+          setHrPiiFocusTarget(piiRoute.employeeId?'detail_close':'heading');
+          void loadHrPiiCards({requestedEmployeeId:piiRoute.employeeId});
         } else {
+          resetHrPiiCardsState(false);
           if(!hasPendingHrDraft()){
             hrPanelMode.value='none';
             hrSelectedOrder.value=null;
@@ -11525,18 +11807,29 @@ function onPopState(event?:PopStateEvent){
       void loadWarehouseStock({requestedLotId:wRoute.lotId});
     } else if(targetSection==='sellers'){
       resetWarehouseStockState(false);
+      resetWarehouseStocktakesState(false);
       wmsCabinetId.value=sRoute.cabinetId;
       wmsSellerDetailView.value=sRoute.view;
       void loadSellerReports({requestedCabinetId:sRoute.cabinetId,requestedReportId:sRoute.reportId,requestedView:sRoute.view});
+    } else if(targetSection==='stocktakes'){
+      const stkRoute=readWarehouseStocktakesRoute();
+      resetWarehouseStockState(false);
+      resetWarehouseSellersState(false);
+      wmsStkFilter.value=stkRoute.status;
+      wmsStkWarehouseFilter.value=stkRoute.warehouseId;
+      setWmsStkFocusTarget(stkRoute.stocktakeId?'detail_close':'heading');
+      void loadWarehouseStocktakes({resetSelected:true,requestedStocktakeId:stkRoute.stocktakeId});
     } else {
       resetWarehouseStockState(false);
       resetWarehouseSellersState(false);
+      resetWarehouseStocktakesState(false);
     }
   }
   if(active.value?.role==='hr_payroll'){
     const hRoute=readHrOrdersRoute();
     const tsRoute=readHrTimesheetsRoute();
     const prRoute=readHrPayrollRunsRoute();
+    const piiRoute=readHrPiiCardsRoute();
     const allowed=active.value.navSections??[];
     if(hRoute.section==='hr_orders' && !allowed.includes('hr_orders')){
       resetHrOrdersState(false);
@@ -11556,6 +11849,12 @@ function onPopState(event?:PopStateEvent){
       section.value=fallback;
       routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
       writeHrPayrollRunsRoute({section:fallback,period:'',rowId:''},'replace');
+    } else if(piiRoute.section==='pii_cards' && !allowed.includes('pii_cards')){
+      resetHrPiiCardsState(true);
+      const fallback=allowed.includes('payroll_runs')?'payroll_runs':(allowed[0]??'');
+      section.value=fallback;
+      routeNotice.value=HR_PII_CARDS_ROUTE_REVOKED_MESSAGE;
+      writeHrPiiCardsRoute({section:fallback,employeeId:'',filter:''},'replace');
     } else {
       const targetSection=hRoute.section && allowed.includes(hRoute.section)
         ? hRoute.section
@@ -11568,14 +11867,23 @@ function onPopState(event?:PopStateEvent){
       hrTsSelectedDept.value=tsRoute.departmentId;
       if(prRoute.period)hrPrPeriod.value=prRoute.period;
       if(targetSection==='hr_orders'){
+        resetHrPiiCardsState(false);
         setHrFocusTarget(hRoute.orderId?'detail_close':'heading');
         void loadHrOrders({requestedOrderId:hRoute.orderId,preservePanel:hasPendingHrDraft()});
       } else if(targetSection==='timesheets'){
+        resetHrPiiCardsState(false);
         setHrTsFocusTarget(tsRoute.rowId?'detail_close':'heading');
         void loadHrTimesheets({requestedRowId:tsRoute.rowId,preservePanel:hasPendingHrTsClarify()});
       } else if(targetSection==='payroll_runs'){
+        resetHrPiiCardsState(false);
         setHrPrFocusTarget(prRoute.rowId?'detail_close':'heading');
         void loadHrPayrollRuns({requestedRowId:prRoute.rowId,preservePanel:hasPendingHrPrPreview()});
+      } else if(targetSection==='pii_cards'){
+        hrPiiFilter.value=piiRoute.filter;
+        setHrPiiFocusTarget(piiRoute.employeeId?'detail_close':'heading');
+        void loadHrPiiCards({requestedEmployeeId:piiRoute.employeeId});
+      } else {
+        resetHrPiiCardsState(false);
       }
     }
   }
@@ -12082,6 +12390,8 @@ function navigate(name:string) {
     if(name==='stocktakes'){
       resetWarehouseStockState(false);
       resetWarehouseSellersState(false);
+      writeWarehouseStocktakesRoute({section:'stocktakes',status:wmsStkFilter.value,warehouseId:wmsStkWarehouseFilter.value,stocktakeId:''},'push');
+      setWmsStkFocusTarget('heading');
       void loadWarehouseStocktakes({resetSelected:true});
       return;
     }
@@ -12126,6 +12436,7 @@ function navigate(name:string) {
         routeNotice.value=HR_PAYROLL_RUNS_ROUTE_REVOKED_MESSAGE;
         return;
       }
+      resetHrPiiCardsState(false);
       writeHrPayrollRunsRoute({
         section:'payroll_runs',
         period:hrPrPeriod.value,
@@ -12135,6 +12446,22 @@ function navigate(name:string) {
       void loadHrPayrollRuns({preservePanel:hasPendingHrPrPreview()});
       return;
     }
+    if(name==='pii_cards'){
+      if(!active.value.navSections?.includes('pii_cards')){
+        resetHrPiiCardsState(true);
+        routeNotice.value=HR_PII_CARDS_ROUTE_REVOKED_MESSAGE;
+        return;
+      }
+      writeHrPiiCardsRoute({
+        section:'pii_cards',
+        employeeId:'',
+        filter:hrPiiFilter.value,
+      },'push');
+      setHrPiiFocusTarget('heading');
+      void loadHrPiiCards();
+      return;
+    }
+    resetHrPiiCardsState(false);
     writeHrOrdersRoute({section:name,orderId:''},'push');
     writeHrTimesheetsRoute({section:name,rowId:''},'replace');
     writeHrPayrollRunsRoute({section:name,rowId:''},'replace');
@@ -13368,6 +13695,7 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           v-else-if="page && active?.role==='warehouse_marketplace' && section==='stocktakes'"
           :status="wmsStkStatus"
           :status-filter="wmsStkFilter"
+          :warehouse-filter="wmsStkWarehouseFilter"
           :items="wmsStkItems"
           :selected="wmsStkSelected"
           :complete="wmsStkComplete"
@@ -13378,8 +13706,12 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :error="wmsStkError"
           :support-ref="wmsStkSupportRef"
           :notice="wmsStkNotice"
-          :on-select-status-filter="st=>{wmsStkFilter=st;void loadWarehouseStocktakes({resetSelected:true});}"
+          :focus-target="wmsStkFocusTarget"
+          :on-select-status-filter="st=>{wmsStkFilter=st;writeWarehouseStocktakesRoute({section:'stocktakes',status:st,warehouseId:wmsStkWarehouseFilter,stocktakeId:''},'replace');void loadWarehouseStocktakes({resetSelected:true});}"
+          :on-select-warehouse-filter="wh=>{wmsStkWarehouseFilter=wh;writeWarehouseStocktakesRoute({section:'stocktakes',status:wmsStkFilter,warehouseId:wh,stocktakeId:''},'replace');void loadWarehouseStocktakes({resetSelected:true});}"
+          :on-start-count-from-empty="wh=>{wmsStkWarehouseFilter=wh;setWmsStkFocusTarget('warehouse_input');}"
           :on-select-sheet="id=>void selectWarehouseStocktake(id)"
+          :on-close-sheet="closeWarehouseStocktake"
           :on-record-count="(id,raw)=>void recordWarehouseStocktake(id,raw)"
           :on-open-revision="id=>void openWarehouseStocktakeRevision(id)"
           :on-return-sheet="(id,reason)=>void returnWarehouseStocktake(id,reason)"
@@ -13555,6 +13887,32 @@ defineExpose({form,applyModuleEpoch:(id:string,epoch:Epoch)=>{
           :on-close-prepare="closeHrOrderPrepare"
           :on-load-more="()=>hrOrdersNextCursor && void loadHrOrders({cursor:hrOrdersNextCursor,preservePanel:true})"
           :on-reload="()=>void loadHrOrders({preservePanel:hasPendingHrDraft()})"
+          :on-open-help="()=>{helpOpen=true;}"
+        />
+        <HrPiiCardsPanel
+          v-else-if="page && active?.role==='hr_payroll' && section==='pii_cards'"
+          :status="hrPiiStatus"
+          :filter="hrPiiFilter"
+          :items="hrPiiItems"
+          :selected="hrPiiSelected"
+          :complete="hrPiiComplete"
+          :next-cursor="hrPiiNextCursor"
+          :permissions-version="hrPiiPermVersion"
+          :can-read-employee="hrPiiCanReadEmployee"
+          :can-read-pii="hrPiiCanReadPii"
+          :can-reveal-sensitive="hrPiiCanRevealSensitive"
+          :error="hrPiiError"
+          :error-code="hrPiiErrorCode"
+          :support-ref="hrPiiSupportRef"
+          :notice="hrPiiNotice"
+          :focus-target="hrPiiFocusTarget"
+          :on-apply-filter="applyHrPiiFilter"
+          :on-open-employee="id=>void openHrPiiEmployee(id)"
+          :on-reveal-field="(id,purpose)=>void openHrPiiEmployee(id,{revealPurpose:purpose})"
+          :on-close-employee="closeHrPiiEmployee"
+          :on-load-more="()=>hrPiiNextCursor && void loadHrPiiCards({cursor:hrPiiNextCursor})"
+          :on-reload="()=>void loadHrPiiCards()"
+          :on-focus-filter="()=>setHrPiiFocusTarget('filter')"
           :on-open-help="()=>{helpOpen=true;}"
         />
         <MonthCloseReadinessPanel

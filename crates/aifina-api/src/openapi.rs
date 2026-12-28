@@ -194,6 +194,154 @@ fn openapi_mcp_v1() {}
 #[allow(dead_code)]
 fn openapi_finbridge_wakeup() {}
 
+/// Masked HR employee cards list (`GET /api/v1/hr/employees`, `hr.employee.read` + `pii.subject.read`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/hr/employees",
+    tag = "hr",
+    params(
+        ("filter" = Option<String>, Query, description = "Optional employee ID or department filter"),
+        ("cursor" = Option<String>, Query, description = "Opaque keyset pagination cursor"),
+        ("limit" = Option<i64>, Query, description = "Page size (1..=100)")
+    ),
+    responses(
+        (status = 200, description = "Masked employee card list with complete flag and permissionsVersion (`private, no-store`)"),
+        (status = 403, description = "Missing or revoked hr.employee.read / pii.subject.read (safe code, zero PII)", body = ProblemDetailsDto),
+        (status = 503, description = "Employee register temporarily unavailable", body = ProblemDetailsDto)
+    )
+)]
+#[expect(dead_code, reason = "utoipa path marker for live hr_pii route")]
+fn openapi_hr_employees_list() {}
+
+/// Masked HR employee card with optional purpose-bound single-field reveal (`GET /api/v1/hr/employees/{employeeId}`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/hr/employees/{employeeId}",
+    tag = "hr",
+    params(
+        ("employeeId" = String, Path, description = "Employee prefixed ULID"),
+        ("revealPurpose" = Option<String>, Query, description = "Optional explicit purpose for single-field reveal (requires payroll.sensitive.read and fail-closed audit)")
+    ),
+    responses(
+        (status = 200, description = "Masked employee card; reveal fields populated only when revealPurpose is granted (`private, no-store`)"),
+        (status = 403, description = "Access denied or revoked (p7->p8); safe code without PII", body = ProblemDetailsDto),
+        (status = 503, description = "Mandatory read audit unavailable; reveal closed fail-closed", body = ProblemDetailsDto)
+    )
+)]
+#[expect(dead_code, reason = "utoipa path marker for live hr_pii route")]
+fn openapi_hr_employee_open() {}
+
+/// Warehouse stocktakes queue (`GET /api/v1/inventory/stocktakes`, `inventory.stock.read`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/inventory/stocktakes",
+    tag = "inventory",
+    params(
+        ("status" = Option<String>, Query, description = "Optional status filter (OPEN, RETURNED, CLOSED)"),
+        ("warehouseId" = Option<String>, Query, description = "Optional warehouse prefixed ULID filter"),
+        ("cursor" = Option<String>, Query, description = "Opaque keyset pagination cursor"),
+        ("limit" = Option<i64>, Query, description = "Page size (1..=100)")
+    ),
+    responses(
+        (status = 200, description = "Tenant-scoped stocktake queue with exact decimal-string microunit quantities (`private, no-store`)"),
+        (status = 403, description = "Missing or revoked inventory.stock.read", body = ProblemDetailsDto)
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "utoipa path marker for live inventory stocktakes route"
+)]
+fn openapi_inventory_stocktakes_list() {}
+
+/// Open stocktake sheet or revision (`POST /api/v1/inventory/stocktakes`, `inventory.stocktake.record`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/inventory/stocktakes",
+    tag = "inventory",
+    responses(
+        (status = 201, description = "Stocktake opened (or idempotently replayed)"),
+        (status = 403, description = "Missing or revoked inventory.stocktake.record", body = ProblemDetailsDto),
+        (status = 422, description = "Invalid payload", body = ProblemDetailsDto)
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "utoipa path marker for live inventory stocktakes route"
+)]
+fn openapi_inventory_stocktake_open() {}
+
+/// Single stocktake sheet detail (`GET /api/v1/inventory/stocktakes/{stocktakeId}`, `inventory.stock.read`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/inventory/stocktakes/{stocktakeId}",
+    tag = "inventory",
+    params(("stocktakeId" = String, Path, description = "Stocktake prefixed ULID")),
+    responses(
+        (status = 200, description = "Stocktake sheet with commission history and decimal-string microunits (`private, no-store`)"),
+        (status = 403, description = "Missing or revoked inventory.stock.read", body = ProblemDetailsDto),
+        (status = 422, description = "Invalid stocktakeId", body = ProblemDetailsDto)
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "utoipa path marker for live inventory stocktakes route"
+)]
+fn openapi_inventory_stocktake_get() {}
+
+/// Record physical stocktake count (`POST /api/v1/inventory/stocktakes/{stocktakeId}/record`, `inventory.stocktake.record`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/inventory/stocktakes/{stocktakeId}/record",
+    tag = "inventory",
+    params(("stocktakeId" = String, Path, description = "Stocktake prefixed ULID")),
+    responses(
+        (status = 200, description = "Count recorded (idempotency-key safe)"),
+        (status = 403, description = "Missing or revoked inventory.stocktake.record", body = ProblemDetailsDto),
+        (status = 422, description = "Invalid stocktakeId or payload", body = ProblemDetailsDto)
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "utoipa path marker for live inventory stocktakes route"
+)]
+fn openapi_inventory_stocktake_record() {}
+
+/// Return stocktake sheet with reason (`POST /api/v1/inventory/stocktakes/{stocktakeId}/return`, `inventory.stocktake.approve_writeoff`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/inventory/stocktakes/{stocktakeId}/return",
+    tag = "inventory",
+    params(("stocktakeId" = String, Path, description = "Stocktake prefixed ULID")),
+    responses(
+        (status = 200, description = "Stocktake returned with reason (0 writeoffs posted)"),
+        (status = 403, description = "Missing or revoked inventory.stocktake.approve_writeoff", body = ProblemDetailsDto),
+        (status = 422, description = "Invalid stocktakeId or payload", body = ProblemDetailsDto)
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "utoipa path marker for live inventory stocktakes route"
+)]
+fn openapi_inventory_stocktake_return() {}
+
+/// Approve stocktake write-off under SOD-07 (`POST /api/v1/inventory/stocktakes/{stocktakeId}/approve`, `inventory.stocktake.approve_writeoff`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/inventory/stocktakes/{stocktakeId}/approve",
+    tag = "inventory",
+    params(("stocktakeId" = String, Path, description = "Stocktake prefixed ULID")),
+    responses(
+        (status = 200, description = "Write-off approved once quorum and SOD-07 pass"),
+        (status = 403, description = "Missing capability or SOD-07 conflict", body = ProblemDetailsDto),
+        (status = 422, description = "Invalid stocktakeId or payload", body = ProblemDetailsDto)
+    )
+)]
+#[expect(
+    dead_code,
+    reason = "utoipa path marker for live inventory stocktakes route"
+)]
+fn openapi_inventory_stocktake_approve() {}
+
 /// Root `utoipa 6` OpenAPI 3.1.0 document generator for `aifina-api`.
 #[derive(OpenApi)]
 #[openapi(
@@ -322,7 +470,15 @@ fn openapi_finbridge_wakeup() {}
  crate::mcp::app::app_mcp,
  crate::mcp::app::cancel_ai_run,
         openapi_mcp_v1,
-        openapi_finbridge_wakeup
+        openapi_finbridge_wakeup,
+        openapi_hr_employees_list,
+        openapi_hr_employee_open,
+        openapi_inventory_stocktakes_list,
+        openapi_inventory_stocktake_open,
+        openapi_inventory_stocktake_get,
+        openapi_inventory_stocktake_record,
+        openapi_inventory_stocktake_return,
+        openapi_inventory_stocktake_approve
     ),
     components(schemas(
         MoneyDto,

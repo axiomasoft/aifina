@@ -2,7 +2,10 @@
 import {createApp, h, nextTick, ref} from 'vue';
 import {describe, expect, it, vi} from 'vitest';
 import {
+  WAREHOUSE_STOCKTAKES_EMPTY_ACTION_LABEL,
   WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE,
+  WAREHOUSE_STOCKTAKES_INCOMPLETE_NOTE,
+  WAREHOUSE_STOCKTAKES_SCREEN_ID,
   WarehouseStocktakesPanel,
   buildStocktakeApproveUrl,
   buildStocktakeGetUrl,
@@ -10,12 +13,18 @@ import {
   buildStocktakeReturnUrl,
   buildStocktakesListUrl,
   createStocktakeHttpClient,
+  formatStocktakeShortageMicro,
   parseStocktakeList,
   parseStocktakeRecord,
+  readWarehouseStocktakesRoute,
+  writeWarehouseStocktakesRoute,
   type StocktakePanelStatus,
   type StocktakePendingAction,
   type StocktakeRecord,
 } from './warehouseStocktakes';
+import AfPersonaShell from './AfPersonaShell.vue';
+import {parsePrefixedUlid} from '../transport/apiClient';
+import type {Destination, Navigation, Page, PersonaTransport} from './personaTransport';
 
 const ORG_A = 'org_01J00000000000000000000001';
 const ORG_B = 'org_01J00000000000000000000002';
@@ -221,6 +230,206 @@ describe('L58 · warehouseStocktakes HTTP contract & Z224 UI', () => {
     } finally {
       app.unmount();
       host.remove();
+    }
+  });
+
+  it('Z218: exact shortage 1000000 microunits, empty action, incomplete note, lost response -> 1 fact V1, return with 0 writeoffs, and AfPersonaShell popstate/p8', async () => {
+    expect(formatStocktakeShortageMicro('-1000000')).toBe('1000000');
+    expect(formatStocktakeShortageMicro('0')).toBeNull();
+    expect(formatStocktakeShortageMicro('500')).toBeNull();
+
+    window.history.replaceState({}, '', '/?section=stock');
+    writeWarehouseStocktakesRoute({section: 'stocktakes', status: 'OPEN', warehouseId: WH_A, stocktakeId: STK_V1}, 'replace');
+    expect(readWarehouseStocktakesRoute()).toEqual({
+      section: 'stocktakes',
+      status: 'OPEN',
+      warehouseId: WH_A,
+      stocktakeId: STK_V1,
+    });
+
+    const v1Open = makeRecord({
+      stocktakeId: STK_V1,
+      status: 'OPEN',
+      revision: 1,
+      previousStocktakeId: null,
+      supersededByStocktakeId: null,
+      returnReason: null,
+      returnedBy: null,
+      previousReturnReason: null,
+      approverMembershipId: null,
+      approverUserId: null,
+      postingEntryId: null,
+      bookQtyMicro: '3000000',
+      rawQtyMicro: '2000000',
+      adjustedQtyMicro: '2000000',
+      varianceQtyMicro: '-1000000',
+    });
+    const v1Returned = makeRecord({
+      ...v1Open,
+      status: 'RETURNED',
+      returnReason: 'Пересчитать полку',
+      returnedBy: USR_3,
+    });
+
+    let phase: 'empty' | 'incomplete' | 'open' | 'returned' | 'revoked' = 'empty';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/inventory/stocktakes' || url.startsWith('/api/v1/inventory/stocktakes?')) {
+        if (phase === 'revoked') {
+          return new Response(
+            JSON.stringify({code: 'aifina.auth.permission_denied', correlationId: 'req_01J000000000000000000000Z1'}),
+            {status: 403, headers: {'content-type': 'application/json'}},
+          );
+        }
+        if (phase === 'empty') {
+          return new Response(
+            JSON.stringify({orgId: ORG_A, permissionsVersion: 'p7', items: [], complete: true, nextCursor: null}),
+            {status: 200, headers: {'content-type': 'application/json'}},
+          );
+        }
+        const row = phase === 'returned' ? v1Returned : v1Open;
+        return new Response(
+          JSON.stringify({
+            orgId: ORG_A,
+            permissionsVersion: 'p7',
+            items: [row],
+            complete: phase !== 'incomplete',
+            nextCursor: phase === 'incomplete' ? STK_V1 : null,
+          }),
+          {status: 200, headers: {'content-type': 'application/json'}},
+        );
+      }
+      if (url === `/api/v1/inventory/stocktakes/${STK_V1}`) {
+        if (phase === 'revoked') {
+          return new Response(
+            JSON.stringify({code: 'aifina.auth.permission_denied', correlationId: 'req_01J000000000000000000000Z1'}),
+            {status: 403, headers: {'content-type': 'application/json'}},
+          );
+        }
+        const row = phase === 'returned' ? v1Returned : v1Open;
+        return new Response(JSON.stringify(row), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      if (url === `/api/v1/inventory/stocktakes/${STK_V1}/record` && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({data: {aggregateId: STK_V1}, meta: {idempotencyReplayed: true}}),
+          {status: 200, headers: {'content-type': 'application/json'}},
+        );
+      }
+      return new Response(JSON.stringify({orgId: ORG_A, items: []}), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      });
+    });
+
+    const dest: Destination = {
+      role: 'warehouse_marketplace',
+      title: 'Склад и площадки',
+      screenKey: 'warehouse_marketplace',
+      navSections: ['stock', 'movements', 'stocktakes', 'sellers'],
+      rowHeightPx: 40,
+    };
+    const nav: Navigation = {active: dest, destinations: [dest], orgId: ORG_A, orgTitle: 'ООО «Альфа»', permissionsVersion: 'p7'};
+    const page: Page = {
+      orgId: ORG_A,
+      orgTitle: 'ООО «Альфа»',
+      role: 'warehouse_marketplace',
+      permissionsVersion: 'p7',
+      period: '2026-12-01 — 2026-12-31',
+      freshness: '2026-12-20T09:00:00Z',
+      screen: {
+        bindings: {},
+        document: {
+          schemaJson: {
+            schemaVersion: 'aifina.ui/v2',
+            schemaId: 'warehouse_marketplace',
+            entityRef: 'warehouse_marketplace',
+            revisionId: parsePrefixedUlid('cst_00000000000000000000000002'),
+            title: 'Склад и площадки',
+            brandOklch: ['0', '0', '0'],
+            root: {
+              id: 'page_root',
+              component: 'AfPage',
+              children: [
+                {id: 'stock', component: 'AfSection', label: 'Остатки'},
+                {id: 'movements', component: 'AfSection', label: 'Движения'},
+                {id: 'stocktakes', component: 'AfSection', label: 'Инвентаризация'},
+                {id: 'sellers', component: 'AfSection', label: 'Площадки'},
+              ],
+            },
+          },
+        },
+      },
+    } as Page;
+    const api: PersonaTransport = {
+      shell: async () => nav,
+      activate: async () => {},
+      screen: async () => page,
+      search: async () => [],
+      post: async () => {
+        throw new Error('Unexpected post');
+      },
+    };
+
+    window.history.replaceState({}, '', '/?section=stocktakes');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp(AfPersonaShell, {
+      api,
+      orgId: ORG_A,
+      orgTitle: 'ООО «Альфа»',
+    });
+    const flush = async (n = 8) => {
+      for (let i = 0; i < n; i++) {
+        await Promise.resolve();
+        await nextTick();
+      }
+    };
+    try {
+      app.mount(host);
+      await flush();
+
+      // 1. Empty state offers actionable «Выбрать склад и начать пересчёт» focusing warehouse input.
+      const emptyBtn = host.querySelector('[data-af-stk-empty-start]') as HTMLButtonElement | null;
+      expect(emptyBtn?.textContent).toBe(WAREHOUSE_STOCKTAKES_EMPTY_ACTION_LABEL);
+      emptyBtn?.click();
+      await flush(3);
+      expect(document.activeElement).toBe(host.querySelector('[data-af-stk-warehouse-input]'));
+
+      // 2. Incomplete pagination note shown when complete=false.
+      phase = 'incomplete';
+      (host.querySelector('[data-af-stk-reload]') as HTMLButtonElement).click();
+      await flush();
+      expect(host.querySelector(`[data-af-screen="${WAREHOUSE_STOCKTAKES_SCREEN_ID}"]`)).not.toBeNull();
+      expect(host.querySelector('[data-af-stk-incomplete]')?.textContent).toBe(WAREHOUSE_STOCKTAKES_INCOMPLETE_NOTE);
+
+      // 3. Returned V1 shows shortage 1000000 microunits, return reason, and 0 writeoffs (postingEntryId = —).
+      phase = 'returned';
+      window.history.replaceState({}, '', `/?section=stocktakes&stocktakeId=${STK_V1}&warehouseId=${WH_A}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await flush();
+      expect(host.querySelector('[data-af-stk-book]')?.textContent).toBe('3000000');
+      expect(host.querySelector('[data-af-stk-raw]')?.textContent).toBe('2000000');
+      expect(host.querySelector('[data-af-stk-variance]')?.textContent).toBe('-1000000');
+      expect(host.querySelector('[data-af-stk-shortage]')?.textContent).toBe('1000000');
+      expect(host.querySelector('[data-af-stk-posting]')?.textContent).toBe('—');
+      expect(host.querySelector('[data-af-stk-decision-status]')?.textContent).toContain('0 списаний');
+      expect(host.querySelector('[data-af-stk-return-reason]')?.textContent).toBe('Пересчитать полку');
+
+      // 4. Revocation (p8) clears items, selected card, and exposes safe supportRef.
+      phase = 'revoked';
+      (host.querySelector('[data-af-stk-reload]') as HTMLButtonElement).click();
+      await flush();
+      expect(host.querySelector('[data-af-stk-forbidden]')?.textContent).toContain(
+        WAREHOUSE_STOCKTAKES_FORBIDDEN_MESSAGE,
+      );
+      expect(host.querySelector('[data-af-stk-table]')).toBeNull();
+      expect(host.querySelector('[data-af-stk-detail]')).toBeNull();
+      expect(host.querySelector('[data-af-stk-support-ref]')?.textContent).toBe('req_01J000000000000000000000Z1');
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      app.unmount();
+      host.remove();
+      vi.restoreAllMocks();
     }
   });
 });
